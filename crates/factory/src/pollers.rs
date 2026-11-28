@@ -6,7 +6,9 @@
 //! accounts without it), or once the listener ends, it polls GitHub every interval instead,
 //! with conditional requests: each read sends back the ETag of the last answer, and GitHub
 //! answers an unchanged pull request or check list with `304 Not Modified`. A read is the pull
-//! request (for its head), then the head's check runs and its commit statuses. While a
+//! request (for its head), then the head's check runs, its commit statuses and its workflow
+//! runs: a run queued behind its workflow's concurrency group has no check runs yet, and keeps
+//! the head unfinished until it completes. While a
 //! listener is attached, a poller still reads every two minutes, in case the stream stalled.
 //!
 //! Waits hold the poller; when the last one ends, the poller stops and its listener is killed.
@@ -22,7 +24,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use factory_adapters::gh::{Fetched, Gh, Heard, Listener, PullRequests};
-use factory_core::ci::{self, Branch, CheckRun, PullRequest, Tally, Verdict, Watched};
+use factory_core::ci::{self, Branch, CheckRun, PullRequest, Tally, Verdict, Watched, WorkflowRun};
 use factory_core::duration;
 use factory_core::exit::Exit;
 use tokio::sync::watch;
@@ -342,13 +344,14 @@ struct Cached<T> {
     etag: Option<String>,
 }
 
-/// What a read last saw of one pull request: its head, and that head's check runs and commit
-/// statuses.
+/// What a read last saw of one pull request: its head, and that head's check runs, commit
+/// statuses and workflow runs.
 #[derive(Default)]
 struct Cache {
     head: Option<Cached<String>>,
     runs: Option<Cached<Vec<CheckRun>>>,
     statuses: Option<Cached<Vec<CheckRun>>>,
+    workflows: Option<Cached<Vec<WorkflowRun>>>,
 }
 
 /// The ETag a cached response came with.
@@ -411,10 +414,14 @@ impl<G: PullRequests> Reader<G> {
         };
         // A new head has checks of its own.
         let same_head = before.head.as_ref().is_some_and(|head| head.value == sha);
-        let (runs, statuses) = if same_head {
-            (before.runs.as_ref(), before.statuses.as_ref())
+        let (runs, statuses, workflows) = if same_head {
+            (
+                before.runs.as_ref(),
+                before.statuses.as_ref(),
+                before.workflows.as_ref(),
+            )
         } else {
-            (None, None)
+            (None, None, None)
         };
         let fetched = self
             .gh
@@ -428,10 +435,19 @@ impl<G: PullRequests> Reader<G> {
             .map_err(|e| e.0)?;
         let (statuses, fresh) = refreshed(fetched, statuses);
         changed |= fresh;
+        // A workflow run queued behind its concurrency group has no check runs yet: only the
+        // run itself says the head is not done.
+        let fetched = self
+            .gh
+            .workflow_runs(&self.pr, &sha, etag(workflows))
+            .map_err(|e| e.0)?;
+        let (workflows, fresh) = refreshed(fetched, workflows);
+        changed |= fresh;
         let cache = Cache {
             head,
             runs,
             statuses,
+            workflows,
         };
         if !changed {
             return Ok((cache, None));
@@ -441,7 +457,11 @@ impl<G: PullRequests> Reader<G> {
             .flatten()
             .flat_map(|cached| cached.value.iter().cloned())
             .collect();
-        let seen = match ci::verdict(&all) {
+        let workflows = cache
+            .workflows
+            .as_ref()
+            .map_or(&[][..], |cached| cached.value.as_slice());
+        let seen = match ci::head_verdict(&all, workflows) {
             Verdict::Pending { pending } => Seen::Pending { pending },
             Verdict::Finished(tally) => {
                 let finished = self.finished(&sha, &tally)?;
@@ -453,6 +473,7 @@ impl<G: PullRequests> Reader<G> {
                         head: Some(moved),
                         runs: None,
                         statuses: None,
+                        workflows: None,
                     };
                     return Ok((cache, None));
                 }

@@ -3,7 +3,7 @@
 //!
 //! The fake answers `gh pr view <pr> --json url --jq .url`, `gh api -i` on the pull request
 //! and its head's check runs (with an ETag of the body, and `304 Not Modified` when the request
-//! sends it back, as GitHub does) and on its commit statuses, `gh api` on a job's logs, and `gh event listen`, which
+//! sends it back, as GitHub does), on its commit statuses and its workflow runs, `gh api` on a job's logs, and `gh event listen`, which
 //! refuses as an account without event subscriptions does unless a test scripts it. Each read
 //! of the check runs is logged with its time and status in `github/polls`.
 //!
@@ -94,6 +94,19 @@ impl FakeGitHub {
         );
         sandbox.fake("gh", &script(&github.dir));
         github
+    }
+
+    /// Sets the workflow runs on the head `sha`, each `(id, status)`, as GitHub lists them
+    /// for `actions/runs?head_sha=`.
+    pub fn head_workflow_runs(&self, sha: &str, runs: &[(u64, &str)]) {
+        let runs: Vec<Value> = runs
+            .iter()
+            .map(|(id, status)| json!({"id": id, "status": status, "name": "check", "head_sha": sha}))
+            .collect();
+        self.put(
+            &format!("head-runs-{sha}.json"),
+            &json!({"total_count": runs.len(), "workflow_runs": runs}),
+        );
     }
 
     /// Sets the repo's self-hosted runners, each `(id, name, status, busy)`.
@@ -436,12 +449,16 @@ api)
         shift
     done
     case "$path" in
+    repos/acme/shop/actions/runs\?head_sha=*) ;;
     repos/acme/shop/actions/*|repos/acme/shop/pulls\?*)
         if [ -f "$G/fail.sh" ]; then . "$G/fail.sh"; exit $?; fi ;;
     esac
     case "$path" in
     repos/acme/shop/pulls/12) file="$G/pull.json" ;;
     repos/acme/shop/pulls\?*) file="$G/pulls.json" ;;
+    repos/acme/shop/actions/runs\?head_sha=*)
+        sha="${{path#*head_sha=}}"; sha="${{sha%%&*}}"
+        file="$G/head-runs-$sha.json"; [ -f "$file" ] || file="$G/no-runs.json" ;;
     repos/acme/shop/actions/runners\?*) file="$G/runners.json" ;;
     repos/acme/shop/actions/runs\?status=queued*) file="$G/runs-queued.json" ;;
     repos/acme/shop/actions/runs\?status=in_progress*) file="$G/runs-in_progress.json" ;;
