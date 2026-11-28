@@ -914,3 +914,95 @@ fn wait_ci_main_does_not_answer_for_a_red_head_main_left_while_its_logs_were_rea
     assert_eq!(answer["head"], PUSHED, "{answer}");
     assert_eq!(github.log_reads(), vec![802]);
 }
+
+#[test]
+fn a_queued_workflow_run_without_check_runs_keeps_the_wait_going() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.head_workflow_runs(HEAD, &[(46190337023, "queued")]);
+
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            124,
+            "",
+            "factory: acme/shop#12 still has 1 check running after 2s; wait again\n"
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_pr_head_whose_checks_passed_waits_for_its_queued_workflow_run() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "lint", "completed", Some("success"))]);
+    github.head_workflow_runs(HEAD, &[(6, "completed"), (7, "queued")]);
+    let child = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
+    assert!(
+        poll_until(|| github.polls().len() >= 2),
+        "never polled twice"
+    );
+
+    // The queued run starts, its job passes, and only then does the run complete.
+    github.checks(&[
+        (1, "lint", "completed", Some("success")),
+        (2, "test", "completed", Some("success")),
+    ]);
+    let seen = github.polls().len();
+    assert!(
+        poll_until(|| github.polls().len() > seen + 1),
+        "never polled the new checks"
+    );
+    github.head_workflow_runs(HEAD, &[(6, "completed"), (7, "completed")]);
+    let out = finish(child);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "acme/shop#12: 2 passed, 0 failed\n", ""),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn wait_ci_main_counts_a_green_head_unfinished_while_a_workflow_run_waits_its_turn() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.main_checks(&[
+        (801, "ci", "completed", Some("success")),
+        (802, "lint", "completed", Some("success")),
+        (803, "deploy", "completed", Some("skipped")),
+    ]);
+    github.head_workflow_runs(MAIN_HEAD, &[(46190337023, "waiting")]);
+
+    let out = sandbox.factory(&["wait", "ci", "main", "--timeout", "2s"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (124, ""),
+        "a run waiting on its concurrency group is not a green main: {out:?}"
+    );
+}
+
+#[test]
+fn a_workflow_finishing_and_failing_between_the_reads_is_not_reported_green() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "lint", "completed", Some("success"))]);
+    github.head_workflow_runs(HEAD, &[(7, "completed")]);
+    github.checks_after_next_workflow_read(&[
+        (1, "lint", "completed", Some("success")),
+        (2, "test", "completed", Some("failure")),
+    ]);
+
+    let out = sandbox.factory(&["wait", "ci", "12"]);
+
+    assert_eq!(out.code, 10, "{out:?}");
+    assert!(
+        out.stdout.starts_with("acme/shop#12: 1 passed, 1 failed;")
+            && out.stdout.ends_with("; failed: test\n"),
+        "{out:?}"
+    );
+}

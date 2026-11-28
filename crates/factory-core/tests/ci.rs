@@ -1,7 +1,9 @@
 //! Which check runs pass, skip, fail or are pending, and when a wait on them is over (spec #1,
 //! user story 3).
 
-use factory_core::ci::{self, Branch, Bucket, CheckRun, PullRequest, Verdict, Watched};
+use factory_core::ci::{
+    self, Branch, Bucket, CheckRun, PullRequest, Verdict, Watched, WorkflowRun,
+};
 use factory_core::exit::Exit;
 
 fn run(name: &str, status: &str, conclusion: Option<&str>) -> CheckRun {
@@ -263,4 +265,39 @@ fn a_watched_branch_or_pull_request_reads_back_from_its_url_alone() {
     ] {
         assert_eq!(Watched::from_url(not), None, "{not}");
     }
+}
+
+fn workflow(id: u64, status: &str) -> WorkflowRun {
+    WorkflowRun {
+        id,
+        name: "check".to_owned(),
+        status: status.to_owned(),
+    }
+}
+
+#[test]
+fn a_workflow_run_still_queued_keeps_a_green_head_pending() {
+    let green = [
+        with_id(1, "lint", "completed", Some("success")),
+        with_id(2, "deploy", "completed", Some("skipped")),
+    ];
+    for status in ["queued", "waiting", "in_progress", "requested", "pending"] {
+        assert_eq!(
+            ci::head_verdict(&green, &[workflow(7, status)]),
+            Verdict::Pending { pending: 1 },
+            "{status}"
+        );
+    }
+    let Verdict::Finished(tally) = ci::head_verdict(&green, &[workflow(7, "completed")]) else {
+        panic!("a completed workflow run leaves the checks to decide");
+    };
+    assert_eq!((tally.passed, tally.skipped), (1, 1));
+}
+
+#[test]
+fn a_queued_workflow_run_without_check_runs_is_pending() {
+    assert_eq!(
+        ci::head_verdict(&[], &[workflow(7, "queued"), workflow(8, "completed")]),
+        Verdict::Pending { pending: 1 }
+    );
 }

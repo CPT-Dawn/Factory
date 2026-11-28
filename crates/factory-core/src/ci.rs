@@ -344,6 +344,42 @@ impl Tally {
     }
 }
 
+/// One GitHub Actions workflow run on a head. A run waiting on its workflow's concurrency
+/// group has no check runs yet, so only the run itself says the head is not done.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkflowRun {
+    pub id: u64,
+    pub name: String,
+    /// `queued`, `waiting`, `in_progress`, `completed`, ...
+    pub status: String,
+}
+
+impl WorkflowRun {
+    /// Whether it is still to run or running: `queued`, `waiting`, `requested`, `pending`
+    /// or `in_progress`. A run that is `completed` (or `action_required`, which waits on a
+    /// person and never ends by itself) leaves the verdict to the checks.
+    pub fn active(&self) -> bool {
+        matches!(
+            self.status.as_str(),
+            "queued" | "waiting" | "requested" | "pending" | "in_progress"
+        )
+    }
+}
+
+/// Where one head stands, by the newest run of each check and its workflow runs: a workflow
+/// run still queued, waiting or in progress keeps the head pending, each counting as one
+/// pending beside the check runs.
+pub fn head_verdict(runs: &[CheckRun], workflows: &[WorkflowRun]) -> Verdict {
+    let active = workflows.iter().filter(|run| run.active()).count();
+    match verdict(runs) {
+        Verdict::Pending { pending } => Verdict::Pending {
+            pending: pending + active,
+        },
+        Verdict::Finished(_) if active > 0 => Verdict::Pending { pending: active },
+        finished => finished,
+    }
+}
+
 /// Where the runs of one head stand, by the newest run of each check.
 pub fn verdict(runs: &[CheckRun]) -> Verdict {
     let mut tally = Tally {

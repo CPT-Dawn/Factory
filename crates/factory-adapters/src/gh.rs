@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use factory_core::ci::{CheckRun, PullRequest, Watched};
+use factory_core::ci::{CheckRun, PullRequest, Watched, WorkflowRun};
 use factory_core::fleet::{Job, Runner, RunnerState};
 use factory_core::timestamp::Timestamp;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -193,6 +193,14 @@ pub trait PullRequests: Send + Sync + 'static {
         head: &str,
         etag: Option<&str>,
     ) -> Result<Fetched<Vec<CheckRun>>, GhError>;
+    /// The GitHub Actions workflow runs on `head`, every page of them, unless they have not
+    /// changed since `etag`: a run queued behind its concurrency group has no check runs yet.
+    fn workflow_runs(
+        &self,
+        on: &Watched,
+        head: &str,
+        etag: Option<&str>,
+    ) -> Result<Fetched<Vec<WorkflowRun>>, GhError>;
     /// The log of a GitHub Actions job.
     fn job_log(&self, on: &Watched, job: u64) -> Result<String, GhError>;
     /// Starts listening for the pull request's check suites and head; call it inside the
@@ -370,6 +378,26 @@ impl PullRequests for Gh {
         })
     }
 
+    fn workflow_runs(
+        &self,
+        on: &Watched,
+        head: &str,
+        etag: Option<&str>,
+    ) -> Result<Fetched<Vec<WorkflowRun>>, GhError> {
+        let path = format!(
+            "repos/{}/{}/actions/runs?head_sha={head}&per_page={PAGE}",
+            on.owner(),
+            on.repo()
+        );
+        Ok(match self.paged(on.host(), &path, "workflow_runs", etag)? {
+            Fetched::NotModified => Fetched::NotModified,
+            Fetched::Fresh { etag, value } => Fetched::Fresh {
+                etag,
+                value: value.iter().filter_map(workflow_run).collect(),
+            },
+        })
+    }
+
     fn job_log(&self, on: &Watched, job: u64) -> Result<String, GhError> {
         let mut cmd = Command::new("gh");
         // A job's log is full of colour codes, which gh only passes through with the flag; the
@@ -493,6 +521,15 @@ fn check_run(run: &Value) -> Option<CheckRun> {
             .unwrap_or_default()
             .to_owned(),
         app: run["app"]["slug"].as_str().map(str::to_owned),
+    })
+}
+
+/// One entry of an `actions/runs` response; none when it lacks a field.
+fn workflow_run(run: &Value) -> Option<WorkflowRun> {
+    Some(WorkflowRun {
+        id: run["id"].as_u64()?,
+        name: run["name"].as_str().unwrap_or_default().to_owned(),
+        status: run["status"].as_str()?.to_owned(),
     })
 }
 
@@ -951,6 +988,8 @@ pub struct FakeChecks {
     pub head: String,
     pub runs: Vec<CheckRun>,
     pub statuses: Vec<CheckRun>,
+    /// The workflow runs on the head.
+    pub workflows: Vec<WorkflowRun>,
     /// Each job's log.
     pub logs: Vec<(u64, String)>,
     /// Bumped on every change, and served as the ETag.
@@ -1006,6 +1045,16 @@ impl PullRequests for FakePullRequests {
     ) -> Result<Fetched<Vec<CheckRun>>, GhError> {
         let state = self.state();
         Ok(fresh(&state, etag, state.statuses.clone()))
+    }
+
+    fn workflow_runs(
+        &self,
+        _on: &Watched,
+        _head: &str,
+        etag: Option<&str>,
+    ) -> Result<Fetched<Vec<WorkflowRun>>, GhError> {
+        let state = self.state();
+        Ok(fresh(&state, etag, state.workflows.clone()))
     }
 
     fn job_log(&self, _on: &Watched, job: u64) -> Result<String, GhError> {
