@@ -2,6 +2,8 @@
 //! and running jobs and its open `factory/*` pull requests' checks, against a fake GitHub behind
 //! the fake `gh`, once as the daemon starts and then only while something needs watching.
 
+use std::path::Path;
+
 use serde_json::{Value, json};
 
 use crate::support::github::{FORBIDDEN, FakeGitHub, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT};
@@ -838,26 +840,17 @@ fn the_watcher_keeps_reading_while_mains_head_has_an_unfinished_workflow_run() {
     assert_eq!(github.watcher_reads(&sandbox), reads);
 }
 
+/// The fixture is the database an earlier build made, at schema 6: only its table of main heads,
+/// without the column for a head's unfinished workflow runs, holding acme/shop's failing head
+/// abc1234def.
 #[test]
 fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
     let sandbox = watching(2);
     FakeGitHub::install(&sandbox);
-    // Its `ci_main` has no `unfinished`.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/cli/fixtures/ci-main-before-unfinished.db");
     std::fs::create_dir_all(sandbox.path("state/factory")).unwrap();
-    {
-        let db = rusqlite::Connection::open(sandbox.path("state/factory/factory.db")).unwrap();
-        db.execute_batch(
-            "CREATE TABLE ci_main (
-                 repo TEXT PRIMARY KEY,
-                 sha TEXT NOT NULL,
-                 state TEXT NOT NULL,
-                 seen_ms INTEGER NOT NULL
-             );
-             INSERT INTO ci_main VALUES ('acme/shop', 'abc1234def', 'failing', 1000);
-             PRAGMA user_version = 6;",
-        )
-        .unwrap();
-    }
+    std::fs::copy(fixture, sandbox.path("state/factory/factory.db")).unwrap();
 
     // The read at start leaves an idle repo's main as the database kept it.
     let kept = idle(&sandbox)["repos"][0].clone();
