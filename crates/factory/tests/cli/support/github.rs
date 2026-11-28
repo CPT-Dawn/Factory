@@ -302,6 +302,19 @@ impl FakeGitHub {
         fs::write(self.dir.join("checks.json"), current).expect("restore the check runs");
     }
 
+    /// As [`FakeGitHub::checks_after_next_workflow_read`], for the check runs of main's
+    /// head, right after the next read of its workflow runs.
+    pub fn main_checks_after_next_workflow_read(&self, runs: &[(u64, &str, &str, Option<&str>)]) {
+        let current = fs::read(self.dir.join("main-checks.json")).expect("read main's check runs");
+        self.main_checks(runs);
+        fs::rename(
+            self.dir.join("main-checks.json"),
+            self.dir.join("main-checks-next.json"),
+        )
+        .expect("stage main's later check runs");
+        fs::write(self.dir.join("main-checks.json"), current).expect("restore main's check runs");
+    }
+
     /// Moves the pull request's head to `sha`.
     pub fn push(&self, sha: &str) {
         self.put(
@@ -473,7 +486,10 @@ api)
         sha="${{path#*head_sha=}}"; sha="${{sha%%&*}}"
         file="$G/head-runs-$sha.json"; [ -f "$file" ] || file="$G/no-runs.json"
         # A workflow finishing after this read is served.
-        if [ -f "$G/checks-next.json" ]; then mv "$G/checks-next.json" "$G/checks.json"; fi ;;
+        if [ -f "$G/checks-next.json" ]; then mv "$G/checks-next.json" "$G/checks.json"; fi
+        if [ "$sha" = {main} ] && [ -f "$G/main-checks-next.json" ]; then
+            mv "$G/main-checks-next.json" "$G/main-checks.json"
+        fi ;;
     repos/acme/shop/actions/runners\?*) file="$G/runners.json" ;;
     repos/acme/shop/actions/runs\?status=queued*) file="$G/runs-queued.json" ;;
     repos/acme/shop/actions/runs\?status=in_progress*) file="$G/runs-in_progress.json" ;;

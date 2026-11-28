@@ -1,13 +1,15 @@
 //! The daemon's CI watcher (spec #67, stories 25 to 29 and 42): it reads each `[ci]` repo's
 //! self-hosted runners, its queued and running workflow jobs, the checks of its open
-//! `factory/*` pull requests and those of its main's latest head, for the status screen and the
-//! bar. Main is read with the rest of the repo, so it adds no read while nothing needs watching.
+//! `factory/*` pull requests, and the checks and workflow runs of its main's latest head, for
+//! the status screen and the bar. Main is read with the rest of the repo, so it adds no read
+//! while nothing needs watching.
 //!
 //! It reads every repo once as the daemon starts, so the runner fleet shows even when nothing
 //! needs watching (#79). After that it reads only while something needs watching: a
 //! `factory wait ci` on one of the repos'
 //! pull requests wakes it, and it reads a repo every minute while the last answer shows an open
-//! factory pull request or a job not yet completed, or while the factory has live work in it: a
+//! factory pull request, a job not yet completed or an unfinished workflow run on main's head,
+//! or while the factory has live work in it: a
 //! lead herdr shows at work in a checkout of the repo (its `origin` on github.com), while one of
 //! the repo's worktrees is on a `factory/*` branch. Reviews and waits count through the lead
 //! they run under. Live work is looked at again on each change to the leads and every minute,
@@ -19,7 +21,7 @@ use std::time::Duration;
 
 use factory_adapters::gh::{Actions, GhActions, GhError, HOST};
 use factory_adapters::git::GitRepo;
-use factory_core::ci::Watched;
+use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{
     Ci, Job, MAIN, Main, Pull, PullState, RepoCi, github_repo, is_factory_branch,
 };
@@ -252,10 +254,10 @@ impl<A: Actions> Fleet<A> {
 /// One read of `before`'s repo: its runners, the jobs of its active runs, of the latest runs
 /// updated since the last good answer (one that queued and completed between two reads, or a
 /// re-run, among them) and of the runs whose jobs `before` still waited on, and its open
-/// factory pull requests' checks, and its main's latest head's when the repo is `watched` or
-/// the read finds it needs watching (else main stays as `before` saw it, so an idle factory
-/// asks nothing of main). Also every job read, completed ones too, for the times the database
-/// keeps.
+/// factory pull requests' checks, and its main's latest head's checks and workflow runs when
+/// the repo is `watched` or the read finds it needs watching (else main stays as `before` saw
+/// it, so an idle factory asks nothing of main). Also every job read, completed ones too, for
+/// the times the database keeps.
 fn read<A: Actions>(
     actions: &A,
     before: &RepoCi,
@@ -298,8 +300,15 @@ fn read<A: Actions>(
     jobs.sort_by_key(|job| job.id);
     let main = if watched || !pulls.is_empty() || !jobs.is_empty() {
         let sha = actions.branch_head(repo, MAIN)?;
-        let state = PullState::of(&actions.checks(repo, &sha)?);
-        Some(Main { sha, state })
+        // The workflow runs first: a run seen completed here has made all its check runs.
+        let workflows = actions.head_runs(repo, &sha)?;
+        let state = PullState::of_head(&actions.checks(repo, &sha)?, &workflows);
+        let unfinished = workflows.iter().any(WorkflowRun::active);
+        Some(Main {
+            sha,
+            state,
+            unfinished,
+        })
     } else {
         before.main.clone()
     };

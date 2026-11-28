@@ -2,7 +2,7 @@
 //! how a failed read shows, and the rules that sort runners, jobs and pull requests.
 
 use factory_core::bar::{self, Snapshot};
-use factory_core::ci::CheckRun;
+use factory_core::ci::{CheckRun, WorkflowRun};
 use factory_core::fleet::{
     Ci, Job, Main, Mark, Pull, PullState, RepoCi, Runner, RunnerState, github_repo,
     is_factory_branch, is_repo,
@@ -340,6 +340,7 @@ fn shop_main(state: PullState) -> RepoCi {
         main: Some(Main {
             sha: "42fdcd84aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d".to_owned(),
             state,
+            unfinished: false,
         }),
         ..shop()
     }
@@ -410,4 +411,48 @@ fn a_green_or_pending_main_shows_its_sha_after_the_prs_and_leaves_the_mark_alone
         "no open PRs · 2/4 busy, 1 offline, 1 missing · none queued",
         "a repo whose main was never read shows none"
     );
+}
+
+#[test]
+fn a_head_with_an_unfinished_workflow_run_is_pending_unless_a_check_failed_already() {
+    let queued = [WorkflowRun {
+        id: 7,
+        name: "check".to_owned(),
+        status: "queued".to_owned(),
+    }];
+    let cases = [
+        (
+            run("lint", "completed", Some("success")),
+            PullState::Pending,
+        ),
+        // A cancelled run alone may yet be superseded by the queued one.
+        (
+            run("lint", "completed", Some("cancelled")),
+            PullState::Pending,
+        ),
+        (
+            run("lint", "completed", Some("failure")),
+            PullState::Failing,
+        ),
+    ];
+    for (check, state) in cases {
+        let runs = std::slice::from_ref(&check);
+        assert_eq!(PullState::of_head(runs, &queued), state, "{check:?}");
+    }
+}
+
+#[test]
+fn a_repo_needs_watching_while_mains_head_has_an_unfinished_workflow_run() {
+    let quiet = RepoCi {
+        pulls: Vec::new(),
+        jobs: Vec::new(),
+        ..shop_main(PullState::Pending)
+    };
+    // Pending with no run to wait on, as a repo without CI reads, is nothing to watch.
+    assert!(!quiet.needs_watching());
+    let mut waiting = quiet;
+    if let Some(main) = waiting.main.as_mut() {
+        main.unfinished = true;
+    }
+    assert!(waiting.needs_watching());
 }

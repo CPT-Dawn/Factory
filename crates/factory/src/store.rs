@@ -175,7 +175,8 @@ impl Store {
                  repo TEXT PRIMARY KEY,
                  sha TEXT NOT NULL,
                  state TEXT NOT NULL,
-                 seen_ms INTEGER NOT NULL
+                 seen_ms INTEGER NOT NULL,
+                 unfinished INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS ci_seen (
                  repo TEXT PRIMARY KEY,
@@ -196,6 +197,7 @@ impl Store {
             )
             .map_err(cannot)?;
         add_codex_asked_column(&migration).map_err(cannot)?;
+        add_main_unfinished_column(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -560,8 +562,9 @@ impl Store {
         tx.execute("DELETE FROM ci_main WHERE repo = ?1", params![ci.repo])?;
         if let Some(main) = &ci.main {
             tx.execute(
-                "INSERT INTO ci_main (repo, sha, state, seen_ms) VALUES (?1, ?2, ?3, ?4)",
-                params![ci.repo, main.sha, main.state.word(), seen],
+                "INSERT INTO ci_main (repo, sha, state, seen_ms, unfinished)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![ci.repo, main.sha, main.state.word(), seen, main.unfinished],
             )?;
         }
         tx.execute(
@@ -620,13 +623,14 @@ impl Store {
         let main = self
             .db
             .query_row(
-                "SELECT sha, state FROM ci_main WHERE repo = ?1",
+                "SELECT sha, state, unfinished FROM ci_main WHERE repo = ?1",
                 params![repo],
                 |row| {
                     let state: String = row.get(1)?;
                     Ok(Main {
                         sha: row.get(0)?,
                         state: PullState::parse(&state),
+                        unfinished: row.get(2)?,
                     })
                 },
             )
@@ -692,6 +696,20 @@ fn add_weekly_columns(db: &Connection) -> rusqlite::Result<()> {
                 "ALTER TABLE claude_quota ADD COLUMN {name} {kind};"
             ))?;
         }
+    }
+    Ok(())
+}
+
+/// `ci_main.unfinished`, on a table an earlier build made without it (at this same schema): 0
+/// until the next read of main says otherwise.
+fn add_main_unfinished_column(db: &Connection) -> rusqlite::Result<()> {
+    let present: bool = db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('ci_main') WHERE name = 'unfinished'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        db.execute_batch("ALTER TABLE ci_main ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 0;")?;
     }
     Ok(())
 }
