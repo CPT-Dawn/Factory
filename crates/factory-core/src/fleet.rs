@@ -2,13 +2,14 @@
 //! self-hosted runner fleet, its queued and running workflow jobs, and the latest check state of
 //! each open `factory/*` pull request and of main's latest head.
 //!
-//! A repo needs watching while its last answer showed an open factory pull request or a job not
-//! yet completed. A read that fails keeps the last good answer, marked with why, so a network
-//! blip shows as old numbers rather than as no runners.
+//! A repo needs watching while its last answer showed an open factory pull request, a job not
+//! yet completed or an unfinished workflow run on main's head. A read that fails keeps the last
+//! good answer, marked with why, so a network blip shows as old numbers rather than as no
+//! runners.
 
 use serde::{Deserialize, Serialize};
 
-use crate::ci::{self, CheckRun, Verdict};
+use crate::ci::{self, CheckRun, Verdict, WorkflowRun};
 use crate::exit::Exit;
 
 /// The branches whose pull requests the factory opened.
@@ -63,6 +64,11 @@ pub const MAIN: &str = "main";
 pub struct Main {
     pub sha: String,
     pub state: PullState,
+    /// Whether a workflow run on that head is still to run or running, whatever `state` says:
+    /// one queued behind its concurrency group has no job yet, so only this keeps the repo
+    /// watched until it ends.
+    #[serde(default)]
+    pub unfinished: bool,
 }
 
 impl Main {
@@ -181,13 +187,20 @@ impl PullState {
     /// Where a head's runs stand, by the newest run of each check: failing as soon as one
     /// failed, even while others run, and once all finished with one cancelled.
     pub fn of(runs: &[CheckRun]) -> PullState {
+        PullState::of_head(runs, &[])
+    }
+
+    /// [`PullState::of`] for a head whose workflow runs were read too: it is not passing,
+    /// nor failing on a cancelled run alone, while one is still to run or running
+    /// ([`ci::head_verdict`]).
+    pub fn of_head(runs: &[CheckRun], workflows: &[WorkflowRun]) -> PullState {
         if ci::latest(runs)
             .iter()
             .any(|run| run.bucket() == ci::Bucket::Failed)
         {
             return PullState::Failing;
         }
-        match ci::verdict(runs) {
+        match ci::head_verdict(runs, workflows) {
             Verdict::Pending { .. } => PullState::Pending,
             Verdict::Finished(tally) if tally.exit() == Exit::Ok => PullState::Passing,
             Verdict::Finished(_) => PullState::Failing,
@@ -252,9 +265,12 @@ pub fn is_repo(repo: &str) -> bool {
 }
 
 impl RepoCi {
-    /// An open factory pull request or a job not yet completed, as its last answer showed.
+    /// An open factory pull request, a job not yet completed or an unfinished workflow run on
+    /// main's head, as its last answer showed.
     pub fn needs_watching(&self) -> bool {
-        !self.pulls.is_empty() || self.jobs.iter().any(|job| !job.completed())
+        !self.pulls.is_empty()
+            || self.jobs.iter().any(|job| !job.completed())
+            || self.main.as_ref().is_some_and(|main| main.unfinished)
     }
 }
 

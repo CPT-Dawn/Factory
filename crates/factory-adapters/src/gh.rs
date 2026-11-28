@@ -599,6 +599,9 @@ pub trait Actions: Send + Sync + 'static {
     /// The check runs and commit statuses on the commit `head`: a pull request's head, or a
     /// branch's.
     fn checks(&self, repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError>;
+    /// The GitHub Actions workflow runs on the commit `head`: a run queued behind its
+    /// concurrency group has no check runs yet.
+    fn head_runs(&self, repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError>;
     /// Called after each round of reads: forgets what that round didn't read again.
     fn sweep(&self) {}
 }
@@ -765,11 +768,7 @@ impl Actions for GhActions {
     }
 
     fn checks(&self, repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError> {
-        if !factory_core::fleet::is_repo(repo) {
-            return Err(GhError(format!(
-                "{repo:?} is not owner/name; fix [ci] repos in the config"
-            )));
-        }
+        named(repo)?;
         let runs = format!("repos/{repo}/commits/{head}/check-runs?per_page={PAGE}");
         let statuses = format!("repos/{repo}/commits/{head}/status?per_page={PAGE}");
         let mut checks: Vec<CheckRun> = self
@@ -779,6 +778,16 @@ impl Actions for GhActions {
             .collect();
         checks.extend(self.list(&statuses, "statuses")?.iter().filter_map(status));
         Ok(checks)
+    }
+
+    fn head_runs(&self, repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError> {
+        named(repo)?;
+        let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page={PAGE}");
+        Ok(self
+            .list(&path, "workflow_runs")?
+            .iter()
+            .filter_map(workflow_run)
+            .collect())
     }
 
     fn sweep(&self) {
@@ -815,6 +824,17 @@ impl GhActions {
     fn page(&self, path: &str) -> Result<Value, GhError> {
         self.pages
             .read(path, |etag| Gh.conditional(HOST, path, etag))
+    }
+}
+
+/// Refuses a `[ci] repos` entry that would build a path GitHub reads as another.
+fn named(repo: &str) -> Result<(), GhError> {
+    if factory_core::fleet::is_repo(repo) {
+        Ok(())
+    } else {
+        Err(GhError(format!(
+            "{repo:?} is not owner/name; fix [ci] repos in the config"
+        )))
     }
 }
 
@@ -886,6 +906,8 @@ pub struct FakeFleet {
     pub pulls: Vec<(OpenPull, Vec<CheckRun>)>,
     /// Each branch's latest head and the runs on it.
     pub branches: Vec<(String, String, Vec<CheckRun>)>,
+    /// Each head commit and the workflow runs on it.
+    pub workflows: Vec<(String, Vec<WorkflowRun>)>,
     /// What every read fails with, while set.
     pub failing: Option<String>,
     /// How many reads were made.
@@ -972,6 +994,16 @@ impl Actions for FakeActions {
             .filter(|(_, at, _)| at == head)
             .map(|(_, _, runs)| runs);
         Ok(pulls.chain(branches).next().cloned().unwrap_or_default())
+    }
+
+    fn head_runs(&self, _repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError> {
+        Ok(self
+            .read()?
+            .workflows
+            .iter()
+            .find(|(at, _)| at == head)
+            .map(|(_, runs)| runs.clone())
+            .unwrap_or_default())
     }
 }
 
