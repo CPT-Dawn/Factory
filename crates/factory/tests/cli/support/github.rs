@@ -289,6 +289,19 @@ impl FakeGitHub {
         );
     }
 
+    /// Swaps the head's check runs for `runs` right after the next read of a head's workflow
+    /// runs is served, as a workflow finishing (and failing) between the two reads.
+    pub fn checks_after_next_workflow_read(&self, runs: &[(u64, &str, &str, Option<&str>)]) {
+        let current = fs::read(self.dir.join("checks.json")).expect("read the check runs");
+        self.checks(runs);
+        fs::rename(
+            self.dir.join("checks.json"),
+            self.dir.join("checks-next.json"),
+        )
+        .expect("stage the later check runs");
+        fs::write(self.dir.join("checks.json"), current).expect("restore the check runs");
+    }
+
     /// Moves the pull request's head to `sha`.
     pub fn push(&self, sha: &str) {
         self.put(
@@ -458,7 +471,9 @@ api)
     repos/acme/shop/pulls\?*) file="$G/pulls.json" ;;
     repos/acme/shop/actions/runs\?head_sha=*)
         sha="${{path#*head_sha=}}"; sha="${{sha%%&*}}"
-        file="$G/head-runs-$sha.json"; [ -f "$file" ] || file="$G/no-runs.json" ;;
+        file="$G/head-runs-$sha.json"; [ -f "$file" ] || file="$G/no-runs.json"
+        # A workflow finishing after this read is served.
+        if [ -f "$G/checks-next.json" ]; then mv "$G/checks-next.json" "$G/checks.json"; fi ;;
     repos/acme/shop/actions/runners\?*) file="$G/runners.json" ;;
     repos/acme/shop/actions/runs\?status=queued*) file="$G/runs-queued.json" ;;
     repos/acme/shop/actions/runs\?status=in_progress*) file="$G/runs-in_progress.json" ;;

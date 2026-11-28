@@ -984,14 +984,25 @@ fn wait_ci_main_counts_a_green_head_unfinished_while_a_workflow_run_waits_its_tu
         (124, ""),
         "a run waiting on its concurrency group is not a green main: {out:?}"
     );
+}
+
+#[test]
+fn a_workflow_finishing_and_failing_between_the_reads_is_not_reported_green() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "lint", "completed", Some("success"))]);
+    github.head_workflow_runs(HEAD, &[(7, "completed")]);
+    github.checks_after_next_workflow_read(&[
+        (1, "lint", "completed", Some("success")),
+        (2, "test", "completed", Some("failure")),
+    ]);
+
+    let out = sandbox.factory(&["wait", "ci", "12"]);
+
+    assert_eq!(out.code, 10, "{out:?}");
     assert!(
-        sandbox
-            .calls("gh")
-            .iter()
-            .any(|call| call.iter().any(|arg| arg.starts_with(&format!(
-                "repos/acme/shop/actions/runs?head_sha={MAIN_HEAD}"
-            )))),
-        "never read main's workflow runs: {:?}",
-        sandbox.calls("gh")
+        out.stdout.starts_with("acme/shop#12: 1 passed, 1 failed;")
+            && out.stdout.ends_with("; failed: test\n"),
+        "{out:?}"
     );
 }

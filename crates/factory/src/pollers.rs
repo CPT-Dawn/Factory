@@ -6,9 +6,10 @@
 //! accounts without it), or once the listener ends, it polls GitHub every interval instead,
 //! with conditional requests: each read sends back the ETag of the last answer, and GitHub
 //! answers an unchanged pull request or check list with `304 Not Modified`. A read is the pull
-//! request (for its head), then the head's check runs, its commit statuses and its workflow
-//! runs: a run queued behind its workflow's concurrency group has no check runs yet, and keeps
-//! the head unfinished until it completes. While a
+//! request (for its head), then the head's workflow runs, its check runs and its commit statuses:
+//! the workflow runs come first, because a run seen completed has already created all its check
+//! runs, and one queued behind its workflow's concurrency group has none yet, and keeps the
+//! head unfinished until it completes. While a
 //! listener is attached, a poller still reads every two minutes, in case the stream stalled.
 //!
 //! Waits hold the poller; when the last one ends, the poller stops and its listener is killed.
@@ -423,6 +424,15 @@ impl<G: PullRequests> Reader<G> {
         } else {
             (None, None, None)
         };
+        // The workflow runs are read first: a run seen completed has already created all its
+        // check runs, so the reads after it see them final. A run queued behind its concurrency
+        // group has no check runs yet: only the run itself says the head is not done.
+        let fetched = self
+            .gh
+            .workflow_runs(&self.pr, &sha, etag(workflows))
+            .map_err(|e| e.0)?;
+        let (workflows, fresh) = refreshed(fetched, workflows);
+        changed |= fresh;
         let fetched = self
             .gh
             .check_runs(&self.pr, &sha, etag(runs))
@@ -434,14 +444,6 @@ impl<G: PullRequests> Reader<G> {
             .statuses(&self.pr, &sha, etag(statuses))
             .map_err(|e| e.0)?;
         let (statuses, fresh) = refreshed(fetched, statuses);
-        changed |= fresh;
-        // A workflow run queued behind its concurrency group has no check runs yet: only the
-        // run itself says the head is not done.
-        let fetched = self
-            .gh
-            .workflow_runs(&self.pr, &sha, etag(workflows))
-            .map_err(|e| e.0)?;
-        let (workflows, fresh) = refreshed(fetched, workflows);
         changed |= fresh;
         let cache = Cache {
             head,
