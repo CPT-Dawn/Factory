@@ -213,12 +213,10 @@ fn report(board: &Board, cfg: &MachineConfig) -> Report {
                 project: s.project.clone(),
                 slot: s.slot,
                 // One devlab owns is one its idle timer stops (#84).
-                stack: if stack::running(&id) && s.stack_ours {
-                    format!("up ({id}, devlab's)")
-                } else if stack::running(&id) {
-                    format!("up ({id})")
-                } else {
-                    "down".to_owned()
+                stack: match (stack::running(&id), s.stack_ours) {
+                    (true, true) => format!("up ({id}, devlab's)"),
+                    (true, false) => format!("up ({id})"),
+                    (false, _) => "down".to_owned(),
                 },
                 holder: holder.map_or_else(
                     || {
