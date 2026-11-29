@@ -253,11 +253,11 @@ impl<A: Actions> Fleet<A> {
 
 /// One read of `before`'s repo: its runners, the jobs of its active runs, of the latest runs
 /// updated since the last good answer (one that queued and completed between two reads, or a
-/// re-run, among them) and of the runs whose jobs `before` still waited on, and its open
-/// factory pull requests' checks, and its main's latest head's checks and workflow runs when
-/// the repo is `watched` or the read finds it needs watching (else main stays as `before` saw
-/// it, so an idle factory asks nothing of main). Also every job read, completed ones too, for
-/// the times the database keeps.
+/// re-run, among them) and of the runs whose jobs `before` still waited on, its open factory
+/// pull requests' heads' workflow runs and checks, and its main's latest head's checks and
+/// workflow runs when the repo is `watched` or the read finds it needs watching (else main
+/// stays as `before` saw it, so an idle factory asks nothing of main). Also every job read,
+/// completed ones too, for the times the database keeps.
 fn read<A: Actions>(
     actions: &A,
     before: &RepoCi,
@@ -283,7 +283,9 @@ fn read<A: Actions>(
         if !is_factory_branch(&open.branch) {
             continue;
         }
-        let state = PullState::of(&actions.checks(repo, &open.head)?);
+        // The workflow runs first, as for main: a run seen completed has made its check runs.
+        let workflows = actions.head_runs(repo, &open.head)?;
+        let state = PullState::of_head(&actions.checks(repo, &open.head)?, &workflows);
         pulls.push(Pull {
             number: open.number,
             branch: open.branch,
