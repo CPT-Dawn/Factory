@@ -147,14 +147,49 @@ pub fn wait(lead: &str, timeout: Duration) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let answer: WaitLeadResult = client::hold(&paths, WAIT_LEAD, params, timeout)?;
     let exit = Exit::from_code(answer.exit).unwrap_or(Exit::NeedsAttention);
-    let mut done = shown(&answer.lead, exit);
-    done.json = serde_json::to_value(&answer).unwrap_or(Value::Null);
+    let mut done = Done::new(
+        screened(&paths.lead_screen(&lead), &answer.lead),
+        serde_json::to_value(&answer).unwrap_or(Value::Null),
+    );
+    done.exit = exit;
+    // The point of the line is the file it names: a cut path is no path.
+    done.whole = !answer.lead.lines.is_empty();
     Ok(done)
+}
+
+/// A settled lead's one line: when it is blocked or asking, its pane's last lines go to
+/// `file`, which the line names. A file that can't be written loses the lines, not the answer.
+fn screened(file: &Path, report: &LeadReport) -> String {
+    let line = line(report);
+    if report.lines.is_empty() {
+        return line;
+    }
+    match write_whole(file, &format!("{}\n", report.lines.join("\n"))) {
+        Ok(()) => format!("{line}; last lines in {}", file.display()),
+        Err(e) => format!(
+            "{line}; cannot write its last lines to {}: {e}; see factory lead status {}",
+            file.display(),
+            lead::slug(&report.lead)
+        ),
+    }
+}
+
+/// Writes `file` whole or not at all, so a reader never sees half a screen.
+fn write_whole(file: &Path, content: &str) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let partial = file.with_extension(format!("txt.{}.tmp", std::process::id()));
+    fs::write(&partial, content)?;
+    fs::rename(&partial, file).inspect_err(|_| {
+        let _ = fs::remove_file(&partial);
+    })
 }
 
 /// `factory wait lead --any`: one wait per lead, each held by the daemon as `wait` holds it,
 /// answered by the first that settles. A lead the daemon refuses fails the whole wait at once;
-/// the time runs out once every wait's has.
+/// the time runs out once every wait's has. Two leads that settle together answer in the order
+/// their workers read them, which may not be the daemon's: the other answers the next wait.
 pub fn wait_any(leads: &[String], timeout: Duration) -> Result<Done, Failure> {
     let mut names: Vec<String> = Vec::new();
     for lead in leads {
@@ -175,6 +210,13 @@ pub fn wait_any(leads: &[String], timeout: Duration) -> Result<Done, Failure> {
             }
         });
         if let Err(e) = worker {
+            // A lead that has already answered is the wait's answer, as it would have been had
+            // this one started.
+            while let Ok(answer) = rx.try_recv() {
+                if !matches!(&answer, Err(failure) if failure.exit == Exit::Timeout) {
+                    return answer;
+                }
+            }
             return Err(Failure::new(
                 Exit::Precondition,
                 format!("could not start the wait on {name}: {e}; wait on fewer leads"),
