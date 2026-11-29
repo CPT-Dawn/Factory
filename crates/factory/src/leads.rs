@@ -755,15 +755,7 @@ impl<H: HerdrApi> Leads<H> {
         }
         // A lead-end the ledger already holds, whoever logged it, is not written again. The row
         // is marked under the ledger's lock: a respawn keeps its own row under it too.
-        let mark = || {
-            let standing = Standing {
-                starts: lead.run,
-                owes: false,
-                last_is_end: true,
-                pended: lead.ended.pending,
-            };
-            mark_ended(&self.store(), &name, &lead.repo, &standing);
-        };
+        let mark = |standing: Standing| mark_ended(&self.store(), &name, &lead.repo, &standing);
         let landed = event::Event::from_args("lead-end", &pairs, None)
             .map_err(|e| e.to_string())
             .and_then(|event| {

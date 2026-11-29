@@ -567,6 +567,43 @@ fn a_pending_end_the_database_missed_is_settled_all_the_same() {
 }
 
 #[test]
+fn a_pending_end_logged_while_the_daemon_closes_is_the_one_the_database_follows() {
+    let world = World::merged();
+    // Another writer logs a pending end for this run just as the daemon removes the worktree;
+    // the daemon's own end, which says nothing of a pending branch, is then not written.
+    let marker = world.sandbox.path("logged");
+    world.git_does(&format!(
+        "if [ \"$1 $2\" = 'worktree remove' ] && [ ! -e '{marker}' ]; then\n\
+         : > '{marker}'\n\
+         '{factory}' log lead-end repo=repo slug=cart outcome=finished \
+         closed=workspace,worktree pending=branch\nfi",
+        marker = marker.display(),
+        factory = env!("CARGO_BIN_EXE_factory"),
+    ));
+    fs::write(world.report(), "done\n").expect("write the report");
+    world.herdr.status("w1:p1", "idle");
+    assert!(
+        poll_until(|| marker.exists() && !world.local_branch() && !world.origin_branch()),
+        "the daemon did not close the lead"
+    );
+    assert_eq!(world.end()["pending"], "branch");
+
+    world.restart();
+
+    // The row follows the end the ledger kept, so what it left pending is settled.
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    assert_eq!(
+        world.settled()[0]["closed"],
+        "branch",
+        "{:?}",
+        world.settled()
+    );
+}
+
+#[test]
 fn a_pending_branch_origin_has_again_is_kept_not_closed() {
     let (world, _end) = World::pending();
     world.bring_origin_back();

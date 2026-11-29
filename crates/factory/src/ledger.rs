@@ -168,13 +168,15 @@ impl Ledger {
     /// `run`th, unless the ledger already holds an end for it, whoever wrote it, or the lead has
     /// been started again since. The check, the write and `settled`, called once the run has its
     /// end, share the lock every append takes, so an event logged in between cannot slip past.
+    /// `settled` is handed where the run stands once it has its end: the end that was kept, which
+    /// is not `event` when the ledger already held one.
     pub fn append_end(
         &self,
         repo: &str,
         slug: &str,
         run: usize,
         event: &Event,
-        settled: impl FnOnce(),
+        settled: impl FnOnce(Standing),
     ) -> io::Result<()> {
         let mut file = self
             .file
@@ -184,10 +186,18 @@ impl Ledger {
         if standing.starts != run {
             return Ok(());
         }
-        if standing.owes {
-            write_line(&mut file, &self.path, event)?;
-        }
-        settled();
+        let kept = if standing.owes {
+            let landed = write_line(&mut file, &self.path, event)?;
+            Standing {
+                owes: false,
+                last_is_end: true,
+                pended: named(&landed, "pending", "branch"),
+                ..standing
+            }
+        } else {
+            standing
+        };
+        settled(kept);
         Ok(())
     }
 
