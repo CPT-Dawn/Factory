@@ -25,6 +25,7 @@
 //! `.jsonl`, which factory-stats would read as a stream). Each run lands one `review` event in the
 //! ledger, with review.sh's fields.
 
+use std::cell::{Cell, RefCell};
 use std::env;
 use std::fs;
 use std::io;
@@ -146,6 +147,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         base_commit: &run.base_commit,
         head: &run.head,
         spec: &run.spec,
+        spec_issue: &run.spec_issue,
         backend: chosen.map_or("", |chosen| chosen.pool.as_str()),
         reviewer: chosen.map_or("", |chosen| config::cli_name(chosen.cli)),
         model: chosen.and_then(|chosen| chosen.model.as_deref()),
@@ -244,6 +246,8 @@ struct Run {
     repo: String,
     head: String,
     spec: String,
+    /// The issue the spec is, as gh is asked for it; empty for a spec file or none.
+    spec_issue: String,
     branch: String,
     files: String,
     tier: Option<Tier>,
@@ -290,8 +294,9 @@ fn review(
     })?;
     run.branch = repo.branch().unwrap_or_default();
     let files = Files::new(paths, &run.repo, &args.label)?;
-    run.follow_up = follow_up(args)?;
-    held(&repo, args, &run.repo, &files.events)?;
+    let followed = follow_up(args)?;
+    held(&repo, args, &run.repo, &files.events, followed.as_ref())?;
+    run.follow_up = followed.map(|(issue, _)| issue).unwrap_or_default();
     let previous = previous_report(args, &files)?;
     let inputs = Inputs::gather(&repo, args, previous.as_deref(), &files)?;
     run.base_commit = inputs.base_commit.clone();
@@ -309,6 +314,11 @@ fn review(
     run.from = inputs.from.clone().unwrap_or_default();
     let spec = inputs.spec.as_ref().map_or("none", |(name, _)| name);
     run.spec = spec.to_owned();
+    run.spec_issue = args
+        .spec
+        .as_deref()
+        .and_then(review::issue_ref)
+        .unwrap_or_default();
     let bundle = inputs.bundle(args, &run.repo, tier).render();
     write(&files.bundle, &bundle)?;
     run.bundle_bytes = u64::try_from(bundle.len()).ok();
@@ -833,11 +843,11 @@ impl Inputs {
     }
 }
 
-/// The follow-up issue the caller named, as gh is asked for it, and its text: an issue ref
-/// gh can view.
-fn follow_up(args: &Args) -> Result<String, Failure> {
+/// The follow-up issue the caller named, as gh is asked for it, and its URL: an issue ref
+/// gh can view; none without `--follow-up`.
+fn follow_up(args: &Args) -> Result<Option<(String, String)>, Failure> {
     let Some(named) = args.follow_up.as_deref() else {
-        return Ok(String::new());
+        return Ok(None);
     };
     let issue = review::issue_ref(named).ok_or_else(|| {
         Failure::usage(format!(
@@ -862,14 +872,20 @@ fn follow_up(args: &Args) -> Result<String, Failure> {
             )));
         }
     }
-    Ok(issue)
+    Ok(Some((issue, url)))
 }
 
 /// Holds the review to what the event ledger says of this repo's reviews: an escalation
 /// needs the lead's `escalation` event, and a new round 1 or a standalone review may not
 /// re-review work a prefix reviewed to its cap. The same work is the same head, or the same
 /// tree reviewed from the same base commit (a commit that changes nothing).
-fn held(repo: &impl Repo, args: &Args, name: &str, events: &Path) -> Result<(), Failure> {
+fn held(
+    repo: &impl Repo,
+    args: &Args,
+    name: &str,
+    events: &Path,
+    follow_up: Option<&(String, String)>,
+) -> Result<(), Failure> {
     // A ledger that is no file (a device) holds no reviews, and reading one may never end.
     let text = match fs::metadata(events).map(|meta| meta.is_file()) {
         Ok(true) => fs::read_to_string(events),
@@ -893,6 +909,8 @@ fn held(repo: &impl Repo, args: &Args, name: &str, events: &Path) -> Result<(), 
         _ => None,
     };
     let mut reviews: Vec<(String, String, String, String)> = Vec::new();
+    // The issues each review was for: its spec's and its follow-up's.
+    let mut issues: Vec<[String; 2]> = Vec::new();
     let mut escalated: Vec<String> = Vec::new();
     for event in text
         .lines()
@@ -909,6 +927,10 @@ fn held(repo: &impl Repo, args: &Args, name: &str, events: &Path) -> Result<(), 
                     let base = field(&event, "base").unwrap_or_default();
                     let base_commit = field(&event, "base_commit").unwrap_or_default();
                     reviews.push((label, base, base_commit, head));
+                    issues.push(
+                        ["spec_issue", "follow_up"]
+                            .map(|key| field(&event, key).unwrap_or_default()),
+                    );
                 }
             }
             Some("escalation") => escalated.extend(field(&event, "prefix")),
@@ -931,20 +953,106 @@ fn held(repo: &impl Repo, args: &Args, name: &str, events: &Path) -> Result<(), 
     let head = repo.commit("HEAD").map_err(git_failed)?.unwrap_or_default();
     let tree = repo.tree("HEAD").map_err(git_failed)?;
     let base = repo.commit(&args.base).map_err(git_failed)?;
-    // The same base is the same commit, however it is spelled; an event older than
-    // `base_commit` has only the name, read as the commit it names now.
-    let same_base = |past: &Past<'_>| match (&base, past.base_commit) {
-        (Some(base), from) if !from.is_empty() => base.starts_with(from),
-        (Some(base), _) => {
-            past.base == args.base || repo.commit(past.base).ok().flatten().as_ref() == Some(base)
+    let patch: RefCell<Option<String>> = RefCell::new(None);
+    // A lookup git fails (a timeout) refuses the review: it cannot tell new work from capped.
+    let lost = Cell::new(false);
+    let lookup = |found: Result<Option<String>, GitError>| {
+        found.map_err(|e| {
+            lost.set(true);
+            e.to_string()
+        })
+    };
+    // The same work is the same head; or the same tree from the same base commit, however the
+    // base is spelled (an event older than `base_commit` has only the name, read as the commit
+    // it names now); or the same patch on any base. A past head or base git no longer has
+    // is other work.
+    let same = |past: &Past<'_>| -> Result<bool, String> {
+        if head.starts_with(past.head) {
+            return Ok(true);
         }
-        (None, _) => past.base == args.base,
+        let Some(base) = &base else {
+            return Ok(false);
+        };
+        let Some(past_head) = lookup(repo.commit(past.head))? else {
+            return Ok(false);
+        };
+        let past_base = match past.base_commit {
+            "" if past.base == args.base => Some(base.clone()),
+            "" => lookup(repo.commit(past.base))?,
+            from => lookup(repo.commit(from))?,
+        };
+        let Some(past_base) = past_base else {
+            return Ok(false);
+        };
+        if past_base == *base && tree.is_some() && lookup(repo.tree(&past_head))? == tree {
+            return Ok(true);
+        }
+        if patch.borrow().is_none() {
+            let current = lookup(repo.patch(base, "HEAD").map(Some))?;
+            *patch.borrow_mut() = current;
+        }
+        let current = patch.borrow();
+        let current = current.as_deref().unwrap_or_default();
+        Ok(!current.is_empty()
+            && lookup(repo.patch(&past_base, &past_head).map(Some))?.as_deref() == Some(current))
     };
-    let same = |past: &Past<'_>| {
-        head.starts_with(past.head)
-            || (same_base(past) && tree.is_some() && repo.tree(past.head).ok().flatten() == tree)
+    let refused = |e: String| {
+        if lost.get() {
+            Failure::precondition(e)
+        } else {
+            Failure::usage(e)
+        }
     };
-    review::hold(&args.label, &args.asked(), &history, same).map_err(Failure::usage)
+    review::hold(&args.label, &args.asked(), &history, |past| same(past)).map_err(refused)?;
+    // A follow-up is a new issue: never the ticket a capped prefix reviewed this work for.
+    let Some((_, url)) = follow_up else {
+        return Ok(());
+    };
+    let named = args.follow_up.as_deref().unwrap_or_default();
+    // A prefix's rounds share its issue, which round 1 alone may name as the follow-up.
+    let issues_of = |prefix: &str| -> Vec<&str> {
+        let mut found: Vec<&str> = Vec::new();
+        for (past, refs) in history.reviews.iter().zip(&issues) {
+            if Place::of(past.label).prefix() == Some(prefix) {
+                for issue in refs.iter().filter(|issue| !issue.is_empty()) {
+                    if !found.contains(&issue.as_str()) {
+                        found.push(issue);
+                    }
+                }
+            }
+        }
+        found
+    };
+    let mut checked: Vec<&str> = Vec::new();
+    for past in &history.reviews {
+        let Some(prefix) = Place::of(past.label).prefix() else {
+            continue;
+        };
+        let unchecked: Vec<&str> = issues_of(prefix)
+            .into_iter()
+            .filter(|issue| !checked.contains(issue))
+            .collect();
+        if unchecked.is_empty() || !history.capped(prefix) || !same(past).map_err(refused)? {
+            continue;
+        }
+        for issue in unchecked {
+            checked.push(issue);
+            let Some(asked) = review::issue_ref(issue) else {
+                continue;
+            };
+            let past_url = Gh.url(&asked).map_err(|e| {
+                Failure::usage(format!(
+                    "could not fetch {issue}, the issue {prefix} reviewed, with gh: {e}; check gh auth status, then run the review again"
+                ))
+            })?;
+            if past_url == *url {
+                return Err(Failure::usage(format!(
+                    "--follow-up names the new issue filed for what is still open, not the ticket {prefix} reviewed ({named})"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The report a fix round continues: the caller's, else, for round N > 1 and the light review,
