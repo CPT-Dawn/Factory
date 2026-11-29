@@ -28,6 +28,7 @@ fn run(name: &str, status: &str, conclusion: Option<&str>) -> CheckRun {
         conclusion: conclusion.map(str::to_owned),
         url: String::new(),
         app: Some("github-actions".to_owned()),
+        suite: None,
     }
 }
 
@@ -419,6 +420,7 @@ fn a_head_with_an_unfinished_workflow_run_is_pending_unless_a_check_failed_alrea
         id: 7,
         name: "check".to_owned(),
         status: "queued".to_owned(),
+        suite: Some(70),
     }];
     let cases = [
         (

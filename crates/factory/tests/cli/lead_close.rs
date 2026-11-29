@@ -3,7 +3,6 @@
 //! reaches that git through a fake that records each call and lets a test interfere with it.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use rustix::process::Signal;
@@ -11,7 +10,9 @@ use serde_json::{Value, json};
 
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
-use crate::support::{COMMITTER, Sandbox, daemon_gone, kill_group, run, stop_daemon};
+use crate::support::{
+    COMMITTER, Sandbox, daemon_gone, kill_group, run, stop_daemon, write_executable,
+};
 
 const BRANCH: &str = "factory/cart";
 
@@ -25,7 +26,7 @@ enum At {
 
 const WORKTREE_REMOVE: At = At::Git("worktree remove");
 const PUSH: At = At::Git("push --quiet");
-const UPDATE_REF: At = At::Git("update-ref -d");
+const UPDATE_REF: At = At::Git("update-ref --stdin");
 
 /// A working lead `cart`, spawned from a repo whose `origin` has its `main`.
 struct World {
@@ -136,7 +137,7 @@ impl World {
                 ["clean" | "push", ..]
                     | ["worktree", "remove", ..]
                     | ["branch", .., "-D", _]
-                    | ["update-ref", "-d", ..]
+                    | ["update-ref", "-d" | "--stdin", ..]
                     | ["config", "--remove-section", ..]
             )
         };
@@ -149,9 +150,14 @@ impl World {
 
     /// Writes `[lead] close_merged = false` to the config.
     fn switch_closing_off(&self) {
+        self.lead_config("close_merged = false");
+    }
+
+    /// Writes the config's `[lead]` table, `lines` its body.
+    fn lead_config(&self, lines: &str) {
         let config = self.sandbox.path("config/factory");
         fs::create_dir_all(&config).expect("create the factory config dir");
-        fs::write(config.join("config.toml"), "[lead]\nclose_merged = false\n")
+        fs::write(config.join("config.toml"), format!("[lead]\n{lines}\n"))
             .expect("write the factory config");
     }
 
@@ -167,6 +173,11 @@ impl World {
     /// after that is made if `made`, and with it never made if not. Returns once the daemon is
     /// gone; later calls go through as usual.
     fn finish_and_kill(&self, at: At, made: bool) {
+        self.finish_and_kill_after(at, made, "");
+    }
+
+    /// As [`World::finish_and_kill`], with `before` run first at a git call that kills it.
+    fn finish_and_kill_after(&self, at: At, made: bool, before: &str) {
         let pid = self.sandbox.path("run/factory/daemon.pid");
         let killed = self.sandbox.path("killed");
         match at {
@@ -182,7 +193,7 @@ impl World {
                 let first = if made { "/usr/bin/git \"$@\"\n" } else { "" };
                 self.git_does(&format!(
                     "if [ \"$1 $2\" = '{call}' ] && [ ! -e '{killed}' ]; then\n\
-                     {first}cp '{pid}' '{killed}'\nkill -9 \"$(cat '{pid}')\"\nexit 1\nfi",
+                     {before}\n{first}cp '{pid}' '{killed}'\nkill -9 \"$(cat '{pid}')\"\nexit 1\nfi",
                     pid = pid.display(),
                     killed = killed.display(),
                 ));
@@ -305,6 +316,26 @@ impl World {
         assert_eq!(listed.code, 0, "{listed:?}");
     }
 
+    /// As [`World::restart`], and returns once the new daemon's first look at the pending
+    /// branches is over: the line its log has of it.
+    fn restart_and_look(&self) -> String {
+        self.restart();
+        let log = self.sandbox.path("run/factory/daemon.log");
+        let looked = || {
+            fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .find(|line| line.starts_with("factory: asked after the pending branches: "))
+                .map(str::to_owned)
+        };
+        assert!(
+            poll_until(|| looked().is_some()),
+            "the daemon never looked: {:?}",
+            fs::read_to_string(&log)
+        );
+        looked().unwrap_or_default()
+    }
+
     /// Asserts the lead ended with nothing closed.
     fn assert_all_kept(&self, end: &Value) {
         assert_eq!(end.get("closed"), None, "{end}");
@@ -336,6 +367,40 @@ fn a_finished_lead_whose_pull_request_merged_closes_itself() {
 }
 
 #[test]
+fn a_close_leaves_the_transcript_and_the_stats_as_they_were() {
+    let world = World::merged();
+    // Claude keeps the lead's transcript under its projects folder, named for the worktree.
+    let projects = world.sandbox.path("home/.claude/projects");
+    let folder = world
+        .worktree
+        .display()
+        .to_string()
+        .replace(['/', '.'], "-");
+    let transcript = projects.join(folder).join("session.jsonl");
+    fs::create_dir_all(transcript.parent().expect("a folder")).expect("create the projects folder");
+    fs::write(&transcript, "{\"type\":\"user\"}\n").expect("write the transcript");
+    let before = world.sandbox.ledger_lines();
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert_eq!(
+        fs::read_to_string(&transcript).expect("the transcript stays"),
+        "{\"type\":\"user\"}\n"
+    );
+    let after = world.sandbox.ledger_lines();
+    assert_eq!(
+        after[..before.len()],
+        before[..],
+        "the ledger was rewritten"
+    );
+    assert_eq!(
+        fs::read_to_string(world.report()).expect("the report stays"),
+        "done\n"
+    );
+}
+
+#[test]
 fn each_removal_is_one_git_refuses_once_what_was_judged_has_changed() {
     let world = World::new();
     let head = world.work("b.txt");
@@ -352,12 +417,14 @@ fn each_removal_is_one_git_refuses_once_what_was_judged_has_changed() {
     let lease = format!("--force-with-lease={name}:{head}");
     let gone = format!(":{name}");
     let section = format!("branch.{BRANCH}");
+    let kept = format!("refs/factory/deleted/{BRANCH}");
     assert_eq!(
         world.removals(),
         [
             vec!["worktree", "remove", &worktree],
             vec!["push", "--quiet", &lease, "origin", &gone],
-            vec!["update-ref", "-d", &name, &head],
+            vec!["update-ref", "--stdin"],
+            vec!["update-ref", "-d", &kept, &head],
             vec!["config", "--remove-section", &section],
         ]
     );
@@ -405,6 +472,139 @@ fn a_branch_checked_out_while_origins_is_deleted_stays_here() {
     ));
 
     let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert!(world.local_branch(), "the local branch is gone");
+}
+
+#[test]
+fn a_branch_checked_out_as_its_ref_is_deleted_here_stays() {
+    let world = World::merged();
+    let tip = world
+        .sandbox
+        .git(&world.repo, &["rev-parse", BRANCH])
+        .trim()
+        .to_owned();
+    // Checked out after the last listing of the worktrees, just before the ref goes.
+    let other = world.sandbox.path("other");
+    world.git_does(&format!(
+        "if [ \"$1 $2\" = 'update-ref --stdin' ] && [ ! -e '{other}' ]; then\n\
+         /usr/bin/git worktree add --quiet '{other}' {BRANCH}\nfi",
+        other = other.display()
+    ));
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert!(world.local_branch(), "the local branch is gone");
+    let now = world.sandbox.git(&world.repo, &["rev-parse", BRANCH]);
+    assert_eq!(now.trim(), tip);
+    let status = world.sandbox.git(&other, &["status", "--porcelain"]);
+    assert_eq!(
+        status, "",
+        "the worktree that checked it out lost its branch"
+    );
+}
+
+#[test]
+fn a_branch_checked_out_as_a_killed_daemon_deletes_its_ref_stays() {
+    let world = World::merged();
+    let other = world.sandbox.path("other");
+    let checkout = format!(
+        "/usr/bin/git worktree add --quiet '{}' {BRANCH}",
+        other.display()
+    );
+    // The daemon is killed once git has its answer, whatever it was told.
+    world.finish_and_kill_after(UPDATE_REF, true, &checkout);
+    world.switch_closing_off();
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert!(world.local_branch(), "the local branch is gone");
+    let status = world.sandbox.git(&other, &["status", "--porcelain"]);
+    assert_eq!(
+        status, "",
+        "the worktree that checked it out lost its branch"
+    );
+}
+
+#[test]
+fn a_branch_checked_out_after_its_deletion_is_committed_comes_back_though_the_daemon_is_killed() {
+    let world = World::merged();
+    let tip = world
+        .sandbox
+        .git(&world.repo, &["rev-parse", BRANCH])
+        .trim()
+        .to_owned();
+    let other = world.sandbox.path("other");
+    let path = other.display().to_string();
+    world.sandbox.git(
+        &world.repo,
+        &["worktree", "add", "-q", "--detach", &path, "main"],
+    );
+    // Pointed at the branch once git has deleted it, before the daemon can look again.
+    let checkout = format!(
+        "/usr/bin/git \"$@\"\n/usr/bin/git -C '{path}' symbolic-ref HEAD refs/heads/{BRANCH}"
+    );
+    world.finish_and_kill_after(UPDATE_REF, false, &checkout);
+    world.switch_closing_off();
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    let now = world.sandbox.git(&world.repo, &["rev-parse", BRANCH]);
+    assert_eq!(now.trim(), tip);
+    let on = world.sandbox.git(&other, &["rev-parse", "HEAD"]);
+    assert_eq!(on.trim(), tip);
+    let kept = world
+        .sandbox
+        .git(&world.repo, &["for-each-ref", "refs/factory/"]);
+    assert_eq!(kept, "", "the kept tip stayed");
+}
+
+#[test]
+fn a_hook_that_leaves_a_child_holding_gits_stderr_does_not_hold_up_the_close() {
+    let world = World::merged();
+    let hook = world.repo.join(".git/hooks/reference-transaction");
+    write_executable(
+        &hook,
+        "#!/bin/sh
+if [ \"$1\" = prepared ] && grep -q ' refs/heads/factory/cart$'; then\n\
+         sleep 300 &\nfi\nexit 0\n",
+    );
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+}
+
+#[test]
+fn a_normal_close_keeps_no_tip_of_the_branch() {
+    let world = World::merged();
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    let kept = world
+        .sandbox
+        .git(&world.repo, &["for-each-ref", "refs/factory/"]);
+    assert_eq!(kept, "", "the kept tip stayed");
+}
+
+#[test]
+fn a_branch_checked_out_before_its_deletion_is_told_stays_though_the_daemon_is_killed() {
+    let world = World::merged();
+    let other = world.sandbox.path("other");
+    let checkout = format!(
+        "/usr/bin/git worktree add --quiet '{}' {BRANCH}",
+        other.display()
+    );
+    // Killed before git is given the deletion at all.
+    world.finish_and_kill_after(UPDATE_REF, false, &checkout);
+    world.switch_closing_off();
+
+    let end = world.restart_and_end();
 
     assert_eq!(end["closed"], "workspace,worktree", "{end}");
     assert!(world.local_branch(), "the local branch is gone");
@@ -507,7 +707,8 @@ fn a_branch_pending_while_origin_is_out_of_reach_settles_once_origin_answers() {
     let (world, end) = World::pending();
     assert_eq!(end["closed"], "workspace,worktree", "{end}");
     assert_eq!(end["pending"], "branch", "{end}");
-    world.restart();
+    let looked = world.restart_and_look();
+    assert!(looked.contains("0 settled, 1 still pending"), "{looked}");
     assert_eq!(world.settled(), [] as [Value; 0], "origin was still away");
 
     world.bring_origin_back();
@@ -524,9 +725,84 @@ fn a_branch_pending_while_origin_is_out_of_reach_settles_once_origin_answers() {
     assert_eq!(settled[0]["closed"], "branch", "{settled:?}");
     assert_eq!(settled[0].get("kept"), None, "{settled:?}");
     // The lead's own end is not rewritten, and a later daemon has nothing left to settle.
-    world.restart();
+    let looked = world.restart_and_look();
+    assert!(looked.contains("0 settled, 0 still pending"), "{looked}");
     assert_eq!(world.settled().len(), 1, "settled twice");
     assert_eq!(world.end()["pending"], "branch");
+}
+
+#[test]
+fn a_pending_branch_is_asked_after_again_while_the_daemon_runs() {
+    let (world, _end) = World::pending();
+    world.lead_config("close_merged = false\nsettle_every = \"1s\"");
+    let looked = world.restart_and_look();
+    assert!(looked.contains("1 still pending"), "{looked}");
+
+    world.bring_origin_back();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    assert_eq!(
+        world.settled()[0]["closed"],
+        "branch",
+        "{:?}",
+        world.settled()
+    );
+}
+
+#[test]
+fn a_hanging_ask_of_origin_is_given_up_and_asked_again() {
+    let (world, _end) = World::pending();
+    world.bring_origin_back();
+    world.lead_config("close_merged = false\nsettle_every = \"1s\"");
+    let hung = world.sandbox.path("hung");
+    world.git_does(&format!(
+        "if [ \"$1\" = ls-remote ] && [ ! -e '{hung}' ]; then\n: > '{hung}'\nsleep 120\nfi",
+        hung = hung.display(),
+    ));
+
+    world.restart();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    assert!(hung.exists(), "the first ask did not hang");
+    assert_eq!(
+        world.settled()[0]["closed"],
+        "branch",
+        "{:?}",
+        world.settled()
+    );
+}
+
+#[test]
+fn a_respawn_under_the_same_name_leaves_its_predecessors_pending_branch_to_be_settled() {
+    let (world, end) = World::pending();
+    assert_eq!(end["pending"], "branch", "{end}");
+    let again = world
+        .sandbox
+        .factory_in(&world.repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(again.code, 0, "{again:?}");
+
+    world.bring_origin_back();
+    world.restart_and_look();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    // The first run's: its branch's name is the respawn's now, which it is not told to delete.
+    assert_eq!(settled[0]["run"], "1", "{settled:?}");
+    assert_eq!(settled[0]["kept"], "branch", "{settled:?}");
+    let why = settled[0]["why"].as_str().unwrap_or_default();
+    assert!(why.contains("later run"), "{settled:?}");
+    assert!(!why.contains("delete"), "{settled:?}");
+    assert!(world.local_branch(), "the respawn lost its branch");
 }
 
 #[test]
@@ -601,6 +877,29 @@ fn a_pending_end_logged_while_the_daemon_closes_is_the_one_the_database_follows(
         "{:?}",
         world.settled()
     );
+}
+
+#[test]
+fn a_pending_branch_is_closed_on_one_look_at_its_ref_here() {
+    let (world, _end) = World::pending();
+    world.bring_origin_back();
+    // A second look at the ref here fails: the one look the settlement takes reads it gone.
+    let looked = world.sandbox.path("looked");
+    world.git_does(&format!(
+        "case \"$*\" in *rev-parse*refs/heads/{BRANCH}*)\n\
+         if [ -e '{looked}' ]; then exit 128; fi\n: > '{looked}';; esac",
+        looked = looked.display(),
+    ));
+
+    world.restart();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled[0]["closed"], "branch", "{settled:?}");
+    assert_eq!(settled[0].get("kept"), None, "{settled:?}");
 }
 
 #[test]
@@ -1062,6 +1361,89 @@ fn a_worktree_with_a_nested_repository_is_kept_whole() {
 }
 
 #[test]
+fn a_repository_nested_in_an_ignored_folder_keeps_the_worktree_and_both_branches() {
+    let world = World::new();
+    fs::write(world.worktree.join(".gitignore"), "build/\n").expect("write the ignore file");
+    world.sandbox.git(&world.worktree, &["add", ".gitignore"]);
+    world.sandbox.git(
+        &world.worktree,
+        &["commit", "-q", "-m", "chore: ignore build"],
+    );
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    let nested = world.worktree.join("build/deps/tool");
+    fs::create_dir_all(&nested).expect("create the nested folder");
+    world.sandbox.git(&nested, &["init", "-q"]);
+    fs::write(nested.join("note.txt"), "mine\n").expect("write in the nested repository");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace", "{end}");
+    assert_eq!(end["kept"], "worktree", "{end}");
+    let why = end["why"].as_str().expect("a reason");
+    assert!(why.contains("repository"), "{end}");
+    assert!(why.contains("build/deps/tool"), "{end}");
+    assert!(
+        !why.contains(&world.worktree.display().to_string()),
+        "{end}"
+    );
+    let status = world.sandbox.git(&nested, &["status", "--porcelain"]);
+    assert_eq!(status, "?? note.txt\n");
+    assert!(world.worktree_there(), "the worktree is gone");
+    assert!(world.local_branch(), "the local branch is gone");
+    assert!(world.origin_branch(), "origin lost the branch");
+}
+
+#[test]
+fn a_bare_repository_in_an_ignored_folder_keeps_the_worktree() {
+    let world = World::new();
+    fs::write(world.worktree.join(".gitignore"), "build/\n").expect("write the ignore file");
+    world.sandbox.git(&world.worktree, &["add", ".gitignore"]);
+    world.sandbox.git(
+        &world.worktree,
+        &["commit", "-q", "-m", "chore: ignore build"],
+    );
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    let bare = world.worktree.join("build/cache.git");
+    fs::create_dir_all(&bare).expect("create the bare folder");
+    world.sandbox.git(&bare, &["init", "-q", "--bare"]);
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace", "{end}");
+    assert_eq!(end["kept"], "worktree", "{end}");
+    let why = end["why"].as_str().expect("a reason");
+    assert!(why.contains("build/cache.git"), "{end}");
+    let bare_still = world
+        .sandbox
+        .git(&bare, &["rev-parse", "--is-bare-repository"]);
+    assert_eq!(bare_still.trim(), "true");
+    assert!(world.local_branch(), "the local branch is gone");
+}
+
+#[test]
+fn ignored_files_without_a_repository_go_with_the_worktree() {
+    let world = World::new();
+    fs::write(world.worktree.join(".gitignore"), "build/\n").expect("write the ignore file");
+    world.sandbox.git(&world.worktree, &["add", ".gitignore"]);
+    world.sandbox.git(
+        &world.worktree,
+        &["commit", "-q", "-m", "chore: ignore build"],
+    );
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    let output = world.worktree.join("build/out");
+    fs::create_dir_all(&output).expect("create the build folder");
+    fs::write(output.join("app"), "binary\n").expect("write the build output");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert!(!world.worktree_there(), "the worktree stayed");
+}
+
+#[test]
 fn a_worktree_moved_off_the_leads_branch_is_kept() {
     let world = World::new();
     let head = world.work("b.txt");
@@ -1084,8 +1466,7 @@ fn a_branch_origin_refuses_to_delete_stays_here_too() {
     world.pulls(&[("MERGED", "main", &head)]);
     let hook = world.origin.join("hooks/pre-receive");
     fs::create_dir_all(world.origin.join("hooks")).expect("create the hooks dir");
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("write the hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make it executable");
+    write_executable(&hook, "#!/bin/sh\nexit 1\n");
 
     let end = world.finish();
 

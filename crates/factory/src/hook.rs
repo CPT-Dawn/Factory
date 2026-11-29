@@ -49,14 +49,11 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
         HookCommand::PreTool => match hook::pre_tool(&input, escape_set()) {
             PreTool::Allow => None,
             PreTool::Block(reason) => Some(deny(&reason)),
-            PreTool::Hint(line) => Some(json!({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse",
-                "additionalContext": line,
-            }})),
-            PreTool::Check(actions) => {
+            PreTool::Hint(line) => Some(hint(&line)),
+            PreTool::Check(actions, line) => {
                 // A config that can't be read refuses the call: a leak must not slip by on a typo.
                 match leak(&input, &actions) {
-                    Ok(None) => None,
+                    Ok(None) => line.as_deref().map(hint),
                     Ok(Some(reason)) => Some(deny(&reason)),
                     // A call the hook cannot place is blocked outright, with the line that says why.
                     Err(failure) if failure.exit == Exit::Usage => return Err(failure),
@@ -117,6 +114,14 @@ fn sent_back_mark(input: &Value) -> Option<PathBuf> {
     }
     let name: String = key.bytes().map(|b| format!("{b:02x}")).collect();
     Some(paths::runtime_dir()?.join("sent-back").join(name))
+}
+
+/// A line of context for the model beside a call that runs.
+fn hint(line: &str) -> Value {
+    json!({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "additionalContext": line,
+    }})
 }
 
 fn deny(reason: &str) -> Value {

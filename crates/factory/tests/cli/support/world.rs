@@ -6,6 +6,7 @@
 //! are active and the operations that are broken. Steps like `plug` and `break` change that
 //! state between two devlab calls.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -99,7 +100,8 @@ impl World {
     ///   settles: between the grant and the prep,
     /// - `container <name>`: docker runs it, as a stack started outside devlab is run,
     /// - `break <operation>` / `mend <operation>`: `supabase start`, `supabase stop` or `systemd-run` fails,
-    ///   or works again.
+    ///   or works again; a broken `systemctl is-active` dies by SIGTERM before it answers, and with
+    ///   a broken `systemctl bus` it fails to reach the user's bus (exit 1).
     pub fn apply(&self, step: &str) -> Result<(), String> {
         let words: Vec<&str> = step.split_whitespace().collect();
         match words.as_slice() {
@@ -145,9 +147,12 @@ impl World {
 
     /// Waits until every `adb track-devices -l` that runs on the world has streamed its device
     /// list as it is now, so that a call after a plug or unplug finds the daemon's tracker up
-    /// to date. Each stream writes the list it streamed last to `tracked.<pid>`. The list is
-    /// read again on each look: a fake the daemon runs may change it meanwhile.
+    /// to date. Each stream writes how many times it has polled to `polled.<pid>` (0 before its
+    /// first frame) and the list it streamed last to `tracked.<pid>`: a stream has shown a
+    /// change made before this call once it has polled twice since, and its list is the world's. The list is read again
+    /// on each look: a fake the daemon runs may change it meanwhile.
     pub fn settle_trackers(&self) {
+        let began = self.polls();
         let settled = poll_until(|| {
             let devices = fs::read_to_string(self.dir.join("devices")).unwrap_or_default();
             let devices = devices.trim_end_matches('\n');
@@ -156,11 +161,13 @@ impl World {
             };
             entries.flatten().all(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let Some(pid) = name.strip_prefix("tracked.") else {
+                let Some(pid) = name.strip_prefix("polled.") else {
                     return true;
                 };
                 !process_runs(pid)
-                    || fs::read_to_string(entry.path()).is_ok_and(|shown| shown == devices)
+                    || (self.polled_twice_since(pid, &began)
+                        && fs::read_to_string(self.dir.join(format!("tracked.{pid}")))
+                            .is_ok_and(|shown| shown == devices))
             })
         });
         if !settled {
@@ -170,8 +177,9 @@ impl World {
                 .flatten()
                 .filter_map(|entry| {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    let pid = name.strip_prefix("tracked.")?.to_owned();
-                    let shown = fs::read_to_string(entry.path()).unwrap_or_default();
+                    let pid = name.strip_prefix("polled.")?.to_owned();
+                    let shown = fs::read_to_string(self.dir.join(format!("tracked.{pid}")))
+                        .unwrap_or_default();
                     Some(format!("{pid} (runs: {}): {shown:?}", process_runs(&pid)))
                 })
                 .collect();
@@ -190,7 +198,7 @@ impl World {
                 .flatten()
                 .filter_map(|e| {
                     let name = e.file_name().to_string_lossy().into_owned();
-                    name.strip_prefix("tracked.").map(str::to_owned)
+                    name.strip_prefix("polled.").map(str::to_owned)
                 })
                 .filter(|pid| process_runs(pid))
                 .collect()
@@ -207,16 +215,60 @@ impl World {
             "adb track-devices {ended:?} would not end"
         );
         meanwhile();
+        let began = self.polls();
         let devices = self.read("devices");
         let devices = devices.trim_end_matches('\n');
         assert!(
             poll_until(|| streams().iter().any(|pid| {
                 !ended.contains(pid)
+                    && self.polled_twice_since(pid, &began)
                     && fs::read_to_string(self.dir.join(format!("tracked.{pid}")))
                         .is_ok_and(|shown| shown == devices)
             })),
             "the daemon never streamed the world's devices again"
         );
+    }
+
+    /// How many times the longest-waiting stop (`adb emu kill`, `systemctl stop`, a yank) has
+    /// looked at the streams and found one that has not shown the world yet; 0 while none waits.
+    pub fn stop_looks(&self) -> u64 {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("stop-looks.")
+            })
+            .filter_map(|entry| fs::read_to_string(entry.path()).ok()?.trim().parse().ok())
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// How many times each `adb track-devices -l` on the world has polled, by pid.
+    fn polls(&self) -> HashMap<String, u64> {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let pid = name.strip_prefix("polled.")?.to_owned();
+                let polls = fs::read_to_string(entry.path()).ok()?.trim().parse().ok()?;
+                Some((pid, polls))
+            })
+            .collect()
+    }
+
+    /// Whether stream `pid` has polled twice since `began` was taken (one that had not polled
+    /// yet, twice at all), so that it has read the world after any change made before.
+    fn polled_twice_since(&self, pid: &str, began: &HashMap<String, u64>) -> bool {
+        let from = began.get(pid).copied().unwrap_or(0);
+        self.polls()
+            .get(pid)
+            .is_some_and(|polls| *polls >= from + 2)
     }
 
     /// A worktree named `name` under the sandbox, made on first use. One whose name starts
@@ -246,6 +298,32 @@ impl World {
             child: spawn_quiet(cmd),
             out,
         }
+    }
+
+    /// Starts `adb track-devices -l` on the world, as the daemon's stream runs, which notes the
+    /// list it streamed last for [`World::streamed`].
+    pub fn track_devices_long(&self, sandbox: &Sandbox) -> Tracking {
+        let out = self.dir.join("track-devices-l.out");
+        let mut cmd = sandbox.command("adb", &["track-devices", "-l"]);
+        cmd.stdout(fs::File::create(&out).expect("create the stream file"));
+        Tracking {
+            child: spawn_quiet(cmd),
+            out,
+        }
+    }
+
+    /// The device list each running `adb track-devices -l` streamed last.
+    pub fn streamed(&self) -> Vec<String> {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let pid = name.strip_prefix("tracked.")?;
+                process_runs(pid).then(|| fs::read_to_string(entry.path()).unwrap_or_default())
+            })
+            .collect()
     }
 
     fn append(&self, file: &str, line: &str) {
@@ -280,6 +358,34 @@ pub struct Tracking {
 }
 
 impl Tracking {
+    /// The device list of the last whole frame the stream has written: what a reader of the
+    /// stream knows now.
+    pub fn last_frame(&self) -> String {
+        let text = fs::read_to_string(&self.out).unwrap_or_default();
+        let (mut rest, mut last) = (text.as_str(), String::new());
+        while let Some(len) = rest
+            .get(..4)
+            .and_then(|n| usize::from_str_radix(n, 16).ok())
+        {
+            let Some(body) = rest.get(4..4 + len) else {
+                break;
+            };
+            last = body.to_owned();
+            rest = &rest[4 + len..];
+        }
+        last
+    }
+
+    /// Stops the stream where it is (SIGSTOP to its process group) until [`Tracking::thaw`].
+    pub fn freeze(&self) {
+        kill_group(self.child.id(), Signal::STOP);
+    }
+
+    /// Lets a frozen stream go on.
+    pub fn thaw(&self) {
+        kill_group(self.child.id(), Signal::CONT);
+    }
+
     /// Waits until the stream has shown exactly `frames`, failing the test after [`DEADLINE`].
     pub fn wait_for(&self, frames: &str) {
         let shown = wait_until(&self.out, |text| text == frames);

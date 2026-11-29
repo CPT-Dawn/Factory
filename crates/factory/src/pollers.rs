@@ -28,7 +28,7 @@ use factory_adapters::gh::{Fetched, Gh, Heard, Listener, PullRequests};
 use factory_core::ci::{self, Branch, CheckRun, PullRequest, Tally, Verdict, Watched, WorkflowRun};
 use factory_core::duration;
 use factory_core::exit::Exit;
-use tokio::sync::watch;
+use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -47,9 +47,14 @@ pub struct Pollers<G: PullRequests = Gh> {
     gh: Arc<G>,
     paths: Paths,
     running: Mutex<HashMap<Watched, Weak<Poller>>>,
-    /// The pull request or branch a wait last joined a poller on, for the CI watcher it wakes.
-    watched: watch::Sender<Option<Watched>>,
+    /// Each pull request or branch a wait joins a poller on, for the CI watcher it wakes:
+    /// every one of them, however many arrive while the watcher reads.
+    watched: broadcast::Sender<Watched>,
 }
+
+/// How many waits the CI watcher hears of between two looks before it loses which repos they
+/// named, and wakes them all.
+const HEARD: usize = 64;
 
 /// One pull request's poller; it stops when the last wait holding it drops it.
 struct Poller {
@@ -67,7 +72,11 @@ impl Drop for Poller {
 #[derive(Clone, Debug)]
 enum Seen {
     Nothing,
-    Pending { pending: usize },
+    Pending {
+        pending: usize,
+    },
+    /// A workflow run waits between jobs: no check runs, though the head has checks.
+    Between,
     Finished(Arc<WaitCiResult>),
     Broken(String),
 }
@@ -84,12 +93,12 @@ impl<G: PullRequests> Pollers<G> {
             gh: Arc::new(gh),
             paths,
             running: Mutex::new(HashMap::new()),
-            watched: watch::Sender::new(None),
+            watched: broadcast::channel(HEARD).0,
         }
     }
 
     /// Hears each pull request or branch a wait starts watching.
-    pub fn watched(&self) -> watch::Receiver<Option<Watched>> {
+    pub fn watched(&self) -> broadcast::Receiver<Watched> {
         self.watched.subscribe()
     }
 
@@ -108,7 +117,8 @@ impl<G: PullRequests> Pollers<G> {
             (None, Some(name)) => Watched::Branch(self.branch(name, cwd).await?),
             (None, None) => Watched::Pull(self.pull(pr, cwd).await?),
         };
-        self.watched.send_replace(Some(pr.clone()));
+        // None hears it while no repo is watched.
+        let _ = self.watched.send(pr.clone());
         let mut running = self
             .running
             .lock()
@@ -177,7 +187,7 @@ impl Watch {
             match now {
                 Seen::Finished(answer) => return Ok((*answer).clone()),
                 Seen::Broken(why) => return Err(Failure::precondition(why)),
-                Seen::Nothing | Seen::Pending { .. } => {}
+                Seen::Nothing | Seen::Pending { .. } | Seen::Between => {}
             }
             tokio::select! {
                 changed = seen.changed() => {
@@ -202,6 +212,9 @@ fn still(pr: &Watched, seen: &Seen, limit: Duration) -> String {
         Seen::Pending { pending: 0 } => {
             format!("{pr} has no checks after {after}; wait again, or see whether CI runs on it")
         }
+        Seen::Between => format!(
+            "{pr} has 0 checks running after {after}, a workflow run between jobs; wait again"
+        ),
         Seen::Pending { pending: 1 } => {
             format!("{pr} still has 1 check running after {after}; wait again")
         }
@@ -465,11 +478,13 @@ impl<G: PullRequests> Reader<G> {
             .map_or(&[][..], |cached| cached.value.as_slice());
         let seen = match ci::head_verdict(&all, workflows) {
             Verdict::Pending { pending } => Seen::Pending { pending },
+            Verdict::Between => Seen::Between,
             Verdict::Finished(tally) => {
-                let finished = self.finished(&sha, &tally)?;
+                let report = (tally.exit() != Exit::Ok).then(|| self.failures(&sha, &tally));
                 // A branch can move on while its checks and logs are read: a verdict is the
-                // latest head's, so the head is read again last, just before the verdict is
-                // published, and a head that moved is polled again instead.
+                // latest head's, so the head is read again last, just before the verdict and
+                // its failures' file are published, and a head that moved is polled again
+                // instead, leaving no file behind.
                 if let Some(moved) = self.moved(cache.head.as_ref())? {
                     let cache = Cache {
                         head: Some(moved),
@@ -479,7 +494,7 @@ impl<G: PullRequests> Reader<G> {
                     };
                     return Ok((cache, None));
                 }
-                Seen::Finished(Arc::new(finished))
+                Seen::Finished(Arc::new(self.finished(&sha, &tally, report)?))
             }
         };
         Ok((cache, Some(seen)))
@@ -497,13 +512,17 @@ impl<G: PullRequests> Reader<G> {
         Ok(head.filter(|head| read.is_none_or(|read| read.value != head.value)))
     }
 
-    /// The answer for a head whose checks all finished, writing the failures' file.
-    fn finished(&self, head: &str, tally: &Tally) -> Result<WaitCiResult, String> {
-        let file = if tally.exit() == Exit::Ok {
-            None
-        } else {
-            Some(self.write_failures(head, tally)?)
-        };
+    /// The answer for a head whose checks all finished, writing `report`, its failures, to
+    /// their file when there are any.
+    fn finished(
+        &self,
+        head: &str,
+        tally: &Tally,
+        report: Option<String>,
+    ) -> Result<WaitCiResult, String> {
+        let file = report
+            .map(|text| self.write_failures(head, &text))
+            .transpose()?;
         let names = |runs: &[CheckRun]| runs.iter().map(|run| run.name.clone()).collect();
         Ok(WaitCiResult {
             pr: self.pr.to_string(),
@@ -518,11 +537,23 @@ impl<G: PullRequests> Reader<G> {
         })
     }
 
-    /// Writes each failed and cancelled run's URL, and the log tail of each job that ran, to
+    /// Writes `text`, the [`Reader::failures`] of `head`, to
     /// `<state>/ci/<host>/<owner>/<repo>/<number or branch>-<head>.md`,
     /// readable by its owner only: the logs can be a private repo's.
-    fn write_failures(&self, head: &str, tally: &Tally) -> Result<PathBuf, String> {
+    fn write_failures(&self, head: &str, text: &str) -> Result<PathBuf, String> {
         let path = self.paths.ci_failures(&self.pr, head);
+        private::write(&path, text).map_err(|e| {
+            format!(
+                "cannot write {}: {e}; check the disk and FACTORY_STATE",
+                path.display()
+            )
+        })?;
+        Ok(path)
+    }
+
+    /// The failures' file of `head`: each failed or cancelled check, its URL and its log's
+    /// tail.
+    fn failures(&self, head: &str, tally: &Tally) -> String {
         let mut text = format!(
             "# {} at {}: {} failed",
             self.pr,
@@ -563,13 +594,7 @@ impl<G: PullRequests> Reader<G> {
                 None => text.push_str("No log here: a commit status keeps it at the URL.\n"),
             }
         }
-        private::write(&path, &text).map_err(|e| {
-            format!(
-                "cannot write {}: {e}; check the disk and FACTORY_STATE",
-                path.display()
-            )
-        })?;
-        Ok(path)
+        text
     }
 }
 

@@ -135,6 +135,15 @@ impl Paths {
         self.config.join("config.toml")
     }
 
+    /// The pane's last lines of the lead `name`, as the last wait that found it blocked or
+    /// asking read them.
+    pub fn lead_screen(&self, name: &str) -> PathBuf {
+        self.state
+            .join("leads")
+            .join("screens")
+            .join(format!("{name}.txt"))
+    }
+
     /// The final report of the lead `slug` working in `repo`, as lead.sh names it.
     pub fn lead_report(&self, repo: &str, slug: &str) -> PathBuf {
         self.state

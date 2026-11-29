@@ -311,6 +311,25 @@ fn checks_still_running_at_the_timeout_exit_124_with_nothing_on_stdout() {
 }
 
 #[test]
+fn a_branch_wait_whose_checks_still_run_at_the_timeout_exits_124_with_nothing_on_stdout() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.main_checks(&[(801, "ci", "in_progress", None)]);
+
+    let out = sandbox.factory(&["wait", "ci", "main", "--timeout", "2s"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            124,
+            "",
+            "factory: acme/shop@main still has 1 check running after 2s; wait again\n"
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn a_pr_gh_cannot_find_is_refused_with_its_reason() {
     let sandbox = polling_every(1);
     let github = FakeGitHub::install(&sandbox);
@@ -913,6 +932,11 @@ fn wait_ci_main_does_not_answer_for_a_red_head_main_left_while_its_logs_were_rea
     let answer: serde_json::Value = serde_json::from_str(&out.stdout).expect("json");
     assert_eq!(answer["head"], PUSHED, "{answer}");
     assert_eq!(github.log_reads(), vec![802]);
+    let left = sandbox.path(format!(
+        "state/factory/ci/github.com/acme/shop/main-{}.md",
+        &MAIN_HEAD[..12]
+    ));
+    assert!(!left.exists(), "no failures file for the head main left");
 }
 
 #[test]
@@ -929,6 +953,48 @@ fn a_queued_workflow_run_without_check_runs_keeps_the_wait_going() {
             124,
             "",
             "factory: acme/shop#12 still has 1 check running after 2s; wait again\n"
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn an_in_progress_workflow_run_with_one_pending_job_is_one_check_running() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "in_progress", None)]);
+    github.head_workflow_runs(HEAD, &[(7, "in_progress")]);
+
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            124,
+            "",
+            "factory: acme/shop#12 still has 1 check running after 2s; wait again\n"
+        ),
+        "{out:?}"
+    );
+}
+
+/// A workflow run between jobs has no check running, but the head has checks: the timeout says
+/// the run is between jobs, not that the head has none (#98).
+#[test]
+fn a_workflow_run_between_jobs_at_the_timeout_is_said_to_be_between_jobs() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "lint", "completed", Some("success"))]);
+    github.head_workflow_runs(HEAD, &[(7, "in_progress")]);
+
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            124,
+            "",
+            "factory: acme/shop#12 has 0 checks running after 2s, a workflow run between jobs; wait again\n"
         ),
         "{out:?}"
     );

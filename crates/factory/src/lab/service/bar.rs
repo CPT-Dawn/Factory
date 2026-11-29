@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use factory_core::bar::lab::{Emulator, Lab as BarLab, Phone, Stack};
 use factory_core::lab::base_name;
@@ -154,6 +154,8 @@ impl Lab {
             .spawn(move || {
                 loop {
                     let cfg = context::machine_config().unwrap_or_default();
+                    // Every change asked for by now is in the store this look reads.
+                    let seen = lock_ignoring_poison(&lab.sweeps).begin();
                     if let Ok(slots) = lab.read(every_slot) {
                         let seen: BTreeMap<(String, u32), bool> = slots
                             .into_iter()
@@ -164,13 +166,23 @@ impl Lab {
                             .collect();
                         *lock_ignoring_poison(&lab.stacks) = seen;
                     }
+                    lock_ignoring_poison(&lab.sweeps).end(seen);
                     let every = Duration::try_from_secs_f64(cfg.readiness_check_sec)
                         .unwrap_or(Duration::from_secs(120));
-                    match woken.recv_timeout(every) {
-                        // One look answers every change queued before it.
-                        Ok(()) => while woken.try_recv().is_ok() {},
-                        Err(mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    let next = Instant::now() + every;
+                    loop {
+                        match woken.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                            // One look answers every change queued before it, and a wake for a
+                            // change the last look saw asks for none.
+                            Ok(()) => {
+                                while woken.try_recv().is_ok() {}
+                                if lock_ignoring_poison(&lab.sweeps).checking() {
+                                    break;
+                                }
+                            }
+                            Err(mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
                     }
                 }
             });

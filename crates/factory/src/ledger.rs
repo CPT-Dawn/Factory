@@ -38,36 +38,15 @@ pub struct Standing {
 }
 
 fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Standing> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            return Ok(Standing {
-                starts: 0,
-                owes: false,
-                last_is_end: false,
-                pended: false,
-            });
-        }
-        Err(e) => return Err(e),
-    };
     let mut standing = Standing {
         starts: 0,
         owes: false,
         last_is_end: false,
         pended: false,
     };
-    for event in text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-    {
-        let Value::Object(event) = &event else {
-            continue;
-        };
-        if !(named(event, "repo", repo) && named(event, "slug", slug)) {
-            continue;
-        }
+    for event in lead_events(path, repo, slug)? {
         match event["type"].as_str() {
-            Some("lead-start") if !named(event, "outcome", "error") => {
+            Some("lead-start") if !named(&event, "outcome", "error") => {
                 standing.starts += 1;
                 standing.owes = true;
                 standing.last_is_end = false;
@@ -76,9 +55,10 @@ fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Sta
             Some("lead-end") => {
                 standing.owes = false;
                 standing.last_is_end = true;
-                standing.pended = named(event, "pending", "branch");
+                standing.pended = named(&event, "pending", "branch");
             }
-            Some("lead-settled") => {
+            // One that names an earlier run leaves the latest run's standing as it is.
+            Some("lead-settled") if settles(&event, standing.starts, standing.starts) => {
                 standing.last_is_end = false;
                 standing.pended = false;
             }
@@ -86,6 +66,59 @@ fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Sta
         }
     }
     Ok(standing)
+}
+
+/// The events of the lead `slug` of `repo`, oldest first; none when there is no ledger yet.
+fn lead_events(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Vec<Fields>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    Ok(text
+        .lines()
+        .filter_map(|line| match serde_json::from_str::<Value>(line) {
+            Ok(Value::Object(event)) => Some(event),
+            _ => None,
+        })
+        .filter(|event| named(event, "repo", repo) && named(event, "slug", slug))
+        .collect())
+}
+
+/// Whether the `lead-settled` `event`, logged during the `latest`th run, settles the end of the
+/// `run`th: the run it names, or the latest one for one that names none, as before it was named.
+fn settles(event: &Fields, latest: usize, run: usize) -> bool {
+    if event.contains_key("run") {
+        named(event, "run", &run.to_string())
+    } else {
+        latest == run
+    }
+}
+
+/// How the end of the `run`th run of a lead stands: whether it said `pending=branch`, and
+/// whether a `lead-settled` has settled it since.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RunEnd {
+    pended: bool,
+    settled: bool,
+}
+
+fn run_end_in(path: &std::path::Path, repo: &str, slug: &str, run: usize) -> io::Result<RunEnd> {
+    let (mut starts, mut end) = (0, RunEnd::default());
+    for event in lead_events(path, repo, slug)? {
+        match event["type"].as_str() {
+            Some("lead-start") if !named(&event, "outcome", "error") => starts += 1,
+            Some("lead-end") if starts == run => {
+                end = RunEnd {
+                    pended: named(&event, "pending", "branch"),
+                    settled: false,
+                };
+            }
+            Some("lead-settled") if settles(&event, starts, run) => end.settled = true,
+            _ => {}
+        }
+    }
+    Ok(end)
 }
 
 /// Opens the ledger for appending, creating it.
@@ -201,11 +234,11 @@ impl Ledger {
         Ok(())
     }
 
-    /// Appends the `lead-settled` of the lead `slug` of `repo`, for the end of the run whose
-    /// start was the `run`th, unless the lead has been started again since, which leaves it
-    /// alone, or the ledger already holds one for that end. The check, the write and `settled`,
-    /// called once the end is settled, share the lock every append takes, so a daemon that stops
-    /// between the write and `settled` writes nothing twice.
+    /// Appends the `lead-settled` of the lead `slug` of `repo`, which names the run it settles,
+    /// for the end of the run whose start was the `run`th, though the lead was started again
+    /// since, unless that end left nothing pending or the ledger already holds a settlement of it.
+    /// The check, the write and `settled`, called once the end is settled, share the lock every
+    /// append takes, so a daemon that stops between the write and `settled` writes nothing twice.
     pub fn append_settled(
         &self,
         repo: &str,
@@ -218,11 +251,8 @@ impl Ledger {
             .file
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let standing = standing_in(&self.path, repo, slug)?;
-        if standing.starts != run {
-            return Ok(());
-        }
-        if standing.last_is_end {
+        let end = run_end_in(&self.path, repo, slug, run)?;
+        if end.pended && !end.settled {
             write_line(&mut file, &self.path, event)?;
         }
         settled();

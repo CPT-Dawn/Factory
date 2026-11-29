@@ -1302,6 +1302,355 @@ fn an_event_from_before_base_commit_reads_its_base_as_the_commit_it_names() {
     assert!(sandbox.calls("codex").is_empty());
 }
 
+/// The git on the test's own PATH, outside the sandbox.
+fn real_git() -> std::path::PathBuf {
+    std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|dir| dir.join("git"))
+        .find(|path| path.is_file())
+        .expect("git on PATH")
+}
+
+#[test]
+fn a_capped_patch_moved_onto_another_base_is_the_same_work() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    rounds(&sandbox, &repo, FINDINGS_REPORT, &[&["t1-r1"], &["t1-r2"]]);
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("b.txt"), "b\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: add b"]);
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["rebase", "-q", "main"]);
+
+    let rebased = sandbox.factory_in(&repo, &["review", "main", "t1re-r1", "none"]);
+
+    assert_eq!(rebased.code, 2, "{rebased:?}");
+    assert!(
+        rebased
+            .stderr
+            .contains("was reviewed as t1-r2, and t1 has used its review cap"),
+        "{rebased:?}"
+    );
+    // A patch that changes more than the capped one did is new work.
+    fs::write(repo.join("c.txt"), "c\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: add c"]);
+    let grown = sandbox.factory_in(&repo, &["review", "main", "t1more-r1", "none"]);
+    assert_eq!(grown.code, 10, "{grown:?}");
+    assert_eq!(sandbox.calls("codex").len(), 3);
+}
+
+#[test]
+fn a_capped_binary_patch_is_told_from_another_replacement_of_the_file() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("logo.png"), b"\x89PNG\0old\0").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: add a logo"]);
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["rebase", "-q", "main"]);
+    fs::write(repo.join("logo.png"), b"\x89PNG\0first\0").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: a first logo"]);
+    rounds(&sandbox, &repo, FINDINGS_REPORT, &[&["t1-r1"], &["t1-r2"]]);
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("b.txt"), "b\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: add b"]);
+    sandbox.git(&repo, &["checkout", "-q", "-b", "other", "main"]);
+    for (file, text) in [("a.txt", "a\n"), ("t1-r2.txt", "fix\n")] {
+        fs::write(repo.join(file), text).unwrap();
+    }
+    fs::write(repo.join("logo.png"), b"\x89PNG\0second\0").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: a second logo"]);
+
+    let other = sandbox.factory_in(&repo, &["review", "main", "t2-r1", "none"]);
+    assert_eq!(other.code, 10, "{other:?}");
+
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["rebase", "-q", "main"]);
+    let rebased = sandbox.factory_in(&repo, &["review", "main", "t1re-r1", "none"]);
+    assert_eq!(rebased.code, 2, "{rebased:?}");
+}
+
+#[test]
+fn a_follow_up_is_never_the_issue_an_older_capped_event_saved_as_its_spec() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    sandbox.fake(
+        "gh",
+        r#"case "$3 $5" in
+  *12" url") echo https://github.com/o/r/issues/12 ;;
+  *12" "*) printf '# #12 Add a\n\nAdd a.txt.\n' ;;
+  *) echo https://github.com/o/r/issues/13 ;;
+esac"#,
+    );
+    let saved = sandbox.path("t1-r2.spec.md");
+    fs::write(&saved, "# #12 Add a\n\nAdd a.txt.\n").unwrap();
+    let head = sandbox.git(&repo, &["rev-parse", "--short=8", "HEAD"]);
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=t1-r2",
+            "round=2",
+            "base=main",
+            &format!("head={}", head.trim()),
+            &format!("spec={}", saved.display()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
+
+    let reused = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "main",
+            "t1fix-r1",
+            "none",
+            "--follow-up",
+            "o/r#12",
+        ],
+    );
+
+    assert_eq!(reused.code, 2, "{reused:?}");
+    assert_eq!(
+        reused.stderr,
+        "factory: code-review: --follow-up names the new issue filed for what is still open, not the ticket t1 reviewed (o/r#12)\n"
+    );
+    let new = sandbox.factory_in(
+        &repo,
+        &["review", "main", "t1fix-r1", "none", "--follow-up", "#13"],
+    );
+    assert_eq!(new.code, 0, "{new:?}");
+}
+
+#[test]
+fn a_follow_up_is_never_another_repos_issue_an_older_capped_event_saved_as_its_spec() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    // The saved heading names #12 of another repo; this repo's own #12 is another issue.
+    sandbox.fake(
+        "gh",
+        r#"case "$3 $5" in
+  "https://github.com/other/repo/issues/12 url") echo https://github.com/other/repo/issues/12 ;;
+  "https://github.com/other/repo/issues/12 "*) printf '# #12 Add a\n\nAdd a.txt.\n' ;;
+  "12 url") echo https://github.com/o/r/issues/12 ;;
+  "12 "*) printf '# #12 Fix b\n\nFix b.txt.\n' ;;
+  *) echo "no issue $3" >&2; exit 1 ;;
+esac"#,
+    );
+    let saved = sandbox.path("t1-r2.spec.md");
+    fs::write(&saved, "# #12 Add a\n\nAdd a.txt.\n").unwrap();
+    let head = sandbox.git(&repo, &["rev-parse", "--short=8", "HEAD"]);
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=t1-r2",
+            "round=2",
+            "base=main",
+            &format!("head={}", head.trim()),
+            &format!("spec={}", saved.display()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
+
+    let reused = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "main",
+            "t1fix-r1",
+            "none",
+            "--follow-up",
+            "other/repo#12",
+        ],
+    );
+
+    assert_eq!(reused.code, 2, "{reused:?}");
+    assert_eq!(
+        reused.stderr,
+        "factory: code-review: --follow-up names the new issue filed for what is still open, not the ticket t1 reviewed (other/repo#12)\n"
+    );
+    assert!(sandbox.calls("codex").is_empty());
+    let local = sandbox.factory_in(
+        &repo,
+        &["review", "main", "t1fix-r1", "none", "--follow-up", "#12"],
+    );
+    assert_eq!(local.code, 0, "{local:?}");
+}
+
+#[test]
+fn a_past_base_git_cannot_look_up_refuses_the_fresh_round() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let main = sandbox.git(&repo, &["rev-parse", "--short=8", "main"]);
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=old-r2",
+            "round=2",
+            "base=gone",
+            &format!("head={}", main.trim()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
+    sandbox.fake(
+        "git",
+        &format!(
+            "case \"$*\" in *gone*) echo 'fatal: timed out' >&2; exit 128 ;; esac\nexec '{}' \"$@\"",
+            real_git().display()
+        ),
+    );
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t2-r1", "none"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("t2-r1: cannot tell whether old-r2 reviewed this work: "),
+        "{out:?}"
+    );
+    assert!(out.stderr.contains("fatal: timed out"), "{out:?}");
+    assert!(sandbox.calls("codex").is_empty());
+}
+
+/// The follow-up check looks past reviews up the same way, and says so when git fails it.
+#[test]
+fn a_past_base_git_cannot_look_up_refuses_the_follow_up_with_a_next_step() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let main = sandbox.git(&repo, &["rev-parse", "--short=8", "main"]);
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    sandbox.fake(
+        "gh",
+        r#"case "$*" in
+  *--jq*) case "$3" in *12) echo https://github.com/o/r/issues/12 ;; *) echo https://github.com/o/r/issues/13 ;; esac ;;
+  *) printf '# #13 Fix a\n\nFix a.txt.\n' ;;
+esac"#,
+    );
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=old-r2",
+            "round=2",
+            "base=gone",
+            "spec_issue=#12",
+            &format!("head={}", main.trim()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
+    sandbox.fake(
+        "git",
+        &format!(
+            "case \"$*\" in *gone*) echo 'fatal: timed out' >&2; exit 128 ;; esac\nexec '{}' \"$@\"",
+            real_git().display()
+        ),
+    );
+
+    let out = sandbox.factory_in(
+        &repo,
+        &["review", "main", "t2-r1", "none", "--follow-up", "#13"],
+    );
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("t2-r1: cannot tell whether old-r2 reviewed this work: "),
+        "{out:?}"
+    );
+    assert!(out.stderr.contains("fatal: timed out"), "{out:?}");
+    assert!(
+        out.stderr
+            .trim_end()
+            .ends_with("; run the review again once git answers"),
+        "{out:?}"
+    );
+    assert!(sandbox.calls("codex").is_empty());
+}
+
+#[test]
+fn a_follow_up_is_never_the_issue_the_capped_rounds_reviewed() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    sandbox.fake("codex", &codex_writes(FINDINGS_REPORT));
+    sandbox.fake(
+        "gh",
+        r#"case "$*" in
+  *--jq*) case "$3" in *12) echo https://github.com/o/r/issues/12 ;; *) echo https://github.com/o/r/issues/13 ;; esac ;;
+  *) printf '# #12 Add a\n\nAdd a.txt.\n' ;;
+esac"#,
+    );
+    for label in ["t1-r1", "t1-r2"] {
+        if label == "t1-r2" {
+            fs::write(repo.join("fix.txt"), "fix\n").unwrap();
+            sandbox.git(&repo, &["add", "."]);
+            sandbox.git(&repo, &["commit", "-q", "-m", "fix: before t1-r2"]);
+        }
+        let out = sandbox.factory_in(&repo, &["review", "main", label, "#12"]);
+        assert_eq!(out.code, 10, "{out:?}");
+    }
+
+    let reused = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "main",
+            "t1fix-r1",
+            "none",
+            "--follow-up",
+            "o/r#12",
+        ],
+    );
+
+    assert_eq!(reused.code, 2, "{reused:?}");
+    assert_eq!(
+        reused.stderr,
+        "factory: code-review: --follow-up names the new issue filed for what is still open, not the ticket t1 reviewed (o/r#12)\n"
+    );
+    assert_eq!(sandbox.calls("codex").len(), 2);
+    let new = sandbox.factory_in(
+        &repo,
+        &["review", "main", "t1fix-r1", "none", "--follow-up", "#13"],
+    );
+    assert_eq!(new.code, 10, "{new:?}");
+    // Nor is the issue a capped follow-up reviewed.
+    fs::write(repo.join("fix2.txt"), "fix\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: before t1fix-r2"]);
+    let fix_r2 = sandbox.factory_in(&repo, &["review", "main", "t1fix-r2", "none"]);
+    assert_eq!(fix_r2.code, 10, "{fix_r2:?}");
+    let again = sandbox.factory_in(
+        &repo,
+        &["review", "main", "t1again-r1", "none", "--follow-up", "#13"],
+    );
+    assert_eq!(again.code, 2, "{again:?}");
+    assert!(
+        again.stderr.contains("not the ticket t1fix reviewed (#13)"),
+        "{again:?}"
+    );
+}
+
 #[test]
 fn a_follow_up_gh_cannot_fetch_or_that_is_the_spec_is_refused() {
     let sandbox = Sandbox::new();

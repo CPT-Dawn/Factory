@@ -12,6 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use factory_adapters::gh::{BranchPulls, Gh};
 use factory_adapters::git::{Cleanup, GitError, GitRepo};
@@ -134,7 +135,9 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         }
         let mut pending = false;
         if intended.branch && !seen.branch {
-            match branch_standing_of(&repo, &checkout.branch, intended.origin) {
+            recover(&repo, &checkout.branch);
+            let here = local_standing(&repo, &checkout.branch);
+            match branch_standing_of(&repo, &checkout.branch, here, intended.origin) {
                 Standing::Gone => closed.branch = true,
                 Standing::Unknown => pending = true,
                 Standing::Here => {}
@@ -156,6 +159,8 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
 pub enum Settled {
     /// `origin` still can't say, or the branch here can't be read: asked again later.
     Still,
+    /// The branch is here again, and stays.
+    Here,
     /// Gone here, and `origin` has no such branch either.
     Closed,
     /// The branch is there, here or on `origin`, and stays.
@@ -164,10 +169,14 @@ pub enum Settled {
 
 /// Asks again whether the branch of `checkout` is gone, for a lead whose end said it was pending.
 /// Gone takes the local ref confirmed absent and `origin` answering that it has none, whatever
-/// an earlier daemon kept of it.
-pub async fn settle(checkout: Checkout) -> Settled {
+/// an earlier daemon kept of it. Each git call is given at most `patience`: one that hangs is
+/// given up as `Still`.
+pub async fn settle(checkout: Checkout, patience: Duration) -> Settled {
     let asked = tokio::task::spawn_blocking(move || {
-        settled(&GitRepo::at(&checkout.repo), &checkout.branch)
+        settled(
+            &GitRepo::at(&checkout.repo).within(patience),
+            &checkout.branch,
+        )
     })
     .await;
     asked.unwrap_or(Settled::Still)
@@ -176,8 +185,8 @@ pub async fn settle(checkout: Checkout) -> Settled {
 fn settled(repo: &impl Cleanup, branch: &str) -> Settled {
     match repo.commit(&format!("refs/heads/{branch}")) {
         Err(_) => Settled::Still,
-        Ok(Some(_)) => back("it is back here"),
-        Ok(None) => match branch_standing_of(repo, branch, false) {
+        Ok(Some(_)) => Settled::Here,
+        Ok(None) => match branch_standing_of(repo, branch, Some(false), false) {
             Standing::Gone => Settled::Closed,
             Standing::Unknown => Settled::Still,
             Standing::Here => back("origin has it again"),
@@ -187,10 +196,15 @@ fn settled(repo: &impl Cleanup, branch: &str) -> Settled {
 
 /// A branch kept because it is there again, and what to do about it.
 fn back(why: &str) -> Settled {
-    Settled::Kept(Kept {
+    Settled::Kept(kept_back(why))
+}
+
+/// The branch kept because it is there again, as `why` says, which is to be deleted by hand.
+pub fn kept_back(why: &str) -> Kept {
+    Kept {
         part: "branch",
         why: format!("{why}; delete it by hand if it is not wanted"),
-    })
+    }
 }
 
 /// Whether the repository lists no worktree at `path` and nothing is there on disk.
@@ -201,13 +215,22 @@ fn worktree_gone(repo: &impl Cleanup, path: &Path) -> bool {
         && path.try_exists().is_ok_and(|there| !there)
 }
 
-/// Whether `branch` is neither here nor on `origin`, where there is one. `dropped`: `origin` was
-/// kept to have dropped it, so it is not asked.
-fn branch_standing_of(repo: &impl Cleanup, branch: &str, dropped: bool) -> Standing {
-    let here = repo
-        .commit(&format!("refs/heads/{branch}"))
+/// Whether the local `branch` is there; none when its ref can't be read.
+fn local_standing(repo: &impl Cleanup, branch: &str) -> Option<bool> {
+    repo.commit(&format!("refs/heads/{branch}"))
         .ok()
-        .map(|commit| commit.is_some());
+        .map(|commit| commit.is_some())
+}
+
+/// Whether `branch`, which `here` says is there or not here (none: unread), is neither here nor
+/// on `origin`, where there is one. `dropped`: `origin` was kept to have dropped it, so it is
+/// not asked. The ref here is read once, by the caller: a second read could say otherwise.
+fn branch_standing_of(
+    repo: &impl Cleanup,
+    branch: &str,
+    here: Option<bool>,
+    dropped: bool,
+) -> Standing {
     let on_origin = || match repo.has_origin() {
         Ok(true) => repo
             .remote_commit(branch)
@@ -456,9 +479,18 @@ fn tidy(
             let why = "it has uncommitted changes".to_owned();
             return Err(keep_worktree(progress, here, why));
         }
+        progress.intend(|part| part.worktree = true)?;
+        // git removes ignored files with the worktree, a repository among them, without a word:
+        // asked last, right before git is.
+        if let Some(nested) = worktree.ignored_repositories().map_err(said)?.first() {
+            let why = format!(
+                "it holds a repository in an ignored folder, {}",
+                nested.display()
+            );
+            return Err(keep_worktree(progress, here, why));
+        }
         // No `--force`, and nothing cleaned first: git itself refuses a worktree with untracked
         // files, a lock, a submodule or a nested repository, and all of it stays.
-        progress.intend(|part| part.worktree = true)?;
         if let Err(refused) = repo.remove_checkout(here) {
             return Err(keep_worktree(progress, here, refusal(&refused, here)));
         }
@@ -482,18 +514,80 @@ fn tidy(
     if origin {
         progress.intend(|part| part.origin = true)?;
     }
-    // git deletes a ref a worktree has checked out: asked again right before.
-    if let Some(on) = repo
-        .worktrees()
-        .map_err(said)?
-        .into_iter()
-        .find(|on| on.branch.as_deref() == branch)
-    {
-        return Err(format!("{} has its branch checked out", on.path.display()));
-    }
     progress.intend(|part| part.branch = true)?;
-    repo.delete_branch(&checkout.branch, &judged.local)
+    // git deletes a ref a worktree has checked out: asked while git holds the ref's lock to
+    // delete it, so a daemon that stops before it has heard the answer deletes nothing.
+    let mut taken = None;
+    let deleted = repo
+        .delete_branch(&checkout.branch, &judged.local, &mut || {
+            taken = repo
+                .worktrees()?
+                .into_iter()
+                .find(|on| on.branch.as_deref() == branch)
+                .map(|on| on.path);
+            Ok(taken.is_some())
+        })
         .map_err(said)?;
+    if !deleted {
+        let on = taken.unwrap_or_default();
+        return Err(format!("{} has its branch checked out", on.display()));
+    }
+    // One checked out between that look and the commit is on a branch that is gone: put back,
+    // as it is when the worktrees can't be listed to tell.
+    let on = repo
+        .worktrees()
+        .map(|on| on.into_iter().find(|on| on.branch.as_deref() == branch));
+    if !matches!(on, Ok(None)) {
+        let put_back = match repo.restore_branch(&checkout.branch, &judged.local) {
+            Ok(()) => format!("put back at {}", judged.local),
+            Err(e) => format!("not put back: {e}"),
+        };
+        return Err(match on {
+            Ok(Some(on)) => format!(
+                "{} checked out its branch as it was deleted; {put_back}",
+                on.path.display()
+            ),
+            _ => format!("cannot list the worktrees after its branch was deleted; {put_back}"),
+        });
+    }
+    // A tip that can't be let go now is let go by the next daemon's look.
+    if repo.forget_tip(&checkout.branch, &judged.local).is_ok() {
+        repo.forget_branch(&checkout.branch);
+    }
     progress.seen.branch = true;
     Ok(())
+}
+
+/// Puts back the branch an earlier daemon deleted while a worktree checked it out, at the tip
+/// kept of it, when it stopped before it could; the tip of one no worktree has is let go.
+fn recover(repo: &impl Cleanup, branch: &str) {
+    let Ok(Some(tip)) = repo.kept_tip(branch) else {
+        return;
+    };
+    let Ok(worktrees) = repo.worktrees() else {
+        return;
+    };
+    let taken = worktrees
+        .iter()
+        .find(|on| on.branch.as_deref() == Some(branch));
+    match (local_standing(repo, branch), taken) {
+        (Some(false), Some(on)) => {
+            if let Err(e) = repo.restore_branch(branch, &tip) {
+                eprintln!(
+                    "factory: cannot put back {branch}, which {} has checked out: {e}; make it again with git branch {branch} {tip}",
+                    on.path.display()
+                );
+            }
+        }
+        (Some(false), None) => {
+            if repo.forget_tip(branch, &tip).is_ok() {
+                repo.forget_branch(branch);
+            }
+        }
+        // Made again since, so the tip says nothing of it.
+        (Some(true), _) => {
+            let _ = repo.forget_tip(branch, &tip);
+        }
+        (None, _) => {}
+    }
 }

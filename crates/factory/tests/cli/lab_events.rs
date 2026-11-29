@@ -18,12 +18,7 @@ const PIXEL: &str = "plug FAKEPHONE01 device usb:1-1 model:Pixel_8";
 
 /// The ledger's events of type `kind`, oldest first.
 fn events(sandbox: &Sandbox, kind: &str) -> Vec<Value> {
-    sandbox
-        .ledger_lines()
-        .iter()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|event| event["type"] == kind)
-        .collect()
+    sandbox.events(kind)
 }
 
 /// Waits until the ledger holds `n` events of type `kind` that `pick` keeps, and returns them.
