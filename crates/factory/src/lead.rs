@@ -4,6 +4,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -159,7 +160,7 @@ pub fn wait(lead: &str, timeout: Duration) -> Result<Done, Failure> {
 
 /// A settled lead's one line: when it is blocked or asking, its pane's last lines go to
 /// `file`, which the line names. A file that can't be written loses the lines, not the answer.
-fn screened(file: &Path, report: &LeadReport) -> String {
+pub fn screened(file: &Path, report: &LeadReport) -> String {
     let line = line(report);
     if report.lines.is_empty() {
         return line;
@@ -174,12 +175,15 @@ fn screened(file: &Path, report: &LeadReport) -> String {
     }
 }
 
-/// Writes `file` whole or not at all, so a reader never sees half a screen.
+/// Writes `file` whole or not at all, so a reader never sees half a screen. Each write stages
+/// in a file of its own: the daemon's notified waits on one lead write the same screen at once.
 fn write_whole(file: &Path, content: &str) -> std::io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
-    let partial = file.with_extension(format!("txt.{}.tmp", std::process::id()));
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let partial = file.with_extension(format!("txt.{}.{n}.tmp", std::process::id()));
     fs::write(&partial, content)?;
     fs::rename(&partial, file).inspect_err(|_| {
         let _ = fs::remove_file(&partial);
