@@ -540,9 +540,10 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Asks origin again, at start and every `[lead] settle_every`, after the branch of each lead
-    /// whose end said `pending=branch`. Each look ends within that time, so one that hangs does
-    /// not hold up the next; the daemon's log says what the first look found, and what each later
-    /// one settled.
+    /// whose end said `pending=branch`. Each git call of a look is given at most that time, and
+    /// the leads are asked after side by side, so one that hangs does not hold up the others or
+    /// the next look; the daemon's log says what the first look found, and what each later one
+    /// settled.
     async fn settle_pending_loop(self: Arc<Self>) {
         let mut first = true;
         loop {
