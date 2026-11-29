@@ -667,6 +667,33 @@ fn a_hanging_ask_of_origin_is_given_up_and_asked_again() {
 }
 
 #[test]
+fn a_respawn_under_the_same_name_leaves_its_predecessors_pending_branch_to_be_settled() {
+    let (world, end) = World::pending();
+    assert_eq!(end["pending"], "branch", "{end}");
+    let again = world
+        .sandbox
+        .factory_in(&world.repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(again.code, 0, "{again:?}");
+
+    world.bring_origin_back();
+    world.restart_and_look();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    // The first run's: its branch's name is the respawn's now, which it is not told to delete.
+    assert_eq!(settled[0]["run"], "1", "{settled:?}");
+    assert_eq!(settled[0]["kept"], "branch", "{settled:?}");
+    let why = settled[0]["why"].as_str().unwrap_or_default();
+    assert!(why.contains("later run"), "{settled:?}");
+    assert!(!why.contains("delete"), "{settled:?}");
+    assert!(world.local_branch(), "the respawn lost its branch");
+}
+
+#[test]
 fn a_pending_end_the_database_missed_is_settled_all_the_same() {
     let world = World::new();
     // The branch is gone here and `origin` never had it; the end is in the ledger, but the daemon

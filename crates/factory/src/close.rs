@@ -158,6 +158,8 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
 pub enum Settled {
     /// `origin` still can't say, or the branch here can't be read: asked again later.
     Still,
+    /// The branch is here again, and stays.
+    Here,
     /// Gone here, and `origin` has no such branch either.
     Closed,
     /// The branch is there, here or on `origin`, and stays.
@@ -182,7 +184,7 @@ pub async fn settle(checkout: Checkout, patience: Duration) -> Settled {
 fn settled(repo: &impl Cleanup, branch: &str) -> Settled {
     match repo.commit(&format!("refs/heads/{branch}")) {
         Err(_) => Settled::Still,
-        Ok(Some(_)) => back("it is back here"),
+        Ok(Some(_)) => Settled::Here,
         Ok(None) => match branch_standing_of(repo, branch, Some(false), false) {
             Standing::Gone => Settled::Closed,
             Standing::Unknown => Settled::Still,
@@ -193,10 +195,15 @@ fn settled(repo: &impl Cleanup, branch: &str) -> Settled {
 
 /// A branch kept because it is there again, and what to do about it.
 fn back(why: &str) -> Settled {
-    Settled::Kept(Kept {
+    Settled::Kept(kept_back(why))
+}
+
+/// The branch kept because it is there again, as `why` says, which is to be deleted by hand.
+pub fn kept_back(why: &str) -> Kept {
+    Kept {
         part: "branch",
         why: format!("{why}; delete it by hand if it is not wanted"),
-    })
+    }
 }
 
 /// Whether the repository lists no worktree at `path` and nothing is there on disk.

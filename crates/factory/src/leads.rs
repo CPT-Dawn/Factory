@@ -11,9 +11,11 @@
 //! its report, `dead` when its agent is gone without one. A lead whose latest start already has an
 //! end in the ledger, whoever logged it, is not given a second. A finished lead whose branch is
 //! merged is closed first (see [`close`]), so its end says what went. An end that says
-//! `pending=branch` (gone here, `origin` out of reach) keeps its row in the database as pending:
-//! at start, and every `[lead] settle_every` (ten minutes), the daemon asks `origin` again and appends a
-//! `lead-settled` with `closed=branch`, or with `kept=branch` and why when the branch is back.
+//! `pending=branch` (gone here, `origin` out of reach) keeps its run in the database as pending,
+//! apart from the lead's row, which a respawn of its name takes over: at start, and every
+//! `[lead] settle_every` (ten minutes), the daemon asks `origin` again and appends a
+//! `lead-settled` naming the run, with `closed=branch`, or with `kept=branch` and why when the
+//! branch is back.
 //!
 //! A wait on a lead registers itself in the wait registry, so the lead it runs in shows as
 //! waiting, and is answered when an event settles the lead it waits on.
@@ -604,6 +606,7 @@ impl<H: HerdrApi> Leads<H> {
                     continue;
                 }
                 close::Settled::Closed => None,
+                close::Settled::Here => Some(self.back_here(&row)),
                 close::Settled::Kept(kept) => Some(kept),
             };
             self.write_settled(&row, kept);
@@ -612,12 +615,33 @@ impl<H: HerdrApi> Leads<H> {
         (settled, still)
     }
 
+    /// Why the branch of `row`'s run, here again, is kept: a later run of its lead, which has the
+    /// same branch, is the one to close it, and otherwise it is to be deleted by hand.
+    fn back_here(&self, row: &PendingRow) -> close::Kept {
+        let respawned = self
+            .ledger
+            .standing(&row.repo, lead::slug(&row.name))
+            .is_ok_and(|standing| standing.starts > row.run);
+        if respawned {
+            close::Kept {
+                part: "branch",
+                why: "a later run of the lead has it, and closes it as its own".to_owned(),
+            }
+        } else {
+            close::kept_back("it is back here")
+        }
+    }
+
     /// Writes the `lead-settled` of the lead of `row`: its branch closed, or kept and why.
     fn write_settled(&self, row: &PendingRow, kept: Option<close::Kept>) {
         let PendingRow {
             name, repo, run, ..
         } = row;
-        let mut pairs = vec![format!("repo={repo}"), format!("slug={}", lead::slug(name))];
+        let mut pairs = vec![
+            format!("repo={repo}"),
+            format!("slug={}", lead::slug(name)),
+            format!("run={run}"),
+        ];
         match kept {
             None => pairs.push("closed=branch".to_owned()),
             Some(kept) => {
@@ -626,7 +650,7 @@ impl<H: HerdrApi> Leads<H> {
             }
         }
         let mark = || {
-            if let Err(e) = self.store().lead_settled(name, repo) {
+            if let Err(e) = self.store().lead_settled(name, repo, *run) {
                 eprintln!(
                     "factory: cannot mark {name} settled in the database: {e}; check FACTORY_STATE, it is marked at the next look"
                 );
