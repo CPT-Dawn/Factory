@@ -278,6 +278,8 @@ fn a_repl_script_that_waits_more_than_once_is_denied() {
         "p.then(function named(a, b = {}) { $`factory wait ci 1` })",
         "p.then((function(){}, () => $`factory wait ci 1`))",
         "p.then(() => function(){} && $`factory wait ci 1`)",
+        "p.then(function(a = xs.map(function() {})) { $`factory wait ci 1` })",
+        "p.then(function(a = (function() {})) { return $`factory wait ci 1` })",
     ];
     let calls: Vec<Value> = codes.iter().map(|c| repl(c)).collect();
     assert_denied_with(&calls, WAIT_FIX);
@@ -310,6 +312,8 @@ fn one_awaited_wait_and_mere_mentions_pass() {
         "p.then(f(x => x), (await $`factory wait ci 1`).text())",
         "p.then((function(){} && await $`factory wait ci 1`, h))",
         "p.then((function named(a) { return a } && await $`factory wait ci 1`, h))",
+        "p.then((function(a = xs.map(function() {})) {} && await $`factory wait ci 1`, h))",
+        "p.then((function(a = (function() {})) {} && await $`factory wait ci 1`, h))",
         "p.then((a, b) => a);\nawait $`factory wait ci 1`",
         "await x.then(r => r.text());\nawait $`factory wait ci 1`",
     ];
@@ -409,6 +413,8 @@ fn a_cpu_burner_on_the_bare_host_is_denied_with_the_capped_scope() {
         "systemd-run --user --scope -p CPUQuota=% -- stress -c 1",
         "systemd-run --user --scope -p CPUQuota=lots -- stress -c 1",
         "systemd-run --user --scope -p CPUQuota=0% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota=200% -p CPUQuota= -- stress -c 1",
+        "systemd-run --user --scope --property=CPUQuota=50% -pCPUQuota= -- yes > /dev/null",
         "while :; do ((i += (1 + 2))); done",
         "while :; do (( (i++) )); done",
         "until false; do ((n = (n * (2 + 1)) % 7)); done",
@@ -425,6 +431,8 @@ fn a_burner_inside_a_cpu_capped_scope_and_finite_lookalikes_pass() {
         "systemd-run --user --scope --property=CPUQuota=50% -- openssl speed",
         "systemd-run --user --scope -pCPUQuota=100% -- stress -c 1",
         "systemd-run --user --scope -p CPUQuota=12.5% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota= -p CPUQuota=200% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=1G -- stress -c 1",
         "while :; do ((i += (1 + 2))); sleep 1; done",
         "while :; do ((i += (1 + 2)); done",
         "systemd-run --user --scope -p CPUQuota=200% -- bash -c 'while :; do :; done'",

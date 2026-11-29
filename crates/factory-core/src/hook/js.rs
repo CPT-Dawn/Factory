@@ -210,8 +210,10 @@ struct Nesting {
     after_do: bool,
     /// The loop bodies without braces being read: the depth each started at.
     bare_bodies: Vec<usize>,
-    /// A `function` armed the callback arguments it is in: the depth its body's `{` opens at.
-    function_body: Option<usize>,
+    /// Each `function` that armed the callback arguments it is in and whose body has not opened
+    /// yet: the depth its `{` opens at, innermost last, as one in a default value of another's
+    /// parameters opens first.
+    function_bodies: Vec<usize>,
 }
 
 /// An open bracket: whether it is a loop's body, and what else it is.
@@ -337,8 +339,8 @@ impl Nesting {
                     holds,
                 });
             }
-            Tok::Punct('{') if self.function_body == Some(depth) => {
-                self.function_body = None;
+            Tok::Punct('{') if self.function_bodies.last() == Some(&depth) => {
+                self.function_bodies.pop();
                 self.open.push(Bracket {
                     loop_body: false,
                     holds: Holds::FunctionBody,
@@ -348,21 +350,13 @@ impl Nesting {
                 loop_body: false,
                 holds: Holds::Other,
             }),
-            Tok::Punct(')' | '}' | ']') | Tok::HoleClose => match self.open.pop() {
-                Some(Bracket {
-                    holds: Holds::LoopHead,
-                    ..
-                }) => self.body_next = true,
-                Some(Bracket {
-                    holds: Holds::DoBody,
-                    ..
-                }) => self.after_do = true,
-                Some(Bracket {
-                    holds: Holds::FunctionBody,
-                    ..
-                }) => self.arm(false),
-                _ => {}
-            },
+            Tok::Punct(')' | '}' | ']') | Tok::HoleClose => {
+                let closed = self.open.pop();
+                // A `function` whose brackets closed before its body opened has none to wait for.
+                let open = self.open.len();
+                self.function_bodies.retain(|&body| body <= open);
+                self.closed(closed);
+            }
             Tok::Punct(';') => {
                 if self.bare_bodies.last() == Some(&depth) {
                     self.bare_bodies.pop();
@@ -380,7 +374,7 @@ impl Nesting {
                         ..
                     })
                 ) {
-                    self.function_body = Some(depth);
+                    self.function_bodies.push(depth);
                 }
                 self.arm(true);
             }
@@ -388,6 +382,25 @@ impl Nesting {
             // The `while` that ends a `do` loop keeps the mark for its `(`.
             Tok::Word(word) if word == "while" => self.after_do = after_do,
             Tok::Word(word) if word == "do" => self.body_next = true,
+            _ => {}
+        }
+    }
+
+    /// Takes in that the bracket `closed` was closed.
+    fn closed(&mut self, closed: Option<Bracket>) {
+        match closed {
+            Some(Bracket {
+                holds: Holds::LoopHead,
+                ..
+            }) => self.body_next = true,
+            Some(Bracket {
+                holds: Holds::DoBody,
+                ..
+            }) => self.after_do = true,
+            Some(Bracket {
+                holds: Holds::FunctionBody,
+                ..
+            }) => self.arm(false),
             _ => {}
         }
     }

@@ -387,9 +387,9 @@ const SYSTEMD_RUN_VALUES: &[&str] = &[
 ];
 
 /// Whether systemd-run's options set a CPU quota on what it runs, and the command it runs. An
-/// option's value, such as a `--description`, sets nothing.
+/// option's value, such as a `--description`, sets nothing, and the last `CPUQuota=` wins, as
+/// in systemd: an empty one after a cap resets it.
 fn scoped(args: &[String]) -> (bool, &[String]) {
-    let quota = |value: &str| value.strip_prefix("CPUQuota=").is_some_and(caps);
     let mut capped = false;
     let mut at = 0;
     while let Some(arg) = args.get(at) {
@@ -400,13 +400,15 @@ fn scoped(args: &[String]) -> (bool, &[String]) {
             break;
         }
         let value = args.get(at + 1);
-        capped |= match arg.as_str() {
-            "-p" | "--property" => value.is_some_and(|v| quota(v)),
+        let property = match arg.as_str() {
+            "-p" | "--property" => value.map(String::as_str),
             other => other
                 .strip_prefix("--property=")
-                .or_else(|| other.strip_prefix("-p"))
-                .is_some_and(quota),
+                .or_else(|| other.strip_prefix("-p")),
         };
+        if let Some(quota) = property.and_then(|p| p.strip_prefix("CPUQuota=")) {
+            capped = caps(quota);
+        }
         at += if SYSTEMD_RUN_VALUES.contains(&arg.as_str()) {
             2
         } else {
