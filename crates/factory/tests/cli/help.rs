@@ -52,15 +52,39 @@ fn a_bad_command_line_with_json_is_one_object() {
     assert_eq!(shown["exit"], 2);
 }
 
+#[path = "../../build/git_env.rs"]
+mod git_env;
+
 /// Git as the build script runs it: with no `GIT_DIR` or kin from a hook the tests may run in.
 fn git() -> Command {
     let mut command = Command::new("git");
-    for (name, _) in
-        std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_"))
-    {
-        command.env_remove(name);
-    }
+    git_env::found_from_dir(&mut command);
     command
+}
+
+#[test]
+fn the_build_finds_its_checkout_from_a_hook_and_keeps_the_config_it_was_given() {
+    // Git as a hook hands it over: pointed at another repository, with `-c` style config.
+    let hooked = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command
+            .env("GIT_DIR", "/nowhere")
+            .env("GIT_WORK_TREE", "/nowhere")
+            .env("GIT_INDEX_FILE", "/nowhere/index")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "factory.probe")
+            .env("GIT_CONFIG_VALUE_0", "kept");
+        let out = git_env::found_from_dir(&mut command)
+            .args(args)
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("run git");
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    };
+
+    assert_eq!(hooked(&["rev-parse", "--show-prefix"]), "crates/factory/");
+    assert_eq!(hooked(&["config", "factory.probe"]), "kept");
 }
 
 /// The build's commit, from the checkout the tests were built in: its short sha, or `unknown`
