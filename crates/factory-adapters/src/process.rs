@@ -4,7 +4,7 @@
 use std::fmt;
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -60,6 +60,45 @@ pub fn run(mut cmd: Command, timeout: Duration) -> Result<Output, RunError> {
             Err(RunError::TimedOut(timeout))
         }
     }
+}
+
+/// Runs `cmd` in a process group of its own, as [`run`] does, handing it to `talk` to write to
+/// and read from (through the pipes its caller set) while it runs, then waits for its end, its
+/// stdin closed: what `talk` made of it, and the output `talk` left unread. When it outlives
+/// `timeout`, the whole group is killed, which ends any read `talk` waits on.
+pub fn run_talking<T>(
+    mut cmd: Command,
+    timeout: Duration,
+    talk: impl FnOnce(&mut Child) -> T,
+) -> Result<(T, Output), RunError> {
+    cmd.process_group(0);
+    let mut child = cmd.spawn().map_err(RunError::Spawn)?;
+    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    let (done, watch) = mpsc::channel::<()>();
+    // The leader is reaped only once the watchdog may no longer fire, so the group it kills is
+    // still this one.
+    let watchdog = thread::spawn(move || {
+        let timed_out = matches!(
+            watch.recv_timeout(timeout),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        if timed_out && let Some(group) = group {
+            let _ = kill_process_group(group, Signal::KILL);
+        }
+        timed_out
+    });
+    let talked = talk(&mut child);
+    drop(child.stdin.take());
+    // Left unreaped until the watchdog is done: a hang past here is the watchdog's to end.
+    let ended = group.map_or(Ok(()), exited);
+    drop(done);
+    let timed_out = watchdog.join().unwrap_or(true);
+    let output = child.wait_with_output().map_err(RunError::Wait)?;
+    if timed_out {
+        return Err(RunError::TimedOut(timeout));
+    }
+    ended.map_err(RunError::Wait)?;
+    Ok((talked, output))
 }
 
 /// Runs `cmd` as [`run`] does, then kills what its process group still holds once it has

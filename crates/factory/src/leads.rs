@@ -540,10 +540,9 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Asks origin again, at start and every `[lead] settle_every`, after the branch of each lead
-    /// whose end said `pending=branch`. Each git call of a look is given at most that time, and
-    /// the leads are asked after side by side, so one that hangs does not hold up the others or
-    /// the next look; the daemon's log says what the first look found, and what each later one
-    /// settled.
+    /// whose end said `pending=branch`: each look starts that long after the last one started,
+    /// and is given up by then, so one that hangs does not hold up the next. The daemon's log
+    /// says what the first look found, and what each later one settled.
     async fn settle_pending_loop(self: Arc<Self>) {
         let mut first = true;
         loop {
@@ -556,7 +555,8 @@ impl<H: HerdrApi> Leads<H> {
                 );
                 every
             });
-            let (settled, still) = self.settle_pending(every).await;
+            let started = Instant::now();
+            let (settled, still) = self.settle_pending(started + every, every).await;
             if first || settled > 0 {
                 eprintln!(
                     "factory: asked after the pending branches: {settled} settled, {still} still pending, asked again in {}",
@@ -564,15 +564,19 @@ impl<H: HerdrApi> Leads<H> {
                 );
             }
             first = false;
-            tokio::time::sleep(every).await;
+            tokio::time::sleep_until(started + every).await;
         }
     }
 
     /// Writes the `lead-settled` of each lead whose branch its end left pending that `origin` can
     /// now say of, once each: the row stays pending until it is written. The leads are asked
-    /// after side by side, each git call given at most `patience`. How many were settled, and
-    /// how many are still pending.
-    async fn settle_pending(self: &Arc<Self>, patience: Duration) -> (usize, usize) {
+    /// after side by side, each git call given at most `patience`, and an answer not in by
+    /// `deadline` counts as none. How many were settled, and how many are still pending.
+    async fn settle_pending(
+        self: &Arc<Self>,
+        deadline: Instant,
+        patience: Duration,
+    ) -> (usize, usize) {
         let pending = match self.store().leads_pending() {
             Ok(pending) => pending,
             Err(e) => {
@@ -593,7 +597,10 @@ impl<H: HerdrApi> Leads<H> {
                 still += 1;
                 continue;
             };
-            asked.spawn(async move { (close::settle(checkout, patience).await, row) });
+            asked.spawn(async move {
+                let answer = tokio::time::timeout_at(deadline, close::settle(checkout, patience));
+                (answer.await.unwrap_or(close::Settled::Still), row)
+            });
         }
         let mut settled = 0;
         while let Some(answer) = asked.join_next().await {

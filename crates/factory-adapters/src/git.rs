@@ -2,8 +2,9 @@
 
 use std::fmt;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,6 +18,8 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long a push may take, its repository's pre-push hook included.
 const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
+/// How long a ref transaction may hold its locks, what it waits on to commit included.
+const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most untracked files a staged-diff check reads, and the most bytes of them.
 const UNTRACKED_LIMIT: usize = 200;
@@ -105,10 +108,16 @@ pub trait Cleanup: Repo {
     /// Deletes `origin`'s `branch`, only while it is still at `commit`. The repository's
     /// pre-push hook runs, as on any push.
     fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
-    /// Deletes the local `branch`, merged or not, only while it is still at `commit`; its config
-    /// stays for [`Cleanup::forget_branch`]. git deletes one a worktree has checked out too: the
-    /// caller asks that before, and after, when [`Cleanup::restore_branch`] puts it back.
-    fn delete_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
+    /// Deletes the local `branch`, merged or not, only while it is still at `commit` and
+    /// `checked_out`, asked while git holds the branch's lock for the deletion, says no worktree
+    /// has it checked out (git would delete it all the same): whether it was deleted. One the
+    /// caller stops before telling git is not. Its config stays for [`Cleanup::forget_branch`].
+    fn delete_branch(
+        &self,
+        branch: &str,
+        commit: &str,
+        checked_out: &mut dyn FnMut() -> Result<bool, GitError>,
+    ) -> Result<bool, GitError>;
     /// Makes the local `branch` again at `commit`, only while there is no such branch.
     fn restore_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
     /// Drops the config of the local `branch` (its upstream and such), as `git branch -d` does.
@@ -203,7 +212,8 @@ impl GitRepo {
         self.output_within(args, timeout)
     }
 
-    fn output_within(&self, args: &[&str], timeout: Duration) -> Result<Output, GitError> {
+    /// git with `args`, run in this repository, its stdout and stderr piped.
+    fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
         cmd.args(args)
             .current_dir(&self.dir)
@@ -216,7 +226,33 @@ impl GitRepo {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        process::run(cmd, timeout).map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
+        cmd
+    }
+
+    fn output_within(&self, args: &[&str], timeout: Duration) -> Result<Output, GitError> {
+        process::run(self.command(args), timeout)
+            .map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
+    }
+
+    /// Makes `updates` (`git update-ref --stdin` commands) as one transaction, committed only
+    /// when `go`, asked while git holds the locks of their refs, says so: whether it was. git
+    /// aborts one it is not told to commit, as when the caller stops first.
+    fn ref_transaction(
+        &self,
+        updates: &str,
+        go: &mut dyn FnMut() -> Result<bool, GitError>,
+    ) -> Result<bool, GitError> {
+        let args = ["update-ref", "--stdin"];
+        let mut cmd = self.command(&args);
+        cmd.stdin(Stdio::piped());
+        let (talked, output) =
+            process::run_talking(cmd, TRANSACTION_TIMEOUT, |child| talk(child, updates, go))
+                .map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))?;
+        match talked {
+            Ok(committed) => Ok(committed),
+            Err(Some(refused)) => Err(refused),
+            Err(None) => Err(failed(&args, &output)),
+        }
     }
 
     /// Runs git, allowing it `timeout`, and fails when it exits non-zero.
@@ -297,6 +333,44 @@ impl Drop for Checkout {
 }
 
 /// The error a git command that exited non-zero is: its first stderr line.
+/// Whether `dir` is a repository's git folder, as git itself tells one: a `HEAD`, and `objects`
+/// and `refs` folders.
+fn is_git_dir(dir: &Path) -> bool {
+    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
+}
+
+/// Leads a `git update-ref --stdin` transaction of `updates` through to its commit, when `go`
+/// says so once git has locked its refs, or its abort: whether it was committed. An error of
+/// `go` is handed back; none for git stopping, or saying what it should not, on the way.
+fn talk(
+    child: &mut Child,
+    updates: &str,
+    go: &mut dyn FnMut() -> Result<bool, GitError>,
+) -> Result<bool, Option<GitError>> {
+    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err(None);
+    };
+    let mut said = BufReader::new(stdout).lines();
+    let mut hear = |want: &str| match said.next() {
+        Some(Ok(line)) if line == want => Ok(()),
+        _ => Err(None),
+    };
+    let mut tell = |what: &str| {
+        stdin
+            .write_all(what.as_bytes())
+            .and_then(|()| stdin.flush())
+            .map_err(|_| None)
+    };
+    tell(&format!("start\n{updates}prepare\n"))?;
+    hear("start: ok")?;
+    hear("prepare: ok")?;
+    let commit = go().map_err(Some)?;
+    let verb = if commit { "commit" } else { "abort" };
+    tell(&format!("{verb}\n"))?;
+    hear(&format!("{verb}: ok"))?;
+    Ok(commit)
+}
+
 fn failed(args: &[&str], output: &Output) -> GitError {
     let stderr = String::from_utf8_lossy(&output.stderr);
     GitError(format!(
@@ -752,9 +826,14 @@ impl Cleanup for GitRepo {
         )
     }
 
-    fn delete_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
-        let name = format!("refs/heads/{branch}");
-        self.git(&["update-ref", "-d", &name, commit]).map(drop)
+    fn delete_branch(
+        &self,
+        branch: &str,
+        commit: &str,
+        checked_out: &mut dyn FnMut() -> Result<bool, GitError>,
+    ) -> Result<bool, GitError> {
+        let delete = format!("delete refs/heads/{branch} {commit}\n");
+        self.ref_transaction(&delete, &mut || checked_out().map(|taken| !taken))
     }
 
     fn restore_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
@@ -797,8 +876,9 @@ impl Cleanup for GitRepo {
     }
 
     fn ignored_repositories(&self) -> Result<Vec<PathBuf>, GitError> {
-        // Without `--directory` git lists each ignored file, and stops at a nested repository,
-        // which it lists as a folder: the one kind of entry that ends in a slash.
+        // Without `--directory` git lists each ignored file, and stops at a repository with a
+        // working tree, which it lists as a folder: the one kind of entry that ends in a slash.
+        // A bare one it lists file by file: a folder of them that is a repository is one.
         let listed = self.git(&[
             "ls-files",
             "-z",
@@ -806,11 +886,25 @@ impl Cleanup for GitRepo {
             "--ignored",
             "--exclude-standard",
         ])?;
-        Ok(listed
-            .split('\0')
-            .filter_map(|entry| entry.strip_suffix('/'))
-            .map(PathBuf::from)
-            .collect())
+        let mut found = Vec::new();
+        let mut looked = std::collections::BTreeSet::new();
+        for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+            if let Some(nested) = entry.strip_suffix('/') {
+                found.push(PathBuf::from(nested));
+                continue;
+            }
+            for folder in Path::new(entry).ancestors().skip(1) {
+                if folder.as_os_str().is_empty() || !looked.insert(folder.to_owned()) {
+                    break;
+                }
+                if is_git_dir(&self.dir.join(folder)) {
+                    found.push(folder.to_owned());
+                }
+            }
+        }
+        found.sort();
+        found.dedup();
+        Ok(found)
     }
 
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
@@ -887,9 +981,17 @@ impl Cleanup for FakeRepo {
         Ok(())
     }
 
-    fn delete_branch(&self, branch: &str, _commit: &str) -> Result<(), GitError> {
+    fn delete_branch(
+        &self,
+        branch: &str,
+        _commit: &str,
+        checked_out: &mut dyn FnMut() -> Result<bool, GitError>,
+    ) -> Result<bool, GitError> {
+        if checked_out()? {
+            return Ok(false);
+        }
         lock(&self.removed).push(branch.to_owned());
-        Ok(())
+        Ok(true)
     }
 
     fn restore_branch(&self, branch: &str, _commit: &str) -> Result<(), GitError> {

@@ -25,7 +25,7 @@ enum At {
 
 const WORKTREE_REMOVE: At = At::Git("worktree remove");
 const PUSH: At = At::Git("push --quiet");
-const UPDATE_REF: At = At::Git("update-ref -d");
+const UPDATE_REF: At = At::Git("update-ref --stdin");
 
 /// A working lead `cart`, spawned from a repo whose `origin` has its `main`.
 struct World {
@@ -136,7 +136,7 @@ impl World {
                 ["clean" | "push", ..]
                     | ["worktree", "remove", ..]
                     | ["branch", .., "-D", _]
-                    | ["update-ref", "-d", ..]
+                    | ["update-ref", "-d" | "--stdin", ..]
                     | ["config", "--remove-section", ..]
             )
         };
@@ -172,6 +172,11 @@ impl World {
     /// after that is made if `made`, and with it never made if not. Returns once the daemon is
     /// gone; later calls go through as usual.
     fn finish_and_kill(&self, at: At, made: bool) {
+        self.finish_and_kill_after(at, made, "");
+    }
+
+    /// As [`World::finish_and_kill`], with `before` run first at a git call that kills it.
+    fn finish_and_kill_after(&self, at: At, made: bool, before: &str) {
         let pid = self.sandbox.path("run/factory/daemon.pid");
         let killed = self.sandbox.path("killed");
         match at {
@@ -187,7 +192,7 @@ impl World {
                 let first = if made { "/usr/bin/git \"$@\"\n" } else { "" };
                 self.git_does(&format!(
                     "if [ \"$1 $2\" = '{call}' ] && [ ! -e '{killed}' ]; then\n\
-                     {first}cp '{pid}' '{killed}'\nkill -9 \"$(cat '{pid}')\"\nexit 1\nfi",
+                     {before}\n{first}cp '{pid}' '{killed}'\nkill -9 \"$(cat '{pid}')\"\nexit 1\nfi",
                     pid = pid.display(),
                     killed = killed.display(),
                 ));
@@ -416,7 +421,7 @@ fn each_removal_is_one_git_refuses_once_what_was_judged_has_changed() {
         [
             vec!["worktree", "remove", &worktree],
             vec!["push", "--quiet", &lease, "origin", &gone],
-            vec!["update-ref", "-d", &name, &head],
+            vec!["update-ref", "--stdin"],
             vec!["config", "--remove-section", &section],
         ]
     );
@@ -470,7 +475,7 @@ fn a_branch_checked_out_while_origins_is_deleted_stays_here() {
 }
 
 #[test]
-fn a_branch_checked_out_while_its_ref_is_deleted_here_is_put_back() {
+fn a_branch_checked_out_as_its_ref_is_deleted_here_stays() {
     let world = World::merged();
     let tip = world
         .sandbox
@@ -480,7 +485,7 @@ fn a_branch_checked_out_while_its_ref_is_deleted_here_is_put_back() {
     // Checked out after the last listing of the worktrees, just before the ref goes.
     let other = world.sandbox.path("other");
     world.git_does(&format!(
-        "if [ \"$1 $2\" = 'update-ref -d' ] && [ ! -e '{other}' ]; then\n\
+        "if [ \"$1 $2\" = 'update-ref --stdin' ] && [ ! -e '{other}' ]; then\n\
          /usr/bin/git worktree add --quiet '{other}' {BRANCH}\nfi",
         other = other.display()
     ));
@@ -496,6 +501,47 @@ fn a_branch_checked_out_while_its_ref_is_deleted_here_is_put_back() {
         status, "",
         "the worktree that checked it out lost its branch"
     );
+}
+
+#[test]
+fn a_branch_checked_out_as_a_killed_daemon_deletes_its_ref_stays() {
+    let world = World::merged();
+    let other = world.sandbox.path("other");
+    let checkout = format!(
+        "/usr/bin/git worktree add --quiet '{}' {BRANCH}",
+        other.display()
+    );
+    // The daemon is killed once git has its answer, whatever it was told.
+    world.finish_and_kill_after(UPDATE_REF, true, &checkout);
+    world.switch_closing_off();
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert!(world.local_branch(), "the local branch is gone");
+    let status = world.sandbox.git(&other, &["status", "--porcelain"]);
+    assert_eq!(
+        status, "",
+        "the worktree that checked it out lost its branch"
+    );
+}
+
+#[test]
+fn a_branch_checked_out_before_its_deletion_is_told_stays_though_the_daemon_is_killed() {
+    let world = World::merged();
+    let other = world.sandbox.path("other");
+    let checkout = format!(
+        "/usr/bin/git worktree add --quiet '{}' {BRANCH}",
+        other.display()
+    );
+    // Killed before git is given the deletion at all.
+    world.finish_and_kill_after(UPDATE_REF, false, &checkout);
+    world.switch_closing_off();
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert!(world.local_branch(), "the local branch is gone");
 }
 
 #[test]
@@ -1280,6 +1326,34 @@ fn a_repository_nested_in_an_ignored_folder_keeps_the_worktree_and_both_branches
     assert!(world.worktree_there(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
     assert!(world.origin_branch(), "origin lost the branch");
+}
+
+#[test]
+fn a_bare_repository_in_an_ignored_folder_keeps_the_worktree() {
+    let world = World::new();
+    fs::write(world.worktree.join(".gitignore"), "build/\n").expect("write the ignore file");
+    world.sandbox.git(&world.worktree, &["add", ".gitignore"]);
+    world.sandbox.git(
+        &world.worktree,
+        &["commit", "-q", "-m", "chore: ignore build"],
+    );
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    let bare = world.worktree.join("build/cache.git");
+    fs::create_dir_all(&bare).expect("create the bare folder");
+    world.sandbox.git(&bare, &["init", "-q", "--bare"]);
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace", "{end}");
+    assert_eq!(end["kept"], "worktree", "{end}");
+    let why = end["why"].as_str().expect("a reason");
+    assert!(why.contains("build/cache.git"), "{end}");
+    let bare_still = world
+        .sandbox
+        .git(&bare, &["rev-parse", "--is-bare-repository"]);
+    assert_eq!(bare_still.trim(), "true");
+    assert!(world.local_branch(), "the local branch is gone");
 }
 
 #[test]

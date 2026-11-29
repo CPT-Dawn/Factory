@@ -478,7 +478,9 @@ fn tidy(
             let why = "it has uncommitted changes".to_owned();
             return Err(keep_worktree(progress, here, why));
         }
-        // git removes ignored files with the worktree, a repository among them, without a word.
+        progress.intend(|part| part.worktree = true)?;
+        // git removes ignored files with the worktree, a repository among them, without a word:
+        // asked last, right before git is.
         if let Some(nested) = worktree.ignored_repositories().map_err(said)?.first() {
             let why = format!(
                 "it holds a repository in an ignored folder, {}",
@@ -488,7 +490,6 @@ fn tidy(
         }
         // No `--force`, and nothing cleaned first: git itself refuses a worktree with untracked
         // files, a lock, a submodule or a nested repository, and all of it stays.
-        progress.intend(|part| part.worktree = true)?;
         if let Err(refused) = repo.remove_checkout(here) {
             return Err(keep_worktree(progress, here, refusal(&refused, here)));
         }
@@ -512,20 +513,26 @@ fn tidy(
     if origin {
         progress.intend(|part| part.origin = true)?;
     }
-    // git deletes a ref a worktree has checked out: asked again right before.
-    if let Some(on) = repo
-        .worktrees()
-        .map_err(said)?
-        .into_iter()
-        .find(|on| on.branch.as_deref() == branch)
-    {
-        return Err(format!("{} has its branch checked out", on.path.display()));
-    }
     progress.intend(|part| part.branch = true)?;
-    repo.delete_branch(&checkout.branch, &judged.local)
+    // git deletes a ref a worktree has checked out: asked while git holds the ref's lock to
+    // delete it, so a daemon that stops before it has heard the answer deletes nothing.
+    let mut taken = None;
+    let deleted = repo
+        .delete_branch(&checkout.branch, &judged.local, &mut || {
+            taken = repo
+                .worktrees()?
+                .into_iter()
+                .find(|on| on.branch.as_deref() == branch)
+                .map(|on| on.path);
+            Ok(taken.is_some())
+        })
         .map_err(said)?;
-    // One checked out between that listing and the deletion is on a branch that is gone: put
-    // back, as it is when the worktrees can't be listed to tell.
+    if !deleted {
+        let on = taken.unwrap_or_default();
+        return Err(format!("{} has its branch checked out", on.display()));
+    }
+    // One checked out between that look and the commit is on a branch that is gone: put back,
+    // as it is when the worktrees can't be listed to tell.
     let on = repo
         .worktrees()
         .map(|on| on.into_iter().find(|on| on.branch.as_deref() == branch));
