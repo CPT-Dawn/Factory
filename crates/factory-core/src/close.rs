@@ -174,20 +174,20 @@ impl Closed {
 /// Whether a branch is still anywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
-    /// Still here, or on `origin`.
+    /// Still here, or on `origin`, or here could not be asked: not known gone.
     Here,
     Gone,
-    /// Gone where it could be asked, and one place could not be.
+    /// Gone here, and `origin` could not be asked, nor was it kept to have dropped it.
     Unknown,
 }
 
 /// Where the branch stands. `here`: whether the local ref exists; `dropped`: `origin` was kept
-/// to have dropped it already; `on_origin`: whether `origin` has it now, false with no
-/// `origin`. Each is none when it could not be asked.
+/// to have dropped it already, which counts when `origin` cannot say otherwise; `on_origin`:
+/// whether `origin` has it now, false with no `origin`. Each is none when it could not be asked.
 pub fn branch_standing(here: Option<bool>, dropped: bool, on_origin: Option<bool>) -> Standing {
     match (here, dropped, on_origin) {
-        (Some(true), ..) | (Some(false), false, Some(true)) => Standing::Here,
-        (None, ..) | (Some(false), false, None) => Standing::Unknown,
-        (Some(false), true, _) | (Some(false), false, Some(false)) => Standing::Gone,
+        (None | Some(true), ..) | (Some(false), _, Some(true)) => Standing::Here,
+        (Some(false), true, None) | (Some(false), _, Some(false)) => Standing::Gone,
+        (Some(false), false, None) => Standing::Unknown,
     }
 }

@@ -111,6 +111,9 @@ impl FakeHerdr {
     /// The ids of the workspaces herdr lists, asked as any client of its socket asks.
     pub fn listed_workspace_ids(&self) -> Vec<String> {
         let mut stream = UnixStream::connect(&self.socket).expect("connect to the fake herdr");
+        stream
+            .set_read_timeout(Some(DEADLINE))
+            .expect("set a deadline on the fake herdr's answer");
         writeln!(
             stream,
             "{}",
@@ -122,15 +125,13 @@ impl FakeHerdr {
             .read_line(&mut answer)
             .expect("read the fake herdr's answer");
         let answer: Value = serde_json::from_str(&answer).expect("an answer in JSON");
-        answer["result"]["workspaces"]
+        let workspaces = answer["result"]["workspaces"]
             .as_array()
-            .map(|workspaces| {
-                workspaces
-                    .iter()
-                    .filter_map(|workspace| workspace["workspace_id"].as_str().map(str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default()
+            .unwrap_or_else(|| panic!("no workspace list in {answer}"));
+        workspaces
+            .iter()
+            .filter_map(|workspace| workspace["workspace_id"].as_str().map(str::to_owned))
+            .collect()
     }
 
     /// The socket the fake listens on.

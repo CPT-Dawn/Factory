@@ -100,7 +100,9 @@ pub async fn close<H: HerdrApi>(
         kept: None,
     };
     if remove && let Err(kept) = steps(herdr, name, checkout, &mut progress).await {
-        eprintln!("factory: kept what is left of {name}: {kept}");
+        eprintln!(
+            "factory: kept what is left of {name}: {kept}; close it by hand once that is settled"
+        );
     }
     reconcile(herdr, checkout, &progress).await
 }
@@ -171,8 +173,7 @@ fn branch_standing_of(repo: &impl Cleanup, branch: &str, dropped: bool) -> Stand
         Ok(false) => Some(false),
         Err(_) => None,
     };
-    // Not asked when it need not be: a restart finds `origin` out of reach.
-    let on_origin = if here == Some(false) && !dropped {
+    let on_origin = if here == Some(false) {
         on_origin()
     } else {
         None
@@ -345,13 +346,18 @@ fn works_in(agent: &Agent, worktree: &Path) -> bool {
         .is_some_and(|cwd| Path::new(cwd).starts_with(worktree))
 }
 
-/// Keeps the worktree, and says why, for the `lead-end`; the reason, to be sent as an error.
-fn keep_worktree(progress: &mut Progress, why: String) -> String {
+/// Keeps the worktree at `here`, and says why, for the `lead-end`; the error that stops the
+/// closing, which says what to do next.
+fn keep_worktree(progress: &mut Progress, here: &Path, why: String) -> String {
+    let error = format!(
+        "{}: {why}; settle it, then remove it with `git worktree remove` and delete its branch by hand",
+        here.display()
+    );
     progress.kept = Some(Kept {
         part: "worktree",
-        why: why.clone(),
+        why,
     });
-    why
+    error
 }
 
 /// The first line git said when it refused, without the command or the worktree's path.
@@ -393,26 +399,25 @@ fn tidy(
     }
     if let Some(own) = worktrees.iter().find(|own| own.path == *here) {
         if own.branch.as_deref() != branch {
-            let why = keep_worktree(progress, "it is no longer on its branch".to_owned());
-            return Err(format!("{}: {why}", here.display()));
+            let why = "it is no longer on its branch".to_owned();
+            return Err(keep_worktree(progress, here, why));
         }
         if worktrees
             .iter()
             .any(|other| other.path != *here && other.path.starts_with(here))
         {
-            let why = keep_worktree(progress, "it holds another worktree".to_owned());
-            return Err(format!("{}: {why}", here.display()));
+            let why = "it holds another worktree".to_owned();
+            return Err(keep_worktree(progress, here, why));
         }
         if worktree.tracked_changes().map_err(said)? {
-            let why = keep_worktree(progress, "it has uncommitted changes".to_owned());
-            return Err(format!("{}: {why}", here.display()));
+            let why = "it has uncommitted changes".to_owned();
+            return Err(keep_worktree(progress, here, why));
         }
         // No `--force`, and nothing cleaned first: git itself refuses a worktree with untracked
         // files, a lock, a submodule or a nested repository, and all of it stays.
         progress.intend(|part| part.worktree = true)?;
         if let Err(refused) = repo.remove_checkout(here) {
-            let why = keep_worktree(progress, refusal(&refused, here));
-            return Err(format!("{}: {why}", here.display()));
+            return Err(keep_worktree(progress, here, refusal(&refused, here)));
         }
         progress.seen.worktree = true;
     }

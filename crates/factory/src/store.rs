@@ -200,8 +200,8 @@ impl Store {
             .map_err(cannot)?;
         add_codex_asked_column(&migration).map_err(cannot)?;
         add_main_unfinished_column(&migration).map_err(cannot)?;
-        add_lead_checkout_column(&migration).map_err(cannot)?;
-        add_lead_closing_column(&migration).map_err(cannot)?;
+        add_lead_text_column(&migration, "checkout").map_err(cannot)?;
+        add_lead_text_column(&migration, "closing").map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -730,7 +730,9 @@ fn add_weekly_columns(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// A TEXT column of `lead`, on a table an earlier build made without it (at this same schema).
+/// A TEXT column of `lead`, on a table an earlier build made without it (at this same schema):
+/// `checkout`, which a lead spawned before then lacks and is never closed for, and `closing`,
+/// which nothing was being closed before.
 fn add_lead_text_column(db: &Connection, column: &str) -> rusqlite::Result<()> {
     let present: bool = db.query_row(
         "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = ?1",
@@ -741,16 +743,6 @@ fn add_lead_text_column(db: &Connection, column: &str) -> rusqlite::Result<()> {
         db.execute_batch(&format!("ALTER TABLE lead ADD COLUMN {column} TEXT;"))?;
     }
     Ok(())
-}
-
-/// `lead.checkout`: a lead spawned before it was added is never closed.
-fn add_lead_checkout_column(db: &Connection) -> rusqlite::Result<()> {
-    add_lead_text_column(db, "checkout")
-}
-
-/// `lead.closing`: nothing was being closed before it was added.
-fn add_lead_closing_column(db: &Connection) -> rusqlite::Result<()> {
-    add_lead_text_column(db, "closing")
 }
 
 /// `ci_main.unfinished`, on a table an earlier build made without it (at this same schema): 0

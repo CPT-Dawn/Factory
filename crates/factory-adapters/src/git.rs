@@ -112,9 +112,9 @@ pub trait Cleanup: Repo {
     fn worktrees(&self) -> Result<Vec<Worktree>, GitError>;
     /// Whether this working tree has changes to tracked files, staged or not.
     fn tracked_changes(&self) -> Result<bool, GitError>;
-    /// Removes the worktree at `dir`, its ignored files with it, and nothing else: no `--force`,
-    /// so git refuses a locked one, one with uncommitted changes, untracked files, a submodule
-    /// or a nested repository.
+    /// Removes the worktree at `dir`, its ignored files with it (a repository nested in an
+    /// ignored folder too), and nothing else: no `--force`, so git refuses a locked one, one with
+    /// uncommitted changes, untracked files, a submodule or a nested repository not ignored.
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError>;
 }
 

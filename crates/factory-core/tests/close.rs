@@ -226,13 +226,16 @@ fn a_branch_is_gone_when_nothing_is_left_that_has_it_and_unknown_when_that_canno
         (Some(true), false, Some(false), Standing::Here),
         (Some(true), true, None, Standing::Here),
         (Some(false), false, Some(true), Standing::Here),
+        // Someone made the branch again on origin since: it is there.
+        (Some(false), true, Some(true), Standing::Here),
         (Some(false), false, Some(false), Standing::Gone),
-        // Dropped on origin, as kept before the local ref went: no need to ask again.
+        // Dropped on origin, as kept before the local ref went, and it cannot be asked now.
         (Some(false), true, None, Standing::Gone),
-        (Some(false), true, Some(true), Standing::Gone),
+        (Some(false), true, Some(false), Standing::Gone),
         (Some(false), false, None, Standing::Unknown),
-        (None, false, Some(false), Standing::Unknown),
-        (None, true, None, Standing::Unknown),
+        // Not known to be gone here: not pending either.
+        (None, false, Some(false), Standing::Here),
+        (None, true, None, Standing::Here),
     ];
     for (here, dropped, on_origin, standing) in cases {
         assert_eq!(
