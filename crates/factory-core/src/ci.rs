@@ -374,28 +374,24 @@ impl WorkflowRun {
 
 /// Where one head stands, by the newest run of each check and its workflow runs: a workflow
 /// run still queued, waiting or in progress keeps the head pending. The pending count is the
-/// pending check runs, plus one for each active workflow run none of whose check runs is
-/// pending (it has none yet, or waits between jobs), so a run is not counted beside its own
-/// jobs. A run links to its check runs through its check suite.
+/// pending check runs, plus one for each active workflow run that has no check runs yet, so
+/// a run is not counted beside its own jobs. A run links to its check runs through its check
+/// suite. An active run whose jobs have all finished (it waits between jobs) keeps the head
+/// pending without adding to the count.
 pub fn head_verdict(runs: &[CheckRun], workflows: &[WorkflowRun]) -> Verdict {
-    let pending_suites: HashSet<u64> = latest(runs)
-        .iter()
-        .filter(|run| run.bucket() == Bucket::Pending)
-        .filter_map(|run| run.suite)
-        .collect();
-    let active = workflows
-        .iter()
-        .filter(|run| run.active())
-        .filter(|run| {
-            !run.suite
-                .is_some_and(|suite| pending_suites.contains(&suite))
-        })
+    let suites: HashSet<u64> = runs.iter().filter_map(|run| run.suite).collect();
+    let mut active = workflows.iter().filter(|run| run.active()).peekable();
+    let unfinished = active.peek().is_some();
+    let without_checks = active
+        .filter(|run| !run.suite.is_some_and(|suite| suites.contains(&suite)))
         .count();
     match verdict(runs) {
         Verdict::Pending { pending } => Verdict::Pending {
-            pending: pending + active,
+            pending: pending + without_checks,
         },
-        Verdict::Finished(_) if active > 0 => Verdict::Pending { pending: active },
+        Verdict::Finished(_) if unfinished => Verdict::Pending {
+            pending: without_checks,
+        },
         finished => finished,
     }
 }

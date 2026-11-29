@@ -285,12 +285,12 @@ fn a_workflow_run_still_queued_keeps_a_green_head_pending() {
     ];
     for status in ["queued", "waiting", "in_progress", "requested", "pending"] {
         assert_eq!(
-            ci::head_verdict(&green, &[workflow(7, status)]),
+            ci::head_verdict(&green, &[workflow(8, status)]),
             Verdict::Pending { pending: 1 },
             "{status}"
         );
     }
-    let Verdict::Finished(tally) = ci::head_verdict(&green, &[workflow(7, "completed")]) else {
+    let Verdict::Finished(tally) = ci::head_verdict(&green, &[workflow(8, "completed")]) else {
         panic!("a completed workflow run leaves the checks to decide");
     };
     assert_eq!((tally.passed, tally.skipped), (1, 1));
@@ -334,5 +334,24 @@ fn a_workflow_run_with_no_known_check_suite_counts_as_one() {
     assert_eq!(
         ci::head_verdict(&[status], &[unlinked]),
         Verdict::Pending { pending: 2 }
+    );
+}
+
+#[test]
+fn an_active_workflow_run_that_has_check_runs_adds_none_to_the_count() {
+    let done = with_id(1, "lint", "completed", Some("success"));
+    let other = CheckRun {
+        suite: Some(80),
+        ..with_id(2, "deploy", "in_progress", None)
+    };
+    assert_eq!(
+        ci::head_verdict(&[done.clone(), other], &[workflow(7, "in_progress")]),
+        Verdict::Pending { pending: 1 },
+        "run 7 has a finished job, so only run 8's pending check counts"
+    );
+    assert_eq!(
+        ci::head_verdict(&[done], &[workflow(7, "in_progress")]),
+        Verdict::Pending { pending: 0 },
+        "run 7 waits between jobs: still pending, with no check running"
     );
 }
