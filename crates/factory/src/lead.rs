@@ -159,7 +159,7 @@ pub fn wait(lead: &str, timeout: Duration) -> Result<Done, Failure> {
 
 /// A settled lead's one line: when it is blocked or asking, its pane's last lines go to
 /// `file`, which the line names. A file that can't be written loses the lines, not the answer.
-fn screened(file: &Path, report: &LeadReport) -> String {
+pub fn screened(file: &Path, report: &LeadReport) -> String {
     let line = line(report);
     if report.lines.is_empty() {
         return line;

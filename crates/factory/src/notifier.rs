@@ -212,11 +212,12 @@ impl<I: InboxApi> Notifier<I> {
                     on: WaitOn::Lead(name.clone()),
                 });
                 let leads = Arc::clone(&self.leads);
-                let named = name.clone();
+                let (named, screen) = (name.clone(), self.paths.lead_screen(name));
                 let ended = async move {
                     let answer = leads.settled(&named, deadline, limit).await?;
                     let exit = exit_of(answer.exit);
-                    Ok((lead::line(&answer.lead), exit))
+                    // As the plain wait says it: the pane's last lines go to a file it names.
+                    Ok((lead::screened(&screen, &answer.lead), exit))
                 };
                 Ok((on.clone(), running(registered, ended)))
             }
