@@ -35,6 +35,11 @@ impl fmt::Display for GhError {
 
 impl std::error::Error for GhError {}
 
+/// What gh fails with when GitHub answers a branch read 404 because the repo has no such
+/// branch: GitHub's message, then the status. A repo that is gone, or that the token cannot see,
+/// answers `Not Found` instead, which stays an error.
+const NO_BRANCH: &str = "gh: Branch not found (HTTP 404)";
+
 /// The issue tracker of the repository in the working directory.
 pub trait Issues {
     /// The issue `issue` names (a number, or an issue URL) as Markdown: `# #<number> <title>`,
@@ -673,8 +678,8 @@ pub trait Actions: Send + Sync + 'static {
     /// their times.
     fn jobs(&self, repo: &str, run: u64) -> Result<Vec<Job>, GhError>;
     fn open_pulls(&self, repo: &str) -> Result<Vec<OpenPull>, GhError>;
-    /// The latest head commit of `branch`.
-    fn branch_head(&self, repo: &str, branch: &str) -> Result<String, GhError>;
+    /// The latest head commit of `branch`; none when the repo has no such branch.
+    fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError>;
     /// The check runs and commit statuses on the commit `head`: a pull request's head, or a
     /// branch's.
     fn checks(&self, repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError>;
@@ -838,11 +843,15 @@ impl Actions for GhActions {
         Ok(self.list(&path, "")?.iter().filter_map(open_pull).collect())
     }
 
-    fn branch_head(&self, repo: &str, branch: &str) -> Result<String, GhError> {
+    fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
         let path = format!("repos/{repo}/branches/{branch}");
-        self.page(&path)?["commit"]["sha"]
+        let page = match self.page(&path) {
+            Err(GhError(why)) if why == NO_BRANCH => return Ok(None),
+            page => page?,
+        };
+        page["commit"]["sha"]
             .as_str()
-            .map(str::to_owned)
+            .map(|sha| Some(sha.to_owned()))
             .ok_or_else(|| GhError(format!("GitHub's {path} names no head commit")))
     }
 
@@ -1051,13 +1060,13 @@ impl Actions for FakeActions {
             .collect())
     }
 
-    fn branch_head(&self, _repo: &str, branch: &str) -> Result<String, GhError> {
-        self.read()?
+    fn branch_head(&self, _repo: &str, branch: &str) -> Result<Option<String>, GhError> {
+        Ok(self
+            .read()?
             .branches
             .iter()
             .find(|(name, _, _)| name == branch)
-            .map(|(_, head, _)| head.clone())
-            .ok_or_else(|| GhError(format!("gh: Branch not found (HTTP 404): {branch}")))
+            .map(|(_, head, _)| head.clone()))
     }
 
     fn checks(&self, _repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError> {

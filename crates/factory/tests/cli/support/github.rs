@@ -9,7 +9,8 @@
 //!
 //! For the CI watcher it also serves the repo's self-hosted runners, its queued and running
 //! workflow runs, each run's jobs and its open pull requests, and can be made to fail those reads
-//! as GitHub or gh does (a 403, a rate limit, a timeout).
+//! as GitHub or gh does (a 403, a rate limit, a timeout). Every repo of the owner `acme` is
+//! served the same answers.
 
 use std::fs;
 use std::path::PathBuf;
@@ -428,6 +429,26 @@ impl FakeGitHub {
         fs::write(self.dir.join("listen.sh"), body).expect("write the listen script");
     }
 
+    /// Makes reads of the runners hang until [`FakeGitHub::answer_runners`].
+    pub fn hold_runners(&self) {
+        fs::write(self.dir.join("hold-runners"), "").expect("hold the runners");
+    }
+
+    pub fn answer_runners(&self) {
+        fs::remove_file(self.dir.join("hold-runners")).expect("let the runners answer");
+    }
+
+    /// Makes the repo a repo without a `main` branch: GitHub answers its branch 404.
+    pub fn no_main(&self) {
+        fs::write(self.dir.join("no-main"), "Branch not found").expect("remove main");
+    }
+
+    /// Makes GitHub answer the repo's `main` 404 as it does a repo that is gone or that the
+    /// token cannot see.
+    pub fn repo_gone_at_main(&self) {
+        fs::write(self.dir.join("no-main"), "Not Found").expect("remove the repo");
+    }
+
     /// Makes `gh pr view` find no pull request.
     pub fn forget_pr(&self) {
         fs::remove_file(self.dir.join("url")).expect("remove the PR url");
@@ -480,14 +501,14 @@ api)
         shift
     done
     case "$path" in
-    repos/acme/shop/actions/runs\?head_sha=*) ;;
-    repos/acme/shop/actions/*|repos/acme/shop/pulls\?*)
+    repos/acme/*/actions/runs\?head_sha=*) ;;
+    repos/acme/*/actions/*|repos/acme/*/pulls\?*)
         if [ -f "$G/fail.sh" ]; then . "$G/fail.sh"; exit $?; fi ;;
     esac
     case "$path" in
-    repos/acme/shop/pulls/12) file="$G/pull.json" ;;
-    repos/acme/shop/pulls\?*) file="$G/pulls.json" ;;
-    repos/acme/shop/actions/runs\?head_sha=*)
+    repos/acme/*/pulls/12) file="$G/pull.json" ;;
+    repos/acme/*/pulls\?*) file="$G/pulls.json" ;;
+    repos/acme/*/actions/runs\?head_sha=*)
         sha="${{path#*head_sha=}}"; sha="${{sha%%&*}}"
         file="$G/head-runs-$sha.json"; [ -f "$file" ] || file="$G/no-runs.json"
         # A workflow finishing after this read is served.
@@ -495,28 +516,35 @@ api)
         if [ "$sha" = {main} ] && [ -f "$G/main-checks-next.json" ]; then
             mv "$G/main-checks-next.json" "$G/main-checks.json"
         fi ;;
-    repos/acme/shop/actions/runners\?*) file="$G/runners.json" ;;
-    repos/acme/shop/actions/runs\?status=queued*) file="$G/runs-queued.json" ;;
-    repos/acme/shop/actions/runs\?status=in_progress*) file="$G/runs-in_progress.json" ;;
-    repos/acme/shop/actions/runs\?per_page=*'&page='*)
+    repos/acme/*/actions/runners\?*)
+        while [ -f "$G/hold-runners" ]; do sleep 0.05; done
+        file="$G/runners.json" ;;
+    repos/acme/*/actions/runs\?status=queued*) file="$G/runs-queued.json" ;;
+    repos/acme/*/actions/runs\?status=in_progress*) file="$G/runs-in_progress.json" ;;
+    repos/acme/*/actions/runs\?per_page=*'&page='*)
         file="$G/runs-latest-${{path##*&page=}}.json"; [ -f "$file" ] || file="$G/no-runs.json" ;;
-    repos/acme/shop/actions/runs\?per_page=*) file="$G/runs-latest.json" ;;
-    repos/acme/shop/actions/runs/*/jobs*)
-        id="${{path#repos/acme/shop/actions/runs/}}"; id="${{id%%/*}}"
+    repos/acme/*/actions/runs\?per_page=*) file="$G/runs-latest.json" ;;
+    repos/acme/*/actions/runs/*/jobs*)
+        id="${{path#repos/acme/*/actions/runs/}}"; id="${{id%%/*}}"
         file="$G/jobs-$id.json"; [ -f "$file" ] || file="$G/no-jobs.json" ;;
-    repos/acme/shop/branches/main)
+    repos/acme/*/branches/main)
+        if [ -f "$G/no-main" ]; then
+            why="$(cat "$G/no-main")"
+            printf 'HTTP/2.0 404 Not Found\n\n{{"message":"%s"}}' "$why"
+            echo "gh: $why (HTTP 404)" >&2; exit 1
+        fi
         file="$G/main.json"
         # A push to main lands right after this read is served.
         if [ -f "$G/main-next.json" ]; then
             cp "$G/main.json" "$G/main-served.json"; mv "$G/main-next.json" "$G/main.json"
             file="$G/main-served.json"
         fi ;;
-    repos/acme/shop/commits/{main}/check-runs*) file="$G/main-checks.json" ;;
-    repos/acme/shop/commits/{main}/status\?*) file="$G/main-status.json" ;;
-    repos/acme/shop/commits/*/check-runs*'&page='*) file="$G/checks-${{path##*&page=}}.json" ;;
-    repos/acme/shop/commits/*/check-runs*) file="$G/checks.json" ;;
-    repos/acme/shop/commits/*/status\?*) file="$G/status.json" ;;
-    repos/acme/shop/actions/jobs/*/logs)
+    repos/acme/*/commits/{main}/check-runs*) file="$G/main-checks.json" ;;
+    repos/acme/*/commits/{main}/status\?*) file="$G/main-status.json" ;;
+    repos/acme/*/commits/*/check-runs*'&page='*) file="$G/checks-${{path##*&page=}}.json" ;;
+    repos/acme/*/commits/*/check-runs*) file="$G/checks.json" ;;
+    repos/acme/*/commits/*/status\?*) file="$G/status.json" ;;
+    repos/acme/*/actions/jobs/*/logs)
         id="${{path%/logs}}"; id="${{id##*/}}"
         echo "$id" >> "$G/log-reads"
         if [ -f "$G/main-on-log.json" ]; then mv "$G/main-on-log.json" "$G/main.json"; fi

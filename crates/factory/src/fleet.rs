@@ -25,6 +25,10 @@ use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{
     Ci, Job, MAIN, Main, Pull, PullState, RepoCi, github_repo, is_factory_branch,
 };
+use tokio::sync::broadcast::{
+    self,
+    error::{RecvError, TryRecvError},
+};
 use tokio::sync::watch;
 
 use crate::clock;
@@ -117,12 +121,13 @@ impl<A: Actions> Fleet<A> {
         self.ci().repos.iter().any(RepoCi::needs_watching)
     }
 
-    /// Watches until the daemon stops; `watched` hears each pull request a wait watches,
+    /// Watches until the daemon stops; `watched` hears each pull request or branch a wait
+    /// watches,
     /// `leads` ticks on each change to the leads, and `live` names the repos, of those it is
     /// given, the factory has live work in.
     pub async fn run(
         self: Arc<Self>,
-        mut watched: watch::Receiver<Option<Watched>>,
+        mut watched: broadcast::Receiver<Watched>,
         leads: watch::Receiver<u64>,
         live: LiveWork,
     ) {
@@ -173,17 +178,30 @@ impl<A: Actions> Fleet<A> {
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 () = changed(&mut leads) => look = true,
-                changed = watched.changed() => {
-                    // The pollers are gone: the daemon is stopping.
-                    if changed.is_err() {
-                        return;
+                mut heard = watched.recv() => loop {
+                    match heard {
+                        Ok(pr) => {
+                            if self.watches(&pr) {
+                                asked = true;
+                                woken.push(format!("{}/{}", pr.owner(), pr.repo()));
+                            }
+                        }
+                        // More waits came during one read than the channel keeps: whichever
+                        // repos they named are woken.
+                        Err(RecvError::Lagged(_)) => {
+                            asked = true;
+                            woken.extend(repos.iter().cloned());
+                        }
+                        // The pollers are gone: the daemon is stopping.
+                        Err(RecvError::Closed) => return,
                     }
-                    let pr = watched.borrow_and_update().clone();
-                    if let Some(pr) = pr.filter(|pr| self.watches(pr)) {
-                        asked = true;
-                        woken.push(format!("{}/{}", pr.owner(), pr.repo()));
-                    }
-                }
+                    // Every wait heard by now wakes the next read, not only the first of them.
+                    heard = match watched.try_recv() {
+                        Ok(pr) => Ok(pr),
+                        Err(TryRecvError::Lagged(missed)) => Err(RecvError::Lagged(missed)),
+                        Err(TryRecvError::Empty | TryRecvError::Closed) => break,
+                    };
+                },
             }
         }
     }
@@ -301,16 +319,22 @@ fn read<A: Actions>(
         .collect();
     jobs.sort_by_key(|job| job.id);
     let main = if watched || !pulls.is_empty() || !jobs.is_empty() {
-        let sha = actions.branch_head(repo, MAIN)?;
-        // The workflow runs first: a run seen completed here has made all its check runs.
-        let workflows = actions.head_runs(repo, &sha)?;
-        let state = PullState::of_head(&actions.checks(repo, &sha)?, &workflows);
-        let unfinished = workflows.iter().any(WorkflowRun::active);
-        Some(Main {
-            sha,
-            state,
-            unfinished,
-        })
+        // A repo without main shows no main, and keeps the rest of its read.
+        match actions.branch_head(repo, MAIN)? {
+            Some(sha) => {
+                // The workflow runs first: a run seen completed here has made all its check
+                // runs.
+                let workflows = actions.head_runs(repo, &sha)?;
+                let state = PullState::of_head(&actions.checks(repo, &sha)?, &workflows);
+                let unfinished = workflows.iter().any(WorkflowRun::active);
+                Some(Main {
+                    sha,
+                    state,
+                    unfinished,
+                })
+            }
+            None => None,
+        }
     } else {
         before.main.clone()
     };
