@@ -63,6 +63,15 @@ fn report(sandbox: &Sandbox, slug: &str) -> String {
     path.display().to_string()
 }
 
+/// Where a wait leaves the pane's last lines of the blocked or asking lead `name`.
+#[cfg(test)]
+fn screen_file(sandbox: &Sandbox, name: &str) -> String {
+    sandbox
+        .path(format!("state/factory/leads/screens/{name}.txt"))
+        .display()
+        .to_string()
+}
+
 #[test]
 fn list_says_what_each_lead_is_doing() {
     let sandbox = Sandbox::new();
@@ -277,12 +286,15 @@ fn wait_answers_10_with_the_screen_when_the_lead_blocks_or_asks() {
 
         assert_eq!(out.code, 10, "{out:?}");
         assert_eq!(
-            out.stdout_lines(),
-            vec![
-                format!("lead-pay {state}").as_str(),
-                "Run cargo publish?",
-                "1. Yes  2. No"
-            ]
+            out.stdout,
+            format!(
+                "lead-pay {state}; last lines in {}\n",
+                screen_file(&sandbox, "lead-pay")
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(screen_file(&sandbox, "lead-pay")).expect("the screen file"),
+            "Run cargo publish?\n1. Yes  2. No\n"
         );
         assert_eq!(herdr.count("agent.list"), 2, "{:?}", herdr.methods());
     }
@@ -372,8 +384,15 @@ fn wait_any_answers_with_the_first_lead_that_needs_attention() {
 
     assert_eq!(out.code, 10, "{out:?}");
     assert_eq!(
-        out.stdout_lines(),
-        vec!["lead-pay blocked", "Run cargo publish?", "1. Yes  2. No"]
+        out.stdout,
+        format!(
+            "lead-pay blocked; last lines in {}\n",
+            screen_file(&sandbox, "lead-pay")
+        )
+    );
+    assert_eq!(
+        fs::read_to_string(screen_file(&sandbox, "lead-pay")).expect("the screen file"),
+        "Run cargo publish?\n1. Yes  2. No\n"
     );
     assert_eq!(out.stderr, "");
     // The other waits end with the CLI: none is left held.
