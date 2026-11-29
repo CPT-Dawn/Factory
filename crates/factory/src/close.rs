@@ -54,7 +54,8 @@ pub struct Ended {
     /// Each part seen to go or verifiably gone.
     pub closed: Closed,
     /// The branch is gone here, and `origin` could not be asked whether it is there too: not
-    /// listed as closed until it can be.
+    /// listed as closed until it can be: the daemon asks again, and writes a `lead-settled`
+    /// when `origin` answers.
     pub pending: bool,
     /// The part git refused to remove, or that changed since it was judged, and why.
     pub kept: Option<Kept>,
@@ -148,6 +149,48 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         pending,
         kept: kept.clone(),
     }
+}
+
+/// What a branch a `lead-end` left `pending=branch` came to, once `origin` was asked again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Settled {
+    /// `origin` still can't say, or the branch here can't be read: asked again later.
+    Still,
+    /// Gone here, and `origin` has no such branch either.
+    Closed,
+    /// The branch is there, here or on `origin`, and stays.
+    Kept(Kept),
+}
+
+/// Asks again whether the branch of `checkout` is gone, for a lead whose end said it was pending.
+/// Gone takes the local ref confirmed absent and `origin` answering that it has none, whatever
+/// an earlier daemon kept of it.
+pub async fn settle(checkout: Checkout) -> Settled {
+    let asked = tokio::task::spawn_blocking(move || {
+        settled(&GitRepo::at(&checkout.repo), &checkout.branch)
+    })
+    .await;
+    asked.unwrap_or(Settled::Still)
+}
+
+fn settled(repo: &impl Cleanup, branch: &str) -> Settled {
+    match repo.commit(&format!("refs/heads/{branch}")) {
+        Err(_) => Settled::Still,
+        Ok(Some(_)) => back("it is back here"),
+        Ok(None) => match branch_standing_of(repo, branch, false) {
+            Standing::Gone => Settled::Closed,
+            Standing::Unknown => Settled::Still,
+            Standing::Here => back("origin has it again"),
+        },
+    }
+}
+
+/// A branch kept because it is there again, and what to do about it.
+fn back(why: &str) -> Settled {
+    Settled::Kept(Kept {
+        part: "branch",
+        why: format!("{why}; delete it by hand if it is not wanted"),
+    })
 }
 
 /// Whether the repository lists no worktree at `path` and nothing is there on disk.

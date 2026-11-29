@@ -265,6 +265,46 @@ impl World {
             .is_empty()
     }
 
+    /// A lead whose daemon was killed with its branch gone from `origin` and its worktree gone
+    /// before `origin` was kept to have dropped it, whose branch is then deleted by hand, with
+    /// closing off and `origin` out of reach: a restarted daemon's end of it is `pending=branch`.
+    fn pending() -> (World, Value) {
+        let world = World::merged();
+        world.finish_and_kill(PUSH, true);
+        world
+            .sandbox
+            .git(&world.repo, &["branch", "-q", "-D", BRANCH]);
+        world.switch_closing_off();
+        world.take_origin_away();
+        let end = world.restart_and_end();
+        (world, end)
+    }
+
+    fn take_origin_away(&self) {
+        fs::rename(&self.origin, self.sandbox.path("away.git")).expect("take origin away");
+    }
+
+    fn bring_origin_back(&self) {
+        fs::rename(self.sandbox.path("away.git"), &self.origin).expect("bring origin back");
+    }
+
+    /// The ledger's `lead-settled` events: what a later daemon found of a branch pending.
+    fn settled(&self) -> Vec<Value> {
+        self.sandbox
+            .ledger_lines()
+            .iter()
+            .map(|line| serde_json::from_str::<Value>(line).expect("a ledger line is JSON"))
+            .filter(|event| event["type"] == "lead-settled")
+            .collect()
+    }
+
+    /// Stops the daemon and starts the next, which asks `origin` again.
+    fn restart(&self) {
+        stop_daemon(&self.sandbox);
+        let listed = self.sandbox.factory(&["lead", "list"]);
+        assert_eq!(listed.code, 0, "{listed:?}");
+    }
+
     /// Asserts the lead ended with nothing closed.
     fn assert_all_kept(&self, end: &Value) {
         assert_eq!(end.get("closed"), None, "{end}");
@@ -459,6 +499,93 @@ fn a_branch_deleted_on_origin_and_here_is_listed_though_origin_cannot_be_asked_s
     let end = world.restart_and_end();
 
     assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert_eq!(end.get("pending"), None, "{end}");
+}
+
+#[test]
+fn a_branch_pending_while_origin_is_out_of_reach_settles_once_origin_answers() {
+    let (world, end) = World::pending();
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert_eq!(end["pending"], "branch", "{end}");
+    world.restart();
+    assert_eq!(world.settled(), [] as [Value; 0], "origin was still away");
+
+    world.bring_origin_back();
+    world.restart();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0]["repo"], "repo", "{settled:?}");
+    assert_eq!(settled[0]["slug"], "cart", "{settled:?}");
+    assert_eq!(settled[0]["closed"], "branch", "{settled:?}");
+    assert_eq!(settled[0].get("kept"), None, "{settled:?}");
+    // The lead's own end is not rewritten, and a later daemon has nothing left to settle.
+    world.restart();
+    assert_eq!(world.settled().len(), 1, "settled twice");
+    assert_eq!(world.end()["pending"], "branch");
+}
+
+#[test]
+fn a_pending_branch_origin_has_again_is_kept_not_closed() {
+    let (world, _end) = World::pending();
+    world.bring_origin_back();
+    world.sandbox.git(
+        &world.origin,
+        &["update-ref", &format!("refs/heads/{BRANCH}"), "main"],
+    );
+
+    world.restart();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0].get("closed"), None, "{settled:?}");
+    assert_eq!(settled[0]["kept"], "branch", "{settled:?}");
+    assert!(
+        settled[0]["why"]
+            .as_str()
+            .is_some_and(|why| why.contains("origin")),
+        "{settled:?}"
+    );
+}
+
+#[test]
+fn a_branch_origin_has_again_is_not_listed_closed_though_origin_was_kept_to_have_dropped_it() {
+    let world = World::merged();
+    world.finish_and_kill(UPDATE_REF, true);
+    world.switch_closing_off();
+    world.sandbox.git(
+        &world.origin,
+        &["update-ref", &format!("refs/heads/{BRANCH}"), "main"],
+    );
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert_eq!(end.get("pending"), None, "{end}");
+}
+
+#[test]
+fn a_branch_whose_local_ref_cannot_be_read_is_neither_closed_nor_pending() {
+    let world = World::merged();
+    world.finish_and_kill(PUSH, true);
+    world
+        .sandbox
+        .git(&world.repo, &["branch", "-q", "-D", BRANCH]);
+    world.switch_closing_off();
+    world.take_origin_away();
+    world.git_does("case \"$*\" in *rev-parse*refs/heads/*) exit 128;; esac");
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
     assert_eq!(end.get("pending"), None, "{end}");
 }
 

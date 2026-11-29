@@ -10,7 +10,10 @@
 //! Each lead the daemon spawns gets one `lead-end` in the ledger: `finished` once it has written
 //! its report, `dead` when its agent is gone without one. A lead whose latest start already has an
 //! end in the ledger, whoever logged it, is not given a second. A finished lead whose branch is
-//! merged is closed first (see [`close`]), so its end says what went.
+//! merged is closed first (see [`close`]), so its end says what went. An end that says
+//! `pending=branch` (gone here, `origin` out of reach) keeps its row in the database as pending:
+//! at start, and every [`PENDING_RETRY`], the daemon asks `origin` again and appends a
+//! `lead-settled` with `closed=branch`, or with `kept=branch` and why when the branch is back.
 //!
 //! A wait on a lead registers itself in the wait registry, so the lead it runs in shows as
 //! waiting, and is answered when an event settles the lead it waits on.
@@ -51,6 +54,9 @@ use crate::paths::Paths;
 use crate::protocol::{LeadList, LeadReport, SpawnParams, SpawnResult, WaitLeadResult};
 use crate::spawn;
 use crate::store::{LeadRow, Store, WaitRow};
+
+/// How long after a look at the branches a `lead-end` left pending the daemon looks again.
+const PENDING_RETRY: Duration = Duration::from_secs(600);
 
 /// How long a wait the last daemon held stays registered for its CLI to come back for it.
 const UNCLAIMED_GRACE: Duration = Duration::from_secs(60);
@@ -267,6 +273,7 @@ impl<H: HerdrApi> Leads<H> {
     /// command checks again.
     pub async fn start(self: Arc<Self>) {
         tokio::spawn(Arc::clone(&self).settle_loop());
+        tokio::spawn(Arc::clone(&self).settle_pending_loop());
         tokio::spawn(Arc::clone(&self).forget_unclaimed());
         if let Err(failure) = self.check().await {
             eprintln!("factory: {}", failure.message);
@@ -513,6 +520,71 @@ impl<H: HerdrApi> Leads<H> {
         }
     }
 
+    /// Asks origin again, at start and every [`PENDING_RETRY`], after the branch of each lead whose
+    /// end said `pending=branch`.
+    async fn settle_pending_loop(self: Arc<Self>) {
+        loop {
+            self.settle_pending().await;
+            tokio::time::sleep(PENDING_RETRY).await;
+        }
+    }
+
+    /// Writes the `lead-settled` of each lead whose branch its end left pending that `origin` can
+    /// now say of, once each: the row stays pending until it is written.
+    async fn settle_pending(self: &Arc<Self>) {
+        let pending = match self.store().leads_pending() {
+            Ok(pending) => pending,
+            Err(e) => {
+                eprintln!("factory: cannot read the pending branches from the database: {e}");
+                return;
+            }
+        };
+        for row in pending {
+            // One that can't be read is left as it is, and said once per look.
+            let Ok(checkout) = serde_json::from_str::<Checkout>(&row.checkout) else {
+                eprintln!(
+                    "factory: cannot read the checkout of {} in the database",
+                    row.name
+                );
+                continue;
+            };
+            let kept = match close::settle(checkout).await {
+                close::Settled::Still => continue,
+                close::Settled::Closed => None,
+                close::Settled::Kept(kept) => Some(kept),
+            };
+            self.write_settled(&row.name, &row.repo, kept);
+        }
+    }
+
+    /// Writes the `lead-settled` of the lead `name`: its branch closed, or kept and why.
+    fn write_settled(&self, name: &str, repo: &str, kept: Option<close::Kept>) {
+        let mut pairs = vec![format!("repo={repo}"), format!("slug={}", lead::slug(name))];
+        match kept {
+            None => pairs.push("closed=branch".to_owned()),
+            Some(kept) => {
+                pairs.push(format!("kept={}", kept.part));
+                pairs.push(format!("why={}", kept.why));
+            }
+        }
+        let mark = || {
+            if let Err(e) = self.store().lead_settled(name, repo) {
+                eprintln!("factory: cannot mark {name} settled in the database: {e}");
+            }
+        };
+        let landed = event::Event::from_args("lead-settled", &pairs, None)
+            .map_err(|e| e.to_string())
+            .and_then(|event| {
+                self.ledger
+                    .append_settled(repo, lead::slug(name), &event, mark)
+                    .map_err(|e| e.to_string())
+            });
+        // Left pending, to be written at the next look.
+        if let Err(e) = landed {
+            eprintln!("factory: cannot write the lead-settled of {name}: {e}");
+        }
+    }
+
     /// Reads the ledger again for the leads the last daemon left that it could not be read for.
     fn reread(&self) {
         let unread = std::mem::take(&mut self.lock().unread);
@@ -660,7 +732,11 @@ impl<H: HerdrApi> Leads<H> {
         // A lead-end the ledger already holds, whoever logged it, is not written again. The row
         // is marked under the ledger's lock: a respawn keeps its own row under it too.
         let mark = || {
-            let kept = self.store().lead_ended(&name, &lead.repo);
+            let kept = if lead.ended.pending {
+                self.store().lead_ended_pending(&name, &lead.repo)
+            } else {
+                self.store().lead_ended(&name, &lead.repo)
+            };
             if let Err(e) = kept {
                 eprintln!("factory: cannot mark {name} ended in the database: {e}");
             }

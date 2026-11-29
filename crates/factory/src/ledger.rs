@@ -22,7 +22,8 @@ fn named(event: &Fields, field: &str, want: &str) -> bool {
 }
 
 /// Where a lead stands in the ledger: how many starts it has, and whether the latest of its
-/// starts and ends is a start. A lead with no events owes nothing, since an end without a start
+/// starts and ends is a start, and whether the latest event of its starts, ends and settlements
+/// is an end. A lead with no events owes nothing, since an end without a start
 /// reads as a lead that never began. A start with `outcome=error` began no lead, so it is no
 /// start here: counting it would leave the lead it shares a slug with owing an end it already
 /// has, or a run its settlement no longer matches.
@@ -30,6 +31,8 @@ fn named(event: &Fields, field: &str, want: &str) -> bool {
 pub struct Standing {
     pub starts: usize,
     pub owes: bool,
+    /// Whether the latest of its starts, ends and settlements is an end.
+    pub last_is_end: bool,
 }
 
 fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Standing> {
@@ -39,6 +42,7 @@ fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Sta
             return Ok(Standing {
                 starts: 0,
                 owes: false,
+                last_is_end: false,
             });
         }
         Err(e) => return Err(e),
@@ -46,6 +50,7 @@ fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Sta
     let mut standing = Standing {
         starts: 0,
         owes: false,
+        last_is_end: false,
     };
     for event in text
         .lines()
@@ -61,8 +66,13 @@ fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Sta
             Some("lead-start") if !named(event, "outcome", "error") => {
                 standing.starts += 1;
                 standing.owes = true;
+                standing.last_is_end = false;
             }
-            Some("lead-end") => standing.owes = false,
+            Some("lead-end") => {
+                standing.owes = false;
+                standing.last_is_end = true;
+            }
+            Some("lead-settled") => standing.last_is_end = false,
             _ => {}
         }
     }
@@ -166,6 +176,29 @@ impl Ledger {
             return Ok(());
         }
         if standing.owes {
+            write_line(&mut file, &self.path, event)?;
+        }
+        settled();
+        Ok(())
+    }
+
+    /// Appends the `lead-settled` of the lead `slug` of `repo`, unless the latest of its starts,
+    /// ends and settlements is not an end: the branch its end left pending is settled already, or
+    /// the lead has been started again since. The check, the write and `settled` share the lock
+    /// every append takes, so a daemon that stops between the write and `settled` writes nothing
+    /// twice.
+    pub fn append_settled(
+        &self,
+        repo: &str,
+        slug: &str,
+        event: &Event,
+        settled: impl FnOnce(),
+    ) -> io::Result<()> {
+        let mut file = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if standing_in(&self.path, repo, slug)?.last_is_end {
             write_line(&mut file, &self.path, event)?;
         }
         settled();

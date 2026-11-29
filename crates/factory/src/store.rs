@@ -79,7 +79,8 @@ impl Store {
                  report TEXT NOT NULL,
                  ended INTEGER NOT NULL DEFAULT 0,
                  checkout TEXT,
-                 closing TEXT
+                 closing TEXT,
+                 pending TEXT
              );
              CREATE TABLE IF NOT EXISTS monitor (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -202,6 +203,7 @@ impl Store {
         add_main_unfinished_column(&migration).map_err(cannot)?;
         add_lead_text_column(&migration, "checkout").map_err(cannot)?;
         add_lead_text_column(&migration, "closing").map_err(cannot)?;
+        add_lead_text_column(&migration, "pending").map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -225,7 +227,7 @@ impl Store {
         self.db.execute(
             "INSERT INTO lead (name, repo, report, ended, checkout) VALUES (?1, ?2, ?3, 0, ?4)
              ON CONFLICT (name) DO UPDATE
-             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL",
+             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL, pending = NULL",
             params![name, repo, report, checkout],
         )?;
         Ok(())
@@ -239,6 +241,41 @@ impl Store {
             params![name, repo],
         )?;
         Ok(())
+    }
+
+    /// As [`Store::lead_ended`], and keeps that the end said `pending=branch`: the lead's row
+    /// stays, with its checkout, until [`Store::lead_settled`] says the branch was settled.
+    pub fn lead_ended_pending(&self, name: &str, repo: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE lead SET ended = 1, pending = 'branch' WHERE name = ?1 AND repo = ?2",
+            params![name, repo],
+        )?;
+        Ok(())
+    }
+
+    /// Records that the branch of the ended lead `name` of `repo` is settled in the ledger.
+    pub fn lead_settled(&self, name: &str, repo: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE lead SET pending = NULL WHERE name = ?1 AND repo = ?2",
+            params![name, repo],
+        )?;
+        Ok(())
+    }
+
+    /// The ended leads whose branch the end left pending, with the JSON of what their spawn made.
+    pub fn leads_pending(&self) -> rusqlite::Result<Vec<PendingRow>> {
+        let mut rows = self.db.prepare(
+            "SELECT name, repo, checkout FROM lead
+             WHERE ended = 1 AND pending IS NOT NULL AND checkout IS NOT NULL ORDER BY name",
+        )?;
+        rows.query_map([], |row| {
+            Ok(PendingRow {
+                name: row.get(0)?,
+                repo: row.get(1)?,
+                checkout: row.get(2)?,
+            })
+        })?
+        .collect()
     }
 
     /// Keeps the parts of the lead `name` of `repo` the daemon is about to have removed, as a
@@ -731,8 +768,8 @@ fn add_weekly_columns(db: &Connection) -> rusqlite::Result<()> {
 }
 
 /// A TEXT column of `lead`, on a table an earlier build made without it (at this same schema):
-/// `checkout`, which a lead spawned before then lacks and is never closed for, and `closing`,
-/// which nothing was being closed before.
+/// `checkout`, which a lead spawned before then lacks and is never closed for, `closing`,
+/// which nothing was being closed before, and `pending`, which no end left before.
 fn add_lead_text_column(db: &Connection, column: &str) -> rusqlite::Result<()> {
     let present: bool = db.query_row(
         "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = ?1",
@@ -787,6 +824,14 @@ pub struct LeadRow {
     /// The parts of it a daemon was about to have removed, as a `lead-end` lists parts; none
     /// before any.
     pub closing: Option<String>,
+}
+
+/// An ended lead whose branch is not settled yet, as the database keeps it.
+pub struct PendingRow {
+    pub name: String,
+    pub repo: String,
+    /// The JSON of what its spawn made.
+    pub checkout: String,
 }
 
 /// A wait that outlives its CLI, as the database keeps it.
