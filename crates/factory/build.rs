@@ -7,14 +7,17 @@
 //! a watched source path changes, the worktree's HEAD, index or reflog changes, or a branch ref
 //! is written (the common git dir keeps them, loose or packed).
 
-use std::env;
 use std::path::Path;
 use std::process::Command;
 
+#[path = "build/git_env.rs"]
+mod git_env;
+
 /// What the binary is built from, relative to this crate: the dirty flag reads these, and the
 /// build reruns when any of them changes.
-const SOURCES: [&str; 9] = [
+const SOURCES: [&str; 10] = [
     "build.rs",
+    "build",
     "Cargo.toml",
     "src",
     "../factory-core/Cargo.toml",
@@ -54,12 +57,11 @@ fn build() -> String {
 fn git(args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
     command.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
-    // A build run from a git hook (the pre-push verify) inherits GIT_DIR and its kin, which
-    // would make git take this crate's directory for the top of the work tree.
-    for (name, _) in env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_")) {
-        command.env_remove(name);
-    }
-    let out = command.output().ok().filter(|out| out.status.success())?;
+    // A build run from a git hook (the pre-push verify) inherits GIT_DIR and its kin.
+    let out = git_env::found_from_dir(&mut command)
+        .output()
+        .ok()
+        .filter(|out| out.status.success())?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 

@@ -45,8 +45,6 @@ pub struct ShellCall {
     /// Whether `text` is what runs: false when an expression splices in text the script doesn't
     /// say, as `${{raw: s}}` does, or `${…}` in a template passed to `$(…)`.
     pub exact: bool,
-    /// It is a `$`…`` template, whose text the shell denies read; a `$(…)` string call is not.
-    pub template: bool,
     /// It sits in a loop's body, a `.then`, `.catch`, `.finally`, `.forEach`, `.map` or `.flatMap`
     /// callback, or a `setTimeout` or `setInterval`: it may run more than once.
     pub repeated: bool,
@@ -72,7 +70,6 @@ pub fn shell_calls(code: &str) -> Vec<ShellCall> {
         if !dollar || property {
             continue;
         }
-        let is_template = tokens.get(at + 1).map(|next| &next.tok) == Some(&Tok::TemplateOpen);
         let shell = match tokens.get(at + 1).map(|next| &next.tok) {
             Some(Tok::TemplateOpen) => {
                 template(&tokens, at + 1, true).map(|(text, exact, end)| (text, exact, None, end))
@@ -87,7 +84,6 @@ pub fn shell_calls(code: &str) -> Vec<ShellCall> {
             line: token.line,
             text,
             exact,
-            template: is_template,
             repeated: nesting.repeats(),
             timeout: chained_timeout(&tokens, end + 1).or(given),
         });
@@ -214,6 +210,10 @@ struct Nesting {
     after_do: bool,
     /// The loop bodies without braces being read: the depth each started at.
     bare_bodies: Vec<usize>,
+    /// Each `function` that armed the callback arguments it is in and whose body has not opened
+    /// yet: the depth its `{` opens at, innermost last, as one in a default value of another's
+    /// parameters opens first.
+    function_bodies: Vec<usize>,
 }
 
 /// An open bracket: whether it is a loop's body, and what else it is.
@@ -227,6 +227,9 @@ struct Bracket {
 enum Holds {
     LoopHead,
     DoBody,
+    /// The body of a `function` that armed the callback arguments it is in: once it closes, the
+    /// function is whole, and what follows it in the argument runs when the call is made.
+    FunctionBody,
     /// The arguments of a `.then` or a timer. Only a function among them runs later, maybe
     /// more than once: `armed` from its `=>` or `function` to the next argument.
     Callback {
@@ -336,21 +339,24 @@ impl Nesting {
                     holds,
                 });
             }
+            Tok::Punct('{') if self.function_bodies.last() == Some(&depth) => {
+                self.function_bodies.pop();
+                self.open.push(Bracket {
+                    loop_body: false,
+                    holds: Holds::FunctionBody,
+                });
+            }
             Tok::Punct('{' | '[') | Tok::HoleOpen => self.open.push(Bracket {
                 loop_body: false,
                 holds: Holds::Other,
             }),
-            Tok::Punct(')' | '}' | ']') | Tok::HoleClose => match self.open.pop() {
-                Some(Bracket {
-                    holds: Holds::LoopHead,
-                    ..
-                }) => self.body_next = true,
-                Some(Bracket {
-                    holds: Holds::DoBody,
-                    ..
-                }) => self.after_do = true,
-                _ => {}
-            },
+            Tok::Punct(')' | '}' | ']') | Tok::HoleClose => {
+                let closed = self.open.pop();
+                // A `function` whose brackets closed before its body opened has none to wait for.
+                let open = self.open.len();
+                self.function_bodies.retain(|&body| body <= open);
+                self.closed(closed);
+            }
             Tok::Punct(';') => {
                 if self.bare_bodies.last() == Some(&depth) {
                     self.bare_bodies.pop();
@@ -358,11 +364,43 @@ impl Nesting {
             }
             // A function among a callback's arguments: `x => …` or `function () {…}`.
             Tok::Punct('>') if before.is_some_and(|b| b.tok == Tok::Punct('=')) => self.arm(true),
-            Tok::Word(word) if word == "function" => self.arm(true),
+            Tok::Word(word) if word == "function" => {
+                // Only a function that armed the arguments disarms them when its body closes:
+                // after an arrow's `=>`, a `function` is part of the arrow's body.
+                if matches!(
+                    self.open.last(),
+                    Some(Bracket {
+                        holds: Holds::Callback { armed: false },
+                        ..
+                    })
+                ) {
+                    self.function_bodies.push(depth);
+                }
+                self.arm(true);
+            }
             Tok::Punct(',') => self.arm(false),
             // The `while` that ends a `do` loop keeps the mark for its `(`.
             Tok::Word(word) if word == "while" => self.after_do = after_do,
             Tok::Word(word) if word == "do" => self.body_next = true,
+            _ => {}
+        }
+    }
+
+    /// Takes in that the bracket `closed` was closed.
+    fn closed(&mut self, closed: Option<Bracket>) {
+        match closed {
+            Some(Bracket {
+                holds: Holds::LoopHead,
+                ..
+            }) => self.body_next = true,
+            Some(Bracket {
+                holds: Holds::DoBody,
+                ..
+            }) => self.after_do = true,
+            Some(Bracket {
+                holds: Holds::FunctionBody,
+                ..
+            }) => self.arm(false),
             _ => {}
         }
     }
