@@ -2,15 +2,9 @@
 w='@WORLD@'
 row() { awk -v s="$1" '$1 == s' "$w/devices"; }
 frame() { awk '{ printf "%s\t%s\n", $1, $2 }' "$w/devices"; }
-# A yanked phone is unplugged now, once every running track stream has shown it gone (as the
-# harness waits after an unplug); it is yanked once.
-yank() {
-  grep -qxF "$1" "$w/yanked" || return 1
-  grep -vxF "$1" "$w/yanked" > "$w/yanked.new"; mv "$w/yanked.new" "$w/yanked"
-  (
-    flock 9
-    awk -v s="$1" '$1 != s' "$w/devices" > "$w/devices.new"; mv "$w/devices.new" "$w/devices"
-  ) 9> "$w/devices.lock"
+# Waits until every running track stream has shown the device list as it is now, as real adb
+# tells its streams of a change at once (and the harness waits after an unplug); 10 s at most.
+streamed() {
   n=0
   while [ "$n" -lt 200 ]; do
     now=$(cat "$w/devices") shown=1
@@ -18,9 +12,20 @@ yank() {
       [ -e "$f" ] && kill -0 "${f##*.}" 2>/dev/null || continue
       [ "$(cat "$f")" = "$now" ] || shown=
     done
-    [ -n "$shown" ] && break
+    [ -n "$shown" ] && return 0
     n=$((n + 1)); sleep 0.05
   done
+}
+# A yanked phone is unplugged now, once every running track stream has shown it gone; it is
+# yanked once.
+yank() {
+  grep -qxF "$1" "$w/yanked" || return 1
+  grep -vxF "$1" "$w/yanked" > "$w/yanked.new"; mv "$w/yanked.new" "$w/yanked"
+  (
+    flock 9
+    awk -v s="$1" '$1 != s' "$w/devices" > "$w/devices.new"; mv "$w/devices.new" "$w/devices"
+  ) 9> "$w/devices.lock"
+  streamed
   echo "adb: device '$1' not found" >&2
 }
 case "$1" in
@@ -111,10 +116,11 @@ track-devices)
     exit 0 ;;
   emu)
     # emu kill: the emulator saves its snapshot and exits, and its unit with it. Adb forgets
-    # it first and the unit ends last: whoever sees the unit end (the daemon that stops an
-    # emulator waits for that) may start a new emulator on the serial at once, and one line of
-    # the world must not take the new one with it. Each file is changed under its lock, as
-    # the harness changes it.
+    # it first, and every track stream has shown it gone, before the unit ends: whoever sees
+    # the unit end (the daemon that stops an emulator waits for that) may start a new emulator
+    # on the serial at once, and neither one line of the world nor a stale frame of a stream
+    # may take the new one for the old. Each file is changed under its lock, as the harness
+    # changes it.
     if [ "$2" = kill ]; then
       unit=$(awk -v p="${serial#emulator-}" '$2 == p { print $1 }' "$w/unit-ports" | tail -1)
       (
@@ -122,6 +128,7 @@ track-devices)
         awk -v s="$serial" '$1 != s' "$w/devices" > "$w/devices.new"
         mv "$w/devices.new" "$w/devices"
       ) 9> "$w/devices.lock"
+      streamed
       if [ -n "$unit" ]; then
         (
           flock 9

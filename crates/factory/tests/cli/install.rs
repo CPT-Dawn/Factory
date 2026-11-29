@@ -2,7 +2,6 @@
 //! units linked into systemd's user unit dir, and systemd told.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -11,7 +10,7 @@ use rustix::process::Signal;
 use serde_json::Value;
 
 use crate::support::socket_unit::SocketUnit;
-use crate::support::{Sandbox, kill_group, run, world};
+use crate::support::{Sandbox, kill_group, run, world, write_executable};
 
 /// The units as DotFiles keeps them, in a stow package under the sandbox.
 // cfg(test), as the harness is, so clippy lets it unwrap.
@@ -229,8 +228,7 @@ fn install_over_an_older_factory_upgrades_it() {
     let units = dotfiles_units(&sandbox);
     let binary = sandbox.path("home/.local/bin/factory");
     fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    fs::write(&binary, "#!/bin/sh\necho factory 0.0.0\n").unwrap();
-    fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&binary, "#!/bin/sh\necho factory 0.0.0\n");
 
     let out = sandbox.factory(&["install", "--units", units.to_str().unwrap()]);
 

@@ -86,6 +86,7 @@ impl Lab {
                     let memory = crate::lab::host::memory(&cfg.ci_slice);
                     Some(memory.free_mb())
                 },
+                stacks_checking: self.stacks_checking(),
             })
         })
     }

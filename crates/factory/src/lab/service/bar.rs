@@ -3,6 +3,7 @@
 //! runs no command: the phone watcher and the stack sweep do the asking, on their own time.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
@@ -154,6 +155,8 @@ impl Lab {
             .spawn(move || {
                 loop {
                     let cfg = context::machine_config().unwrap_or_default();
+                    // Every change notified by now is in the store this look reads.
+                    let asked = lab.sweeps_asked.load(Ordering::SeqCst);
                     if let Ok(slots) = lab.read(every_slot) {
                         let seen: BTreeMap<(String, u32), bool> = slots
                             .into_iter()
@@ -164,6 +167,7 @@ impl Lab {
                             .collect();
                         *lock_ignoring_poison(&lab.stacks) = seen;
                     }
+                    lab.sweeps_done.store(asked, Ordering::SeqCst);
                     let every = Duration::try_from_secs_f64(cfg.readiness_check_sec)
                         .unwrap_or(Duration::from_secs(120));
                     match woken.recv_timeout(every) {

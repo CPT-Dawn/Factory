@@ -22,7 +22,6 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -581,25 +580,12 @@ fn on_path(program: &str) -> Option<PathBuf> {
 /// owner needs nothing from its environment, and ends with the child that holds its stdin.
 pub fn start_owner(dir: &Path) -> std::io::Result<Child> {
     let path = dir.join("claude");
-    fs::write(&path, "#!/bin/sh\nread _\nexit 0\n")?;
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
-    // A parallel test's fork may hold the script open for writing a moment longer than this
-    // thread did: that is ETXTBSY, and passes.
-    let mut tries = 0;
-    loop {
-        let started = Command::new(&path)
-            .env_clear()
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .process_group(0)
-            .spawn();
-        match started {
-            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 50 => {
-                tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            other => return other,
-        }
-    }
+    super::write_executable(&path, "#!/bin/sh\nread _\nexit 0\n");
+    Command::new(&path)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
 }

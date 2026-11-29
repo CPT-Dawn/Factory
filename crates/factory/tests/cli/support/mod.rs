@@ -11,8 +11,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -168,10 +168,7 @@ impl Sandbox {
              {body}\n",
             calls = calls.display()
         );
-        let path = self.path("bin").join(tool);
-        fs::write(&path, script).expect("write a fake tool");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-            .expect("make a fake executable");
+        write_executable(&self.path("bin").join(tool), script);
     }
 
     /// Every call the fake `tool` received, oldest first, as its arguments.
@@ -220,12 +217,20 @@ impl Sandbox {
         let mut cmd = self.factory_command(args);
         cmd.stdin(Stdio::piped());
         let mut child = spawn(cmd);
-        child
+        let written = child
             .stdin
             .take()
             .expect("the child's stdin")
-            .write_all(input.as_bytes())
-            .expect("write the child's stdin");
+            .write_all(input.as_bytes());
+        // A command may exit without reading its stdin, as one that refuses its arguments does:
+        // the write then finds the pipe closed, which is no failure of the run.
+        if let Err(e) = written {
+            assert_eq!(
+                e.kind(),
+                ErrorKind::BrokenPipe,
+                "write the child's stdin: {e}"
+            );
+        }
         finish(child)
     }
 
@@ -320,6 +325,35 @@ pub const COMMITTER: [&str; 4] = [
     "-c",
     "user.email=test@example.invalid",
 ];
+
+/// Writes the executable `path`, whole, with `text` as its contents, so that it can be run at
+/// once. A child `sh` writes it, not this process: a test thread that forks while this process
+/// holds a file open for writing hands its child that descriptor until the child execs, and an
+/// exec of the file meanwhile fails with ETXTBSY, "Text file busy" (docs/flakes.md). The text
+/// goes to a file beside `path` that is renamed over it, so no run sees half of it.
+pub fn write_executable(path: &Path, text: impl AsRef<[u8]>) {
+    let mut sh = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "cat > \"$1.part\" && chmod 755 \"$1.part\" && mv -f \"$1.part\" \"$1\"",
+            "sh",
+        ])
+        .arg(path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start sh to write an executable");
+    let written = sh
+        .stdin
+        .take()
+        .expect("sh's stdin")
+        .write_all(text.as_ref());
+    let status = sh.wait().expect("wait for sh");
+    assert!(
+        written.is_ok() && status.success(),
+        "write {}: {written:?}, {status}",
+        path.display()
+    );
+}
 
 /// Runs `cmd` to completion, failing the test when it outlives [`DEADLINE`].
 pub fn run(cmd: Command) -> Run {

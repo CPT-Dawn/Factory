@@ -1,10 +1,12 @@
 //! The sandbox's fakes behave as later tests rely on.
 
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::support::world::World;
-use crate::support::{DEADLINE, Sandbox, SetOnDrop, run};
+use crate::support::world::{World, poll_until};
+use crate::support::{DEADLINE, Sandbox, SetOnDrop, run, write_executable};
 
 #[test]
 fn an_unscripted_fake_refuses_and_records_its_call() {
@@ -123,4 +125,89 @@ fn a_killed_emulator_is_gone_from_adb_before_its_unit_is() {
         lost, 0,
         "the next emulator's line was taken out with the killed one's"
     );
+}
+
+/// A script the harness writes runs at once, though other threads fork meanwhile: a fork that
+/// held the script's write end until its exec made the cutover's exec of today's devlab fail
+/// with "Text file busy" (docs/flakes.md).
+#[test]
+fn a_script_the_harness_writes_runs_at_once_while_other_threads_fork() {
+    let sandbox = Sandbox::new();
+    let done = AtomicBool::new(false);
+    let busy = thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    let _ = Command::new("/bin/true").status();
+                }
+            });
+        }
+        let _stop = SetOnDrop(&done);
+        (0..300)
+            .filter_map(|n| {
+                let script = sandbox.path(format!("bin/script-{n}"));
+                write_executable(&script, "#!/bin/sh\nexit 0\n");
+                Command::new(&script).status().err()
+            })
+            .collect::<Vec<_>>()
+    });
+
+    assert!(
+        busy.is_empty(),
+        "{} runs failed: {:?}",
+        busy.len(),
+        busy.first()
+    );
+}
+
+/// A command that exits before it reads its stdin still gives the test its run: a test once
+/// failed on the BrokenPipe of writing to one (docs/flakes.md).
+#[test]
+fn a_command_that_exits_without_reading_its_stdin_still_has_its_run() {
+    let sandbox = Sandbox::new();
+
+    let refused = sandbox.factory_stdin(&["no-such-command"], &"x".repeat(1 << 20));
+
+    assert_eq!(refused.code, 2, "{refused:?}");
+}
+
+/// Once `adb emu kill` returns, no stream of the world's adb still shows the emulator, as real
+/// adb tells its streams at once: the daemon that waits for its unit to end may boot the next
+/// emulator on the serial at once, and a stale frame would show it booted (docs/flakes.md).
+/// The same holds for an emulator whose unit `systemctl stop` ends.
+#[test]
+fn a_stopped_emulator_is_gone_from_every_adb_stream_when_the_stop_returns() {
+    let sandbox = Sandbox::new();
+    let world = World::install(&sandbox);
+    let _stream = world.track_devices_long(&sandbox);
+    assert!(
+        poll_until(|| !world.streamed().is_empty()),
+        "the stream never began"
+    );
+    let start = || {
+        let started = run(sandbox.command(
+            "systemd-run",
+            &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
+        ));
+        assert_eq!(started.code, 0, "{started:?}");
+        world.settle_trackers();
+    };
+    let stops: [&[&str]; 2] = [
+        &["adb", "-s", "emulator-5580", "emu", "kill"],
+        &["systemctl", "--user", "stop", "devlab-emu-0"],
+    ];
+
+    for _ in 0..5 {
+        for stop in stops {
+            start();
+            assert!(world.streamed().iter().any(|s| s.contains("emulator-5580")));
+            let stopped = run(sandbox.command(stop[0], &stop[1..]));
+            assert_eq!(stopped.code, 0, "{stopped:?}");
+            let streamed = world.streamed();
+            assert!(
+                !streamed.is_empty() && streamed.iter().all(|s| !s.contains("emulator-5580")),
+                "after {stop:?}: {streamed:?}"
+            );
+        }
+    }
 }

@@ -65,8 +65,9 @@ impl State {
 /// One look at a booting emulator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Look {
-    /// Its unit is active: the emulator process runs.
-    pub unit_active: bool,
+    /// Its unit is active: the emulator process runs. None: systemd gave no answer, which says
+    /// nothing of the emulator.
+    pub unit_active: Option<bool>,
     /// adb lists it as `device`.
     pub attached: bool,
     /// `sys.boot_completed` is 1.
@@ -87,13 +88,13 @@ pub enum Boot {
 
 /// Ready only while its process runs, adb lists it and it says it finished booting.
 pub fn boot_step(idx: u32, serial: &str, look: Look) -> Boot {
-    if !look.unit_active {
+    if look.unit_active == Some(false) {
         let unit = unit_name(idx);
         return Boot::Failed(format!(
             "{unit} exited while booting; see: journalctl --user -u {unit} -n 50"
         ));
     }
-    if look.attached && look.boot_completed {
+    if look.unit_active == Some(true) && look.attached && look.boot_completed {
         return Boot::Ready;
     }
     if look.elapsed_sec >= BOOT_TIMEOUT_SEC {
@@ -124,7 +125,12 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    fn look(unit_active: bool, attached: bool, boot_completed: bool, elapsed_sec: u64) -> Look {
+    fn look(
+        unit_active: Option<bool>,
+        attached: bool,
+        boot_completed: bool,
+        elapsed_sec: u64,
+    ) -> Look {
         Look {
             unit_active,
             attached,
@@ -149,22 +155,34 @@ mod tests {
     #[test]
     fn a_boot_ends_ready_dead_or_late() {
         assert_eq!(
-            boot_step(0, "emulator-5580", look(true, true, true, 3)),
+            boot_step(0, "emulator-5580", look(Some(true), true, true, 3)),
             Boot::Ready
         );
         assert_eq!(
-            boot_step(0, "emulator-5580", look(true, true, false, 3)),
+            boot_step(0, "emulator-5580", look(Some(true), true, false, 3)),
             Boot::Wait
         );
         assert_eq!(
-            boot_step(0, "emulator-5580", look(false, true, true, 3)),
+            boot_step(0, "emulator-5580", look(Some(false), true, true, 3)),
             Boot::Failed(
                 "devlab-emu-0 exited while booting; see: journalctl --user -u devlab-emu-0 -n 50"
                     .into()
             )
         );
         assert_eq!(
-            boot_step(0, "emulator-5580", look(true, false, false, 240)),
+            boot_step(0, "emulator-5580", look(Some(true), false, false, 240)),
+            Boot::Failed("emulator-5580 did not finish booting in 240 s".into())
+        );
+    }
+
+    #[test]
+    fn a_look_systemd_gave_no_answer_to_waits_for_the_next() {
+        assert_eq!(
+            boot_step(0, "emulator-5580", look(None, true, true, 3)),
+            Boot::Wait
+        );
+        assert_eq!(
+            boot_step(0, "emulator-5580", look(None, true, false, 240)),
             Boot::Failed("emulator-5580 did not finish booting in 240 s".into())
         );
     }
@@ -177,11 +195,11 @@ mod tests {
 
     proptest! {
         #[test]
-        fn an_emulator_whose_process_died_is_never_ready(
-            active in any::<bool>(), attached in any::<bool>(), done in any::<bool>(), t in 0u64..500
+        fn an_emulator_not_known_to_run_is_never_ready(
+            active in any::<Option<bool>>(), attached in any::<bool>(), done in any::<bool>(), t in 0u64..500
         ) {
             if boot_step(0, "emulator-5580", look(active, attached, done, t)) == Boot::Ready {
-                prop_assert!(active && attached && done);
+                prop_assert!(active == Some(true) && attached && done);
             }
         }
     }

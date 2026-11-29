@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::devlab_golden::transcript;
 use crate::support::golden;
 use crate::support::world::World;
-use crate::support::{Run, Sandbox, run};
+use crate::support::{Run, Sandbox, run, write_executable};
 
 /// What today's devlab says to every call once it was cut over.
 const REFUSAL: &str = "devlab: this devlab was cut over to factory lab; run devlab from ~/.local/bin, or roll back with factory cutover --rollback\n";
@@ -108,7 +108,7 @@ fn machine_with(honours_marker: bool) -> (Sandbox, World) {
     } else {
         String::new()
     };
-    fs::write(
+    write_executable(
         &script,
         format!(
             "#!/bin/sh\n{refuse}case \"$1\" in\n\
@@ -117,9 +117,7 @@ fn machine_with(honours_marker: bool) -> (Sandbox, World) {
              esac\n",
             status = sandbox.path("old-status.json").display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    );
     fs::write(sandbox.path("old-status.json"), FREE).unwrap();
     symlink(OLD, sandbox.path("home/.local/bin/devlab")).unwrap();
 

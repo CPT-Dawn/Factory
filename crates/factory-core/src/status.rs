@@ -50,6 +50,10 @@ pub struct Lab {
     /// daemon from before it was counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_after_ci_mb: Option<i64>,
+    /// Whether the stack sweep has a change to the lab still to look at: what the bar says of
+    /// the stacks may be about to change. False from a daemon from before it was said.
+    #[serde(default)]
+    pub stacks_checking: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

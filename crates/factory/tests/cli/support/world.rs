@@ -99,7 +99,7 @@ impl World {
     ///   settles: between the grant and the prep,
     /// - `container <name>`: docker runs it, as a stack started outside devlab is run,
     /// - `break <operation>` / `mend <operation>`: `supabase start`, `supabase stop` or `systemd-run` fails,
-    ///   or works again.
+    ///   or works again; a broken `systemctl is-active` dies by SIGTERM before it answers.
     pub fn apply(&self, step: &str) -> Result<(), String> {
         let words: Vec<&str> = step.split_whitespace().collect();
         match words.as_slice() {
@@ -246,6 +246,32 @@ impl World {
             child: spawn_quiet(cmd),
             out,
         }
+    }
+
+    /// Starts `adb track-devices -l` on the world, as the daemon's stream runs, which notes the
+    /// list it streamed last for [`World::streamed`].
+    pub fn track_devices_long(&self, sandbox: &Sandbox) -> Tracking {
+        let out = self.dir.join("track-devices-l.out");
+        let mut cmd = sandbox.command("adb", &["track-devices", "-l"]);
+        cmd.stdout(fs::File::create(&out).expect("create the stream file"));
+        Tracking {
+            child: spawn_quiet(cmd),
+            out,
+        }
+    }
+
+    /// The device list each running `adb track-devices -l` streamed last.
+    pub fn streamed(&self) -> Vec<String> {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let pid = name.strip_prefix("tracked.")?;
+                process_runs(pid).then(|| fs::read_to_string(entry.path()).unwrap_or_default())
+            })
+            .collect()
     }
 
     fn append(&self, file: &str, line: &str) {

@@ -500,6 +500,34 @@ fn an_emulator_a_dead_daemon_left_booting_is_stopped_and_forgotten_never_ready()
     assert!(again.stderr.contains("booting 1 emulator(s)"), "{again:?}");
 }
 
+/// A look whose `systemctl is-active` dies before it answers says nothing of the unit: the
+/// emulator boots on, and is ready once it finishes. A stopping daemon's SIGTERM can reach the
+/// tool a look has just started; such a look once failed the boot as "exited while booting" and
+/// stopped the emulator, so the caller never asked the next daemon (docs/flakes.md).
+#[test]
+fn an_emulator_boots_on_through_looks_whose_systemctl_died_unanswered() {
+    let (sandbox, world) = lab();
+    let wt = world.worktree("plain-a");
+    world.apply("stall emulator-5580").unwrap();
+    let child = boot_in_background(&sandbox, &wt, "--emulator");
+
+    world.apply("break systemctl is-active").unwrap();
+    let asked = sandbox.calls("systemctl").len();
+    let unanswered = poll_until(|| sandbox.calls("systemctl").len() >= asked + 2);
+    assert!(unanswered, "{:?}", sandbox.calls("systemctl"));
+    world.apply("mend systemctl is-active").unwrap();
+    fs::write(sandbox.path("world/stalled"), "").unwrap();
+
+    let out = finish(child);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(
+        !sandbox
+            .calls("adb")
+            .iter()
+            .any(|c| c.contains(&"kill".to_owned()))
+    );
+}
+
 #[test]
 fn a_pair_whose_emulator_fails_to_boot_gives_back_its_phone_too() {
     let (sandbox, world) = lab();

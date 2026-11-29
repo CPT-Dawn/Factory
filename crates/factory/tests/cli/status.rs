@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::bar::slot_checked;
+use crate::bar::{slot_checked, sweep_over};
 use crate::lab::{Agent, for_owner, lab, waiting};
 use crate::monitor::{self, append, subagent_log, usage};
 use crate::router::{
@@ -115,7 +115,8 @@ fn json_gives_every_field_of_every_section() {
             "mem_after_ci_mb",
             "queue",
             "reservations",
-            "slots"
+            "slots",
+            "stacks_checking"
         ]
     );
     assert_eq!(keys(&shown["leads"]), ["error", "leads", "monitor"]);
@@ -482,6 +483,50 @@ fn five_leads_three_backends_and_a_busy_lab_fit_one_terminal_screen() {
     assert_eq!(finish(queued).code, 0);
 }
 
+/// While the stack sweep has a change to the lab still to look at, `status --json` says so,
+/// and once its look is over it says not: a test that counts the sweep's docker calls waits for
+/// that (docs/flakes.md).
+#[test]
+fn a_status_says_the_stack_sweep_is_checking_until_its_look_is_over() {
+    let (sandbox, world) = lab();
+    let (a, b) = (Agent::start(), Agent::start());
+    let acquire = |agent: &Agent, worktree: &str, ask: &str| {
+        let held = run(for_owner(
+            &sandbox,
+            &world.worktree(worktree),
+            agent.pid(),
+            &["acquire", ask],
+        ));
+        assert_eq!(held.code, 0, "{held:?}");
+    };
+    let checking = |sandbox: &Sandbox| record(sandbox)["lab"]["stacks_checking"].clone();
+    acquire(&a, "demo-a", "--no-device");
+    assert!(poll_until(|| checking(&sandbox) == false));
+    // docker answers once the hold is gone. An emulator for a worktree with no project asks
+    // docker nothing itself, but the sweep its grant wakes asks about demo's slot.
+    let hold = sandbox.path("docker.hold");
+    std::fs::write(&hold, "").unwrap();
+    sandbox.fake(
+        "docker",
+        &format!(
+            "while [ -e '{}' ]; do sleep 0.05; done\nexit 1",
+            hold.display()
+        ),
+    );
+
+    acquire(&b, "plain-b", "--emulator");
+    let held = checking(&sandbox);
+    std::fs::remove_file(&hold).unwrap();
+    let mut last = Value::Null;
+    let over = poll_until(|| {
+        last = checking(&sandbox);
+        last == false
+    });
+
+    assert_eq!(held, true);
+    assert!(over, "{last}");
+}
+
 #[test]
 fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
     let (sandbox, world) = lab();
@@ -497,7 +542,7 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
     assert_eq!(held.code, 0, "{held:?}");
     // The daemon's first look at herdr is its own, at its start; so is its stacks' sweep, which
     // the lease just granted wakes: its docker calls are over once the bar shows the slot checked
-    // (see `slot_checked`).
+    // and the daemon says the sweep has nothing left to look at (see `slot_checked`).
     screen_until(&sandbox, "the daemon to know its lead", |lines| {
         lines.contains(&"leads: 1, monitor off")
     });
@@ -506,7 +551,7 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
         poll_until(|| {
             let out = sandbox.factory(&["bar", "--json"]);
             last = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
-            slot_checked(&last, "a")
+            slot_checked(&last, "a") && sweep_over(&sandbox)
         }),
         "the stack sweep never looked at the slot: {last}"
     );

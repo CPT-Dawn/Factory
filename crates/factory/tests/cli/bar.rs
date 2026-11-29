@@ -39,9 +39,8 @@ fn section<'a>(feed: &'a Value, id: &str) -> &'a Value {
 
 /// Whether the stack sweep has looked at the lab's slot 0, held by the worktree `demo-<owner>`:
 /// its card row no longer says "unchecked". The sweep asks docker on its own thread, as the
-/// lease is granted; a test that counts docker calls waits for this first. Nothing else wakes the
-/// sweep once the grant has (a phone's news and a queued request wake waiters only), so the one
-/// look it wakes is the last.
+/// lease is granted; a test that counts docker calls waits for this, and for [`sweep_over`]: a
+/// look the daemon's start began may show the slot checked while the grant's is still to come.
 pub(crate) fn slot_checked(feed: &Value, owner: &str) -> bool {
     section(feed, "lab")["rows"]
         .as_array()
@@ -50,6 +49,15 @@ pub(crate) fn slot_checked(feed: &Value, owner: &str) -> bool {
         .any(|row| {
             row["label"] == "demo slot 0" && row["text"] != format!("unchecked, demo-{owner}")
         })
+}
+
+/// Whether the stack sweep has no change to the lab left to look at, as `status --json` says:
+/// its docker calls for every change so far are over. Nothing wakes it again unless a slot or a
+/// lease changes (a phone's news and a queued request wake waiters only).
+pub(crate) fn sweep_over(sandbox: &Sandbox) -> bool {
+    let out = sandbox.factory(&["status", "--json"]);
+    serde_json::from_str::<Value>(&out.stdout)
+        .is_ok_and(|status| status["lab"]["stacks_checking"] == false)
 }
 
 #[test]
@@ -420,12 +428,13 @@ fn the_bar_runs_no_external_command_and_asks_herdr_nothing() {
         .unwrap();
     // The daemon's first look at herdr is its own, at its start; its stacks' sweep is its own
     // too, once the lease is granted. A phone showing up or being probed wakes waiters, not that
-    // sweep, so the sweep the grant woke is the last, and it is over once the slot shows checked.
+    // sweep, so the sweep the grant woke is the last, and it is over once the daemon says so.
     let mut last = Value::Null;
     assert!(
         poll_until(|| {
             last = feed(&sandbox);
             slot_checked(&last, "a")
+                && sweep_over(&sandbox)
                 && bar(&sandbox, false)
                     .stdout
                     .ends_with("· 1 lead · lab 1/1\n")
