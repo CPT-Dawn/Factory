@@ -204,12 +204,13 @@ impl History<'_> {
 
 /// Holds a review to what the ledger says: `--escalation` only for a prefix a lead escalated,
 /// and a new round 1 or a standalone review never on work a prefix reviewed to its cap, unless
-/// it is a follow-up issue's. `same` says whether a past review's head is this review's work.
+/// it is a follow-up issue's. `same` says whether a past review's head is this review's work;
+/// when it cannot tell (git failed), the fresh review is refused, never let through.
 pub fn hold(
     label: &str,
     asked: &Asked<'_>,
     history: &History<'_>,
-    same: impl Fn(&Past<'_>) -> bool,
+    same: impl Fn(&Past<'_>) -> Result<bool, String>,
 ) -> Result<(), String> {
     let place = Place::of(label);
     // Past round `CAP` is an escalation's, whether the caller says so or not.
@@ -228,24 +229,58 @@ pub fn hold(
     if !fresh || asked.follow_up.is_some() {
         return Ok(());
     }
-    let spent = history.reviews.iter().find_map(|past| {
-        let prefix = Place::of(past.label).prefix()?;
-        (history.capped(prefix) && same(past)).then_some((past, prefix))
-    });
-    match spent {
-        Some((past, prefix)) => Err(format!(
-            "{label}: {} was reviewed as {}, and {prefix} has used its review cap: file a follow-up issue for what is still open and review its work with --follow-up #<issue>",
-            past.head, past.label
-        )),
-        None => Ok(()),
+    for past in &history.reviews {
+        let Some(prefix) = Place::of(past.label).prefix() else {
+            continue;
+        };
+        if !history.capped(prefix) {
+            continue;
+        }
+        let spent = same(past).map_err(|e| {
+            format!(
+                "{label}: cannot tell whether {} reviewed this work: {e}; run the review again once git answers",
+                past.label
+            )
+        })?;
+        if spent {
+            return Err(format!(
+                "{label}: {} was reviewed as {}, and {prefix} has used its review cap: file a follow-up issue for what is still open and review its work with --follow-up #<issue>",
+                past.head, past.label
+            ));
+        }
     }
+    Ok(())
+}
+
+/// Whether a spec file `factory review` saved from an issue (`# #12 Title`, a blank line, then
+/// its body) is the issue `fetched` gives the same way. The heading names no repo, so the
+/// same number is the same issue only with the same title, or the same body when its title
+/// was edited since.
+pub fn saved_issue_is(saved: &str, fetched: &str) -> bool {
+    fn parts(text: &str) -> Option<(&str, &str, &str)> {
+        let (heading, body) = text.split_once('\n').unwrap_or((text, ""));
+        let rest = heading.strip_prefix("# #")?;
+        let (number, title) = rest.split_once(' ').unwrap_or((rest, ""));
+        is_number(number).then_some((number, title.trim(), body.trim()))
+    }
+    match (parts(saved), parts(fetched)) {
+        (Some((number, title, body)), Some((other, other_title, other_body))) => {
+            number == other && (title == other_title || (!body.is_empty() && body == other_body))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `s` is an issue number: digits only.
+fn is_number(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The issue `gh issue view` should fetch when a spec is an issue ref: the number of `#12` or
 /// `12`, a whole `https://github.com/<owner>/<repo>/issues/12`, or `<owner>/<repo>#12` as
 /// that URL. The last two may name another repo.
 pub fn issue_ref(spec: &str) -> Option<String> {
-    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let number = is_number;
     let name = |s: &str| {
         !s.is_empty()
             && s.bytes()
@@ -1001,6 +1036,8 @@ pub struct Record<'a> {
     pub base_commit: &'a str,
     pub head: &'a str,
     pub spec: &'a str,
+    /// The issue the spec is, as gh is asked for it; empty for a spec file or none.
+    pub spec_issue: &'a str,
     /// The pool that ran the review, logged as `backend` and `pool`.
     pub backend: &'a str,
     /// The CLI that ran it (agy, codex or claude), logged as `reviewer`, as factory-stats reads it.
@@ -1054,6 +1091,7 @@ impl Record<'_> {
             format!("head={}", short(self.head)),
             format!("branch={}", self.branch),
             format!("spec={}", self.spec),
+            format!("spec_issue={}", self.spec_issue),
             format!("follow_up={}", self.follow_up),
             format!("outcome={outcome}"),
             format!("verdict={verdict}"),
@@ -1291,14 +1329,14 @@ mod tests {
             escalated: vec!["t2"],
         };
         assert_eq!(
-            hold("t1-r3", &asked, &history, |_| false),
+            hold("t1-r3", &asked, &history, |_| Ok(false)),
             Err("--escalation needs an escalation event for t1 in the ledger, which the lead logs when it re-dispatches the ticket (factory log escalation repo=repo prefix=t1): without one, report what is still open as open in your final report".to_owned())
         );
         let escalated = History {
             escalated: vec!["t1"],
             ..history.clone()
         };
-        assert_eq!(hold("t1-r3", &asked, &escalated, |_| false), Ok(()));
+        assert_eq!(hold("t1-r3", &asked, &escalated, |_| Ok(false)), Ok(()));
         // A light review past round 2 is an escalation's too, flag or no flag.
         for (label, asked) in [
             ("t1-r2-light", asked),
@@ -1306,17 +1344,17 @@ mod tests {
             ("t1-r4-light", Asked::default()),
         ] {
             assert!(
-                hold(label, &asked, &history, |_| false).is_err(),
+                hold(label, &asked, &history, |_| Ok(false)).is_err(),
                 "{label} {asked:?}"
             );
             assert_eq!(
-                hold(label, &asked, &escalated, |_| false),
+                hold(label, &asked, &escalated, |_| Ok(false)),
                 Ok(()),
                 "{label}"
             );
         }
         assert_eq!(
-            hold("t1-r2-light", &Asked::default(), &history, |_| false),
+            hold("t1-r2-light", &Asked::default(), &history, |_| Ok(false)),
             Ok(())
         );
     }
@@ -1333,7 +1371,7 @@ mod tests {
             escalated: vec![],
         };
         let refused = "t1fix-r1: bbbb was reviewed as t1-r2, and t1 has used its review cap: file a follow-up issue for what is still open and review its work with --follow-up #<issue>".to_owned();
-        let same = |head: &'static str| move |past: &Past<'_>| past.head == head;
+        let same = |head: &'static str| move |past: &Past<'_>| Ok(past.head == head);
         assert_eq!(
             hold("t1fix-r1", &Asked::default(), &history, same("bbbb")),
             Err(refused)
@@ -1358,6 +1396,49 @@ mod tests {
             ..Asked::default()
         };
         assert_eq!(hold("t9-r1", &follow_up, &history, same("bbbb")), Ok(()));
+    }
+
+    #[test]
+    fn a_fresh_round_that_cannot_tell_its_work_from_capped_work_is_refused() {
+        let history = History {
+            repo: "repo",
+            reviews: vec![past("t1-r1", "aaaa"), past("t1-r2", "bbbb")],
+            escalated: vec![],
+        };
+        let lost =
+            |_: &Past<'_>| Err("git rev-parse -q --verify main^{commit}: timed out".to_owned());
+        assert_eq!(
+            hold("t1fix-r1", &Asked::default(), &history, lost),
+            Err("t1fix-r1: cannot tell whether t1-r1 reviewed this work: git rev-parse -q --verify main^{commit}: timed out; run the review again once git answers".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_saved_spec_is_the_issue_of_its_number_title_or_body() {
+        let saved = "# #12 Add a\n\nAdd a.txt.\n";
+        assert!(saved_issue_is(saved, "# #12 Add a\n\nAdd a.txt.\n"));
+        assert!(saved_issue_is(saved, "# #12 Add a\n\nAdd a.txt, then b.\n"));
+        assert!(saved_issue_is(saved, "# #12 Add a file\n\nAdd a.txt.\n"));
+        assert!(saved_issue_is("# #12\n", "# #12\n\n\n"));
+        // The same number in another repo is another issue: the heading names no repo.
+        for fetched in [
+            "# #12 Fix b\n\nFix b.txt.\n",
+            "# #13 Add a\n\nAdd a.txt.\n",
+            "# #x12 Add a\n\nAdd a.txt.\n",
+            "",
+        ] {
+            assert!(!saved_issue_is(saved, fetched), "{fetched:?}");
+        }
+        assert!(!saved_issue_is("# #12 Add a\n", "# #12 Fix b\n\n\n"));
+        for text in [
+            "",
+            "# Add a\n",
+            "# #x12 Add a\n",
+            "text\n# #12 Add a\n",
+            "# # Add a\n",
+        ] {
+            assert!(!saved_issue_is(text, text), "{text:?}");
+        }
     }
 
     #[test]
@@ -1824,6 +1905,7 @@ diff --git a/README.md b/README.md
             base_commit: "0123456789abcdef",
             head: "abcdef0123456789",
             spec: "none",
+            spec_issue: "",
             backend: "codex",
             reviewer: "codex",
             tier: "standard",
