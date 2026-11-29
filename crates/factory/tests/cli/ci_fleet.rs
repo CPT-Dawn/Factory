@@ -11,7 +11,7 @@ use crate::support::github::{
 };
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, stop_daemon};
+use crate::support::{Sandbox, finish, spawn, stop_daemon};
 
 /// A sandbox whose config watches acme/shop's CI, with `expected` runners, on a clock a test
 /// moves with [`move_clock`].
@@ -640,6 +640,133 @@ fn a_repo_that_never_answered_shows_why_and_no_numbers() {
         "no numbers rather than none: {card}"
     );
     assert_eq!(bar_ci(&sandbox).0["text"], "?");
+}
+
+#[test]
+fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.no_main();
+    github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.workflow_runs("in_progress", &[7]);
+    github.jobs(
+        7,
+        &[Job {
+            id: 70,
+            name: "test",
+            status: "in_progress",
+            conclusion: None,
+            created: "2026-01-01T10:00:00Z",
+            started: Some("2026-01-01T10:01:00Z"),
+            completed: None,
+            runner: Some("ci-1"),
+        }],
+    );
+
+    // An open factory pull request: the watcher reads main along with it, and finds none.
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    let shop = shop_when(&sandbox, |shop| shop["pulls"][0]["state"] == "passing");
+
+    assert_eq!(shop["error"], Value::Null, "no main is no error: {shop}");
+    assert_eq!(shop["main"], Value::Null, "no main state: {shop}");
+    assert_eq!(shop["runners"].as_array().map(Vec::len), Some(2), "{shop}");
+    assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
+    assert_eq!(shop["jobs"][0]["id"], 70, "{shop}");
+    let (_, card) = bar_ci(&sandbox);
+    assert_eq!(card["rows"][0]["text"], "1/2 busy", "{card}");
+    assert!(card["stale_since"].is_null(), "{card}");
+}
+
+#[test]
+fn a_main_deleted_since_the_last_read_shows_no_main_rather_than_the_old_head() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop_when(&sandbox, |shop| shop["main"]["sha"] == MAIN_HEAD);
+
+    github.no_main();
+    move_clock(&sandbox, 61);
+    let shop = shop_when(&sandbox, |shop| shop["main"].is_null());
+    assert_eq!(shop["error"], Value::Null, "{shop}");
+    assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
+}
+
+#[test]
+fn a_repo_gone_by_the_time_main_is_read_is_an_error_not_a_repo_without_main() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.repo_gone_at_main();
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    let mut seen = Value::Null;
+    assert!(
+        poll_until(|| {
+            seen = status(&sandbox)["ci"]["repos"][0].clone();
+            !seen["error"].is_null()
+        }),
+        "a 404 that is not a missing branch never showed: {seen}"
+    );
+    assert!(
+        seen["error"]
+            .as_str()
+            .unwrap()
+            .contains("Not Found (HTTP 404)"),
+        "{seen}"
+    );
+    assert!(seen["seen"].is_null(), "not a good read: {seen}");
+}
+
+#[test]
+fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
+    let sandbox = watching(2);
+    std::fs::write(
+        sandbox.path("config/factory/config.toml"),
+        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\", \"acme/cart\"]\nexpected = 2\n",
+    )
+    .unwrap();
+    let github = FakeGitHub::install(&sandbox);
+    // The read at start holds on the runners while a wait on each repo's main starts.
+    github.hold_runners();
+    let waits: Vec<_> = ["shop", "cart"]
+        .iter()
+        .map(|repo| {
+            let url = format!("https://github.com/acme/{repo}/tree/main");
+            spawn(sandbox.factory_command(&["wait", "ci", &url]))
+        })
+        .collect();
+    let asked = |path: &str| {
+        sandbox
+            .calls("gh")
+            .iter()
+            .any(|call| call.iter().any(|arg| arg.starts_with(path)))
+    };
+    assert!(
+        poll_until(|| asked("repos/acme/shop/actions/runners")
+            && asked("repos/acme/shop/branches/main")
+            && asked("repos/acme/cart/branches/main")),
+        "the waits never started during the read: {:?}",
+        sandbox.calls("gh")
+    );
+    for wait in waits {
+        assert_eq!(finish(wait).code, 0);
+    }
+    github.answer_runners();
+
+    move_clock(&sandbox, 61);
+    let mut repos = Value::Null;
+    assert!(
+        poll_until(|| {
+            repos = status(&sandbox)["ci"]["repos"].clone();
+            !repos[0]["main"].is_null() && !repos[1]["main"].is_null()
+        }),
+        "each woken repo's main is read: {repos}"
+    );
 }
 
 /// A git checkout at `dir` on `branch`, its origin `origin`. The sandbox's git runs with a

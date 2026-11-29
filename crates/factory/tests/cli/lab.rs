@@ -2386,6 +2386,28 @@ fn a_stack_start_counts_the_memory_ci_may_still_take_and_says_so() {
 }
 
 #[test]
+fn an_emulator_with_no_free_phone_counts_the_memory_ci_may_still_take_and_says_so() {
+    let (sandbox, world) = lab();
+    // No phone is plugged in, and CI may still grow by more memory than any host has.
+    ci_slice(&sandbox, 100_000_000, 0);
+    let wt = world.worktree("demo-ci-emulator");
+
+    let out = owned(&sandbox, &wt, &["acquire", "--emulator", "--wait", "1"]);
+
+    assert_eq!(out.code, 75, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("no free phone (0 phone(s) busy) and too little memory for an emulator ("),
+        "{out:?}"
+    );
+    assert!(
+        out.stderr
+            .contains(": too little memory after CI's headroom (100000000 MB)"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn status_shows_the_memory_free_after_ci_only_when_there_is_a_ci_slice() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-ci-status");
