@@ -18,6 +18,7 @@ fn with_id(id: u64, name: &str, status: &str, conclusion: Option<&str>) -> Check
         conclusion: conclusion.map(str::to_owned),
         url: format!("https://github.com/acme/shop/runs/{name}"),
         app: Some("github-actions".to_owned()),
+        suite: Some(70),
     }
 }
 
@@ -272,6 +273,7 @@ fn workflow(id: u64, status: &str) -> WorkflowRun {
         id,
         name: "check".to_owned(),
         status: status.to_owned(),
+        suite: Some(id * 10),
     }
 }
 
@@ -299,5 +301,38 @@ fn a_queued_workflow_run_without_check_runs_is_pending() {
     assert_eq!(
         ci::head_verdict(&[], &[workflow(7, "queued"), workflow(8, "completed")]),
         Verdict::Pending { pending: 1 }
+    );
+}
+
+#[test]
+fn an_in_progress_workflow_run_counts_by_its_pending_jobs() {
+    let job = with_id(1, "test", "in_progress", None);
+    assert_eq!(
+        ci::head_verdict(std::slice::from_ref(&job), &[workflow(7, "in_progress")]),
+        Verdict::Pending { pending: 1 },
+        "one run with one pending job is one check running"
+    );
+    let jobs = [job, with_id(2, "lint", "queued", None)];
+    assert_eq!(
+        ci::head_verdict(&jobs, &[workflow(7, "in_progress"), workflow(8, "queued")]),
+        Verdict::Pending { pending: 3 },
+        "run 7's two pending jobs, and run 8 that has no check runs yet"
+    );
+}
+
+#[test]
+fn a_workflow_run_with_no_known_check_suite_counts_as_one() {
+    let status = CheckRun {
+        app: None,
+        suite: None,
+        ..with_id(5, "deploy", "pending", None)
+    };
+    let unlinked = WorkflowRun {
+        suite: None,
+        ..workflow(7, "queued")
+    };
+    assert_eq!(
+        ci::head_verdict(&[status], &[unlinked]),
+        Verdict::Pending { pending: 2 }
     );
 }

@@ -252,6 +252,9 @@ pub struct CheckRun {
     /// The app that reported it (`github-actions` keeps its log behind the jobs API); none for a
     /// commit status.
     pub app: Option<String>,
+    /// The id of the check suite it belongs to, which links a GitHub Actions job to its
+    /// workflow run ([`WorkflowRun::suite`]); none for a commit status.
+    pub suite: Option<u64>,
 }
 
 /// What a check run counts as.
@@ -352,6 +355,9 @@ pub struct WorkflowRun {
     pub name: String,
     /// `queued`, `waiting`, `in_progress`, `completed`, ...
     pub status: String,
+    /// Its `check_suite_id`, the suite its jobs' check runs belong to; none when GitHub
+    /// left it out.
+    pub suite: Option<u64>,
 }
 
 impl WorkflowRun {
@@ -367,10 +373,24 @@ impl WorkflowRun {
 }
 
 /// Where one head stands, by the newest run of each check and its workflow runs: a workflow
-/// run still queued, waiting or in progress keeps the head pending, each counting as one
-/// pending beside the check runs.
+/// run still queued, waiting or in progress keeps the head pending. The pending count is the
+/// pending check runs, plus one for each active workflow run none of whose check runs is
+/// pending (it has none yet, or waits between jobs), so a run is not counted beside its own
+/// jobs. A run links to its check runs through its check suite.
 pub fn head_verdict(runs: &[CheckRun], workflows: &[WorkflowRun]) -> Verdict {
-    let active = workflows.iter().filter(|run| run.active()).count();
+    let pending_suites: HashSet<u64> = latest(runs)
+        .iter()
+        .filter(|run| run.bucket() == Bucket::Pending)
+        .filter_map(|run| run.suite)
+        .collect();
+    let active = workflows
+        .iter()
+        .filter(|run| run.active())
+        .filter(|run| {
+            !run.suite
+                .is_some_and(|suite| pending_suites.contains(&suite))
+        })
+        .count();
     match verdict(runs) {
         Verdict::Pending { pending } => Verdict::Pending {
             pending: pending + active,
