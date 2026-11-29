@@ -978,6 +978,28 @@ fn an_in_progress_workflow_run_with_one_pending_job_is_one_check_running() {
     );
 }
 
+/// A workflow run between jobs has no check running, but the head has checks: the timeout says
+/// the run is between jobs, not that the head has none (#98).
+#[test]
+fn a_workflow_run_between_jobs_at_the_timeout_is_said_to_be_between_jobs() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "lint", "completed", Some("success"))]);
+    github.head_workflow_runs(HEAD, &[(7, "in_progress")]);
+
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            124,
+            "",
+            "factory: acme/shop#12 has 0 checks running after 2s, a workflow run between jobs; wait again\n"
+        ),
+        "{out:?}"
+    );
+}
+
 #[test]
 fn a_pr_head_whose_checks_passed_waits_for_its_queued_workflow_run() {
     let sandbox = polling_every(1);

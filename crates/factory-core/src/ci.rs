@@ -321,6 +321,9 @@ fn check(run: &CheckRun) -> (bool, &str) {
 pub enum Verdict {
     /// Some run is still going, or none has been reported yet.
     Pending { pending: usize },
+    /// No check runs, but a workflow run that has finished jobs is still active: it waits
+    /// between jobs. Its count is 0, as #98 counts it, yet the head has checks.
+    Between,
     /// Every run finished.
     Finished(Tally),
 }
@@ -377,7 +380,7 @@ impl WorkflowRun {
 /// pending check runs, plus one for each active workflow run that has no check runs yet, so
 /// a run is not counted beside its own jobs. A run links to its check runs through its check
 /// suite. An active run whose jobs have all finished (it waits between jobs) keeps the head
-/// pending without adding to the count.
+/// unfinished without adding to the count: with nothing else running, that is [`Verdict::Between`].
 pub fn head_verdict(runs: &[CheckRun], workflows: &[WorkflowRun]) -> Verdict {
     let suites: HashSet<u64> = runs.iter().filter_map(|run| run.suite).collect();
     let mut active = workflows.iter().filter(|run| run.active()).peekable();
@@ -389,6 +392,7 @@ pub fn head_verdict(runs: &[CheckRun], workflows: &[WorkflowRun]) -> Verdict {
         Verdict::Pending { pending } => Verdict::Pending {
             pending: pending + without_checks,
         },
+        Verdict::Finished(_) if unfinished && without_checks == 0 => Verdict::Between,
         Verdict::Finished(_) if unfinished => Verdict::Pending {
             pending: without_checks,
         },

@@ -242,12 +242,88 @@ fn a_stop_waits_for_a_stream_that_has_not_read_the_world_since() {
     assert_eq!(started.code, 0, "{started:?}");
 
     let mut kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
-    thread::sleep(Duration::from_millis(300));
+    let waited = poll_until(|| world.stop_looks() >= 2);
     let early = kill.try_wait().expect("look at the kill");
     stream.thaw();
     let killed = finish(kill);
 
+    assert!(
+        waited,
+        "the kill never waited for the frozen stream: {killed:?}"
+    );
     assert_eq!(early, None, "the kill returned while the stream was frozen");
     assert_eq!(killed.code, 0, "{killed:?}");
     assert!(!stream.last_frame().contains("emulator-5580"));
+}
+
+/// A stream counts from before its first frame: one paused between writing that frame and
+/// noting the list it showed holds a stop up as any other does.
+#[test]
+fn a_stop_waits_for_a_stream_whose_first_frame_is_out_before_its_list_is_noted() {
+    let sandbox = Sandbox::new();
+    let world = World::install(&sandbox);
+    let started = run(sandbox.command(
+        "systemd-run",
+        &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
+    ));
+    assert_eq!(started.code, 0, "{started:?}");
+    world
+        .apply("break track-devices first-frame")
+        .expect("pause new streams after their first frame");
+    let stream = world.track_devices_long(&sandbox);
+    assert!(
+        poll_until(|| stream.last_frame().contains("emulator-5580")),
+        "the stream never showed the emulator"
+    );
+
+    let mut kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
+    let waited = poll_until(|| world.stop_looks() >= 2);
+    let early = kill.try_wait().expect("look at the kill");
+    stream.thaw();
+    let killed = finish(kill);
+
+    assert!(
+        waited,
+        "the kill never waited for the paused stream: {killed:?}"
+    );
+    assert_eq!(early, None, "the kill returned while the stream was paused");
+    assert_eq!(killed.code, 0, "{killed:?}");
+    assert!(!stream.last_frame().contains("emulator-5580"));
+}
+
+/// A stop whose wait for the streams runs out fails and leaves the unit running: it never ends
+/// the unit while a stream may still show the emulator.
+#[test]
+fn a_stop_no_stream_answers_fails_and_leaves_the_unit_running() {
+    let sandbox = Sandbox::new();
+    let world = World::install(&sandbox);
+    let stream = world.track_devices_long(&sandbox);
+    assert!(
+        poll_until(|| !world.streamed().is_empty()),
+        "the stream never began"
+    );
+    let started = run(sandbox.command(
+        "systemd-run",
+        &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
+    ));
+    assert_eq!(started.code, 0, "{started:?}");
+    world.settle_trackers();
+    stream.freeze();
+
+    let stopped = run(sandbox.command("systemctl", &["--user", "stop", "devlab-emu-0"]));
+    let active = run(sandbox.command(
+        "systemctl",
+        &["--user", "is-active", "--quiet", "devlab-emu-0"],
+    ));
+    stream.thaw();
+
+    assert_eq!(
+        (stopped.code, stopped.stderr.as_str()),
+        (
+            1,
+            "fake systemctl: an adb track stream never showed emulator-5580 gone within 10 s\n"
+        ),
+        "{stopped:?}"
+    );
+    assert_eq!(active.code, 0, "the unit ended: {active:?}");
 }

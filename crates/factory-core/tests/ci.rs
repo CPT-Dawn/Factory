@@ -351,7 +351,7 @@ fn an_active_workflow_run_that_has_check_runs_adds_none_to_the_count() {
     );
     assert_eq!(
         ci::head_verdict(&[done], &[workflow(7, "in_progress")]),
-        Verdict::Pending { pending: 0 },
-        "run 7 waits between jobs: still pending, with no check running"
+        Verdict::Between,
+        "run 7 waits between jobs: unfinished, with no check running"
     );
 }

@@ -1066,7 +1066,16 @@ fn held(
             .into_iter()
             .filter(|issue| !checked.contains(issue))
             .collect();
-        if unchecked.is_empty() || !same(past).map_err(refused)? {
+        if unchecked.is_empty() {
+            continue;
+        }
+        let spent = same(past).map_err(|e| {
+            refused(format!(
+                "{}: cannot tell whether {} reviewed this work: {e}; run the review again once git answers",
+                args.label, past.label
+            ))
+        })?;
+        if !spent {
             continue;
         }
         for issue in unchecked {

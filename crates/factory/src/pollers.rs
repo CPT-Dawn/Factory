@@ -72,7 +72,11 @@ impl Drop for Poller {
 #[derive(Clone, Debug)]
 enum Seen {
     Nothing,
-    Pending { pending: usize },
+    Pending {
+        pending: usize,
+    },
+    /// A workflow run waits between jobs: no check runs, though the head has checks.
+    Between,
     Finished(Arc<WaitCiResult>),
     Broken(String),
 }
@@ -183,7 +187,7 @@ impl Watch {
             match now {
                 Seen::Finished(answer) => return Ok((*answer).clone()),
                 Seen::Broken(why) => return Err(Failure::precondition(why)),
-                Seen::Nothing | Seen::Pending { .. } => {}
+                Seen::Nothing | Seen::Pending { .. } | Seen::Between => {}
             }
             tokio::select! {
                 changed = seen.changed() => {
@@ -208,6 +212,9 @@ fn still(pr: &Watched, seen: &Seen, limit: Duration) -> String {
         Seen::Pending { pending: 0 } => {
             format!("{pr} has no checks after {after}; wait again, or see whether CI runs on it")
         }
+        Seen::Between => format!(
+            "{pr} has 0 checks running after {after}, a workflow run between jobs; wait again"
+        ),
         Seen::Pending { pending: 1 } => {
             format!("{pr} still has 1 check running after {after}; wait again")
         }
@@ -471,6 +478,7 @@ impl<G: PullRequests> Reader<G> {
             .map_or(&[][..], |cached| cached.value.as_slice());
         let seen = match ci::head_verdict(&all, workflows) {
             Verdict::Pending { pending } => Seen::Pending { pending },
+            Verdict::Between => Seen::Between,
             Verdict::Finished(tally) => {
                 let report = (tally.exit() != Exit::Ok).then(|| self.failures(&sha, &tally));
                 // A branch can move on while its checks and logs are read: a verdict is the

@@ -1531,6 +1531,64 @@ fn a_past_base_git_cannot_look_up_refuses_the_fresh_round() {
     assert!(sandbox.calls("codex").is_empty());
 }
 
+/// The follow-up check looks past reviews up the same way, and says so when git fails it.
+#[test]
+fn a_past_base_git_cannot_look_up_refuses_the_follow_up_with_a_next_step() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let main = sandbox.git(&repo, &["rev-parse", "--short=8", "main"]);
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    sandbox.fake(
+        "gh",
+        r#"case "$*" in
+  *--jq*) case "$3" in *12) echo https://github.com/o/r/issues/12 ;; *) echo https://github.com/o/r/issues/13 ;; esac ;;
+  *) printf '# #13 Fix a\n\nFix a.txt.\n' ;;
+esac"#,
+    );
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=old-r2",
+            "round=2",
+            "base=gone",
+            "spec_issue=#12",
+            &format!("head={}", main.trim()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
+    sandbox.fake(
+        "git",
+        &format!(
+            "case \"$*\" in *gone*) echo 'fatal: timed out' >&2; exit 128 ;; esac\nexec '{}' \"$@\"",
+            real_git().display()
+        ),
+    );
+
+    let out = sandbox.factory_in(
+        &repo,
+        &["review", "main", "t2-r1", "none", "--follow-up", "#13"],
+    );
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("t2-r1: cannot tell whether old-r2 reviewed this work: "),
+        "{out:?}"
+    );
+    assert!(out.stderr.contains("fatal: timed out"), "{out:?}");
+    assert!(
+        out.stderr
+            .trim_end()
+            .ends_with("; run the review again once git answers"),
+        "{out:?}"
+    );
+    assert!(sandbox.calls("codex").is_empty());
+}
+
 #[test]
 fn a_follow_up_is_never_the_issue_the_capped_rounds_reviewed() {
     let sandbox = Sandbox::new();

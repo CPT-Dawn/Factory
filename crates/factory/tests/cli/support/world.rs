@@ -147,9 +147,9 @@ impl World {
 
     /// Waits until every `adb track-devices -l` that runs on the world has streamed its device
     /// list as it is now, so that a call after a plug or unplug finds the daemon's tracker up
-    /// to date. Each stream writes the list it streamed last to `tracked.<pid>`, then how many
-    /// times it has polled to `polled.<pid>`: a stream has shown a change made before this
-    /// call once it has polled twice since, and its list is the world's. The list is read again
+    /// to date. Each stream writes how many times it has polled to `polled.<pid>` (0 before its
+    /// first frame) and the list it streamed last to `tracked.<pid>`: a stream has shown a
+    /// change made before this call once it has polled twice since, and its list is the world's. The list is read again
     /// on each look: a fake the daemon runs may change it meanwhile.
     pub fn settle_trackers(&self) {
         let began = self.polls();
@@ -161,12 +161,13 @@ impl World {
             };
             entries.flatten().all(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                let Some(pid) = name.strip_prefix("tracked.") else {
+                let Some(pid) = name.strip_prefix("polled.") else {
                     return true;
                 };
                 !process_runs(pid)
                     || (self.polled_twice_since(pid, &began)
-                        && fs::read_to_string(entry.path()).is_ok_and(|shown| shown == devices))
+                        && fs::read_to_string(self.dir.join(format!("tracked.{pid}")))
+                            .is_ok_and(|shown| shown == devices))
             })
         });
         if !settled {
@@ -176,8 +177,9 @@ impl World {
                 .flatten()
                 .filter_map(|entry| {
                     let name = entry.file_name().to_string_lossy().into_owned();
-                    let pid = name.strip_prefix("tracked.")?.to_owned();
-                    let shown = fs::read_to_string(entry.path()).unwrap_or_default();
+                    let pid = name.strip_prefix("polled.")?.to_owned();
+                    let shown = fs::read_to_string(self.dir.join(format!("tracked.{pid}")))
+                        .unwrap_or_default();
                     Some(format!("{pid} (runs: {}): {shown:?}", process_runs(&pid)))
                 })
                 .collect();
@@ -196,7 +198,7 @@ impl World {
                 .flatten()
                 .filter_map(|e| {
                     let name = e.file_name().to_string_lossy().into_owned();
-                    name.strip_prefix("tracked.").map(str::to_owned)
+                    name.strip_prefix("polled.").map(str::to_owned)
                 })
                 .filter(|pid| process_runs(pid))
                 .collect()
@@ -225,6 +227,24 @@ impl World {
             })),
             "the daemon never streamed the world's devices again"
         );
+    }
+
+    /// How many times the longest-waiting stop (`adb emu kill`, `systemctl stop`, a yank) has
+    /// looked at the streams and found one that has not shown the world yet; 0 while none waits.
+    pub fn stop_looks(&self) -> u64 {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("stop-looks.")
+            })
+            .filter_map(|entry| fs::read_to_string(entry.path()).ok()?.trim().parse().ok())
+            .max()
+            .unwrap_or(0)
     }
 
     /// How many times each `adb track-devices -l` on the world has polled, by pid.
