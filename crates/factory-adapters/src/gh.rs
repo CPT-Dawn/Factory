@@ -597,6 +597,7 @@ fn check_run(run: &Value) -> Option<CheckRun> {
             .unwrap_or_default()
             .to_owned(),
         app: run["app"]["slug"].as_str().map(str::to_owned),
+        suite: run["check_suite"]["id"].as_u64(),
     })
 }
 
@@ -606,6 +607,7 @@ fn workflow_run(run: &Value) -> Option<WorkflowRun> {
         id: run["id"].as_u64()?,
         name: run["name"].as_str().unwrap_or_default().to_owned(),
         status: run["status"].as_str()?.to_owned(),
+        suite: run["check_suite_id"].as_u64(),
     })
 }
 
@@ -621,6 +623,7 @@ fn status(status: &Value) -> Option<CheckRun> {
         conclusion: finished.then(|| state.to_owned()),
         url: status["target_url"].as_str().unwrap_or_default().to_owned(),
         app: None,
+        suite: None,
     })
 }
 
