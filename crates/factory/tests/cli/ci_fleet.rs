@@ -6,7 +6,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::support::github::{FORBIDDEN, FakeGitHub, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT};
+use crate::support::github::{
+    FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT,
+};
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, stop_daemon};
@@ -795,6 +797,85 @@ fn a_green_main_with_a_workflow_run_still_queued_shows_pending() {
             .any(|row| row["label"] == "shop main" && row["text"] == "pending 42fdcd8")),
         "{card}"
     );
+}
+
+#[test]
+fn a_green_pull_request_head_with_a_workflow_run_still_queued_shows_pending() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    // The checks passed, and a run waits behind its concurrency group with none yet (#99).
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.head_workflow_runs(HEAD, &[(46190337024, "queued")]);
+
+    let wait = sandbox.factory(&["wait", "ci", "12", "--timeout", "1s"]);
+    assert_eq!(wait.code, 124, "{wait:?}");
+    let shop = shop(&sandbox);
+
+    assert_eq!(shop["pulls"][0]["state"], "pending", "{shop}");
+    let (_, card) = bar_ci(&sandbox);
+    assert!(
+        card["rows"].as_array().is_some_and(|rows| rows
+            .iter()
+            .any(|row| row["label"] == "shop#12" && row["text"] == "pending")),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_pull_request_workflow_finishing_and_failing_between_the_reads_is_not_shown_green() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.head_workflow_runs(HEAD, &[(7, "completed")]);
+    github.checks_after_next_workflow_read(&[
+        (1, "test", "completed", Some("success")),
+        (2, "e2e", "completed", Some("failure")),
+    ]);
+    let shop = sandbox.path("work/shop");
+    checkout(
+        &sandbox,
+        &shop,
+        "factory/s1",
+        "git@github.com:acme/shop.git",
+    );
+    let herdr = FakeHerdr::start(&sandbox);
+    lead_in(&herdr, 1, "s1", &shop);
+
+    // No wait, whose own read of the head would serve the later checks first: the watcher
+    // reads the head's workflow runs, then its checks, which the finished run has made.
+    let shown = shop_when(&sandbox, |shop| shop["pulls"][0]["number"] == 12);
+    assert_eq!(shown["pulls"][0]["state"], "failing", "{shown}");
+}
+
+#[test]
+fn each_open_factory_pull_requests_workflow_runs_are_asked_again_with_their_etag() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let head_reads = |conditional: bool| {
+        sandbox
+            .calls("gh")
+            .iter()
+            .filter(|call| {
+                call.iter()
+                    .any(|arg| arg.contains(&format!("actions/runs?head_sha={HEAD}&")))
+            })
+            .filter(|call| call.iter().any(|arg| arg.starts_with("If-None-Match: ")) == conditional)
+            .count()
+    };
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    awaits_next_read(&sandbox);
+    let (plain, conditional) = (head_reads(false), head_reads(true));
+    reads_again_after(&github, &sandbox, 61, 2);
+    assert!(
+        poll_until(|| head_reads(true) == conditional + 1),
+        "the second read asked the head's workflow runs with no ETag"
+    );
+    assert_eq!(head_reads(false), plain, "one read of the head per poll");
 }
 
 #[test]
