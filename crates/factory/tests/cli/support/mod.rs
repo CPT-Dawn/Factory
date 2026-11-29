@@ -135,6 +135,16 @@ impl Sandbox {
         lines_of(&self.ledger())
     }
 
+    /// The ledger's events of type `kind`, oldest first. A line that is no JSON yet, as one the
+    /// daemon is still writing when a poll reads it, is left out: the next read has it whole.
+    pub fn events(&self, kind: &str) -> Vec<serde_json::Value> {
+        self.ledger_lines()
+            .iter()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|event| event["type"] == kind)
+            .collect()
+    }
+
     /// Scripts the fake `tool`: `body` is shell that runs after the call is recorded, with the
     /// call's arguments in `$@`.
     ///

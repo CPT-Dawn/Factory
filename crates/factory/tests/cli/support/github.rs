@@ -98,11 +98,15 @@ impl FakeGitHub {
     }
 
     /// Sets the workflow runs on the head `sha`, each `(id, status)`, as GitHub lists them
-    /// for `actions/runs?head_sha=`.
+    /// for `actions/runs?head_sha=`. Run `id`'s check suite is `id * 10`, so run 7 owns the
+    /// check runs [`FakeGitHub::runs`] sets.
     pub fn head_workflow_runs(&self, sha: &str, runs: &[(u64, &str)]) {
         let runs: Vec<Value> = runs
             .iter()
-            .map(|(id, status)| json!({"id": id, "status": status, "name": "check", "head_sha": sha}))
+            .map(|(id, status)| {
+                json!({"id": id, "status": status, "name": "check", "head_sha": sha,
+                       "check_suite_id": id * 10})
+            })
             .collect();
         self.put(
             &format!("head-runs-{sha}.json"),
@@ -348,6 +352,7 @@ impl FakeGitHub {
                     "html_url": url,
                     "details_url": url,
                     "app": {"slug": app},
+                    "check_suite": {"id": 70},
                 })
             })
             .collect();

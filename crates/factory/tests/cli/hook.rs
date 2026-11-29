@@ -356,12 +356,14 @@ fn leak_config(sandbox: &Sandbox) {
     );
 }
 
+/// A Bash call in `dir`, given the time a push needs, so a push the hook lets through gets no
+/// verify hint beside it.
 fn bash_in(dir: &std::path::Path, command: &str) -> Value {
     json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "cwd": dir,
-        "tool_input": {"command": command},
+        "tool_input": {"command": command, "timeout": 590000},
     })
 }
 
@@ -463,6 +465,48 @@ fn a_push_to_an_existing_branch_checks_only_what_the_remote_branch_lacks() {
     commit_file(&sandbox, &repo, "clean.txt", "fine\n");
 
     allowed(&pre_tool(&sandbox, &bash_in(&repo, "git push origin work")));
+}
+
+#[test]
+fn a_clean_bash_push_on_the_default_timeout_gets_the_verify_hint() {
+    let sandbox = Sandbox::new();
+    leak_config(&sandbox);
+    let repo = repo_with_a_remote(&sandbox);
+    commit_file(&sandbox, &repo, "clean.txt", "fine\n");
+    let mut call = bash_in(&repo, "git push origin work");
+    call["tool_input"]
+        .as_object_mut()
+        .unwrap()
+        .remove("timeout");
+
+    let out = pre_tool(&sandbox, &call);
+
+    let said = answer(&out);
+    let verdict = &said["hookSpecificOutput"];
+    assert_eq!(verdict.get("permissionDecision"), None, "{said}");
+    let context = verdict["additionalContext"].as_str().unwrap();
+    assert!(
+        context.contains("pre-push hook runs verify (212-290 s)")
+            && context.contains("timeout: 590000"),
+        "{context}"
+    );
+}
+
+#[test]
+fn a_leaking_bash_push_is_refused_with_no_hint_in_the_way() {
+    let sandbox = Sandbox::new();
+    leak_config(&sandbox);
+    let repo = repo_with_a_remote(&sandbox);
+    commit_file(&sandbox, &repo, "notes.txt", &format!("mail {OWNER}\n"));
+    let mut call = bash_in(&repo, "git push origin work");
+    call["tool_input"]
+        .as_object_mut()
+        .unwrap()
+        .remove("timeout");
+
+    let out = pre_tool(&sandbox, &call);
+
+    assert!(reason_of(&out).contains("notes.txt"), "{out:?}");
 }
 
 #[test]
