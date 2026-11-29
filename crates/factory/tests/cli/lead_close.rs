@@ -238,6 +238,16 @@ impl World {
         ends[0].clone()
     }
 
+    /// Whether git lists the lead's worktree: asked of git, as a person would.
+    fn worktree_there(&self) -> bool {
+        let listed = self.sandbox.git(&self.repo, &["worktree", "list", "--porcelain"]);
+        // git names a worktree with symlinks resolved, though its folder may be gone.
+        let parent = fs::canonicalize(self.worktree.parent().expect("a parent")).expect("the parent");
+        let here = parent.join(self.worktree.file_name().expect("a name"));
+        let here = format!("worktree {}", here.display());
+        listed.lines().any(|line| line == here)
+    }
+
     fn local_branch(&self) -> bool {
         !self
             .sandbox
@@ -255,8 +265,8 @@ impl World {
     /// Asserts the lead ended with nothing closed.
     fn assert_all_kept(&self, end: &Value) {
         assert_eq!(end.get("closed"), None, "{end}");
-        assert_eq!(self.herdr.workspace_ids(), ["w1"]);
-        assert!(self.worktree.is_dir(), "the worktree is gone");
+        assert_eq!(self.herdr.listed_workspace_ids(), ["w1"]);
+        assert!(self.worktree_there(), "the worktree is gone");
         assert!(self.local_branch(), "the local branch is gone");
     }
 }
@@ -272,8 +282,8 @@ fn a_finished_lead_whose_pull_request_merged_closes_itself() {
 
     assert_eq!(end["outcome"], "finished");
     assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
-    assert_eq!(world.herdr.workspace_ids(), Vec::<String>::new());
-    assert!(!world.worktree.exists(), "the worktree is still there");
+    assert_eq!(world.herdr.listed_workspace_ids(), Vec::<String>::new());
+    assert!(!world.worktree_there(), "the worktree is still there");
     assert!(!world.local_branch(), "the local branch is still there");
     assert!(!world.origin_branch(), "origin still has the branch");
     assert_eq!(
@@ -416,9 +426,9 @@ fn a_killed_daemons_end_lists_exactly_what_is_gone_though_closing_is_off_since()
         let listed = end.get("closed").and_then(Value::as_str);
         assert_eq!(listed, gone, "{at:?} made={made}: {end}");
         let there = |part| !gone.is_some_and(|gone: &str| gone.contains(part));
-        let workspaces = world.herdr.workspace_ids();
+        let workspaces = world.herdr.listed_workspace_ids();
         assert_eq!(!workspaces.is_empty(), there("workspace"), "{at:?}");
-        assert_eq!(world.worktree.is_dir(), there("worktree"), "{at:?}");
+        assert_eq!(world.worktree_there(), there("worktree"), "{at:?}");
         assert_eq!(world.local_branch(), there("branch"), "{at:?}");
     }
 }
@@ -433,7 +443,7 @@ fn a_lead_found_dead_after_a_killed_close_still_lists_what_went_and_keeps_the_re
 
     assert_eq!(end["outcome"], "dead", "{end}");
     assert_eq!(end["closed"], "workspace", "{end}");
-    assert!(world.worktree.is_dir(), "the worktree is gone");
+    assert!(world.worktree_there(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
 }
 
@@ -466,7 +476,7 @@ fn nothing_is_removed_unless_it_can_be_kept_as_about_to_be() {
     let end = world.finish();
 
     assert_eq!(end["closed"], "workspace", "{end}");
-    assert!(world.worktree.is_dir(), "the worktree is gone");
+    assert!(world.worktree_there(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
 }
 
@@ -519,8 +529,8 @@ fn another_workspace_on_the_worktree_stays_and_keeps_the_worktree() {
     let end = world.finish();
 
     assert_eq!(end["closed"], "workspace", "{end}");
-    assert_eq!(world.herdr.workspace_ids(), ["w2"]);
-    assert!(world.worktree.is_dir(), "the worktree is gone");
+    assert_eq!(world.herdr.listed_workspace_ids(), ["w2"]);
+    assert!(world.worktree_there(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
     assert!(world.origin_branch(), "origin lost the branch");
 }
@@ -541,8 +551,8 @@ fn a_workspace_the_spawn_did_not_open_is_not_closed() {
     let end = world.end();
 
     assert_eq!(end.get("closed"), None, "{end}");
-    assert_eq!(world.herdr.workspace_ids(), ["w2"]);
-    assert!(world.worktree.is_dir(), "the worktree is gone");
+    assert_eq!(world.herdr.listed_workspace_ids(), ["w2"]);
+    assert!(world.worktree_there(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
 }
 
@@ -564,7 +574,7 @@ fn the_leads_workspace_id_on_another_folder_is_not_closed() {
     let end = world.end();
 
     assert_eq!(end["closed"], "worktree,branch", "{end}");
-    assert_eq!(world.herdr.workspace_ids(), ["w1"]);
+    assert_eq!(world.herdr.listed_workspace_ids(), ["w1"]);
 }
 
 #[test]
@@ -577,7 +587,7 @@ fn a_branch_merged_into_origins_base_closes_its_lead_without_a_pull_request() {
     let end = world.finish();
 
     assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
-    assert!(!world.worktree.exists(), "the worktree is still there");
+    assert!(!world.worktree_there(), "the worktree is still there");
     assert!(!world.local_branch(), "the local branch is still there");
     assert!(!world.origin_branch(), "origin still has the branch");
 }
@@ -753,11 +763,10 @@ fn uncommitted_tracked_changes_keep_the_worktree_and_its_branch() {
     let end = world.finish();
 
     assert_eq!(end["closed"], "workspace", "{end}");
-    assert_eq!(world.herdr.workspace_ids(), Vec::<String>::new());
-    assert_eq!(
-        fs::read_to_string(world.worktree.join("b.txt")).expect("the change stays"),
-        "more\n"
-    );
+    assert_eq!(world.herdr.listed_workspace_ids(), Vec::<String>::new());
+    // The change is still there, as git itself says.
+    let status = world.sandbox.git(&world.worktree, &["status", "--porcelain"]);
+    assert_eq!(status, " M b.txt\n");
     assert!(world.local_branch(), "the local branch is gone");
     assert!(world.origin_branch(), "origin lost the branch");
 }
@@ -800,7 +809,7 @@ fn a_locked_worktree_keeps_itself_and_both_branches_and_the_end_says_why() {
     assert_eq!(end["closed"], "workspace", "{end}");
     assert_eq!(end["kept"], "worktree", "{end}");
     assert!(end["why"].as_str().expect("a reason").contains("locked"), "{end}");
-    assert!(world.worktree.is_dir(), "the worktree is gone");
+    assert!(world.worktree_there(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
     assert!(world.origin_branch(), "origin lost the branch");
 }
@@ -818,7 +827,8 @@ fn a_worktree_with_a_nested_repository_is_kept_whole() {
     let end = world.finish();
 
     assert_eq!(end["kept"], "worktree", "{end}");
-    assert!(nested.join("note.txt").is_file(), "the nested file is gone");
+    let status = world.sandbox.git(&nested, &["status", "--porcelain"]);
+    assert_eq!(status, "?? note.txt\n");
     assert!(world.local_branch(), "the local branch is gone");
 }
 
@@ -834,7 +844,7 @@ fn a_worktree_moved_off_the_leads_branch_is_kept() {
     let end = world.finish();
 
     assert_eq!(end["closed"], "workspace", "{end}");
-    assert!(world.worktree.is_dir(), "the worktree is gone");
+    assert!(world.worktree_there(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
 }
 
@@ -895,5 +905,5 @@ fn a_restarted_daemon_closes_a_lead_that_finished_while_it_was_down() {
     let end = world.end();
 
     assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
-    assert!(!world.worktree.exists(), "the worktree is still there");
+    assert!(!world.worktree_there(), "the worktree is still there");
 }
