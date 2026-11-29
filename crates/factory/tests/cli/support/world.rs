@@ -6,6 +6,7 @@
 //! are active and the operations that are broken. Steps like `plug` and `break` change that
 //! state between two devlab calls.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
@@ -146,9 +147,12 @@ impl World {
 
     /// Waits until every `adb track-devices -l` that runs on the world has streamed its device
     /// list as it is now, so that a call after a plug or unplug finds the daemon's tracker up
-    /// to date. Each stream writes the list it streamed last to `tracked.<pid>`. The list is
-    /// read again on each look: a fake the daemon runs may change it meanwhile.
+    /// to date. Each stream writes the list it streamed last to `tracked.<pid>`, then how many
+    /// times it has polled to `polled.<pid>`: a stream has shown a change made before this
+    /// call once it has polled twice since, and its list is the world's. The list is read again
+    /// on each look: a fake the daemon runs may change it meanwhile.
     pub fn settle_trackers(&self) {
+        let began = self.polls();
         let settled = poll_until(|| {
             let devices = fs::read_to_string(self.dir.join("devices")).unwrap_or_default();
             let devices = devices.trim_end_matches('\n');
@@ -161,7 +165,8 @@ impl World {
                     return true;
                 };
                 !process_runs(pid)
-                    || fs::read_to_string(entry.path()).is_ok_and(|shown| shown == devices)
+                    || (self.polled_twice_since(pid, &began)
+                        && fs::read_to_string(entry.path()).is_ok_and(|shown| shown == devices))
             })
         });
         if !settled {
@@ -208,16 +213,42 @@ impl World {
             "adb track-devices {ended:?} would not end"
         );
         meanwhile();
+        let began = self.polls();
         let devices = self.read("devices");
         let devices = devices.trim_end_matches('\n');
         assert!(
             poll_until(|| streams().iter().any(|pid| {
                 !ended.contains(pid)
+                    && self.polled_twice_since(pid, &began)
                     && fs::read_to_string(self.dir.join(format!("tracked.{pid}")))
                         .is_ok_and(|shown| shown == devices)
             })),
             "the daemon never streamed the world's devices again"
         );
+    }
+
+    /// How many times each `adb track-devices -l` on the world has polled, by pid.
+    fn polls(&self) -> HashMap<String, u64> {
+        fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let pid = name.strip_prefix("polled.")?.to_owned();
+                let polls = fs::read_to_string(entry.path()).ok()?.trim().parse().ok()?;
+                Some((pid, polls))
+            })
+            .collect()
+    }
+
+    /// Whether stream `pid` has polled twice since `began` was taken (one that had not polled
+    /// yet, twice at all), so that it has read the world after any change made before.
+    fn polled_twice_since(&self, pid: &str, began: &HashMap<String, u64>) -> bool {
+        let from = began.get(pid).copied().unwrap_or(0);
+        self.polls()
+            .get(pid)
+            .is_some_and(|polls| *polls >= from + 2)
     }
 
     /// A worktree named `name` under the sandbox, made on first use. One whose name starts
@@ -323,6 +354,16 @@ impl Tracking {
             rest = &rest[4 + len..];
         }
         last
+    }
+
+    /// Stops the stream where it is (SIGSTOP to its process group) until [`Tracking::thaw`].
+    pub fn freeze(&self) {
+        kill_group(self.child.id(), Signal::STOP);
+    }
+
+    /// Lets a frozen stream go on.
+    pub fn thaw(&self) {
+        kill_group(self.child.id(), Signal::CONT);
     }
 
     /// Waits until the stream has shown exactly `frames`, failing the test after [`DEADLINE`].

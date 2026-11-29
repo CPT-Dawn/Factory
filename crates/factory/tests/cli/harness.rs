@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::world::{World, poll_until};
-use crate::support::{DEADLINE, Sandbox, SetOnDrop, finish, run, write_executable};
+use crate::support::{DEADLINE, Sandbox, SetOnDrop, finish, run, spawn, write_executable};
 
 #[test]
 fn an_unscripted_fake_refuses_and_records_its_call() {
@@ -219,4 +219,35 @@ fn a_stopped_emulator_is_gone_from_every_adb_stream_when_the_stop_returns() {
             );
         }
     }
+}
+
+/// A stream that has not read the world since a stop changed it holds the stop up, even when
+/// the list it last showed is the world's again: a kill right after a boot the stream never
+/// saw finds the stream's old empty list, which once passed for the kill's own.
+#[test]
+fn a_stop_waits_for_a_stream_that_has_not_read_the_world_since() {
+    let sandbox = Sandbox::new();
+    let world = World::install(&sandbox);
+    let stream = world.track_devices_long(&sandbox);
+    assert!(
+        poll_until(|| !world.streamed().is_empty()),
+        "the stream never began"
+    );
+    world.settle_trackers();
+    stream.freeze();
+    let started = run(sandbox.command(
+        "systemd-run",
+        &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
+    ));
+    assert_eq!(started.code, 0, "{started:?}");
+
+    let mut kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
+    thread::sleep(Duration::from_millis(300));
+    let early = kill.try_wait().expect("look at the kill");
+    stream.thaw();
+    let killed = finish(kill);
+
+    assert_eq!(early, None, "the kill returned while the stream was frozen");
+    assert_eq!(killed.code, 0, "{killed:?}");
+    assert!(!stream.last_frame().contains("emulator-5580"));
 }

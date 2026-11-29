@@ -2,14 +2,22 @@
 w='@WORLD@'
 row() { awk -v s="$1" '$1 == s' "$w/devices"; }
 frame() { awk '{ printf "%s\t%s\n", $1, $2 }' "$w/devices"; }
-# Waits until every running track stream has shown the device list as it is now, as real adb
-# tells its streams of a change at once (and the harness waits after an unplug); 10 s at most.
+# Waits until every running track stream has shown the device list as it is now: a stream has
+# polled twice since this began (one that had not polled yet, twice at all), so it has read the
+# list after any change made before, and shows that list. 10 s at most.
 streamed() {
+  began=' '
+  for f in "$w"/polled.*; do [ -e "$f" ] && began="$began${f##*.}:$(cat "$f") "; done
   n=0
   while [ "$n" -lt 200 ]; do
     now=$(cat "$w/devices") shown=1
     for f in "$w"/tracked.*; do
-      [ -e "$f" ] && kill -0 "${f##*.}" 2>/dev/null || continue
+      pid=${f##*.}
+      [ -e "$f" ] && kill -0 "$pid" 2>/dev/null || continue
+      polls=$(cat "$w/polled.$pid" 2>/dev/null || echo 0)
+      from=${began#* $pid:}
+      if [ "$from" = "$began" ]; then from=0; else from=${from%% *}; fi
+      [ "$polls" -ge $((from + 2)) ] || shown=
       [ "$(cat "$f")" = "$now" ] || shown=
     done
     [ -n "$shown" ] && return 0
@@ -39,13 +47,14 @@ start-server)
 track-devices)
   # One frame now and one each time the device list changes: 4 hex digits of length, then the
   # list: "serial<TAB>state" lines, or with -l whole "serial state props..." lines. With -l it
-  # also writes the list it streamed last to world/tracked.<pid>, once the frame is out and
-  # renamed whole into place, so the harness and the fakes can wait until a stream has shown a
-  # change. It ends with the process that started it.
+  # also writes the list it streamed last to world/tracked.<pid> once the frame is out, and then
+  # how many times it has polled to world/polled.<pid>, each renamed whole into place, so the
+  # harness and the fakes can wait until a stream has shown a change. It ends with the process
+  # that started it.
   long=
   [ "$2" = -l ] && long=1
-  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$"' EXIT
-  last=x
+  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$" "$w/polled.$$" "$w/.polled.$$"' EXIT
+  last=x polls=0
   while kill -0 "$PPID" 2>/dev/null; do
     if [ -n "$long" ]; then now=$(cat "$w/devices"); else now=$(frame); fi
     if [ "$now" != "$last" ]; then
@@ -55,6 +64,10 @@ track-devices)
       printf '%04x%s' "$(printf '%s' "$body" | wc -c)" "$body"
       [ -n "$long" ] && printf '%s' "$now" > "$w/.tracked.$$" && mv -f "$w/.tracked.$$" "$w/tracked.$$"
       last=$now
+    fi
+    if [ -n "$long" ]; then
+      polls=$((polls + 1))
+      printf '%s' "$polls" > "$w/.polled.$$" && mv -f "$w/.polled.$$" "$w/polled.$$"
     fi
     sleep 0.05
   done

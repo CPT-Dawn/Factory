@@ -1,13 +1,22 @@
 # The world's systemctl --user: a unit is active while its name is a line of world/units.
 w='@WORLD@'
-# Waits until every running adb track stream has shown the device list as it is now, as the
-# fake adb's streamed() does; 10 s at most.
+# The fake adb's streamed(): waits until every running adb track stream has shown the device
+# list as it is now: a stream has polled twice since this began (one that had not polled yet,
+# twice at all), so it has read the list after any change made before, and shows that list.
+# 10 s at most.
 streamed() {
+  began=' '
+  for f in "$w"/polled.*; do [ -e "$f" ] && began="$began${f##*.}:$(cat "$f") "; done
   n=0
   while [ "$n" -lt 200 ]; do
     now=$(cat "$w/devices") shown=1
     for f in "$w"/tracked.*; do
-      [ -e "$f" ] && kill -0 "${f##*.}" 2>/dev/null || continue
+      pid=${f##*.}
+      [ -e "$f" ] && kill -0 "$pid" 2>/dev/null || continue
+      polls=$(cat "$w/polled.$pid" 2>/dev/null || echo 0)
+      from=${began#* $pid:}
+      if [ "$from" = "$began" ]; then from=0; else from=${from%% *}; fi
+      [ "$polls" -ge $((from + 2)) ] || shown=
       [ "$(cat "$f")" = "$now" ] || shown=
     done
     [ -n "$shown" ] && return 0

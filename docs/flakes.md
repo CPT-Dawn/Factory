@@ -61,7 +61,7 @@ Each test that failed once and passed again, and what made it.
 ## 2026-11-29: a boot's look and a stale adb frame (fake adb only)
 
 - **Symptom**: the 2026-11-26 open item: a boot's look could use a frame of the fake adb's stream (polled every 50 ms) that still showed a killed emulator's serial, once a new emulator took the serial.
-- **Fix**: the fake's `adb emu kill` and `systemctl stop` wait until every running stream has shown the device gone before the unit ends, as the fake's yank already did. A stream writes `tracked.<pid>` once its frame is out, renamed whole into place, so a half-written one can never pass for an empty list. `harness::a_stopped_emulator_is_gone_from_every_adb_stream_when_the_stop_returns` reads the stream's own frames, not those files, and failed before.
+- **Fix**: the fake's `adb emu kill` and `systemctl stop` wait until every running stream has shown the device gone before the unit ends, as the fake's yank already did. A stream writes `tracked.<pid>`, the list it streamed last, once its frame is out, then `polled.<pid>`, how many times it has polled, each renamed whole into place. A stream has shown a change once it has polled twice since the wait began (so it read the world after the change) and its list is the world's: a list from before the change that happens to match the world again (a kill right after a boot the stream never saw) no longer passes. The harness's `World::settle_trackers` and `restart_trackers` wait the same way. `harness::a_stopped_emulator_is_gone_from_every_adb_stream_when_the_stop_returns` reads the stream's own frames and failed before; `harness::a_stop_waits_for_a_stream_that_has_not_read_the_world_since` freezes the stream and failed on the list-only wait.
 
 ## 2026-11-29: open, not fixed
 
