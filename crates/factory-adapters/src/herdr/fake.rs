@@ -75,6 +75,7 @@ impl FakeHerdr {
             workspace_id: id.to_owned(),
             worktree: Some(Worktree {
                 repo_name: repo.to_owned(),
+                checkout_path: format!("/worktrees/{repo}/{id}"),
             }),
         });
     }
@@ -258,6 +259,7 @@ impl HerdrApi for FakeHerdr {
             workspace_id: workspace_id.clone(),
             worktree: Some(Worktree {
                 repo_name: name.clone(),
+                checkout_path: format!("/worktrees/{name}/{label}"),
             }),
         });
         Ok(NewWorktree {
@@ -265,6 +267,24 @@ impl HerdrApi for FakeHerdr {
             path: format!("/worktrees/{name}/{label}"),
             workspace_id,
         })
+    }
+
+    async fn close_workspace(&self, workspace_id: &str) -> Result<(), HerdrError> {
+        let mut state = self.call("workspace.close")?;
+        state
+            .workspaces
+            .retain(|workspace| workspace.workspace_id != workspace_id);
+        let (gone, stay): (Vec<Agent>, Vec<Agent>) = std::mem::take(&mut state.agents)
+            .into_iter()
+            .partition(|agent| agent.workspace_id == workspace_id);
+        state.agents = stay;
+        for agent in gone {
+            let event = Event::PaneGone {
+                pane_id: agent.pane_id,
+            };
+            tell(&mut state, &event, |watch| *watch == Watch::PaneGone);
+        }
+        Ok(())
     }
 
     async fn start_agent(

@@ -9,7 +9,8 @@
 //!
 //! Each lead the daemon spawns gets one `lead-end` in the ledger: `finished` once it has written
 //! its report, `dead` when its agent is gone without one. A lead whose latest start already has an
-//! end in the ledger, whoever logged it, is not given a second.
+//! end in the ledger, whoever logged it, is not given a second. A finished lead whose branch is
+//! merged is closed first (see [`close`]), so its end says what went.
 //!
 //! A wait on a lead registers itself in the wait registry, so the lead it runs in shows as
 //! waiting, and is answered when an event settles the lead it waits on.
@@ -26,9 +27,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use factory_adapters::git::{GitRepo, Repo};
 use factory_adapters::herdr::{
     Agent, AgentSession, Event, Events, Herdr, HerdrApi, HerdrError, PROTOCOL, PromptWait, Watch,
 };
+use factory_core::close::Closed;
 use factory_core::duration;
 use factory_core::event;
 use factory_core::exit::Exit;
@@ -40,12 +43,14 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::buildinfo;
+use crate::close::{self, Checkout};
+use crate::config;
 use crate::ledger::Ledger;
 use crate::output::Failure;
 use crate::paths::Paths;
 use crate::protocol::{LeadList, LeadReport, SpawnParams, SpawnResult, WaitLeadResult};
 use crate::spawn;
-use crate::store::{Store, WaitRow};
+use crate::store::{LeadRow, Store, WaitRow};
 
 /// How long a wait the last daemon held stays registered for its CLI to come back for it.
 const UNCLAIMED_GRACE: Duration = Duration::from_secs(60);
@@ -64,6 +69,9 @@ pub struct Leads<H: HerdrApi = Herdr> {
     inner: Mutex<Inner>,
     /// Held while the picture is rebuilt from herdr, so one rebuild runs at a time.
     turn: tokio::sync::Mutex<()>,
+    /// Held while a finished lead is closed: one at a time, since two in one repository would
+    /// trip over each other's git locks.
+    closing: tokio::sync::Mutex<()>,
     /// Bumped on every change to the picture; waits wake on it.
     changed: watch::Sender<u64>,
     /// Set once the daemon stops: the waits it holds stay in the database for the next one.
@@ -96,17 +104,25 @@ struct Inner {
 struct Inherited {
     repo: String,
     report: PathBuf,
+    checkout: Option<Checkout>,
 }
 
 impl Inherited {
     /// What lead `name` owes, as the ledger says: its end, or (none) nothing.
     fn standing(&self, ledger: &Ledger, name: &str) -> std::io::Result<Option<Unfinished>> {
         let standing = ledger.standing(&self.repo, lead::slug(name))?;
-        Ok(standing.owes.then(|| Unfinished {
+        Ok(standing.owes.then(|| self.unfinished(standing.starts)))
+    }
+
+    /// The record of this lead as the run `run` that still owes its end.
+    fn unfinished(&self, run: usize) -> Unfinished {
+        Unfinished {
             repo: self.repo.clone(),
             report: self.report.clone(),
-            run: standing.starts,
-        }))
+            run,
+            checkout: self.checkout.clone(),
+            closed: Closed::default(),
+        }
     }
 }
 
@@ -116,6 +132,10 @@ struct Unfinished {
     /// Which run of its slug this is, by the count of `lead-start` events in the ledger when it
     /// began: an end is written only for the run it belongs to.
     run: usize,
+    /// What closing it would remove, once it finishes; none once that has been tried.
+    checkout: Option<Checkout>,
+    /// What of it has been closed, for its end to say.
+    closed: Closed,
 }
 
 struct Lead {
@@ -163,10 +183,18 @@ impl<H: HerdrApi> Leads<H> {
         // daemon starts without it, and the lab never needs it.
         let mut unfinished = BTreeMap::new();
         let mut unread = BTreeMap::new();
-        for (name, repo, report) in running {
+        for LeadRow {
+            name,
+            repo,
+            report,
+            checkout,
+        } in running
+        {
             let lead = Inherited {
                 repo,
                 report: PathBuf::from(report),
+                // One that can't be read is a lead that is never closed.
+                checkout: checkout.and_then(|kept| serde_json::from_str(&kept).ok()),
             };
             match lead.standing(&ledger, &name) {
                 Ok(Some(owed)) => {
@@ -222,6 +250,7 @@ impl<H: HerdrApi> Leads<H> {
                 unread,
             }),
             turn: tokio::sync::Mutex::new(()),
+            closing: tokio::sync::Mutex::new(()),
             changed: watch::channel(0).0,
             stopping: AtomicBool::new(false),
         }))
@@ -354,6 +383,15 @@ impl<H: HerdrApi> Leads<H> {
             pause: Duration::from_millis(params.retry_pause_ms),
             busy_for: lead::BUSY_TIMEOUT,
         };
+        // Where the branch will be cut, read before anyone can commit to it.
+        let cut = {
+            let repo = PathBuf::from(&params.repo_path);
+            let base = params.base.clone();
+            tokio::task::spawn_blocking(move || GitRepo::at(&repo).commit(&base))
+                .await
+                .ok()
+                .and_then(|commit| commit.ok().flatten())
+        };
         let started = spawn::start(&self.herdr, &plan).await;
         let (outcome, reason, stalls, busy_retries) = match &started {
             Ok(started) => ("ok", "", started.stalls, started.busy_retries),
@@ -397,13 +435,20 @@ impl<H: HerdrApi> Leads<H> {
                 return Err(Failure::precondition(failed.message));
             }
         };
+        let checkout = cut.map(|start| Checkout {
+            repo: PathBuf::from(&params.repo_path),
+            base: params.base.clone(),
+            branch: branch.clone(),
+            worktree: PathBuf::from(&started.worktree),
+            start,
+        });
         // Kept before the event is written: a daemon that stops after it still owes the end,
         // and one that stops before it owes none, which the ledger shows on restart. Kept under
         // the ledger's lock, so an earlier run's settlement cannot mark this one's row ended.
         let run = self
             .ledger
             .append_start(&params.repo_name, slug, &event, || {
-                self.keep(&name, &params.repo_name, &report);
+                self.keep(&name, &params.repo_name, &report, checkout.as_ref());
             })
             .map_err(unwritten)?;
         {
@@ -420,6 +465,8 @@ impl<H: HerdrApi> Leads<H> {
                 repo: params.repo_name.clone(),
                 report: report.clone(),
                 run,
+                checkout,
+                closed: Closed::default(),
             },
         );
         self.bump();
@@ -433,12 +480,11 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Keeps `name` in the database as running, so a restarted daemon still owes its end.
-    fn keep(&self, name: &str, repo: &str, report: &Path) {
-        let kept = self
-            .store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .lead_started(name, repo, &report.to_string_lossy());
+    fn keep(&self, name: &str, repo: &str, report: &Path, checkout: Option<&Checkout>) {
+        let checkout = checkout.and_then(|checkout| serde_json::to_string(checkout).ok());
+        let kept =
+            self.store()
+                .lead_started(name, repo, &report.to_string_lossy(), checkout.as_deref());
         if let Err(e) = kept {
             eprintln!(
                 "factory: cannot keep {name} in the database: {e}; its end is lost on a restart"
@@ -469,11 +515,7 @@ impl<H: HerdrApi> Leads<H> {
                 .ledger
                 .with_standing(&lead.repo, lead::slug(&name), |standing| {
                     if standing.owes {
-                        return Some(Unfinished {
-                            repo: lead.repo.clone(),
-                            report: lead.report.clone(),
-                            run: standing.starts,
-                        });
+                        return Some(lead.unfinished(standing.starts));
                     }
                     let ended = self
                         .store
@@ -499,7 +541,7 @@ impl<H: HerdrApi> Leads<H> {
         self.lock().unread.extend(still);
     }
 
-    fn settle(&self) {
+    fn settle(self: &Arc<Self>) {
         self.reread();
         let done: Vec<(String, Unfinished, &'static str)> = {
             let mut inner = self.lock();
@@ -520,37 +562,74 @@ impl<H: HerdrApi> Leads<H> {
                 })
                 .collect()
         };
-        for (name, lead, how) in done {
-            let pairs = [
-                format!("repo={}", lead.repo),
-                format!("slug={}", lead::slug(&name)),
-                format!("outcome={how}"),
-            ];
-            // A lead-end the ledger already holds, whoever logged it, is not written again. The row
-            // is marked under the ledger's lock: a respawn keeps its own row under it too.
-            let mark = || {
-                let kept = self
-                    .store
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .lead_ended(&name, &lead.repo);
-                if let Err(e) = kept {
-                    eprintln!("factory: cannot mark {name} ended in the database: {e}");
+        for (name, mut lead, how) in done {
+            match lead.checkout.take() {
+                // Closing takes git, gh and herdr a while: the other leads don't wait for it.
+                Some(checkout) if how == "finished" => {
+                    tokio::spawn(Arc::clone(self).close_then_end(name, lead, checkout));
                 }
-            };
-            let landed = event::Event::from_args("lead-end", &pairs, None)
-                .map_err(|e| e.to_string())
-                .and_then(|event| {
-                    self.ledger
-                        .append_end(&lead.repo, lead::slug(&name), lead.run, &event, mark)
-                        .map_err(|e| e.to_string())
-                });
-            // A newer run of this name has its own record to close: nothing is written for this one.
-            if let Err(e) = landed {
-                eprintln!("factory: cannot write the lead-end of {name}: {e}");
-                // Tried again later, unless a respawn of this name has taken its place since.
-                self.lock().unfinished.entry(name).or_insert(lead);
+                _ => self.end(name, lead, how),
             }
+        }
+    }
+
+    /// Closes a finished lead, as far as is safe and unless `[lead] close_merged` is off, then
+    /// writes its `lead-end`, which says what went. A daemon that stops in between still owes the
+    /// end, and the next one closes what is left.
+    async fn close_then_end(
+        self: Arc<Self>,
+        name: String,
+        mut lead: Unfinished,
+        checkout: Checkout,
+    ) {
+        {
+            let _turn = self.closing.lock().await;
+            // One whose end is logged already, or that was spawned again, is left as it is.
+            let owes = self
+                .ledger
+                .standing(&lead.repo, lead::slug(&name))
+                .is_ok_and(|standing| standing.owes && standing.starts == lead.run);
+            if owes {
+                match config::close_merged(&self.paths) {
+                    Ok(true) => lead.closed = close::close(&self.herdr, &name, &checkout).await,
+                    Ok(false) => {}
+                    Err(failure) => {
+                        eprintln!("factory: kept {name} open: {}", failure.message);
+                    }
+                }
+            }
+        }
+        self.end(name, lead, "finished");
+    }
+
+    /// Writes the `lead-end` of the lead `name`.
+    fn end(&self, name: String, lead: Unfinished, how: &str) {
+        let mut pairs = vec![
+            format!("repo={}", lead.repo),
+            format!("slug={}", lead::slug(&name)),
+            format!("outcome={how}"),
+        ];
+        pairs.extend(lead.closed.list().map(|closed| format!("closed={closed}")));
+        // A lead-end the ledger already holds, whoever logged it, is not written again. The row
+        // is marked under the ledger's lock: a respawn keeps its own row under it too.
+        let mark = || {
+            let kept = self.store().lead_ended(&name, &lead.repo);
+            if let Err(e) = kept {
+                eprintln!("factory: cannot mark {name} ended in the database: {e}");
+            }
+        };
+        let landed = event::Event::from_args("lead-end", &pairs, None)
+            .map_err(|e| e.to_string())
+            .and_then(|event| {
+                self.ledger
+                    .append_end(&lead.repo, lead::slug(&name), lead.run, &event, mark)
+                    .map_err(|e| e.to_string())
+            });
+        // A newer run of this name has its own record to close: nothing is written for this one.
+        if let Err(e) = landed {
+            eprintln!("factory: cannot write the lead-end of {name}: {e}");
+            // Tried again later, unless a respawn of this name has taken its place since.
+            self.lock().unfinished.entry(name).or_insert(lead);
         }
     }
 

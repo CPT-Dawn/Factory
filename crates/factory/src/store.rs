@@ -77,7 +77,8 @@ impl Store {
                  name TEXT PRIMARY KEY,
                  repo TEXT NOT NULL,
                  report TEXT NOT NULL,
-                 ended INTEGER NOT NULL DEFAULT 0
+                 ended INTEGER NOT NULL DEFAULT 0,
+                 checkout TEXT
              );
              CREATE TABLE IF NOT EXISTS monitor (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -198,6 +199,7 @@ impl Store {
             .map_err(cannot)?;
         add_codex_asked_column(&migration).map_err(cannot)?;
         add_main_unfinished_column(&migration).map_err(cannot)?;
+        add_lead_checkout_column(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -209,12 +211,19 @@ impl Store {
     }
 
     /// Records that the lead `name` was spawned in `repo` and will leave its final report at
-    /// `report`; its end is not in the ledger yet.
-    pub fn lead_started(&self, name: &str, repo: &str, report: &str) -> rusqlite::Result<()> {
+    /// `report`; its end is not in the ledger yet. `checkout` is the JSON of what the spawn made,
+    /// which closing the lead once it finishes needs.
+    pub fn lead_started(
+        &self,
+        name: &str,
+        repo: &str,
+        report: &str,
+        checkout: Option<&str>,
+    ) -> rusqlite::Result<()> {
         self.db.execute(
-            "INSERT INTO lead (name, repo, report, ended) VALUES (?1, ?2, ?3, 0)
-             ON CONFLICT (name) DO UPDATE SET repo = ?2, report = ?3, ended = 0",
-            params![name, repo, report],
+            "INSERT INTO lead (name, repo, report, ended, checkout) VALUES (?1, ?2, ?3, 0, ?4)
+             ON CONFLICT (name) DO UPDATE SET repo = ?2, report = ?3, ended = 0, checkout = ?4",
+            params![name, repo, report, checkout],
         )?;
         Ok(())
     }
@@ -229,13 +238,20 @@ impl Store {
         Ok(())
     }
 
-    /// The leads spawned whose end is not in the ledger yet, as (name, repo, report).
-    pub fn leads_running(&self) -> rusqlite::Result<Vec<(String, String, String)>> {
-        let mut rows = self
-            .db
-            .prepare("SELECT name, repo, report FROM lead WHERE ended = 0 ORDER BY name")?;
-        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect()
+    /// The leads spawned whose end is not in the ledger yet.
+    pub fn leads_running(&self) -> rusqlite::Result<Vec<LeadRow>> {
+        let mut rows = self.db.prepare(
+            "SELECT name, repo, report, checkout FROM lead WHERE ended = 0 ORDER BY name",
+        )?;
+        rows.query_map([], |row| {
+            Ok(LeadRow {
+                name: row.get(0)?,
+                repo: row.get(1)?,
+                report: row.get(2)?,
+                checkout: row.get(3)?,
+            })
+        })?
+        .collect()
     }
 
     /// Every backend's recorded quota; one never recorded is unknown.
@@ -700,6 +716,20 @@ fn add_weekly_columns(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// `lead.checkout`, on a table an earlier build made without it (at this same schema): a lead
+/// spawned before then is never closed.
+fn add_lead_checkout_column(db: &Connection) -> rusqlite::Result<()> {
+    let present: bool = db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = 'checkout'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        db.execute_batch("ALTER TABLE lead ADD COLUMN checkout TEXT;")?;
+    }
+    Ok(())
+}
+
 /// `ci_main.unfinished`, on a table an earlier build made without it (at this same schema): 0
 /// until the next read of main says otherwise.
 fn add_main_unfinished_column(db: &Connection) -> rusqlite::Result<()> {
@@ -730,6 +760,15 @@ fn add_codex_asked_column(db: &Connection) -> rusqlite::Result<()> {
         )?;
     }
     Ok(())
+}
+
+/// A spawned lead whose end is not in the ledger yet, as the database keeps it.
+pub struct LeadRow {
+    pub name: String,
+    pub repo: String,
+    pub report: String,
+    /// The JSON of what its spawn made; none for one kept without it.
+    pub checkout: Option<String>,
 }
 
 /// A wait that outlives its CLI, as the database keeps it.

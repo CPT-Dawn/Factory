@@ -104,6 +104,12 @@ pub trait HerdrApi: Send + Sync + 'static {
         timeout: Duration,
     ) -> impl Future<Output = Result<(), HerdrError>> + Send;
 
+    /// Closes a workspace: its panes and the agents in them go. Its worktree stays on disk.
+    fn close_workspace(
+        &self,
+        workspace_id: &str,
+    ) -> impl Future<Output = Result<(), HerdrError>> + Send;
+
     /// Types `text` into the agent and waits up to `timeout` for it to reach one of the
     /// statuses `until`. herdr refuses with `agent_prompt_stalled` when it doesn't.
     fn prompt_agent(
@@ -214,6 +220,9 @@ pub struct Workspace {
 pub struct Worktree {
     /// The folder name of the main repository.
     pub repo_name: String,
+    /// The worktree's own folder.
+    #[serde(default)]
+    pub checkout_path: String,
 }
 
 /// Something a subscription asks herdr to report.
@@ -394,6 +403,12 @@ impl HerdrApi for Herdr {
             pane_id: created.root_pane.pane_id,
             path: created.worktree.path,
         })
+    }
+
+    async fn close_workspace(&self, workspace_id: &str) -> Result<(), HerdrError> {
+        let params = json!({"workspace_id": workspace_id});
+        let _closed: Value = self.call("workspace.close", params).await?;
+        Ok(())
     }
 
     async fn start_agent(

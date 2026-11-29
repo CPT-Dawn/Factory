@@ -13,6 +13,10 @@ use crate::process;
 
 /// How long one git command may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// How long removing a worktree may take: a built one holds gigabytes.
+const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long a push may take, its repository's pre-push hook included.
+const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// The most untracked files a staged-diff check reads, and the most bytes of them.
 const UNTRACKED_LIMIT: usize = 200;
@@ -79,6 +83,39 @@ pub trait Repo {
     fn prune_worktrees(&self) -> Result<(), GitError>;
 }
 
+/// A worktree of a repository, as `git worktree list` names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worktree {
+    pub path: PathBuf,
+    /// The branch it has checked out; none when its HEAD is detached.
+    pub branch: Option<String>,
+}
+
+/// What clearing away a merged branch asks of its repository.
+pub trait Cleanup: Repo {
+    /// Whether the history of the commit `rev` names has `commit`; false when either names
+    /// nothing here.
+    fn holds(&self, rev: &str, commit: &str) -> Result<bool, GitError>;
+    /// Whether there is a remote `origin`.
+    fn has_origin(&self) -> Result<bool, GitError>;
+    /// Brings the remote-tracking ref of `origin`'s `branch` up to date.
+    fn fetch(&self, branch: &str) -> Result<(), GitError>;
+    /// The commit `branch` is at on `origin`, asked of it now; none when it has no such branch.
+    fn remote_commit(&self, branch: &str) -> Result<Option<String>, GitError>;
+    /// Deletes `origin`'s `branch`, only while it is still at `commit`. The repository's
+    /// pre-push hook runs, as on any push.
+    fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
+    /// Deletes the local `branch`, merged or not; git refuses one a worktree has checked out.
+    fn delete_branch(&self, branch: &str) -> Result<(), GitError>;
+    /// Every worktree of the repository, the main one first.
+    fn worktrees(&self) -> Result<Vec<Worktree>, GitError>;
+    /// Whether this working tree has changes to tracked files, staged or not.
+    fn tracked_changes(&self) -> Result<bool, GitError>;
+    /// Removes the worktree at `dir`, its untracked and ignored files with it. git refuses a
+    /// locked one.
+    fn remove_checkout(&self, dir: &Path) -> Result<(), GitError>;
+}
+
 /// Opens the repository at a directory: how an adapter handed only a directory reaches it.
 pub trait Repos: fmt::Debug + Send + Sync {
     fn at(&self, dir: &Path) -> Box<dyn Repo>;
@@ -141,17 +178,32 @@ impl GitRepo {
 
     /// Runs git to its end, whatever its exit status.
     fn output(&self, args: &[&str]) -> Result<Output, GitError> {
+        self.output_within(args, TIMEOUT)
+    }
+
+    fn output_within(&self, args: &[&str], timeout: Duration) -> Result<Output, GitError> {
         let mut cmd = Command::new("git");
         cmd.args(args)
             .current_dir(&self.dir)
             // A hook runs on every tool call; it must not take the index lock to refresh stat info.
             .env("GIT_OPTIONAL_LOCKS", "0")
+            // No one is there to type a password: a remote that asks for one fails at once.
+            .env("GIT_TERMINAL_PROMPT", "0")
             .envs(self.git_dir.iter().map(|dir| ("GIT_DIR", dir)))
             .envs(self.work_tree.iter().map(|dir| ("GIT_WORK_TREE", dir)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        process::run(cmd, TIMEOUT).map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
+        process::run(cmd, timeout).map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
+    }
+
+    /// Runs git, allowing it `timeout`, and fails when it exits non-zero.
+    fn done_within(&self, args: &[&str], timeout: Duration) -> Result<(), GitError> {
+        let output = self.output_within(args, timeout)?;
+        if !output.status.success() {
+            return Err(failed(args, &output));
+        }
+        Ok(())
     }
 
     /// Runs git and returns its stdout, failing when it exits non-zero.
@@ -634,6 +686,90 @@ fn untracked_diff(top: &Path, listing: &str, text: &mut String) -> Result<(), Gi
     Ok(())
 }
 
+impl Cleanup for GitRepo {
+    fn holds(&self, rev: &str, commit: &str) -> Result<bool, GitError> {
+        let args = ["merge-base", "--is-ancestor", commit, rev];
+        // A name that is nothing here exits 128, as any other failure does: asked first.
+        if self.commit(rev)?.is_none() || self.commit(commit)?.is_none() {
+            return Ok(false);
+        }
+        let output = self.output(&args)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(failed(&args, &output)),
+        }
+    }
+
+    fn has_origin(&self) -> Result<bool, GitError> {
+        Ok(self.git(&["remote"])?.lines().any(|name| name == "origin"))
+    }
+
+    fn fetch(&self, branch: &str) -> Result<(), GitError> {
+        let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
+        self.git(&["fetch", "--quiet", "--no-tags", "origin", &refspec])
+            .map(drop)
+    }
+
+    fn remote_commit(&self, branch: &str) -> Result<Option<String>, GitError> {
+        let name = format!("refs/heads/{branch}");
+        let listed = self.git(&["ls-remote", "origin", &name])?;
+        Ok(listed.lines().find_map(|line| {
+            let (commit, listed) = line.split_once('\t')?;
+            (listed == name).then(|| commit.to_owned())
+        }))
+    }
+
+    fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
+        let name = format!("refs/heads/{branch}");
+        let lease = format!("--force-with-lease={name}:{commit}");
+        let refspec = format!(":{name}");
+        self.done_within(
+            &["push", "--quiet", &lease, "origin", &refspec],
+            PUSH_TIMEOUT,
+        )
+    }
+
+    fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
+        self.git(&["branch", "--quiet", "-D", branch]).map(drop)
+    }
+
+    fn worktrees(&self) -> Result<Vec<Worktree>, GitError> {
+        let listed = self.git(&["worktree", "list", "--porcelain"])?;
+        let mut worktrees: Vec<Worktree> = Vec::new();
+        for line in listed.lines() {
+            if let Some(path) = line.strip_prefix("worktree ") {
+                worktrees.push(Worktree {
+                    path: PathBuf::from(path),
+                    branch: None,
+                });
+            } else if let Some(branch) = line.strip_prefix("branch refs/heads/")
+                && let Some(worktree) = worktrees.last_mut()
+            {
+                worktree.branch = Some(branch.to_owned());
+            }
+        }
+        Ok(worktrees)
+    }
+
+    fn tracked_changes(&self) -> Result<bool, GitError> {
+        let status = self.git(&[
+            "status",
+            "--porcelain",
+            "--untracked-files=no",
+            "--ignore-submodules=none",
+        ])?;
+        Ok(!status.trim().is_empty())
+    }
+
+    fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
+        let path = dir
+            .to_str()
+            .ok_or_else(|| GitError(format!("{} is not UTF-8", dir.display())))?;
+        self.done_within(&["worktree", "remove", "--force", path], REMOVE_TIMEOUT)
+    }
+}
+
 /// A repository held in memory, for tests of code that reads one.
 #[derive(Clone, Debug, Default)]
 pub struct FakeRepo {
@@ -660,6 +796,61 @@ pub struct FakeRepo {
     pub common_dir: PathBuf,
     /// The checkouts made and not yet dropped, by directory; each is an empty directory.
     pub checkouts: Arc<Mutex<Vec<PathBuf>>>,
+    /// Each (rev, commit) pair where the history of `rev` has `commit`.
+    pub held: Vec<(String, String)>,
+    /// The branches `origin` has and the commit each is at; none for no `origin`.
+    pub origin: Option<Vec<(String, String)>>,
+    pub worktrees: Vec<Worktree>,
+    /// Whether the working tree has changes to tracked files.
+    pub dirty: bool,
+    /// What was deleted or removed, oldest first.
+    pub removed: Arc<Mutex<Vec<String>>>,
+}
+
+impl Cleanup for FakeRepo {
+    fn holds(&self, rev: &str, commit: &str) -> Result<bool, GitError> {
+        Ok(rev == commit || self.held.iter().any(|(r, c)| r == rev && c == commit))
+    }
+
+    fn has_origin(&self) -> Result<bool, GitError> {
+        Ok(self.origin.is_some())
+    }
+
+    fn fetch(&self, _branch: &str) -> Result<(), GitError> {
+        Ok(())
+    }
+
+    fn remote_commit(&self, branch: &str) -> Result<Option<String>, GitError> {
+        Ok(self
+            .origin
+            .iter()
+            .flatten()
+            .find(|(known, _)| known == branch)
+            .map(|(_, commit)| commit.clone()))
+    }
+
+    fn delete_remote_branch(&self, branch: &str, _commit: &str) -> Result<(), GitError> {
+        lock(&self.removed).push(format!("origin/{branch}"));
+        Ok(())
+    }
+
+    fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
+        lock(&self.removed).push(branch.to_owned());
+        Ok(())
+    }
+
+    fn worktrees(&self) -> Result<Vec<Worktree>, GitError> {
+        Ok(self.worktrees.clone())
+    }
+
+    fn tracked_changes(&self) -> Result<bool, GitError> {
+        Ok(self.dirty)
+    }
+
+    fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
+        lock(&self.removed).push(dir.display().to_string());
+        Ok(())
+    }
 }
 
 impl Repos for FakeRepo {

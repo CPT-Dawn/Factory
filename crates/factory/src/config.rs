@@ -93,7 +93,8 @@
 //! max_lines = 5
 //! ```
 //!
-//! Its `[lead]` table sets how `factory lead spawn` starts Claude:
+//! Its `[lead]` table sets how `factory lead spawn` starts Claude, and whether the daemon closes
+//! a finished lead whose branch is merged:
 //!
 //! ```toml
 //! [lead]
@@ -101,6 +102,7 @@
 //! effort = "medium"                             # default: medium
 //! disable_plugins = ["expo@claude-plugins-official", "cloudflare@cloudflare"]  # the default
 //! retry_pause = 2                               # seconds between tries to submit the prompt
+//! close_merged = true                           # default: true
 //! ```
 
 use std::collections::{BTreeMap, HashSet};
@@ -373,6 +375,7 @@ struct LeadSection {
     effort: Option<String>,
     disable_plugins: Option<Vec<String>>,
     retry_pause: Option<u64>,
+    close_merged: Option<bool>,
 }
 
 /// How a lead's Claude is started, as configured.
@@ -713,6 +716,13 @@ fn read(path: &Path) -> Result<String, Failure> {
         }
     };
     Ok(text)
+}
+
+/// Whether the daemon closes a finished lead whose branch is merged: `[lead] close_merged`, on
+/// unless it says otherwise.
+pub fn close_merged(paths: &Paths) -> Result<bool, Failure> {
+    let (_, file) = load_config(paths)?;
+    Ok(file.lead.close_merged.unwrap_or(true))
 }
 
 /// How `factory lead spawn` starts Claude.
