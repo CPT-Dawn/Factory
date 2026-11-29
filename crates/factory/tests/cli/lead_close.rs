@@ -530,6 +530,43 @@ fn a_branch_pending_while_origin_is_out_of_reach_settles_once_origin_answers() {
 }
 
 #[test]
+fn a_pending_end_the_database_missed_is_settled_all_the_same() {
+    let world = World::new();
+    // The branch is gone here and `origin` never had it; the end is in the ledger, but the daemon
+    // that wrote it stopped before it kept that its row is ended and pending.
+    let worktree = world.worktree.display().to_string();
+    world
+        .sandbox
+        .git(&world.repo, &["worktree", "remove", "--force", &worktree]);
+    world
+        .sandbox
+        .git(&world.repo, &["branch", "-q", "-D", BRANCH]);
+    let logged = world.sandbox.factory(&[
+        "log",
+        "lead-end",
+        "repo=repo",
+        "slug=cart",
+        "outcome=finished",
+        "closed=workspace,worktree",
+        "pending=branch",
+    ]);
+    assert_eq!(logged.code, 0, "{logged:?}");
+
+    world.restart();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    assert_eq!(
+        world.settled()[0]["closed"],
+        "branch",
+        "{:?}",
+        world.settled()
+    );
+}
+
+#[test]
 fn a_pending_branch_origin_has_again_is_kept_not_closed() {
     let (world, _end) = World::pending();
     world.bring_origin_back();

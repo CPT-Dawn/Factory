@@ -48,12 +48,27 @@ use tokio::time::Instant;
 use crate::buildinfo;
 use crate::close::{self, Checkout};
 use crate::config;
-use crate::ledger::Ledger;
+use crate::ledger::{Ledger, Standing};
 use crate::output::Failure;
 use crate::paths::Paths;
 use crate::protocol::{LeadList, LeadReport, SpawnParams, SpawnResult, WaitLeadResult};
 use crate::spawn;
-use crate::store::{LeadRow, Store, WaitRow};
+use crate::store::{LeadRow, PendingRow, Store, WaitRow};
+
+/// Marks the lead `name` of `repo` ended in the database, and pending when its end, as the ledger
+/// holds it, left its branch so.
+fn mark_ended(store: &Store, name: &str, repo: &str, standing: &Standing) {
+    let marked = if standing.pended {
+        store.lead_ended_pending(name, repo, standing.starts)
+    } else {
+        store.lead_ended(name, repo)
+    };
+    if let Err(e) = marked {
+        eprintln!(
+            "factory: cannot mark {name} ended in the database: {e}; check FACTORY_STATE, the next start tries again"
+        );
+    }
+}
 
 /// How long after a look at the branches a `lead-end` left pending the daemon looks again.
 const PENDING_RETRY: Duration = Duration::from_secs(600);
@@ -116,10 +131,19 @@ struct Inherited {
 }
 
 impl Inherited {
-    /// What lead `name` owes, as the ledger says: its end, or (none) nothing.
-    fn standing(&self, ledger: &Ledger, name: &str) -> std::io::Result<Option<Unfinished>> {
+    /// What lead `name` owes, as the ledger says: its end, or (none) nothing, and then whether
+    /// its end left its branch pending.
+    fn standing(
+        &self,
+        ledger: &Ledger,
+        name: &str,
+    ) -> std::io::Result<Result<Unfinished, Standing>> {
         let standing = ledger.standing(&self.repo, lead::slug(name))?;
-        Ok(standing.owes.then(|| self.unfinished(standing.starts)))
+        Ok(if standing.owes {
+            Ok(self.unfinished(standing.starts))
+        } else {
+            Err(standing)
+        })
     }
 
     /// The record of this lead as the run `run` that still owes its end.
@@ -210,14 +234,10 @@ impl<H: HerdrApi> Leads<H> {
                 closing: closing.map_or_else(Closed::default, |kept| Closed::parse(&kept)),
             };
             match lead.standing(&ledger, &name) {
-                Ok(Some(owed)) => {
+                Ok(Ok(owed)) => {
                     unfinished.insert(name, owed);
                 }
-                Ok(None) => {
-                    if let Err(e) = store.lead_ended(&name, &lead.repo) {
-                        eprintln!("factory: cannot mark {name} ended in the database: {e}");
-                    }
-                }
+                Ok(Err(standing)) => mark_ended(&store, &name, &lead.repo, &standing),
                 Err(e) => {
                     if unread.is_empty() {
                         eprintln!(
@@ -535,15 +555,16 @@ impl<H: HerdrApi> Leads<H> {
         let pending = match self.store().leads_pending() {
             Ok(pending) => pending,
             Err(e) => {
-                eprintln!("factory: cannot read the pending branches from the database: {e}");
+                eprintln!(
+                    "factory: cannot read the pending branches from the database: {e}; check FACTORY_STATE, they are asked after again at the next start"
+                );
                 return;
             }
         };
         for row in pending {
-            // One that can't be read is left as it is, and said once per look.
             let Ok(checkout) = serde_json::from_str::<Checkout>(&row.checkout) else {
                 eprintln!(
-                    "factory: cannot read the checkout of {} in the database",
+                    "factory: cannot read the checkout of {} in the database; its branch stays pending, so check it by hand with git branch --list and git ls-remote origin",
                     row.name
                 );
                 continue;
@@ -553,12 +574,15 @@ impl<H: HerdrApi> Leads<H> {
                 close::Settled::Closed => None,
                 close::Settled::Kept(kept) => Some(kept),
             };
-            self.write_settled(&row.name, &row.repo, kept);
+            self.write_settled(&row, kept);
         }
     }
 
-    /// Writes the `lead-settled` of the lead `name`: its branch closed, or kept and why.
-    fn write_settled(&self, name: &str, repo: &str, kept: Option<close::Kept>) {
+    /// Writes the `lead-settled` of the lead of `row`: its branch closed, or kept and why.
+    fn write_settled(&self, row: &PendingRow, kept: Option<close::Kept>) {
+        let PendingRow {
+            name, repo, run, ..
+        } = row;
         let mut pairs = vec![format!("repo={repo}"), format!("slug={}", lead::slug(name))];
         match kept {
             None => pairs.push("closed=branch".to_owned()),
@@ -569,19 +593,22 @@ impl<H: HerdrApi> Leads<H> {
         }
         let mark = || {
             if let Err(e) = self.store().lead_settled(name, repo) {
-                eprintln!("factory: cannot mark {name} settled in the database: {e}");
+                eprintln!(
+                    "factory: cannot mark {name} settled in the database: {e}; check FACTORY_STATE, it is marked at the next look"
+                );
             }
         };
         let landed = event::Event::from_args("lead-settled", &pairs, None)
             .map_err(|e| e.to_string())
             .and_then(|event| {
                 self.ledger
-                    .append_settled(repo, lead::slug(name), &event, mark)
+                    .append_settled(repo, lead::slug(name), *run, &event, mark)
                     .map_err(|e| e.to_string())
             });
-        // Left pending, to be written at the next look.
         if let Err(e) = landed {
-            eprintln!("factory: cannot write the lead-settled of {name}: {e}");
+            eprintln!(
+                "factory: cannot write the lead-settled of {name}: {e}; check the ledger's folder, it is written at the next look"
+            );
         }
     }
 
@@ -598,14 +625,11 @@ impl<H: HerdrApi> Leads<H> {
                     if standing.owes {
                         return Some(lead.unfinished(standing.starts));
                     }
-                    let ended = self
+                    let store = self
                         .store
                         .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .lead_ended(&name, &lead.repo);
-                    if let Err(e) = ended {
-                        eprintln!("factory: cannot mark {name} ended in the database: {e}");
-                    }
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    mark_ended(&store, &name, &lead.repo, &standing);
                     None
                 });
             match read {
@@ -732,14 +756,13 @@ impl<H: HerdrApi> Leads<H> {
         // A lead-end the ledger already holds, whoever logged it, is not written again. The row
         // is marked under the ledger's lock: a respawn keeps its own row under it too.
         let mark = || {
-            let kept = if lead.ended.pending {
-                self.store().lead_ended_pending(&name, &lead.repo)
-            } else {
-                self.store().lead_ended(&name, &lead.repo)
+            let standing = Standing {
+                starts: lead.run,
+                owes: false,
+                last_is_end: true,
+                pended: lead.ended.pending,
             };
-            if let Err(e) = kept {
-                eprintln!("factory: cannot mark {name} ended in the database: {e}");
-            }
+            mark_ended(&self.store(), &name, &lead.repo, &standing);
         };
         let landed = event::Event::from_args("lead-end", &pairs, None)
             .map_err(|e| e.to_string())
