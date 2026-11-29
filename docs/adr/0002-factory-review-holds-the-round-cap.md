@@ -32,10 +32,14 @@ escalated. So `factory review` now refuses, each time in one line that says what
   round 2 with no escalation event. A new round 1 (any prefix) or a standalone review of work such a prefix
   reviewed is refused: the line says to file a follow-up issue for what is still open and review it with
   `--follow-up <issue>`, which must name an issue gh can view with a URL other than the spec's, however either is
-  spelled; a follow-up names only a round 1. The same work is the same head, or the same tree reviewed from the
-  same base commit, however the base is spelled (an event older than `base_commit` reads its base name as the
-  commit it names now), so an empty commit does not make it new; a diff moved onto
-  another base is not caught. The follow-up issue lands in the `review` event as `follow_up`.
+  spelled, nor the issue (spec or follow-up) the capped prefix reviewed that work for; a follow-up names only a
+  round 1. The same work is the same head, or the same tree reviewed from the same base commit, however the base
+  is spelled (an event older than `base_commit` reads its base name as the commit it names now), so an empty
+  commit does not make it new, or the same patch on another base (a rebase that changes nothing in it). A past
+  head or base git no longer has is other work; a lookup git fails (a timeout) refuses the review, exit 3, as it
+  cannot tell. The follow-up issue lands in the `review` event as `follow_up`, a spec that is an issue as
+  `spec_issue`; an event older than `spec_issue` names its issue by the spec file it saved (`# #12 Title`).
+  The same patch counts a binary change by its contents.
 
 The ledger is the record because it is what the daemon already keeps per repo and what factory-stats reads; the
 reviews directory alone would forget a review whose files were removed. Rejected: checking that a follow-up issue
