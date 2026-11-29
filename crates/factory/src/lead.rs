@@ -4,6 +4,7 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -174,12 +175,15 @@ pub fn screened(file: &Path, report: &LeadReport) -> String {
     }
 }
 
-/// Writes `file` whole or not at all, so a reader never sees half a screen.
+/// Writes `file` whole or not at all, so a reader never sees half a screen. Each write stages
+/// in a file of its own: the daemon's notified waits on one lead write the same screen at once.
 fn write_whole(file: &Path, content: &str) -> std::io::Result<()> {
+    static WRITES: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
-    let partial = file.with_extension(format!("txt.{}.tmp", std::process::id()));
+    let n = WRITES.fetch_add(1, Ordering::Relaxed);
+    let partial = file.with_extension(format!("txt.{}.{n}.tmp", std::process::id()));
     fs::write(&partial, content)?;
     fs::rename(&partial, file).inspect_err(|_| {
         let _ = fs::remove_file(&partial);
@@ -293,4 +297,50 @@ fn spawned(lead: &SpawnResult) -> Done {
     }
     done.whole = true;
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The daemon's notified waits on one lead write its screen file at once: each must name
+    /// the file, none may lose a staging file to another.
+    #[test]
+    fn screens_written_at_once_all_name_the_file() {
+        let dir = std::env::temp_dir().join(format!("factory-screens-{}", std::process::id()));
+        let file = dir.join("lead-b.txt");
+        let report = LeadReport {
+            lead: "lead-b".to_owned(),
+            state: "blocked".to_owned(),
+            status: "blocked".to_owned(),
+            pane: "w1:p2".to_owned(),
+            report: None,
+            lines: vec!["Run cargo publish?".to_owned()],
+        };
+        let lines: Vec<String> = thread::scope(|scope| {
+            let writers: Vec<_> = (0..16)
+                .map(|_| {
+                    scope.spawn(|| {
+                        (0..50)
+                            .map(|_| screened(&file, &report))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            writers
+                .into_iter()
+                .flat_map(|w| w.join().unwrap())
+                .collect()
+        });
+        let expected = format!("lead-b blocked; last lines in {}", file.display());
+        let wrong: Vec<&String> = lines.iter().filter(|line| **line != expected).collect();
+        let _ = fs::remove_dir_all(&dir);
+        assert!(
+            wrong.is_empty(),
+            "{} of {}: {:?}",
+            wrong.len(),
+            lines.len(),
+            wrong.first()
+        );
+    }
 }
