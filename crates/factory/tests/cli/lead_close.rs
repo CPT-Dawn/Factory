@@ -1085,6 +1085,61 @@ fn a_worktree_with_a_nested_repository_is_kept_whole() {
 }
 
 #[test]
+fn a_repository_nested_in_an_ignored_folder_keeps_the_worktree_and_both_branches() {
+    let world = World::new();
+    fs::write(world.worktree.join(".gitignore"), "build/\n").expect("write the ignore file");
+    world.sandbox.git(&world.worktree, &["add", ".gitignore"]);
+    world.sandbox.git(
+        &world.worktree,
+        &["commit", "-q", "-m", "chore: ignore build"],
+    );
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    let nested = world.worktree.join("build/deps/tool");
+    fs::create_dir_all(&nested).expect("create the nested folder");
+    world.sandbox.git(&nested, &["init", "-q"]);
+    fs::write(nested.join("note.txt"), "mine\n").expect("write in the nested repository");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace", "{end}");
+    assert_eq!(end["kept"], "worktree", "{end}");
+    let why = end["why"].as_str().expect("a reason");
+    assert!(why.contains("repository"), "{end}");
+    assert!(why.contains("build/deps/tool"), "{end}");
+    assert!(
+        !why.contains(&world.worktree.display().to_string()),
+        "{end}"
+    );
+    let status = world.sandbox.git(&nested, &["status", "--porcelain"]);
+    assert_eq!(status, "?? note.txt\n");
+    assert!(world.worktree_there(), "the worktree is gone");
+    assert!(world.local_branch(), "the local branch is gone");
+    assert!(world.origin_branch(), "origin lost the branch");
+}
+
+#[test]
+fn ignored_files_without_a_repository_go_with_the_worktree() {
+    let world = World::new();
+    fs::write(world.worktree.join(".gitignore"), "build/\n").expect("write the ignore file");
+    world.sandbox.git(&world.worktree, &["add", ".gitignore"]);
+    world.sandbox.git(
+        &world.worktree,
+        &["commit", "-q", "-m", "chore: ignore build"],
+    );
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    let output = world.worktree.join("build/out");
+    fs::create_dir_all(&output).expect("create the build folder");
+    fs::write(output.join("app"), "binary\n").expect("write the build output");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert!(!world.worktree_there(), "the worktree stayed");
+}
+
+#[test]
 fn a_worktree_moved_off_the_leads_branch_is_kept() {
     let world = World::new();
     let head = world.work("b.txt");

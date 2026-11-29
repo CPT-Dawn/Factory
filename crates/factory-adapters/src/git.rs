@@ -112,9 +112,13 @@ pub trait Cleanup: Repo {
     fn worktrees(&self) -> Result<Vec<Worktree>, GitError>;
     /// Whether this working tree has changes to tracked files, staged or not.
     fn tracked_changes(&self) -> Result<bool, GitError>;
+    /// The repositories nested in this working tree that git ignores, by their path in it:
+    /// what removing the worktree would take with its ignored files.
+    fn ignored_repositories(&self) -> Result<Vec<PathBuf>, GitError>;
     /// Removes the worktree at `dir`, its ignored files with it (a repository nested in an
-    /// ignored folder too), and nothing else: no `--force`, so git refuses a locked one, one with
-    /// uncommitted changes, untracked files, a submodule or a nested repository not ignored.
+    /// ignored folder too: the caller asks after those first), and nothing else: no `--force`, so
+    /// git refuses a locked one, one with uncommitted changes, untracked files, a submodule or a
+    /// nested repository not ignored.
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError>;
 }
 
@@ -768,6 +772,23 @@ impl Cleanup for GitRepo {
         Ok(!status.trim().is_empty())
     }
 
+    fn ignored_repositories(&self) -> Result<Vec<PathBuf>, GitError> {
+        // Without `--directory` git lists each ignored file, and stops at a nested repository,
+        // which it lists as a folder: the one kind of entry that ends in a slash.
+        let listed = self.git(&[
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+        ])?;
+        Ok(listed
+            .split('\0')
+            .filter_map(|entry| entry.strip_suffix('/'))
+            .map(PathBuf::from)
+            .collect())
+    }
+
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
         let path = dir
             .to_str()
@@ -809,6 +830,8 @@ pub struct FakeRepo {
     pub worktrees: Vec<Worktree>,
     /// Whether the working tree has changes to tracked files.
     pub dirty: bool,
+    /// The repositories nested in the working tree's ignored folders.
+    pub ignored_repositories: Vec<PathBuf>,
     /// What was deleted or removed, oldest first.
     pub removed: Arc<Mutex<Vec<String>>>,
 }
@@ -851,6 +874,10 @@ impl Cleanup for FakeRepo {
 
     fn tracked_changes(&self) -> Result<bool, GitError> {
         Ok(self.dirty)
+    }
+
+    fn ignored_repositories(&self) -> Result<Vec<PathBuf>, GitError> {
+        Ok(self.ignored_repositories.clone())
     }
 
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {

@@ -466,6 +466,14 @@ fn tidy(
             let why = "it has uncommitted changes".to_owned();
             return Err(keep_worktree(progress, here, why));
         }
+        // git removes ignored files with the worktree, a repository among them, without a word.
+        if let Some(nested) = worktree.ignored_repositories().map_err(said)?.first() {
+            let why = format!(
+                "it holds a repository in an ignored folder, {}",
+                nested.display()
+            );
+            return Err(keep_worktree(progress, here, why));
+        }
         // No `--force`, and nothing cleaned first: git itself refuses a worktree with untracked
         // files, a lock, a submodule or a nested repository, and all of it stays.
         progress.intend(|part| part.worktree = true)?;
