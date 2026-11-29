@@ -274,6 +274,7 @@ fn wait_lead_notify_posts_the_line_once_the_lead_settles() {
     let sandbox = delivery(true);
     let herdr = shop(&sandbox);
     herdr.agent(Some("lead-b"), "w1:p2", "working");
+    herdr.screen("w1:p2", "Run cargo publish?\n1. Yes  2. No\n");
     let inbox = FakeInbox::start(&sandbox, "lead");
 
     let out = notify(&sandbox, &inbox, &["lead", "b"]);
@@ -291,11 +292,48 @@ fn wait_lead_notify_posts_the_line_once_the_lead_settles() {
     herdr.await_watch("w1:p2");
 
     herdr.status("w1:p2", "blocked");
+    let screen = sandbox.path("state/factory/leads/screens/lead-b.txt");
 
     assert_eq!(
         inbox.await_posts(1),
-        vec![posted("factory wait #1 ended (exit 10): lead-b blocked")]
+        vec![posted(&format!(
+            "factory wait #1 ended (exit 10): lead-b blocked; last lines in {}",
+            screen.display()
+        ))]
     );
+    assert_eq!(
+        fs::read_to_string(&screen).unwrap(),
+        "Run cargo publish?\n1. Yes  2. No\n"
+    );
+}
+
+#[test]
+fn notified_waits_on_one_lead_both_name_its_screen_file() {
+    let sandbox = delivery(true);
+    let herdr = shop(&sandbox);
+    herdr.agent(Some("lead-b"), "w1:p2", "working");
+    herdr.screen("w1:p2", "Run cargo publish?\n");
+    let inbox = FakeInbox::start(&sandbox, "lead");
+    for _ in 0..2 {
+        assert_eq!(notify(&sandbox, &inbox, &["lead", "b"]).code, 0);
+    }
+    herdr.await_watch("w1:p2");
+
+    herdr.status("w1:p2", "blocked");
+    let screen = sandbox.path("state/factory/leads/screens/lead-b.txt");
+
+    let mut posts = inbox.await_posts(2);
+    posts.sort_by_key(|post| post[1]["message"]["content"].to_string());
+    assert_eq!(
+        posts,
+        [1, 2]
+            .map(|n| posted(&format!(
+                "factory wait #{n} ended (exit 10): lead-b blocked; last lines in {}",
+                screen.display()
+            )))
+            .to_vec()
+    );
+    assert_eq!(fs::read_to_string(&screen).unwrap(), "Run cargo publish?\n");
 }
 
 /// Runs `factory wait <args> --notify` from lead-a's pane, in `inbox`'s session.

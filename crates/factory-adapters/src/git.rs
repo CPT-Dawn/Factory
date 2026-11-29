@@ -51,6 +51,11 @@ pub trait Repo {
     fn diff(&self, base: &str, context: u32) -> Result<String, GitError>;
     /// Whether the commit `rev` names is an ancestor of HEAD (or HEAD itself).
     fn is_ancestor(&self, rev: &str) -> Result<bool, GitError>;
+    /// The patch of `base...head` as nothing that moves with its base shows it: no blob ids,
+    /// no line numbers and no context, so the same changes on another base read the same; a
+    /// binary change shows its contents.
+    /// Empty when `base...head` changes nothing.
+    fn patch(&self, base: &str, head: &str) -> Result<String, GitError>;
     /// The diff stat of `base...HEAD`.
     fn diff_stat(&self, base: &str) -> Result<String, GitError>;
     /// The commits of `base..HEAD`, newest first, one line each: short sha, author email, the
@@ -272,7 +277,6 @@ impl GitRepo {
         Ok(())
     }
 
-    /// Runs git and returns its stdout, failing when it exits non-zero.
     /// The object `rev` names, full; none when it names none.
     fn object(&self, rev: &str) -> Result<Option<String>, GitError> {
         let args = ["rev-parse", "-q", "--verify", rev];
@@ -289,6 +293,7 @@ impl GitRepo {
         }
     }
 
+    /// Runs git and returns its stdout, failing when it exits non-zero.
     fn git(&self, args: &[&str]) -> Result<String, GitError> {
         let output = self.output(args)?;
         if !output.status.success() {
@@ -449,6 +454,25 @@ impl Repo for GitRepo {
             ":(exclude,glob)**/yarn.lock",
             ":(exclude,glob)**/Cargo.lock",
         ])
+    }
+
+    fn patch(&self, base: &str, head: &str) -> Result<String, GitError> {
+        let diff = self.git(&[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "-U0",
+            // A binary change shows its contents, not only that the file differs.
+            "--binary",
+            &format!("{base}...{head}"),
+            "--",
+        ])?;
+        Ok(diff
+            .lines()
+            .filter(|line| !line.starts_with("index "))
+            .map(|line| if line.starts_with("@@ ") { "@@" } else { line })
+            .collect::<Vec<_>>()
+            .join("\n"))
     }
 
     fn diff_stat(&self, base: &str) -> Result<String, GitError> {
@@ -955,6 +979,8 @@ pub struct FakeRepo {
     /// Each known rev and the tree of its commit.
     pub trees: Vec<(String, String)>,
     pub diff: String,
+    /// Each (base, head) pair and the patch of `base...head`; empty for any other.
+    pub patches: Vec<(String, String, String)>,
     pub diff_stat: String,
     /// The revs that are ancestors of HEAD.
     pub ancestors: Vec<String>,
@@ -1105,6 +1131,15 @@ impl Repo for FakeRepo {
 
     fn diff(&self, _base: &str, _context: u32) -> Result<String, GitError> {
         Ok(self.diff.clone())
+    }
+
+    fn patch(&self, base: &str, head: &str) -> Result<String, GitError> {
+        Ok(self
+            .patches
+            .iter()
+            .find(|(b, h, _)| b == base && h == head)
+            .map(|(_, _, patch)| patch.clone())
+            .unwrap_or_default())
     }
 
     fn diff_stat(&self, _base: &str) -> Result<String, GitError> {
