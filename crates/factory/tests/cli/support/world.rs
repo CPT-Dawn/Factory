@@ -99,7 +99,8 @@ impl World {
     ///   settles: between the grant and the prep,
     /// - `container <name>`: docker runs it, as a stack started outside devlab is run,
     /// - `break <operation>` / `mend <operation>`: `supabase start`, `supabase stop` or `systemd-run` fails,
-    ///   or works again; a broken `systemctl is-active` dies by SIGTERM before it answers.
+    ///   or works again; a broken `systemctl is-active` dies by SIGTERM before it answers, and with
+    ///   a broken `systemctl bus` it fails to reach the user's bus (exit 1).
     pub fn apply(&self, step: &str) -> Result<(), String> {
         let words: Vec<&str> = step.split_whitespace().collect();
         match words.as_slice() {
@@ -306,6 +307,24 @@ pub struct Tracking {
 }
 
 impl Tracking {
+    /// The device list of the last whole frame the stream has written: what a reader of the
+    /// stream knows now.
+    pub fn last_frame(&self) -> String {
+        let text = fs::read_to_string(&self.out).unwrap_or_default();
+        let (mut rest, mut last) = (text.as_str(), String::new());
+        while let Some(len) = rest
+            .get(..4)
+            .and_then(|n| usize::from_str_radix(n, 16).ok())
+        {
+            let Some(body) = rest.get(4..4 + len) else {
+                break;
+            };
+            last = body.to_owned();
+            rest = &rest[4 + len..];
+        }
+        last
+    }
+
     /// Waits until the stream has shown exactly `frames`, failing the test after [`DEADLINE`].
     pub fn wait_for(&self, frames: &str) {
         let shown = wait_until(&self.out, |text| text == frames);

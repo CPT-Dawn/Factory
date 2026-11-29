@@ -39,11 +39,12 @@ start-server)
 track-devices)
   # One frame now and one each time the device list changes: 4 hex digits of length, then the
   # list: "serial<TAB>state" lines, or with -l whole "serial state props..." lines. With -l it
-  # also writes the list it streamed last to world/tracked.<pid>, so the harness can wait until
-  # a stream has shown a change. It ends with the process that started it.
+  # also writes the list it streamed last to world/tracked.<pid>, once the frame is out and
+  # renamed whole into place, so the harness and the fakes can wait until a stream has shown a
+  # change. It ends with the process that started it.
   long=
   [ "$2" = -l ] && long=1
-  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$"' EXIT
+  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$"' EXIT
   last=x
   while kill -0 "$PPID" 2>/dev/null; do
     if [ -n "$long" ]; then now=$(cat "$w/devices"); else now=$(frame); fi
@@ -52,7 +53,7 @@ track-devices)
       [ -n "$body" ] && body="$body
 "
       printf '%04x%s' "$(printf '%s' "$body" | wc -c)" "$body"
-      [ -n "$long" ] && printf '%s' "$now" > "$w/tracked.$$"
+      [ -n "$long" ] && printf '%s' "$now" > "$w/.tracked.$$" && mv -f "$w/.tracked.$$" "$w/tracked.$$"
       last=$now
     fi
     sleep 0.05

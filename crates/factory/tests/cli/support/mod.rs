@@ -327,32 +327,26 @@ pub const COMMITTER: [&str; 4] = [
 ];
 
 /// Writes the executable `path`, whole, with `text` as its contents, so that it can be run at
-/// once. A child `sh` writes it, not this process: a test thread that forks while this process
-/// holds a file open for writing hands its child that descriptor until the child execs, and an
-/// exec of the file meanwhile fails with ETXTBSY, "Text file busy" (docs/flakes.md). The text
-/// goes to a file beside `path` that is renamed over it, so no run sees half of it.
+/// once. This process writes the text beside `path`, and a child `sh`, run as [`run`] runs any
+/// command, copies it to a new file there and renames that over `path`: a test thread that
+/// forks while this process holds a file open for writing hands its child that descriptor until
+/// the child execs, and an exec of the file meanwhile fails with ETXTBSY, "Text file busy"
+/// (docs/flakes.md). No run sees half of it.
 pub fn write_executable(path: &Path, text: impl AsRef<[u8]>) {
-    let mut sh = Command::new("/bin/sh")
-        .args([
-            "-c",
-            "cat > \"$1.part\" && chmod 755 \"$1.part\" && mv -f \"$1.part\" \"$1\"",
-            "sh",
-        ])
-        .arg(path)
-        .stdin(Stdio::piped())
-        .spawn()
-        .expect("start sh to write an executable");
-    let written = sh
-        .stdin
-        .take()
-        .expect("sh's stdin")
-        .write_all(text.as_ref());
-    let status = sh.wait().expect("wait for sh");
-    assert!(
-        written.is_ok() && status.success(),
-        "write {}: {written:?}, {status}",
-        path.display()
-    );
+    let mut source = path.as_os_str().to_owned();
+    source.push(".text");
+    fs::write(&source, text).expect("write an executable's text");
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        "rm -f \"$1.part\" && cp \"$1.text\" \"$1.part\" && chmod 755 \"$1.part\" \
+         && mv -f \"$1.part\" \"$1\" && rm -f \"$1.text\"",
+        "sh",
+    ])
+    .arg(path)
+    .stdin(Stdio::null());
+    let wrote = run(cmd);
+    assert_eq!(wrote.code, 0, "write {}: {wrote:?}", path.display());
 }
 
 /// Runs `cmd` to completion, failing the test when it outlives [`DEADLINE`].

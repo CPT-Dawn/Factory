@@ -18,8 +18,12 @@ if [ "$1" = --user ]; then
   case "$2" in
   is-active)
     # While world/broken says so, it dies by SIGTERM before it answers, as a tool of a daemon
-    # that stops does when the stop reaches it.
+    # that stops does when the stop reaches it, or fails to reach the user's bus.
     if grep -sqxF "systemctl is-active" "$w/broken"; then kill -TERM $$; fi
+    if grep -sqxF "systemctl bus" "$w/broken"; then
+      echo "Failed to connect to bus: No medium found" >&2
+      exit 1
+    fi
     if [ "$3" = --quiet ]; then grep -qxF "$4" "$w/units"; exit $(( $? ? 3 : 0 )); fi
     if grep -qxF "$3" "$w/units"; then echo active; exit 0; fi
     echo inactive

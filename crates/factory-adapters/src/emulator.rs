@@ -41,8 +41,9 @@ pub trait Emulators: Send + Sync {
     fn ensure_avd(&self, spec: &EmulatorSpec) -> Result<(), String>;
     /// Starts the spec's unit, unless it runs; else why not (exit 77).
     fn start(&self, spec: &EmulatorSpec) -> Result<(), String>;
-    /// Whether the unit runs; none when systemd gave no answer: its `systemctl` could not
-    /// start, outlived its timeout or was killed, as the stop of the daemon that ran it can.
+    /// Whether the unit runs; none when systemd gave no answer: its `systemctl` could not ask
+    /// (as without the user's bus), could not start, outlived its timeout or was killed, as the
+    /// stop of the daemon that ran it can.
     fn unit_active(&self, unit: &str) -> Option<bool>;
     /// Stops the emulator: `emu kill` first, so it saves its snapshot, then the unit.
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb);
@@ -65,6 +66,16 @@ fn systemctl_exit(args: &[&str], timeout: Duration) -> Option<i32> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     process::run(cmd, timeout).ok()?.status.code()
+}
+
+/// What `systemctl is-active`'s exit says of a unit: 0 that it runs, 3 (systemd's "program is
+/// not running") that it does not. Any other exit, or none, says nothing of it.
+fn is_active_answer(exit: Option<i32>) -> Option<bool> {
+    match exit {
+        Some(0) => Some(true),
+        Some(3) => Some(false),
+        _ => None,
+    }
 }
 
 /// Where avdmanager writes AVDs: `ANDROID_AVD_HOME`, else `ANDROID_USER_HOME/avd`, else
@@ -243,7 +254,7 @@ impl Emulators for SystemdEmulators {
     }
 
     fn unit_active(&self, unit: &str) -> Option<bool> {
-        systemctl_exit(&["is-active", "--quiet", unit], TIMEOUT).map(|code| code == 0)
+        is_active_answer(systemctl_exit(&["is-active", "--quiet", unit], TIMEOUT))
     }
 
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb) {
