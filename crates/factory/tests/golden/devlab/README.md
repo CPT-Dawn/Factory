@@ -58,7 +58,8 @@ whose first entry holds fakes of adb, docker, systemctl, systemd-run, avdmanager
 notify-send (`fakes/*.sh`). They play back the state in the sandbox's `world` directory, which
 the transcript's world steps change. Nothing reaches a real device, container, unit or devlab
 database. `adb track-devices -l` streams `world/devices` and writes what it streamed last to
-`world/tracked.<pid>`; after a `plug` or `unplug` the replay waits until every running stream has
+`world/tracked.<pid>` (and how often it has polled to `world/polled.<pid>`, from before its first
+frame); after a `plug` or `unplug` the replay waits until every running stream has
 streamed the change, so the daemon's device tracker has seen it before the next call. An
 emulator's unit and its adb listing end together, on `systemctl --user stop` or `adb emu kill`.
 The machine config is `machine.json` (one emulator, no memory floor); a worktree whose name

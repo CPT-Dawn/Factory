@@ -4,25 +4,31 @@ row() { awk -v s="$1" '$1 == s' "$w/devices"; }
 frame() { awk '{ printf "%s\t%s\n", $1, $2 }' "$w/devices"; }
 # Waits until every running track stream has shown the device list as it is now: a stream has
 # polled twice since this began (one that had not polled yet, twice at all), so it has read the
-# list after any change made before, and shows that list. 10 s at most.
+# list after any change made before, and the list it noted last (tracked.<pid>) is that list. A
+# stream counts from polled.<pid>, which it writes before its first frame. Each look that finds a
+# stream behind is counted in world/stop-looks.<pid>, for the harness. It fails after 10 s.
 streamed() {
   began=' '
   for f in "$w"/polled.*; do [ -e "$f" ] && began="$began${f##*.}:$(cat "$f") "; done
   n=0
   while [ "$n" -lt 200 ]; do
     now=$(cat "$w/devices") shown=1
-    for f in "$w"/tracked.*; do
+    for f in "$w"/polled.*; do
       pid=${f##*.}
       [ -e "$f" ] && kill -0 "$pid" 2>/dev/null || continue
-      polls=$(cat "$w/polled.$pid" 2>/dev/null || echo 0)
+      polls=$(cat "$f" 2>/dev/null || echo 0)
       from=${began#* $pid:}
       if [ "$from" = "$began" ]; then from=0; else from=${from%% *}; fi
       [ "$polls" -ge $((from + 2)) ] || shown=
-      [ "$(cat "$f")" = "$now" ] || shown=
+      [ -e "$w/tracked.$pid" ] && [ "$(cat "$w/tracked.$pid")" = "$now" ] || shown=
     done
-    [ -n "$shown" ] && return 0
-    n=$((n + 1)); sleep 0.05
+    if [ -n "$shown" ]; then rm -f "$w/stop-looks.$$"; return 0; fi
+    n=$((n + 1))
+    printf '%s' "$n" > "$w/.stop-looks.$$" && mv -f "$w/.stop-looks.$$" "$w/stop-looks.$$"
+    sleep 0.05
   done
+  rm -f "$w/stop-looks.$$"
+  return 1
 }
 # A yanked phone is unplugged now, once every running track stream has shown it gone; it is
 # yanked once.
@@ -33,7 +39,7 @@ yank() {
     flock 9
     awk -v s="$1" '$1 != s' "$w/devices" > "$w/devices.new"; mv "$w/devices.new" "$w/devices"
   ) 9> "$w/devices.lock"
-  streamed
+  streamed || { echo "fake adb: an adb track stream never showed $1 gone within 10 s" >&2; exit 1; }
   echo "adb: device '$1' not found" >&2
 }
 case "$1" in
@@ -47,14 +53,15 @@ start-server)
 track-devices)
   # One frame now and one each time the device list changes: 4 hex digits of length, then the
   # list: "serial<TAB>state" lines, or with -l whole "serial state props..." lines. With -l it
-  # also writes the list it streamed last to world/tracked.<pid> once the frame is out, and then
-  # how many times it has polled to world/polled.<pid>, each renamed whole into place, so the
-  # harness and the fakes can wait until a stream has shown a change. It ends with the process
-  # that started it.
+  # also writes how many times it has polled to world/polled.<pid>, 0 before its first frame, and
+  # the list it streamed last to world/tracked.<pid> once the frame is out, each renamed whole
+  # into place, so the harness and the fakes can wait until a stream has shown a change. It
+  # ends with the process that started it.
   long=
   [ "$2" = -l ] && long=1
   [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$" "$w/polled.$$" "$w/.polled.$$"' EXIT
   last=x polls=0
+  [ -n "$long" ] && printf 0 > "$w/.polled.$$" && mv -f "$w/.polled.$$" "$w/polled.$$"
   while kill -0 "$PPID" 2>/dev/null; do
     if [ -n "$long" ]; then now=$(cat "$w/devices"); else now=$(frame); fi
     if [ "$now" != "$last" ]; then
@@ -62,6 +69,10 @@ track-devices)
       [ -n "$body" ] && body="$body
 "
       printf '%04x%s' "$(printf '%s' "$body" | wc -c)" "$body"
+      # While world/broken says so, a stream stops itself between its first frame and noting it.
+      if [ -n "$long" ] && [ "$last" = x ] && grep -sqxF "track-devices first-frame" "$w/broken"; then
+        kill -STOP $$
+      fi
       [ -n "$long" ] && printf '%s' "$now" > "$w/.tracked.$$" && mv -f "$w/.tracked.$$" "$w/tracked.$$"
       last=$now
     fi
@@ -142,7 +153,7 @@ track-devices)
         awk -v s="$serial" '$1 != s' "$w/devices" > "$w/devices.new"
         mv "$w/devices.new" "$w/devices"
       ) 9> "$w/devices.lock"
-      streamed
+      streamed || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
       if [ -n "$unit" ]; then
         (
           flock 9
