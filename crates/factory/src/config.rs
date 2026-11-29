@@ -103,6 +103,8 @@
 //! disable_plugins = ["expo@claude-plugins-official", "cloudflare@cloudflare"]  # the default
 //! retry_pause = 2                               # seconds between tries to submit the prompt
 //! close_merged = true                           # default: true
+//! settle_every = "10m"                          # how often the daemon asks origin again after
+//!                                               # a branch a lead-end left pending; default: 10m
 //! ```
 
 use std::collections::{BTreeMap, HashSet};
@@ -125,6 +127,8 @@ use crate::protocol::CodexParams;
 const DEFAULT_TIMEOUT_S: u64 = 1800;
 const DEFAULT_CONCURRENCY: u32 = 2;
 const DEFAULT_POLL: Duration = Duration::from_secs(30);
+/// How often the daemon asks `origin` after a pending branch, unless `[lead] settle_every` says.
+pub const DEFAULT_SETTLE_EVERY: Duration = Duration::from_secs(600);
 /// Today's ctx-monitor.sh threshold; Claude Code's own auto-compact near 380k is the backstop.
 const DEFAULT_ASK: u64 = 300_000;
 const DEFAULT_GRACE: Duration = Duration::from_secs(120);
@@ -376,6 +380,7 @@ struct LeadSection {
     disable_plugins: Option<Vec<String>>,
     retry_pause: Option<u64>,
     close_merged: Option<bool>,
+    settle_every: Option<String>,
 }
 
 /// How a lead's Claude is started, as configured.
@@ -723,6 +728,26 @@ fn read(path: &Path) -> Result<String, Failure> {
 pub fn close_merged(paths: &Paths) -> Result<bool, Failure> {
     let (_, file) = load_config(paths)?;
     Ok(file.lead.close_merged.unwrap_or(true))
+}
+
+/// How often the daemon asks `origin` again after the branches `lead-end`s left pending:
+/// `[lead] settle_every`, [`DEFAULT_SETTLE_EVERY`] when it says nothing.
+pub fn settle_every(paths: &Paths) -> Result<Duration, Failure> {
+    let (path, file) = load_config(paths)?;
+    let Some(every) = file.lead.settle_every else {
+        return Ok(DEFAULT_SETTLE_EVERY);
+    };
+    match factory_core::duration::parse(&every) {
+        Ok(every) if !every.is_zero() => Ok(every),
+        Ok(_) => Err(Failure::precondition(format!(
+            "{}: lead.settle_every is 0s; give it 1s or more",
+            path.display()
+        ))),
+        Err(e) => Err(Failure::precondition(format!(
+            "{}: lead.settle_every: {e}; fix the config",
+            path.display()
+        ))),
+    }
 }
 
 /// How `factory lead spawn` starts Claude.

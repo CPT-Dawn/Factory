@@ -149,6 +149,8 @@ pub struct GitRepo {
     /// `GIT_DIR` and `GIT_WORK_TREE` for every call, when the repository is not found from `dir`.
     git_dir: Option<PathBuf>,
     work_tree: Option<PathBuf>,
+    /// The most any call that has no longer timeout of its own is given, when under the usual.
+    patience: Option<Duration>,
 }
 
 impl GitRepo {
@@ -157,7 +159,14 @@ impl GitRepo {
             dir: dir.to_owned(),
             git_dir: None,
             work_tree: None,
+            patience: None,
         }
+    }
+
+    /// The same repository, each call it makes with the usual timeout given at most `patience`.
+    pub fn within(mut self, patience: Duration) -> GitRepo {
+        self.patience = Some(patience);
+        self
     }
 
     /// The repository at `git_dir` and the working tree at `work_tree`, as git's `--git-dir`
@@ -188,7 +197,10 @@ impl GitRepo {
 
     /// Runs git to its end, whatever its exit status.
     fn output(&self, args: &[&str]) -> Result<Output, GitError> {
-        self.output_within(args, TIMEOUT)
+        let timeout = self
+            .patience
+            .map_or(TIMEOUT, |patience| patience.min(TIMEOUT));
+        self.output_within(args, timeout)
     }
 
     fn output_within(&self, args: &[&str], timeout: Duration) -> Result<Output, GitError> {

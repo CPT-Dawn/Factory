@@ -12,6 +12,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use factory_adapters::gh::{BranchPulls, Gh};
 use factory_adapters::git::{Cleanup, GitError, GitRepo};
@@ -165,10 +166,14 @@ pub enum Settled {
 
 /// Asks again whether the branch of `checkout` is gone, for a lead whose end said it was pending.
 /// Gone takes the local ref confirmed absent and `origin` answering that it has none, whatever
-/// an earlier daemon kept of it.
-pub async fn settle(checkout: Checkout) -> Settled {
+/// an earlier daemon kept of it. Each git call is given at most `patience`: one that hangs is
+/// given up as `Still`.
+pub async fn settle(checkout: Checkout, patience: Duration) -> Settled {
     let asked = tokio::task::spawn_blocking(move || {
-        settled(&GitRepo::at(&checkout.repo), &checkout.branch)
+        settled(
+            &GitRepo::at(&checkout.repo).within(patience),
+            &checkout.branch,
+        )
     })
     .await;
     asked.unwrap_or(Settled::Still)

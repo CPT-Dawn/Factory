@@ -149,9 +149,14 @@ impl World {
 
     /// Writes `[lead] close_merged = false` to the config.
     fn switch_closing_off(&self) {
+        self.lead_config("close_merged = false");
+    }
+
+    /// Writes the config's `[lead]` table, `lines` its body.
+    fn lead_config(&self, lines: &str) {
         let config = self.sandbox.path("config/factory");
         fs::create_dir_all(&config).expect("create the factory config dir");
-        fs::write(config.join("config.toml"), "[lead]\nclose_merged = false\n")
+        fs::write(config.join("config.toml"), format!("[lead]\n{lines}\n"))
             .expect("write the factory config");
     }
 
@@ -303,6 +308,26 @@ impl World {
         stop_daemon(&self.sandbox);
         let listed = self.sandbox.factory(&["lead", "list"]);
         assert_eq!(listed.code, 0, "{listed:?}");
+    }
+
+    /// As [`World::restart`], and returns once the new daemon's first look at the pending
+    /// branches is over: the line its log has of it.
+    fn restart_and_look(&self) -> String {
+        self.restart();
+        let log = self.sandbox.path("run/factory/daemon.log");
+        let looked = || {
+            fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .find(|line| line.starts_with("factory: asked after the pending branches: "))
+                .map(str::to_owned)
+        };
+        assert!(
+            poll_until(|| looked().is_some()),
+            "the daemon never looked: {:?}",
+            fs::read_to_string(&log)
+        );
+        looked().unwrap_or_default()
     }
 
     /// Asserts the lead ended with nothing closed.
@@ -570,7 +595,8 @@ fn a_branch_pending_while_origin_is_out_of_reach_settles_once_origin_answers() {
     let (world, end) = World::pending();
     assert_eq!(end["closed"], "workspace,worktree", "{end}");
     assert_eq!(end["pending"], "branch", "{end}");
-    world.restart();
+    let looked = world.restart_and_look();
+    assert!(looked.contains("0 settled, 1 still pending"), "{looked}");
     assert_eq!(world.settled(), [] as [Value; 0], "origin was still away");
 
     world.bring_origin_back();
@@ -587,9 +613,57 @@ fn a_branch_pending_while_origin_is_out_of_reach_settles_once_origin_answers() {
     assert_eq!(settled[0]["closed"], "branch", "{settled:?}");
     assert_eq!(settled[0].get("kept"), None, "{settled:?}");
     // The lead's own end is not rewritten, and a later daemon has nothing left to settle.
-    world.restart();
+    let looked = world.restart_and_look();
+    assert!(looked.contains("0 settled, 0 still pending"), "{looked}");
     assert_eq!(world.settled().len(), 1, "settled twice");
     assert_eq!(world.end()["pending"], "branch");
+}
+
+#[test]
+fn a_pending_branch_is_asked_after_again_while_the_daemon_runs() {
+    let (world, _end) = World::pending();
+    world.lead_config("close_merged = false\nsettle_every = \"1s\"");
+    let looked = world.restart_and_look();
+    assert!(looked.contains("1 still pending"), "{looked}");
+
+    world.bring_origin_back();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    assert_eq!(
+        world.settled()[0]["closed"],
+        "branch",
+        "{:?}",
+        world.settled()
+    );
+}
+
+#[test]
+fn a_hanging_ask_of_origin_is_given_up_and_asked_again() {
+    let (world, _end) = World::pending();
+    world.bring_origin_back();
+    world.lead_config("close_merged = false\nsettle_every = \"1s\"");
+    let hung = world.sandbox.path("hung");
+    world.git_does(&format!(
+        "if [ \"$1\" = ls-remote ] && [ ! -e '{hung}' ]; then\n: > '{hung}'\nsleep 120\nfi",
+        hung = hung.display(),
+    ));
+
+    world.restart();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    assert!(hung.exists(), "the first ask did not hang");
+    assert_eq!(
+        world.settled()[0]["closed"],
+        "branch",
+        "{:?}",
+        world.settled()
+    );
 }
 
 #[test]

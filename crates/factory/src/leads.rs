@@ -12,7 +12,7 @@
 //! end in the ledger, whoever logged it, is not given a second. A finished lead whose branch is
 //! merged is closed first (see [`close`]), so its end says what went. An end that says
 //! `pending=branch` (gone here, `origin` out of reach) keeps its row in the database as pending:
-//! at start, and every [`PENDING_RETRY`], the daemon asks `origin` again and appends a
+//! at start, and every `[lead] settle_every` (ten minutes), the daemon asks `origin` again and appends a
 //! `lead-settled` with `closed=branch`, or with `kept=branch` and why when the branch is back.
 //!
 //! A wait on a lead registers itself in the wait registry, so the lead it runs in shows as
@@ -69,9 +69,6 @@ fn mark_ended(store: &Store, name: &str, repo: &str, standing: &Standing) {
         );
     }
 }
-
-/// How long after a look at the branches a `lead-end` left pending the daemon looks again.
-const PENDING_RETRY: Duration = Duration::from_secs(600);
 
 /// How long a wait the last daemon held stays registered for its CLI to come back for it.
 const UNCLAIMED_GRACE: Duration = Duration::from_secs(60);
@@ -540,42 +537,79 @@ impl<H: HerdrApi> Leads<H> {
         }
     }
 
-    /// Asks origin again, at start and every [`PENDING_RETRY`], after the branch of each lead whose
-    /// end said `pending=branch`.
+    /// Asks origin again, at start and every `[lead] settle_every`, after the branch of each lead
+    /// whose end said `pending=branch`. Each look ends within that time, so one that hangs does
+    /// not hold up the next; the daemon's log says what the first look found, and what each later
+    /// one settled.
     async fn settle_pending_loop(self: Arc<Self>) {
+        let mut first = true;
         loop {
-            self.settle_pending().await;
-            tokio::time::sleep(PENDING_RETRY).await;
+            let every = config::settle_every(&self.paths).unwrap_or_else(|failure| {
+                let every = config::DEFAULT_SETTLE_EVERY;
+                eprintln!(
+                    "factory: {}; the pending branches are asked after every {}",
+                    failure.message,
+                    duration::show(every)
+                );
+                every
+            });
+            let (settled, still) = self.settle_pending(every).await;
+            if first || settled > 0 {
+                eprintln!(
+                    "factory: asked after the pending branches: {settled} settled, {still} still pending, asked again in {}",
+                    duration::show(every)
+                );
+            }
+            first = false;
+            tokio::time::sleep(every).await;
         }
     }
 
     /// Writes the `lead-settled` of each lead whose branch its end left pending that `origin` can
-    /// now say of, once each: the row stays pending until it is written.
-    async fn settle_pending(self: &Arc<Self>) {
+    /// now say of, once each: the row stays pending until it is written. The leads are asked
+    /// after side by side, each git call given at most `patience`. How many were settled, and
+    /// how many are still pending.
+    async fn settle_pending(self: &Arc<Self>, patience: Duration) -> (usize, usize) {
         let pending = match self.store().leads_pending() {
             Ok(pending) => pending,
             Err(e) => {
                 eprintln!(
                     "factory: cannot read the pending branches from the database: {e}; check FACTORY_STATE, they are asked after again at the next start"
                 );
-                return;
+                return (0, 0);
             }
         };
+        let mut asked = tokio::task::JoinSet::new();
+        let mut still = 0;
         for row in pending {
             let Ok(checkout) = serde_json::from_str::<Checkout>(&row.checkout) else {
                 eprintln!(
                     "factory: cannot read the checkout of {} in the database; its branch stays pending, so check it by hand with git branch --list and git ls-remote origin",
                     row.name
                 );
+                still += 1;
                 continue;
             };
-            let kept = match close::settle(checkout).await {
-                close::Settled::Still => continue,
+            asked.spawn(async move { (close::settle(checkout, patience).await, row) });
+        }
+        let mut settled = 0;
+        while let Some(answer) = asked.join_next().await {
+            let Ok((answer, row)) = answer else {
+                still += 1;
+                continue;
+            };
+            let kept = match answer {
+                close::Settled::Still => {
+                    still += 1;
+                    continue;
+                }
                 close::Settled::Closed => None,
                 close::Settled::Kept(kept) => Some(kept),
             };
             self.write_settled(&row, kept);
+            settled += 1;
         }
+        (settled, still)
     }
 
     /// Writes the `lead-settled` of the lead of `row`: its branch closed, or kept and why.
