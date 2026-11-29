@@ -65,7 +65,9 @@ pub fn run(mut cmd: Command, timeout: Duration) -> Result<Output, RunError> {
 /// Runs `cmd` in a process group of its own, as [`run`] does, handing it to `talk` to write to
 /// and read from (through the pipes its caller set) while it runs, then waits for its end, its
 /// stdin closed: what `talk` made of it, and the output `talk` left unread. When it outlives
-/// `timeout`, the whole group is killed, which ends any read `talk` waits on.
+/// `timeout`, the whole group is killed, which ends any read `talk` waits on; once it has
+/// exited, what its group still holds is killed, as [`run_swept`] does, so no child of it keeps
+/// its pipes open past the run.
 pub fn run_talking<T>(
     mut cmd: Command,
     timeout: Duration,
@@ -91,6 +93,11 @@ pub fn run_talking<T>(
     drop(child.stdin.take());
     // Left unreaped until the watchdog is done: a hang past here is the watchdog's to end.
     let ended = group.map_or(Ok(()), exited);
+    // A child it left, say a hook's, would hold its stderr open: the group is swept while the
+    // leader, unreaped, still keeps its ID.
+    if let Some(group) = group {
+        let _ = kill_process_group(group, Signal::KILL);
+    }
     drop(done);
     let timed_out = watchdog.join().unwrap_or(true);
     let output = child.wait_with_output().map_err(RunError::Wait)?;

@@ -135,6 +135,7 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         }
         let mut pending = false;
         if intended.branch && !seen.branch {
+            recover(&repo, &checkout.branch);
             let here = local_standing(&repo, &checkout.branch);
             match branch_standing_of(&repo, &checkout.branch, here, intended.origin) {
                 Standing::Gone => closed.branch = true,
@@ -549,7 +550,44 @@ fn tidy(
             _ => format!("cannot list the worktrees after its branch was deleted; {put_back}"),
         });
     }
-    repo.forget_branch(&checkout.branch);
+    // A tip that can't be let go now is let go by the next daemon's look.
+    if repo.forget_tip(&checkout.branch, &judged.local).is_ok() {
+        repo.forget_branch(&checkout.branch);
+    }
     progress.seen.branch = true;
     Ok(())
+}
+
+/// Puts back the branch an earlier daemon deleted while a worktree checked it out, at the tip
+/// kept of it, when it stopped before it could; the tip of one no worktree has is let go.
+fn recover(repo: &impl Cleanup, branch: &str) {
+    let Ok(Some(tip)) = repo.kept_tip(branch) else {
+        return;
+    };
+    let Ok(worktrees) = repo.worktrees() else {
+        return;
+    };
+    let taken = worktrees
+        .iter()
+        .find(|on| on.branch.as_deref() == Some(branch));
+    match (local_standing(repo, branch), taken) {
+        (Some(false), Some(on)) => {
+            if let Err(e) = repo.restore_branch(branch, &tip) {
+                eprintln!(
+                    "factory: cannot put back {branch}, which {} has checked out: {e}; make it again with git branch {branch} {tip}",
+                    on.path.display()
+                );
+            }
+        }
+        (Some(false), None) => {
+            if repo.forget_tip(branch, &tip).is_ok() {
+                repo.forget_branch(branch);
+            }
+        }
+        // Made again since, so the tip says nothing of it.
+        (Some(true), _) => {
+            let _ = repo.forget_tip(branch, &tip);
+        }
+        (None, _) => {}
+    }
 }

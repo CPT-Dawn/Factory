@@ -111,15 +111,23 @@ pub trait Cleanup: Repo {
     /// Deletes the local `branch`, merged or not, only while it is still at `commit` and
     /// `checked_out`, asked while git holds the branch's lock for the deletion, says no worktree
     /// has it checked out (git would delete it all the same): whether it was deleted. One the
-    /// caller stops before telling git is not. Its config stays for [`Cleanup::forget_branch`].
+    /// caller stops before telling git is not. With it goes in, at once, the tip
+    /// [`Cleanup::kept_tip`] says, until [`Cleanup::restore_branch`] or
+    /// [`Cleanup::forget_tip`]; its config stays for [`Cleanup::forget_branch`].
     fn delete_branch(
         &self,
         branch: &str,
         commit: &str,
         checked_out: &mut dyn FnMut() -> Result<bool, GitError>,
     ) -> Result<bool, GitError>;
-    /// Makes the local `branch` again at `commit`, only while there is no such branch.
-    fn restore_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
+    /// The commit the local `branch` was at when [`Cleanup::delete_branch`] deleted it, while
+    /// that is kept; none once it is not.
+    fn kept_tip(&self, branch: &str) -> Result<Option<String>, GitError>;
+    /// Makes the local `branch` again at `tip`, the one kept of it, only while there is no such
+    /// branch; the tip is no longer kept with it.
+    fn restore_branch(&self, branch: &str, tip: &str) -> Result<(), GitError>;
+    /// Stops keeping the tip of the deleted `branch`, while it is `tip`.
+    fn forget_tip(&self, branch: &str, tip: &str) -> Result<(), GitError>;
     /// Drops the config of the local `branch` (its upstream and such), as `git branch -d` does.
     fn forget_branch(&self, branch: &str);
     /// Every worktree of the repository, the main one first.
@@ -332,7 +340,11 @@ impl Drop for Checkout {
     }
 }
 
-/// The error a git command that exited non-zero is: its first stderr line.
+/// Where [`Cleanup::delete_branch`] keeps the tip of the local `branch` it deleted.
+fn kept_tip_ref(branch: &str) -> String {
+    format!("refs/factory/deleted/{branch}")
+}
+
 /// Whether `dir` is a repository's git folder, as git itself tells one: a `HEAD`, and `objects`
 /// and `refs` folders.
 fn is_git_dir(dir: &Path) -> bool {
@@ -371,6 +383,7 @@ fn talk(
     Ok(commit)
 }
 
+/// The error a git command that exited non-zero is: its first stderr line.
 fn failed(args: &[&str], output: &Output) -> GitError {
     let stderr = String::from_utf8_lossy(&output.stderr);
     GitError(format!(
@@ -832,14 +845,32 @@ impl Cleanup for GitRepo {
         commit: &str,
         checked_out: &mut dyn FnMut() -> Result<bool, GitError>,
     ) -> Result<bool, GitError> {
-        let delete = format!("delete refs/heads/{branch} {commit}\n");
+        let delete = format!(
+            "update {tip} {commit}\ndelete refs/heads/{branch} {commit}\n",
+            tip = kept_tip_ref(branch)
+        );
         self.ref_transaction(&delete, &mut || checked_out().map(|taken| !taken))
     }
 
-    fn restore_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
-        let name = format!("refs/heads/{branch}");
-        // An empty old value: made only where there is no such ref.
-        self.git(&["update-ref", &name, commit, ""]).map(drop)
+    fn kept_tip(&self, branch: &str) -> Result<Option<String>, GitError> {
+        self.commit(&kept_tip_ref(branch))
+    }
+
+    fn restore_branch(&self, branch: &str, tip: &str) -> Result<(), GitError> {
+        // `create`: made only where there is no such ref.
+        let restore = format!(
+            "create refs/heads/{branch} {tip}\ndelete {kept} {tip}\n",
+            kept = kept_tip_ref(branch)
+        );
+        match self.ref_transaction(&restore, &mut || Ok(true))? {
+            true => Ok(()),
+            false => Err(GitError("git update-ref --stdin: not committed".to_owned())),
+        }
+    }
+
+    fn forget_tip(&self, branch: &str, tip: &str) -> Result<(), GitError> {
+        self.git(&["update-ref", "-d", &kept_tip_ref(branch), tip])
+            .map(drop)
     }
 
     fn forget_branch(&self, branch: &str) {
@@ -994,8 +1025,16 @@ impl Cleanup for FakeRepo {
         Ok(true)
     }
 
-    fn restore_branch(&self, branch: &str, _commit: &str) -> Result<(), GitError> {
+    fn kept_tip(&self, _branch: &str) -> Result<Option<String>, GitError> {
+        Ok(None)
+    }
+
+    fn restore_branch(&self, branch: &str, _tip: &str) -> Result<(), GitError> {
         lock(&self.removed).retain(|removed| removed != branch);
+        Ok(())
+    }
+
+    fn forget_tip(&self, _branch: &str, _tip: &str) -> Result<(), GitError> {
         Ok(())
     }
 

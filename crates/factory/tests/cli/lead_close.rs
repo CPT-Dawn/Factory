@@ -416,12 +416,14 @@ fn each_removal_is_one_git_refuses_once_what_was_judged_has_changed() {
     let lease = format!("--force-with-lease={name}:{head}");
     let gone = format!(":{name}");
     let section = format!("branch.{BRANCH}");
+    let kept = format!("refs/factory/deleted/{BRANCH}");
     assert_eq!(
         world.removals(),
         [
             vec!["worktree", "remove", &worktree],
             vec!["push", "--quiet", &lease, "origin", &gone],
             vec!["update-ref", "--stdin"],
+            vec!["update-ref", "-d", &kept, &head],
             vec!["config", "--remove-section", &section],
         ]
     );
@@ -524,6 +526,71 @@ fn a_branch_checked_out_as_a_killed_daemon_deletes_its_ref_stays() {
         status, "",
         "the worktree that checked it out lost its branch"
     );
+}
+
+#[test]
+fn a_branch_checked_out_after_its_deletion_is_committed_comes_back_though_the_daemon_is_killed() {
+    let world = World::merged();
+    let tip = world
+        .sandbox
+        .git(&world.repo, &["rev-parse", BRANCH])
+        .trim()
+        .to_owned();
+    let other = world.sandbox.path("other");
+    let path = other.display().to_string();
+    world.sandbox.git(
+        &world.repo,
+        &["worktree", "add", "-q", "--detach", &path, "main"],
+    );
+    // Pointed at the branch once git has deleted it, before the daemon can look again.
+    let checkout = format!(
+        "/usr/bin/git \"$@\"\n/usr/bin/git -C '{path}' symbolic-ref HEAD refs/heads/{BRANCH}"
+    );
+    world.finish_and_kill_after(UPDATE_REF, false, &checkout);
+    world.switch_closing_off();
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    let now = world.sandbox.git(&world.repo, &["rev-parse", BRANCH]);
+    assert_eq!(now.trim(), tip);
+    let on = world.sandbox.git(&other, &["rev-parse", "HEAD"]);
+    assert_eq!(on.trim(), tip);
+    let kept = world
+        .sandbox
+        .git(&world.repo, &["for-each-ref", "refs/factory/"]);
+    assert_eq!(kept, "", "the kept tip stayed");
+}
+
+#[test]
+fn a_hook_that_leaves_a_child_holding_gits_stderr_does_not_hold_up_the_close() {
+    let world = World::merged();
+    let hook = world.repo.join(".git/hooks/reference-transaction");
+    fs::write(
+        &hook,
+        "#!/bin/sh
+if [ \"$1\" = prepared ] && grep -q ' refs/heads/factory/cart$'; then\n\
+         sleep 300 &\nfi\nexit 0\n",
+    )
+    .expect("write the hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make the hook run");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+}
+
+#[test]
+fn a_normal_close_keeps_no_tip_of_the_branch() {
+    let world = World::merged();
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    let kept = world
+        .sandbox
+        .git(&world.repo, &["for-each-ref", "refs/factory/"]);
+    assert_eq!(kept, "", "the kept tip stayed");
 }
 
 #[test]
