@@ -909,8 +909,9 @@ fn held(
         _ => None,
     };
     let mut reviews: Vec<(String, String, String, String)> = Vec::new();
-    // The issues each review was for: its spec's and its follow-up's.
-    let mut issues: Vec<[String; 2]> = Vec::new();
+    // The issues each review was for: its spec's, its follow-up's, and the spec it saved (an
+    // event older than `spec_issue` names only the file a fetched issue was saved to).
+    let mut issues: Vec<[String; 3]> = Vec::new();
     let mut escalated: Vec<String> = Vec::new();
     for event in text
         .lines()
@@ -928,7 +929,7 @@ fn held(
                     let base_commit = field(&event, "base_commit").unwrap_or_default();
                     reviews.push((label, base, base_commit, head));
                     issues.push(
-                        ["spec_issue", "follow_up"]
+                        ["spec_issue", "follow_up", "spec"]
                             .map(|key| field(&event, key).unwrap_or_default()),
                     );
                 }
@@ -1010,36 +1011,52 @@ fn held(
     };
     let named = args.follow_up.as_deref().unwrap_or_default();
     // A prefix's rounds share its issue, which round 1 alone may name as the follow-up.
-    let issues_of = |prefix: &str| -> Vec<&str> {
-        let mut found: Vec<&str> = Vec::new();
+    let issues_of = |prefix: &str| -> Vec<String> {
+        let mut found: Vec<String> = Vec::new();
         for (past, refs) in history.reviews.iter().zip(&issues) {
-            if Place::of(past.label).prefix() == Some(prefix) {
-                for issue in refs.iter().filter(|issue| !issue.is_empty()) {
-                    if !found.contains(&issue.as_str()) {
-                        found.push(issue);
-                    }
+            if Place::of(past.label).prefix() != Some(prefix) {
+                continue;
+            }
+            for named in refs.iter().filter(|named| !named.is_empty()) {
+                let issue = review::issue_ref(named).map(|_| named.clone()).or_else(|| {
+                    // A spec file gone from disk names no issue any more.
+                    let path = Path::new(named.as_str());
+                    let small =
+                        fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() < 1 << 20);
+                    small
+                        .then(|| fs::read_to_string(path).ok())
+                        .flatten()
+                        .and_then(|text| review::issue_of_spec(&text))
+                });
+                if let Some(issue) = issue
+                    && !found.contains(&issue)
+                {
+                    found.push(issue);
                 }
             }
         }
         found
     };
-    let mut checked: Vec<&str> = Vec::new();
+    let mut checked: Vec<String> = Vec::new();
     for past in &history.reviews {
         let Some(prefix) = Place::of(past.label).prefix() else {
             continue;
         };
-        let unchecked: Vec<&str> = issues_of(prefix)
+        if !history.capped(prefix) {
+            continue;
+        }
+        let unchecked: Vec<String> = issues_of(prefix)
             .into_iter()
             .filter(|issue| !checked.contains(issue))
             .collect();
-        if unchecked.is_empty() || !history.capped(prefix) || !same(past).map_err(refused)? {
+        if unchecked.is_empty() || !same(past).map_err(refused)? {
             continue;
         }
         for issue in unchecked {
-            checked.push(issue);
-            let Some(asked) = review::issue_ref(issue) else {
+            let Some(asked) = review::issue_ref(&issue) else {
                 continue;
             };
+            checked.push(issue.clone());
             let past_url = Gh.url(&asked).map_err(|e| {
                 Failure::usage(format!(
                     "could not fetch {issue}, the issue {prefix} reviewed, with gh: {e}; check gh auth status, then run the review again"

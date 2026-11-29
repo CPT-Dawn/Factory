@@ -1341,6 +1341,93 @@ fn a_capped_patch_moved_onto_another_base_is_the_same_work() {
 }
 
 #[test]
+fn a_capped_binary_patch_is_told_from_another_replacement_of_the_file() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("logo.png"), b"\x89PNG\0old\0").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: add a logo"]);
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["rebase", "-q", "main"]);
+    fs::write(repo.join("logo.png"), b"\x89PNG\0first\0").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: a first logo"]);
+    rounds(&sandbox, &repo, FINDINGS_REPORT, &[&["t1-r1"], &["t1-r2"]]);
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("b.txt"), "b\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: add b"]);
+    sandbox.git(&repo, &["checkout", "-q", "-b", "other", "main"]);
+    for (file, text) in [("a.txt", "a\n"), ("t1-r2.txt", "fix\n")] {
+        fs::write(repo.join(file), text).unwrap();
+    }
+    fs::write(repo.join("logo.png"), b"\x89PNG\0second\0").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: a second logo"]);
+
+    let other = sandbox.factory_in(&repo, &["review", "main", "t2-r1", "none"]);
+    assert_eq!(other.code, 10, "{other:?}");
+
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["rebase", "-q", "main"]);
+    let rebased = sandbox.factory_in(&repo, &["review", "main", "t1re-r1", "none"]);
+    assert_eq!(rebased.code, 2, "{rebased:?}");
+}
+
+#[test]
+fn a_follow_up_is_never_the_issue_an_older_capped_event_saved_as_its_spec() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    sandbox.fake(
+        "gh",
+        r#"case "$3" in *12) echo https://github.com/o/r/issues/12 ;; *) echo https://github.com/o/r/issues/13 ;; esac"#,
+    );
+    let saved = sandbox.path("t1-r2.spec.md");
+    fs::write(&saved, "# #12 Add a\n\nAdd a.txt.\n").unwrap();
+    let head = sandbox.git(&repo, &["rev-parse", "--short=8", "HEAD"]);
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=t1-r2",
+            "round=2",
+            "base=main",
+            &format!("head={}", head.trim()),
+            &format!("spec={}", saved.display()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
+
+    let reused = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "main",
+            "t1fix-r1",
+            "none",
+            "--follow-up",
+            "o/r#12",
+        ],
+    );
+
+    assert_eq!(reused.code, 2, "{reused:?}");
+    assert_eq!(
+        reused.stderr,
+        "factory: code-review: --follow-up names the new issue filed for what is still open, not the ticket t1 reviewed (o/r#12)\n"
+    );
+    let new = sandbox.factory_in(
+        &repo,
+        &["review", "main", "t1fix-r1", "none", "--follow-up", "#13"],
+    );
+    assert_eq!(new.code, 0, "{new:?}");
+}
+
+#[test]
 fn a_past_base_git_cannot_look_up_refuses_the_fresh_round() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();

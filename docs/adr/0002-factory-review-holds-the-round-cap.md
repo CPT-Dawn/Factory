@@ -38,7 +38,8 @@ escalated. So `factory review` now refuses, each time in one line that says what
   commit does not make it new, or the same patch on another base (a rebase that changes nothing in it). A past
   head or base git no longer has is other work; a lookup git fails (a timeout) refuses the review, exit 3, as it
   cannot tell. The follow-up issue lands in the `review` event as `follow_up`, a spec that is an issue as
-  `spec_issue`.
+  `spec_issue`; an event older than `spec_issue` names its issue by the spec file it saved (`# #12 Title`).
+  The same patch counts a binary change by its contents.
 
 The ledger is the record because it is what the daemon already keeps per repo and what factory-stats reads; the
 reviews directory alone would forget a review whose files were removed. Rejected: checking that a follow-up issue

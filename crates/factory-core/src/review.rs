@@ -252,6 +252,14 @@ pub fn hold(
     Ok(())
 }
 
+/// The issue a spec file was fetched from, as gh is asked for it: the number its first line
+/// names, as `factory review` saves a fetched issue (`# #12 Title`). None for any other text.
+pub fn issue_of_spec(text: &str) -> Option<String> {
+    let rest = text.lines().next()?.strip_prefix("# #")?;
+    let number = rest.split(' ').next()?;
+    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then(|| number.to_owned())
+}
+
 /// The issue `gh issue view` should fetch when a spec is an issue ref: the number of `#12` or
 /// `12`, a whole `https://github.com/<owner>/<repo>/issues/12`, or `<owner>/<repo>#12` as
 /// that URL. The last two may name another repo.
@@ -1387,6 +1395,24 @@ mod tests {
             hold("t1fix-r1", &Asked::default(), &history, lost),
             Err("t1fix-r1: cannot tell whether t1-r1 reviewed this work: git rev-parse -q --verify main^{commit}: timed out; run the review again once git answers".to_owned())
         );
+    }
+
+    #[test]
+    fn a_saved_spec_names_the_issue_it_was_fetched_from() {
+        assert_eq!(
+            issue_of_spec("# #12 Add a\n\nAdd a.txt.\n"),
+            Some("12".to_owned())
+        );
+        assert_eq!(issue_of_spec("# #12\n"), Some("12".to_owned()));
+        for text in [
+            "",
+            "# Add a\n",
+            "# #x12 Add a\n",
+            "text\n# #12 Add a\n",
+            "# # Add a\n",
+        ] {
+            assert_eq!(issue_of_spec(text), None, "{text:?}");
+        }
     }
 
     #[test]

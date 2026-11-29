@@ -49,7 +49,8 @@ pub trait Repo {
     /// Whether the commit `rev` names is an ancestor of HEAD (or HEAD itself).
     fn is_ancestor(&self, rev: &str) -> Result<bool, GitError>;
     /// The patch of `base...head` as nothing that moves with its base shows it: no blob ids,
-    /// no line numbers and no context, so the same changes on another base read the same.
+    /// no line numbers and no context, so the same changes on another base read the same; a
+    /// binary change shows its contents.
     /// Empty when `base...head` changes nothing.
     fn patch(&self, base: &str, head: &str) -> Result<String, GitError>;
     /// The diff stat of `base...HEAD`.
@@ -353,6 +354,8 @@ impl Repo for GitRepo {
             "--no-color",
             "--no-ext-diff",
             "-U0",
+            // A binary change shows its contents, not only that the file differs.
+            "--binary",
             &format!("{base}...{head}"),
             "--",
         ])?;
