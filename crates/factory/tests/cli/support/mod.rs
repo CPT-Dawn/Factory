@@ -355,19 +355,21 @@ pub fn stop_daemon(sandbox: &Sandbox) {
         .parse()
         .expect("a pid");
     kill_group(pid, Signal::TERM);
-    // A zombie leader can outlast its other threads, which still hold the socket and the lock:
-    // the daemon is gone once the leader is all that is left of it.
-    let gone = world::poll_until(|| {
-        let threads = fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count);
-        fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
-            threads <= 1
-                && stat
-                    .rsplit(')')
-                    .next()
-                    .is_some_and(|s| s.trim_start().starts_with('Z'))
-        })
-    });
+    let gone = world::poll_until(|| daemon_gone(pid));
     assert!(gone, "daemon {pid} outlived its TERM");
+}
+
+/// Whether the daemon `pid` is gone. A zombie leader can outlast its other threads, which still
+/// hold the socket and the lock: it is gone once the leader is all that is left of it.
+pub fn daemon_gone(pid: u32) -> bool {
+    let threads = fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count);
+    fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+        threads <= 1
+            && stat
+                .rsplit(')')
+                .next()
+                .is_some_and(|s| s.trim_start().starts_with('Z'))
+    })
 }
 
 /// Freezes a child [`spawn`] started (SIGSTOP to its process group), so it cannot notice a

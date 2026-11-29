@@ -22,9 +22,20 @@ fn verdict(
     pulls: &[BranchPull],
     holds: &[(&str, &str)],
 ) -> Result<(), Kept> {
+    verdict_from("main", local, remote, pulls, holds)
+}
+
+/// As [`verdict`], with the spawn's base named `base`.
+fn verdict_from(
+    base: &str,
+    local: Option<&str>,
+    remote: Option<&str>,
+    pulls: &[BranchPull],
+    holds: &[(&str, &str)],
+) -> Result<(), Kept> {
     merged(
         &Evidence {
-            base: "main",
+            base,
             start: START,
             local,
             remote,
@@ -126,6 +137,47 @@ fn the_base_is_read_as_the_branch_it_names() {
         assert_eq!(base_branch(base), "main", "{base}");
     }
     assert_eq!(base_branch("factory/pay"), "factory/pay");
+}
+
+#[test]
+fn which_refs_count_as_the_base_follows_how_it_was_named() {
+    let (here, there) = ("refs/heads/main", "refs/remotes/origin/main");
+    // Each base, and whether a tip only the local ref, then only origin's, holds is merged.
+    for (base, local_counts, origin_counts) in [
+        ("main", true, true),
+        ("refs/heads/main", true, true),
+        ("origin/main", false, true),
+        ("refs/remotes/origin/main", false, true),
+    ] {
+        for (target, counts) in [(here, local_counts), (there, origin_counts)] {
+            let expected = if counts { Ok(()) } else { Err(Kept::Unmerged) };
+            assert_eq!(
+                verdict_from(base, Some(TIP), None, &[], &[(target, TIP)]),
+                expected,
+                "{base} held by {target}"
+            );
+        }
+        // A pull request merged into the branch counts however the base was named.
+        let merged = [pull(PullState::Merged, "main", TIP)];
+        assert_eq!(
+            verdict_from(base, Some(TIP), None, &merged, &[]),
+            Ok(()),
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn a_kept_list_reads_back_as_what_it_lists() {
+    for bits in 0..8 {
+        let closed = Closed {
+            workspace: bits & 1 != 0,
+            worktree: bits & 2 != 0,
+            branch: bits & 4 != 0,
+        };
+        let list = closed.list().unwrap_or_default();
+        assert_eq!(Closed::parse(&list), closed, "{list}");
+    }
 }
 
 #[test]

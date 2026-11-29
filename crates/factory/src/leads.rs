@@ -105,6 +105,8 @@ struct Inherited {
     repo: String,
     report: PathBuf,
     checkout: Option<Checkout>,
+    /// What an earlier daemon had closed of it.
+    closed: Closed,
 }
 
 impl Inherited {
@@ -121,7 +123,7 @@ impl Inherited {
             report: self.report.clone(),
             run,
             checkout: self.checkout.clone(),
-            closed: Closed::default(),
+            closed: self.closed,
         }
     }
 }
@@ -188,6 +190,7 @@ impl<H: HerdrApi> Leads<H> {
             repo,
             report,
             checkout,
+            closed,
         } in running
         {
             let lead = Inherited {
@@ -195,6 +198,7 @@ impl<H: HerdrApi> Leads<H> {
                 report: PathBuf::from(report),
                 // One that can't be read is a lead that is never closed.
                 checkout: checkout.and_then(|kept| serde_json::from_str(&kept).ok()),
+                closed: closed.map_or_else(Closed::default, |kept| Closed::parse(&kept)),
             };
             match lead.standing(&ledger, &name) {
                 Ok(Some(owed)) => {
@@ -440,6 +444,7 @@ impl<H: HerdrApi> Leads<H> {
             base: params.base.clone(),
             branch: branch.clone(),
             worktree: PathBuf::from(&started.worktree),
+            workspace: started.workspace.clone(),
             start,
         });
         // Kept before the event is written: a daemon that stops after it still owes the end,
@@ -575,7 +580,7 @@ impl<H: HerdrApi> Leads<H> {
 
     /// Closes a finished lead, as far as is safe and unless `[lead] close_merged` is off, then
     /// writes its `lead-end`, which says what went. A daemon that stops in between still owes the
-    /// end, and the next one closes what is left.
+    /// end, and the next one closes what is left and says all that went.
     async fn close_then_end(
         self: Arc<Self>,
         name: String,
@@ -591,7 +596,10 @@ impl<H: HerdrApi> Leads<H> {
                 .is_ok_and(|standing| standing.owes && standing.starts == lead.run);
             if owes {
                 match config::close_merged(&self.paths) {
-                    Ok(true) => lead.closed = close::close(&self.herdr, &name, &checkout).await,
+                    Ok(true) => {
+                        let record = self.record(&name, &lead);
+                        close::close(&self.herdr, &name, &checkout, &mut lead.closed, record).await;
+                    }
                     Ok(false) => {}
                     Err(failure) => {
                         eprintln!("factory: kept {name} open: {}", failure.message);
@@ -600,6 +608,35 @@ impl<H: HerdrApi> Leads<H> {
             }
         }
         self.end(name, lead, "finished");
+    }
+
+    /// Keeps what of this run of `name` has been closed in its row, for as long as it owes its
+    /// end. Written under the ledger's lock, so a respawn's row is left alone.
+    fn record(self: &Arc<Self>, name: &str, lead: &Unfinished) -> close::Record {
+        let leads = Arc::clone(self);
+        let (name, repo, run) = (name.to_owned(), lead.repo.clone(), lead.run);
+        Arc::new(move |closed: Closed| {
+            let Some(list) = closed.list() else {
+                return;
+            };
+            let kept = leads
+                .ledger
+                .with_standing(&repo, lead::slug(&name), |standing| {
+                    if standing.owes && standing.starts == run {
+                        leads.store().lead_closed(&name, &repo, &list)
+                    } else {
+                        Ok(())
+                    }
+                });
+            let failed = match kept {
+                Ok(Ok(())) => return,
+                Ok(Err(e)) => e.to_string(),
+                Err(e) => e.to_string(),
+            };
+            eprintln!(
+                "factory: cannot keep what was closed of {name}: {failed}; its end may leave it out on a restart"
+            );
+        })
     }
 
     /// Writes the `lead-end` of the lead `name`.

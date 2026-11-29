@@ -78,7 +78,8 @@ impl Store {
                  repo TEXT NOT NULL,
                  report TEXT NOT NULL,
                  ended INTEGER NOT NULL DEFAULT 0,
-                 checkout TEXT
+                 checkout TEXT,
+                 closed TEXT
              );
              CREATE TABLE IF NOT EXISTS monitor (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -200,6 +201,7 @@ impl Store {
         add_codex_asked_column(&migration).map_err(cannot)?;
         add_main_unfinished_column(&migration).map_err(cannot)?;
         add_lead_checkout_column(&migration).map_err(cannot)?;
+        add_lead_closed_column(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -222,7 +224,8 @@ impl Store {
     ) -> rusqlite::Result<()> {
         self.db.execute(
             "INSERT INTO lead (name, repo, report, ended, checkout) VALUES (?1, ?2, ?3, 0, ?4)
-             ON CONFLICT (name) DO UPDATE SET repo = ?2, report = ?3, ended = 0, checkout = ?4",
+             ON CONFLICT (name) DO UPDATE
+             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closed = NULL",
             params![name, repo, report, checkout],
         )?;
         Ok(())
@@ -238,10 +241,19 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps what has been closed of the lead `name` of `repo`, as its `lead-end` will list it.
+    pub fn lead_closed(&self, name: &str, repo: &str, closed: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE lead SET closed = ?3 WHERE name = ?1 AND repo = ?2",
+            params![name, repo, closed],
+        )?;
+        Ok(())
+    }
+
     /// The leads spawned whose end is not in the ledger yet.
     pub fn leads_running(&self) -> rusqlite::Result<Vec<LeadRow>> {
         let mut rows = self.db.prepare(
-            "SELECT name, repo, report, checkout FROM lead WHERE ended = 0 ORDER BY name",
+            "SELECT name, repo, report, checkout, closed FROM lead WHERE ended = 0 ORDER BY name",
         )?;
         rows.query_map([], |row| {
             Ok(LeadRow {
@@ -249,6 +261,7 @@ impl Store {
                 repo: row.get(1)?,
                 report: row.get(2)?,
                 checkout: row.get(3)?,
+                closed: row.get(4)?,
             })
         })?
         .collect()
@@ -730,6 +743,20 @@ fn add_lead_checkout_column(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// `lead.closed`, on a table an earlier build made without it (at this same schema): nothing
+/// had been closed then.
+fn add_lead_closed_column(db: &Connection) -> rusqlite::Result<()> {
+    let present: bool = db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = 'closed'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        db.execute_batch("ALTER TABLE lead ADD COLUMN closed TEXT;")?;
+    }
+    Ok(())
+}
+
 /// `ci_main.unfinished`, on a table an earlier build made without it (at this same schema): 0
 /// until the next read of main says otherwise.
 fn add_main_unfinished_column(db: &Connection) -> rusqlite::Result<()> {
@@ -769,6 +796,8 @@ pub struct LeadRow {
     pub report: String,
     /// The JSON of what its spawn made; none for one kept without it.
     pub checkout: Option<String>,
+    /// What of it has been closed, as its `lead-end` lists it; none when nothing has.
+    pub closed: Option<String>,
 }
 
 /// A wait that outlives its CLI, as the database keeps it.

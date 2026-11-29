@@ -1,11 +1,14 @@
 //! Closing a finished lead whose branch is merged (#101): its herdr workspace, then its worktree,
 //! then its branch on `origin` and here. The report, the transcript and the stats stay.
 //!
-//! Each step asks again before it removes: whatever can't be proven safe is kept, and why goes to
-//! the daemon's log. Run again after a daemon stopped halfway, it finishes what is left.
+//! Each step asks again before it removes, and git is left to refuse a removal of what has
+//! changed since: whatever can't be proven safe is kept, and why goes to the daemon's log. Each
+//! removal is recorded before the next step, so a daemon that runs this again after one that
+//! stopped halfway finishes what is left and still says all that went.
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use factory_adapters::gh::{BranchPulls, Gh};
 use factory_adapters::git::{Cleanup, GitError, GitRepo};
@@ -19,10 +22,12 @@ use serde::{Deserialize, Serialize};
 pub struct Checkout {
     /// The top of the repository the worktree was cut from.
     pub repo: PathBuf,
-    /// The spawn's `--base`.
+    /// The base the spawn named.
     pub base: String,
     pub branch: String,
     pub worktree: PathBuf,
+    /// The id of the herdr workspace the spawn opened on the worktree.
+    pub workspace: String,
     /// The commit the branch was cut at.
     pub start: String,
 }
@@ -33,13 +38,21 @@ struct Merged {
     remote: Option<String>,
 }
 
-/// Closes what the finished lead `name` left of `checkout`, as far as is safe, and says what went.
-pub async fn close<H: HerdrApi>(herdr: &H, name: &str, checkout: &Checkout) -> Closed {
-    let mut closed = Closed::default();
-    if let Err(kept) = steps(herdr, name, checkout, &mut closed).await {
+/// Keeps what has been closed so far where a restarted daemon finds it.
+pub type Record = Arc<dyn Fn(Closed) + Send + Sync>;
+
+/// Closes what the finished lead `name` left of `checkout`, as far as is safe, adding what goes to
+/// `closed` and handing that to `record` after each removal.
+pub async fn close<H: HerdrApi>(
+    herdr: &H,
+    name: &str,
+    checkout: &Checkout,
+    closed: &mut Closed,
+    record: Record,
+) {
+    if let Err(kept) = steps(herdr, name, checkout, closed, record).await {
         eprintln!("factory: kept what is left of {name}: {kept}");
     }
-    closed
 }
 
 async fn steps<H: HerdrApi>(
@@ -47,28 +60,29 @@ async fn steps<H: HerdrApi>(
     name: &str,
     checkout: &Checkout,
     closed: &mut Closed,
+    record: Record,
 ) -> Result<(), String> {
     let judged = {
         let checkout = checkout.clone();
         blocking(move || judge(&GitRepo::at(&checkout.repo), &Gh, &checkout)).await?
     };
-    close_workspaces(herdr, name, &checkout.worktree, closed).await?;
+    close_workspace(herdr, name, checkout, closed, &record).await?;
     let checkout = checkout.clone();
+    let mut went = *closed;
     let (tidied, went) = tokio::task::spawn_blocking(move || {
-        let mut went = Closed::default();
         let tidied = tidy(
             &GitRepo::at(&checkout.repo),
             &GitRepo::at(&checkout.worktree),
             &checkout,
             &judged,
             &mut went,
+            &record,
         );
         (tidied, went)
     })
     .await
     .map_err(|e| e.to_string())?;
-    closed.worktree = went.worktree;
-    closed.branch = went.branch;
+    *closed = went;
     tidied
 }
 
@@ -88,14 +102,13 @@ fn judge(
     checkout: &Checkout,
 ) -> Result<Merged, String> {
     let said = |e: GitError| e.to_string();
-    let base = base_branch(&checkout.base);
     let local = repo
         .commit(&format!("refs/heads/{}", checkout.branch))
         .map_err(said)?;
     let (mut remote, mut pulls) = (None, Vec::new());
     if repo.has_origin().map_err(said)? {
         // A base `origin` lacks, or can't send now, leaves the refs here to judge by.
-        if let Err(e) = repo.fetch(base) {
+        if let Err(e) = repo.fetch(base_branch(&checkout.base)) {
             eprintln!("factory: {e}");
         }
         remote = repo.remote_commit(&checkout.branch).map_err(said)?;
@@ -110,7 +123,7 @@ fn judge(
             .map_err(|e| format!("cannot list its pull requests: {e}"))?;
     }
     let evidence = Evidence {
-        base,
+        base: &checkout.base,
         start: &checkout.start,
         local: local.as_deref(),
         remote: remote.as_deref(),
@@ -124,15 +137,19 @@ fn judge(
     Ok(Merged { local, remote })
 }
 
-/// Closes the workspaces open on the lead's worktree, unless an agent is still busy there.
-async fn close_workspaces<H: HerdrApi>(
+/// Closes the workspace the spawn opened, if it is still on the lead's worktree, unless an agent
+/// is busy on that worktree. Fails, so that the worktree and the branch stay, when another
+/// workspace is open there; that one is left alone.
+async fn close_workspace<H: HerdrApi>(
     herdr: &H,
     name: &str,
-    worktree: &Path,
+    checkout: &Checkout,
     closed: &mut Closed,
+    record: &Record,
 ) -> Result<(), String> {
     let said = |e| format!("herdr: {e}");
-    let workspaces: Vec<String> = herdr
+    let worktree = &checkout.worktree;
+    let on_worktree: Vec<String> = herdr
         .workspaces()
         .await
         .map_err(said)?
@@ -147,7 +164,7 @@ async fn close_workspaces<H: HerdrApi>(
         .collect();
     let agents = herdr.agents().await.map_err(said)?;
     for agent in agents.iter().filter(|agent| agent.agent.is_some()) {
-        let inside = workspaces.contains(&agent.workspace_id);
+        let inside = on_worktree.contains(&agent.workspace_id);
         let ours = agent.name.as_deref() == Some(name) || works_in(agent, worktree);
         if inside && busy(agent) {
             return Err(format!("an agent is busy in pane {}", agent.pane_id));
@@ -159,11 +176,18 @@ async fn close_workspaces<H: HerdrApi>(
             ));
         }
     }
-    for workspace in workspaces {
+    let (own, others): (Vec<String>, Vec<String>) = on_worktree
+        .into_iter()
+        .partition(|id| *id == checkout.workspace);
+    for workspace in own {
         herdr.close_workspace(&workspace).await.map_err(said)?;
         closed.workspace = true;
+        record(*closed);
     }
-    Ok(())
+    match others.first() {
+        Some(other) => Err(format!("workspace {other} is open on its worktree too")),
+        None => Ok(()),
+    }
 }
 
 /// Whether an agent is in a turn, at a dialog, or in a state herdr has not settled on.
@@ -188,6 +212,7 @@ fn tidy(
     checkout: &Checkout,
     judged: &Merged,
     went: &mut Closed,
+    record: &Record,
 ) -> Result<(), String> {
     let said = |e: GitError| e.to_string();
     let worktrees = repo.worktrees().map_err(said)?;
@@ -216,8 +241,12 @@ fn tidy(
         if worktree.tracked_changes().map_err(said)? {
             return Err(format!("{} has uncommitted changes", here.display()));
         }
+        // Without `--force`, git refuses a worktree changed since it was asked: the untracked
+        // files, which do not keep it, go first.
+        worktree.clean_untracked().map_err(said)?;
         repo.remove_checkout(here).map_err(said)?;
         went.worktree = true;
+        record(*went);
     }
     let name = format!("refs/heads/{}", checkout.branch);
     if repo.commit(&name).map_err(said)?.as_ref() != Some(&judged.local) {
@@ -233,7 +262,18 @@ fn tidy(
         repo.delete_remote_branch(&checkout.branch, &commit)
             .map_err(said)?;
     }
-    repo.delete_branch(&checkout.branch).map_err(said)?;
+    // git deletes a ref a worktree has checked out: asked again right before.
+    if let Some(on) = repo
+        .worktrees()
+        .map_err(said)?
+        .into_iter()
+        .find(|on| on.branch.as_deref() == branch)
+    {
+        return Err(format!("{} has its branch checked out", on.path.display()));
+    }
+    repo.delete_branch(&checkout.branch, &judged.local)
+        .map_err(said)?;
     went.branch = true;
+    record(*went);
     Ok(())
 }

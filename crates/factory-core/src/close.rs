@@ -29,7 +29,7 @@ pub struct BranchPull {
 /// What git and GitHub say of a finished lead's branch.
 #[derive(Clone, Copy, Debug)]
 pub struct Evidence<'a> {
-    /// The branch the lead's was cut from, as [`base_branch`] names it.
+    /// The base the lead's branch was cut from, as the spawn named it.
     pub base: &'a str,
     /// The commit the lead's branch was cut at.
     pub start: &'a str,
@@ -62,9 +62,11 @@ impl fmt::Display for Kept {
 }
 
 /// Whether every commit of the lead's branch, here and on `origin`, is merged into its base: in
-/// the base, here or on `origin`, or in the head of a pull request merged into it. `holds(rev,
-/// commit)` says whether the history of `rev` has `commit`; one that can't tell says no. An open
-/// pull request from the branch keeps it whatever git says.
+/// a ref that counts as the base, or in the head of a pull request merged into the base's branch.
+/// A base named as a remote-tracking ref (`origin/main`) counts as that ref alone; any other
+/// name counts as the branch here and on `origin`. `holds(rev, commit)` says whether the history
+/// of `rev` has `commit`; one that can't tell says no. An open pull request from the branch keeps
+/// it whatever git says.
 pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result<(), Kept> {
     let Some(local) = evidence.local else {
         return Err(Kept::NoBranch);
@@ -76,13 +78,11 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     if local == evidence.start {
         return Err(Kept::NoCommits);
     }
-    let mut targets = vec![
-        format!("refs/heads/{}", evidence.base),
-        format!("refs/remotes/origin/{}", evidence.base),
-    ];
+    let base = base_branch(evidence.base);
+    let mut targets = base_refs(evidence.base);
     targets.extend(
         own()
-            .filter(|pull| pull.state == PullState::Merged && pull.base == evidence.base)
+            .filter(|pull| pull.state == PullState::Merged && pull.base == base)
             .map(|pull| pull.head.clone()),
     );
     let landed = |commit: &str| targets.iter().any(|target| holds(target, commit));
@@ -97,12 +97,27 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     }
 }
 
-/// The branch a spawn's `--base` names: `origin/main` and `refs/heads/main` are `main`.
+/// How a base names a remote-tracking ref of `origin`.
+const ON_ORIGIN: [&str; 2] = ["refs/remotes/origin/", "origin/"];
+
+/// The branch a spawn's base names: `origin/main` and `refs/heads/main` are `main`.
 pub fn base_branch(base: &str) -> &str {
-    ["refs/remotes/origin/", "refs/heads/", "origin/"]
+    ON_ORIGIN
         .iter()
+        .chain(&["refs/heads/"])
         .find_map(|prefix| base.strip_prefix(prefix))
         .unwrap_or(base)
+}
+
+/// The refs whose history counts as the base's.
+fn base_refs(base: &str) -> Vec<String> {
+    let branch = base_branch(base);
+    let on_origin = format!("refs/remotes/origin/{branch}");
+    if ON_ORIGIN.iter().any(|prefix| base.starts_with(prefix)) {
+        vec![on_origin]
+    } else {
+        vec![format!("refs/heads/{branch}"), on_origin]
+    }
 }
 
 /// What of a finished lead was closed.
@@ -115,6 +130,16 @@ pub struct Closed {
 }
 
 impl Closed {
+    /// Reads back what [`Closed::list`] wrote.
+    pub fn parse(list: &str) -> Closed {
+        let has = |part| list.split(',').any(|listed| listed == part);
+        Closed {
+            workspace: has("workspace"),
+            worktree: has("worktree"),
+            branch: has("branch"),
+        }
+    }
+
     /// The `lead-end`'s `closed` field; none when nothing was closed.
     pub fn list(self) -> Option<String> {
         let parts: Vec<&str> = [

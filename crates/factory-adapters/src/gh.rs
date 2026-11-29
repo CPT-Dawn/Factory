@@ -109,10 +109,13 @@ impl Issues for FakeIssues {
     }
 }
 
+/// The most pull requests of one branch asked for.
+const PULLS_LIMIT: usize = 100;
+
 /// The pull requests a branch is the head of, as closing a lead asks for them.
 pub trait BranchPulls {
     /// Every pull request, open or not, of the repository at `cwd` whose head branch is named
-    /// `branch`.
+    /// `branch`; an error when there may be more than were listed.
     fn branch_pulls(&self, branch: &str, cwd: &Path) -> Result<Vec<BranchPull>, GhError>;
 }
 
@@ -120,7 +123,7 @@ impl BranchPulls for Gh {
     fn branch_pulls(&self, branch: &str, cwd: &Path) -> Result<Vec<BranchPull>, GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(["pr", "list", "--head", branch, "--state", "all"])
-            .args(["--limit", "100", "--json"])
+            .args(["--limit", &PULLS_LIMIT.to_string(), "--json"])
             .arg("state,baseRefName,headRefOid,isCrossRepository")
             .current_dir(cwd)
             .stdin(Stdio::null())
@@ -130,10 +133,19 @@ impl BranchPulls for Gh {
         if !output.status.success() {
             return Err(failed(&output.stderr));
         }
-        serde_json::from_slice::<Vec<Value>>(&output.stdout)
-            .ok()
-            .and_then(|listed| listed.iter().map(branch_pull).collect())
-            .ok_or_else(|| GhError("gh pr list answered with unreadable JSON".to_owned()))
+        let unreadable = || GhError("gh pr list answered with unreadable JSON".to_owned());
+        let listed =
+            serde_json::from_slice::<Vec<Value>>(&output.stdout).map_err(|_| unreadable())?;
+        // A full listing may have left some out, an open one among them.
+        if listed.len() >= PULLS_LIMIT {
+            return Err(GhError(format!(
+                "gh pr list filled its limit of {PULLS_LIMIT}: some may be left out"
+            )));
+        }
+        listed
+            .iter()
+            .map(|pull| branch_pull(pull).ok_or_else(unreadable))
+            .collect()
     }
 }
 

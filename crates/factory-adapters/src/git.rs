@@ -105,14 +105,18 @@ pub trait Cleanup: Repo {
     /// Deletes `origin`'s `branch`, only while it is still at `commit`. The repository's
     /// pre-push hook runs, as on any push.
     fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
-    /// Deletes the local `branch`, merged or not; git refuses one a worktree has checked out.
-    fn delete_branch(&self, branch: &str) -> Result<(), GitError>;
+    /// Deletes the local `branch`, merged or not, and its config, only while it is still at
+    /// `commit`. git deletes one a worktree has checked out too: the caller asks that first.
+    fn delete_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
     /// Every worktree of the repository, the main one first.
     fn worktrees(&self) -> Result<Vec<Worktree>, GitError>;
     /// Whether this working tree has changes to tracked files, staged or not.
     fn tracked_changes(&self) -> Result<bool, GitError>;
-    /// Removes the worktree at `dir`, its untracked and ignored files with it. git refuses a
-    /// locked one.
+    /// Removes this working tree's untracked files and folders; ignored ones, and repositories
+    /// nested in it, stay.
+    fn clean_untracked(&self) -> Result<(), GitError>;
+    /// Removes the worktree at `dir`, its ignored files with it. git refuses a locked one, and
+    /// one with uncommitted changes or untracked files.
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError>;
 }
 
@@ -730,8 +734,13 @@ impl Cleanup for GitRepo {
         )
     }
 
-    fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
-        self.git(&["branch", "--quiet", "-D", branch]).map(drop)
+    fn delete_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
+        let name = format!("refs/heads/{branch}");
+        self.git(&["update-ref", "-d", &name, commit])?;
+        // Its upstream and such, which `git branch -d` would drop too. A branch with none has no
+        // section to remove, and a section left behind harms nothing.
+        let _ = self.git(&["config", "--remove-section", &format!("branch.{branch}")]);
+        Ok(())
     }
 
     fn worktrees(&self) -> Result<Vec<Worktree>, GitError> {
@@ -762,11 +771,16 @@ impl Cleanup for GitRepo {
         Ok(!status.trim().is_empty())
     }
 
+    fn clean_untracked(&self) -> Result<(), GitError> {
+        // One `-f` and no `-x`: nested repositories and ignored files are not cleaned.
+        self.done_within(&["clean", "-f", "-d", "-q"], REMOVE_TIMEOUT)
+    }
+
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
         let path = dir
             .to_str()
             .ok_or_else(|| GitError(format!("{} is not UTF-8", dir.display())))?;
-        self.done_within(&["worktree", "remove", "--force", path], REMOVE_TIMEOUT)
+        self.done_within(&["worktree", "remove", path], REMOVE_TIMEOUT)
     }
 }
 
@@ -834,7 +848,7 @@ impl Cleanup for FakeRepo {
         Ok(())
     }
 
-    fn delete_branch(&self, branch: &str) -> Result<(), GitError> {
+    fn delete_branch(&self, branch: &str, _commit: &str) -> Result<(), GitError> {
         lock(&self.removed).push(branch.to_owned());
         Ok(())
     }
@@ -845,6 +859,10 @@ impl Cleanup for FakeRepo {
 
     fn tracked_changes(&self) -> Result<bool, GitError> {
         Ok(self.dirty)
+    }
+
+    fn clean_untracked(&self) -> Result<(), GitError> {
+        Ok(())
     }
 
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
