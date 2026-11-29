@@ -252,19 +252,35 @@ pub fn hold(
     Ok(())
 }
 
-/// The issue a spec file was fetched from, as gh is asked for it: the number its first line
-/// names, as `factory review` saves a fetched issue (`# #12 Title`). None for any other text.
-pub fn issue_of_spec(text: &str) -> Option<String> {
-    let rest = text.lines().next()?.strip_prefix("# #")?;
-    let number = rest.split(' ').next()?;
-    (!number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then(|| number.to_owned())
+/// Whether a spec file `factory review` saved from an issue (`# #12 Title`, a blank line, then
+/// its body) is the issue `fetched` gives the same way. The heading names no repo, so the
+/// same number is the same issue only with the same title, or the same body when its title
+/// was edited since.
+pub fn saved_issue_is(saved: &str, fetched: &str) -> bool {
+    fn parts(text: &str) -> Option<(&str, &str, &str)> {
+        let (heading, body) = text.split_once('\n').unwrap_or((text, ""));
+        let rest = heading.strip_prefix("# #")?;
+        let (number, title) = rest.split_once(' ').unwrap_or((rest, ""));
+        is_number(number).then_some((number, title.trim(), body.trim()))
+    }
+    match (parts(saved), parts(fetched)) {
+        (Some((number, title, body)), Some((other, other_title, other_body))) => {
+            number == other && (title == other_title || (!body.is_empty() && body == other_body))
+        }
+        _ => false,
+    }
+}
+
+/// Whether `s` is an issue number: digits only.
+fn is_number(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The issue `gh issue view` should fetch when a spec is an issue ref: the number of `#12` or
 /// `12`, a whole `https://github.com/<owner>/<repo>/issues/12`, or `<owner>/<repo>#12` as
 /// that URL. The last two may name another repo.
 pub fn issue_ref(spec: &str) -> Option<String> {
-    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let number = is_number;
     let name = |s: &str| {
         !s.is_empty()
             && s.bytes()
@@ -1398,12 +1414,22 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_spec_names_the_issue_it_was_fetched_from() {
-        assert_eq!(
-            issue_of_spec("# #12 Add a\n\nAdd a.txt.\n"),
-            Some("12".to_owned())
-        );
-        assert_eq!(issue_of_spec("# #12\n"), Some("12".to_owned()));
+    fn a_saved_spec_is_the_issue_of_its_number_title_or_body() {
+        let saved = "# #12 Add a\n\nAdd a.txt.\n";
+        assert!(saved_issue_is(saved, "# #12 Add a\n\nAdd a.txt.\n"));
+        assert!(saved_issue_is(saved, "# #12 Add a\n\nAdd a.txt, then b.\n"));
+        assert!(saved_issue_is(saved, "# #12 Add a file\n\nAdd a.txt.\n"));
+        assert!(saved_issue_is("# #12\n", "# #12\n\n\n"));
+        // The same number in another repo is another issue: the heading names no repo.
+        for fetched in [
+            "# #12 Fix b\n\nFix b.txt.\n",
+            "# #13 Add a\n\nAdd a.txt.\n",
+            "# #x12 Add a\n\nAdd a.txt.\n",
+            "",
+        ] {
+            assert!(!saved_issue_is(saved, fetched), "{fetched:?}");
+        }
+        assert!(!saved_issue_is("# #12 Add a\n", "# #12 Fix b\n\n\n"));
         for text in [
             "",
             "# Add a\n",
@@ -1411,7 +1437,7 @@ mod tests {
             "text\n# #12 Add a\n",
             "# # Add a\n",
         ] {
-            assert_eq!(issue_of_spec(text), None, "{text:?}");
+            assert!(!saved_issue_is(text, text), "{text:?}");
         }
     }
 

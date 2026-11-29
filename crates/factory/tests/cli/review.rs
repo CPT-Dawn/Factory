@@ -1382,7 +1382,11 @@ fn a_follow_up_is_never_the_issue_an_older_capped_event_saved_as_its_spec() {
     sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
     sandbox.fake(
         "gh",
-        r#"case "$3" in *12) echo https://github.com/o/r/issues/12 ;; *) echo https://github.com/o/r/issues/13 ;; esac"#,
+        r#"case "$3 $5" in
+  *12" url") echo https://github.com/o/r/issues/12 ;;
+  *12" "*) printf '# #12 Add a\n\nAdd a.txt.\n' ;;
+  *) echo https://github.com/o/r/issues/13 ;;
+esac"#,
     );
     let saved = sandbox.path("t1-r2.spec.md");
     fs::write(&saved, "# #12 Add a\n\nAdd a.txt.\n").unwrap();
@@ -1425,6 +1429,66 @@ fn a_follow_up_is_never_the_issue_an_older_capped_event_saved_as_its_spec() {
         &["review", "main", "t1fix-r1", "none", "--follow-up", "#13"],
     );
     assert_eq!(new.code, 0, "{new:?}");
+}
+
+#[test]
+fn a_follow_up_is_never_another_repos_issue_an_older_capped_event_saved_as_its_spec() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    // The saved heading names #12 of another repo; this repo's own #12 is another issue.
+    sandbox.fake(
+        "gh",
+        r#"case "$3 $5" in
+  "https://github.com/other/repo/issues/12 url") echo https://github.com/other/repo/issues/12 ;;
+  "https://github.com/other/repo/issues/12 "*) printf '# #12 Add a\n\nAdd a.txt.\n' ;;
+  "12 url") echo https://github.com/o/r/issues/12 ;;
+  "12 "*) printf '# #12 Fix b\n\nFix b.txt.\n' ;;
+  *) echo "no issue $3" >&2; exit 1 ;;
+esac"#,
+    );
+    let saved = sandbox.path("t1-r2.spec.md");
+    fs::write(&saved, "# #12 Add a\n\nAdd a.txt.\n").unwrap();
+    let head = sandbox.git(&repo, &["rev-parse", "--short=8", "HEAD"]);
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=t1-r2",
+            "round=2",
+            "base=main",
+            &format!("head={}", head.trim()),
+            &format!("spec={}", saved.display()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
+
+    let reused = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "main",
+            "t1fix-r1",
+            "none",
+            "--follow-up",
+            "other/repo#12",
+        ],
+    );
+
+    assert_eq!(reused.code, 2, "{reused:?}");
+    assert_eq!(
+        reused.stderr,
+        "factory: code-review: --follow-up names the new issue filed for what is still open, not the ticket t1 reviewed (other/repo#12)\n"
+    );
+    assert!(sandbox.calls("codex").is_empty());
+    let local = sandbox.factory_in(
+        &repo,
+        &["review", "main", "t1fix-r1", "none", "--follow-up", "#12"],
+    );
+    assert_eq!(local.code, 0, "{local:?}");
 }
 
 #[test]

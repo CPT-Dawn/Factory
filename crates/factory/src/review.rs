@@ -875,6 +875,14 @@ fn follow_up(args: &Args) -> Result<Option<(String, String)>, Failure> {
     Ok(Some((issue, url)))
 }
 
+/// An issue a past review was for: a ref gh can view, or the text of the spec file an older
+/// event saved a fetched issue to.
+#[derive(Clone, PartialEq)]
+enum Named {
+    Ref(String),
+    Saved(String),
+}
+
 /// Holds the review to what the event ledger says of this repo's reviews: an escalation
 /// needs the lead's `escalation` event, and a new round 1 or a standalone review may not
 /// re-review work a prefix reviewed to its cap. The same work is the same head, or the same
@@ -928,10 +936,15 @@ fn held(
                     let base = field(&event, "base").unwrap_or_default();
                     let base_commit = field(&event, "base_commit").unwrap_or_default();
                     reviews.push((label, base, base_commit, head));
-                    issues.push(
-                        ["spec_issue", "follow_up", "spec"]
-                            .map(|key| field(&event, key).unwrap_or_default()),
-                    );
+                    let [spec_issue, follow_up, spec] = ["spec_issue", "follow_up", "spec"]
+                        .map(|key| field(&event, key).unwrap_or_default());
+                    // The saved spec stands in for the issue only where the event names none.
+                    let spec = if spec_issue.is_empty() {
+                        spec
+                    } else {
+                        String::new()
+                    };
+                    issues.push([spec_issue, follow_up, spec]);
                 }
             }
             Some("escalation") => escalated.extend(field(&event, "prefix")),
@@ -1006,28 +1019,30 @@ fn held(
     };
     review::hold(&args.label, &args.asked(), &history, |past| same(past)).map_err(refused)?;
     // A follow-up is a new issue: never the ticket a capped prefix reviewed this work for.
-    let Some((_, url)) = follow_up else {
+    let Some((followed, url)) = follow_up else {
         return Ok(());
     };
     let named = args.follow_up.as_deref().unwrap_or_default();
     // A prefix's rounds share its issue, which round 1 alone may name as the follow-up.
-    let issues_of = |prefix: &str| -> Vec<String> {
-        let mut found: Vec<String> = Vec::new();
+    let issues_of = |prefix: &str| -> Vec<Named> {
+        let mut found: Vec<Named> = Vec::new();
         for (past, refs) in history.reviews.iter().zip(&issues) {
             if Place::of(past.label).prefix() != Some(prefix) {
                 continue;
             }
             for named in refs.iter().filter(|named| !named.is_empty()) {
-                let issue = review::issue_ref(named).map(|_| named.clone()).or_else(|| {
-                    // A spec file gone from disk names no issue any more.
-                    let path = Path::new(named.as_str());
-                    let small =
-                        fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() < 1 << 20);
-                    small
-                        .then(|| fs::read_to_string(path).ok())
-                        .flatten()
-                        .and_then(|text| review::issue_of_spec(&text))
-                });
+                let issue = review::issue_ref(named)
+                    .map(|_| Named::Ref(named.clone()))
+                    .or_else(|| {
+                        // A spec file gone from disk names no issue any more.
+                        let path = Path::new(named.as_str());
+                        let small = fs::metadata(path)
+                            .is_ok_and(|meta| meta.is_file() && meta.len() < 1 << 20);
+                        small
+                            .then(|| fs::read_to_string(path).ok())
+                            .flatten()
+                            .map(Named::Saved)
+                    });
                 if let Some(issue) = issue
                     && !found.contains(&issue)
                 {
@@ -1037,7 +1052,9 @@ fn held(
         }
         found
     };
-    let mut checked: Vec<String> = Vec::new();
+    let mut checked: Vec<Named> = Vec::new();
+    // The follow-up as gh gives it, to set beside a saved spec: fetched once, when one is.
+    let mut fetched: Option<String> = None;
     for past in &history.reviews {
         let Some(prefix) = Place::of(past.label).prefix() else {
             continue;
@@ -1045,7 +1062,7 @@ fn held(
         if !history.capped(prefix) {
             continue;
         }
-        let unchecked: Vec<String> = issues_of(prefix)
+        let unchecked: Vec<Named> = issues_of(prefix)
             .into_iter()
             .filter(|issue| !checked.contains(issue))
             .collect();
@@ -1053,16 +1070,33 @@ fn held(
             continue;
         }
         for issue in unchecked {
-            let Some(asked) = review::issue_ref(&issue) else {
-                continue;
-            };
             checked.push(issue.clone());
-            let past_url = Gh.url(&asked).map_err(|e| {
-                Failure::usage(format!(
-                    "could not fetch {issue}, the issue {prefix} reviewed, with gh: {e}; check gh auth status, then run the review again"
-                ))
-            })?;
-            if past_url == *url {
+            let reused = match &issue {
+                Named::Ref(issue) => {
+                    let Some(asked) = review::issue_ref(issue) else {
+                        continue;
+                    };
+                    let past_url = Gh.url(&asked).map_err(|e| {
+                        Failure::usage(format!(
+                            "could not fetch {issue}, the issue {prefix} reviewed, with gh: {e}; check gh auth status, then run the review again"
+                        ))
+                    })?;
+                    past_url == *url
+                }
+                // A saved heading names a number but no repo: the follow-up is that issue only
+                // if gh gives it as the same issue.
+                Named::Saved(text) => {
+                    if fetched.is_none() {
+                        fetched = Some(Gh.issue(followed).map_err(|e| {
+                            Failure::usage(format!(
+                                "could not fetch follow-up issue {named} with gh: {e}; check gh auth status, then run the review again"
+                            ))
+                        })?);
+                    }
+                    review::saved_issue_is(text, fetched.as_deref().unwrap_or_default())
+                }
+            };
+            if reused {
                 return Err(Failure::usage(format!(
                     "--follow-up names the new issue filed for what is still open, not the ticket {prefix} reviewed ({named})"
                 )));
