@@ -127,29 +127,64 @@ pub struct Closed {
     pub worktree: bool,
     /// The branch, gone here and on `origin`.
     pub branch: bool,
+    /// Kept only, never listed as closed: `origin` has dropped the branch, as of when the local
+    /// ref was about to go, so that a restart need not ask `origin` again.
+    pub origin: bool,
 }
 
 impl Closed {
-    /// Reads back what [`Closed::list`] wrote.
+    /// Reads back what [`Closed::keep_list`] wrote.
     pub fn parse(list: &str) -> Closed {
         let has = |part| list.split(',').any(|listed| listed == part);
         Closed {
             workspace: has("workspace"),
             worktree: has("worktree"),
             branch: has("branch"),
+            origin: has("origin"),
         }
     }
 
     /// The `lead-end`'s `closed` field; none when nothing was closed.
     pub fn list(self) -> Option<String> {
+        Closed {
+            origin: false,
+            ..self
+        }
+        .keep_list()
+    }
+
+    /// Every part, for a daemon to keep for the next one; none when there is none.
+    pub fn keep_list(self) -> Option<String> {
         let parts: Vec<&str> = [
             (self.workspace, "workspace"),
             (self.worktree, "worktree"),
+            (self.origin, "origin"),
             (self.branch, "branch"),
         ]
         .into_iter()
         .filter_map(|(gone, part)| gone.then_some(part))
         .collect();
         (!parts.is_empty()).then(|| parts.join(","))
+    }
+}
+
+/// Whether a branch is still anywhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Still here, or on `origin`.
+    Here,
+    Gone,
+    /// Gone where it could be asked, and one place could not be.
+    Unknown,
+}
+
+/// Where the branch stands. `here`: whether the local ref exists; `dropped`: `origin` was kept
+/// to have dropped it already; `on_origin`: whether `origin` has it now, false with no
+/// `origin`. Each is none when it could not be asked.
+pub fn branch_standing(here: Option<bool>, dropped: bool, on_origin: Option<bool>) -> Standing {
+    match (here, dropped, on_origin) {
+        (Some(true), ..) | (Some(false), false, Some(true)) => Standing::Here,
+        (None, ..) | (Some(false), false, None) => Standing::Unknown,
+        (Some(false), true, _) | (Some(false), false, Some(false)) => Standing::Gone,
     }
 }

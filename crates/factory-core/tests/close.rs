@@ -1,6 +1,8 @@
 //! What a finished lead's branch must show before the lead is closed.
 
-use factory_core::close::{BranchPull, Closed, Evidence, Kept, PullState, base_branch, merged};
+use factory_core::close::{
+    BranchPull, Closed, Evidence, Kept, PullState, Standing, base_branch, branch_standing, merged,
+};
 
 const START: &str = "start";
 const TIP: &str = "tip";
@@ -169,13 +171,14 @@ fn which_refs_count_as_the_base_follows_how_it_was_named() {
 
 #[test]
 fn a_kept_list_reads_back_as_what_it_lists() {
-    for bits in 0..8 {
+    for bits in 0..16 {
         let closed = Closed {
             workspace: bits & 1 != 0,
             worktree: bits & 2 != 0,
             branch: bits & 4 != 0,
+            origin: bits & 8 != 0,
         };
-        let list = closed.list().unwrap_or_default();
+        let list = closed.keep_list().unwrap_or_default();
         assert_eq!(Closed::parse(&list), closed, "{list}");
     }
 }
@@ -187,6 +190,7 @@ fn what_was_closed_is_listed_in_order_and_nothing_is_no_list() {
         workspace: true,
         worktree: true,
         branch: true,
+        origin: false,
     };
     assert_eq!(all.list().as_deref(), Some("workspace,worktree,branch"));
     let one = Closed {
@@ -194,4 +198,46 @@ fn what_was_closed_is_listed_in_order_and_nothing_is_no_list() {
         ..Closed::default()
     };
     assert_eq!(one.list().as_deref(), Some("workspace"));
+}
+
+#[test]
+fn that_origin_dropped_the_branch_is_kept_but_never_listed_as_closed() {
+    let dropped = Closed {
+        origin: true,
+        ..Closed::default()
+    };
+    assert_eq!(dropped.list(), None);
+    assert_eq!(dropped.keep_list().as_deref(), Some("origin"));
+    let more = Closed {
+        workspace: true,
+        origin: true,
+        branch: true,
+        ..Closed::default()
+    };
+    assert_eq!(more.list().as_deref(), Some("workspace,branch"));
+    assert_eq!(more.keep_list().as_deref(), Some("workspace,origin,branch"));
+}
+
+#[test]
+fn a_branch_is_gone_when_nothing_is_left_that_has_it_and_unknown_when_that_cannot_be_told() {
+    // (here, origin already dropped it, origin has it) -> standing; none: could not be asked.
+    let cases = [
+        (Some(true), false, Some(false), Standing::Here),
+        (Some(true), true, None, Standing::Here),
+        (Some(false), false, Some(true), Standing::Here),
+        (Some(false), false, Some(false), Standing::Gone),
+        // Dropped on origin, as kept before the local ref went: no need to ask again.
+        (Some(false), true, None, Standing::Gone),
+        (Some(false), true, Some(true), Standing::Gone),
+        (Some(false), false, None, Standing::Unknown),
+        (None, false, Some(false), Standing::Unknown),
+        (None, true, None, Standing::Unknown),
+    ];
+    for (here, dropped, on_origin, standing) in cases {
+        assert_eq!(
+            branch_standing(here, dropped, on_origin),
+            standing,
+            "{here:?} {dropped} {on_origin:?}"
+        );
+    }
 }

@@ -124,7 +124,7 @@ impl Inherited {
             run,
             checkout: self.checkout.clone(),
             closing: self.closing,
-            closed: Closed::default(),
+            ended: close::Ended::default(),
         }
     }
 }
@@ -139,8 +139,8 @@ struct Unfinished {
     checkout: Option<Checkout>,
     /// The parts of it an earlier daemon set out to remove.
     closing: Closed,
-    /// What of it went, for its end to say.
-    closed: Closed,
+    /// What came of closing it, for its end to say.
+    ended: close::Ended,
 }
 
 struct Lead {
@@ -475,7 +475,7 @@ impl<H: HerdrApi> Leads<H> {
                 run,
                 checkout,
                 closing: Closed::default(),
-                closed: Closed::default(),
+                ended: close::Ended::default(),
             },
         );
         self.bump();
@@ -609,7 +609,7 @@ impl<H: HerdrApi> Leads<H> {
                         false
                     });
                 let keep = self.keeper(&name, &lead);
-                lead.closed =
+                lead.ended =
                     close::close(&self.herdr, &name, &checkout, remove, lead.closing, keep).await;
             }
         }
@@ -622,7 +622,7 @@ impl<H: HerdrApi> Leads<H> {
         let leads = Arc::clone(self);
         let (name, repo, run) = (name.to_owned(), lead.repo.clone(), lead.run);
         Arc::new(move |closing: Closed| {
-            let Some(list) = closing.list() else {
+            let Some(list) = closing.keep_list() else {
                 return Ok(());
             };
             leads
@@ -646,7 +646,12 @@ impl<H: HerdrApi> Leads<H> {
             format!("slug={}", lead::slug(&name)),
             format!("outcome={how}"),
         ];
-        pairs.extend(lead.closed.list().map(|closed| format!("closed={closed}")));
+        pairs.extend(lead.ended.closed.list().map(|closed| format!("closed={closed}")));
+        pairs.extend(lead.ended.pending.then(|| "pending=branch".to_owned()));
+        if let Some(kept) = &lead.ended.kept {
+            pairs.push(format!("kept={}", kept.part));
+            pairs.push(format!("why={}", kept.why));
+        }
         // A lead-end the ledger already holds, whoever logged it, is not written again. The row
         // is marked under the ledger's lock: a respawn keeps its own row under it too.
         let mark = || {

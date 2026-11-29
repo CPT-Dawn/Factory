@@ -16,7 +16,7 @@ use std::sync::Arc;
 use factory_adapters::gh::{BranchPulls, Gh};
 use factory_adapters::git::{Cleanup, GitError, GitRepo};
 use factory_adapters::herdr::{Agent, HerdrApi};
-use factory_core::close::{Closed, Evidence, base_branch, merged};
+use factory_core::close::{Closed, Evidence, Standing, base_branch, branch_standing, merged};
 use factory_core::lead::AgentStatus;
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,25 @@ struct Merged {
     remote: Option<String>,
 }
 
+/// A part kept, and why: for the `lead-end` to say.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Kept {
+    pub part: &'static str,
+    pub why: String,
+}
+
+/// What came of closing a lead, for its `lead-end`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ended {
+    /// Each part seen to go or verifiably gone.
+    pub closed: Closed,
+    /// The branch is gone here, and `origin` could not be asked whether it is there too: not
+    /// listed as closed until it can be.
+    pub pending: bool,
+    /// The part git refused to remove, or that changed since it was judged, and why.
+    pub kept: Option<Kept>,
+}
+
 /// Keeps, where a restarted daemon finds them, the parts about to have been removed.
 pub type Keep = Arc<dyn Fn(Closed) -> Result<(), String> + Send + Sync>;
 
@@ -52,6 +71,7 @@ struct Progress {
     /// The parts this daemon saw go.
     seen: Closed,
     keep: Keep,
+    kept: Option<Kept>,
 }
 
 impl Progress {
@@ -72,11 +92,12 @@ pub async fn close<H: HerdrApi>(
     remove: bool,
     intended: Closed,
     keep: Keep,
-) -> Closed {
+) -> Ended {
     let mut progress = Progress {
         intended,
         seen: Closed::default(),
         keep,
+        kept: None,
     };
     if remove && let Err(kept) = steps(herdr, name, checkout, &mut progress).await {
         eprintln!("factory: kept what is left of {name}: {kept}");
@@ -85,9 +106,15 @@ pub async fn close<H: HerdrApi>(
 }
 
 /// What of the lead went: each part seen to go, and each other one set out to be removed that is
-/// gone now. One that can't be asked after is not listed.
-async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progress) -> Closed {
-    let Progress { intended, seen, .. } = *progress;
+/// gone now. One that can't be asked after is not listed; a branch gone here, and not known gone
+/// from `origin`, which can't be asked, is pending.
+async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progress) -> Ended {
+    let Progress {
+        intended,
+        seen,
+        ref kept,
+        ..
+    } = *progress;
     let mut closed = seen;
     if intended.workspace && !seen.workspace {
         closed.workspace = workspaces_on(herdr, &checkout.worktree)
@@ -100,13 +127,23 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         if intended.worktree && !seen.worktree {
             closed.worktree = worktree_gone(&repo, &checkout.worktree);
         }
+        let mut pending = false;
         if intended.branch && !seen.branch {
-            closed.branch = branch_gone(&repo, &checkout.branch);
+            match branch_standing_of(&repo, &checkout.branch, intended.origin) {
+                Standing::Gone => closed.branch = true,
+                Standing::Unknown => pending = true,
+                Standing::Here => {}
+            }
         }
-        closed
+        (closed, pending)
     })
     .await;
-    asked.unwrap_or(seen)
+    let (closed, pending) = asked.unwrap_or((seen, false));
+    Ended {
+        closed,
+        pending,
+        kept: kept.clone(),
+    }
 }
 
 /// Whether the repository lists no worktree at `path` and nothing is there on disk.
@@ -117,15 +154,25 @@ fn worktree_gone(repo: &impl Cleanup, path: &Path) -> bool {
         && path.try_exists().is_ok_and(|there| !there)
 }
 
-/// Whether `branch` is neither here nor on `origin`, where there is one.
-fn branch_gone(repo: &impl Cleanup, branch: &str) -> bool {
-    let local = repo.commit(&format!("refs/heads/{branch}"));
-    matches!(local, Ok(None))
-        && match repo.has_origin() {
-            Ok(true) => matches!(repo.remote_commit(branch), Ok(None)),
-            Ok(false) => true,
-            Err(_) => false,
-        }
+/// Whether `branch` is neither here nor on `origin`, where there is one. `dropped`: `origin` was
+/// kept to have dropped it, so it is not asked.
+fn branch_standing_of(repo: &impl Cleanup, branch: &str, dropped: bool) -> Standing {
+    let here = repo
+        .commit(&format!("refs/heads/{branch}"))
+        .ok()
+        .map(|commit| commit.is_some());
+    let on_origin = || match repo.has_origin() {
+        Ok(true) => repo.remote_commit(branch).ok().map(|commit| commit.is_some()),
+        Ok(false) => Some(false),
+        Err(_) => None,
+    };
+    // Not asked when it need not be: a restart finds `origin` out of reach.
+    let on_origin = if here == Some(false) && !dropped {
+        on_origin()
+    } else {
+        None
+    };
+    branch_standing(here, dropped, on_origin)
 }
 
 /// `path` as git names a worktree, with symlinks resolved, though the folder itself may be gone.
@@ -293,7 +340,26 @@ fn works_in(agent: &Agent, worktree: &Path) -> bool {
         .is_some_and(|cwd| Path::new(cwd).starts_with(worktree))
 }
 
-/// Removes the worktree, if it is clean and still on the lead's branch, then the branch.
+/// Keeps the worktree, and says why, for the `lead-end`; the reason, to be sent as an error.
+fn keep_worktree(progress: &mut Progress, why: String) -> String {
+    progress.kept = Some(Kept {
+        part: "worktree",
+        why: why.clone(),
+    });
+    why
+}
+
+/// The first line git said when it refused, without the command or the worktree's path.
+fn refusal(said: &GitError, worktree: &Path) -> String {
+    let said = said.to_string();
+    let said = said.split_once(" failed: ").map_or(said.as_str(), |(_, said)| said);
+    let said = said.replace(&worktree.display().to_string(), "<worktree>");
+    format!("git refused: {}", said.chars().take(160).collect::<String>())
+}
+
+/// Removes the worktree, if git finds nothing in it that is not in the branch and it is still on
+/// the lead's branch, then the branch. What git refuses is kept whole: the worktree and both
+/// branches, with the reason for the `lead-end`.
 fn tidy(
     repo: &impl Cleanup,
     worktree: &impl Cleanup,
@@ -317,22 +383,27 @@ fn tidy(
     }
     if let Some(own) = worktrees.iter().find(|own| own.path == *here) {
         if own.branch.as_deref() != branch {
-            return Err(format!("{} is no longer on its branch", here.display()));
+            let why = keep_worktree(progress, "it is no longer on its branch".to_owned());
+            return Err(format!("{}: {why}", here.display()));
         }
         if worktrees
             .iter()
             .any(|other| other.path != *here && other.path.starts_with(here))
         {
-            return Err(format!("{} holds another worktree", here.display()));
+            let why = keep_worktree(progress, "it holds another worktree".to_owned());
+            return Err(format!("{}: {why}", here.display()));
         }
         if worktree.tracked_changes().map_err(said)? {
-            return Err(format!("{} has uncommitted changes", here.display()));
+            let why = keep_worktree(progress, "it has uncommitted changes".to_owned());
+            return Err(format!("{}: {why}", here.display()));
         }
-        // Without `--force`, git refuses a worktree changed since it was asked: the untracked
-        // files, which do not keep it, go first.
+        // No `--force`, and nothing cleaned first: git itself refuses a worktree with untracked
+        // files, a lock, a submodule or a nested repository, and all of it stays.
         progress.intend(|part| part.worktree = true)?;
-        worktree.clean_untracked().map_err(said)?;
-        repo.remove_checkout(here).map_err(said)?;
+        if let Err(refused) = repo.remove_checkout(here) {
+            let why = keep_worktree(progress, refusal(&refused, here));
+            return Err(format!("{}: {why}", here.display()));
+        }
         progress.seen.worktree = true;
     }
     let name = format!("refs/heads/{}", checkout.branch);
@@ -340,15 +411,18 @@ fn tidy(
         return Err("its branch moved while it was being closed".to_owned());
     }
     // `origin` may have deleted it by itself, as GitHub does on a merge when asked to.
-    if repo.has_origin().map_err(said)?
-        && let Some(commit) = repo.remote_commit(&checkout.branch).map_err(said)?
-    {
+    let origin = repo.has_origin().map_err(said)?;
+    if origin && let Some(commit) = repo.remote_commit(&checkout.branch).map_err(said)? {
         if judged.remote.as_ref() != Some(&commit) {
             return Err("its branch on origin moved while it was being closed".to_owned());
         }
         progress.intend(|part| part.branch = true)?;
         repo.delete_remote_branch(&checkout.branch, &commit)
             .map_err(said)?;
+    }
+    // Kept before the local ref goes, so that a restart that cannot reach `origin` still knows.
+    if origin {
+        progress.intend(|part| part.origin = true)?;
     }
     // git deletes a ref a worktree has checked out: asked again right before.
     if let Some(on) = repo

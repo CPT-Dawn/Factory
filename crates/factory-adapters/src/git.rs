@@ -112,11 +112,9 @@ pub trait Cleanup: Repo {
     fn worktrees(&self) -> Result<Vec<Worktree>, GitError>;
     /// Whether this working tree has changes to tracked files, staged or not.
     fn tracked_changes(&self) -> Result<bool, GitError>;
-    /// Removes this working tree's untracked files and folders; ignored ones, and repositories
-    /// nested in it, stay.
-    fn clean_untracked(&self) -> Result<(), GitError>;
-    /// Removes the worktree at `dir`, its ignored files with it. git refuses a locked one, and
-    /// one with uncommitted changes or untracked files.
+    /// Removes the worktree at `dir`, its ignored files with it, and nothing else: no `--force`,
+    /// so git refuses a locked one, one with uncommitted changes, untracked files, a submodule
+    /// or a nested repository.
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError>;
 }
 
@@ -771,11 +769,6 @@ impl Cleanup for GitRepo {
         Ok(!status.trim().is_empty())
     }
 
-    fn clean_untracked(&self) -> Result<(), GitError> {
-        // One `-f` and no `-x`: nested repositories and ignored files are not cleaned.
-        self.done_within(&["clean", "-f", "-d", "-q"], REMOVE_TIMEOUT)
-    }
-
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
         let path = dir
             .to_str()
@@ -859,10 +852,6 @@ impl Cleanup for FakeRepo {
 
     fn tracked_changes(&self) -> Result<bool, GitError> {
         Ok(self.dirty)
-    }
-
-    fn clean_untracked(&self) -> Result<(), GitError> {
-        Ok(())
     }
 
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {

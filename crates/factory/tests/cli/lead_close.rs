@@ -302,7 +302,6 @@ fn each_removal_is_one_git_refuses_once_what_was_judged_has_changed() {
     assert_eq!(
         world.removals(),
         [
-            vec!["clean", "-f", "-d", "-q"],
             vec!["worktree", "remove", &worktree],
             vec!["push", "--quiet", &lease, "origin", &gone],
             vec!["update-ref", "-d", &name, &head],
@@ -439,14 +438,15 @@ fn a_lead_found_dead_after_a_killed_close_still_lists_what_went_and_keeps_the_re
 }
 
 #[test]
-fn a_branch_origin_cannot_be_asked_about_is_not_listed() {
+fn a_branch_deleted_on_origin_and_here_is_listed_though_origin_cannot_be_asked_since() {
     let world = World::merged();
     world.finish_and_kill(UPDATE_REF, true);
     fs::rename(&world.origin, world.sandbox.path("away.git")).expect("take origin away");
 
     let end = world.restart_and_end();
 
-    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert_eq!(end.get("pending"), None, "{end}");
 }
 
 #[test]
@@ -763,7 +763,7 @@ fn uncommitted_tracked_changes_keep_the_worktree_and_its_branch() {
 }
 
 #[test]
-fn untracked_files_do_not_keep_the_worktree() {
+fn an_untracked_file_keeps_the_worktree_and_both_branches_and_the_end_says_why() {
     let world = World::new();
     let head = world.work("b.txt");
     world.pulls(&[("MERGED", "main", &head)]);
@@ -771,8 +771,55 @@ fn untracked_files_do_not_keep_the_worktree() {
 
     let end = world.finish();
 
-    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
-    assert!(!world.worktree.exists(), "the worktree is still there");
+    assert_eq!(end["closed"], "workspace", "{end}");
+    assert_eq!(end["kept"], "worktree", "{end}");
+    let why = end["why"].as_str().expect("a reason");
+    assert!(why.contains("untracked"), "{end}");
+    assert!(!why.contains(&world.worktree.display().to_string()), "{end}");
+    // The file is still there, as git itself says, and nothing ran that could have removed it.
+    let status = world.sandbox.git(&world.worktree, &["status", "--porcelain"]);
+    assert_eq!(status, "?? scratch.txt\n");
+    assert!(world.local_branch(), "the local branch is gone");
+    assert!(world.origin_branch(), "origin lost the branch");
+    let cleans = |call: &&Vec<String>| call.first().is_some_and(|first| first == "clean");
+    assert_eq!(world.sandbox.calls("git").iter().filter(cleans).count(), 0);
+}
+
+#[test]
+fn a_locked_worktree_keeps_itself_and_both_branches_and_the_end_says_why() {
+    let world = World::new();
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    let path = world.worktree.display().to_string();
+    world
+        .sandbox
+        .git(&world.repo, &["worktree", "lock", "--reason", "on a stick", &path]);
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace", "{end}");
+    assert_eq!(end["kept"], "worktree", "{end}");
+    assert!(end["why"].as_str().expect("a reason").contains("locked"), "{end}");
+    assert!(world.worktree.is_dir(), "the worktree is gone");
+    assert!(world.local_branch(), "the local branch is gone");
+    assert!(world.origin_branch(), "origin lost the branch");
+}
+
+#[test]
+fn a_worktree_with_a_nested_repository_is_kept_whole() {
+    let world = World::new();
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    let nested = world.worktree.join("vendor");
+    fs::create_dir(&nested).expect("create the nested folder");
+    world.sandbox.git(&nested, &["init", "-q"]);
+    fs::write(nested.join("note.txt"), "mine\n").expect("write in the nested repository");
+
+    let end = world.finish();
+
+    assert_eq!(end["kept"], "worktree", "{end}");
+    assert!(nested.join("note.txt").is_file(), "the nested file is gone");
+    assert!(world.local_branch(), "the local branch is gone");
 }
 
 #[test]
