@@ -512,6 +512,25 @@ fn tidy(
     progress.intend(|part| part.branch = true)?;
     repo.delete_branch(&checkout.branch, &judged.local)
         .map_err(said)?;
+    // One checked out between that listing and the deletion is on a branch that is gone: put
+    // back, as it is when the worktrees can't be listed to tell.
+    let on = repo
+        .worktrees()
+        .map(|on| on.into_iter().find(|on| on.branch.as_deref() == branch));
+    if !matches!(on, Ok(None)) {
+        let put_back = match repo.restore_branch(&checkout.branch, &judged.local) {
+            Ok(()) => format!("put back at {}", judged.local),
+            Err(e) => format!("not put back: {e}"),
+        };
+        return Err(match on {
+            Ok(Some(on)) => format!(
+                "{} checked out its branch as it was deleted; {put_back}",
+                on.path.display()
+            ),
+            _ => format!("cannot list the worktrees after its branch was deleted; {put_back}"),
+        });
+    }
+    repo.forget_branch(&checkout.branch);
     progress.seen.branch = true;
     Ok(())
 }

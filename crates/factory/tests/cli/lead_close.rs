@@ -411,6 +411,35 @@ fn a_branch_checked_out_while_origins_is_deleted_stays_here() {
 }
 
 #[test]
+fn a_branch_checked_out_while_its_ref_is_deleted_here_is_put_back() {
+    let world = World::merged();
+    let tip = world
+        .sandbox
+        .git(&world.repo, &["rev-parse", BRANCH])
+        .trim()
+        .to_owned();
+    // Checked out after the last listing of the worktrees, just before the ref goes.
+    let other = world.sandbox.path("other");
+    world.git_does(&format!(
+        "if [ \"$1 $2\" = 'update-ref -d' ] && [ ! -e '{other}' ]; then\n\
+         /usr/bin/git worktree add --quiet '{other}' {BRANCH}\nfi",
+        other = other.display()
+    ));
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert!(world.local_branch(), "the local branch is gone");
+    let now = world.sandbox.git(&world.repo, &["rev-parse", BRANCH]);
+    assert_eq!(now.trim(), tip);
+    let status = world.sandbox.git(&other, &["status", "--porcelain"]);
+    assert_eq!(
+        status, "",
+        "the worktree that checked it out lost its branch"
+    );
+}
+
+#[test]
 fn a_tracked_file_changed_after_the_status_check_keeps_the_worktree() {
     let world = World::new();
     let head = world.work("b.txt");

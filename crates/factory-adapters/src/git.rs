@@ -105,9 +105,14 @@ pub trait Cleanup: Repo {
     /// Deletes `origin`'s `branch`, only while it is still at `commit`. The repository's
     /// pre-push hook runs, as on any push.
     fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
-    /// Deletes the local `branch`, merged or not, and its config, only while it is still at
-    /// `commit`. git deletes one a worktree has checked out too: the caller asks that first.
+    /// Deletes the local `branch`, merged or not, only while it is still at `commit`; its config
+    /// stays for [`Cleanup::forget_branch`]. git deletes one a worktree has checked out too: the
+    /// caller asks that before, and after, when [`Cleanup::restore_branch`] puts it back.
     fn delete_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
+    /// Makes the local `branch` again at `commit`, only while there is no such branch.
+    fn restore_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
+    /// Drops the config of the local `branch` (its upstream and such), as `git branch -d` does.
+    fn forget_branch(&self, branch: &str);
     /// Every worktree of the repository, the main one first.
     fn worktrees(&self) -> Result<Vec<Worktree>, GitError>;
     /// Whether this working tree has changes to tracked files, staged or not.
@@ -737,11 +742,18 @@ impl Cleanup for GitRepo {
 
     fn delete_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
         let name = format!("refs/heads/{branch}");
-        self.git(&["update-ref", "-d", &name, commit])?;
-        // Its upstream and such, which `git branch -d` would drop too. A branch with none has no
-        // section to remove, and a section left behind harms nothing.
+        self.git(&["update-ref", "-d", &name, commit]).map(drop)
+    }
+
+    fn restore_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
+        let name = format!("refs/heads/{branch}");
+        // An empty old value: made only where there is no such ref.
+        self.git(&["update-ref", &name, commit, ""]).map(drop)
+    }
+
+    fn forget_branch(&self, branch: &str) {
+        // A branch with none has no section to remove, and a section left behind harms nothing.
         let _ = self.git(&["config", "--remove-section", &format!("branch.{branch}")]);
-        Ok(())
     }
 
     fn worktrees(&self) -> Result<Vec<Worktree>, GitError> {
@@ -867,6 +879,13 @@ impl Cleanup for FakeRepo {
         lock(&self.removed).push(branch.to_owned());
         Ok(())
     }
+
+    fn restore_branch(&self, branch: &str, _commit: &str) -> Result<(), GitError> {
+        lock(&self.removed).retain(|removed| removed != branch);
+        Ok(())
+    }
+
+    fn forget_branch(&self, _branch: &str) {}
 
     fn worktrees(&self) -> Result<Vec<Worktree>, GitError> {
         Ok(self.worktrees.clone())
