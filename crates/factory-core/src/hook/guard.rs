@@ -15,24 +15,38 @@ pub fn shell_trap(command: &str) -> Option<String> {
 }
 
 /// The refusal for a REPL script whose wait loop, or the shell text of one of whose `$`…``
-/// templates, one of the guards stops, naming its line. Text the script doesn't say, such as a
-/// `${{raw: s}}` splice, is let through, and so is a `$(…)` string call's text.
+/// templates or `$(…)` string calls, one of the guards stops, naming its line. Text the script
+/// doesn't say, such as a `${{raw: s}}` splice or a `${…}` in a template passed to `$(…)`, is
+/// let through.
 pub fn repl_trap(code: &str) -> Option<String> {
     let calls = js::shell_calls(code);
     if let Some(reason) = repl_waits(&calls) {
         return Some(reason);
     }
-    calls
-        .iter()
-        .filter(|call| call.template && call.exact)
-        .find_map(|call| {
-            let reason = shell_trap(&call.text)?;
-            Some(format!("REPL line {}: {reason}", call.line))
-        })
+    calls.iter().filter(|call| call.exact).find_map(|call| {
+        let reason = shell_trap(&call.text)?;
+        Some(format!("REPL line {}: {reason}", call.line))
+    })
 }
 
 /// The time a `git push` needs in this repository's REPL calls: the pre-push hook runs verify.
 const PUSH_TIME_MS: u64 = 590_000;
+
+/// The time the Bash tool gives a call that names none.
+const BASH_DEFAULT_MS: u64 = 120_000;
+
+/// The context for a Bash call that pushes on a timeout the pre-push verify outlasts: its own
+/// `timeout`, or the tool's two minutes when it gives none. A call run in the background has no
+/// timeout to outlast.
+pub fn bash_hint(command: &str, timeout: Option<u64>, background: bool) -> Option<String> {
+    let short = timeout.unwrap_or(BASH_DEFAULT_MS) < PUSH_TIME_MS;
+    let pushes = super::git_actions(command)
+        .iter()
+        .any(|action| action.push.is_some());
+    (short && pushes && !background).then(|| {
+        "the pre-push hook runs verify (212-290 s); give the Bash call timeout: 590000, or run_in_background: true and read its output.".to_owned()
+    })
+}
 
 /// The context for a REPL script that pushes with a `.timeout` the pre-push verify outlasts.
 pub fn repl_hint(code: &str) -> Option<String> {
@@ -375,7 +389,7 @@ const SYSTEMD_RUN_VALUES: &[&str] = &[
 /// Whether systemd-run's options set a CPU quota on what it runs, and the command it runs. An
 /// option's value, such as a `--description`, sets nothing.
 fn scoped(args: &[String]) -> (bool, &[String]) {
-    let quota = |value: &str| value.starts_with("CPUQuota=");
+    let quota = |value: &str| value.strip_prefix("CPUQuota=").is_some_and(caps);
     let mut capped = false;
     let mut at = 0;
     while let Some(arg) = args.get(at) {
@@ -400,6 +414,15 @@ fn scoped(args: &[String]) -> (bool, &[String]) {
         };
     }
     (capped, &args[at.min(args.len())..])
+}
+
+/// Whether a `CPUQuota=` value caps the CPU: a percentage above zero. An empty one resets the
+/// quota, so it caps nothing.
+fn caps(value: &str) -> bool {
+    value
+        .strip_suffix('%')
+        .and_then(|share| share.parse::<f64>().ok())
+        .is_some_and(|share| share.is_finite() && share > 0.0)
 }
 
 /// A word of the line, and whether it starts its command; the operators between commands are
@@ -469,8 +492,25 @@ fn endless_loop_at(tokens: &[Token<'_>]) -> bool {
     }
 }
 
+/// Whether the parentheses in `tokens` pair up, as those of `((i += (1 + 2)))` do inside its
+/// outer two.
+fn balanced(tokens: &[Token<'_>]) -> bool {
+    let mut depth = 0usize;
+    for (word, _) in tokens {
+        match *word {
+            "(" => depth += 1,
+            ")" => match depth.checked_sub(1) {
+                Some(less) => depth = less,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
 /// What follows one command of a loop body that does no more than spin, with its `;`: `:`,
-/// `true`, `let …` or `((…))`.
+/// `true`, `let …` or `((…))`, whose arithmetic may group with parentheses of its own.
 fn idle_step<'t, 'a>(body: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> {
     let end = body.iter().position(|(word, _)| *word == ";")?;
     let (command, rest) = (&body[..end], &body[end + 1..]);
@@ -478,7 +518,7 @@ fn idle_step<'t, 'a>(body: &'t [Token<'a>]) -> Option<&'t [Token<'a>]> {
         [(":" | "true", _)] => true,
         [("let", _), args @ ..] => !args.is_empty(),
         [("(", _), ("(", _), inner @ .., (")", _), (")", _)] => {
-            !inner.is_empty() && inner.iter().all(|(word, _)| !matches!(*word, "(" | ")"))
+            !inner.is_empty() && balanced(inner)
         }
         _ => false,
     };

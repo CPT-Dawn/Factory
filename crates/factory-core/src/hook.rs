@@ -29,8 +29,9 @@ pub enum PreTool {
     Hint(String),
     /// The call commits or pushes: the caller checks what each adds, the staged diff of a commit
     /// with [`private_address`] and the commits a push sends with [`pushed_address`], and
-    /// blocks the call if one leaks.
-    Check(Vec<GitAction>),
+    /// blocks the call if one leaks. The line beside it is context for the model when the call
+    /// goes through, as [`PreTool::Hint`]'s is.
+    Check(Vec<GitAction>, Option<String>),
 }
 
 /// A commit or push in a command, and what to check for it.
@@ -114,9 +115,16 @@ pub fn pre_tool(input: &Value, escape: bool) -> PreTool {
             if let Some(reason) = guard::shell_trap(command) {
                 return PreTool::Block(reason);
             }
+            let timeout = params
+                .and_then(|p| p.get("timeout"))
+                .and_then(Value::as_u64);
+            let background = params
+                .and_then(|p| p.get("run_in_background"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             match git_actions(command) {
                 actions if actions.is_empty() => PreTool::Allow,
-                actions => PreTool::Check(actions),
+                actions => PreTool::Check(actions, guard::bash_hint(command, timeout, background)),
             }
         }
         Some("REPL") => {
