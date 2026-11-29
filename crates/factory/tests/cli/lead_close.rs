@@ -460,6 +460,20 @@ fn a_branch_deleted_on_origin_and_here_is_listed_though_origin_cannot_be_asked_s
 }
 
 #[test]
+fn a_workspace_herdr_lists_without_its_worktree_is_not_counted_gone() {
+    let world = World::merged();
+    world.finish_and_kill(At::Close, false);
+    world.herdr.drop_workspace("w1");
+    world.herdr.workspace("w1", "repo");
+    world.switch_closing_off();
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end.get("closed"), None, "{end}");
+    assert_eq!(world.herdr.listed_workspace_ids(), ["w1"]);
+}
+
+#[test]
 fn nothing_is_removed_unless_it_can_be_kept_as_about_to_be() {
     let world = World::merged();
     let ledger = world.sandbox.ledger();
@@ -496,11 +510,11 @@ fn a_branch_merged_only_into_the_local_base_keeps_a_lead_cut_from_origins() {
 }
 
 #[test]
-fn a_listing_of_pull_requests_as_long_as_its_limit_keeps_everything() {
+fn a_listing_of_pull_requests_longer_than_its_limit_keeps_everything() {
     let world = World::new();
     let head = world.work("b.txt");
     // An open one may be among those left out.
-    world.pulls(&[("MERGED", "main", head.as_str()); 100]);
+    world.pulls(&[("MERGED", "main", head.as_str()); 101]);
 
     let end = world.finish();
 
@@ -509,10 +523,10 @@ fn a_listing_of_pull_requests_as_long_as_its_limit_keeps_everything() {
 }
 
 #[test]
-fn a_listing_of_pull_requests_short_of_its_limit_is_whole() {
+fn a_listing_of_pull_requests_as_long_as_its_limit_is_whole() {
     let world = World::new();
     let head = world.work("b.txt");
-    world.pulls(&[("MERGED", "main", head.as_str()); 99]);
+    world.pulls(&[("MERGED", "main", head.as_str()); 100]);
 
     let end = world.finish();
 
@@ -643,7 +657,7 @@ fn the_pull_requests_asked_for_are_the_ones_from_the_leads_branch() {
         "--state",
         "all",
         "--limit",
-        "100",
+        "101",
         "--json",
         "state,baseRefName,headRefOid,isCrossRepository",
     ];

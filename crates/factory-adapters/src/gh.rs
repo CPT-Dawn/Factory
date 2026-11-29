@@ -109,7 +109,8 @@ impl Issues for FakeIssues {
     }
 }
 
-/// The most pull requests of one branch asked for.
+/// The most pull requests of one branch that are taken as the whole listing: one more than that
+/// is asked for, so that exactly this many are known to be all of them.
 const PULLS_LIMIT: usize = 100;
 
 /// The pull requests a branch is the head of, as closing a lead asks for them.
@@ -123,7 +124,7 @@ impl BranchPulls for Gh {
     fn branch_pulls(&self, branch: &str, cwd: &Path) -> Result<Vec<BranchPull>, GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(["pr", "list", "--head", branch, "--state", "all"])
-            .args(["--limit", &PULLS_LIMIT.to_string(), "--json"])
+            .args(["--limit", &(PULLS_LIMIT + 1).to_string(), "--json"])
             .arg("state,baseRefName,headRefOid,isCrossRepository")
             .current_dir(cwd)
             .stdin(Stdio::null())
@@ -137,7 +138,7 @@ impl BranchPulls for Gh {
         let listed =
             serde_json::from_slice::<Vec<Value>>(&output.stdout).map_err(|_| unreadable())?;
         // A full listing may have left some out, an open one among them.
-        if listed.len() >= PULLS_LIMIT {
+        if listed.len() > PULLS_LIMIT {
             return Err(GhError(format!(
                 "gh pr list filled its limit of {PULLS_LIMIT}: some may be left out"
             )));

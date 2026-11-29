@@ -63,8 +63,9 @@ impl fmt::Display for Kept {
 
 /// Whether every commit of the lead's branch, here and on `origin`, is merged into its base: in
 /// a ref that counts as the base, or in the head of a pull request merged into the base's branch.
-/// A base named as a remote-tracking ref (`origin/main`) counts as that ref alone; any other
-/// name counts as the branch here and on `origin`. `holds(rev, commit)` says whether the history
+/// A base named as a remote-tracking ref (`origin/main`) counts as that ref alone, one named as a
+/// local ref (`refs/heads/main`) as that alone; a bare name counts as the branch here and on
+/// `origin`. `holds(rev, commit)` says whether the history
 /// of `rev` has `commit`; one that can't tell says no. An open pull request from the branch keeps
 /// it whatever git says.
 pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result<(), Kept> {
@@ -115,6 +116,8 @@ fn base_refs(base: &str) -> Vec<String> {
     let on_origin = format!("refs/remotes/origin/{branch}");
     if ON_ORIGIN.iter().any(|prefix| base.starts_with(prefix)) {
         vec![on_origin]
+    } else if base.starts_with("refs/heads/") {
+        vec![format!("refs/heads/{branch}")]
     } else {
         vec![format!("refs/heads/{branch}"), on_origin]
     }

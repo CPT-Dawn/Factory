@@ -147,7 +147,8 @@ fn which_refs_count_as_the_base_follows_how_it_was_named() {
     // Each base, and whether a tip only the local ref, then only origin's, holds is merged.
     for (base, local_counts, origin_counts) in [
         ("main", true, true),
-        ("refs/heads/main", true, true),
+        // Named as the branch here: the branch here alone.
+        ("refs/heads/main", true, false),
         ("origin/main", false, true),
         ("refs/remotes/origin/main", false, true),
     ] {

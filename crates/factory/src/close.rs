@@ -117,9 +117,11 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
     } = *progress;
     let mut closed = seen;
     if intended.workspace && !seen.workspace {
-        closed.workspace = workspaces_on(herdr, &checkout.worktree)
-            .await
-            .is_ok_and(|on| !on.contains(&checkout.workspace));
+        // Asked by its id: one herdr lists without a worktree is still open.
+        closed.workspace = herdr.workspaces().await.is_ok_and(|open| {
+            open.iter()
+                .all(|workspace| workspace.workspace_id != checkout.workspace)
+        });
     }
     let checkout = checkout.clone();
     let asked = tokio::task::spawn_blocking(move || {
