@@ -336,6 +336,40 @@ fn a_finished_lead_whose_pull_request_merged_closes_itself() {
 }
 
 #[test]
+fn a_close_leaves_the_transcript_and_the_stats_as_they_were() {
+    let world = World::merged();
+    // Claude keeps the lead's transcript under its projects folder, named for the worktree.
+    let projects = world.sandbox.path("home/.claude/projects");
+    let folder = world
+        .worktree
+        .display()
+        .to_string()
+        .replace(['/', '.'], "-");
+    let transcript = projects.join(folder).join("session.jsonl");
+    fs::create_dir_all(transcript.parent().expect("a folder")).expect("create the projects folder");
+    fs::write(&transcript, "{\"type\":\"user\"}\n").expect("write the transcript");
+    let before = world.sandbox.ledger_lines();
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert_eq!(
+        fs::read_to_string(&transcript).expect("the transcript stays"),
+        "{\"type\":\"user\"}\n"
+    );
+    let after = world.sandbox.ledger_lines();
+    assert_eq!(
+        after[..before.len()],
+        before[..],
+        "the ledger was rewritten"
+    );
+    assert_eq!(
+        fs::read_to_string(world.report()).expect("the report stays"),
+        "done\n"
+    );
+}
+
+#[test]
 fn each_removal_is_one_git_refuses_once_what_was_judged_has_changed() {
     let world = World::new();
     let head = world.work("b.txt");
