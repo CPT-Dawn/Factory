@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use factory_core::ci::{CheckRun, PullRequest, Watched, WorkflowRun};
+use factory_core::close::{BranchPull, PullState};
 use factory_core::fleet::{Job, Runner, RunnerState};
 use factory_core::timestamp::Timestamp;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -105,6 +106,81 @@ impl Issues for FakeIssues {
             .find(|(known, _)| known == issue)
             .map(|(_, url)| url.clone())
             .ok_or_else(|| GhError(format!("no issue {issue}")))
+    }
+}
+
+/// The most pull requests of one branch that are taken as the whole listing: one more than that
+/// is asked for, so that exactly this many are known to be all of them.
+const PULLS_LIMIT: usize = 100;
+
+/// The pull requests a branch is the head of, as closing a lead asks for them.
+pub trait BranchPulls {
+    /// Every pull request, open or not, of the repository at `cwd` whose head branch is named
+    /// `branch`; an error when there may be more than were listed.
+    fn branch_pulls(&self, branch: &str, cwd: &Path) -> Result<Vec<BranchPull>, GhError>;
+}
+
+impl BranchPulls for Gh {
+    fn branch_pulls(&self, branch: &str, cwd: &Path) -> Result<Vec<BranchPull>, GhError> {
+        let mut cmd = Command::new("gh");
+        cmd.args(["pr", "list", "--head", branch, "--state", "all"])
+            .args(["--limit", &(PULLS_LIMIT + 1).to_string(), "--json"])
+            .arg("state,baseRefName,headRefOid,isCrossRepository")
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
+        if !output.status.success() {
+            return Err(failed(&output.stderr));
+        }
+        let unreadable = || GhError("gh pr list answered with unreadable JSON".to_owned());
+        let listed =
+            serde_json::from_slice::<Vec<Value>>(&output.stdout).map_err(|_| unreadable())?;
+        // A full listing may have left some out, an open one among them.
+        if listed.len() > PULLS_LIMIT {
+            return Err(GhError(format!(
+                "gh pr list filled its limit of {PULLS_LIMIT}: some may be left out"
+            )));
+        }
+        listed
+            .iter()
+            .map(|pull| branch_pull(pull).ok_or_else(unreadable))
+            .collect()
+    }
+}
+
+/// One entry of `gh pr list`; none when a field it was asked for is missing or unknown.
+fn branch_pull(pull: &Value) -> Option<BranchPull> {
+    let state = match pull["state"].as_str()? {
+        "OPEN" => PullState::Open,
+        "MERGED" => PullState::Merged,
+        "CLOSED" => PullState::Closed,
+        _ => return None,
+    };
+    Some(BranchPull {
+        state,
+        base: pull["baseRefName"].as_str()?.to_owned(),
+        head: pull["headRefOid"].as_str()?.to_owned(),
+        fork: pull["isCrossRepository"].as_bool()?,
+    })
+}
+
+/// A repository's pull requests held in memory, for tests of code that closes leads.
+#[derive(Clone, Debug, Default)]
+pub struct FakeBranchPulls {
+    /// Each head branch and a pull request of it.
+    pub pulls: Vec<(String, BranchPull)>,
+}
+
+impl BranchPulls for FakeBranchPulls {
+    fn branch_pulls(&self, branch: &str, _cwd: &Path) -> Result<Vec<BranchPull>, GhError> {
+        Ok(self
+            .pulls
+            .iter()
+            .filter(|(head, _)| head == branch)
+            .map(|(_, pull)| pull.clone())
+            .collect())
     }
 }
 

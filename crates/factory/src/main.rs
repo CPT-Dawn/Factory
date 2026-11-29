@@ -8,6 +8,7 @@ mod claude;
 mod cli;
 mod client;
 mod clock;
+mod close;
 mod codex;
 mod config;
 mod cutover;

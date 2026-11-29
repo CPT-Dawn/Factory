@@ -11,13 +11,14 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use super::{DEADLINE, Sandbox};
+use super::{DEADLINE, Sandbox, run};
 
 /// The protocol herdr 0.9.5 speaks, and the one the fake speaks unless told otherwise.
 pub const PROTOCOL: u32 = 22;
@@ -52,6 +53,11 @@ struct State {
     launches: HashMap<String, Launch>,
     /// Whether the next agent started stops at the folder-trust dialog.
     block_next_start: bool,
+    /// Where `worktree.create` cuts real git worktrees, and the HOME its git runs with; none
+    /// answers with a path nothing is at.
+    worktrees: Option<(PathBuf, PathBuf)>,
+    /// What becomes of the next `workspace.close` in place of an answer.
+    cut_off: Option<(bool, Box<dyn FnOnce() + Send>)>,
 }
 
 /// An agent `agent.start` answered for before it is ready: herdr says `launch_pending` until
@@ -94,6 +100,38 @@ impl FakeHerdr {
             }
         });
         FakeHerdr { socket, shared }
+    }
+
+    /// Makes `worktree.create` cut a real git worktree, on its new branch, at
+    /// `<sandbox>/worktrees/<repo>/<label>`.
+    pub fn real_worktrees(&self, sandbox: &Sandbox) {
+        self.shared.lock().worktrees = Some((sandbox.path("worktrees"), sandbox.path("home")));
+    }
+
+    /// The ids of the workspaces herdr lists, asked as any client of its socket asks.
+    pub fn listed_workspace_ids(&self) -> Vec<String> {
+        let mut stream = UnixStream::connect(&self.socket).expect("connect to the fake herdr");
+        stream
+            .set_read_timeout(Some(DEADLINE))
+            .expect("set a deadline on the fake herdr's answer");
+        writeln!(
+            stream,
+            "{}",
+            json!({"id": "test", "method": "workspace.list", "params": {}})
+        )
+        .expect("ask the fake herdr for its workspaces");
+        let mut answer = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut answer)
+            .expect("read the fake herdr's answer");
+        let answer: Value = serde_json::from_str(&answer).expect("an answer in JSON");
+        let workspaces = answer["result"]["workspaces"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no workspace list in {answer}"));
+        workspaces
+            .iter()
+            .filter_map(|workspace| workspace["workspace_id"].as_str().map(str::to_owned))
+            .collect()
     }
 
     /// The socket the fake listens on.
@@ -261,6 +299,26 @@ impl FakeHerdr {
         tell(&mut state, &event, |sub| sub["type"] == "pane.closed");
     }
 
+    /// Leaves the next `workspace.close` unanswered and runs `then` instead, once the workspace is
+    /// gone if `closes`, and with it still there if not.
+    pub fn cut_off_close(&self, closes: bool, then: impl FnOnce() + Send + 'static) {
+        self.shared.lock().cut_off = Some((closes, Box::new(then)));
+    }
+
+    /// Opens a workspace `id` on the worktree at `checkout`, as someone at herdr would.
+    pub fn workspace_on(&self, id: &str, checkout: &Path) {
+        self.shared.lock().workspaces.push(json!({
+            "workspace_id": id,
+            "label": id,
+            "worktree": {"repo_name": "repo", "checkout_path": checkout},
+        }));
+    }
+
+    /// Closes the workspace `id` as someone at herdr would.
+    pub fn drop_workspace(&self, id: &str) {
+        workspace_closed(&mut self.shared.lock(), &json!({"workspace_id": id}));
+    }
+
     /// Hangs up on every subscriber, as a herdr that stops does.
     pub fn hang_up(&self) {
         for subscriber in self.shared.lock().subscribers.drain(..) {
@@ -386,6 +444,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
     let mut state = shared.lock();
     state.requests.push(request.clone());
     let id = request["id"].clone();
+    let mut cut = None;
     let method = request["method"].as_str().unwrap_or_default();
     let refused = state.refusals.get_mut(method).and_then(VecDeque::pop_front);
     if let Some((code, message)) = refused {
@@ -407,12 +466,30 @@ fn serve(shared: &Shared, stream: UnixStream) {
     {
         set_status(&mut state, &pane, &status, false);
     }
+    // git runs the checkout's hooks, which take what they take: not under the state's lock.
+    if method == "worktree.create"
+        && let Some((root, home)) = state.worktrees.clone()
+    {
+        drop(state);
+        cut = Some(cut_worktree(&root, &home, &request["params"]));
+        state = shared.lock();
+    }
+    if method == "workspace.close"
+        && let Some((closes, then)) = state.cut_off.take()
+    {
+        if closes {
+            workspace_closed(&mut state, &request["params"]);
+        }
+        then();
+        return;
+    }
     let result = match method {
         "ping" => json!({"type": "pong", "version": "0.9.5", "protocol": state.protocol}),
         "agent.list" => json!({"type": "agent_list", "agents": state.agents}),
         "workspace.list" => json!({"type": "workspace_list", "workspaces": state.workspaces}),
         "pane.read" => read(&state, &request["params"]),
-        "worktree.create" => worktree_created(&mut state, &request["params"]),
+        "worktree.create" => worktree_created(&mut state, &request["params"], cut),
+        "workspace.close" => workspace_closed(&mut state, &request["params"]),
         "agent.start" => agent_started(&mut state, &request["params"]),
         "agent.read" => agent_read(&state, &request["params"]),
         "agent.prompt" => agent_prompted(&mut state, &request["params"]),
@@ -501,14 +578,11 @@ fn read(state: &State, params: &Value) -> Value {
 
 /// `worktree.create`: a workspace numbered after the ones there are, on a worktree
 /// `/worktrees/<repo>/<label>` of the repo at `cwd`, whose one pane is `<workspace>:p1`.
-fn worktree_created(state: &mut State, params: &Value) -> Value {
-    let label = params["label"].as_str().unwrap_or("worktree");
-    let repo = Path::new(params["cwd"].as_str().unwrap_or_default())
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+fn worktree_created(state: &mut State, params: &Value, cut: Option<String>) -> Value {
+    let (repo, label) = named(params);
     let workspace = format!("w{}", state.workspaces.len() + 1);
     let pane = format!("{workspace}:p1");
-    let path = format!("/worktrees/{repo}/{label}");
+    let path = cut.unwrap_or_else(|| format!("/worktrees/{repo}/{label}"));
     state.workspaces.push(json!({
         "workspace_id": workspace,
         "label": label,
@@ -526,6 +600,54 @@ fn worktree_created(state: &mut State, params: &Value) -> Value {
         "root_pane": {"pane_id": pane, "workspace_id": workspace},
         "worktree": {"path": path, "label": label, "branch": params["branch"]},
     })
+}
+
+/// The repo and label a `worktree.create` names.
+fn named(params: &Value) -> (String, &str) {
+    let repo = Path::new(params["cwd"].as_str().unwrap_or_default())
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    (repo, params["label"].as_str().unwrap_or("worktree"))
+}
+
+/// `git worktree add`, as herdr runs it for `worktree.create`.
+fn cut_worktree(root: &Path, home: &Path, params: &Value) -> String {
+    let (repo, label) = named(params);
+    let path = root.join(repo).join(label).display().to_string();
+    let param = |key: &str| params[key].as_str().unwrap_or_default().to_owned();
+    let mut git = Command::new("git");
+    git.env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .current_dir(param("cwd"))
+        .stdin(Stdio::null())
+        .args(["worktree", "add", "--quiet", "-b", &param("branch"), &path])
+        .arg(param("base"));
+    // In a process group of its own, which is killed whole if it outlives the deadline.
+    let made = run(git);
+    assert_eq!(made.code, 0, "git worktree add: {made:?}");
+    path
+}
+
+/// `workspace.close`: the workspace and the agents in its panes go, and whoever watches panes go
+/// hears of each.
+fn workspace_closed(state: &mut State, params: &Value) -> Value {
+    let id = params["workspace_id"].clone();
+    state
+        .workspaces
+        .retain(|workspace| workspace["workspace_id"] != id);
+    let (gone, stay): (Vec<Value>, Vec<Value>) = std::mem::take(&mut state.agents)
+        .into_iter()
+        .partition(|agent| agent["workspace_id"] == id);
+    state.agents = stay;
+    for agent in gone {
+        let event = json!({
+            "event": "pane.closed",
+            "data": {"type": "pane_closed", "pane_id": agent["pane_id"], "workspace_id": id},
+        });
+        tell(state, &event, |sub| sub["type"] == "pane.closed");
+    }
+    json!({"type": "ok"})
 }
 
 /// `agent.start`: an agent named as asked in the pane asked for, still coming up. herdr answers

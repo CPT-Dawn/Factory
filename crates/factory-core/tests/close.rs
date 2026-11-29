@@ -1,0 +1,247 @@
+//! What a finished lead's branch must show before the lead is closed.
+
+use factory_core::close::{
+    BranchPull, Closed, Evidence, Kept, PullState, Standing, base_branch, branch_standing, merged,
+};
+
+const START: &str = "start";
+const TIP: &str = "tip";
+
+fn pull(state: PullState, base: &str, head: &str) -> BranchPull {
+    BranchPull {
+        state,
+        base: base.to_owned(),
+        head: head.to_owned(),
+        fork: false,
+    }
+}
+
+/// The verdict on a lead's branch cut from `main` at `start`, with `local` and `remote` its
+/// tips, `pulls` its pull requests, and `holds` the (rev, commit) pairs where rev has commit.
+fn verdict(
+    local: Option<&str>,
+    remote: Option<&str>,
+    pulls: &[BranchPull],
+    holds: &[(&str, &str)],
+) -> Result<(), Kept> {
+    verdict_from("main", local, remote, pulls, holds)
+}
+
+/// As [`verdict`], with the spawn's base named `base`.
+fn verdict_from(
+    base: &str,
+    local: Option<&str>,
+    remote: Option<&str>,
+    pulls: &[BranchPull],
+    holds: &[(&str, &str)],
+) -> Result<(), Kept> {
+    merged(
+        &Evidence {
+            base,
+            start: START,
+            local,
+            remote,
+            pulls,
+        },
+        |rev, commit| rev == commit || holds.contains(&(rev, commit)),
+    )
+}
+
+#[test]
+fn a_branch_a_merge_target_holds_is_merged() {
+    for target in ["refs/heads/main", "refs/remotes/origin/main"] {
+        for remote in [None, Some(TIP)] {
+            assert_eq!(
+                verdict(Some(TIP), remote, &[], &[(target, TIP)]),
+                Ok(()),
+                "{target} {remote:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_branch_whose_pull_request_into_the_base_merged_is_merged() {
+    let squashed = [pull(PullState::Merged, "main", TIP)];
+    assert_eq!(verdict(Some(TIP), Some(TIP), &squashed, &[]), Ok(()));
+    // The branch trails the head that merged: all it has went in.
+    let ahead = [pull(PullState::Merged, "main", "head")];
+    assert_eq!(verdict(Some(TIP), None, &ahead, &[("head", TIP)]), Ok(()));
+}
+
+#[test]
+fn an_open_pull_request_keeps_even_a_merged_branch() {
+    let pulls = [
+        pull(PullState::Merged, "main", TIP),
+        pull(PullState::Open, "release", TIP),
+    ];
+    assert_eq!(
+        verdict(Some(TIP), Some(TIP), &pulls, &[("refs/heads/main", TIP)]),
+        Err(Kept::OpenPull)
+    );
+}
+
+#[test]
+fn a_branch_nothing_merged_holds_is_kept() {
+    let elsewhere = pull(PullState::Merged, "release", TIP);
+    let closed = pull(PullState::Closed, "main", TIP);
+    let fork = BranchPull {
+        fork: true,
+        ..pull(PullState::Merged, "main", TIP)
+    };
+    let older = pull(PullState::Merged, "main", "older");
+    for pulls in [
+        vec![],
+        vec![elsewhere],
+        vec![closed],
+        vec![fork],
+        vec![older],
+    ] {
+        assert_eq!(
+            verdict(Some(TIP), None, &pulls, &[]),
+            Err(Kept::Unmerged),
+            "{pulls:?}"
+        );
+    }
+}
+
+#[test]
+fn commits_on_origin_beyond_what_merged_keep_the_branch() {
+    let pulls = [pull(PullState::Merged, "main", TIP)];
+    assert_eq!(
+        verdict(Some(TIP), Some("more"), &pulls, &[]),
+        Err(Kept::Unmerged)
+    );
+}
+
+#[test]
+fn a_branch_with_no_commit_of_its_own_is_kept() {
+    assert_eq!(
+        verdict(Some(START), None, &[], &[("refs/heads/main", START)]),
+        Err(Kept::NoCommits)
+    );
+}
+
+#[test]
+fn a_branch_that_is_not_there_is_kept() {
+    let pulls = [pull(PullState::Merged, "main", TIP)];
+    assert_eq!(verdict(None, Some(TIP), &pulls, &[]), Err(Kept::NoBranch));
+}
+
+#[test]
+fn the_base_is_read_as_the_branch_it_names() {
+    for base in [
+        "main",
+        "origin/main",
+        "refs/heads/main",
+        "refs/remotes/origin/main",
+    ] {
+        assert_eq!(base_branch(base), "main", "{base}");
+    }
+    assert_eq!(base_branch("factory/pay"), "factory/pay");
+}
+
+#[test]
+fn which_refs_count_as_the_base_follows_how_it_was_named() {
+    let (here, there) = ("refs/heads/main", "refs/remotes/origin/main");
+    // Each base, and whether a tip only the local ref, then only origin's, holds is merged.
+    for (base, local_counts, origin_counts) in [
+        ("main", true, true),
+        // Named as the branch here: the branch here alone.
+        ("refs/heads/main", true, false),
+        ("origin/main", false, true),
+        ("refs/remotes/origin/main", false, true),
+    ] {
+        for (target, counts) in [(here, local_counts), (there, origin_counts)] {
+            let expected = if counts { Ok(()) } else { Err(Kept::Unmerged) };
+            assert_eq!(
+                verdict_from(base, Some(TIP), None, &[], &[(target, TIP)]),
+                expected,
+                "{base} held by {target}"
+            );
+        }
+        // A pull request merged into the branch counts however the base was named.
+        let merged = [pull(PullState::Merged, "main", TIP)];
+        assert_eq!(
+            verdict_from(base, Some(TIP), None, &merged, &[]),
+            Ok(()),
+            "{base}"
+        );
+    }
+}
+
+#[test]
+fn a_kept_list_reads_back_as_what_it_lists() {
+    for bits in 0..16 {
+        let closed = Closed {
+            workspace: bits & 1 != 0,
+            worktree: bits & 2 != 0,
+            branch: bits & 4 != 0,
+            origin: bits & 8 != 0,
+        };
+        let list = closed.keep_list().unwrap_or_default();
+        assert_eq!(Closed::parse(&list), closed, "{list}");
+    }
+}
+
+#[test]
+fn what_was_closed_is_listed_in_order_and_nothing_is_no_list() {
+    assert_eq!(Closed::default().list(), None);
+    let all = Closed {
+        workspace: true,
+        worktree: true,
+        branch: true,
+        origin: false,
+    };
+    assert_eq!(all.list().as_deref(), Some("workspace,worktree,branch"));
+    let one = Closed {
+        workspace: true,
+        ..Closed::default()
+    };
+    assert_eq!(one.list().as_deref(), Some("workspace"));
+}
+
+#[test]
+fn that_origin_dropped_the_branch_is_kept_but_never_listed_as_closed() {
+    let dropped = Closed {
+        origin: true,
+        ..Closed::default()
+    };
+    assert_eq!(dropped.list(), None);
+    assert_eq!(dropped.keep_list().as_deref(), Some("origin"));
+    let more = Closed {
+        workspace: true,
+        origin: true,
+        branch: true,
+        ..Closed::default()
+    };
+    assert_eq!(more.list().as_deref(), Some("workspace,branch"));
+    assert_eq!(more.keep_list().as_deref(), Some("workspace,origin,branch"));
+}
+
+#[test]
+fn a_branch_is_gone_when_nothing_is_left_that_has_it_and_unknown_when_that_cannot_be_told() {
+    // (here, origin already dropped it, origin has it) -> standing; none: could not be asked.
+    let cases = [
+        (Some(true), false, Some(false), Standing::Here),
+        (Some(true), true, None, Standing::Here),
+        (Some(false), false, Some(true), Standing::Here),
+        // Someone made the branch again on origin since: it is there.
+        (Some(false), true, Some(true), Standing::Here),
+        (Some(false), false, Some(false), Standing::Gone),
+        // Dropped on origin, as kept before the local ref went, and it cannot be asked now.
+        (Some(false), true, None, Standing::Gone),
+        (Some(false), true, Some(false), Standing::Gone),
+        (Some(false), false, None, Standing::Unknown),
+        // Not known to be gone here: not pending either.
+        (None, false, Some(false), Standing::Here),
+        (None, true, None, Standing::Here),
+    ];
+    for (here, dropped, on_origin, standing) in cases {
+        assert_eq!(
+            branch_standing(here, dropped, on_origin),
+            standing,
+            "{here:?} {dropped} {on_origin:?}"
+        );
+    }
+}

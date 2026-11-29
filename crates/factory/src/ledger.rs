@@ -22,7 +22,8 @@ fn named(event: &Fields, field: &str, want: &str) -> bool {
 }
 
 /// Where a lead stands in the ledger: how many starts it has, and whether the latest of its
-/// starts and ends is a start. A lead with no events owes nothing, since an end without a start
+/// starts and ends is a start, and whether the latest event of its starts, ends and settlements
+/// is an end, and whether that end left its branch pending. A lead with no events owes nothing, since an end without a start
 /// reads as a lead that never began. A start with `outcome=error` began no lead, so it is no
 /// start here: counting it would leave the lead it shares a slug with owing an end it already
 /// has, or a run its settlement no longer matches.
@@ -30,6 +31,10 @@ fn named(event: &Fields, field: &str, want: &str) -> bool {
 pub struct Standing {
     pub starts: usize,
     pub owes: bool,
+    /// Whether the latest of its starts, ends and settlements is an end.
+    pub last_is_end: bool,
+    /// Whether that end says `pending=branch`.
+    pub pended: bool,
 }
 
 fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Standing> {
@@ -39,6 +44,8 @@ fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Sta
             return Ok(Standing {
                 starts: 0,
                 owes: false,
+                last_is_end: false,
+                pended: false,
             });
         }
         Err(e) => return Err(e),
@@ -46,6 +53,8 @@ fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Sta
     let mut standing = Standing {
         starts: 0,
         owes: false,
+        last_is_end: false,
+        pended: false,
     };
     for event in text
         .lines()
@@ -61,8 +70,18 @@ fn standing_in(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Sta
             Some("lead-start") if !named(event, "outcome", "error") => {
                 standing.starts += 1;
                 standing.owes = true;
+                standing.last_is_end = false;
+                standing.pended = false;
             }
-            Some("lead-end") => standing.owes = false,
+            Some("lead-end") => {
+                standing.owes = false;
+                standing.last_is_end = true;
+                standing.pended = named(event, "pending", "branch");
+            }
+            Some("lead-settled") => {
+                standing.last_is_end = false;
+                standing.pended = false;
+            }
             _ => {}
         }
     }
@@ -149,7 +168,45 @@ impl Ledger {
     /// `run`th, unless the ledger already holds an end for it, whoever wrote it, or the lead has
     /// been started again since. The check, the write and `settled`, called once the run has its
     /// end, share the lock every append takes, so an event logged in between cannot slip past.
+    /// `settled` is handed where the run stands once it has its end: the end that was kept, which
+    /// is not `event` when the ledger already held one.
     pub fn append_end(
+        &self,
+        repo: &str,
+        slug: &str,
+        run: usize,
+        event: &Event,
+        settled: impl FnOnce(Standing),
+    ) -> io::Result<()> {
+        let mut file = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let standing = standing_in(&self.path, repo, slug)?;
+        if standing.starts != run {
+            return Ok(());
+        }
+        let kept = if standing.owes {
+            let landed = write_line(&mut file, &self.path, event)?;
+            Standing {
+                owes: false,
+                last_is_end: true,
+                pended: named(&landed, "pending", "branch"),
+                ..standing
+            }
+        } else {
+            standing
+        };
+        settled(kept);
+        Ok(())
+    }
+
+    /// Appends the `lead-settled` of the lead `slug` of `repo`, for the end of the run whose
+    /// start was the `run`th, unless the lead has been started again since, which leaves it
+    /// alone, or the ledger already holds one for that end. The check, the write and `settled`,
+    /// called once the end is settled, share the lock every append takes, so a daemon that stops
+    /// between the write and `settled` writes nothing twice.
+    pub fn append_settled(
         &self,
         repo: &str,
         slug: &str,
@@ -165,7 +222,7 @@ impl Ledger {
         if standing.starts != run {
             return Ok(());
         }
-        if standing.owes {
+        if standing.last_is_end {
             write_line(&mut file, &self.path, event)?;
         }
         settled();

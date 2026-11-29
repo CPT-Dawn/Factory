@@ -244,15 +244,7 @@ impl Sandbox {
 
     /// Runs git in `dir` as the sandbox's committer, failing the test when it fails.
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {
-        let mut cmd = self.command(
-            "git",
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-            ],
-        );
+        let mut cmd = self.command("git", &COMMITTER);
         cmd.args(args).current_dir(dir);
         let out = run(cmd);
         assert_eq!(out.code, 0, "git {args:?}: {out:?}");
@@ -311,6 +303,14 @@ impl Run {
     }
 }
 
+/// The options that make git commit as the sandbox's committer; no value holds a space.
+pub const COMMITTER: [&str; 4] = [
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+];
+
 /// Runs `cmd` to completion, failing the test when it outlives [`DEADLINE`].
 pub fn run(cmd: Command) -> Run {
     finish(spawn(cmd))
@@ -355,19 +355,21 @@ pub fn stop_daemon(sandbox: &Sandbox) {
         .parse()
         .expect("a pid");
     kill_group(pid, Signal::TERM);
-    // A zombie leader can outlast its other threads, which still hold the socket and the lock:
-    // the daemon is gone once the leader is all that is left of it.
-    let gone = world::poll_until(|| {
-        let threads = fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count);
-        fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
-            threads <= 1
-                && stat
-                    .rsplit(')')
-                    .next()
-                    .is_some_and(|s| s.trim_start().starts_with('Z'))
-        })
-    });
+    let gone = world::poll_until(|| daemon_gone(pid));
     assert!(gone, "daemon {pid} outlived its TERM");
+}
+
+/// Whether the daemon `pid` is gone. A zombie leader can outlast its other threads, which still
+/// hold the socket and the lock: it is gone once the leader is all that is left of it.
+pub fn daemon_gone(pid: u32) -> bool {
+    let threads = fs::read_dir(format!("/proc/{pid}/task")).map_or(0, Iterator::count);
+    fs::read_to_string(format!("/proc/{pid}/stat")).map_or(true, |stat| {
+        threads <= 1
+            && stat
+                .rsplit(')')
+                .next()
+                .is_some_and(|s| s.trim_start().starts_with('Z'))
+    })
 }
 
 /// Freezes a child [`spawn`] started (SIGSTOP to its process group), so it cannot notice a
