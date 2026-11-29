@@ -105,8 +105,8 @@ struct Inherited {
     repo: String,
     report: PathBuf,
     checkout: Option<Checkout>,
-    /// What an earlier daemon had closed of it.
-    closed: Closed,
+    /// The parts of it an earlier daemon set out to remove.
+    closing: Closed,
 }
 
 impl Inherited {
@@ -123,7 +123,8 @@ impl Inherited {
             report: self.report.clone(),
             run,
             checkout: self.checkout.clone(),
-            closed: self.closed,
+            closing: self.closing,
+            closed: Closed::default(),
         }
     }
 }
@@ -136,7 +137,9 @@ struct Unfinished {
     run: usize,
     /// What closing it would remove, once it finishes; none once that has been tried.
     checkout: Option<Checkout>,
-    /// What of it has been closed, for its end to say.
+    /// The parts of it an earlier daemon set out to remove.
+    closing: Closed,
+    /// What of it went, for its end to say.
     closed: Closed,
 }
 
@@ -190,7 +193,7 @@ impl<H: HerdrApi> Leads<H> {
             repo,
             report,
             checkout,
-            closed,
+            closing,
         } in running
         {
             let lead = Inherited {
@@ -198,7 +201,7 @@ impl<H: HerdrApi> Leads<H> {
                 report: PathBuf::from(report),
                 // One that can't be read is a lead that is never closed.
                 checkout: checkout.and_then(|kept| serde_json::from_str(&kept).ok()),
-                closed: closed.map_or_else(Closed::default, |kept| Closed::parse(&kept)),
+                closing: closing.map_or_else(Closed::default, |kept| Closed::parse(&kept)),
             };
             match lead.standing(&ledger, &name) {
                 Ok(Some(owed)) => {
@@ -471,6 +474,7 @@ impl<H: HerdrApi> Leads<H> {
                 report: report.clone(),
                 run,
                 checkout,
+                closing: Closed::default(),
                 closed: Closed::default(),
             },
         );
@@ -568,10 +572,12 @@ impl<H: HerdrApi> Leads<H> {
                 .collect()
         };
         for (name, mut lead, how) in done {
+            // One an earlier daemon had begun to close is asked after however it ends.
+            let to_close = how == "finished" || lead.closing != Closed::default();
             match lead.checkout.take() {
                 // Closing takes git, gh and herdr a while: the other leads don't wait for it.
-                Some(checkout) if how == "finished" => {
-                    tokio::spawn(Arc::clone(self).close_then_end(name, lead, checkout));
+                Some(checkout) if to_close => {
+                    tokio::spawn(Arc::clone(self).close_then_end(name, lead, checkout, how));
                 }
                 _ => self.end(name, lead, how),
             }
@@ -580,12 +586,14 @@ impl<H: HerdrApi> Leads<H> {
 
     /// Closes a finished lead, as far as is safe and unless `[lead] close_merged` is off, then
     /// writes its `lead-end`, which says what went. A daemon that stops in between still owes the
-    /// end, and the next one closes what is left and says all that went.
+    /// end, and the next one closes what is left and says all that went. Of a lead an earlier
+    /// daemon had begun to close that ends otherwise, nothing more is removed.
     async fn close_then_end(
         self: Arc<Self>,
         name: String,
         mut lead: Unfinished,
         checkout: Checkout,
+        how: &'static str,
     ) {
         {
             let _turn = self.closing.lock().await;
@@ -595,47 +603,39 @@ impl<H: HerdrApi> Leads<H> {
                 .standing(&lead.repo, lead::slug(&name))
                 .is_ok_and(|standing| standing.owes && standing.starts == lead.run);
             if owes {
-                match config::close_merged(&self.paths) {
-                    Ok(true) => {
-                        let record = self.record(&name, &lead);
-                        close::close(&self.herdr, &name, &checkout, &mut lead.closed, record).await;
-                    }
-                    Ok(false) => {}
-                    Err(failure) => {
+                let remove = how == "finished"
+                    && config::close_merged(&self.paths).unwrap_or_else(|failure| {
                         eprintln!("factory: kept {name} open: {}", failure.message);
-                    }
-                }
+                        false
+                    });
+                let keep = self.keeper(&name, &lead);
+                lead.closed =
+                    close::close(&self.herdr, &name, &checkout, remove, lead.closing, keep).await;
             }
         }
-        self.end(name, lead, "finished");
+        self.end(name, lead, how);
     }
 
-    /// Keeps what of this run of `name` has been closed in its row, for as long as it owes its
-    /// end. Written under the ledger's lock, so a respawn's row is left alone.
-    fn record(self: &Arc<Self>, name: &str, lead: &Unfinished) -> close::Record {
+    /// Keeps the parts of this run of `name` about to have been removed in its row, for as long as
+    /// it owes its end. Written under the ledger's lock, so a respawn's row is left alone.
+    fn keeper(self: &Arc<Self>, name: &str, lead: &Unfinished) -> close::Keep {
         let leads = Arc::clone(self);
         let (name, repo, run) = (name.to_owned(), lead.repo.clone(), lead.run);
-        Arc::new(move |closed: Closed| {
-            let Some(list) = closed.list() else {
-                return;
+        Arc::new(move |closing: Closed| {
+            let Some(list) = closing.list() else {
+                return Ok(());
             };
-            let kept = leads
+            leads
                 .ledger
                 .with_standing(&repo, lead::slug(&name), |standing| {
                     if standing.owes && standing.starts == run {
-                        leads.store().lead_closed(&name, &repo, &list)
+                        leads.store().lead_closing(&name, &repo, &list)
                     } else {
                         Ok(())
                     }
-                });
-            let failed = match kept {
-                Ok(Ok(())) => return,
-                Ok(Err(e)) => e.to_string(),
-                Err(e) => e.to_string(),
-            };
-            eprintln!(
-                "factory: cannot keep what was closed of {name}: {failed}; its end may leave it out on a restart"
-            );
+                })
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())
         })
     }
 

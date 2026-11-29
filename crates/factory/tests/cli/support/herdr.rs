@@ -56,6 +56,8 @@ struct State {
     /// Where `worktree.create` cuts real git worktrees, and the HOME its git runs with; none
     /// answers with a path nothing is at.
     worktrees: Option<(PathBuf, PathBuf)>,
+    /// What becomes of the next `workspace.close` in place of an answer.
+    cut_off: Option<(bool, Box<dyn FnOnce() + Send>)>,
 }
 
 /// An agent `agent.start` answered for before it is ready: herdr says `launch_pending` until
@@ -281,6 +283,12 @@ impl FakeHerdr {
         tell(&mut state, &event, |sub| sub["type"] == "pane.closed");
     }
 
+    /// Leaves the next `workspace.close` unanswered and runs `then` instead, once the workspace is
+    /// gone if `closes`, and with it still there if not.
+    pub fn cut_off_close(&self, closes: bool, then: impl FnOnce() + Send + 'static) {
+        self.shared.lock().cut_off = Some((closes, Box::new(then)));
+    }
+
     /// Opens a workspace `id` on the worktree at `checkout`, as someone at herdr would.
     pub fn workspace_on(&self, id: &str, checkout: &Path) {
         self.shared.lock().workspaces.push(json!({
@@ -449,6 +457,15 @@ fn serve(shared: &Shared, stream: UnixStream) {
         drop(state);
         cut = Some(cut_worktree(&root, &home, &request["params"]));
         state = shared.lock();
+    }
+    if method == "workspace.close"
+        && let Some((closes, then)) = state.cut_off.take()
+    {
+        if closes {
+            workspace_closed(&mut state, &request["params"]);
+        }
+        then();
+        return;
     }
     let result = match method {
         "ping" => json!({"type": "pong", "version": "0.9.5", "protocol": state.protocol}),

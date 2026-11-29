@@ -2,9 +2,12 @@
 //! then its branch on `origin` and here. The report, the transcript and the stats stay.
 //!
 //! Each step asks again before it removes, and git is left to refuse a removal of what has
-//! changed since: whatever can't be proven safe is kept, and why goes to the daemon's log. Each
-//! removal is recorded before the next step, so a daemon that runs this again after one that
-//! stopped halfway finishes what is left and still says all that went.
+//! changed since: whatever can't be proven safe is kept, and why goes to the daemon's log.
+//!
+//! Before it removes a part (workspace, worktree, branch) the daemon keeps that it is about to,
+//! and removes nothing it cannot keep so. A daemon that runs this again after one that stopped
+//! halfway finishes what is left, and every run ends by asking after each part kept so: what the
+//! `lead-end` lists is what this daemon saw go, and what of the rest is verifiably gone.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,37 +41,136 @@ struct Merged {
     remote: Option<String>,
 }
 
-/// Keeps what has been closed so far where a restarted daemon finds it.
-pub type Record = Arc<dyn Fn(Closed) + Send + Sync>;
+/// Keeps, where a restarted daemon finds them, the parts about to have been removed.
+pub type Keep = Arc<dyn Fn(Closed) -> Result<(), String> + Send + Sync>;
 
-/// Closes what the finished lead `name` left of `checkout`, as far as is safe, adding what goes to
-/// `closed` and handing that to `record` after each removal.
+/// How far closing a lead has come.
+#[derive(Clone)]
+struct Progress {
+    /// The parts this daemon, or an earlier one, set out to remove.
+    intended: Closed,
+    /// The parts this daemon saw go.
+    seen: Closed,
+    keep: Keep,
+}
+
+impl Progress {
+    /// Keeps that `part` is about to be removed; an error leaves it to stay.
+    fn intend(&mut self, part: impl FnOnce(&mut Closed)) -> Result<(), String> {
+        part(&mut self.intended);
+        (self.keep)(self.intended).map_err(|e| format!("cannot keep what is to be removed: {e}"))
+    }
+}
+
+/// Closes what the finished lead `name` left of `checkout`, as far as is safe, if `remove`; then
+/// says what went. `intended` is what an earlier daemon set out to remove, and `keep` is handed
+/// what is about to be, before each removal.
 pub async fn close<H: HerdrApi>(
     herdr: &H,
     name: &str,
     checkout: &Checkout,
-    closed: &mut Closed,
-    record: Record,
-) {
-    if let Err(kept) = steps(herdr, name, checkout, closed, record).await {
+    remove: bool,
+    intended: Closed,
+    keep: Keep,
+) -> Closed {
+    let mut progress = Progress {
+        intended,
+        seen: Closed::default(),
+        keep,
+    };
+    if remove && let Err(kept) = steps(herdr, name, checkout, &mut progress).await {
         eprintln!("factory: kept what is left of {name}: {kept}");
     }
+    reconcile(herdr, checkout, &progress).await
+}
+
+/// What of the lead went: each part seen to go, and each other one set out to be removed that is
+/// gone now. One that can't be asked after is not listed.
+async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progress) -> Closed {
+    let Progress { intended, seen, .. } = *progress;
+    let mut closed = seen;
+    if intended.workspace && !seen.workspace {
+        closed.workspace = workspaces_on(herdr, &checkout.worktree)
+            .await
+            .is_ok_and(|on| !on.contains(&checkout.workspace));
+    }
+    let checkout = checkout.clone();
+    let asked = tokio::task::spawn_blocking(move || {
+        let repo = GitRepo::at(&checkout.repo);
+        if intended.worktree && !seen.worktree {
+            closed.worktree = worktree_gone(&repo, &checkout.worktree);
+        }
+        if intended.branch && !seen.branch {
+            closed.branch = branch_gone(&repo, &checkout.branch);
+        }
+        closed
+    })
+    .await;
+    asked.unwrap_or(seen)
+}
+
+/// Whether the repository lists no worktree at `path` and nothing is there on disk.
+fn worktree_gone(repo: &impl Cleanup, path: &Path) -> bool {
+    let here = resolved(path);
+    repo.worktrees()
+        .is_ok_and(|listed| listed.iter().all(|worktree| worktree.path != here))
+        && path.try_exists().is_ok_and(|there| !there)
+}
+
+/// Whether `branch` is neither here nor on `origin`, where there is one.
+fn branch_gone(repo: &impl Cleanup, branch: &str) -> bool {
+    let local = repo.commit(&format!("refs/heads/{branch}"));
+    matches!(local, Ok(None))
+        && match repo.has_origin() {
+            Ok(true) => matches!(repo.remote_commit(branch), Ok(None)),
+            Ok(false) => true,
+            Err(_) => false,
+        }
+}
+
+/// `path` as git names a worktree, with symlinks resolved, though the folder itself may be gone.
+fn resolved(path: &Path) -> PathBuf {
+    let from_parent = || {
+        let parent = fs::canonicalize(path.parent()?).ok()?;
+        Some(parent.join(path.file_name()?))
+    };
+    fs::canonicalize(path)
+        .ok()
+        .or_else(from_parent)
+        .unwrap_or_else(|| path.to_owned())
+}
+
+/// The ids of the workspaces herdr has open on the worktree at `path`.
+async fn workspaces_on<H: HerdrApi>(herdr: &H, path: &Path) -> Result<Vec<String>, String> {
+    let open = herdr
+        .workspaces()
+        .await
+        .map_err(|e| format!("herdr: {e}"))?;
+    Ok(open
+        .into_iter()
+        .filter(|workspace| {
+            workspace
+                .worktree
+                .as_ref()
+                .is_some_and(|on| Path::new(&on.checkout_path) == path)
+        })
+        .map(|workspace| workspace.workspace_id)
+        .collect())
 }
 
 async fn steps<H: HerdrApi>(
     herdr: &H,
     name: &str,
     checkout: &Checkout,
-    closed: &mut Closed,
-    record: Record,
+    progress: &mut Progress,
 ) -> Result<(), String> {
     let judged = {
         let checkout = checkout.clone();
         blocking(move || judge(&GitRepo::at(&checkout.repo), &Gh, &checkout)).await?
     };
-    close_workspace(herdr, name, checkout, closed, &record).await?;
+    close_workspace(herdr, name, checkout, progress).await?;
     let checkout = checkout.clone();
-    let mut went = *closed;
+    let mut went = progress.clone();
     let (tidied, went) = tokio::task::spawn_blocking(move || {
         let tidied = tidy(
             &GitRepo::at(&checkout.repo),
@@ -76,13 +178,12 @@ async fn steps<H: HerdrApi>(
             &checkout,
             &judged,
             &mut went,
-            &record,
         );
         (tidied, went)
     })
     .await
     .map_err(|e| e.to_string())?;
-    *closed = went;
+    *progress = went;
     tidied
 }
 
@@ -144,24 +245,11 @@ async fn close_workspace<H: HerdrApi>(
     herdr: &H,
     name: &str,
     checkout: &Checkout,
-    closed: &mut Closed,
-    record: &Record,
+    progress: &mut Progress,
 ) -> Result<(), String> {
     let said = |e| format!("herdr: {e}");
     let worktree = &checkout.worktree;
-    let on_worktree: Vec<String> = herdr
-        .workspaces()
-        .await
-        .map_err(said)?
-        .into_iter()
-        .filter(|workspace| {
-            workspace
-                .worktree
-                .as_ref()
-                .is_some_and(|on| Path::new(&on.checkout_path) == worktree)
-        })
-        .map(|workspace| workspace.workspace_id)
-        .collect();
+    let on_worktree = workspaces_on(herdr, worktree).await?;
     let agents = herdr.agents().await.map_err(said)?;
     for agent in agents.iter().filter(|agent| agent.agent.is_some()) {
         let inside = on_worktree.contains(&agent.workspace_id);
@@ -180,9 +268,9 @@ async fn close_workspace<H: HerdrApi>(
         .into_iter()
         .partition(|id| *id == checkout.workspace);
     for workspace in own {
+        progress.intend(|part| part.workspace = true)?;
         herdr.close_workspace(&workspace).await.map_err(said)?;
-        closed.workspace = true;
-        record(*closed);
+        progress.seen.workspace = true;
     }
     match others.first() {
         Some(other) => Err(format!("workspace {other} is open on its worktree too")),
@@ -211,8 +299,7 @@ fn tidy(
     worktree: &impl Cleanup,
     checkout: &Checkout,
     judged: &Merged,
-    went: &mut Closed,
-    record: &Record,
+    progress: &mut Progress,
 ) -> Result<(), String> {
     let said = |e: GitError| e.to_string();
     let worktrees = repo.worktrees().map_err(said)?;
@@ -243,10 +330,10 @@ fn tidy(
         }
         // Without `--force`, git refuses a worktree changed since it was asked: the untracked
         // files, which do not keep it, go first.
+        progress.intend(|part| part.worktree = true)?;
         worktree.clean_untracked().map_err(said)?;
         repo.remove_checkout(here).map_err(said)?;
-        went.worktree = true;
-        record(*went);
+        progress.seen.worktree = true;
     }
     let name = format!("refs/heads/{}", checkout.branch);
     if repo.commit(&name).map_err(said)?.as_ref() != Some(&judged.local) {
@@ -259,6 +346,7 @@ fn tidy(
         if judged.remote.as_ref() != Some(&commit) {
             return Err("its branch on origin moved while it was being closed".to_owned());
         }
+        progress.intend(|part| part.branch = true)?;
         repo.delete_remote_branch(&checkout.branch, &commit)
             .map_err(said)?;
     }
@@ -271,9 +359,9 @@ fn tidy(
     {
         return Err(format!("{} has its branch checked out", on.path.display()));
     }
+    progress.intend(|part| part.branch = true)?;
     repo.delete_branch(&checkout.branch, &judged.local)
         .map_err(said)?;
-    went.branch = true;
-    record(*went);
+    progress.seen.branch = true;
     Ok(())
 }

@@ -120,7 +120,7 @@ fn base_refs(base: &str) -> Vec<String> {
     }
 }
 
-/// What of a finished lead was closed.
+/// Parts of a finished lead: those closed, or about to be.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Closed {
     pub workspace: bool,

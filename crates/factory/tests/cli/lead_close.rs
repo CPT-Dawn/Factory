@@ -6,13 +6,26 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
+use rustix::process::Signal;
 use serde_json::{Value, json};
 
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, daemon_gone, stop_daemon};
+use crate::support::{COMMITTER, Sandbox, daemon_gone, kill_group, run, stop_daemon};
 
 const BRANCH: &str = "factory/cart";
+
+/// A removal at which a test kills the daemon: herdr closing the workspace, or a git call, named
+/// by its first two arguments.
+#[derive(Clone, Copy, Debug)]
+enum At {
+    Close,
+    Git(&'static str),
+}
+
+const WORKTREE_REMOVE: At = At::Git("worktree remove");
+const PUSH: At = At::Git("push --quiet");
+const UPDATE_REF: At = At::Git("update-ref -d");
 
 /// A working lead `cart`, spawned from a repo whose `origin` has its `main`.
 struct World {
@@ -142,17 +155,39 @@ impl World {
             .expect("write the factory config");
     }
 
-    /// Finishes the lead and kills the daemon with SIGKILL as it asks git to push, so that push
-    /// never happens; returns once the daemon is gone. Later calls go to the real git.
-    fn finish_and_kill_at_the_push(&self) {
+    /// A lead `cart` whose work is pushed and whose pull request merged.
+    fn merged() -> World {
+        let world = World::new();
+        let head = world.work("b.txt");
+        world.pulls(&[("MERGED", "main", &head)]);
+        world
+    }
+
+    /// Finishes the lead and kills the daemon with SIGKILL as it asks for the removal `at`:
+    /// after that is made if `made`, and with it never made if not. Returns once the daemon is
+    /// gone; later calls go through as usual.
+    fn finish_and_kill(&self, at: At, made: bool) {
         let pid = self.sandbox.path("run/factory/daemon.pid");
         let killed = self.sandbox.path("killed");
-        self.git_does(&format!(
-            "if [ \"$1\" = push ] && [ ! -e '{killed}' ]; then\n\
-             cp '{pid}' '{killed}'\nkill -9 \"$(cat '{pid}')\"\nexit 1\nfi",
-            pid = pid.display(),
-            killed = killed.display(),
-        ));
+        match at {
+            At::Close => {
+                let (pid, killed) = (pid.clone(), killed.clone());
+                self.herdr.cut_off_close(made, move || {
+                    let daemon = fs::read_to_string(&pid).expect("a daemon runs");
+                    fs::write(&killed, &daemon).expect("note the daemon killed");
+                    kill_group(daemon.trim().parse().expect("a pid"), Signal::KILL);
+                });
+            }
+            At::Git(call) => {
+                let first = if made { "/usr/bin/git \"$@\"\n" } else { "" };
+                self.git_does(&format!(
+                    "if [ \"$1 $2\" = '{call}' ] && [ ! -e '{killed}' ]; then\n\
+                     {first}cp '{pid}' '{killed}'\nkill -9 \"$(cat '{pid}')\"\nexit 1\nfi",
+                    pid = pid.display(),
+                    killed = killed.display(),
+                ));
+            }
+        }
         fs::write(self.report(), "done\n").expect("write the report");
         self.herdr.status("w1:p1", "idle");
         let gone = || {
@@ -161,7 +196,14 @@ impl World {
                 .and_then(|pid| pid.trim().parse().ok())
                 .is_some_and(daemon_gone)
         };
-        assert!(poll_until(gone), "the daemon was not killed at the push");
+        assert!(poll_until(gone), "the daemon was not killed at {at:?}");
+    }
+
+    /// Starts the next daemon; the `lead-end` it writes.
+    fn restart_and_end(&self) -> Value {
+        let listed = self.sandbox.factory(&["lead", "list"]);
+        assert_eq!(listed.code, 0, "{listed:?}");
+        self.end()
     }
 
     fn report(&self) -> PathBuf {
@@ -267,8 +309,13 @@ fn each_removal_is_one_git_refuses_once_what_was_judged_has_changed() {
             vec!["config", "--remove-section", &section],
         ]
     );
-    let config = fs::read_to_string(world.repo.join(".git/config")).expect("read the config");
-    assert!(!config.contains(BRANCH), "{config}");
+    let mut ask = world
+        .sandbox
+        .command("git", &["config", "--get-regexp", "^branch[.]factory/"]);
+    ask.current_dir(&world.repo);
+    let asked = run(ask);
+    // 1: no key matches.
+    assert_eq!((asked.code, asked.stdout.as_str()), (1, ""), "{asked:?}");
 }
 
 #[test]
@@ -278,9 +325,10 @@ fn a_branch_that_moves_while_origins_is_deleted_stays_here() {
     world.pulls(&[("MERGED", "main", &head)]);
     world.git_does(&format!(
         "if [ \"$1\" = push ]; then\n\
-         late=$(/usr/bin/git -c user.name=Test -c user.email=test@example.invalid \
-         commit-tree -p refs/heads/{BRANCH} -m late 'refs/heads/{BRANCH}^{{tree}}')\n\
-         /usr/bin/git update-ref refs/heads/{BRANCH} \"$late\"\nfi"
+         late=$(/usr/bin/git {committer} commit-tree -p refs/heads/{BRANCH} -m late \
+         'refs/heads/{BRANCH}^{{tree}}')\n\
+         /usr/bin/git update-ref refs/heads/{BRANCH} \"$late\"\nfi",
+        committer = COMMITTER.join(" "),
     ));
 
     let end = world.finish();
@@ -334,35 +382,92 @@ fn a_tracked_file_changed_after_the_status_check_keeps_the_worktree() {
 
 #[test]
 fn a_restarted_daemon_lists_what_the_killed_one_had_closed() {
-    let world = World::new();
-    let head = world.work("b.txt");
-    world.pulls(&[("MERGED", "main", &head)]);
-    world.finish_and_kill_at_the_push();
+    // Killed before the push, between two removals, and after a removal it never saw answered.
+    for (at, made) in [(PUSH, false), (At::Close, true), (UPDATE_REF, true)] {
+        let world = World::merged();
+        world.finish_and_kill(at, made);
 
-    let listed = world.sandbox.factory(&["lead", "list"]);
-    assert_eq!(listed.code, 0, "{listed:?}");
-    let end = world.end();
+        let end = world.restart_and_end();
 
-    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
-    assert!(!world.local_branch(), "the local branch is still there");
-    assert!(!world.origin_branch(), "origin still has the branch");
+        assert_eq!(end["closed"], "workspace,worktree,branch", "{at:?}: {end}");
+        assert!(!world.local_branch(), "{at:?}: the local branch is there");
+        assert!(!world.origin_branch(), "{at:?}: origin has the branch");
+    }
 }
 
 #[test]
-fn what_a_killed_daemon_closed_is_listed_though_closing_is_off_since() {
-    let world = World::new();
-    let head = world.work("b.txt");
-    world.pulls(&[("MERGED", "main", &head)]);
-    world.finish_and_kill_at_the_push();
-    world.switch_closing_off();
+fn a_killed_daemons_end_lists_exactly_what_is_gone_though_closing_is_off_since() {
+    for (at, made, gone) in [
+        (At::Close, false, None),
+        (At::Close, true, Some("workspace")),
+        (WORKTREE_REMOVE, false, Some("workspace")),
+        (WORKTREE_REMOVE, true, Some("workspace,worktree")),
+        (PUSH, false, Some("workspace,worktree")),
+        // Gone from `origin`, still here: the branch is not gone.
+        (PUSH, true, Some("workspace,worktree")),
+        (UPDATE_REF, false, Some("workspace,worktree")),
+        (UPDATE_REF, true, Some("workspace,worktree,branch")),
+    ] {
+        let world = World::merged();
+        world.finish_and_kill(at, made);
+        world.switch_closing_off();
 
-    let listed = world.sandbox.factory(&["lead", "list"]);
-    assert_eq!(listed.code, 0, "{listed:?}");
-    let end = world.end();
+        let end = world.restart_and_end();
+
+        let listed = end.get("closed").and_then(Value::as_str);
+        assert_eq!(listed, gone, "{at:?} made={made}: {end}");
+        let there = |part| !gone.is_some_and(|gone: &str| gone.contains(part));
+        let workspaces = world.herdr.workspace_ids();
+        assert_eq!(!workspaces.is_empty(), there("workspace"), "{at:?}");
+        assert_eq!(world.worktree.is_dir(), there("worktree"), "{at:?}");
+        assert_eq!(world.local_branch(), there("branch"), "{at:?}");
+    }
+}
+
+#[test]
+fn a_lead_found_dead_after_a_killed_close_still_lists_what_went_and_keeps_the_rest() {
+    let world = World::merged();
+    world.finish_and_kill(At::Close, true);
+    fs::remove_file(world.report()).expect("take the report away");
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["outcome"], "dead", "{end}");
+    assert_eq!(end["closed"], "workspace", "{end}");
+    assert!(world.worktree.is_dir(), "the worktree is gone");
+    assert!(world.local_branch(), "the local branch is gone");
+}
+
+#[test]
+fn a_branch_origin_cannot_be_asked_about_is_not_listed() {
+    let world = World::merged();
+    world.finish_and_kill(UPDATE_REF, true);
+    fs::rename(&world.origin, world.sandbox.path("away.git")).expect("take origin away");
+
+    let end = world.restart_and_end();
 
     assert_eq!(end["closed"], "workspace,worktree", "{end}");
+}
+
+#[test]
+fn nothing_is_removed_unless_it_can_be_kept_as_about_to_be() {
+    let world = World::merged();
+    let ledger = world.sandbox.ledger();
+    // With a folder where the ledger was, the daemon cannot tell that the lead still owes its end,
+    // so it keeps nothing; the next listing of the worktrees puts the ledger back.
+    world.git_does(&format!(
+        "if [ \"$1 $3\" = 'status --untracked-files=no' ]; then\n\
+         mv '{ledger}' '{ledger}.away'; mkdir '{ledger}'\nfi\n\
+         if [ \"$1 $2\" = 'worktree list' ] && [ -d '{ledger}' ]; then\n\
+         rmdir '{ledger}'; mv '{ledger}.away' '{ledger}'\nfi",
+        ledger = ledger.display(),
+    ));
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace", "{end}");
+    assert!(world.worktree.is_dir(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
-    assert!(world.origin_branch(), "origin lost the branch");
 }
 
 #[test]

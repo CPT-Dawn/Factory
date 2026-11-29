@@ -79,7 +79,7 @@ impl Store {
                  report TEXT NOT NULL,
                  ended INTEGER NOT NULL DEFAULT 0,
                  checkout TEXT,
-                 closed TEXT
+                 closing TEXT
              );
              CREATE TABLE IF NOT EXISTS monitor (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -201,7 +201,7 @@ impl Store {
         add_codex_asked_column(&migration).map_err(cannot)?;
         add_main_unfinished_column(&migration).map_err(cannot)?;
         add_lead_checkout_column(&migration).map_err(cannot)?;
-        add_lead_closed_column(&migration).map_err(cannot)?;
+        add_lead_closing_column(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -225,7 +225,7 @@ impl Store {
         self.db.execute(
             "INSERT INTO lead (name, repo, report, ended, checkout) VALUES (?1, ?2, ?3, 0, ?4)
              ON CONFLICT (name) DO UPDATE
-             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closed = NULL",
+             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL",
             params![name, repo, report, checkout],
         )?;
         Ok(())
@@ -241,11 +241,12 @@ impl Store {
         Ok(())
     }
 
-    /// Keeps what has been closed of the lead `name` of `repo`, as its `lead-end` will list it.
-    pub fn lead_closed(&self, name: &str, repo: &str, closed: &str) -> rusqlite::Result<()> {
+    /// Keeps the parts of the lead `name` of `repo` the daemon is about to have removed, as a
+    /// `lead-end` lists parts.
+    pub fn lead_closing(&self, name: &str, repo: &str, closing: &str) -> rusqlite::Result<()> {
         self.db.execute(
-            "UPDATE lead SET closed = ?3 WHERE name = ?1 AND repo = ?2",
-            params![name, repo, closed],
+            "UPDATE lead SET closing = ?3 WHERE name = ?1 AND repo = ?2",
+            params![name, repo, closing],
         )?;
         Ok(())
     }
@@ -253,7 +254,7 @@ impl Store {
     /// The leads spawned whose end is not in the ledger yet.
     pub fn leads_running(&self) -> rusqlite::Result<Vec<LeadRow>> {
         let mut rows = self.db.prepare(
-            "SELECT name, repo, report, checkout, closed FROM lead WHERE ended = 0 ORDER BY name",
+            "SELECT name, repo, report, checkout, closing FROM lead WHERE ended = 0 ORDER BY name",
         )?;
         rows.query_map([], |row| {
             Ok(LeadRow {
@@ -261,7 +262,7 @@ impl Store {
                 repo: row.get(1)?,
                 report: row.get(2)?,
                 checkout: row.get(3)?,
-                closed: row.get(4)?,
+                closing: row.get(4)?,
             })
         })?
         .collect()
@@ -743,16 +744,16 @@ fn add_lead_checkout_column(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// `lead.closed`, on a table an earlier build made without it (at this same schema): nothing
-/// had been closed then.
-fn add_lead_closed_column(db: &Connection) -> rusqlite::Result<()> {
+/// `lead.closing`, on a table an earlier build made without it (at this same schema): nothing
+/// was being closed then.
+fn add_lead_closing_column(db: &Connection) -> rusqlite::Result<()> {
     let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = 'closed'",
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = 'closing'",
         [],
         |row| row.get(0),
     )?;
     if !present {
-        db.execute_batch("ALTER TABLE lead ADD COLUMN closed TEXT;")?;
+        db.execute_batch("ALTER TABLE lead ADD COLUMN closing TEXT;")?;
     }
     Ok(())
 }
@@ -796,8 +797,9 @@ pub struct LeadRow {
     pub report: String,
     /// The JSON of what its spawn made; none for one kept without it.
     pub checkout: Option<String>,
-    /// What of it has been closed, as its `lead-end` lists it; none when nothing has.
-    pub closed: Option<String>,
+    /// The parts of it a daemon was about to have removed, as a `lead-end` lists parts; none
+    /// before any.
+    pub closing: Option<String>,
 }
 
 /// A wait that outlives its CLI, as the database keeps it.

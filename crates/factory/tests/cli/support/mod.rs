@@ -244,15 +244,7 @@ impl Sandbox {
 
     /// Runs git in `dir` as the sandbox's committer, failing the test when it fails.
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {
-        let mut cmd = self.command(
-            "git",
-            &[
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.invalid",
-            ],
-        );
+        let mut cmd = self.command("git", &COMMITTER);
         cmd.args(args).current_dir(dir);
         let out = run(cmd);
         assert_eq!(out.code, 0, "git {args:?}: {out:?}");
@@ -310,6 +302,14 @@ impl Run {
         self.stderr.lines().collect()
     }
 }
+
+/// The options that make git commit as the sandbox's committer; no value holds a space.
+pub const COMMITTER: [&str; 4] = [
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@example.invalid",
+];
 
 /// Runs `cmd` to completion, failing the test when it outlives [`DEADLINE`].
 pub fn run(cmd: Command) -> Run {
