@@ -238,10 +238,6 @@ fn an_interpolation_is_one_literal_word_and_raw_text_is_unknown() {
         "await $`git rm -r --cached ${dir}`;",
         "await $`echo \\${HOME}`;",
         "x.$`rm $y`;",
-        // The shell denies read templates only: a string's text is the script's own words.
-        "await $('rm -f *.log');",
-        "await $(\"rg 'foo$' src\", 60000);",
-        "await $(\"bash -c 'rm /tmp/a'\");",
     ];
     let calls: Vec<Value> = codes.iter().map(|c| repl(c)).collect();
     assert_passes(&calls);
@@ -279,6 +275,11 @@ fn a_repl_script_that_waits_more_than_once_is_denied() {
         "p.then(((() => $`factory wait ci 1`)))",
         "p.then(ok ? (() => $`factory wait ci 1`) : handler)",
         "p.then(f || (r => $`factory wait ci 1`))",
+        "p.then(function named(a, b = {}) { $`factory wait ci 1` })",
+        "p.then((function(){}, () => $`factory wait ci 1`))",
+        "p.then(() => function(){} && $`factory wait ci 1`)",
+        "p.then(function(a = xs.map(function() {})) { $`factory wait ci 1` })",
+        "p.then(function(a = (function() {})) { return $`factory wait ci 1` })",
     ];
     let calls: Vec<Value> = codes.iter().map(|c| repl(c)).collect();
     assert_denied_with(&calls, WAIT_FIX);
@@ -309,6 +310,10 @@ fn one_awaited_wait_and_mere_mentions_pass() {
         "p.then(((await $`factory wait ci 1`)), handler)",
         "p.then(ok ? (await $`factory wait ci 1`).text() : handler)",
         "p.then(f(x => x), (await $`factory wait ci 1`).text())",
+        "p.then((function(){} && await $`factory wait ci 1`, h))",
+        "p.then((function named(a) { return a } && await $`factory wait ci 1`, h))",
+        "p.then((function(a = xs.map(function() {})) {} && await $`factory wait ci 1`, h))",
+        "p.then((function(a = (function() {})) {} && await $`factory wait ci 1`, h))",
         "p.then((a, b) => a);\nawait $`factory wait ci 1`",
         "await x.then(r => r.text());\nawait $`factory wait ci 1`",
     ];
@@ -402,6 +407,17 @@ fn a_cpu_burner_on_the_bare_host_is_denied_with_the_capped_scope() {
         "systemd-run --user -p MemoryMax=1G -- yes > /dev/null",
         "systemd-run --user --scope --description '-pCPUQuota=50%' -- stress -c 1",
         "systemd-run --user --unit --property=CPUQuota=5% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota= -- stress -c 1",
+        "systemd-run --user --scope --property=CPUQuota= -- stress -c 1",
+        "systemd-run --user --scope -pCPUQuota= -- yes > /dev/null",
+        "systemd-run --user --scope -p CPUQuota=% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota=lots -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota=0% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota=200% -p CPUQuota= -- stress -c 1",
+        "systemd-run --user --scope --property=CPUQuota=50% -pCPUQuota= -- yes > /dev/null",
+        "while :; do ((i += (1 + 2))); done",
+        "while :; do (( (i++) )); done",
+        "until false; do ((n = (n * (2 + 1)) % 7)); done",
     ];
     let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
     assert_denied_with(&calls, CAP);
@@ -414,6 +430,11 @@ fn a_burner_inside_a_cpu_capped_scope_and_finite_lookalikes_pass() {
         "systemd-run --user --scope -p CPUQuota=200% -- stress-ng -c 4",
         "systemd-run --user --scope --property=CPUQuota=50% -- openssl speed",
         "systemd-run --user --scope -pCPUQuota=100% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota=12.5% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota= -p CPUQuota=200% -- stress -c 1",
+        "systemd-run --user --scope -p CPUQuota=200% -p MemoryMax=1G -- stress -c 1",
+        "while :; do ((i += (1 + 2))); sleep 1; done",
+        "while :; do ((i += (1 + 2)); done",
         "systemd-run --user --scope -p CPUQuota=200% -- bash -c 'while :; do :; done'",
         "yes | head -3",
         "yes | sdkmanager --licenses",
@@ -440,4 +461,71 @@ fn a_burner_inside_a_cpu_capped_scope_and_finite_lookalikes_pass() {
     ];
     let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
     assert_passes(&calls);
+}
+
+#[test]
+fn a_string_call_gets_the_shell_denies_too() {
+    let codes = [
+        "await $('rm -rf $X')",
+        "await $(\"rm $FILE\", 1000)",
+        "await $(`rm -rf /tmp/a*`)",
+        "await $('yes > /dev/null')",
+        "await $('systemd-run --user --scope -p CPUQuota= -- stress -c 1')",
+        // A string's text runs in the shell as a template's does.
+        "await $('rm -f *.log');",
+        "await $(\"rg 'foo$' src\", 60000);",
+        "await $(\"bash -c 'rm /tmp/a'\");",
+    ];
+    for code in codes {
+        assert!(denied(&repl(code)).is_some(), "{code:?} should be denied");
+    }
+    assert_passes(&[
+        repl("await $('rm /tmp/scratch/out.txt')"),
+        repl("await $(`rm ${target}`)"),
+        repl("await $(cmd)"),
+    ]);
+}
+
+/// The Bash tool's hint for a push the pre-push verify outlasts.
+const BASH_PUSH_HINT: &str =
+    "the pre-push hook runs verify (212-290 s); give the Bash call timeout: 590000";
+
+fn bash_with(command: &str, extra: Value) -> Value {
+    let mut input = extra;
+    input["command"] = json!(command);
+    json!({"tool_name": "Bash", "tool_input": input})
+}
+
+#[test]
+fn a_bash_push_on_a_short_timeout_gets_the_verify_hint_beside_its_check() {
+    for call in [
+        bash("git push -u origin HEAD"),
+        bash_with("cd /tmp/w && git push", json!({"timeout": 120000})),
+        bash_with("git push", json!({"timeout": 589999})),
+    ] {
+        match pre_tool(&call, false) {
+            PreTool::Check(actions, Some(hint)) => {
+                assert!(!actions.is_empty(), "{call}");
+                assert!(hint.contains(BASH_PUSH_HINT), "{call}: {hint}");
+                assert!(!hint.contains('\n'), "{hint}");
+            }
+            other => panic!("{call} should get the hint: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_bash_push_given_its_time_or_run_in_the_background_gets_no_hint() {
+    for call in [
+        bash_with("git push", json!({"timeout": 590000})),
+        bash_with("git push", json!({"timeout": 600000})),
+        bash_with("git push", json!({"run_in_background": true})),
+        bash("git commit -m x"),
+    ] {
+        assert!(
+            matches!(pre_tool(&call, false), PreTool::Check(_, None)),
+            "{call}: {:?}",
+            pre_tool(&call, false)
+        );
+    }
 }

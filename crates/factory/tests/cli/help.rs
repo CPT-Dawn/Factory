@@ -52,14 +52,13 @@ fn a_bad_command_line_with_json_is_one_object() {
     assert_eq!(shown["exit"], 2);
 }
 
+#[path = "../../build/git_env.rs"]
+mod git_env;
+
 /// Git as the build script runs it: with no `GIT_DIR` or kin from a hook the tests may run in.
 fn git() -> Command {
     let mut command = Command::new("git");
-    for (name, _) in
-        std::env::vars_os().filter(|(name, _)| name.to_string_lossy().starts_with("GIT_"))
-    {
-        command.env_remove(name);
-    }
+    git_env::found_from_dir(&mut command);
     command
 }
 
