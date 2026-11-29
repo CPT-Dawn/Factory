@@ -642,6 +642,45 @@ fn a_repo_that_never_answered_shows_why_and_no_numbers() {
     assert_eq!(bar_ci(&sandbox).0["text"], "?");
 }
 
+#[test]
+fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.no_main();
+    github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+
+    // An open factory pull request: the watcher reads main along with it, and finds none.
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    let shop = shop_when(&sandbox, |shop| shop["pulls"][0]["state"] == "passing");
+
+    assert_eq!(shop["error"], Value::Null, "no main is no error: {shop}");
+    assert_eq!(shop["main"], Value::Null, "no main state: {shop}");
+    assert_eq!(shop["runners"].as_array().map(Vec::len), Some(2), "{shop}");
+    assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
+    let (chip, card) = bar_ci(&sandbox);
+    assert_eq!(chip["text"], "✓", "{chip}");
+    assert_eq!(card["rows"][0]["text"], "1/2 busy", "{card}");
+    assert!(card["stale_since"].is_null(), "{card}");
+}
+
+#[test]
+fn a_main_deleted_since_the_last_read_shows_no_main_rather_than_the_old_head() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop_when(&sandbox, |shop| shop["main"]["sha"] == MAIN_HEAD);
+
+    github.no_main();
+    move_clock(&sandbox, 61);
+    let shop = shop_when(&sandbox, |shop| shop["main"].is_null());
+    assert_eq!(shop["error"], Value::Null, "{shop}");
+    assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
+}
+
 /// A git checkout at `dir` on `branch`, its origin `origin`. The sandbox's git runs with a
 /// clean environment, so a `GIT_DIR` the caller has (a pre-push hook's) never points it at
 /// the repository under test.

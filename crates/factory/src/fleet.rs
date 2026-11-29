@@ -301,16 +301,22 @@ fn read<A: Actions>(
         .collect();
     jobs.sort_by_key(|job| job.id);
     let main = if watched || !pulls.is_empty() || !jobs.is_empty() {
-        let sha = actions.branch_head(repo, MAIN)?;
-        // The workflow runs first: a run seen completed here has made all its check runs.
-        let workflows = actions.head_runs(repo, &sha)?;
-        let state = PullState::of_head(&actions.checks(repo, &sha)?, &workflows);
-        let unfinished = workflows.iter().any(WorkflowRun::active);
-        Some(Main {
-            sha,
-            state,
-            unfinished,
-        })
+        // A repo without main shows no main, and keeps the rest of its read.
+        match actions.branch_head(repo, MAIN)? {
+            Some(sha) => {
+                // The workflow runs first: a run seen completed here has made all its check
+                // runs.
+                let workflows = actions.head_runs(repo, &sha)?;
+                let state = PullState::of_head(&actions.checks(repo, &sha)?, &workflows);
+                let unfinished = workflows.iter().any(WorkflowRun::active);
+                Some(Main {
+                    sha,
+                    state,
+                    unfinished,
+                })
+            }
+            None => None,
+        }
     } else {
         before.main.clone()
     };
