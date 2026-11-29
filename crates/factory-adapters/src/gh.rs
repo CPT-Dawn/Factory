@@ -35,12 +35,10 @@ impl fmt::Display for GhError {
 
 impl std::error::Error for GhError {}
 
-impl GhError {
-    /// Whether GitHub answered 404: gh ends the message it fails with on its status.
-    pub fn not_found(&self) -> bool {
-        self.0.contains("(HTTP 404)")
-    }
-}
+/// What gh fails with when GitHub answers a branch read 404 because the repo has no such
+/// branch: GitHub's message, then the status. A repo that is gone, or that the token cannot see,
+/// answers `Not Found` instead, which stays an error.
+const NO_BRANCH: &str = "gh: Branch not found (HTTP 404)";
 
 /// The issue tracker of the repository in the working directory.
 pub trait Issues {
@@ -845,7 +843,7 @@ impl Actions for GhActions {
     fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
         let path = format!("repos/{repo}/branches/{branch}");
         let page = match self.page(&path) {
-            Err(e) if e.not_found() => return Ok(None),
+            Err(GhError(why)) if why == NO_BRANCH => return Ok(None),
             page => page?,
         };
         page["commit"]["sha"]

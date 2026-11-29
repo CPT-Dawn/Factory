@@ -681,6 +681,33 @@ fn a_main_deleted_since_the_last_read_shows_no_main_rather_than_the_old_head() {
     assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
 }
 
+#[test]
+fn a_repo_gone_by_the_time_main_is_read_is_an_error_not_a_repo_without_main() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.pulls(&[(12, "factory/s1-t2")]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.repo_gone_at_main();
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    let mut seen = Value::Null;
+    assert!(
+        poll_until(|| {
+            seen = status(&sandbox)["ci"]["repos"][0].clone();
+            !seen["error"].is_null()
+        }),
+        "a 404 that is not a missing branch never showed: {seen}"
+    );
+    assert!(
+        seen["error"]
+            .as_str()
+            .unwrap()
+            .contains("Not Found (HTTP 404)"),
+        "{seen}"
+    );
+    assert!(seen["seen"].is_null(), "not a good read: {seen}");
+}
+
 /// A git checkout at `dir` on `branch`, its origin `origin`. The sandbox's git runs with a
 /// clean environment, so a `GIT_DIR` the caller has (a pre-push hook's) never points it at
 /// the repository under test.

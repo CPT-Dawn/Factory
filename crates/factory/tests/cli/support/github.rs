@@ -425,7 +425,13 @@ impl FakeGitHub {
 
     /// Makes the repo a repo without a `main` branch: GitHub answers its branch 404.
     pub fn no_main(&self) {
-        fs::write(self.dir.join("no-main"), "").expect("remove main");
+        fs::write(self.dir.join("no-main"), "Branch not found").expect("remove main");
+    }
+
+    /// Makes GitHub answer the repo's `main` 404 as it does a repo that is gone or that the
+    /// token cannot see.
+    pub fn repo_gone_at_main(&self) {
+        fs::write(self.dir.join("no-main"), "Not Found").expect("remove the repo");
     }
 
     /// Makes `gh pr view` find no pull request.
@@ -506,8 +512,9 @@ api)
         file="$G/jobs-$id.json"; [ -f "$file" ] || file="$G/no-jobs.json" ;;
     repos/acme/shop/branches/main)
         if [ -f "$G/no-main" ]; then
-            printf 'HTTP/2.0 404 Not Found\n\n{{"message":"Branch not found"}}'
-            echo 'gh: Branch not found (HTTP 404)' >&2; exit 1
+            why="$(cat "$G/no-main")"
+            printf 'HTTP/2.0 404 Not Found\n\n{{"message":"%s"}}' "$why"
+            echo "gh: $why (HTTP 404)" >&2; exit 1
         fi
         file="$G/main.json"
         # A push to main lands right after this read is served.
