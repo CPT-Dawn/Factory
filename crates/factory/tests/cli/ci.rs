@@ -935,6 +935,26 @@ fn a_queued_workflow_run_without_check_runs_keeps_the_wait_going() {
 }
 
 #[test]
+fn an_in_progress_workflow_run_with_one_pending_job_is_one_check_running() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "in_progress", None)]);
+    github.head_workflow_runs(HEAD, &[(7, "in_progress")]);
+
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            124,
+            "",
+            "factory: acme/shop#12 still has 1 check running after 2s; wait again\n"
+        ),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn a_pr_head_whose_checks_passed_waits_for_its_queued_workflow_run() {
     let sandbox = polling_every(1);
     let github = FakeGitHub::install(&sandbox);
