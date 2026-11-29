@@ -201,7 +201,7 @@ impl PullState {
             return PullState::Failing;
         }
         match ci::head_verdict(runs, workflows) {
-            Verdict::Pending { .. } => PullState::Pending,
+            Verdict::Pending { .. } | Verdict::Between => PullState::Pending,
             Verdict::Finished(tally) if tally.exit() == Exit::Ok => PullState::Passing,
             Verdict::Finished(_) => PullState::Failing,
         }
