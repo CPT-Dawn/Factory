@@ -604,6 +604,29 @@ fn a_pending_end_logged_while_the_daemon_closes_is_the_one_the_database_follows(
 }
 
 #[test]
+fn a_pending_branch_is_closed_on_one_look_at_its_ref_here() {
+    let (world, _end) = World::pending();
+    world.bring_origin_back();
+    // A second look at the ref here fails: the one look the settlement takes reads it gone.
+    let looked = world.sandbox.path("looked");
+    world.git_does(&format!(
+        "case \"$*\" in *rev-parse*refs/heads/{BRANCH}*)\n\
+         if [ -e '{looked}' ]; then exit 128; fi\n: > '{looked}';; esac",
+        looked = looked.display(),
+    ));
+
+    world.restart();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled[0]["closed"], "branch", "{settled:?}");
+    assert_eq!(settled[0].get("kept"), None, "{settled:?}");
+}
+
+#[test]
 fn a_pending_branch_origin_has_again_is_kept_not_closed() {
     let (world, _end) = World::pending();
     world.bring_origin_back();

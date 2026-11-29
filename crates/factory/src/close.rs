@@ -134,7 +134,8 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         }
         let mut pending = false;
         if intended.branch && !seen.branch {
-            match branch_standing_of(&repo, &checkout.branch, intended.origin) {
+            let here = local_standing(&repo, &checkout.branch);
+            match branch_standing_of(&repo, &checkout.branch, here, intended.origin) {
                 Standing::Gone => closed.branch = true,
                 Standing::Unknown => pending = true,
                 Standing::Here => {}
@@ -177,7 +178,7 @@ fn settled(repo: &impl Cleanup, branch: &str) -> Settled {
     match repo.commit(&format!("refs/heads/{branch}")) {
         Err(_) => Settled::Still,
         Ok(Some(_)) => back("it is back here"),
-        Ok(None) => match branch_standing_of(repo, branch, false) {
+        Ok(None) => match branch_standing_of(repo, branch, Some(false), false) {
             Standing::Gone => Settled::Closed,
             Standing::Unknown => Settled::Still,
             Standing::Here => back("origin has it again"),
@@ -201,13 +202,22 @@ fn worktree_gone(repo: &impl Cleanup, path: &Path) -> bool {
         && path.try_exists().is_ok_and(|there| !there)
 }
 
-/// Whether `branch` is neither here nor on `origin`, where there is one. `dropped`: `origin` was
-/// kept to have dropped it, so it is not asked.
-fn branch_standing_of(repo: &impl Cleanup, branch: &str, dropped: bool) -> Standing {
-    let here = repo
-        .commit(&format!("refs/heads/{branch}"))
+/// Whether the local `branch` is there; none when its ref can't be read.
+fn local_standing(repo: &impl Cleanup, branch: &str) -> Option<bool> {
+    repo.commit(&format!("refs/heads/{branch}"))
         .ok()
-        .map(|commit| commit.is_some());
+        .map(|commit| commit.is_some())
+}
+
+/// Whether `branch`, which `here` says is there or not here (none: unread), is neither here nor
+/// on `origin`, where there is one. `dropped`: `origin` was kept to have dropped it, so it is
+/// not asked. The ref here is read once, by the caller: a second read could say otherwise.
+fn branch_standing_of(
+    repo: &impl Cleanup,
+    branch: &str,
+    here: Option<bool>,
+    dropped: bool,
+) -> Standing {
     let on_origin = || match repo.has_origin() {
         Ok(true) => repo
             .remote_commit(branch)
