@@ -240,9 +240,12 @@ impl World {
 
     /// Whether git lists the lead's worktree: asked of git, as a person would.
     fn worktree_there(&self) -> bool {
-        let listed = self.sandbox.git(&self.repo, &["worktree", "list", "--porcelain"]);
+        let listed = self
+            .sandbox
+            .git(&self.repo, &["worktree", "list", "--porcelain"]);
         // git names a worktree with symlinks resolved, though its folder may be gone.
-        let parent = fs::canonicalize(self.worktree.parent().expect("a parent")).expect("the parent");
+        let parent =
+            fs::canonicalize(self.worktree.parent().expect("a parent")).expect("the parent");
         let here = parent.join(self.worktree.file_name().expect("a name"));
         let here = format!("worktree {}", here.display());
         listed.lines().any(|line| line == here)
@@ -779,7 +782,9 @@ fn uncommitted_tracked_changes_keep_the_worktree_and_its_branch() {
     assert_eq!(end["closed"], "workspace", "{end}");
     assert_eq!(world.herdr.listed_workspace_ids(), Vec::<String>::new());
     // The change is still there, as git itself says.
-    let status = world.sandbox.git(&world.worktree, &["status", "--porcelain"]);
+    let status = world
+        .sandbox
+        .git(&world.worktree, &["status", "--porcelain"]);
     assert_eq!(status, " M b.txt\n");
     assert!(world.local_branch(), "the local branch is gone");
     assert!(world.origin_branch(), "origin lost the branch");
@@ -798,9 +803,14 @@ fn an_untracked_file_keeps_the_worktree_and_both_branches_and_the_end_says_why()
     assert_eq!(end["kept"], "worktree", "{end}");
     let why = end["why"].as_str().expect("a reason");
     assert!(why.contains("untracked"), "{end}");
-    assert!(!why.contains(&world.worktree.display().to_string()), "{end}");
+    assert!(
+        !why.contains(&world.worktree.display().to_string()),
+        "{end}"
+    );
     // The file is still there, as git itself says, and nothing ran that could have removed it.
-    let status = world.sandbox.git(&world.worktree, &["status", "--porcelain"]);
+    let status = world
+        .sandbox
+        .git(&world.worktree, &["status", "--porcelain"]);
     assert_eq!(status, "?? scratch.txt\n");
     assert!(world.local_branch(), "the local branch is gone");
     assert!(world.origin_branch(), "origin lost the branch");
@@ -814,15 +824,19 @@ fn a_locked_worktree_keeps_itself_and_both_branches_and_the_end_says_why() {
     let head = world.work("b.txt");
     world.pulls(&[("MERGED", "main", &head)]);
     let path = world.worktree.display().to_string();
-    world
-        .sandbox
-        .git(&world.repo, &["worktree", "lock", "--reason", "on a stick", &path]);
+    world.sandbox.git(
+        &world.repo,
+        &["worktree", "lock", "--reason", "on a stick", &path],
+    );
 
     let end = world.finish();
 
     assert_eq!(end["closed"], "workspace", "{end}");
     assert_eq!(end["kept"], "worktree", "{end}");
-    assert!(end["why"].as_str().expect("a reason").contains("locked"), "{end}");
+    assert!(
+        end["why"].as_str().expect("a reason").contains("locked"),
+        "{end}"
+    );
     assert!(world.worktree_there(), "the worktree is gone");
     assert!(world.local_branch(), "the local branch is gone");
     assert!(world.origin_branch(), "origin lost the branch");

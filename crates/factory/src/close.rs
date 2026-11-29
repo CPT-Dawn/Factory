@@ -164,7 +164,10 @@ fn branch_standing_of(repo: &impl Cleanup, branch: &str, dropped: bool) -> Stand
         .ok()
         .map(|commit| commit.is_some());
     let on_origin = || match repo.has_origin() {
-        Ok(true) => repo.remote_commit(branch).ok().map(|commit| commit.is_some()),
+        Ok(true) => repo
+            .remote_commit(branch)
+            .ok()
+            .map(|commit| commit.is_some()),
         Ok(false) => Some(false),
         Err(_) => None,
     };
@@ -354,9 +357,14 @@ fn keep_worktree(progress: &mut Progress, why: String) -> String {
 /// The first line git said when it refused, without the command or the worktree's path.
 fn refusal(said: &GitError, worktree: &Path) -> String {
     let said = said.to_string();
-    let said = said.split_once(" failed: ").map_or(said.as_str(), |(_, said)| said);
+    let said = said
+        .split_once(" failed: ")
+        .map_or(said.as_str(), |(_, said)| said);
     let said = said.replace(&worktree.display().to_string(), "<worktree>");
-    format!("git refused: {}", said.chars().take(160).collect::<String>())
+    format!(
+        "git refused: {}",
+        said.chars().take(160).collect::<String>()
+    )
 }
 
 /// Removes the worktree, if git finds nothing in it that is not in the branch and it is still on

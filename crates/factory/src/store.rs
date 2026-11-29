@@ -730,32 +730,27 @@ fn add_weekly_columns(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// `lead.checkout`, on a table an earlier build made without it (at this same schema): a lead
-/// spawned before then is never closed.
-fn add_lead_checkout_column(db: &Connection) -> rusqlite::Result<()> {
+/// A TEXT column of `lead`, on a table an earlier build made without it (at this same schema).
+fn add_lead_text_column(db: &Connection, column: &str) -> rusqlite::Result<()> {
     let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = 'checkout'",
-        [],
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = ?1",
+        [column],
         |row| row.get(0),
     )?;
     if !present {
-        db.execute_batch("ALTER TABLE lead ADD COLUMN checkout TEXT;")?;
+        db.execute_batch(&format!("ALTER TABLE lead ADD COLUMN {column} TEXT;"))?;
     }
     Ok(())
 }
 
-/// `lead.closing`, on a table an earlier build made without it (at this same schema): nothing
-/// was being closed then.
+/// `lead.checkout`: a lead spawned before it was added is never closed.
+fn add_lead_checkout_column(db: &Connection) -> rusqlite::Result<()> {
+    add_lead_text_column(db, "checkout")
+}
+
+/// `lead.closing`: nothing was being closed before it was added.
 fn add_lead_closing_column(db: &Connection) -> rusqlite::Result<()> {
-    let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = 'closing'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !present {
-        db.execute_batch("ALTER TABLE lead ADD COLUMN closing TEXT;")?;
-    }
-    Ok(())
+    add_lead_text_column(db, "closing")
 }
 
 /// `ci_main.unfinished`, on a table an earlier build made without it (at this same schema): 0

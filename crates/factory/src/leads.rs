@@ -646,7 +646,12 @@ impl<H: HerdrApi> Leads<H> {
             format!("slug={}", lead::slug(&name)),
             format!("outcome={how}"),
         ];
-        pairs.extend(lead.ended.closed.list().map(|closed| format!("closed={closed}")));
+        pairs.extend(
+            lead.ended
+                .closed
+                .list()
+                .map(|closed| format!("closed={closed}")),
+        );
         pairs.extend(lead.ended.pending.then(|| "pending=branch".to_owned()));
         if let Some(kept) = &lead.ended.kept {
             pairs.push(format!("kept={}", kept.part));

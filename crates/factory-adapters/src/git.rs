@@ -171,10 +171,9 @@ impl GitRepo {
     /// this one among them.
     pub fn worktree_branches(&self) -> Result<Vec<String>, GitError> {
         Ok(self
-            .git(&["worktree", "list", "--porcelain"])?
-            .lines()
-            .filter_map(|line| line.strip_prefix("branch refs/heads/"))
-            .map(str::to_owned)
+            .worktrees()?
+            .into_iter()
+            .filter_map(|worktree| worktree.branch)
             .collect())
     }
 
