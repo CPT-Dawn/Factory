@@ -17,16 +17,9 @@ fn configure(sandbox: &Sandbox, toml: &str) {
     fs::write(dir.join("config.toml"), toml).expect("write the factory config");
 }
 
-/// The ledger's events of one type, parsed.
-// cfg(test), as the harness is, so clippy lets it unwrap.
-#[cfg(test)]
+/// The ledger's events of type `kind`, oldest first.
 fn events(sandbox: &Sandbox, kind: &str) -> Vec<Value> {
-    sandbox
-        .ledger_lines()
-        .iter()
-        .map(|line| serde_json::from_str::<Value>(line).expect("a ledger line is JSON"))
-        .filter(|event| event["type"] == kind)
-        .collect()
+    sandbox.events(kind)
 }
 
 /// The prompt lead.sh sent for `#12` on the lead `cart`.

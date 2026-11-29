@@ -66,7 +66,7 @@ fn pre_tool_lets_everything_else_through() {
         assert!(
             matches!(
                 pre_tool(&bash(command), false),
-                PreTool::Allow | PreTool::Check(_)
+                PreTool::Allow | PreTool::Check(..)
             ),
             "{command:?} should pass"
         );
@@ -169,7 +169,7 @@ fn pre_tool_lets_a_kill_of_one_pid_through() {
         assert!(
             matches!(
                 pre_tool(&bash(command), false),
-                PreTool::Allow | PreTool::Check(_)
+                PreTool::Allow | PreTool::Check(..)
             ),
             "{command:?} should pass"
         );
@@ -500,7 +500,7 @@ fn git(command: &str) -> Vec<GitAction> {
 
 fn actions(command: &str) -> Vec<GitAction> {
     match pre_tool(&bash(command), false) {
-        PreTool::Check(actions) => actions,
+        PreTool::Check(actions, _) => actions,
         _ => Vec::new(),
     }
 }
