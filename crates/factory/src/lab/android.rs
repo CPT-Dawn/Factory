@@ -127,7 +127,7 @@ pub fn look(
         .any(|a| a.serial == spec.serial && a.state == "device");
     let unit_active = emus.unit_active(&spec.unit);
     let boot_completed = listed
-        && unit_active
+        && unit_active == Some(true)
         && adb
             .shell(&spec.serial, "getprop sys.boot_completed")
             .is_some_and(|out| out.trim() == "1");

@@ -39,6 +39,7 @@ use factory_core::lab::queue::{DeviceNeed, QueueEntry, devices_held_by, over_dev
 use factory_core::lab::ready::{Readiness, for_grant};
 use factory_core::lab::run::{End, Phase};
 use factory_core::lab::slots::{SlotView, slot_host_ports, slot_project_id};
+use factory_core::lab::sweep::Sweeps;
 use rusqlite::Connection;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -120,6 +121,9 @@ pub struct Lab {
     stacks: Mutex<BTreeMap<(String, u32), bool>>,
     /// Wakes the stack sweep, once it runs: a change to the lab may have made or ended a slot.
     sweep: OnceLock<mpsc::Sender<()>>,
+    /// The changes the stack sweep is to look at, and those its last finished look had seen
+    /// ([`Lab::stacks_checking`]).
+    sweeps: Mutex<Sweeps>,
     /// The phones the phone watcher's last sweep of the USB bus found with their USB debugging
     /// off, and when ([`Lab::hidden_phones`]).
     hidden: Mutex<phones::Hidden>,
@@ -234,6 +238,7 @@ impl Lab {
             stopping: Mutex::new(keeper::Stopping::default()),
             stacks: Mutex::new(BTreeMap::new()),
             sweep: OnceLock::new(),
+            sweeps: Mutex::new(Sweeps::default()),
             hidden: Mutex::new(phones::Hidden::default()),
             callers: Mutex::new(HashSet::new()),
             wake,
@@ -478,9 +483,16 @@ impl Lab {
     /// and the stack sweep looks at the stacks again.
     fn notify(&self) {
         self.notify_waiters();
+        lock_ignoring_poison(&self.sweeps).ask();
         if let Some(sweep) = self.sweep.get() {
             let _ = sweep.send(());
         }
+    }
+
+    /// Whether the stack sweep has a change to the lab still to look at: what the bar says of
+    /// the stacks may be about to change, and docker is about to be asked.
+    pub fn stacks_checking(&self) -> bool {
+        lock_ignoring_poison(&self.sweeps).checking()
     }
 
     /// Something changed that no slot did (a list from adb, a probe, a stream that ended, a
@@ -999,7 +1011,7 @@ fn forget_dead_emulators(lab: &Lab, attached: &[Attached]) {
     for row in rows {
         if State::from_word(&row.state) == State::Ready
             && state_of(attached, &row.serial) != Some("device")
-            && !SystemdEmulators.unit_active(&unit_name(row.idx))
+            && SystemdEmulators.unit_active(&unit_name(row.idx)) == Some(false)
         {
             let _ = lab.write(|c, _| store::delete_emulator(c, row.idx, "ready"));
         }

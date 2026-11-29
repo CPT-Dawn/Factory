@@ -27,6 +27,7 @@ pub mod ready;
 pub mod reserve;
 pub mod run;
 pub mod slots;
+pub mod sweep;
 pub mod usb;
 
 /// `Math.round` as devlab's TypeScript did it: halves round up.

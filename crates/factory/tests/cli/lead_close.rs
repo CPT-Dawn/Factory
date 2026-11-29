@@ -3,7 +3,6 @@
 //! reaches that git through a fake that records each call and lets a test interfere with it.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use rustix::process::Signal;
@@ -11,7 +10,9 @@ use serde_json::{Value, json};
 
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
-use crate::support::{COMMITTER, Sandbox, daemon_gone, kill_group, run, stop_daemon};
+use crate::support::{
+    COMMITTER, Sandbox, daemon_gone, kill_group, run, stop_daemon, write_executable,
+};
 
 const BRANCH: &str = "factory/cart";
 
@@ -566,14 +567,12 @@ fn a_branch_checked_out_after_its_deletion_is_committed_comes_back_though_the_da
 fn a_hook_that_leaves_a_child_holding_gits_stderr_does_not_hold_up_the_close() {
     let world = World::merged();
     let hook = world.repo.join(".git/hooks/reference-transaction");
-    fs::write(
+    write_executable(
         &hook,
         "#!/bin/sh
 if [ \"$1\" = prepared ] && grep -q ' refs/heads/factory/cart$'; then\n\
          sleep 300 &\nfi\nexit 0\n",
-    )
-    .expect("write the hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make the hook run");
+    );
 
     let end = world.finish();
 
@@ -1467,8 +1466,7 @@ fn a_branch_origin_refuses_to_delete_stays_here_too() {
     world.pulls(&[("MERGED", "main", &head)]);
     let hook = world.origin.join("hooks/pre-receive");
     fs::create_dir_all(world.origin.join("hooks")).expect("create the hooks dir");
-    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("write the hook");
-    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("make it executable");
+    write_executable(&hook, "#!/bin/sh\nexit 1\n");
 
     let end = world.finish();
 

@@ -11,8 +11,8 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -168,10 +168,7 @@ impl Sandbox {
              {body}\n",
             calls = calls.display()
         );
-        let path = self.path("bin").join(tool);
-        fs::write(&path, script).expect("write a fake tool");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-            .expect("make a fake executable");
+        write_executable(&self.path("bin").join(tool), script);
     }
 
     /// Every call the fake `tool` received, oldest first, as its arguments.
@@ -220,12 +217,20 @@ impl Sandbox {
         let mut cmd = self.factory_command(args);
         cmd.stdin(Stdio::piped());
         let mut child = spawn(cmd);
-        child
+        let written = child
             .stdin
             .take()
             .expect("the child's stdin")
-            .write_all(input.as_bytes())
-            .expect("write the child's stdin");
+            .write_all(input.as_bytes());
+        // A command may exit without reading its stdin, as one that refuses its arguments does:
+        // the write then finds the pipe closed, which is no failure of the run.
+        if let Err(e) = written {
+            assert_eq!(
+                e.kind(),
+                ErrorKind::BrokenPipe,
+                "write the child's stdin: {e}"
+            );
+        }
         finish(child)
     }
 
@@ -320,6 +325,29 @@ pub const COMMITTER: [&str; 4] = [
     "-c",
     "user.email=test@example.invalid",
 ];
+
+/// Writes the executable `path`, whole, with `text` as its contents, so that it can be run at
+/// once. This process writes the text beside `path`, and a child `sh`, run as [`run`] runs any
+/// command, copies it to a new file there and renames that over `path`: a test thread that
+/// forks while this process holds a file open for writing hands its child that descriptor until
+/// the child execs, and an exec of the file meanwhile fails with ETXTBSY, "Text file busy"
+/// (docs/flakes.md). No run sees half of it.
+pub fn write_executable(path: &Path, text: impl AsRef<[u8]>) {
+    let mut source = path.as_os_str().to_owned();
+    source.push(".text");
+    fs::write(&source, text).expect("write an executable's text");
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args([
+        "-c",
+        "rm -f \"$1.part\" && cp \"$1.text\" \"$1.part\" && chmod 755 \"$1.part\" \
+         && mv -f \"$1.part\" \"$1\" && rm -f \"$1.text\"",
+        "sh",
+    ])
+    .arg(path)
+    .stdin(Stdio::null());
+    let wrote = run(cmd);
+    assert_eq!(wrote.code, 0, "write {}: {wrote:?}", path.display());
+}
 
 /// Runs `cmd` to completion, failing the test when it outlives [`DEADLINE`].
 pub fn run(cmd: Command) -> Run {

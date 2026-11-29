@@ -41,8 +41,10 @@ pub trait Emulators: Send + Sync {
     fn ensure_avd(&self, spec: &EmulatorSpec) -> Result<(), String>;
     /// Starts the spec's unit, unless it runs; else why not (exit 77).
     fn start(&self, spec: &EmulatorSpec) -> Result<(), String>;
-    /// Whether the unit runs.
-    fn unit_active(&self, unit: &str) -> bool;
+    /// Whether the unit runs; none when systemd gave no answer: its `systemctl` could not ask
+    /// (as without the user's bus), could not start, outlived its timeout or was killed, as the
+    /// stop of the daemon that ran it can.
+    fn unit_active(&self, unit: &str) -> Option<bool>;
     /// Stops the emulator: `emu kill` first, so it saves its snapshot, then the unit.
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb);
 }
@@ -51,13 +53,29 @@ pub trait Emulators: Send + Sync {
 pub struct SystemdEmulators;
 
 fn systemctl(args: &[&str], timeout: Duration) -> bool {
+    systemctl_exit(args, timeout) == Some(0)
+}
+
+/// `systemctl --user <args>`'s exit code; none when it gave none: it could not start, outlived
+/// `timeout` or was killed by a signal.
+fn systemctl_exit(args: &[&str], timeout: Duration) -> Option<i32> {
     let mut cmd = Command::new("systemctl");
     cmd.arg("--user")
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    process::run(cmd, timeout).is_ok_and(|out| out.status.success())
+    process::run(cmd, timeout).ok()?.status.code()
+}
+
+/// What `systemctl is-active`'s exit says of a unit: 0 that it runs, 3 (systemd's "program is
+/// not running") that it does not. Any other exit, or none, says nothing of it.
+fn is_active_answer(exit: Option<i32>) -> Option<bool> {
+    match exit {
+        Some(0) => Some(true),
+        Some(3) => Some(false),
+        _ => None,
+    }
 }
 
 /// Where avdmanager writes AVDs: `ANDROID_AVD_HOME`, else `ANDROID_USER_HOME/avd`, else
@@ -187,7 +205,7 @@ impl Emulators for SystemdEmulators {
     }
 
     fn start(&self, spec: &EmulatorSpec) -> Result<(), String> {
-        if self.unit_active(&spec.unit) {
+        if self.unit_active(&spec.unit) == Some(true) {
             return Ok(());
         }
         systemctl(&["reset-failed", &spec.unit], TIMEOUT);
@@ -235,14 +253,14 @@ impl Emulators for SystemdEmulators {
         }
     }
 
-    fn unit_active(&self, unit: &str) -> bool {
-        systemctl(&["is-active", "--quiet", unit], TIMEOUT)
+    fn unit_active(&self, unit: &str) -> Option<bool> {
+        is_active_answer(systemctl_exit(&["is-active", "--quiet", unit], TIMEOUT))
     }
 
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb) {
         adb.emu_kill(serial);
         for _ in 0..10 {
-            if !self.unit_active(unit) {
+            if self.unit_active(unit) == Some(false) {
                 return;
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -320,8 +338,8 @@ impl Emulators for FakeEmulators {
         Ok(())
     }
 
-    fn unit_active(&self, unit: &str) -> bool {
-        self.units().contains(unit)
+    fn unit_active(&self, unit: &str) -> Option<bool> {
+        Some(self.units().contains(unit))
     }
 
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb) {

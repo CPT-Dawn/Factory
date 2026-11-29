@@ -2,20 +2,17 @@
 //! compares any devlab binary with them, and one test per recorded scenario.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::support::golden;
 use crate::support::world::{World, poll_until};
-use crate::support::{Sandbox, run};
+use crate::support::{Sandbox, run, write_executable};
 
 /// A stand-in devlab: a shell script, so the replay itself can be tested without today's devlab.
 #[cfg(test)]
 fn stand_in(dir: &Path, script: &str) -> PathBuf {
     let path = dir.join("stand-in-devlab");
-    fs::write(&path, format!("#!/bin/sh\n{script}\n")).expect("write the stand-in");
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-        .expect("make the stand-in executable");
+    write_executable(&path, format!("#!/bin/sh\n{script}\n"));
     path
 }
 
