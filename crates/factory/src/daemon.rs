@@ -892,11 +892,18 @@ fn log(params: Value, ledger: &Ledger) -> Outcome {
         Ok(event) => event,
         Err(e) => return Outcome::Error(refusal(Exit::Usage, e.to_string())),
     };
-    match ledger.append(&event) {
+    let appended = if params.once_by.is_empty() {
+        ledger.append(&event).map(Ok)
+    } else {
+        ledger.append_once(&event, &params.once_by)
+    };
+    match appended {
         Ok(landed) => {
+            let repeat = landed.is_err();
             let result = LogResult {
                 ledger: ledger.path.to_string_lossy().into_owned(),
-                event: landed,
+                event: landed.unwrap_or_else(|found| found),
+                repeat,
             };
             Outcome::Result(serde_json::to_value(result).unwrap_or(Value::Null))
         }
