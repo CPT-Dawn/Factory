@@ -33,13 +33,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use factory_adapters::gh::{Gh, Issues};
-use factory_adapters::git::{GitError, GitRepo, Repo};
+use factory_adapters::git::{Cleanup, GitError, GitRepo, Repo};
 use factory_adapters::reviewer::{Agy, Claude, Codex, Job, Reviewer, ReviewerError, home_of};
 use factory_core::exit::Exit;
 use factory_core::quota::{Reset, WhenBusy};
 use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
-    Verdict,
+    Tie, Verdict,
 };
 use factory_core::tier::{self, Tier};
 use factory_core::timestamp::Timestamp;
@@ -888,7 +888,7 @@ enum Named {
 /// re-review work a prefix reviewed to its cap. The same work is the same head, or the same
 /// tree reviewed from the same base commit (a commit that changes nothing).
 fn held(
-    repo: &impl Repo,
+    repo: &impl Cleanup,
     args: &Args,
     name: &str,
     events: &Path,
@@ -916,7 +916,13 @@ fn held(
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     };
-    let mut reviews: Vec<(String, String, String, String)> = Vec::new();
+    let mut reviews: Vec<(String, String, String, String, String)> = Vec::new();
+    // The label of the report a standalone review was given to continue, as the ledger has it.
+    let given = args
+        .previous
+        .as_ref()
+        .map(|path| path.display().to_string());
+    let mut previous: Option<String> = None;
     // The issues each review was for: its spec's, its follow-up's, and the spec it saved (an
     // event older than `spec_issue` names only the file a fetched issue was saved to).
     let mut issues: Vec<[String; 3]> = Vec::new();
@@ -935,7 +941,11 @@ fn held(
                 {
                     let base = field(&event, "base").unwrap_or_default();
                     let base_commit = field(&event, "base_commit").unwrap_or_default();
-                    reviews.push((label, base, base_commit, head));
+                    let branch = field(&event, "branch").unwrap_or_default();
+                    if given.is_some() && field(&event, "report") == given {
+                        previous = Some(label.clone());
+                    }
+                    reviews.push((label, base, base_commit, head, branch));
                     let [spec_issue, follow_up, spec] = ["spec_issue", "follow_up", "spec"]
                         .map(|key| field(&event, key).unwrap_or_default());
                     // The saved spec stands in for the issue only where the event names none.
@@ -955,11 +965,12 @@ fn held(
         repo: name,
         reviews: reviews
             .iter()
-            .map(|(label, base, base_commit, head)| Past {
+            .map(|(label, base, base_commit, head, branch)| Past {
                 label,
                 base,
                 base_commit,
                 head,
+                branch,
             })
             .collect(),
         escalated: escalated.iter().map(String::as_str).collect(),
@@ -1018,6 +1029,43 @@ fn held(
         }
     };
     review::hold(&args.label, &args.asked(), &history, |past| same(past)).map_err(refused)?;
+    if args.standalone {
+        // The report given names its label in the ledger, else in its file name.
+        let previous = previous.or_else(|| {
+            args.previous
+                .as_ref()
+                .and_then(|path| path.file_stem())
+                .map(|stem| stem.to_string_lossy().into_owned())
+        });
+        let holds = |rev: &str, commit: &str| {
+            repo.holds(rev, commit).map_err(|e| {
+                lost.set(true);
+                e.to_string()
+            })
+        };
+        // Tied work runs on from what the capped review reviewed: from its head or a later
+        // commit of the branch it ran on (short of that branch's tip), or on a branch that
+        // holds its head when the base does not.
+        let tied = |past: &Past<'_>| -> Result<Option<Tie>, String> {
+            let Some(past_head) = lookup(repo.commit(past.head))? else {
+                return Ok(None);
+            };
+            let Some(base) = &base else {
+                return Ok(holds("HEAD", &past_head)?.then_some(Tie::Branch));
+            };
+            // The branch's own tip is where its work stands, not a commit of it to go on from.
+            let later = !past.branch.is_empty()
+                && holds(base, &past_head)?
+                && holds(past.branch, base)?
+                && lookup(repo.commit(past.branch))?.as_ref() != Some(base);
+            if *base == past_head || later {
+                return Ok(Some(Tie::Base));
+            }
+            Ok((!holds(base, &past_head)? && holds("HEAD", &past_head)?).then_some(Tie::Branch))
+        };
+        review::hold_standalone(&args.label, previous.as_deref(), &history, tied)
+            .map_err(refused)?;
+    }
     // A follow-up is a new issue: never the ticket a capped prefix reviewed this work for.
     let Some((followed, url)) = follow_up else {
         return Ok(());

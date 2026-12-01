@@ -1266,6 +1266,62 @@ fn a_new_round_1_on_work_a_prefix_reviewed_to_its_cap_needs_a_follow_up_issue() 
 }
 
 #[test]
+fn a_standalone_review_of_a_capped_prefixs_fix_is_refused_naming_its_escalation() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    rounds(&sandbox, &repo, FINDINGS_REPORT, &[&["t1-r1"], &["t1-r2"]]);
+    let capped = sandbox.git(&repo, &["rev-parse", "--short=8", "HEAD"]);
+    let capped = capped.trim();
+    // The post-cap fix: new work, so not the same work the cap already refuses.
+    fs::write(
+        repo.join("fix.txt"),
+        "fix
+",
+    )
+    .unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: after the cap"]);
+    let refused = |out: &crate::support::Run, label: &str, how: &str| {
+        assert_eq!(out.code, 2, "{out:?}");
+        assert_eq!(out.stdout, "", "{out:?}");
+        assert_eq!(
+            out.stderr,
+            format!(
+                "factory: code-review: {label}: {how}, and t1 has used its review cap: a standalone review is no round of t1's; rounds 3 and 4 need an escalation event for t1 in the ledger (factory log escalation repo=repo prefix=t1) and --escalation, and without one, report what is still open as open in your final report\n"
+            )
+        );
+    };
+
+    let fixdiff = sandbox.factory_in(&repo, &["review", "--standalone", capped, "t1-fixdiff"]);
+    refused(&fixdiff, "t1-fixdiff", "its base is work t1-r2 reviewed");
+    let check = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1-check"]);
+    refused(&check, "t1-check", "its branch holds work t1-r2 reviewed");
+    let report = sandbox.reviews().join("t1-r2.md");
+    let again = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "--standalone",
+            "HEAD",
+            "t1-again",
+            "none",
+            &report.display().to_string(),
+        ],
+    );
+    refused(&again, "t1-again", "its previous report is t1-r2's");
+    assert_eq!(sandbox.calls("codex").len(), 2);
+
+    // A branch no review has seen still runs standalone, as does one past the merged ticket.
+    sandbox.git(&repo, &["checkout", "-q", "-b", "fresh", "main"]);
+    fs::write(repo.join("fresh.txt"), "fresh\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: fresh"]);
+    let fresh = sandbox.factory_in(&repo, &["review", "--standalone", "main", "fresh-check"]);
+    assert_eq!(fresh.code, 10, "{fresh:?}");
+    assert_eq!(sandbox.calls("codex").len(), 3);
+}
+
+#[test]
 fn an_event_from_before_base_commit_reads_its_base_as_the_commit_it_names() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
