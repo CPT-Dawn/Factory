@@ -357,9 +357,6 @@ impl Ledger {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::thread;
-
     use super::*;
 
     fn escalation(label: &str) -> Event {
@@ -370,19 +367,15 @@ mod tests {
     #[test]
     fn an_event_logged_once_by_its_fields_lands_once_however_many_callers_race() {
         let dir = tempfile::tempdir().unwrap();
-        let ledger = Arc::new(Ledger::open(dir.path().join("events.jsonl")));
+        let ledger = Ledger::open(dir.path().join("events.jsonl"));
         let keys = ["repo".to_owned(), "prefix".to_owned()];
-        let racers: Vec<_> = (0..8)
-            .map(|at| {
-                let (ledger, keys) = (Arc::clone(&ledger), keys.clone());
-                thread::spawn(move || ledger.append_once(&escalation(&format!("t1-r{at}")), &keys))
-            })
-            .collect();
-        let landed = racers
-            .into_iter()
-            .map(|racer| racer.join().unwrap())
-            .filter(|landed| matches!(landed, Ok(Ok(_))))
-            .count();
+        // Two reviews of one prefix escalating at once: no command can time that.
+        let landed = crate::seed::race(8, |at| {
+            ledger.append_once(&escalation(&format!("t1-r{at}")), &keys)
+        })
+        .into_iter()
+        .filter(|landed| matches!(landed, Ok(Ok(_))))
+        .count();
 
         assert_eq!(landed, 1);
         let text = std::fs::read_to_string(&ledger.path).unwrap();

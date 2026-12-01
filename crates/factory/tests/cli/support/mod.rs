@@ -27,6 +27,7 @@ pub mod github;
 pub mod golden;
 pub mod herdr;
 pub mod inbox;
+pub mod seed;
 pub mod socket_unit;
 pub mod world;
 
