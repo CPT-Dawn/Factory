@@ -191,9 +191,48 @@ pub fn lead_name(arg: &str) -> Result<String, BadLeadName> {
     }
 }
 
-/// The integration branch a lead's worktree is cut on.
+/// The integration branch a lead's worktree is cut on, for a lead that works no spec.
 pub fn branch(slug: &str) -> String {
     format!("factory/{slug}")
+}
+
+/// The skill whose leads work a spec: on its spec branch, not on a branch of their own.
+pub const SPEC_SKILL: &str = "implement-spec";
+
+/// The branch a spec lands in before it merges into main once, and where its pull request goes.
+pub const SPEC_TARGET: &str = "main";
+
+/// The issue number a spec ref names: `#12` or `12`.
+pub fn spec_number(spec: &str) -> Option<u64> {
+    let digits = spec.strip_prefix('#').unwrap_or(spec);
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok().filter(|number| *number > 0)
+}
+
+/// The spec branch a new spec lead cuts: `spec/<number>-<slug>`.
+pub fn spec_branch(number: u64, slug: &str) -> String {
+    format!("{}{slug}", spec_prefix(number))
+}
+
+/// What every branch of the spec `number` starts with.
+pub fn spec_prefix(number: u64) -> String {
+    format!("spec/{number}-")
+}
+
+/// Whether `branch` is in the spec branches' namespace, `spec/`, well formed or not.
+pub fn is_spec_branch(branch: &str) -> bool {
+    branch.starts_with("spec/")
+}
+
+/// The spec a spec branch belongs to; none for any other branch.
+pub fn spec_of(branch: &str) -> Option<u64> {
+    let (digits, rest) = branch.strip_prefix("spec/")?.split_once('-')?;
+    if rest.is_empty() || digits.starts_with('0') {
+        return None;
+    }
+    spec_number(digits)
 }
 
 /// What a freshly started lead is told: run `skill` on `spec`, unattended unless `attended`

@@ -39,6 +39,8 @@ struct State {
     protocol: u32,
     agents: Vec<Value>,
     workspaces: Vec<Value>,
+    /// The number of the last workspace `worktree.create` or `.open` made: never given twice.
+    last_workspace: usize,
     screens: HashMap<String, String>,
     requests: Vec<Value>,
     /// Refusals scripted by method, each given to the next request of that method.
@@ -489,6 +491,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
         "workspace.list" => json!({"type": "workspace_list", "workspaces": state.workspaces}),
         "pane.read" => read(&state, &request["params"]),
         "worktree.create" => worktree_created(&mut state, &request["params"], cut),
+        "worktree.open" => worktree_opened(&mut state, &request["params"]),
         "workspace.close" => workspace_closed(&mut state, &request["params"]),
         "agent.start" => agent_started(&mut state, &request["params"]),
         "agent.read" => agent_read(&state, &request["params"]),
@@ -580,7 +583,7 @@ fn read(state: &State, params: &Value) -> Value {
 /// `/worktrees/<repo>/<label>` of the repo at `cwd`, whose one pane is `<workspace>:p1`.
 fn worktree_created(state: &mut State, params: &Value, cut: Option<String>) -> Value {
     let (repo, label) = named(params);
-    let workspace = format!("w{}", state.workspaces.len() + 1);
+    let workspace = new_workspace(state);
     let pane = format!("{workspace}:p1");
     let path = cut.unwrap_or_else(|| format!("/worktrees/{repo}/{label}"));
     state.workspaces.push(json!({
@@ -599,6 +602,37 @@ fn worktree_created(state: &mut State, params: &Value, cut: Option<String>) -> V
         "tab": {"tab_id": format!("{workspace}:t1")},
         "root_pane": {"pane_id": pane, "workspace_id": workspace},
         "worktree": {"path": path, "label": label, "branch": params["branch"]},
+    })
+}
+
+/// The id of a new workspace: one never given before, `w<count + 1>` while none has closed.
+fn new_workspace(state: &mut State) -> String {
+    state.last_workspace = state.last_workspace.max(state.workspaces.len()) + 1;
+    format!("w{}", state.last_workspace)
+}
+
+/// `worktree.open`: a new workspace on the worktree already at `path`.
+fn worktree_opened(state: &mut State, params: &Value) -> Value {
+    let (repo, label) = named(params);
+    let workspace = new_workspace(state);
+    let pane = format!("{workspace}:p1");
+    let path = params["path"].clone();
+    state.workspaces.push(json!({
+        "workspace_id": workspace,
+        "label": label,
+        "worktree": {
+            "repo_name": repo,
+            "repo_key": format!("/repos/{repo}/.git"),
+            "repo_root": format!("/repos/{repo}"),
+            "checkout_path": path,
+            "is_linked_worktree": true,
+        },
+    }));
+    json!({"type": "worktree_opened",
+        "workspace": {"workspace_id": workspace, "label": label},
+        "tab": {"tab_id": format!("{workspace}:t1")},
+        "root_pane": {"pane_id": pane, "workspace_id": workspace},
+        "worktree": {"path": path, "label": label},
     })
 }
 
@@ -621,8 +655,27 @@ fn cut_worktree(root: &Path, home: &Path, params: &Value) -> String {
         .env("HOME", home)
         .current_dir(param("cwd"))
         .stdin(Stdio::null())
-        .args(["worktree", "add", "--quiet", "-b", &param("branch"), &path])
-        .arg(param("base"));
+        .args(["worktree", "add", "--quiet"]);
+    // As herdr does: a branch that is there already is checked out as it is, the base unused.
+    let branch = param("branch");
+    let mut known = Command::new("git");
+    known
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .current_dir(param("cwd"))
+        .stdin(Stdio::null())
+        .args([
+            "rev-parse",
+            "-q",
+            "--verify",
+            &format!("refs/heads/{branch}"),
+        ]);
+    if run(known).code == 0 {
+        git.args([&path, &branch]);
+    } else {
+        git.args(["-b", &branch, &path]).arg(param("base"));
+    }
     // In a process group of its own, which is killed whole if it outlives the deadline.
     let made = run(git);
     assert_eq!(made.code, 0, "git worktree add: {made:?}");

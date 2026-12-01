@@ -259,6 +259,16 @@ impl Ledger {
         Ok(())
     }
 
+    /// The latest `lead-start` of the lead `slug` of `repo` that started it, as it landed.
+    pub fn last_start(&self, repo: &str, slug: &str) -> io::Result<Option<Fields>> {
+        Ok(lead_events(&self.path, repo, slug)?
+            .into_iter()
+            .rfind(|event| {
+                event.get("type").and_then(Value::as_str) == Some("lead-start")
+                    && !named(event, "outcome", "error")
+            }))
+    }
+
     /// The latest `review` event of `label` (in `repo`, when one is named) as it landed.
     pub fn last_review(&self, repo: Option<&str>, label: &str) -> io::Result<Option<Fields>> {
         let text = match std::fs::read_to_string(&self.path) {

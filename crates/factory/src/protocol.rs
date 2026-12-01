@@ -404,6 +404,18 @@ pub struct SpawnParams {
     pub retry_pause_ms: u64,
     /// The Claude Code session that asked, for the ledger.
     pub session: Option<String>,
+    /// The lead's integration branch; none for `factory/<slug>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The spec the lead works on its spec branch: no second lead may run on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spec_number: Option<u64>,
+    /// The worktree that already has the branch checked out, to open rather than cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// Why the spawn can't go on, said once no lead running on the spec is to be named instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// The lead a spawn started, as the night page takes it.

@@ -165,10 +165,10 @@ pub enum LeadCommand {
         slug: String,
         /// The spec the lead works: an issue ref such as #12
         spec: String,
-        /// The branch the lead's worktree is cut from
+        /// The branch the lead's branch is cut from, when it is new
         #[arg(default_value = "main")]
         base: String,
-        /// The skill the lead runs
+        /// The skill the lead runs: implement-spec works on spec/<n>-<slug>, any other on factory/<slug>
         #[arg(default_value = "implement-spec")]
         skill: String,
         /// The repository to work in (default: the current directory's)

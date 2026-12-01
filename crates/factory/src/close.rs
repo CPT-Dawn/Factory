@@ -17,7 +17,9 @@ use std::time::Duration;
 use factory_adapters::gh::{BranchPulls, Gh};
 use factory_adapters::git::{Cleanup, GitError, GitRepo};
 use factory_adapters::herdr::{Agent, HerdrApi};
-use factory_core::close::{Closed, Evidence, Standing, base_branch, branch_standing, merged};
+use factory_core::close::{
+    Closed, Evidence, Standing, base_branch, branch_standing, judged_base, merged,
+};
 use factory_core::lead::AgentStatus;
 use serde::{Deserialize, Serialize};
 
@@ -328,7 +330,7 @@ fn judge(
     let (mut remote, mut pulls) = (None, Vec::new());
     if repo.has_origin().map_err(said)? {
         // A base `origin` lacks, or can't send now, leaves the refs here to judge by.
-        if let Err(e) = repo.fetch(base_branch(&checkout.base)) {
+        if let Err(e) = repo.fetch(base_branch(judged_base(&checkout.branch, &checkout.base))) {
             eprintln!("factory: {e}");
         }
         remote = repo.remote_commit(&checkout.branch).map_err(said)?;
@@ -343,6 +345,7 @@ fn judge(
             .map_err(|e| format!("cannot list its pull requests: {e}"))?;
     }
     let evidence = Evidence {
+        branch: &checkout.branch,
         base: &checkout.base,
         start: &checkout.start,
         local: local.as_deref(),
