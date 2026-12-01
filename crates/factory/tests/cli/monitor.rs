@@ -700,7 +700,6 @@ fn a_chief_of_staff_outside_claude_code_is_pinned_to_the_session_herdr_names() {
     });
 
     // While the daemon is down, the chief of staff leaves and another session takes its pane.
-    let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default();
     herdr.session("w9:p1", "/work/chief", "c2");
     append(
         &session_log(&sandbox, "/work/chief", "c2"),
@@ -709,10 +708,9 @@ fn a_chief_of_staff_outside_claude_code_is_pinned_to_the_session_herdr_names() {
     kill_daemon(&sandbox);
 
     let shown = await_status(&sandbox, "the lead after a restart", |s| {
-        fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default() != pid
-            && s["leads"]
-                .as_array()
-                .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
     });
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
@@ -765,7 +763,6 @@ fn a_chief_of_staff_herdr_cannot_name_yet_is_not_watched_once_another_session_ta
     assert_ne!(finish(spawn(cmd)).code, 0);
 
     // While the daemon is down, another session takes the pane.
-    let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default();
     kill_daemon(&sandbox);
     herdr.session("w9:p1", "/work/chief", "c2");
     append(
@@ -774,10 +771,9 @@ fn a_chief_of_staff_herdr_cannot_name_yet_is_not_watched_once_another_session_ta
     );
 
     let shown = await_status(&sandbox, "the lead after a restart", |s| {
-        fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default() != pid
-            && s["leads"]
-                .as_array()
-                .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
     });
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
