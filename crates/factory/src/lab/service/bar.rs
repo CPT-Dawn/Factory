@@ -156,19 +156,25 @@ impl Lab {
                     let cfg = context::machine_config().unwrap_or_default();
                     // Every change asked for by now is in the store this look reads.
                     let seen = lock_ignoring_poison(&lab.sweeps).begin();
-                    if let Ok(slots) = lab.read(every_slot) {
-                        let seen: BTreeMap<(String, u32), bool> = slots
+                    let looked = lab.read(every_slot).is_ok_and(|slots| {
+                        let running: BTreeMap<(String, u32), bool> = slots
                             .into_iter()
                             .map(|row| {
                                 let id = stack::slot_stack_id(&row);
                                 ((row.project, row.slot), stack::running(&id))
                             })
                             .collect();
-                        *lock_ignoring_poison(&lab.stacks) = seen;
-                    }
-                    lock_ignoring_poison(&lab.sweeps).end(seen);
-                    let every = Duration::try_from_secs_f64(cfg.readiness_check_sec)
-                        .unwrap_or(Duration::from_secs(120));
+                        *lock_ignoring_poison(&lab.stacks) = running;
+                        true
+                    });
+                    // A look the store failed saw no change: they are all still to look at,
+                    // soon, since the wakes that asked for them are spent.
+                    let every = if looked {
+                        lock_ignoring_poison(&lab.sweeps).end(seen);
+                        cfg.readiness_every()
+                    } else {
+                        cfg.readiness_every().min(RETRY_AFTER_FAILED_READ)
+                    };
                     let next = Instant::now() + every;
                     loop {
                         match woken.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -188,6 +194,9 @@ impl Lab {
             });
     }
 }
+
+/// How soon the stack sweep looks again after the store failed it.
+const RETRY_AFTER_FAILED_READ: Duration = Duration::from_secs(1);
 
 /// Every slot the sweep looks at: each one the store knows or a reservation holds, and every
 /// other slot of each project the lab has seen, by the `devlab.json` of a worktree that held or
