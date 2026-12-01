@@ -7,9 +7,8 @@
 //! the neighbours, not the hook (4 to 6 ms with two suites at once, against 2.5 ms alone).
 //!
 //! Alone it still timed the machine: other leads and CI share it, and at a load of 23 to 30 the
-//! fastest of 25 calls took 5.2 to 6.4 ms. So the spec's bound is on the CPU time a call spends,
-//! which load does not stretch, and its wall time only has to show it waits for nothing
-//! (docs/flakes.md, 2026-12-02).
+//! fastest of 25 calls took 5.2 to 6.4 ms. So the spec's bound is on what load does not
+//! stretch: the CPU time a call spends and the time it is blocked (docs/flakes.md, 2026-12-02).
 
 // The sandbox the cli tests run in; this target uses a few of its helpers.
 #[cfg(test)]
@@ -19,10 +18,11 @@ mod support;
 
 #[cfg(test)]
 mod timing {
-    use std::io::Write;
+    use std::fs::File;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
     use serde_json::{Value, json};
 
     use crate::support::{Run, Sandbox, finish, spawn};
@@ -57,11 +57,11 @@ mod timing {
         std::fs::write(dir.join("config.toml"), text).unwrap();
     }
 
-    /// The CPU time a hook call may spend, given what it spends where nothing else runs: spec
-    /// #1's 5 ms for a call that runs no other program. A debug build on a shared CI runner cannot
-    /// promise that number (the runs that failed there took 5.1 and 7.2 ms of wall time), so under
-    /// CI the bound only catches a call that starts doing real work.
-    fn cpu_budget(spec: Duration) -> Duration {
+    /// What a hook call may spend, as CPU time and as time blocked: what it spends where nothing
+    /// else runs. A debug build on a shared CI runner cannot promise spec #1's 5 ms (the runs
+    /// that failed there took 5.1 and 7.2 ms of wall time), so under CI the bound only catches a
+    /// call that starts doing real work, such as reaching for the daemon or a network.
+    fn budget(spec: Duration) -> Duration {
         if cfg!(debug_assertions) && std::env::var_os("CI").is_some() {
             Duration::from_millis(100)
         } else {
@@ -69,23 +69,10 @@ mod timing {
         }
     }
 
-    /// The wall time the fastest of a call's runs may take, however busy the machine: a call that
-    /// sleeps, or waits on the daemon, a lock or the network, spends little CPU but goes over it.
-    /// At twice as many busy threads as cores the fastest call took up to 41 ms; idle, under 5 ms.
-    const WAIT_BUDGET: Duration = Duration::from_millis(100);
-
-    /// What one call cost: the CPU time of its whole process tree (the hook and every git it
-    /// runs), and its wall time.
-    #[derive(Debug, Clone, Copy)]
-    struct Cost {
-        cpu: Duration,
-        wall: Duration,
-    }
-
     /// Runs `args` under bash's `time`, which takes the CPU time of the call and every child it
     /// waited for from the kernel (getrusage), to the millisecond: unlike wall time, a busy
     /// machine does not stretch it (docs/flakes.md, 2026-12-02).
-    fn cost(sandbox: &Sandbox, args: &[&str], input: &str) -> (Cost, Run) {
+    fn cpu_time(sandbox: &Sandbox, args: &[&str], input: &str) -> (Duration, Run) {
         let report = sandbox.path("cpu");
         let mut cmd = sandbox.command(
             "/bin/bash",
@@ -96,15 +83,8 @@ mod timing {
             ],
         );
         cmd.arg(&report).args(args);
-        let started = Instant::now();
-        cmd.stdin(Stdio::piped());
-        let mut child = spawn(cmd);
-        let mut stdin = child.stdin.take().expect("the call's stdin");
-        // A call may exit without reading its stdin: a closed pipe is no failure.
-        let _ = stdin.write_all(input.as_bytes());
-        drop(stdin);
-        let run = finish(child);
-        let wall = started.elapsed();
+        cmd.stdin(input_file(sandbox, input));
+        let run = finish(spawn(cmd));
         let text = std::fs::read_to_string(&report).unwrap_or_default();
         let cpu = text
             .split_whitespace()
@@ -114,11 +94,56 @@ mod timing {
             })
             .sum();
         assert!(!text.is_empty(), "bash's time report is empty: {run:?}");
-        (Cost { cpu, wall }, run)
+        (cpu, run)
     }
 
-    /// Spec #1: "a hook call completes in under 5 ms on this machine". The fastest of a few runs
-    /// is the call's cost: its CPU time stays under its budget and its wall time shows no wait.
+    /// A call's input, from a file rather than a pipe: no write can block before the call's
+    /// deadline is armed, and the call never waits on this process to feed it.
+    fn input_file(sandbox: &Sandbox, input: &str) -> Stdio {
+        let path = sandbox.path("input.json");
+        std::fs::write(&path, input).unwrap();
+        Stdio::from(File::open(&path).unwrap())
+    }
+
+    /// The nanoseconds a task has run and waited on a run queue, from its `schedstat`; none
+    /// where the kernel keeps no such count.
+    fn schedstat(path: &str) -> Option<(Duration, Duration)> {
+        let text = std::fs::read_to_string(path).ok()?;
+        let mut fields = text.split_whitespace().map(|f| f.parse().ok());
+        let ran = fields.next()??;
+        let queued = fields.next()??;
+        Some((Duration::from_nanos(ran), Duration::from_nanos(queued)))
+    }
+
+    /// How long a call of the hook was blocked: its wall time less the time the hook ran and
+    /// waited for a CPU, and less the time this thread waited for one to start and reap it. A
+    /// sleep, or a wait on the daemon, a lock or the network, is left; load is not. The hook is
+    /// waited for without being reaped, so its `schedstat` can still be read. Its git calls
+    /// are its children: the time it waits on them is left too, their own waits for a CPU
+    /// included.
+    fn blocked(sandbox: &Sandbox, args: &[&str], input: &str) -> (Duration, Run) {
+        let ours = "/proc/thread-self/schedstat";
+        let mut cmd = sandbox.factory_command(args);
+        cmd.stdin(input_file(sandbox, input));
+        let (_, queued_before) = schedstat(ours).unwrap_or_default();
+        let started = Instant::now();
+        let child = spawn(cmd);
+        let pid = Pid::from_child(&child);
+        waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+        )
+        .expect("wait for the call to end");
+        let wall = started.elapsed();
+        let (ran, queued) = schedstat(&format!("/proc/{pid}/schedstat")).unwrap_or_default();
+        let (_, queued_after) = schedstat(ours).unwrap_or_default();
+        let ours = queued_after.saturating_sub(queued_before);
+        (wall.saturating_sub(ran + queued + ours), finish(child))
+    }
+
+    /// Spec #1: "a hook call completes in under 5 ms on this machine". Load stretches wall time,
+    /// so the call's time is split in two that it does not: the CPU it spends and the time it is
+    /// blocked. The fastest of a few runs of each stays under its budget.
     #[test]
     fn a_hook_call_completes_in_under_5_ms() {
         let sandbox = Sandbox::new();
@@ -129,21 +154,24 @@ mod timing {
         let repo = sandbox.repo();
         std::fs::write(repo.join("a.txt"), "edited\n").unwrap();
         std::fs::write(repo.join("new.txt"), "new\n").unwrap();
-        let five_ms = Duration::from_millis(5);
-        let calls: [(&str, Value, Duration); 4] = [
-            ("pre-tool", bash("bun run build && rg -n todo src"), five_ms),
+        // Spec #1's 5 ms, of CPU and of time blocked, for a call that runs no other program.
+        let plain = (Duration::from_millis(5), Duration::from_millis(5));
+        let calls: [(&str, Value, (Duration, Duration)); 4] = [
+            ("pre-tool", bash("bun run build && rg -n todo src"), plain),
             // The costliest check: what is staged, and what the command stages before it commits.
-            // Its four git calls run side by side: 7 to 8 ms of CPU among them, which this
-            // machine spreads over its cores to end the call in under 5 ms of wall time.
+            // Its four git calls run side by side: 6 to 8 ms of CPU among them, which this
+            // machine spreads over its cores to end the call in under 5 ms of wall time. It is
+            // blocked while they run, about 1 ms idle, and their own waits for a CPU count: up
+            // to 12 ms at twice as many busy threads as cores, 25 ms at four times.
             (
                 "pre-tool",
                 bash_in(&repo, "git add a.txt new.txt && git commit -m x"),
-                Duration::from_millis(12),
+                (Duration::from_millis(12), Duration::from_millis(40)),
             ),
             (
                 "post-tool",
                 json!({"tool_name": "Bash", "tool_response": {"stdout": "x".repeat(13_000)}}),
-                five_ms,
+                plain,
             ),
             (
                 "subagent-stop",
@@ -153,25 +181,32 @@ mod timing {
                     "agent_type": "implementer",
                     "last_assistant_message": SIX_LINES,
                 }),
-                five_ms,
+                plain,
             ),
         ];
-        for (hook, call, spec) in calls {
-            let budget = cpu_budget(spec);
+        for (hook, call, (cpu_spec, blocked_spec)) in calls {
             let input = call.to_string();
-            let costs: Vec<Cost> = (0..25)
-                .map(|_| {
-                    let (cost, out) = cost(&sandbox, &[FACTORY, "hook", hook], &input);
-                    assert!(out.code == 0 || out.code == 3, "{hook}: {out:?}");
-                    cost
-                })
-                .collect();
-            let cpu = costs.iter().map(|c| c.cpu).min().unwrap();
-            let wall = costs.iter().map(|c| c.wall).min().unwrap();
-            assert!(cpu < budget, "{hook} spent {cpu:?} of CPU, over {budget:?}");
+            let fastest = |measure: &dyn Fn() -> (Duration, Run)| {
+                (0..25)
+                    .map(|_| {
+                        let (took, out) = measure();
+                        assert!(out.code == 0 || out.code == 3, "{hook}: {out:?}");
+                        took
+                    })
+                    .min()
+                    .unwrap()
+            };
+            let cpu = fastest(&|| cpu_time(&sandbox, &[FACTORY, "hook", hook], &input));
+            let cpu_budget = budget(cpu_spec);
             assert!(
-                wall < WAIT_BUDGET,
-                "{hook} took {wall:?} at its fastest, over {WAIT_BUDGET:?}: it waits for something"
+                cpu < cpu_budget,
+                "{hook} spent {cpu:?} of CPU, over {cpu_budget:?}"
+            );
+            let waited = fastest(&|| blocked(&sandbox, &["hook", hook], &input));
+            let blocked_budget = budget(blocked_spec);
+            assert!(
+                waited < blocked_budget,
+                "{hook} was blocked {waited:?}, over {blocked_budget:?}: it waits for something"
             );
         }
     }
