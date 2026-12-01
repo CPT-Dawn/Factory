@@ -680,30 +680,103 @@ fn a_session_that_takes_the_pane_before_herdr_names_the_chief_of_staff_is_not_wa
 }
 
 #[test]
-fn a_chief_of_staff_outside_claude_code_is_forgotten_once_it_leaves_its_pane() {
+fn a_chief_of_staff_outside_claude_code_is_pinned_to_the_session_herdr_names() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "working");
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    append(&own, &[usage(250_000, false)]);
+    append(&log, &[usage(120_000, false)]);
+    let mut cmd = sandbox.factory_command(&["monitor", "start"]);
+    cmd.env("HERDR_PANE_ID", "w9:p1");
+    let out = finish(spawn(cmd));
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (0, "monitor started\n"),
+        "{out:?}"
+    );
+    await_status(&sandbox, "the chief at 250k", |s| {
+        s["leads"][0]["lead"] == "chief" && s["leads"][0]["tokens"] == 250_000
+    });
+
+    // While the daemon is down, the chief of staff leaves and another session takes its pane.
+    herdr.session("w9:p1", "/work/chief", "c2");
+    append(
+        &session_log(&sandbox, "/work/chief", "c2"),
+        &[usage(360_000, false)],
+    );
+    kill_daemon(&sandbox);
+
+    let shown = await_status(&sandbox, "the lead after a restart", |s| {
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+    });
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+}
+
+#[test]
+fn a_chief_of_staff_whose_session_herdr_cannot_name_is_refused() {
     let sandbox = Sandbox::new();
     let herdr = FakeHerdr::start(&sandbox);
     herdr.agent(None, "w9:p1", "working");
     lead(&sandbox, &herdr, 1, "cart", "working");
+    let refused = |sandbox: &Sandbox| {
+        let mut cmd = sandbox.factory_command(&["monitor", "start"]);
+        cmd.env("HERDR_PANE_ID", "w9:p1");
+        let out = finish(spawn(cmd));
+        assert_ne!(out.code, 0, "{out:?}");
+        assert!(
+            out.stdout.contains("names no session in pane w9:p1")
+                || out.stderr.contains("names no session in pane w9:p1"),
+            "{out:?}"
+        );
+    };
+
+    // Not running: the steward does not start.
+    refused(&sandbox);
+    assert_eq!(
+        sandbox.factory(&["monitor", "status"]).stdout,
+        "monitor off\n"
+    );
+
+    // Running: it keeps watching the leads alone.
+    start(&sandbox);
+    refused(&sandbox);
+    let shown = await_status(&sandbox, "the lead", |s| s["leads"][0].is_object());
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+}
+
+#[test]
+fn a_chief_of_staff_herdr_cannot_name_yet_is_not_watched_once_another_session_takes_its_pane() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.agent(None, "w9:p1", "working");
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    append(&log, &[usage(120_000, false)]);
+    start(&sandbox);
+    // The chief of staff starts outside Claude Code before herdr names its session.
     let mut cmd = sandbox.factory_command(&["monitor", "start"]);
     cmd.env("HERDR_PANE_ID", "w9:p1");
-    assert_eq!(finish(spawn(cmd)).code, 0);
-    await_status(&sandbox, "the chief", |s| s["leads"][0]["lead"] == "chief");
-    herdr.await_watch("w9:p1");
+    assert_ne!(finish(spawn(cmd)).code, 0);
 
-    herdr.close("w9:p1");
-    await_status(&sandbox, "the lead alone", |s| {
-        s["leads"].as_array().is_some_and(|leads| leads.len() == 1)
-    });
-    // A session that opens there later did not register.
-    herdr.agent(None, "w9:p1", "idle");
-    herdr.session("w9:p1", "/work/chief", "c2");
+    // While the daemon is down, another session takes the pane.
     kill_daemon(&sandbox);
+    herdr.session("w9:p1", "/work/chief", "c2");
+    append(
+        &session_log(&sandbox, "/work/chief", "c2"),
+        &[usage(360_000, false)],
+    );
 
     let shown = await_status(&sandbox, "the lead after a restart", |s| {
-        s["leads"][0]["lead"] == "lead-cart"
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
     });
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
 }
 
 #[test]

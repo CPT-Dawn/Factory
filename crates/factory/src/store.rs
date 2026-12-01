@@ -989,18 +989,38 @@ impl Store {
         Ok(running.unwrap_or(false))
     }
 
-    pub fn set_monitor_running(&self, running: bool) -> rusqlite::Result<()> {
+    /// Turns the steward on, registering `chief` as the chief of staff in the same write; none
+    /// keeps the one registered.
+    pub fn start_monitor(&self, chief: Option<&MonitorChief>) -> rusqlite::Result<()> {
+        match chief {
+            Some(chief) => self.db.execute(
+                "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 1, ?1, ?2)
+                 ON CONFLICT (id) DO UPDATE SET running = 1, chief = ?1, chief_session = ?2",
+                params![chief.pane, chief.session],
+            )?,
+            None => self.db.execute(
+                "INSERT INTO monitor (id, running) VALUES (1, 1)
+                 ON CONFLICT (id) DO UPDATE SET running = 1",
+                [],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Turns the steward off and forgets the chief of staff, in one write.
+    pub fn stop_monitor(&self) -> rusqlite::Result<()> {
         self.db.execute(
-            "INSERT INTO monitor (id, running) VALUES (1, ?1)
-             ON CONFLICT (id) DO UPDATE SET running = ?1",
-            params![running],
+            "INSERT INTO monitor (id, running) VALUES (1, 0)
+             ON CONFLICT (id) DO UPDATE SET running = 0, chief = NULL, chief_session = NULL",
+            [],
         )?;
         Ok(())
     }
 
-    /// The chief of staff the context steward watches, if it watches one: its herdr pane, and the
-    /// session it was registered as once that is known.
-    pub fn monitor_chief(&self) -> rusqlite::Result<Option<(String, Option<String>)>> {
+    /// The chief of staff the context steward watches, if it watches one. A pane registered
+    /// without a session, which an earlier build kept, is none: whoever is in it now may not be
+    /// the session that registered.
+    pub fn monitor_chief(&self) -> rusqlite::Result<Option<MonitorChief>> {
         let chief: Option<(Option<String>, Option<String>)> = self
             .db
             .query_row(
@@ -1009,37 +1029,20 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        Ok(chief.and_then(|(pane, session)| Some((pane?, session))))
+        Ok(chief.and_then(|(pane, session)| {
+            Some(MonitorChief {
+                pane: pane?,
+                session: session?,
+            })
+        }))
     }
 
-    /// Registers the chief of staff in `pane` as `session`, when known, or (none) forgets it.
-    pub fn set_monitor_chief(
-        &self,
-        pane: Option<&str>,
-        session: Option<&str>,
-    ) -> rusqlite::Result<()> {
+    /// Registers `chief` as the chief of staff the running steward watches.
+    pub fn set_monitor_chief(&self, chief: &MonitorChief) -> rusqlite::Result<()> {
         self.db.execute(
             "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 0, ?1, ?2)
              ON CONFLICT (id) DO UPDATE SET chief = ?1, chief_session = ?2",
-            params![pane, session],
-        )?;
-        Ok(())
-    }
-
-    /// Forgets the chief of staff registered in `pane`, if it is still the one registered.
-    pub fn forget_monitor_chief(&self, pane: &str) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE monitor SET chief = NULL, chief_session = NULL WHERE id = 1 AND chief = ?1",
-            params![pane],
-        )?;
-        Ok(())
-    }
-
-    /// Pins the chief of staff registered in `pane` to the session `session`.
-    pub fn set_monitor_chief_session(&self, pane: &str, session: &str) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE monitor SET chief_session = ?2 WHERE id = 1 AND chief = ?1",
-            params![pane, session],
+            params![chief.pane, chief.session],
         )?;
         Ok(())
     }
@@ -1083,6 +1086,14 @@ impl Store {
         )?;
         Ok(())
     }
+}
+
+/// The chief of staff the context steward watches: its herdr pane, and the session in it that
+/// registered. Another session in the pane later is not the chief of staff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MonitorChief {
+    pub pane: String,
+    pub session: String,
 }
 
 /// One session in the context table: a lead's own (no agent) or one of its subagents'.
@@ -1209,5 +1220,34 @@ fn quota_of(state: &str, until: Option<i64>) -> Quota {
         },
         ("available", _) => Quota::Available,
         _ => Quota::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chief_of_staff_an_earlier_build_kept_without_a_session_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("factory.db")).unwrap();
+        store
+            .db
+            .execute(
+                "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 1, 'w9:p1', NULL)",
+                [],
+            )
+            .unwrap();
+        assert_eq!(store.monitor_chief().unwrap(), None);
+
+        let chief = MonitorChief {
+            pane: "w9:p1".to_owned(),
+            session: "c1".to_owned(),
+        };
+        store.set_monitor_chief(&chief).unwrap();
+        assert_eq!(store.monitor_chief().unwrap(), Some(chief));
+        store.stop_monitor().unwrap();
+        assert_eq!(store.monitor_chief().unwrap(), None);
+        assert!(!store.monitor_running().unwrap());
     }
 }
