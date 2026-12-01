@@ -161,8 +161,9 @@ pub trait Cleanup: Repo {
     fn note_ticket(&self, lead: &str, ticket: &str, commit: &str) -> Result<(), GitError>;
     /// The branches noted as the tickets of the lead on `lead`.
     fn noted_tickets(&self, lead: &str) -> Result<Vec<String>, GitError>;
-    /// Drops the note of `ticket` as a branch of the lead on `lead`'s tickets.
-    fn forget_ticket(&self, lead: &str, ticket: &str);
+    /// Drops the note of `ticket` as a branch of the lead on `lead`'s tickets, the ref
+    /// [`ticket_note`] names.
+    fn forget_ticket(&self, lead: &str, ticket: &str) -> Result<(), GitError>;
 }
 
 /// Opens the repository at a directory: how an adapter handed only a directory reaches it.
@@ -372,7 +373,7 @@ fn named_starting(refs: &str, prefix: &str) -> Vec<String> {
 }
 
 /// Where [`Cleanup::delete_branch`] keeps the tip of the local `branch` it deleted.
-fn kept_tip_ref(branch: &str) -> String {
+pub fn kept_tip_ref(branch: &str) -> String {
     format!("refs/factory/deleted/{branch}")
 }
 
@@ -1047,8 +1048,8 @@ impl Cleanup for GitRepo {
     }
 
     fn note_ticket(&self, lead: &str, ticket: &str, commit: &str) -> Result<(), GitError> {
-        let name = format!("{}{ticket}", ticket_notes(lead));
-        self.git(&["update-ref", &name, commit]).map(drop)
+        self.git(&["update-ref", &ticket_note(lead, ticket), commit])
+            .map(drop)
     }
 
     fn noted_tickets(&self, lead: &str) -> Result<Vec<String>, GitError> {
@@ -1061,19 +1062,20 @@ impl Cleanup for GitRepo {
             .collect())
     }
 
-    fn forget_ticket(&self, lead: &str, ticket: &str) {
-        // One left behind names a branch gone, which a later look passes over.
-        let _ = self.git(&[
-            "update-ref",
-            "-d",
-            &format!("{}{ticket}", ticket_notes(lead)),
-        ]);
+    fn forget_ticket(&self, lead: &str, ticket: &str) -> Result<(), GitError> {
+        self.git(&["update-ref", "-d", &ticket_note(lead, ticket)])
+            .map(drop)
     }
 }
 
 /// Where the notes of the branches of the tickets of the lead on `lead` are kept.
 fn ticket_notes(lead: &str) -> String {
     format!("refs/factory/tickets/{lead}/")
+}
+
+/// The ref that notes `ticket` as a branch of the tickets of the lead on `lead`.
+pub fn ticket_note(lead: &str, ticket: &str) -> String {
+    format!("{}{ticket}", ticket_notes(lead))
 }
 
 /// The names a reflog's `checkout: moving from <from> to <to>` lines name, in order.
@@ -1244,8 +1246,9 @@ impl Cleanup for FakeRepo {
             .collect())
     }
 
-    fn forget_ticket(&self, lead: &str, ticket: &str) {
+    fn forget_ticket(&self, lead: &str, ticket: &str) -> Result<(), GitError> {
         lock(&self.noted).retain(|(of, noted)| !(of == lead && noted == ticket));
+        Ok(())
     }
 }
 

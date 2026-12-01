@@ -25,11 +25,21 @@ type Pull<'a> = (&'a str, &'a str, &'a str);
 enum At {
     Close,
     Git(&'static str),
+    /// Dropping the note of a branch of the lead's tickets.
+    DropNote,
 }
 
 const WORKTREE_REMOVE: At = At::Git("worktree remove");
 const PUSH: At = At::Git("push --quiet");
 const UPDATE_REF: At = At::Git("update-ref --stdin");
+
+/// The start of a shell `case` that picks out a git call dropping a note of a ticket's branch.
+const DROPS_NOTE: &str = "case \"$1 $2 $3\" in 'update-ref -d refs/factory/tickets/'*)";
+
+/// The start of a shell `case` that picks out a git call letting go of the tip kept of the
+/// deleted ticket branch `factory/cart-t1`.
+const DROPS_TICKET_TIP: &str =
+    "case \"$1 $2 $3\" in 'update-ref -d refs/factory/deleted/factory/cart-t1')";
 
 /// A working lead `cart`, spawned from a repo whose `origin` has its `main`.
 struct World {
@@ -239,10 +249,14 @@ impl World {
                     kill_group(daemon.trim().parse().expect("a pid"), Signal::KILL);
                 });
             }
-            At::Git(call) => {
+            At::Git(_) | At::DropNote => {
                 let first = if made { "/usr/bin/git \"$@\"\n" } else { "" };
+                let call = match at {
+                    At::Git(call) => format!("[ \"$1 $2\" = '{call}' ]"),
+                    _ => format!("{DROPS_NOTE} true;; *) false;; esac"),
+                };
                 self.git_does(&format!(
-                    "if [ \"$1 $2\" = '{call}' ] && [ ! -e '{killed}' ]; then\n\
+                    "if {call} && [ ! -e '{killed}' ]; then\n\
                      {before}\n{first}cp '{pid}' '{killed}'\nkill -9 \"$(cat '{pid}')\"\nexit 1\nfi",
                     pid = pid.display(),
                     killed = killed.display(),
@@ -1892,4 +1906,80 @@ fn a_ticket_branch_its_worktree_was_on_goes_though_the_daemon_is_killed_once_tha
         .sandbox
         .git(&world.repo, &["for-each-ref", "refs/factory/tickets/"]);
     assert_eq!(noted, "", "a note of the ticket is left");
+}
+
+impl World {
+    /// Moves the lead's worktree onto a new branch `ticket` cut from main, commits a file on it
+    /// and pushes it, its pull request merged: the lead's only work.
+    fn on_merged_ticket(&self, ticket: &str) {
+        let git = |args: &[&str]| self.sandbox.git(&self.worktree, args);
+        git(&["switch", "-q", "-c", ticket, "main"]);
+        fs::write(self.worktree.join("t.txt"), "t\n").expect("write the ticket's work");
+        git(&["add", "t.txt"]);
+        git(&["commit", "-q", "-m", "feat: ticket"]);
+        git(&["push", "-q", "origin", ticket]);
+        let tip = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        self.pulls_of(&[(ticket, &[("MERGED", "main", &tip)])]);
+    }
+
+    fn daemon_log(&self) -> String {
+        fs::read_to_string(self.sandbox.path("run/factory/daemon.log")).unwrap_or_default()
+    }
+}
+
+#[test]
+fn a_ticket_note_git_will_not_drop_is_named_in_the_log_with_how_to_drop_it() {
+    let world = World::new();
+    world.on_merged_ticket("factory/cart-t1");
+    world.git_does(&format!(
+        "{DROPS_NOTE} echo 'fatal: cannot lock ref' >&2; exit 1;; esac"
+    ));
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    let note = "refs/factory/tickets/factory/cart/factory/cart-t1";
+    let log = world.daemon_log();
+    assert!(
+        log.contains(&format!("git update-ref -d '{note}'")),
+        "the log does not say how to drop {note}: {log}"
+    );
+}
+
+#[test]
+fn a_ticket_tip_git_will_not_let_go_is_named_in_the_log_with_how_to_drop_it() {
+    let world = World::new();
+    world.on_merged_ticket("factory/cart-t1");
+    world.git_does(&format!(
+        "{DROPS_TICKET_TIP} echo 'fatal: cannot lock ref' >&2; exit 1;; esac"
+    ));
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    let kept = "refs/factory/deleted/factory/cart-t1";
+    let log = world.daemon_log();
+    assert!(
+        log.contains(&format!("git update-ref -d '{kept}'")),
+        "the log does not say how to drop {kept}: {log}"
+    );
+}
+
+#[test]
+fn a_lead_whose_only_work_was_a_ticket_closes_its_branch_though_the_daemon_is_killed_after_the_ticket_went()
+ {
+    let world = World::new();
+    world.on_merged_ticket("factory/t83");
+
+    world.finish_and_kill(At::DropNote, true);
+    assert_eq!(world.has_branch("factory/t83"), (false, false));
+    assert!(
+        world.local_branch(),
+        "the lead's branch went with the ticket"
+    );
+    world.git_does("");
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert!(!world.local_branch(), "the lead's branch is still here");
 }
