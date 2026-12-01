@@ -1,8 +1,9 @@
 //! The hook rules, as tables: each row is one tool call and what the hook says to it.
 
 use factory_core::hook::{
-    GitAction, Patch, PreTool, Push, PushRef, RESULT_LIMIT, Template, Templates, mentions_private,
-    post_tool, pre_tool, private_address, pushed_address, subagent_stop,
+    DEFAULT_PUSH_TIMEOUT_MS, GitAction, Patch, PreTool, Push, PushRef, RESULT_LIMIT, Template,
+    Templates, mentions_private, post_tool, pre_tool, private_address, pushed_address,
+    subagent_stop,
 };
 use serde_json::{Value, json};
 
@@ -10,8 +11,12 @@ fn bash(command: &str) -> Value {
     json!({"tool_name": "Bash", "tool_input": {"command": command}})
 }
 
+fn default_budget() -> u64 {
+    DEFAULT_PUSH_TIMEOUT_MS
+}
+
 fn blocked(call: &Value, escape: bool) -> Option<String> {
-    match pre_tool(call, escape) {
+    match pre_tool(call, escape, default_budget) {
         PreTool::Block(reason) => Some(reason),
         _ => None,
     }
@@ -65,7 +70,7 @@ fn pre_tool_lets_everything_else_through() {
     ] {
         assert!(
             matches!(
-                pre_tool(&bash(command), false),
+                pre_tool(&bash(command), false, default_budget),
                 PreTool::Allow | PreTool::Check(..)
             ),
             "{command:?} should pass"
@@ -76,14 +81,20 @@ fn pre_tool_lets_everything_else_through() {
 #[test]
 fn the_escape_lets_a_package_manager_through_once_set() {
     for command in ["npm install", "cd a && npx tsc"] {
-        assert!(matches!(pre_tool(&bash(command), true), PreTool::Allow));
+        assert!(matches!(
+            pre_tool(&bash(command), true, default_budget),
+            PreTool::Allow
+        ));
     }
     // Set in the command itself, for the one call.
     for command in [
         "FACTORY_ALLOW_NPM=1 npm install",
         "cd a && FACTORY_ALLOW_NPM=1 pnpm i",
     ] {
-        assert!(matches!(pre_tool(&bash(command), false), PreTool::Allow));
+        assert!(matches!(
+            pre_tool(&bash(command), false, default_budget),
+            PreTool::Allow
+        ));
     }
     // Only for the command it prefixes.
     assert!(blocked(&bash("FACTORY_ALLOW_NPM=1 bun i; npm i"), false).is_some());
@@ -168,7 +179,7 @@ fn pre_tool_lets_a_kill_of_one_pid_through() {
     ] {
         assert!(
             matches!(
-                pre_tool(&bash(command), false),
+                pre_tool(&bash(command), false, default_budget),
                 PreTool::Allow | PreTool::Check(..)
             ),
             "{command:?} should pass"
@@ -201,7 +212,10 @@ fn other_tools_and_shapes_pass_untouched() {
         json!({"tool_name": "Bash"}),
         json!({"tool_name": "Bash", "tool_input": {"command": 7}}),
     ] {
-        assert!(matches!(pre_tool(&call, false), PreTool::Allow), "{call}");
+        assert!(
+            matches!(pre_tool(&call, false, default_budget), PreTool::Allow),
+            "{call}"
+        );
     }
 }
 
@@ -258,7 +272,7 @@ fn pre_tool_lets_a_repl_script_through_that_only_mentions_those_words() {
         "",
     ] {
         assert!(
-            matches!(pre_tool(&repl(code), false), PreTool::Allow),
+            matches!(pre_tool(&repl(code), false, default_budget), PreTool::Allow),
             "{code:?} should pass"
         );
     }
@@ -272,7 +286,10 @@ fn the_repl_rule_reads_only_the_repl_and_its_code() {
         json!({"tool_name": "REPL", "tool_input": {"code": 4}}),
         json!({"tool_name": "REPL"}),
     ] {
-        assert!(matches!(pre_tool(&call, false), PreTool::Allow), "{call}");
+        assert!(
+            matches!(pre_tool(&call, false, default_budget), PreTool::Allow),
+            "{call}"
+        );
     }
 }
 
@@ -499,7 +516,7 @@ fn git(command: &str) -> Vec<GitAction> {
 }
 
 fn actions(command: &str) -> Vec<GitAction> {
-    match pre_tool(&bash(command), false) {
+    match pre_tool(&bash(command), false, default_budget) {
         PreTool::Check(actions, _) => actions,
         _ => Vec::new(),
     }
@@ -985,11 +1002,19 @@ fn a_package_manager_is_refused_before_the_diff_is_asked_for() {
 #[test]
 fn a_heredoc_body_is_text_not_commands() {
     assert!(matches!(
-        pre_tool(&bash("cat <<EOF > notes\nnpm install\nEOF\nls"), false),
+        pre_tool(
+            &bash("cat <<EOF > notes\nnpm install\nEOF\nls"),
+            false,
+            default_budget
+        ),
         PreTool::Allow
     ));
     assert!(matches!(
-        pre_tool(&bash("cat <<-'EOF'\n\tnpm install\n\tEOF\nls"), false),
+        pre_tool(
+            &bash("cat <<-'EOF'\n\tnpm install\n\tEOF\nls"),
+            false,
+            default_budget
+        ),
         PreTool::Allow
     ));
     assert!(blocked(&bash("cat <<'EOF'\nnpm i\nEOF\nnpm i"), false).is_some());

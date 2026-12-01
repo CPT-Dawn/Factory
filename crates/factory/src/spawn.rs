@@ -37,6 +37,8 @@ pub struct Plan<'a> {
     pub repo: &'a Path,
     pub branch: &'a str,
     pub base: &'a str,
+    /// The worktree that has the branch checked out already: opened, not cut.
+    pub worktree: Option<&'a str>,
     /// The workspace's label.
     pub label: &'a str,
     /// What Claude starts with.
@@ -77,19 +79,24 @@ impl Failed {
 
 /// Opens the workspace, starts Claude in it and gets the prompt submitted.
 pub async fn start<H: HerdrApi>(herdr: &H, plan: &Plan<'_>) -> Result<Started, Failed> {
-    let made = herdr
-        .create_worktree(plan.repo, plan.branch, plan.base, plan.label)
-        .await
-        .map_err(|e| {
-            Failed::at(
-                format!(
-                    "herdr could not open a worktree for {}: {e}; check herdr, then retry",
-                    plan.branch
-                ),
-                0,
-                0,
-            )
-        })?;
+    let made = match plan.worktree {
+        Some(path) => herdr.open_worktree(plan.repo, path, plan.label).await,
+        None => {
+            herdr
+                .create_worktree(plan.repo, plan.branch, plan.base, plan.label)
+                .await
+        }
+    };
+    let made = made.map_err(|e| {
+        Failed::at(
+            format!(
+                "herdr could not open a worktree for {}: {e}; check herdr, then retry",
+                plan.branch
+            ),
+            0,
+            0,
+        )
+    })?;
     let launched = started(herdr, &made.pane_id, plan).await;
     let at = Spot {
         name: plan.name,

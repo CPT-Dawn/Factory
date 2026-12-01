@@ -3,9 +3,14 @@
 //! tool call; every deny has near-misses beside it that must pass, since a false positive stops
 //! every agent on the machine.
 
-use factory_core::hook::{PreTool, pre_tool};
+use factory_core::hook::{DEFAULT_PUSH_TIMEOUT_MS, PreTool, pre_tool};
 
-const PUSH_HINT: &str = "the pre-push hook runs verify (212-290 s); give the push .timeout(590000) and read its output file if it moves to the background";
+fn default_budget() -> u64 {
+    DEFAULT_PUSH_TIMEOUT_MS
+}
+
+const PUSH_HINT: &str =
+    "give the push .timeout(900000) and read its output file if it moves to the background";
 use serde_json::{Value, json};
 
 fn bash(command: &str) -> Value {
@@ -17,7 +22,7 @@ fn repl(code: &str) -> Value {
 }
 
 fn denied(call: &Value) -> Option<String> {
-    match pre_tool(call, false) {
+    match pre_tool(call, false, default_budget) {
         PreTool::Block(reason) => Some(reason),
         _ => None,
     }
@@ -40,9 +45,9 @@ fn assert_denied_with(calls: &[Value], fix: &str) {
 fn assert_passes(calls: &[Value]) {
     for call in calls {
         assert!(
-            !matches!(pre_tool(call, false), PreTool::Block(_)),
+            !matches!(pre_tool(call, false, default_budget), PreTool::Block(_)),
             "{call} should pass: {:?}",
-            pre_tool(call, false)
+            pre_tool(call, false, default_budget)
         );
     }
 }
@@ -328,12 +333,13 @@ fn a_repl_push_with_a_short_timeout_gets_the_verify_hint() {
         "const r = await $`cd /tmp/w && git push`.nothrow().timeout(120000);",
         "await $('git push origin main', 300000)",
         "await $`git -C /tmp/w push`.timeout(5_000).nothrow()",
-        "await $`git fetch && git push`.quiet().timeout(589999)",
+        "await $`git fetch && git push`.quiet().timeout(899999)",
+        "await $`git push`.timeout(600000)",
         "await $`git push`.timeout(0x493e0)",
         "await $`git push`.timeout(3e5)",
         "await $`git push`.timeout(0b1111)",
     ] {
-        match pre_tool(&repl(code), false) {
+        match pre_tool(&repl(code), false, default_budget) {
             PreTool::Hint(hint) => {
                 assert!(hint.contains(PUSH_HINT), "{code:?}: {hint}");
                 assert!(!hint.contains('\n'), "{hint}");
@@ -346,18 +352,52 @@ fn a_repl_push_with_a_short_timeout_gets_the_verify_hint() {
 #[test]
 fn a_push_given_its_time_or_no_push_gets_no_hint() {
     for code in [
-        "await $`git push -u origin HEAD`.timeout(590000)",
-        "await $`git push`.timeout(600000)",
-        "await $`git push`.timeout(0x927C0)",
-        "await $`git push`.timeout(6e5)",
+        "await $`git push -u origin HEAD`.timeout(900000)",
+        "await $`git push`.timeout(1000000)",
+        "await $`git push`.timeout(0xDBBA0)",
+        "await $`git push`.timeout(9e5)",
         "await $`git push`",
         "await $`git push`.nothrow()",
         "await $`git status`.timeout(1000)",
         "await $`echo git push`.timeout(1000)",
         "const s = 'git push'; await $`ls`.timeout(1000);",
-        "await $`git log`.timeout(1000);\nawait $`git push`.timeout(590000);",
+        "await $`git log`.timeout(1000);\nawait $`git push`.timeout(900000);",
     ] {
-        assert_eq!(pre_tool(&repl(code), false), PreTool::Allow, "{code:?}");
+        assert_eq!(
+            pre_tool(&repl(code), false, default_budget),
+            PreTool::Allow,
+            "{code:?}"
+        );
+    }
+}
+
+#[test]
+fn a_repl_push_hint_names_the_configured_push_timeout() {
+    let budget = || 700_000;
+    match pre_tool(&repl("await $`git push`.timeout(600000)"), false, budget) {
+        PreTool::Hint(hint) => assert!(
+            hint.starts_with("REPL line 1: ") && hint.contains(".timeout(700000)"),
+            "{hint}"
+        ),
+        other => panic!("should get the hint: {other:?}"),
+    }
+    assert_eq!(
+        pre_tool(&repl("await $`git push`.timeout(700000)"), false, budget),
+        PreTool::Allow
+    );
+}
+
+#[test]
+fn the_push_timeout_is_only_asked_for_a_push() {
+    let never = || -> u64 { panic!("the budget was read for a call that does not push") };
+    for call in [
+        repl("await $`git status`.timeout(1000)"),
+        repl("await $`ls`"),
+        bash("git commit -m x"),
+        bash("ls"),
+        bash_with("git push", json!({"run_in_background": true})),
+    ] {
+        let _ = pre_tool(&call, false, never);
     }
 }
 
@@ -486,9 +526,8 @@ fn a_string_call_gets_the_shell_denies_too() {
     ]);
 }
 
-/// The Bash tool's hint for a push the pre-push verify outlasts.
-const BASH_PUSH_HINT: &str =
-    "the pre-push hook runs verify (212-290 s); give the Bash call timeout: 590000";
+/// The Bash tool's hint for a push when the push timeout is past the tool's 600000 ms cap.
+const BASH_PUSH_HINT: &str = "run the push with run_in_background: true and read its output";
 
 fn bash_with(command: &str, extra: Value) -> Value {
     let mut input = extra;
@@ -502,11 +541,15 @@ fn a_bash_push_on_a_short_timeout_gets_the_verify_hint_beside_its_check() {
         bash("git push -u origin HEAD"),
         bash_with("cd /tmp/w && git push", json!({"timeout": 120000})),
         bash_with("git push", json!({"timeout": 589999})),
+        bash_with("git push", json!({"timeout": 600000})),
+        bash_with("git push", json!({"timeout": 900000})),
     ] {
-        match pre_tool(&call, false) {
+        match pre_tool(&call, false, default_budget) {
             PreTool::Check(actions, Some(hint)) => {
                 assert!(!actions.is_empty(), "{call}");
                 assert!(hint.contains(BASH_PUSH_HINT), "{call}: {hint}");
+                assert!(hint.contains("900000"), "{call}: {hint}");
+                assert!(!hint.contains("timeout: 900000"), "{call}: {hint}");
                 assert!(!hint.contains('\n'), "{hint}");
             }
             other => panic!("{call} should get the hint: {other:?}"),
@@ -515,17 +558,40 @@ fn a_bash_push_on_a_short_timeout_gets_the_verify_hint_beside_its_check() {
 }
 
 #[test]
-fn a_bash_push_given_its_time_or_run_in_the_background_gets_no_hint() {
+fn a_bash_push_run_in_the_background_gets_no_hint() {
     for call in [
-        bash_with("git push", json!({"timeout": 590000})),
-        bash_with("git push", json!({"timeout": 600000})),
         bash_with("git push", json!({"run_in_background": true})),
         bash("git commit -m x"),
     ] {
         assert!(
-            matches!(pre_tool(&call, false), PreTool::Check(_, None)),
+            matches!(
+                pre_tool(&call, false, default_budget),
+                PreTool::Check(_, None)
+            ),
             "{call}: {:?}",
-            pre_tool(&call, false)
+            pre_tool(&call, false, default_budget)
         );
     }
+}
+
+#[test]
+fn a_push_timeout_the_bash_tool_can_give_is_named_as_its_timeout() {
+    let budget = || 500_000;
+    for call in [
+        bash("git push"),
+        bash_with("git push", json!({"timeout": 499999})),
+    ] {
+        match pre_tool(&call, false, budget) {
+            PreTool::Check(_, Some(hint)) => assert!(
+                hint.contains("timeout: 500000") && hint.contains("run_in_background: true"),
+                "{call}: {hint}"
+            ),
+            other => panic!("{call} should get the hint: {other:?}"),
+        }
+    }
+    let given = bash_with("git push", json!({"timeout": 500000}));
+    assert!(
+        matches!(pre_tool(&given, false, budget), PreTool::Check(_, None)),
+        "{given}"
+    );
 }

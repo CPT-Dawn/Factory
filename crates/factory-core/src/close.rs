@@ -29,6 +29,8 @@ pub struct BranchPull {
 /// What git and GitHub say of a finished lead's branch.
 #[derive(Clone, Copy, Debug)]
 pub struct Evidence<'a> {
+    /// The lead's branch.
+    pub branch: &'a str,
     /// The base the lead's branch was cut from, as the spawn named it.
     pub base: &'a str,
     /// The commit the lead's branch was cut at.
@@ -48,6 +50,8 @@ pub enum Kept {
     NoCommits,
     OpenPull,
     Unmerged,
+    /// A spec branch whose pull request into main has not merged.
+    SpecUnmerged,
 }
 
 impl fmt::Display for Kept {
@@ -57,6 +61,7 @@ impl fmt::Display for Kept {
             Kept::NoCommits => "its branch has no commit of its own",
             Kept::OpenPull => "its pull request is open",
             Kept::Unmerged => "its branch has commits the base lacks",
+            Kept::SpecUnmerged => "it is a spec branch whose pull request into main has not merged",
         })
     }
 }
@@ -67,7 +72,9 @@ impl fmt::Display for Kept {
 /// local ref (`refs/heads/main`) as that alone; a bare name counts as the branch here and on
 /// `origin`. `holds(rev, commit)` says whether the history
 /// of `rev` has `commit`; one that can't tell says no. An open pull request from the branch keeps
-/// it whatever git says.
+/// it whatever git says. A spec branch (any under `spec/`) is judged against main whatever its
+/// spawn's base, and stays until a pull request of its own into main has merged: its tickets land
+/// in it, and it lands in main once.
 pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result<(), Kept> {
     let Some(local) = evidence.local else {
         return Err(Kept::NoBranch);
@@ -79,8 +86,13 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     if local == evidence.start {
         return Err(Kept::NoCommits);
     }
-    let base = base_branch(evidence.base);
-    let mut targets = base_refs(evidence.base);
+    let judged = judged_base(evidence.branch, evidence.base);
+    let base = base_branch(judged);
+    let landed_by_pull = || own().any(|pull| pull.state == PullState::Merged && pull.base == base);
+    if crate::lead::is_spec_branch(evidence.branch) && !landed_by_pull() {
+        return Err(Kept::SpecUnmerged);
+    }
+    let mut targets = base_refs(judged);
     targets.extend(
         own()
             .filter(|pull| pull.state == PullState::Merged && pull.base == base)
@@ -95,6 +107,15 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
         Ok(())
     } else {
         Err(Kept::Unmerged)
+    }
+}
+
+/// The base a lead's `branch` is judged merged into: main for a spec branch, else the spawn's.
+pub fn judged_base<'a>(branch: &str, base: &'a str) -> &'a str {
+    if crate::lead::is_spec_branch(branch) {
+        crate::lead::SPEC_TARGET
+    } else {
+        base
     }
 }
 
