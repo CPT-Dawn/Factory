@@ -46,7 +46,9 @@ pub fn run(command: &HookCommand, json: bool) -> ExitCode {
 fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
     let input = read_input()?;
     Ok(match command {
-        HookCommand::PreTool => match hook::pre_tool(&input, escape_set()) {
+        HookCommand::PreTool => match hook::pre_tool(&input, escape_set(), || {
+            config::push_timeout_ms(&paths::config_dir())
+        }) {
             PreTool::Allow => None,
             PreTool::Block(reason) => Some(deny(&reason)),
             PreTool::Hint(line) => Some(hint(&line)),

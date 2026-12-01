@@ -93,6 +93,18 @@
 //! max_lines = 5
 //! ```
 //!
+//! The pre-tool hook's push hint reads the `[guard]` table, and only for a call that pushes:
+//!
+//! ```toml
+//! [guard]
+//! push_timeout_ms = 900000   # the time a git push is given, as the pre-push verify needs it;
+//!                            # default 900000. Past the Bash tool's 600000 cap, a Bash push
+//!                            # is sent to run_in_background.
+//! ```
+//!
+//! A `[guard]` the hook cannot read leaves the default in place: a typo in a hint's setting must
+//! not cost the guards that run beside it.
+//!
 //! Its `[lead]` table sets how `factory lead spawn` starts Claude, and whether the daemon closes
 //! a finished lead whose branch is merged:
 //!
@@ -370,6 +382,31 @@ pub fn hook_settings(config_dir: &Path) -> Result<HookSettings, Failure> {
                 .collect(),
         },
     })
+}
+
+/// The file as the push hint reads it: `[guard]` alone.
+#[derive(Deserialize, Default)]
+struct GuardConfigFile {
+    #[serde(default)]
+    guard: GuardFile,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct GuardFile {
+    push_timeout_ms: Option<u64>,
+}
+
+/// The time a `git push` is given, `[guard] push_timeout_ms` in the config file in
+/// `config_dir`; the default without it, or when the file or table can't be read or the value
+/// is 0.
+pub fn push_timeout_ms(config_dir: &Path) -> u64 {
+    let text = read(&config_dir.join("config.toml")).unwrap_or_default();
+    toml::from_str::<GuardConfigFile>(&text)
+        .ok()
+        .and_then(|file| file.guard.push_timeout_ms)
+        .filter(|&ms| ms > 0)
+        .unwrap_or(factory_core::hook::DEFAULT_PUSH_TIMEOUT_MS)
 }
 
 #[derive(Deserialize, Default)]
