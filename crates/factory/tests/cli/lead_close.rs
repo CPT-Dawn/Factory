@@ -36,8 +36,10 @@ const UPDATE_REF: At = At::Git("update-ref --stdin");
 /// The start of a shell `case` that picks out a git call dropping a note of a ticket's branch.
 const DROPS_NOTE: &str = "case \"$1 $2 $3\" in 'update-ref -d refs/factory/tickets/'*)";
 
-/// The start of a shell `case` that picks out a git call letting go of a deleted branch's tip.
-const DROPS_TIP: &str = "case \"$1 $2 $3\" in 'update-ref -d refs/factory/deleted/'*)";
+/// The start of a shell `case` that picks out a git call letting go of the tip kept of the
+/// deleted ticket branch `factory/cart-t1`.
+const DROPS_TICKET_TIP: &str =
+    "case \"$1 $2 $3\" in 'update-ref -d refs/factory/deleted/factory/cart-t1')";
 
 /// A working lead `cart`, spawned from a repo whose `origin` has its `main`.
 struct World {
@@ -1916,7 +1918,7 @@ fn a_ticket_tip_git_will_not_let_go_is_named_in_the_log_with_how_to_drop_it() {
     let world = World::new();
     world.on_merged_ticket("factory/cart-t1");
     world.git_does(&format!(
-        "{DROPS_TIP} echo 'fatal: cannot lock ref' >&2; exit 1;; esac"
+        "{DROPS_TICKET_TIP} echo 'fatal: cannot lock ref' >&2; exit 1;; esac"
     ));
 
     let end = world.finish();
