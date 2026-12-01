@@ -29,7 +29,7 @@ if [ "$1" = --user ]; then
         awk -v s="emulator-$port" '$1 != s' "$w/devices" > "$w/devices.new"
         mv "$w/devices.new" "$w/devices"
       ) 9> "$w/devices.lock"
-      streamed || { echo "fake systemctl: an adb track stream never showed emulator-$port gone within 10 s" >&2; exit 1; }
+      streamed "emulator-$port" || { echo "fake systemctl: an adb track stream never showed emulator-$port gone within 10 s" >&2; exit 1; }
     fi
     (
       flock 9

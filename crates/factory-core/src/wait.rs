@@ -120,3 +120,13 @@ pub fn first_settled<T, E>(
         .into_iter()
         .find(|answer| !matches!(answer, Err(e) if timed_out(e)))
 }
+
+/// What a wait on several things answers when it can't wait on one of them: an answer already
+/// in hand ([`first_settled`]), else `failure`, the failure to wait.
+pub fn settled_or<T, E>(
+    answers: impl IntoIterator<Item = Result<T, E>>,
+    timed_out: impl Fn(&E) -> bool,
+    failure: impl FnOnce() -> E,
+) -> Result<T, E> {
+    first_settled(answers, timed_out).unwrap_or_else(|| Err(failure()))
+}

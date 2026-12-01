@@ -13,7 +13,7 @@ yank() {
     flock 9
     awk -v s="$1" '$1 != s' "$w/devices" > "$w/devices.new"; mv "$w/devices.new" "$w/devices"
   ) 9> "$w/devices.lock"
-  streamed || { echo "fake adb: an adb track stream never showed $1 gone within 10 s" >&2; exit 1; }
+  streamed "$1" || { echo "fake adb: an adb track stream never showed $1 gone within 10 s" >&2; exit 1; }
   echo "adb: device '$1' not found" >&2
 }
 case "$1" in
@@ -127,7 +127,7 @@ track-devices)
         awk -v s="$serial" '$1 != s' "$w/devices" > "$w/devices.new"
         mv "$w/devices.new" "$w/devices"
       ) 9> "$w/devices.lock"
-      streamed || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
+      streamed "$serial" || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
       if [ -n "$unit" ]; then
         (
           flock 9

@@ -344,13 +344,12 @@ pub fn wait_any(leads: &[String], timeout: Duration) -> Result<Done, Failure> {
         if let Err(e) = worker {
             // A lead that has already answered is the wait's answer, as it would have been had
             // this one started.
-            if let Some(answer) = wait::first_settled(rx.try_iter(), timed_out) {
-                return answer;
-            }
-            return Err(Failure::new(
-                Exit::Precondition,
-                format!("could not start the wait on {name}: {e}; wait on fewer leads"),
-            ));
+            return wait::settled_or(rx.try_iter(), timed_out, || {
+                Failure::new(
+                    Exit::Precondition,
+                    format!("could not start the wait on {name}: {e}; wait on fewer leads"),
+                )
+            });
         }
     }
     drop(tx);

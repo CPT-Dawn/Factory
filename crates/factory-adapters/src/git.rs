@@ -25,6 +25,33 @@ const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 const UNTRACKED_LIMIT: usize = 200;
 const UNTRACKED_BYTES: u64 = 16 << 20;
 
+/// `command` with none of the variables that say where a repository is
+/// ([`factory_core::git_env`]), so git finds the repository from its working directory: what
+/// a process a git hook started (the pre-push verify, and the build it runs) must do.
+pub fn found_from_dir(command: &mut Command) -> &mut Command {
+    for name in factory_core::git_env::REPO_LOCATION {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// What `git <args>` prints in `dir`, trimmed, with the repository found from `dir`; none when
+/// git can't run, fails, or outlives its timeout. The build script names the build with it.
+pub fn query(dir: &Path, args: &[&str]) -> Option<String> {
+    let mut command = Command::new("git");
+    command
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    found_from_dir(&mut command);
+    let out = process::run(command, TIMEOUT)
+        .ok()
+        .filter(|out| out.status.success())?;
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
 /// A git command that failed: which one, and what it said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitError(pub String);

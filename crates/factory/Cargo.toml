@@ -23,7 +23,7 @@ toml.workspace = true
 jiff.workspace = true
 
 [build-dependencies]
-rustix.workspace = true
+factory-adapters.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

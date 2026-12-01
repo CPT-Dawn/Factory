@@ -1,4 +1,4 @@
-use factory_core::wait::{WaitOn, first_settled};
+use factory_core::wait::{WaitOn, first_settled, settled_or};
 
 #[test]
 fn a_wait_reads_back_from_its_kind_and_what_it_is_on() {
@@ -40,4 +40,25 @@ fn the_first_answer_that_is_no_timeout_settles_a_wait_on_several() {
     );
     assert_eq!(first_settled([timeout, timeout], timed_out), None);
     assert_eq!(first_settled(Vec::<Answer>::new(), timed_out), None);
+}
+
+/// A wait on several leads that can't start its wait on one answers with a lead that has
+/// answered already, and fails to wait (exit 3) only when none has.
+#[test]
+fn a_wait_that_cannot_start_answers_with_what_is_already_in() {
+    type Answer = Result<&'static str, &'static str>;
+    let timed_out = |e: &&str| *e == "timeout";
+    let (timeout, blocked): (Answer, Answer) = (Err("timeout"), Ok("lead-pay blocked"));
+    assert_eq!(
+        settled_or([timeout, blocked], timed_out, || "could not start"),
+        Ok("lead-pay blocked")
+    );
+    assert_eq!(
+        settled_or([timeout], timed_out, || "could not start"),
+        Err("could not start")
+    );
+    assert_eq!(
+        settled_or(Vec::<Answer>::new(), timed_out, || "could not start"),
+        Err("could not start")
+    );
 }
