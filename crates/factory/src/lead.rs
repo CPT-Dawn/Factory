@@ -22,8 +22,8 @@ use crate::notify;
 use crate::output::{Done, Failure, LINE_LIMIT};
 use crate::paths::Paths;
 use crate::protocol::{
-    LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LeadList, LeadParams, LeadReport, NotifyOn, SpawnParams,
-    SpawnResult, WAIT_LEAD, WaitLeadParams, WaitLeadResult,
+    LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LeadList, LeadParams, LeadReport, NotifyOn, Refusal,
+    SpawnParams, SpawnResult, SpecLead, WAIT_LEAD, WaitLeadParams, WaitLeadResult,
 };
 
 /// What the daemon asks of herdr around a spawn, beyond the spawn's own steps: its ping, and
@@ -86,7 +86,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         ))
     };
     let slug = lead::slug(&name);
-    let (branch, spec_number, worktree, refused) = if args.skill == lead::SPEC_SKILL {
+    let spec_lead = if args.skill == lead::SPEC_SKILL {
         let number = lead::spec_number(&args.spec).ok_or_else(|| {
             Failure::usage(format!(
                 "{} works a spec by its issue number, such as #12, not {}",
@@ -95,13 +95,28 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
             ))
         })?;
         let found = spec_branch(&git, &top, &repo_name, number)?;
-        if found.branch.is_none() && git.commit(&args.base).map_err(git_failed)?.is_none() {
-            return Err(unknown_base());
-        }
-        let branch = found
-            .branch
-            .unwrap_or_else(|| lead::spec_branch(number, slug));
-        (Some(branch), Some(number), found.worktree, found.refused)
+        // Said by the daemon too, so that a lead running on the spec is named first. A base the
+        // repo doesn't have is named before an origin out of reach, as it was before.
+        let base_unknown =
+            found.branch.is_none() && git.commit(&args.base).map_err(git_failed)?.is_none();
+        let refused = if base_unknown {
+            Some(unknown_base())
+        } else {
+            found.refused
+        };
+        Some(SpecLead {
+            number,
+            branch: found
+                .branch
+                .unwrap_or_else(|| lead::spec_branch(number, slug)),
+            worktree: found
+                .worktree
+                .map(|path| path.to_string_lossy().into_owned()),
+            refused: refused.map(|failure| Refusal {
+                exit: failure.exit.code(),
+                message: failure.message,
+            }),
+        })
     } else {
         let branch = lead::branch(slug);
         if git.branch_exists(&branch).map_err(git_failed)? {
@@ -112,7 +127,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         if git.commit(&args.base).map_err(git_failed)?.is_none() {
             return Err(unknown_base());
         }
-        (None, None, None, None)
+        None
     };
     let params = SpawnParams {
         lead: name,
@@ -120,7 +135,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         repo_name,
         base: args.base.clone(),
         skill: args.skill.clone(),
-        spec: args.spec.clone(),
+        spec: lead::spec_ref(&args.spec),
         claude_args: lead::claude_args(&model, &effort, &setup.disable_plugins),
         model,
         effort,
@@ -129,10 +144,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         session: env::var("CLAUDE_CODE_SESSION_ID")
             .ok()
             .filter(|id| !id.is_empty()),
-        branch,
-        spec_number,
-        worktree: worktree.map(|path| path.to_string_lossy().into_owned()),
-        refused,
+        spec_lead,
     };
     // As long as the slowest spawn takes, so the line always comes back.
     let patience = lead::spawn_longest(setup.retry_pause) + DAEMON_SLACK;
@@ -171,7 +183,7 @@ fn spec_branch(
             // The daemon gives it, unless a lead running on the spec is to be named first.
             Err(e) if here.is_empty() => {
                 return Ok(SpecFound {
-                    refused: Some(git_failed(e).message),
+                    refused: Some(git_failed(e)),
                     ..SpecFound::default()
                 });
             }
@@ -230,7 +242,7 @@ struct SpecFound {
     /// The worktree that has it checked out.
     worktree: Option<PathBuf>,
     /// Why the spawn can't go on, for the daemon to say once no running lead holds the spec.
-    refused: Option<String>,
+    refused: Option<Failure>,
 }
 
 pub fn list() -> Result<Done, Failure> {

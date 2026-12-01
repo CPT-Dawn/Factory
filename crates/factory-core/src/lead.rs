@@ -196,6 +196,17 @@ pub fn branch(slug: &str) -> String {
     format!("factory/{slug}")
 }
 
+/// The spec a lead is told to work, given as `factory lead spawn` took it: a bare issue number
+/// (`83`, the form a shell can't swallow) is the issue ref `#83`; anything else (`#83`, an issue
+/// URL, `owner/repo#83`, a file) is kept as it was given.
+pub fn spec_ref(spec: &str) -> String {
+    if !spec.is_empty() && spec.bytes().all(|b| b.is_ascii_digit()) {
+        format!("#{spec}")
+    } else {
+        spec.to_owned()
+    }
+}
+
 /// The skill whose leads work a spec: on its spec branch, not on a branch of their own.
 pub const SPEC_SKILL: &str = "implement-spec";
 
