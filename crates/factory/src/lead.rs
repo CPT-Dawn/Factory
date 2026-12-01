@@ -94,7 +94,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
                 args.spec
             ))
         })?;
-        let (branch, worktree) = spec_branch(&git, &top, &repo_name, number, slug)?;
+        let (branch, worktree) = spec_branch(&git, &top, &repo_name, number)?;
         if branch.is_none() && git.commit(&args.base).map_err(git_failed)?.is_none() {
             return Err(unknown_base());
         }
@@ -137,14 +137,16 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
     Ok(spawned(&started))
 }
 
-/// The branch spec `number` already has, here or on `origin`, and the worktree that has it
-/// checked out; no branch when it has none yet. One only on `origin` is made here, tracking it.
+/// The branch spec `number` already has, and the worktree that has it checked out; no branch
+/// when it has none yet. `origin`'s say which it is, when `origin` has one; else the ones here
+/// do. One only on `origin` is made here, tracking it. With `origin` out of reach, a branch here
+/// still counts, so that a lead running on it is the one the daemon names; with none here, the
+/// spawn is refused rather than cut a second branch for the spec.
 fn spec_branch(
     git: &GitRepo,
     top: &Path,
     repo_name: &str,
     number: u64,
-    slug: &str,
 ) -> Result<(Option<String>, Option<PathBuf>), Failure> {
     let git_failed = |e: factory_adapters::git::GitError| {
         Failure::precondition(format!(
@@ -153,20 +155,33 @@ fn spec_branch(
         ))
     };
     let prefix = lead::spec_prefix(number);
-    let mut found: BTreeSet<String> = git
-        .branches_starting(&prefix)
-        .map_err(git_failed)?
-        .into_iter()
-        .collect();
-    if git.has_origin().map_err(git_failed)? {
-        found.extend(git.remote_branches_starting(&prefix).map_err(git_failed)?);
-    }
-    found.retain(|branch| lead::spec_of(branch) == Some(number));
+    let of_spec = |branches: Vec<String>| -> BTreeSet<String> {
+        branches
+            .into_iter()
+            .filter(|branch| lead::spec_of(branch) == Some(number))
+            .collect()
+    };
+    let here = of_spec(git.branches_starting(&prefix).map_err(git_failed)?);
+    let on_origin = if git.has_origin().map_err(git_failed)? {
+        match git.remote_branches_starting(&prefix) {
+            Ok(found) => of_spec(found),
+            Err(e) if here.is_empty() => return Err(git_failed(e)),
+            Err(e) => {
+                eprintln!("factory: {e}; the branches of spec #{number} here are used");
+                BTreeSet::new()
+            }
+        }
+    } else {
+        BTreeSet::new()
+    };
+    let mut found = if on_origin.is_empty() {
+        here
+    } else {
+        on_origin
+    };
     let branch = match found.len() {
         0 => return Ok((None, None)),
-        1 => found
-            .pop_first()
-            .unwrap_or_else(|| lead::spec_branch(number, slug)),
+        1 => found.pop_first(),
         _ => {
             let listed: Vec<&str> = found.iter().map(String::as_str).collect();
             return Err(Failure::precondition(format!(
@@ -175,19 +190,23 @@ fn spec_branch(
             )));
         }
     };
+    let Some(branch) = branch else {
+        return Ok((None, None));
+    };
     if !git.branch_exists(&branch).map_err(git_failed)? {
         git.track(&branch).map_err(git_failed)?;
     }
-    let worktree = git
-        .worktrees()
-        .map_err(git_failed)?
+    let worktrees = git.worktrees().map_err(git_failed)?;
+    // git lists the main checkout first: herdr opens linked worktrees only.
+    let main = worktrees.first().map(|main| main.path.clone());
+    let worktree = worktrees
         .into_iter()
         .find(|worktree| worktree.branch.as_deref() == Some(branch.as_str()))
         .map(|worktree| worktree.path);
-    if worktree.as_deref() == Some(top) {
+    if let Some(main) = main.filter(|main| worktree.as_ref() == Some(main)) {
         return Err(Failure::precondition(format!(
-            "{branch} is checked out in {}; switch it to another branch, then spawn again",
-            top.display()
+            "{branch} is checked out in the main checkout, {}; switch it to another branch, then spawn again",
+            main.display()
         )));
     }
     Ok((Some(branch), worktree))

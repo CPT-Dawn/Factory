@@ -1546,3 +1546,140 @@ fn an_implement_lead_still_cuts_factory_slug_from_its_base() {
         prompt_text(&herdr, 0)
     );
 }
+
+/// Spawns `cart` on #12, with real worktrees, and lets it finish: its `lead-end` has landed.
+// cfg(test), as the harness is, so clippy lets it unwrap.
+#[cfg(test)]
+fn finished_cart(sandbox: &Sandbox, herdr: &FakeHerdr, repo: &std::path::Path) {
+    let out = sandbox.factory_in(repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    herdr.await_watch("w1:p1");
+    fs::write(sandbox.path("state/factory/leads/repo/cart.md"), "done\n").expect("report");
+    herdr.status("w1:p1", "idle");
+    assert!(
+        poll_until(|| !events(sandbox, "lead-end").is_empty()),
+        "{:?}",
+        sandbox.ledger_lines()
+    );
+}
+
+#[test]
+fn a_spawn_from_inside_the_spec_worktree_reopens_it() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    finished_cart(&sandbox, &herdr, &repo);
+    let worktree = sandbox.path("worktrees/repo/cart");
+
+    let out = sandbox.factory_in(&worktree, &["lead", "spawn", "cart-two", "#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains(", branch spec/12-cart, "), "{out:?}");
+    let opened = herdr.requests("worktree.open");
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["path"], worktree.display().to_string());
+}
+
+#[test]
+fn a_spec_branch_in_the_main_checkout_is_refused() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    sandbox.git(&repo, &["checkout", "-q", "-b", "spec/12-cart"]);
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("spec/12-cart is checked out in the main checkout"),
+        "{out:?}"
+    );
+    assert_eq!(
+        herdr.count("worktree.create") + herdr.count("worktree.open"),
+        0
+    );
+}
+
+#[test]
+fn a_running_lead_is_named_with_75_though_origin_is_out_of_reach() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    with_origin(&sandbox, &repo);
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    fs::rename(sandbox.path("origin.git"), sandbox.path("gone.git")).expect("hide origin");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#12"]);
+
+    assert_eq!(out.code, 75, "{out:?}");
+    assert!(
+        out.stderr.contains("lead-cart already works spec #12"),
+        "{out:?}"
+    );
+    // With no branch of the spec here, one isn't cut while origin can't say it has none.
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#13"]);
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("cannot look for the branch of spec #13"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn origins_spec_branch_beats_a_stray_one_here() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    with_origin(&sandbox, &repo);
+    sandbox.git(
+        &repo,
+        &["push", "-q", "origin", "work:refs/heads/spec/12-shop"],
+    );
+    sandbox.git(&repo, &["branch", "spec/12-cart", "main"]);
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains(", branch spec/12-shop, "), "{out:?}");
+}
+
+#[test]
+fn a_lead_spawned_on_the_spec_before_spec_branches_still_holds_it() {
+    let sandbox = Sandbox::new();
+    let _herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    let out = sandbox.factory_in(
+        &repo,
+        &["lead", "spawn", "cart", "#12", "main", "implement"],
+    );
+    assert_eq!(out.code, 0, "{out:?}");
+    // As an implement-spec lead spawned before spec branches started: on factory/cart.
+    let ledger = sandbox.ledger();
+    let lines = fs::read_to_string(&ledger).expect("read the ledger");
+    let old = lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"");
+    assert_ne!(old, lines, "{lines}");
+    fs::write(&ledger, old).expect("write the ledger");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#12"]);
+
+    assert_eq!(out.code, 75, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("lead-cart already works spec #12 on factory/cart"),
+        "{out:?}"
+    );
+    // Its implement leads hold no spec.
+    let out = sandbox.factory_in(
+        &repo,
+        &["lead", "spawn", "shop", "#13", "main", "implement"],
+    );
+    assert_eq!(out.code, 0, "{out:?}");
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "pay", "#13"]);
+    assert_eq!(out.code, 0, "{out:?}");
+}

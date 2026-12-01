@@ -110,6 +110,12 @@ pub trait Cleanup: Repo {
     fn fetch(&self, branch: &str) -> Result<(), GitError>;
     /// The commit `branch` is at on `origin`, asked of it now; none when it has no such branch.
     fn remote_commit(&self, branch: &str) -> Result<Option<String>, GitError>;
+    /// The local branches whose names start with `prefix`.
+    fn branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError>;
+    /// `origin`'s branches whose names start with `prefix`, asked of it now.
+    fn remote_branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError>;
+    /// Makes the local `branch` from `origin`'s, fetched now, with `origin`'s as its upstream.
+    fn track(&self, branch: &str) -> Result<(), GitError>;
     /// Deletes `origin`'s `branch`, only while it is still at `commit`. The repository's
     /// pre-push hook runs, as on any push.
     fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
@@ -215,32 +221,6 @@ impl GitRepo {
             .into_iter()
             .filter_map(|worktree| worktree.branch)
             .collect())
-    }
-
-    /// The local branches whose names start with `prefix`, in git's order.
-    pub fn branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
-        let pattern = format!("refs/heads/{prefix}*");
-        let listed = self.git(&["for-each-ref", "--format=%(refname)", &pattern])?;
-        Ok(named_starting(&listed, prefix))
-    }
-
-    /// `origin`'s branches whose names start with `prefix`, asked of it now.
-    pub fn remote_branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
-        let pattern = format!("refs/heads/{prefix}*");
-        let listed = self.git(&["ls-remote", "--heads", "origin", &pattern])?;
-        let refs: String = listed
-            .lines()
-            .filter_map(|line| line.split_once('\t').map(|(_, name)| format!("{name}\n")))
-            .collect();
-        Ok(named_starting(&refs, prefix))
-    }
-
-    /// Makes the local `branch` from `origin`'s, fetched now, with `origin`'s as its upstream.
-    pub fn track(&self, branch: &str) -> Result<(), GitError> {
-        self.fetch(branch)?;
-        let upstream = format!("refs/remotes/origin/{branch}");
-        self.git(&["branch", "--quiet", "--track", branch, &upstream])
-            .map(drop)
     }
 
     /// Runs git to its end, whatever its exit status.
@@ -371,7 +351,6 @@ impl Drop for Checkout {
     }
 }
 
-/// Where [`Cleanup::delete_branch`] keeps the tip of the local `branch` it deleted.
 /// The branches `refs`, one full ref name a line, names under `refs/heads/` that start with
 /// `prefix`.
 fn named_starting(refs: &str, prefix: &str) -> Vec<String> {
@@ -382,6 +361,7 @@ fn named_starting(refs: &str, prefix: &str) -> Vec<String> {
         .collect()
 }
 
+/// Where [`Cleanup::delete_branch`] keeps the tip of the local `branch` it deleted.
 fn kept_tip_ref(branch: &str) -> String {
     format!("refs/factory/deleted/{branch}")
 }
@@ -889,6 +869,29 @@ impl Cleanup for GitRepo {
         }))
     }
 
+    fn branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
+        let pattern = format!("refs/heads/{prefix}*");
+        let listed = self.git(&["for-each-ref", "--format=%(refname)", &pattern])?;
+        Ok(named_starting(&listed, prefix))
+    }
+
+    fn remote_branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
+        let pattern = format!("refs/heads/{prefix}*");
+        let listed = self.git(&["ls-remote", "--heads", "origin", &pattern])?;
+        let refs: String = listed
+            .lines()
+            .filter_map(|line| line.split_once('\t').map(|(_, name)| format!("{name}\n")))
+            .collect();
+        Ok(named_starting(&refs, prefix))
+    }
+
+    fn track(&self, branch: &str) -> Result<(), GitError> {
+        self.fetch(branch)?;
+        let upstream = format!("refs/remotes/origin/{branch}");
+        self.git(&["branch", "--quiet", "--track", branch, &upstream])
+            .map(drop)
+    }
+
     fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
         let name = format!("refs/heads/{branch}");
         let lease = format!("--force-with-lease={name}:{commit}");
@@ -1067,6 +1070,30 @@ impl Cleanup for FakeRepo {
             .flatten()
             .find(|(known, _)| known == branch)
             .map(|(_, commit)| commit.clone()))
+    }
+
+    fn branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
+        Ok(self
+            .branches
+            .iter()
+            .filter(|branch| branch.starts_with(prefix))
+            .cloned()
+            .collect())
+    }
+
+    fn remote_branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
+        Ok(self
+            .origin
+            .iter()
+            .flatten()
+            .filter(|(branch, _)| branch.starts_with(prefix))
+            .map(|(branch, _)| branch.clone())
+            .collect())
+    }
+
+    fn track(&self, branch: &str) -> Result<(), GitError> {
+        lock(&self.removed).push(format!("tracked {branch}"));
+        Ok(())
     }
 
     fn delete_remote_branch(&self, branch: &str, _commit: &str) -> Result<(), GitError> {

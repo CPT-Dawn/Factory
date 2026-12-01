@@ -547,7 +547,9 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Claims spec `number` of `repo` for the lead `name` on `branch` until the claim drops:
-    /// refused, with exit 75, while another lead runs on it or is being spawned on it.
+    /// refused, with exit 75, while another lead runs on it or is being spawned on it. A running
+    /// lead is on the spec when its branch is the spec's, or, when its branch is no spec branch
+    /// (one spawned before spec branches) or is not known, when its `lead-start` named the spec.
     fn claim_spec(
         self: &Arc<Self>,
         repo: &str,
@@ -557,33 +559,49 @@ impl<H: HerdrApi> Leads<H> {
     ) -> Result<SpecClaim<H>, Failure> {
         let prefix = lead::spec_prefix(number);
         let key = (repo.to_owned(), number);
-        let mut inner = self.lock();
-        let on_spec = |(other, lead_repo, checkout): (&String, &str, &Option<Checkout>)| {
-            checkout
-                .as_ref()
-                .filter(|checkout| lead_repo == repo && checkout.branch.starts_with(&prefix))
-                .map(|checkout| (other.clone(), checkout.branch.clone()))
-        };
-        let running = inner
-            .unfinished
-            .iter()
-            .map(|(other, lead)| (other, lead.repo.as_str(), &lead.checkout))
-            .chain(
-                inner
-                    .unread
-                    .iter()
-                    .map(|(other, lead)| (other, lead.repo.as_str(), &lead.checkout)),
-            )
-            .find_map(on_spec)
-            .or_else(|| inner.spawning.get(&key).cloned());
-        if let Some((other, on)) = running {
-            return Err(Failure::new(
+        let busy = |other: &str, on: &str| {
+            Failure::new(
                 Exit::Busy,
                 format!(
                     "{other} already works spec #{number} on {on} in {repo}; wait for it with factory wait lead {}, then spawn again",
-                    lead::slug(&other)
+                    lead::slug(other)
                 ),
-            ));
+            )
+        };
+        let running: Vec<(String, Option<String>)> = {
+            let inner = self.lock();
+            if let Some((other, on)) = inner.spawning.get(&key) {
+                return Err(busy(other, on));
+            }
+            inner
+                .unfinished
+                .iter()
+                .map(|(other, lead)| (other, lead.repo.as_str(), &lead.checkout))
+                .chain(
+                    inner
+                        .unread
+                        .iter()
+                        .map(|(other, lead)| (other, lead.repo.as_str(), &lead.checkout)),
+                )
+                .filter(|(_, lead_repo, _)| *lead_repo == repo)
+                .map(|(other, _, checkout)| {
+                    let on = checkout.as_ref().map(|checkout| checkout.branch.clone());
+                    (other.clone(), on)
+                })
+                .collect()
+        };
+        for (other, on) in &running {
+            let on_spec = match on {
+                Some(on) if lead::is_spec_branch(on) => on.starts_with(&prefix),
+                _ => self.started_on_spec(repo, other, number),
+            };
+            if on_spec {
+                return Err(busy(other, on.as_deref().unwrap_or("its branch")));
+            }
+        }
+        let mut inner = self.lock();
+        if let Some((other, on)) = inner.spawning.get(&key) {
+            return Err(busy(other, on));
         }
         inner
             .spawning
@@ -594,9 +612,27 @@ impl<H: HerdrApi> Leads<H> {
         })
     }
 
+    /// Whether the latest start of the lead `name` of `repo` ran implement-spec on spec `number`;
+    /// one the ledger can't say of counts as not.
+    fn started_on_spec(&self, repo: &str, name: &str, number: u64) -> bool {
+        let start = match self.ledger.last_start(repo, lead::slug(name)) {
+            Ok(start) => start,
+            Err(e) => {
+                eprintln!("factory: cannot read the ledger for {name}'s spec: {e}");
+                None
+            }
+        };
+        start.is_some_and(|start| {
+            let field = |key: &str| start.get(key).and_then(serde_json::Value::as_str);
+            field("skill") == Some(lead::SPEC_SKILL)
+                && field("spec").and_then(lead::spec_number) == Some(number)
+        })
+    }
+
     /// Closes each herdr workspace open on the worktree at `path`, which has `branch` checked
-    /// out, so that a new lead's can open there: only one whose agents are all leads that neither
-    /// run nor are busy, as a finished lead's is. Any other is refused, and every one left open.
+    /// out, so that a new lead's can open there: only a finished lead's, one with a lead in it and
+    /// whose agents are all leads that neither run nor are busy. Any other, a person's among them,
+    /// is refused, and every one left open.
     async fn make_way(&self, path: &Path, branch: &str) -> Result<(), Failure> {
         let said =
             |e: HerdrError| Failure::precondition(format!("herdr: {e}; check herdr, then retry"));
@@ -624,17 +660,23 @@ impl<H: HerdrApi> Leads<H> {
         }
         let agents = self.herdr.agents().await.map_err(said)?;
         for workspace in &open {
-            let holder = agents
+            let inside: Vec<&Agent> = agents
                 .iter()
                 .filter(|agent| agent.workspace_id == *workspace && agent.agent.is_some())
-                .find(|agent| {
-                    let name = agent.name.as_deref().unwrap_or_default();
-                    let settled = matches!(
-                        AgentStatus::parse(&agent.agent_status),
-                        AgentStatus::Idle | AgentStatus::Done
-                    );
-                    !is_lead(name) || !settled || self.lock().unfinished.contains_key(name)
-                });
+                .collect();
+            if inside.is_empty() {
+                return Err(Failure::precondition(format!(
+                    "{branch} is open in herdr workspace {workspace}, where no lead is; close that workspace, then spawn again"
+                )));
+            }
+            let holder = inside.into_iter().find(|agent| {
+                let name = agent.name.as_deref().unwrap_or_default();
+                let settled = matches!(
+                    AgentStatus::parse(&agent.agent_status),
+                    AgentStatus::Idle | AgentStatus::Done
+                );
+                !is_lead(name) || !settled || self.lock().unfinished.contains_key(name)
+            });
             if let Some(holder) = holder {
                 let who = holder
                     .name

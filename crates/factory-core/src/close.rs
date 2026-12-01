@@ -72,7 +72,7 @@ impl fmt::Display for Kept {
 /// local ref (`refs/heads/main`) as that alone; a bare name counts as the branch here and on
 /// `origin`. `holds(rev, commit)` says whether the history
 /// of `rev` has `commit`; one that can't tell says no. An open pull request from the branch keeps
-/// it whatever git says. A spec branch (`spec/<n>-<slug>`) is judged against main whatever its
+/// it whatever git says. A spec branch (any under `spec/`) is judged against main whatever its
 /// spawn's base, and stays until a pull request of its own into main has merged: its tickets land
 /// in it, and it lands in main once.
 pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result<(), Kept> {
@@ -89,7 +89,7 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     let judged = judged_base(evidence.branch, evidence.base);
     let base = base_branch(judged);
     let landed_by_pull = || own().any(|pull| pull.state == PullState::Merged && pull.base == base);
-    if crate::lead::spec_of(evidence.branch).is_some() && !landed_by_pull() {
+    if crate::lead::is_spec_branch(evidence.branch) && !landed_by_pull() {
         return Err(Kept::SpecUnmerged);
     }
     let mut targets = base_refs(judged);
@@ -112,7 +112,7 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
 
 /// The base a lead's `branch` is judged merged into: main for a spec branch, else the spawn's.
 pub fn judged_base<'a>(branch: &str, base: &'a str) -> &'a str {
-    if crate::lead::spec_of(branch).is_some() {
+    if crate::lead::is_spec_branch(branch) {
         crate::lead::SPEC_TARGET
     } else {
         base

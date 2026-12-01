@@ -280,6 +280,11 @@ fn a_spec_branch_stays_until_its_pull_request_into_main_merged() {
         ),
         Err(Kept::SpecUnmerged)
     );
+    // So is any branch under spec/, though it names no spec.
+    assert_eq!(
+        judge("spec/cart", "main", Some(TIP), Some(TIP), &[], &in_main),
+        Err(Kept::SpecUnmerged)
+    );
     let into_main = [pull(PullState::Merged, "main", TIP)];
     assert_eq!(
         judge(

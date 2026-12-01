@@ -221,6 +221,11 @@ pub fn spec_prefix(number: u64) -> String {
     format!("spec/{number}-")
 }
 
+/// Whether `branch` is in the spec branches' namespace, `spec/`, well formed or not.
+pub fn is_spec_branch(branch: &str) -> bool {
+    branch.starts_with("spec/")
+}
+
 /// The spec a spec branch belongs to; none for any other branch.
 pub fn spec_of(branch: &str) -> Option<u64> {
     let (digits, rest) = branch.strip_prefix("spec/")?.split_once('-')?;
