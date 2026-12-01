@@ -51,6 +51,8 @@ struct Merged {
     remote: Option<String>,
     /// The branches of the lead's tickets, each landed, and the commits each was judged at.
     tickets: Vec<Tips>,
+    /// Some of them hold work of the lead's, or an earlier close judged so.
+    ticket_work: bool,
 }
 
 /// A branch of the lead's tickets, and the commits it was judged at, here and on `origin`.
@@ -417,16 +419,16 @@ fn judge(
         tickets: &tickets,
         ticket_work,
     };
-    merged(&evidence, |rev, commit| {
-        repo.holds(rev, commit).unwrap_or(false)
-    })
-    .map_err(|kept| kept.to_string())?;
+    let holds = |rev: &str, commit: &str| repo.holds(rev, commit).unwrap_or(false);
+    merged(&evidence, holds).map_err(|kept| kept.to_string())?;
+    let ticket_work = factory_core::close::ticket_work(&evidence, &holds);
     let local = local.ok_or("its branch is gone")?;
     let tickets = found.into_iter().map(|(tips, _)| tips).collect();
     Ok(Merged {
         local,
         remote,
         tickets,
+        ticket_work,
     })
 }
 
@@ -730,8 +732,9 @@ fn tidy(
 
 /// Deletes each landed branch of the lead's tickets that `now` picks and no other worktree has
 /// checked out, and not yet gone; one that can't be is kept, and the daemon's log says how to
-/// finish it by hand. Before the first goes, that they were judged the lead's work is kept, so a
-/// restart that finds none of them left still counts it; an error leaves them all.
+/// finish it by hand. Before the first goes, or loses its note, that they were judged the lead's
+/// work is kept, where they were, so a restart that finds none of them left still counts it; an
+/// error leaves them all.
 fn drop_tickets(
     repo: &impl Cleanup,
     lead: &str,
@@ -744,12 +747,12 @@ fn drop_tickets(
         if ticket.taken || !now(branch) || progress.tickets.contains(branch) {
             continue;
         }
+        if judged.ticket_work && !progress.intended.tickets {
+            progress.intend(|part| part.tickets = true)?;
+        }
         if ticket.local.is_none() && ticket.remote.is_none() {
             forget_ticket(repo, lead, branch);
             continue;
-        }
-        if !progress.intended.tickets {
-            progress.intend(|part| part.tickets = true)?;
         }
         match drop_ticket(repo, ticket) {
             Ok(()) => {

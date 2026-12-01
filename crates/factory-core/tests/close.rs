@@ -2,7 +2,7 @@
 
 use factory_core::close::{
     BranchPull, Closed, Evidence, Kept, PullState, Standing, Ticket, base_branch, branch_standing,
-    merged, ticket_branches,
+    merged, ticket_branches, ticket_work,
 };
 
 const START: &str = "start";
@@ -548,4 +548,34 @@ fn ticket_work_an_earlier_close_judged_counts_though_no_ticket_is_left() {
     let holds = |rev: &str, commit: &str| rev == "refs/heads/main" && commit == START;
     assert_eq!(merged(&evidence(false), holds), Err(Kept::NoCommits));
     assert_eq!(merged(&evidence(true), holds), Ok(()));
+}
+
+#[test]
+fn a_landed_ticket_with_nothing_past_the_start_is_no_ticket_work() {
+    let at_start = [Ticket {
+        branch: "factory/cart-t1",
+        local: Some(START),
+        remote: None,
+        pulls: &[],
+        taken: false,
+    }];
+    let with_work = [Ticket {
+        local: Some(TIP),
+        ..at_start[0]
+    }];
+    let evidence = |tickets| Evidence {
+        branch: "factory/cart",
+        base: "main",
+        start: START,
+        local: Some(START),
+        remote: None,
+        pulls: &[],
+        tickets,
+        ticket_work: false,
+    };
+    let holds = |rev: &str, commit: &str| {
+        rev == commit || (rev == "refs/heads/main" && [START, TIP].contains(&commit))
+    };
+    assert!(!ticket_work(&evidence(&at_start), &holds));
+    assert!(ticket_work(&evidence(&with_work), &holds));
 }

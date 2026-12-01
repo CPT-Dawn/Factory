@@ -140,41 +140,14 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     }
     let judged = judged_base(evidence.branch, evidence.base);
     let base = base_branch(judged);
-    let base_holds = |commit: &str| base_refs(judged).iter().any(|target| holds(target, commit));
-    // A ticket's branch has landed when every commit of it is in the base, or in the head of a
-    // pull request of its own that merged, into whichever branch.
-    let ticket_landed = |ticket: &Ticket| {
-        ticket.tips().all(|commit| {
-            base_holds(commit)
-                || ticket
-                    .own_pulls()
-                    .filter(|pull| pull.state == PullState::Merged)
-                    .any(|pull| holds(&pull.head, commit))
-        })
-    };
-    // Its work, when it has something the lead's start had not: in its tips, or in the head of
-    // a pull request of its own that merged, which tells it once the branch is gone everywhere.
-    let ticket_work = |ticket: &Ticket| {
-        let merged_heads = ticket
-            .own_pulls()
-            .filter(|pull| pull.state == PullState::Merged)
-            .map(|pull| pull.head.as_str());
-        !ticket.taken
-            && ticket_landed(ticket)
-            && ticket
-                .tips()
-                .chain(merged_heads)
-                .any(|commit| !holds(evidence.start, commit))
-    };
     if let Some(unmerged) = evidence
         .tickets
         .iter()
-        .find(|ticket| !ticket.taken && !ticket_landed(ticket))
+        .find(|ticket| !ticket.taken && !ticket_landed(evidence, &holds, ticket))
     {
         return Err(Kept::TicketUnmerged(unmerged.branch.to_owned()));
     }
-    if local == evidence.start && !evidence.ticket_work && !evidence.tickets.iter().any(ticket_work)
-    {
+    if local == evidence.start && !ticket_work(evidence, &holds) {
         return Err(Kept::NoCommits);
     }
     let landed_by_pull = || own().any(|pull| pull.state == PullState::Merged && pull.base == base);
@@ -197,6 +170,42 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     } else {
         Err(Kept::Unmerged)
     }
+}
+
+/// Whether the branches of the lead's tickets hold work of the lead's: one landed with something
+/// the lead's start had not, in its tips or in the head of a pull request of its own that merged
+/// (which tells it once the branch is gone everywhere); or an earlier close judged so.
+pub fn ticket_work(evidence: &Evidence, holds: &impl Fn(&str, &str) -> bool) -> bool {
+    evidence.ticket_work
+        || evidence.tickets.iter().any(|ticket| {
+            let merged_heads = ticket
+                .own_pulls()
+                .filter(|pull| pull.state == PullState::Merged)
+                .map(|pull| pull.head.as_str());
+            !ticket.taken
+                && ticket_landed(evidence, holds, ticket)
+                && ticket
+                    .tips()
+                    .chain(merged_heads)
+                    .any(|commit| !holds(evidence.start, commit))
+        })
+}
+
+/// Whether a branch of the lead's tickets has landed: every commit of it is in the base, or in the
+/// head of a pull request of its own that merged, into whichever branch.
+fn ticket_landed(
+    evidence: &Evidence,
+    holds: &impl Fn(&str, &str) -> bool,
+    ticket: &Ticket,
+) -> bool {
+    let targets = base_refs(judged_base(evidence.branch, evidence.base));
+    ticket.tips().all(|commit| {
+        targets.iter().any(|target| holds(target, commit))
+            || ticket
+                .own_pulls()
+                .filter(|pull| pull.state == PullState::Merged)
+                .any(|pull| holds(&pull.head, commit))
+    })
 }
 
 /// The branches a lead on `branch`, cut from `base`, may have its tickets on: those of `named`
