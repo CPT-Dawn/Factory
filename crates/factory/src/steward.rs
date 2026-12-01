@@ -43,11 +43,9 @@ pub struct Steward<H: HerdrApi = Herdr> {
     /// Held while the steward is switched, so one switch runs at a time.
     turn: tokio::sync::Mutex<()>,
     /// The running steward's task; none while it is off.
-    task: Mutex<Option<AbortHandle>>,
+    task: Mutex<Option<(AbortHandle, Policy)>>,
     /// The context table as the task last saw it.
     table: Mutex<Vec<LeadContext>>,
-    /// The thresholds the running steward started with.
-    policy: Mutex<Option<Policy>>,
 }
 
 impl<H: HerdrApi> Steward<H> {
@@ -59,7 +57,6 @@ impl<H: HerdrApi> Steward<H> {
             turn: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
             table: Mutex::new(Vec::new()),
-            policy: Mutex::new(None),
         })
     }
 
@@ -100,16 +97,15 @@ impl<H: HerdrApi> Steward<H> {
             ))
         })?;
         self.remember(true)?;
-        *lock(&self.policy) = Some(policy);
         let task = tokio::spawn(Arc::clone(self).run(policy, inotify));
-        *lock(&self.task) = Some(task.abort_handle());
+        *lock(&self.task) = Some((task.abort_handle(), policy));
         Ok(switched(true, true))
     }
 
     /// Stops the steward; a compaction under way still finishes.
     pub async fn stop(&self) -> Result<MonitorSwitch, Failure> {
         let _turn = self.turn.lock().await;
-        let task = lock(&self.task).take();
+        let task = lock(&self.task).take().map(|(task, _)| task);
         let was = task.as_ref().is_some_and(|task| !task.is_finished());
         if let Some(task) = task {
             task.abort();
@@ -122,13 +118,21 @@ impl<H: HerdrApi> Steward<H> {
 
     /// Whether the steward's task runs: one that ended on its own, or panicked, does not.
     fn running(&self) -> bool {
+        self.policy().is_some()
+    }
+
+    /// The thresholds of the running steward; none when it doesn't run. They sit in one slot
+    /// with its task, so a stop and a start can't pair one run with another's thresholds.
+    fn policy(&self) -> Option<Policy> {
         lock(&self.task)
             .as_ref()
-            .is_some_and(|task| !task.is_finished())
+            .filter(|(task, _)| !task.is_finished())
+            .map(|(_, policy)| *policy)
     }
 
     pub fn status(&self) -> MonitorStatus {
-        let running = self.running();
+        let policy = self.policy();
+        let running = policy.is_some();
         MonitorStatus {
             running,
             leads: if running {
@@ -136,11 +140,7 @@ impl<H: HerdrApi> Steward<H> {
             } else {
                 Vec::new()
             },
-            subagent_at: if running {
-                lock(&self.policy).and_then(|policy| policy.subagent_at)
-            } else {
-                None
-            },
+            subagent_at: policy.and_then(|policy| policy.subagent_at),
         }
     }
 
