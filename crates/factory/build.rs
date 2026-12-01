@@ -58,9 +58,7 @@ fn git(args: &[&str]) -> Option<String> {
     let mut command = Command::new("git");
     command.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
     // A build run from a git hook (the pre-push verify) inherits GIT_DIR and its kin.
-    let out = git_env::found_from_dir(&mut command)
-        .output()
-        .ok()
+    let out = git_env::output_within(git_env::found_from_dir(&mut command), git_env::DEADLINE)
         .filter(|out| out.status.success())?;
     Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }

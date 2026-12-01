@@ -1,6 +1,6 @@
 //! `factory --help` stays short, and the command line refuses in one line.
 
-use std::process::Command;
+use std::process::{Command, Output};
 
 use crate::support::Sandbox;
 
@@ -55,21 +55,19 @@ fn a_bad_command_line_with_json_is_one_object() {
 #[path = "../../build/git_env.rs"]
 mod git_env;
 
-/// Git as the build script runs it: with no `GIT_DIR` or kin from a hook the tests may run in.
-fn git() -> Command {
+/// What `git <args>` prints in this crate's directory as the build script runs it: with no
+/// `GIT_DIR` or kin from a hook the tests may run in, and within the build's deadline. None
+/// when it can't run or doesn't end in time.
+fn git(args: &[&str]) -> Option<Output> {
     let mut command = Command::new("git");
-    git_env::found_from_dir(&mut command);
-    command
+    command.args(args).current_dir(env!("CARGO_MANIFEST_DIR"));
+    git_env::output_within(git_env::found_from_dir(&mut command), git_env::DEADLINE)
 }
 
 /// The build's commit, from the checkout the tests were built in: its short sha, or `unknown`
 /// when there is no git to ask, as in a source tarball.
 fn checkout_sha() -> String {
-    git()
-        .args(["rev-parse", "--short=7", "HEAD"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .ok()
+    git(&["rev-parse", "--short=7", "HEAD"])
         .filter(|out| out.status.success())
         .map_or_else(
             || "unknown".to_owned(),
@@ -79,18 +77,57 @@ fn checkout_sha() -> String {
 
 /// Whether anything tracked or new under the workspace's source differs from its commit.
 fn edited_since_commit() -> bool {
-    git()
-        .args([
-            "status",
-            "--porcelain",
-            "--",
-            "../../crates",
-            "../../Cargo.toml",
-            "../../Cargo.lock",
-        ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .map_or(true, |out| !out.stdout.is_empty())
+    git(&[
+        "status",
+        "--porcelain",
+        "--",
+        "../../crates",
+        "../../Cargo.toml",
+        "../../Cargo.lock",
+    ])
+    .is_none_or(|out| !out.stdout.is_empty())
+}
+
+/// A git hook hands git both where the repository is and configuration given on the command
+/// line (`git -c`, as `GIT_CONFIG_COUNT` and its keys). The build drops the first, so git finds
+/// the repository from its directory, and keeps the second: a checkout may need its
+/// `safe.directory` to be read at all.
+#[test]
+fn the_build_finds_the_repo_from_its_dir_and_keeps_the_hooks_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    for args in [
+        &["init", "-q", "."][..],
+        &["config", "factory.local", "found"][..],
+    ] {
+        std::fs::create_dir_all(&repo).unwrap();
+        let mut setup = Command::new("git");
+        setup.args(args).current_dir(&repo);
+        let done = git_env::output_within(git_env::found_from_dir(&mut setup), git_env::DEADLINE)
+            .expect("git ends");
+        assert!(done.status.success(), "{done:?}");
+    }
+    let mut command = Command::new("git");
+    command
+        .args(["config", "--get-regexp", "^factory[.]"])
+        .current_dir(&repo)
+        .env("GIT_DIR", dir.path().join("elsewhere"))
+        .env("GIT_WORK_TREE", dir.path())
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "factory.probe")
+        .env("GIT_CONFIG_VALUE_0", "kept");
+
+    let out = git_env::output_within(git_env::found_from_dir(&mut command), git_env::DEADLINE)
+        .expect("git ends");
+
+    assert!(out.status.success(), "{out:?}");
+    // The repo's own config is read, so git found it from the dir; the hook's is kept.
+    let mut shown: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    shown.sort();
+    assert_eq!(shown, ["factory.local found", "factory.probe kept"]);
 }
 
 #[test]

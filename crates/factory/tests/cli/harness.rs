@@ -275,6 +275,9 @@ fn a_stop_waits_for_a_stream_whose_first_frame_is_out_before_its_list_is_noted()
         poll_until(|| stream.last_frame().contains("emulator-5580")),
         "the stream never showed the emulator"
     );
+    // The frame is out before the stream stops itself: a thaw sent before that stop would be
+    // lost, and the stream would stay stopped past the kill's wait.
+    assert!(poll_until(|| stream.paused()), "the stream never paused");
 
     let mut kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
     let waited = poll_until(|| world.stop_looks() >= 2);
