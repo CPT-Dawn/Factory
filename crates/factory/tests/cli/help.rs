@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use factory_adapters::git::{Build, GitRepo};
+
 use crate::support::Sandbox;
 
 #[test]
@@ -52,29 +54,25 @@ fn a_bad_command_line_with_json_is_one_object() {
     assert_eq!(shown["exit"], 2);
 }
 
-/// What `git <args>` prints in this crate's directory, as the build script asks it: with no
-/// `GIT_DIR` or kin from a hook the tests may run in, and within git's timeout.
-fn git(args: &[&str]) -> Option<String> {
-    factory_adapters::git::query(Path::new(env!("CARGO_MANIFEST_DIR")), args)
+/// This crate's checkout, as the build script asks it: found from the crate's directory, with
+/// no `GIT_DIR` or kin from a hook the tests may run in.
+fn checkout() -> GitRepo {
+    GitRepo::at(Path::new(env!("CARGO_MANIFEST_DIR"))).found_from_dir()
 }
 
 /// The build's commit, from the checkout the tests were built in: its short sha, or `unknown`
 /// when there is no git to ask, as in a source tarball.
 fn checkout_sha() -> String {
-    git(&["rev-parse", "--short=7", "HEAD"]).unwrap_or_else(|| "unknown".to_owned())
+    checkout()
+        .short_head()
+        .unwrap_or_else(|_| "unknown".to_owned())
 }
 
 /// Whether anything tracked or new under the workspace's source differs from its commit.
 fn edited_since_commit() -> bool {
-    git(&[
-        "status",
-        "--porcelain",
-        "--",
-        "../../crates",
-        "../../Cargo.toml",
-        "../../Cargo.lock",
-    ])
-    .is_none_or(|edits| !edits.is_empty())
+    checkout()
+        .edited(&["../../crates", "../../Cargo.toml", "../../Cargo.lock"])
+        .unwrap_or(true)
 }
 
 #[test]

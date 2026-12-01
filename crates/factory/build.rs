@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use factory_adapters::git;
+use factory_adapters::git::{Build, GitRepo, Repo};
 
 /// What the binary is built from, relative to this crate: the dirty flag reads these, and the
 /// build reruns when any of them changes.
@@ -35,38 +35,33 @@ fn main() {
 
 /// `ed05528`, `ed05528-dirty` or `unknown`.
 fn build() -> String {
+    let repo = checkout();
     // The repository must be this workspace's own, not one the tree happens to sit inside.
-    if git(&["rev-parse", "--show-prefix"]).as_deref() != Some("crates/factory/") {
+    if repo.prefix().ok().as_deref() != Some("crates/factory/") {
         return "unknown".to_owned();
     }
-    let Some(sha) = git(&["rev-parse", "--short=7", "HEAD"]) else {
+    let Ok(sha) = repo.short_head() else {
         return "unknown".to_owned();
     };
-    let mut status = vec!["status", "--porcelain", "--"];
-    status.extend(SOURCES);
-    match git(&status) {
-        Some(edits) if !edits.is_empty() => format!("{sha}-dirty"),
+    match repo.edited(&SOURCES) {
+        Ok(true) => format!("{sha}-dirty"),
         _ => sha,
     }
 }
 
-/// What `git <args>` prints in this crate's directory, trimmed; none when it fails or stalls.
-/// A build run from a git hook (the pre-push verify) inherits GIT_DIR and its kin, which the
-/// adapter drops.
-fn git(args: &[&str]) -> Option<String> {
-    git::query(Path::new(env!("CARGO_MANIFEST_DIR")), args)
+/// This crate's checkout, through git: found from the crate's directory, since a build run from
+/// a git hook (the pre-push verify) inherits GIT_DIR and its kin.
+fn checkout() -> GitRepo {
+    GitRepo::at(Path::new(env!("CARGO_MANIFEST_DIR"))).found_from_dir()
 }
 
 /// Tells cargo to rerun when the commit moves. A path that does not exist is left out: cargo
 /// reads a missing one as always changed.
 fn watch_git() {
-    let (Some(git_dir), Some(common)) = (
-        git(&["rev-parse", "--path-format=absolute", "--git-dir"]),
-        git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-    ) else {
+    let repo = checkout();
+    let (Ok(git_dir), Ok(common)) = (repo.git_dir(), repo.common_dir()) else {
         return;
     };
-    let (git_dir, common) = (Path::new(&git_dir), Path::new(&common));
     for path in [
         git_dir.join("HEAD"),
         git_dir.join("index"),
