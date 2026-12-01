@@ -1579,6 +1579,26 @@ fn a_spawn_from_inside_the_spec_worktree_reopens_it() {
     let opened = herdr.requests("worktree.open");
     assert_eq!(opened.len(), 1, "{opened:?}");
     assert_eq!(opened[0]["path"], worktree.display().to_string());
+    // git, not the fake, says where the branch is: still in that worktree, and only there.
+    let listed = sandbox.git(&repo, &["worktree", "list", "--porcelain"]);
+    let on_branch: Vec<&str> = listed
+        .split("\n\n")
+        .filter(|entry| entry.contains("branch refs/heads/spec/12-cart"))
+        .collect();
+    assert_eq!(on_branch.len(), 1, "{listed}");
+    assert!(
+        on_branch[0].starts_with(&format!("worktree {}", worktree.display())),
+        "{listed}"
+    );
+    assert_eq!(
+        sandbox.git(&worktree, &["branch", "--show-current"]),
+        "spec/12-cart\n"
+    );
+    assert!(
+        out.stdout
+            .contains(&format!("worktree {}", worktree.display())),
+        "{out:?}"
+    );
 }
 
 #[test]
@@ -1682,4 +1702,33 @@ fn a_lead_spawned_on_the_spec_before_spec_branches_still_holds_it() {
     assert_eq!(out.code, 0, "{out:?}");
     let out = sandbox.factory_in(&repo, &["lead", "spawn", "pay", "#13"]);
     assert_eq!(out.code, 0, "{out:?}");
+}
+
+#[test]
+fn a_lead_from_before_spec_branches_is_named_though_origin_is_out_of_reach() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    with_origin(&sandbox, &repo);
+    let out = sandbox.factory_in(
+        &repo,
+        &["lead", "spawn", "cart", "#12", "main", "implement"],
+    );
+    assert_eq!(out.code, 0, "{out:?}");
+    let ledger = sandbox.ledger();
+    let lines = fs::read_to_string(&ledger).expect("read the ledger");
+    let old = lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"");
+    fs::write(&ledger, old).expect("write the ledger");
+    fs::rename(sandbox.path("origin.git"), sandbox.path("gone.git")).expect("hide origin");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#12"]);
+
+    assert_eq!(out.code, 75, "{out:?}");
+    assert_eq!(
+        out.stderr_lines(),
+        vec![
+            "factory: lead.sh: lead-cart already works spec #12 on factory/cart in repo; wait for it with factory wait lead cart, then spawn again"
+        ]
+    );
+    assert_eq!(herdr.count("worktree.create"), 1);
 }

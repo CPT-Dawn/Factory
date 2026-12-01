@@ -86,7 +86,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         ))
     };
     let slug = lead::slug(&name);
-    let (branch, spec_number, worktree) = if args.skill == lead::SPEC_SKILL {
+    let (branch, spec_number, worktree, refused) = if args.skill == lead::SPEC_SKILL {
         let number = lead::spec_number(&args.spec).ok_or_else(|| {
             Failure::usage(format!(
                 "{} works a spec by its issue number, such as #12, not {}",
@@ -94,12 +94,14 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
                 args.spec
             ))
         })?;
-        let (branch, worktree) = spec_branch(&git, &top, &repo_name, number)?;
-        if branch.is_none() && git.commit(&args.base).map_err(git_failed)?.is_none() {
+        let found = spec_branch(&git, &top, &repo_name, number)?;
+        if found.branch.is_none() && git.commit(&args.base).map_err(git_failed)?.is_none() {
             return Err(unknown_base());
         }
-        let branch = branch.unwrap_or_else(|| lead::spec_branch(number, slug));
-        (Some(branch), Some(number), worktree)
+        let branch = found
+            .branch
+            .unwrap_or_else(|| lead::spec_branch(number, slug));
+        (Some(branch), Some(number), found.worktree, found.refused)
     } else {
         let branch = lead::branch(slug);
         if git.branch_exists(&branch).map_err(git_failed)? {
@@ -110,7 +112,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         if git.commit(&args.base).map_err(git_failed)?.is_none() {
             return Err(unknown_base());
         }
-        (None, None, None)
+        (None, None, None, None)
     };
     let params = SpawnParams {
         lead: name,
@@ -130,6 +132,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         branch,
         spec_number,
         worktree: worktree.map(|path| path.to_string_lossy().into_owned()),
+        refused,
     };
     // As long as the slowest spawn takes, so the line always comes back.
     let patience = lead::spawn_longest(setup.retry_pause) + DAEMON_SLACK;
@@ -140,14 +143,14 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
 /// The branch spec `number` already has, and the worktree that has it checked out; no branch
 /// when it has none yet. `origin`'s say which it is, when `origin` has one; else the ones here
 /// do. One only on `origin` is made here, tracking it. With `origin` out of reach, a branch here
-/// still counts, so that a lead running on it is the one the daemon names; with none here, the
-/// spawn is refused rather than cut a second branch for the spec.
+/// still counts; with none here, the spawn is refused rather than cut a second branch for the
+/// spec, by the daemon, so that a lead running on the spec is named first.
 fn spec_branch(
     git: &GitRepo,
     top: &Path,
     repo_name: &str,
     number: u64,
-) -> Result<(Option<String>, Option<PathBuf>), Failure> {
+) -> Result<SpecFound, Failure> {
     let git_failed = |e: factory_adapters::git::GitError| {
         Failure::precondition(format!(
             "cannot look for the branch of spec #{number}: {e}; check the repository at {} and its origin, then retry",
@@ -165,11 +168,14 @@ fn spec_branch(
     let on_origin = if git.has_origin().map_err(git_failed)? {
         match git.remote_branches_starting(&prefix) {
             Ok(found) => of_spec(found),
-            Err(e) if here.is_empty() => return Err(git_failed(e)),
-            Err(e) => {
-                eprintln!("factory: {e}; the branches of spec #{number} here are used");
-                BTreeSet::new()
+            // The daemon gives it, unless a lead running on the spec is to be named first.
+            Err(e) if here.is_empty() => {
+                return Ok(SpecFound {
+                    refused: Some(git_failed(e).message),
+                    ..SpecFound::default()
+                });
             }
+            Err(_) => BTreeSet::new(),
         }
     } else {
         BTreeSet::new()
@@ -180,7 +186,7 @@ fn spec_branch(
         on_origin
     };
     let branch = match found.len() {
-        0 => return Ok((None, None)),
+        0 => return Ok(SpecFound::default()),
         1 => found.pop_first(),
         _ => {
             let listed: Vec<&str> = found.iter().map(String::as_str).collect();
@@ -191,7 +197,7 @@ fn spec_branch(
         }
     };
     let Some(branch) = branch else {
-        return Ok((None, None));
+        return Ok(SpecFound::default());
     };
     if !git.branch_exists(&branch).map_err(git_failed)? {
         git.track(&branch).map_err(git_failed)?;
@@ -209,7 +215,22 @@ fn spec_branch(
             main.display()
         )));
     }
-    Ok((Some(branch), worktree))
+    Ok(SpecFound {
+        branch: Some(branch),
+        worktree,
+        refused: None,
+    })
+}
+
+/// What a spawn found of its spec's branch.
+#[derive(Default)]
+struct SpecFound {
+    /// The branch the spec has; none when it has none yet.
+    branch: Option<String>,
+    /// The worktree that has it checked out.
+    worktree: Option<PathBuf>,
+    /// Why the spawn can't go on, for the daemon to say once no running lead holds the spec.
+    refused: Option<String>,
 }
 
 pub fn list() -> Result<Done, Failure> {

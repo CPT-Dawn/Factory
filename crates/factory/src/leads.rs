@@ -415,6 +415,9 @@ impl<H: HerdrApi> Leads<H> {
             Some(number) => Some(self.claim_spec(&params.repo_name, number, &name, &branch)?),
             None => None,
         };
+        if let Some(why) = &params.refused {
+            return Err(Failure::precondition(why.clone()));
+        }
         if let Some(worktree) = &params.worktree {
             self.make_way(Path::new(worktree), &branch).await?;
         }

@@ -413,6 +413,9 @@ pub struct SpawnParams {
     /// The worktree that already has the branch checked out, to open rather than cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
+    /// Why the spawn can't go on, said once no lead running on the spec is to be named instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// The lead a spawn started, as the night page takes it.
