@@ -58,6 +58,8 @@ struct Tips {
     branch: String,
     local: Option<String>,
     remote: Option<String>,
+    /// Another worktree has it checked out: never deleted with the lead.
+    taken: bool,
 }
 
 /// A part kept, and why: for the `lead-end` to say.
@@ -397,6 +399,7 @@ fn judge(
             local: tips.local.as_deref(),
             remote: tips.remote.as_deref(),
             pulls,
+            taken: tips.taken,
         })
         .collect();
     let evidence = Evidence {
@@ -422,8 +425,8 @@ fn judge(
 }
 
 /// The branches of the lead's tickets that are still somewhere, with their pull requests: those
-/// named for them, here and on `origin`, and those its worktree checked out, less any another
-/// worktree has checked out.
+/// named for them, here and on `origin`, and those its worktree checked out; one another worktree
+/// has checked out is that one's, and marked taken.
 fn tickets_of(
     repo: &impl Cleanup,
     worktree: &impl Cleanup,
@@ -453,17 +456,16 @@ fn tickets_of(
         .filter_map(|other| other.branch)
         .collect();
     let mut found = Vec::new();
-    for branch in ticket_branches(&checkout.branch, &checkout.base, &named, &visited) {
-        if elsewhere.contains(&branch) {
-            continue;
-        }
+    for branch in ticket_branches(&checkout.branch, &checkout.base, &prefix, &named, &visited) {
+        let taken = elsewhere.contains(&branch);
         let local = repo.commit(&format!("refs/heads/{branch}")).map_err(said)?;
         let remote = if origin {
             repo.remote_commit(&branch).map_err(said)?
         } else {
             None
         };
-        if local.is_none() && remote.is_none() {
+        // One gone everywhere still tells, by a pull request merged from it, that it was work.
+        if local.is_none() && remote.is_none() && (taken || !origin) {
             continue;
         }
         if remote.is_some()
@@ -477,11 +479,15 @@ fn tickets_of(
         } else {
             Vec::new()
         };
+        if local.is_none() && remote.is_none() && pulls.is_empty() {
+            continue;
+        }
         found.push((
             Tips {
                 branch,
                 local,
                 remote,
+                taken,
             },
             pulls,
         ));
@@ -595,8 +601,19 @@ fn tidy(
             other.path.display()
         ));
     }
-    if let Some(own) = worktrees.iter().find(|own| own.path == *here) {
-        if own.branch.as_deref() != branch {
+    let own = worktrees.iter().find(|own| own.path == *here);
+    let on = own.and_then(|own| own.branch.clone());
+    // Each before the worktree, whose checkouts named some, goes: a restart still finds them.
+    drop_tickets(repo, judged, progress, |ticket| {
+        on.as_deref() != Some(ticket)
+    });
+    if let Some(own) = own {
+        // Left on a landed branch of its tickets, it is as done as on its own.
+        let landed_ticket = judged
+            .tickets
+            .iter()
+            .any(|ticket| !ticket.taken && own.branch.as_deref() == Some(ticket.branch.as_str()));
+        if own.branch.as_deref() != branch && !landed_ticket {
             let why = "it is no longer on its branch".to_owned();
             return Err(keep_worktree(progress, here, why));
         }
@@ -628,12 +645,8 @@ fn tidy(
         }
         progress.seen.worktree = true;
     }
-    for ticket in &judged.tickets {
-        match drop_ticket(repo, ticket) {
-            Ok(()) => progress.tickets.push(ticket.branch.clone()),
-            Err(why) => eprintln!("factory: kept {}: {why}", ticket.branch),
-        }
-    }
+    // The one its worktree is on goes once the worktree has.
+    drop_tickets(repo, judged, progress, |_| true);
     let name = format!("refs/heads/{}", checkout.branch);
     if repo.commit(&name).map_err(said)?.as_ref() != Some(&judged.local) {
         return Err("its branch moved while it was being closed".to_owned());
@@ -694,6 +707,33 @@ fn tidy(
     }
     progress.seen.branch = true;
     Ok(())
+}
+
+/// Deletes each landed branch of the lead's tickets that `now` picks and no other worktree has
+/// checked out, and not yet gone; one that can't be is kept, and the daemon's log says how to
+/// finish it by hand.
+fn drop_tickets(
+    repo: &impl Cleanup,
+    judged: &Merged,
+    progress: &mut Progress,
+    now: impl Fn(&str) -> bool,
+) {
+    for ticket in &judged.tickets {
+        let branch = &ticket.branch;
+        if ticket.taken || !now(branch) || progress.tickets.contains(branch) {
+            continue;
+        }
+        if ticket.local.is_none() && ticket.remote.is_none() {
+            continue;
+        }
+        match drop_ticket(repo, ticket) {
+            Ok(()) => progress.tickets.push(branch.clone()),
+            Err(why) => eprintln!(
+                "factory: kept {branch}, a branch of a closed lead's tickets: {why}; once it is \
+                 settled, delete it by hand with git push origin --delete {branch} and git branch -D {branch}"
+            ),
+        }
+    }
 }
 
 /// Deletes a landed branch of the lead's tickets on `origin`, then here, each only while it is

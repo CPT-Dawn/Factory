@@ -55,6 +55,9 @@ pub struct Ticket<'a> {
     pub remote: Option<&'a str>,
     /// The pull requests whose head branch has its name.
     pub pulls: &'a [BranchPull],
+    /// Another worktree has it checked out: it is that one's, and keeps the lead only by an open
+    /// pull request of its own.
+    pub taken: bool,
 }
 
 impl<'a> Ticket<'a> {
@@ -146,14 +149,24 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
                     .any(|pull| holds(&pull.head, commit))
         })
     };
-    // Its work, when it has something the lead's start had not.
+    // Its work, when it has something the lead's start had not: in its tips, or in the head of
+    // a pull request of its own that merged, which tells it once the branch is gone everywhere.
     let ticket_work = |ticket: &Ticket| {
-        ticket_landed(ticket) && ticket.tips().any(|commit| !holds(evidence.start, commit))
+        let merged_heads = ticket
+            .own_pulls()
+            .filter(|pull| pull.state == PullState::Merged)
+            .map(|pull| pull.head.as_str());
+        !ticket.taken
+            && ticket_landed(ticket)
+            && ticket
+                .tips()
+                .chain(merged_heads)
+                .any(|commit| !holds(evidence.start, commit))
     };
     if let Some(unmerged) = evidence
         .tickets
         .iter()
-        .find(|ticket| !ticket_landed(ticket))
+        .find(|ticket| !ticket.taken && !ticket_landed(ticket))
     {
         return Err(Kept::TicketUnmerged(unmerged.branch.to_owned()));
     }
@@ -182,15 +195,21 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     }
 }
 
-/// The branches a lead on `branch`, cut from `base`, may have its tickets on: `named`, those
-/// named for its tickets, then `visited`, those its worktree checked out, each once. Neither its
-/// own branch, its base, main nor a commit named by its id is one.
+/// The branches a lead on `branch`, cut from `base`, may have its tickets on: those of `named`
+/// that are `prefix` and `t<number>`, then `visited`, those its worktree checked out, each once.
+/// Neither its own branch, its base, main nor a commit named by its id is one.
 pub fn ticket_branches(
     branch: &str,
     base: &str,
+    prefix: &str,
     named: &[String],
     visited: &[String],
 ) -> Vec<String> {
+    let numbered = |name: &&String| {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('t'))
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    };
     let not_tickets = [
         branch,
         base_branch(base),
@@ -199,7 +218,7 @@ pub fn ticket_branches(
     ];
     let commit_id = |name: &str| name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit());
     let mut tickets: Vec<String> = Vec::new();
-    for name in named.iter().chain(visited) {
+    for name in named.iter().filter(numbered).chain(visited) {
         if !name.is_empty()
             && !commit_id(name)
             && !not_tickets.contains(&name.as_str())

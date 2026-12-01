@@ -388,6 +388,7 @@ fn ticket<'a>(branch: &'a str, local: Option<&'a str>, pulls: &'a [BranchPull]) 
         local,
         remote: local,
         pulls,
+        taken: false,
     }
 }
 
@@ -452,7 +453,68 @@ fn a_leads_tickets_are_on_the_branches_named_for_them_and_those_its_worktree_vis
     ];
 
     assert_eq!(
-        ticket_branches("factory/cart", "origin/release", &named, &visited),
+        ticket_branches(
+            "factory/cart",
+            "origin/release",
+            "factory/cart-",
+            &named,
+            &visited
+        ),
         ["factory/cart-t1", "factory/cart-t2", "factory/t83"]
     );
+}
+
+#[test]
+fn only_a_ticket_number_after_the_prefix_names_a_branch_for_the_leads_tickets() {
+    // `cart-export` is another lead, with tickets of its own.
+    let named = [
+        "factory/cart-t12".to_owned(),
+        "factory/cart-export".to_owned(),
+        "factory/cart-export-t1".to_owned(),
+        "factory/cart-t".to_owned(),
+        "factory/cart-t1x".to_owned(),
+    ];
+
+    assert_eq!(
+        ticket_branches("factory/cart", "main", "factory/cart-", &named, &[]),
+        ["factory/cart-t12"]
+    );
+}
+
+#[test]
+fn a_ticket_branch_another_worktree_holds_keeps_the_lead_only_by_an_open_pull_request() {
+    let open = [pull(PullState::Open, "main", "t1")];
+    let taken = |pulls| Ticket {
+        taken: true,
+        ..ticket("factory/cart-t1", Some("t1"), pulls)
+    };
+
+    assert_eq!(
+        with_tickets(TIP, &[taken(&open)], &[]),
+        Err(Kept::TicketPull("factory/cart-t1".to_owned()))
+    );
+    // Unmerged, it is the other worktree's to settle.
+    assert_eq!(with_tickets(TIP, &[taken(&[])], &[]), Ok(()));
+    // Merged, it is no work of this lead's either.
+    let merged = [pull(PullState::Merged, "main", "t1")];
+    assert_eq!(
+        with_tickets(START, &[taken(&merged)], &[]),
+        Err(Kept::NoCommits)
+    );
+}
+
+#[test]
+fn a_ticket_branch_gone_everywhere_is_the_leads_work_by_its_merged_pull_request() {
+    let merged = [pull(PullState::Merged, "main", "t1")];
+    let gone = Ticket {
+        remote: None,
+        ..ticket("factory/t83", None, &merged)
+    };
+
+    assert_eq!(with_tickets(START, &[gone], &[]), Ok(()));
+    let never = Ticket {
+        remote: None,
+        ..ticket("factory/t83", None, &[])
+    };
+    assert_eq!(with_tickets(START, &[never], &[]), Err(Kept::NoCommits));
 }

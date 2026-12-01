@@ -260,7 +260,7 @@ pub fn prompt(
     };
     format!(
         "/{skill} {spec}. Integration branch: {branch}, already checked out here. \
-         Name each ticket's branch {tickets}<ticket>, such as {tickets}t12. \
+         Name each ticket's branch {tickets}t<its issue number>, such as {tickets}t12. \
          {unattended}When everything is finished, run devlab release (a finished lead must not \
          hold a stack slot or a phone), then write your final report to {report}."
     )

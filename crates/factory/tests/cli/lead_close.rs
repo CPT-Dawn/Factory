@@ -1495,19 +1495,21 @@ fn ignored_files_without_a_repository_go_with_the_worktree() {
 }
 
 #[test]
-fn a_worktree_moved_off_the_leads_branch_is_kept() {
+fn a_worktree_moved_off_the_leads_branch_onto_unmerged_work_keeps_the_lead() {
     let world = World::new();
     let head = world.work("b.txt");
-    world.pulls(&[("MERGED", "main", &head)]);
+    world.pulls_of(&[(BRANCH, &[("MERGED", "main", &head)])]);
     world
         .sandbox
         .git(&world.worktree, &["checkout", "-q", "-b", "aside"]);
 
     let end = world.finish();
 
-    assert_eq!(end["closed"], "workspace", "{end}");
-    assert!(world.worktree_there(), "the worktree is gone");
-    assert!(world.local_branch(), "the local branch is gone");
+    world.assert_all_kept(&end);
+    assert_eq!(
+        end["why"], "aside, a branch of its tickets, has commits the base lacks",
+        "{end}"
+    );
 }
 
 #[test]
@@ -1649,4 +1651,49 @@ fn merged_ticket_branches_go_with_a_lead_that_has_no_commit_of_its_own() {
     assert!(!world.worktree_there(), "the worktree is still there");
     assert_eq!(world.has_branch("factory/cart-t1"), (false, false));
     assert_eq!(world.has_branch("factory/cart-t2"), (false, false));
+}
+
+#[test]
+fn a_tickets_open_pull_request_keeps_the_lead_though_another_worktree_has_its_branch() {
+    let world = World::new();
+    let head = world.work("b.txt");
+    let ticket = world.ticket("factory/cart-t1", "t1.txt");
+    let other = world.sandbox.path("worktrees/repo/t1");
+    let other_path = other.display().to_string();
+    world.sandbox.git(
+        &world.repo,
+        &["worktree", "add", "-q", &other_path, "factory/cart-t1"],
+    );
+    world.pulls_of(&[
+        (BRANCH, &[("MERGED", "main", &head)]),
+        ("factory/cart-t1", &[("OPEN", "main", &ticket)]),
+    ]);
+
+    let end = world.finish();
+
+    world.assert_all_kept(&end);
+    assert_eq!(
+        end["why"], "the pull request from factory/cart-t1 is open",
+        "{end}"
+    );
+}
+
+#[test]
+fn a_lead_left_on_its_merged_ticket_branch_closes_with_it() {
+    let world = World::new();
+    let git = |args: &[&str]| world.sandbox.git(&world.worktree, args);
+    git(&["switch", "-q", "-c", "factory/cart-t1", "main"]);
+    fs::write(world.worktree.join("t1.txt"), "t1\n").expect("write t1");
+    git(&["add", "t1.txt"]);
+    git(&["commit", "-q", "-m", "feat: t1"]);
+    git(&["push", "-q", "origin", "factory/cart-t1"]);
+    let t1 = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    world.pulls_of(&[("factory/cart-t1", &[("MERGED", "main", &t1)])]);
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert_eq!(end["tickets"], "factory/cart-t1", "{end}");
+    assert!(!world.worktree_there(), "the worktree is still there");
+    assert_eq!(world.has_branch("factory/cart-t1"), (false, false));
 }
