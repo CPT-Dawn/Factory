@@ -1577,9 +1577,12 @@ fn a_spawn_from_inside_the_spec_worktree_reopens_it() {
 
     assert_eq!(out.code, 0, "{out:?}");
     assert!(out.stdout.contains(", branch spec/12-cart, "), "{out:?}");
-    let opened = herdr.requests("worktree.open");
-    assert_eq!(opened.len(), 1, "{opened:?}");
-    assert_eq!(opened[0]["path"], worktree.display().to_string());
+    // herdr, asked over its socket, has the new lead's workspace on that worktree, and only it:
+    // the finished lead's is closed.
+    assert_eq!(
+        herdr.listed_workspaces(),
+        vec![("w2".to_owned(), Some(worktree.display().to_string()))]
+    );
     // git, not the fake, says where the branch is: still in that worktree, and only there.
     let listed = sandbox.git(&repo, &["worktree", "list", "--porcelain"]);
     let on_branch: Vec<&str> = listed
@@ -1600,6 +1603,37 @@ fn a_spawn_from_inside_the_spec_worktree_reopens_it() {
             .contains(&format!("worktree {}", worktree.display())),
         "{out:?}"
     );
+}
+
+#[test]
+fn a_spec_spawned_from_another_specs_worktree_starts_at_its_own_base() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let cart = sandbox.path("worktrees/repo/cart");
+    fs::write(cart.join("b.txt"), "b\n").expect("write b.txt");
+    sandbox.git(&cart, &["add", "."]);
+    sandbox.git(&cart, &["commit", "-q", "-m", "feat: add b"]);
+    let main = sandbox.git(&repo, &["rev-parse", "main"]);
+    let cart_tip = sandbox.git(&cart, &["rev-parse", "HEAD"]);
+    assert_ne!(main, cart_tip);
+
+    // From inside spec #12's worktree: the base is main, not the branch checked out there.
+    let out = sandbox.factory_in(&cart, &["lead", "spawn", "pay", "#13"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains(", branch spec/13-pay, "), "{out:?}");
+    assert_eq!(sandbox.git(&repo, &["rev-parse", "spec/13-pay"]), main);
+
+    // Named as the base, spec #12's branch is where the new one starts.
+    let out = sandbox.factory_in(&cart, &["lead", "spawn", "ship", "#14", "spec/12-cart"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains(", branch spec/14-ship, "), "{out:?}");
+    assert_eq!(sandbox.git(&repo, &["rev-parse", "spec/14-ship"]), cart_tip);
+    // Spec #12's branch stays where its lead left it.
+    assert_eq!(sandbox.git(&repo, &["rev-parse", "spec/12-cart"]), cart_tip);
 }
 
 #[test]
@@ -1731,5 +1765,84 @@ fn a_lead_from_before_spec_branches_is_named_though_origin_is_out_of_reach() {
             "factory: lead.sh: lead-cart already works spec #12 on factory/cart in repo; wait for it with factory wait lead cart, then spawn again"
         ]
     );
-    assert_eq!(herdr.count("worktree.create"), 1);
+    // herdr, asked over its socket, has only cart's workspace: none was cut or opened for shop.
+    assert_eq!(herdr.listed_workspace_ids(), vec!["w1"]);
+}
+
+#[test]
+fn a_lead_from_before_spec_branches_is_named_before_an_unknown_base() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    with_origin(&sandbox, &repo);
+    let out = sandbox.factory_in(
+        &repo,
+        &["lead", "spawn", "cart", "#12", "main", "implement"],
+    );
+    assert_eq!(out.code, 0, "{out:?}");
+    let ledger = sandbox.ledger();
+    let lines = fs::read_to_string(&ledger).expect("read the ledger");
+    let old = lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"");
+    fs::write(&ledger, old).expect("write the ledger");
+
+    // A base the repo doesn't have, with origin in reach and out of it.
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#12", "trunk"]);
+    assert_eq!(out.code, 75, "{out:?}");
+    assert!(
+        out.stderr.contains("lead-cart already works spec #12"),
+        "{out:?}"
+    );
+    fs::rename(sandbox.path("origin.git"), sandbox.path("gone.git")).expect("hide origin");
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#12", "trunk"]);
+    assert_eq!(out.code, 75, "{out:?}");
+    assert!(
+        out.stderr.contains("lead-cart already works spec #12"),
+        "{out:?}"
+    );
+    assert_eq!(herdr.listed_workspace_ids(), vec!["w1"]);
+    // With no lead on the spec, the unknown base is still refused as one, origin out of reach
+    // or not.
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "pay", "#13", "trunk"]);
+    assert_eq!(out.code, 2, "{out:?}");
+    assert!(out.stderr.contains("unknown base: trunk"), "{out:?}");
+    fs::rename(sandbox.path("gone.git"), sandbox.path("origin.git")).expect("restore origin");
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "pay", "#13", "trunk"]);
+    assert_eq!(out.code, 2, "{out:?}");
+    assert!(out.stderr.contains("unknown base: trunk"), "{out:?}");
+}
+
+#[test]
+fn a_bare_issue_number_spawns_the_same_lead_as_its_hash_ref() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let prompted = herdr.requests("agent.prompt");
+    assert_eq!(prompted.len(), 1, "{prompted:?}");
+    assert_eq!(prompted[0]["text"], cart_prompt(&sandbox));
+    assert_eq!(events(&sandbox, "lead-start")[0]["spec"], "#12");
+}
+
+/// `#12` unquoted in a shell is a comment: the spec never arrives, and the refusal says how
+/// to write it so it does.
+#[test]
+fn a_missing_spec_names_the_bare_number_form() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart"]);
+
+    assert_eq!(out.code, 2, "{out:?}");
+    assert_eq!(out.stdout, "");
+    assert!(
+        out.stderr
+            .contains("pass the issue number (83), not #83 unquoted"),
+        "{out:?}"
+    );
+    assert_eq!(out.stderr.lines().count(), 1, "{out:?}");
+    assert_eq!(herdr.count("worktree.create"), 0);
 }

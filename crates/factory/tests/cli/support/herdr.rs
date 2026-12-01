@@ -112,6 +112,15 @@ impl FakeHerdr {
 
     /// The ids of the workspaces herdr lists, asked as any client of its socket asks.
     pub fn listed_workspace_ids(&self) -> Vec<String> {
+        self.listed_workspaces()
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The workspaces herdr lists, each with the worktree folder it sits on, if any, asked as
+    /// any client of its socket asks.
+    pub fn listed_workspaces(&self) -> Vec<(String, Option<String>)> {
         let mut stream = UnixStream::connect(&self.socket).expect("connect to the fake herdr");
         stream
             .set_read_timeout(Some(DEADLINE))
@@ -132,7 +141,13 @@ impl FakeHerdr {
             .unwrap_or_else(|| panic!("no workspace list in {answer}"));
         workspaces
             .iter()
-            .filter_map(|workspace| workspace["workspace_id"].as_str().map(str::to_owned))
+            .filter_map(|workspace| {
+                let id = workspace["workspace_id"].as_str()?.to_owned();
+                let checkout = workspace["worktree"]["checkout_path"]
+                    .as_str()
+                    .map(str::to_owned);
+                Some((id, checkout))
+            })
             .collect()
     }
 
