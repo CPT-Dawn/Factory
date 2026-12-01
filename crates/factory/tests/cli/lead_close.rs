@@ -630,6 +630,112 @@ if [ \"$1\" = prepared ] && grep -q ' refs/heads/factory/cart$'; then\n\
 }
 
 #[test]
+fn a_branch_that_cannot_be_put_back_on_restart_is_pending_not_closed() {
+    let world = World::merged();
+    let tip = world
+        .sandbox
+        .git(&world.repo, &["rev-parse", BRANCH])
+        .trim()
+        .to_owned();
+    let other = world.sandbox.path("other");
+    let path = other.display().to_string();
+    world.sandbox.git(
+        &world.repo,
+        &["worktree", "add", "-q", "--detach", &path, "main"],
+    );
+    let checkout = format!(
+        "/usr/bin/git \"$@\"\n/usr/bin/git -C '{path}' symbolic-ref HEAD refs/heads/{BRANCH}"
+    );
+    world.finish_and_kill_after(UPDATE_REF, false, &checkout);
+    world.switch_closing_off();
+    // A lock in the way of putting it back.
+    world.git_does("if [ \"$1 $2\" = 'update-ref --stdin' ]; then exit 1; fi");
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert_eq!(end["pending"], "branch", "{end}");
+    // Made again on origin while it still can't be put back here: still pending.
+    world.sandbox.git(
+        &world.origin,
+        &["update-ref", &format!("refs/heads/{BRANCH}"), "main"],
+    );
+    let looked = world.restart_and_look();
+    assert!(looked.contains("0 settled, 1 still pending"), "{looked}");
+    world.git_does("");
+    world.restart();
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled[0].get("closed"), None, "{settled:?}");
+    assert_eq!(settled[0]["kept"], "branch", "{settled:?}");
+    let on = world.sandbox.git(&other, &["rev-parse", "HEAD"]);
+    assert_eq!(on.trim(), tip);
+}
+
+#[test]
+fn a_kept_tip_that_cannot_be_let_go_leaves_the_branch_pending_until_it_is() {
+    let world = World::merged();
+    world.git_does("if [ \"$1 $2\" = 'update-ref -d' ]; then exit 1; fi");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert_eq!(end["pending"], "branch", "{end}");
+    world.git_does("");
+    world.restart();
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled[0]["closed"], "branch", "{settled:?}");
+    let kept = world
+        .sandbox
+        .git(&world.repo, &["for-each-ref", "refs/factory/"]);
+    assert_eq!(kept, "", "the kept tip stayed");
+}
+
+#[test]
+fn a_hook_that_leaves_a_child_of_its_own_session_holding_gits_stderr_does_not_hold_up_the_close() {
+    let world = World::merged();
+    let child = world.sandbox.path("child");
+    let hook = world.repo.join(".git/hooks/reference-transaction");
+    // Out of reach of the sweep of git's process group: told once it is in a session of its own.
+    write_executable(
+        &hook,
+        format!(
+            "#!/bin/sh
+             if [ \"$1\" = prepared ] && grep -q ' refs/heads/factory/cart$'; then
+             setsid sleep 60 & child=$!
+             while [ \"$(cut -d' ' -f6 /proc/$child/stat)\" = \"$(cut -d' ' -f6 /proc/$$/stat)\" ]; do :; done
+             echo $child > '{child}'
+fi
+exit 0
+",
+            child = child.display(),
+        ),
+    );
+    let began = std::time::Instant::now();
+
+    let end = world.finish();
+
+    let took = began.elapsed();
+    if let Some(pid) = fs::read_to_string(&child)
+        .ok()
+        .and_then(|pid| pid.trim().parse().ok())
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, Signal::KILL);
+    }
+    assert!(child.exists(), "the hook left no child");
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
+}
+
+#[test]
 fn a_normal_close_keeps_no_tip_of_the_branch() {
     let world = World::merged();
 
@@ -1487,6 +1593,38 @@ fn ignored_files_without_a_repository_go_with_the_worktree() {
     let output = world.worktree.join("build/out");
     fs::create_dir_all(&output).expect("create the build folder");
     fs::write(output.join("app"), "binary\n").expect("write the build output");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert!(!world.worktree_there(), "the worktree stayed");
+}
+
+#[test]
+fn an_ignored_folder_that_only_looks_like_a_repository_goes_with_the_worktree() {
+    let world = World::new();
+    fs::write(world.worktree.join(".gitignore"), "build/\n").expect("write the ignore file");
+    world.sandbox.git(&world.worktree, &["add", ".gitignore"]);
+    world.sandbox.git(
+        &world.worktree,
+        &["commit", "-q", "-m", "chore: ignore build"],
+    );
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    // A HEAD git would not take, beside objects and refs folders.
+    let output = world.worktree.join("build/out");
+    for folder in ["objects", "refs"] {
+        fs::create_dir_all(output.join(folder)).expect("create a build folder");
+        fs::write(output.join(folder).join("part"), "binary\n").expect("write the build output");
+    }
+    fs::write(output.join("HEAD"), "not a ref\n").expect("write the build output");
+    // A HEAD that links to the refs folder itself is no ref either.
+    let linked = world.worktree.join("build/linked");
+    for folder in ["objects", "refs"] {
+        fs::create_dir_all(linked.join(folder)).expect("create a build folder");
+        fs::write(linked.join(folder).join("part"), "binary\n").expect("write the build output");
+    }
+    std::os::unix::fs::symlink("refs", linked.join("HEAD")).expect("link the build output");
 
     let end = world.finish();
 

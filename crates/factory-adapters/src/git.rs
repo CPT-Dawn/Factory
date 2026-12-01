@@ -376,10 +376,33 @@ fn kept_tip_ref(branch: &str) -> String {
     format!("refs/factory/deleted/{branch}")
 }
 
-/// Whether `dir` is a repository's git folder, as git itself tells one: a `HEAD`, and `objects`
-/// and `refs` folders.
+/// Whether `dir` is a repository's git folder, as git itself tells one: a `HEAD` git takes, and
+/// `objects` and `refs` folders.
 fn is_git_dir(dir: &Path) -> bool {
-    dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
+    dir.join("objects").is_dir() && dir.join("refs").is_dir() && is_head(&dir.join("HEAD"))
+}
+
+/// Whether `head` is a HEAD as git takes one: a link into `refs/`, or a file that names a ref
+/// there (`ref: refs/…`) or an object id.
+fn is_head(head: &Path) -> bool {
+    if let Ok(to) = fs::read_link(head) {
+        // A link to a ref, not to the `refs` folder itself.
+        return to
+            .to_str()
+            .and_then(|to| to.strip_prefix("refs/"))
+            .is_some_and(|name| !name.is_empty());
+    }
+    if !head.is_file() {
+        return false;
+    }
+    let Ok(said) = fs::read(head) else {
+        return false;
+    };
+    let said = String::from_utf8_lossy(&said);
+    let said = said.trim_end();
+    said.strip_prefix("ref:")
+        .is_some_and(|to| to.trim_start().starts_with("refs/"))
+        || (matches!(said.len(), 40 | 64) && said.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Leads a `git update-ref --stdin` transaction of `updates` through to its commit, when `go`
