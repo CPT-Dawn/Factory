@@ -164,12 +164,16 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         }
         let mut pending = false;
         if intended.branch && !seen.branch {
-            recover(&repo, &checkout.branch);
-            let here = local_standing(&repo, &checkout.branch);
-            match branch_standing_of(&repo, &checkout.branch, here, intended.origin) {
-                Standing::Gone => closed.branch = true,
-                Standing::Unknown => pending = true,
-                Standing::Here => {}
+            // A tip still kept is let go, or its branch put back, by a later look: pending till then.
+            if recover(&repo, &checkout.branch) {
+                let here = local_standing(&repo, &checkout.branch);
+                match branch_standing_of(&repo, &checkout.branch, here, intended.origin) {
+                    Standing::Gone => closed.branch = true,
+                    Standing::Unknown => pending = true,
+                    Standing::Here => {}
+                }
+            } else {
+                pending = true;
             }
         }
         (closed, pending)
@@ -198,9 +202,9 @@ pub enum Settled {
 }
 
 /// Asks again whether the branch of `checkout` is gone, for a lead whose end said it was pending.
-/// Gone takes the local ref confirmed absent and `origin` answering that it has none, whatever
-/// an earlier daemon kept of it. Each git call is given at most `patience`: one that hangs is
-/// given up as `Still`.
+/// Gone takes the local ref confirmed absent, `origin` answering that it has none, whatever an
+/// earlier daemon kept of it, and no tip of it kept: one is put back or let go first. Each git
+/// call is given at most `patience`: one that hangs is given up as `Still`.
 pub async fn settle(checkout: Checkout, patience: Duration) -> Settled {
     let asked = tokio::task::spawn_blocking(move || {
         settled(
@@ -213,20 +217,18 @@ pub async fn settle(checkout: Checkout, patience: Duration) -> Settled {
 }
 
 fn settled(repo: &impl Cleanup, branch: &str) -> Settled {
-    match repo.commit(&format!("refs/heads/{branch}")) {
-        Err(_) => Settled::Still,
-        Ok(Some(_)) => Settled::Here,
-        Ok(None) => match branch_standing_of(repo, branch, Some(false), false) {
+    if !recover(repo, branch) {
+        return Settled::Still;
+    }
+    match local_standing(repo, branch) {
+        None => Settled::Still,
+        Some(true) => Settled::Here,
+        Some(false) => match branch_standing_of(repo, branch, Some(false), false) {
             Standing::Gone => Settled::Closed,
             Standing::Unknown => Settled::Still,
-            Standing::Here => back("origin has it again"),
+            Standing::Here => Settled::Kept(kept_back("origin has it again")),
         },
     }
-}
-
-/// A branch kept because it is there again, and what to do about it.
-fn back(why: &str) -> Settled {
-    Settled::Kept(kept_back(why))
 }
 
 /// The branch kept because it is there again, as `why` says, which is to be deleted by hand.
@@ -651,7 +653,7 @@ fn tidy(
                 .map_err(said)?;
         }
         // git removes ignored files with the worktree, a repository among them, without a word:
-        // asked last, right before git is.
+        // asked last, right before git is. One made after this look goes with it (ADR 0003).
         if let Some(nested) = worktree.ignored_repositories().map_err(said)?.first() {
             let why = format!(
                 "it holds a repository in an ignored folder, {}",
@@ -722,10 +724,11 @@ fn tidy(
             _ => format!("cannot list the worktrees after its branch was deleted; {put_back}"),
         });
     }
-    // A tip that can't be let go now is let go by the next daemon's look.
-    if repo.forget_tip(&checkout.branch, &judged.local).is_ok() {
-        repo.forget_branch(&checkout.branch);
-    }
+    // A tip that can't be let go now is not seen to go: the look after asks again, and keeps
+    // the branch pending until one lets it go.
+    repo.forget_tip(&checkout.branch, &judged.local)
+        .map_err(|e| format!("its branch is deleted, but not the tip kept of it: {e}"))?;
+    repo.forget_branch(&checkout.branch);
     progress.seen.branch = true;
     Ok(())
 }
@@ -845,34 +848,39 @@ fn drop_ticket(repo: &impl Cleanup, ticket: &Tips) -> Result<(), String> {
 
 /// Puts back the branch an earlier daemon deleted while a worktree checked it out, at the tip
 /// kept of it, when it stopped before it could; the tip of one no worktree has is let go.
-fn recover(repo: &impl Cleanup, branch: &str) {
-    let Ok(Some(tip)) = repo.kept_tip(branch) else {
-        return;
+/// Whether no tip of it is kept now: false when one is, or can't be told.
+fn recover(repo: &impl Cleanup, branch: &str) -> bool {
+    let tip = match repo.kept_tip(branch) {
+        Ok(Some(tip)) => tip,
+        Ok(None) => return true,
+        Err(_) => return false,
     };
     let Ok(worktrees) = repo.worktrees() else {
-        return;
+        return false;
     };
     let taken = worktrees
         .iter()
         .find(|on| on.branch.as_deref() == Some(branch));
     match (local_standing(repo, branch), taken) {
-        (Some(false), Some(on)) => {
-            if let Err(e) = repo.restore_branch(branch, &tip) {
+        (Some(false), Some(on)) => match repo.restore_branch(branch, &tip) {
+            Ok(()) => true,
+            Err(e) => {
                 eprintln!(
                     "factory: cannot put back {branch}, which {} has checked out: {e}; make it again with git branch {branch} {tip}",
                     on.path.display()
                 );
+                false
             }
-        }
+        },
         (Some(false), None) => {
-            if repo.forget_tip(branch, &tip).is_ok() {
+            let let_go = repo.forget_tip(branch, &tip).is_ok();
+            if let_go {
                 repo.forget_branch(branch);
             }
+            let_go
         }
         // Made again since, so the tip says nothing of it.
-        (Some(true), _) => {
-            let _ = repo.forget_tip(branch, &tip);
-        }
-        (None, _) => {}
+        (Some(true), _) => repo.forget_tip(branch, &tip).is_ok(),
+        (None, _) => false,
     }
 }

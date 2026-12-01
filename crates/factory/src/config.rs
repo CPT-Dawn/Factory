@@ -42,7 +42,7 @@
 //! [monitor]
 //! ask = 300000             # context at which an idle lead is asked to stop, then compacted
 //! grace = "2m"             # how long an asked lead stays idle before it is compacted
-//! subagent = 200000        # context at which a subagent is told about to its lead
+//! subagent = 200000        # context at which a subagent is told about to its lead; "off" or false: never
 //!
 //! [notify]
 //! enabled = false          # true lets the daemon post into Claude Code sessions
@@ -261,7 +261,50 @@ struct NotifySection {
 struct MonitorSection {
     ask: Option<u64>,
     grace: Option<String>,
-    subagent: Option<u64>,
+    subagent: Option<SubagentAt>,
+}
+
+/// `[monitor] subagent`: a context size in tokens, or `"off"` (or `false`) for no subagent
+/// messages at all.
+#[derive(Clone, Copy)]
+enum SubagentAt {
+    Off,
+    At(u64),
+}
+
+impl<'de> Deserialize<'de> for SubagentAt {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        const EXPECTED: &str = "monitor.subagent: a context size in tokens, \"off\" or false";
+        impl serde::de::Visitor<'_> for Visitor {
+            type Value = SubagentAt;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str(EXPECTED)
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<SubagentAt, E> {
+                Ok(SubagentAt::At(v))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<SubagentAt, E> {
+                u64::try_from(v)
+                    .map(SubagentAt::At)
+                    .map_err(|_| E::custom(EXPECTED))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<SubagentAt, E> {
+                match v {
+                    "off" => Ok(SubagentAt::Off),
+                    _ => Err(E::custom(EXPECTED)),
+                }
+            }
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<SubagentAt, E> {
+                if v {
+                    Err(E::custom(EXPECTED))
+                } else {
+                    Ok(SubagentAt::Off)
+                }
+            }
+        }
+        deserializer.deserialize_any(Visitor)
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -532,7 +575,11 @@ pub fn monitor_policy(paths: &Paths) -> Result<Policy, Failure> {
     Ok(Policy {
         ask_at: monitor.ask.unwrap_or(DEFAULT_ASK),
         grace,
-        subagent_at: monitor.subagent.unwrap_or(DEFAULT_SUBAGENT),
+        subagent_at: match monitor.subagent {
+            None => Some(DEFAULT_SUBAGENT),
+            Some(SubagentAt::At(at)) => Some(at),
+            Some(SubagentAt::Off) => None,
+        },
     })
 }
 

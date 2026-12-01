@@ -315,4 +315,83 @@ impl Ledger {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         write_line(&mut file, &self.path, event)
     }
+
+    /// Appends `event` unless the ledger holds an event of its type with the same values of
+    /// `keys`, read and written under the one lock, so of two callers racing only one lands
+    /// it. `Ok(Err(found))` is the event already there.
+    pub fn append_once(
+        &self,
+        event: &Event,
+        keys: &[String],
+    ) -> io::Result<Result<Fields, Fields>> {
+        let mut file = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        };
+        let fields = event.fields();
+        let found = text
+            .lines()
+            .filter_map(|line| match serde_json::from_str::<Value>(line) {
+                Ok(Value::Object(found)) => Some(found),
+                _ => None,
+            })
+            .find(|found| {
+                found.get("type").and_then(Value::as_str) == Some(event.kind())
+                    && keys.iter().all(|key| {
+                        fields
+                            .get(key)
+                            .is_some_and(|want| found.get(key) == Some(want))
+                    })
+            });
+        match found {
+            Some(found) => Ok(Err(found)),
+            None => write_line(&mut file, &self.path, event).map(Ok),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::thread;
+
+    use super::*;
+
+    fn escalation(label: &str) -> Event {
+        let pairs = ["repo=repo", "prefix=t1", &format!("label={label}")];
+        Event::from_args("escalation", &pairs, None).unwrap()
+    }
+
+    #[test]
+    fn an_event_logged_once_by_its_fields_lands_once_however_many_callers_race() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Arc::new(Ledger::open(dir.path().join("events.jsonl")));
+        let keys = ["repo".to_owned(), "prefix".to_owned()];
+        let racers: Vec<_> = (0..8)
+            .map(|at| {
+                let (ledger, keys) = (Arc::clone(&ledger), keys.clone());
+                thread::spawn(move || ledger.append_once(&escalation(&format!("t1-r{at}")), &keys))
+            })
+            .collect();
+        let landed = racers
+            .into_iter()
+            .map(|racer| racer.join().unwrap())
+            .filter(|landed| matches!(landed, Ok(Ok(_))))
+            .count();
+
+        assert_eq!(landed, 1);
+        let text = std::fs::read_to_string(&ledger.path).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        // Another prefix is another event.
+        let other = Event::from_args("escalation", &["repo=repo", "prefix=t2"], None).unwrap();
+        assert!(matches!(ledger.append_once(&other, &keys), Ok(Ok(_))));
+        // The one already there is what a repeat gets back.
+        let again = ledger.append_once(&escalation("t1-r3"), &keys).unwrap();
+        assert_eq!(again.unwrap_err()["prefix"], "t1");
+    }
 }
