@@ -118,6 +118,20 @@ struct Inner {
     unfinished: BTreeMap<String, Unfinished>,
     /// The leads the last daemon left whose standing the ledger could not yet be read for.
     unread: BTreeMap<String, Inherited>,
+    /// The specs a spawn is starting a lead on, by repo and spec number: the lead and its branch.
+    spawning: BTreeMap<(String, u64), (String, String)>,
+}
+
+/// A spawn's hold on its spec: let go when it drops.
+struct SpecClaim<H: HerdrApi> {
+    leads: Arc<Leads<H>>,
+    key: (String, u64),
+}
+
+impl<H: HerdrApi> Drop for SpecClaim<H> {
+    fn drop(&mut self) {
+        self.leads.lock().spawning.remove(&self.key);
+    }
 }
 
 /// A lead the last daemon kept as running, before the ledger says whether it still owes its end.
@@ -280,6 +294,7 @@ impl<H: HerdrApi> Leads<H> {
                 generation: 0,
                 unfinished,
                 unread,
+                spawning: BTreeMap::new(),
             }),
             turn: tokio::sync::Mutex::new(()),
             closing: tokio::sync::Mutex::new(()),
@@ -394,7 +409,15 @@ impl<H: HerdrApi> Leads<H> {
         let name = lead::lead_name(&params.lead).map_err(|e| Failure::usage(e.to_string()))?;
         self.check().await?;
         let slug = lead::slug(&name);
-        let branch = lead::branch(slug);
+        let branch = params.branch.clone().unwrap_or_else(|| lead::branch(slug));
+        // Held until the spawn ends, so a second spawn on the spec meanwhile is refused too.
+        let _claim = match params.spec_number {
+            Some(number) => Some(self.claim_spec(&params.repo_name, number, &name, &branch)?),
+            None => None,
+        };
+        if let Some(worktree) = &params.worktree {
+            self.make_way(Path::new(worktree), &branch).await?;
+        }
         let report = self.paths.lead_report(&params.repo_name, slug);
         // A report left by an earlier lead of this name would read as this one finished.
         prepare(&report)?;
@@ -410,20 +433,29 @@ impl<H: HerdrApi> Leads<H> {
             repo: Path::new(&params.repo_path),
             branch: &branch,
             base: &params.base,
+            worktree: params.worktree.as_deref(),
             label: slug,
             claude_args: &params.claude_args,
             prompt: &prompt,
             pause: Duration::from_millis(params.retry_pause_ms),
             busy_for: lead::BUSY_TIMEOUT,
         };
-        // Where the branch will be cut, read before anyone can commit to it.
+        // Where the branch will be cut, read before anyone can commit to it: where it is now,
+        // for a spec branch that is already there.
         let cut = {
             let repo = PathBuf::from(&params.repo_path);
             let base = params.base.clone();
-            tokio::task::spawn_blocking(move || GitRepo::at(&repo).commit(&base))
-                .await
-                .ok()
-                .and_then(|commit| commit.ok().flatten())
+            let own = format!("refs/heads/{branch}");
+            tokio::task::spawn_blocking(move || {
+                let git = GitRepo::at(&repo);
+                match git.commit(&own) {
+                    Ok(Some(start)) => Ok(Some(start)),
+                    _ => git.commit(&base),
+                }
+            })
+            .await
+            .ok()
+            .and_then(|commit| commit.ok().flatten())
         };
         let started = spawn::start(&self.herdr, &plan).await;
         let (outcome, reason, stalls, busy_retries) = match &started {
@@ -512,6 +544,111 @@ impl<H: HerdrApi> Leads<H> {
             worktree: started.worktree,
             report: report.to_string_lossy().into_owned(),
         })
+    }
+
+    /// Claims spec `number` of `repo` for the lead `name` on `branch` until the claim drops:
+    /// refused, with exit 75, while another lead runs on it or is being spawned on it.
+    fn claim_spec(
+        self: &Arc<Self>,
+        repo: &str,
+        number: u64,
+        name: &str,
+        branch: &str,
+    ) -> Result<SpecClaim<H>, Failure> {
+        let prefix = lead::spec_prefix(number);
+        let key = (repo.to_owned(), number);
+        let mut inner = self.lock();
+        let on_spec = |(other, lead_repo, checkout): (&String, &str, &Option<Checkout>)| {
+            checkout
+                .as_ref()
+                .filter(|checkout| lead_repo == repo && checkout.branch.starts_with(&prefix))
+                .map(|checkout| (other.clone(), checkout.branch.clone()))
+        };
+        let running = inner
+            .unfinished
+            .iter()
+            .map(|(other, lead)| (other, lead.repo.as_str(), &lead.checkout))
+            .chain(
+                inner
+                    .unread
+                    .iter()
+                    .map(|(other, lead)| (other, lead.repo.as_str(), &lead.checkout)),
+            )
+            .find_map(on_spec)
+            .or_else(|| inner.spawning.get(&key).cloned());
+        if let Some((other, on)) = running {
+            return Err(Failure::new(
+                Exit::Busy,
+                format!(
+                    "{other} already works spec #{number} on {on} in {repo}; wait for it with factory wait lead {}, then spawn again",
+                    lead::slug(&other)
+                ),
+            ));
+        }
+        inner
+            .spawning
+            .insert(key.clone(), (name.to_owned(), branch.to_owned()));
+        Ok(SpecClaim {
+            leads: Arc::clone(self),
+            key,
+        })
+    }
+
+    /// Closes each herdr workspace open on the worktree at `path`, which has `branch` checked
+    /// out, so that a new lead's can open there: only one whose agents are all leads that neither
+    /// run nor are busy, as a finished lead's is. Any other is refused, and every one left open.
+    async fn make_way(&self, path: &Path, branch: &str) -> Result<(), Failure> {
+        let said =
+            |e: HerdrError| Failure::precondition(format!("herdr: {e}; check herdr, then retry"));
+        let here = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let on_it = |checkout: &str| {
+            let checkout = Path::new(checkout);
+            checkout == path || std::fs::canonicalize(checkout).is_ok_and(|real| real == here)
+        };
+        let open: Vec<String> = self
+            .herdr
+            .workspaces()
+            .await
+            .map_err(said)?
+            .into_iter()
+            .filter(|workspace| {
+                workspace
+                    .worktree
+                    .as_ref()
+                    .is_some_and(|worktree| on_it(&worktree.checkout_path))
+            })
+            .map(|workspace| workspace.workspace_id)
+            .collect();
+        if open.is_empty() {
+            return Ok(());
+        }
+        let agents = self.herdr.agents().await.map_err(said)?;
+        for workspace in &open {
+            let holder = agents
+                .iter()
+                .filter(|agent| agent.workspace_id == *workspace && agent.agent.is_some())
+                .find(|agent| {
+                    let name = agent.name.as_deref().unwrap_or_default();
+                    let settled = matches!(
+                        AgentStatus::parse(&agent.agent_status),
+                        AgentStatus::Idle | AgentStatus::Done
+                    );
+                    !is_lead(name) || !settled || self.lock().unfinished.contains_key(name)
+                });
+            if let Some(holder) = holder {
+                let who = holder
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| format!("the agent in pane {}", holder.pane_id));
+                return Err(Failure::precondition(format!(
+                    "{branch} is open in herdr workspace {workspace}, where {who} works; close that workspace, then spawn again"
+                )));
+            }
+        }
+        for workspace in open {
+            self.herdr.close_workspace(&workspace).await.map_err(said)?;
+        }
+        Ok(())
     }
 
     /// Keeps `name` in the database as running, so a restarted daemon still owes its end.

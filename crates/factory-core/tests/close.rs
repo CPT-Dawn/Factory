@@ -35,8 +35,21 @@ fn verdict_from(
     pulls: &[BranchPull],
     holds: &[(&str, &str)],
 ) -> Result<(), Kept> {
+    judge("factory/cart", base, local, remote, pulls, holds)
+}
+
+/// As [`verdict_from`], for the lead's branch named `branch`.
+fn judge(
+    branch: &str,
+    base: &str,
+    local: Option<&str>,
+    remote: Option<&str>,
+    pulls: &[BranchPull],
+    holds: &[(&str, &str)],
+) -> Result<(), Kept> {
     merged(
         &Evidence {
+            branch,
             base,
             start: START,
             local,
@@ -243,5 +256,92 @@ fn a_branch_is_gone_when_nothing_is_left_that_has_it_and_unknown_when_that_canno
             standing,
             "{here:?} {dropped} {on_origin:?}"
         );
+    }
+}
+
+#[test]
+fn a_spec_branch_stays_until_its_pull_request_into_main_merged() {
+    // Every commit is in main, as when its tickets went straight there: still kept.
+    let in_main = [("refs/heads/main", TIP), ("refs/remotes/origin/main", TIP)];
+    assert_eq!(
+        judge("spec/12-cart", "main", Some(TIP), Some(TIP), &[], &in_main),
+        Err(Kept::SpecUnmerged)
+    );
+    // Its pull request into another branch counts for nothing.
+    let elsewhere = [pull(PullState::Merged, "spec/7-shop", TIP)];
+    assert_eq!(
+        judge(
+            "spec/12-cart",
+            "spec/7-shop",
+            Some(TIP),
+            Some(TIP),
+            &elsewhere,
+            &[]
+        ),
+        Err(Kept::SpecUnmerged)
+    );
+    let into_main = [pull(PullState::Merged, "main", TIP)];
+    assert_eq!(
+        judge(
+            "spec/12-cart",
+            "main",
+            Some(TIP),
+            Some(TIP),
+            &into_main,
+            &[]
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_spec_branch_cut_from_another_spec_is_judged_against_main() {
+    // Merged into the spec it was cut from, with its pull request into main merged since; but
+    // main lacks what the branch has gone on to hold.
+    let pulls = [pull(PullState::Merged, "main", "head")];
+    let holds = [("refs/heads/spec/7-shop", TIP)];
+    assert_eq!(
+        judge(
+            "spec/12-cart",
+            "spec/7-shop",
+            Some(TIP),
+            None,
+            &pulls,
+            &holds
+        ),
+        Err(Kept::Unmerged)
+    );
+    assert_eq!(
+        judge(
+            "spec/12-cart",
+            "spec/7-shop",
+            Some(TIP),
+            None,
+            &pulls,
+            &[("head", TIP)]
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn only_spec_slash_number_dash_names_a_spec_branch() {
+    use factory_core::lead::{spec_branch, spec_number, spec_of};
+    assert_eq!(spec_branch(12, "cart"), "spec/12-cart");
+    assert_eq!(spec_of("spec/12-cart"), Some(12));
+    for other in [
+        "factory/cart",
+        "spec/cart",
+        "spec/12",
+        "spec/12-",
+        "spec/012-cart",
+        "specs/12-cart",
+    ] {
+        assert_eq!(spec_of(other), None, "{other}");
+    }
+    assert_eq!(spec_number("#12"), Some(12));
+    assert_eq!(spec_number("12"), Some(12));
+    for other in ["", "#", "#0", "#+12", "PeekaBus#12", "#12a"] {
+        assert_eq!(spec_number(other), None, "{other}");
     }
 }

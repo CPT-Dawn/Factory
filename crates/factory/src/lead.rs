@@ -1,6 +1,7 @@
 //! `factory lead list|status` and `factory wait lead`: what the leads in herdr are doing, from
 //! the daemon, which follows herdr's events.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use factory_adapters::git::{GitRepo, Repo};
+use factory_adapters::git::{Cleanup, GitRepo, Repo};
 use factory_core::duration;
 use factory_core::exit::Exit;
 use factory_core::lead::{self, lead_name};
@@ -77,19 +78,40 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
             top.display()
         ))
     };
-    let branch = lead::branch(lead::slug(&name));
-    if git.branch_exists(&branch).map_err(git_failed)? {
-        return Err(Failure::precondition(format!(
-            "{branch} already exists in {repo_name}; pick another slug, or delete the branch"
-        )));
-    }
-    if git.commit(&args.base).map_err(git_failed)?.is_none() {
-        return Err(Failure::usage(format!(
+    let unknown_base = || {
+        Failure::usage(format!(
             "unknown base: {}; name a branch, tag or commit of {}",
             args.base,
             top.display()
-        )));
-    }
+        ))
+    };
+    let slug = lead::slug(&name);
+    let (branch, spec_number, worktree) = if args.skill == lead::SPEC_SKILL {
+        let number = lead::spec_number(&args.spec).ok_or_else(|| {
+            Failure::usage(format!(
+                "{} works a spec by its issue number, such as #12, not {}",
+                lead::SPEC_SKILL,
+                args.spec
+            ))
+        })?;
+        let (branch, worktree) = spec_branch(&git, &top, &repo_name, number, slug)?;
+        if branch.is_none() && git.commit(&args.base).map_err(git_failed)?.is_none() {
+            return Err(unknown_base());
+        }
+        let branch = branch.unwrap_or_else(|| lead::spec_branch(number, slug));
+        (Some(branch), Some(number), worktree)
+    } else {
+        let branch = lead::branch(slug);
+        if git.branch_exists(&branch).map_err(git_failed)? {
+            return Err(Failure::precondition(format!(
+                "{branch} already exists in {repo_name}; pick another slug, or delete the branch"
+            )));
+        }
+        if git.commit(&args.base).map_err(git_failed)?.is_none() {
+            return Err(unknown_base());
+        }
+        (None, None, None)
+    };
     let params = SpawnParams {
         lead: name,
         repo_path: top.to_string_lossy().into_owned(),
@@ -105,11 +127,70 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         session: env::var("CLAUDE_CODE_SESSION_ID")
             .ok()
             .filter(|id| !id.is_empty()),
+        branch,
+        spec_number,
+        worktree: worktree.map(|path| path.to_string_lossy().into_owned()),
     };
     // As long as the slowest spawn takes, so the line always comes back.
     let patience = lead::spawn_longest(setup.retry_pause) + DAEMON_SLACK;
     let started: SpawnResult = client::wait(&paths, LEAD_SPAWN, &params, patience)?;
     Ok(spawned(&started))
+}
+
+/// The branch spec `number` already has, here or on `origin`, and the worktree that has it
+/// checked out; no branch when it has none yet. One only on `origin` is made here, tracking it.
+fn spec_branch(
+    git: &GitRepo,
+    top: &Path,
+    repo_name: &str,
+    number: u64,
+    slug: &str,
+) -> Result<(Option<String>, Option<PathBuf>), Failure> {
+    let git_failed = |e: factory_adapters::git::GitError| {
+        Failure::precondition(format!(
+            "cannot look for the branch of spec #{number}: {e}; check the repository at {} and its origin, then retry",
+            top.display()
+        ))
+    };
+    let prefix = lead::spec_prefix(number);
+    let mut found: BTreeSet<String> = git
+        .branches_starting(&prefix)
+        .map_err(git_failed)?
+        .into_iter()
+        .collect();
+    if git.has_origin().map_err(git_failed)? {
+        found.extend(git.remote_branches_starting(&prefix).map_err(git_failed)?);
+    }
+    found.retain(|branch| lead::spec_of(branch) == Some(number));
+    let branch = match found.len() {
+        0 => return Ok((None, None)),
+        1 => found
+            .pop_first()
+            .unwrap_or_else(|| lead::spec_branch(number, slug)),
+        _ => {
+            let listed: Vec<&str> = found.iter().map(String::as_str).collect();
+            return Err(Failure::precondition(format!(
+                "spec #{number} has several branches in {repo_name}: {}; delete all but one, then spawn again",
+                listed.join(", ")
+            )));
+        }
+    };
+    if !git.branch_exists(&branch).map_err(git_failed)? {
+        git.track(&branch).map_err(git_failed)?;
+    }
+    let worktree = git
+        .worktrees()
+        .map_err(git_failed)?
+        .into_iter()
+        .find(|worktree| worktree.branch.as_deref() == Some(branch.as_str()))
+        .map(|worktree| worktree.path);
+    if worktree.as_deref() == Some(top) {
+        return Err(Failure::precondition(format!(
+            "{branch} is checked out in {}; switch it to another branch, then spawn again",
+            top.display()
+        )));
+    }
+    Ok((Some(branch), worktree))
 }
 
 pub fn list() -> Result<Done, Failure> {

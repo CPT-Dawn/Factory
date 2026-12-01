@@ -44,7 +44,8 @@ impl World {
         World::spawned(&[])
     }
 
-    /// As [`World::new`], with `more` arguments to the spawn after its spec.
+    /// As [`World::new`], with `more` arguments to the spawn after its spec: its base, if any.
+    /// The lead runs `implement`, on `factory/cart`.
     fn spawned(more: &[&str]) -> World {
         let sandbox = Sandbox::new();
         let herdr = FakeHerdr::start(&sandbox);
@@ -67,7 +68,8 @@ impl World {
         };
         world.pulls(&[]);
         world.git_does("");
-        let spawn = [&["lead", "spawn", "cart", "#12"], more].concat();
+        let base = more.first().copied().unwrap_or("main");
+        let spawn = ["lead", "spawn", "cart", "#12", base, "implement"];
         let out = world.sandbox.factory_in(&world.repo, &spawn);
         assert_eq!(out.code, 0, "{out:?}");
         world.herdr.await_watch("w1:p1");
@@ -782,9 +784,10 @@ fn a_hanging_ask_of_origin_is_given_up_and_asked_again() {
 fn a_respawn_under_the_same_name_leaves_its_predecessors_pending_branch_to_be_settled() {
     let (world, end) = World::pending();
     assert_eq!(end["pending"], "branch", "{end}");
-    let again = world
-        .sandbox
-        .factory_in(&world.repo, &["lead", "spawn", "cart", "#12"]);
+    let again = world.sandbox.factory_in(
+        &world.repo,
+        &["lead", "spawn", "cart", "#12", "main", "implement"],
+    );
     assert_eq!(again.code, 0, "{again:?}");
 
     world.bring_origin_back();

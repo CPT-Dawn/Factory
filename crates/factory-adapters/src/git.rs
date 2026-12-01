@@ -217,6 +217,32 @@ impl GitRepo {
             .collect())
     }
 
+    /// The local branches whose names start with `prefix`, in git's order.
+    pub fn branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
+        let pattern = format!("refs/heads/{prefix}*");
+        let listed = self.git(&["for-each-ref", "--format=%(refname)", &pattern])?;
+        Ok(named_starting(&listed, prefix))
+    }
+
+    /// `origin`'s branches whose names start with `prefix`, asked of it now.
+    pub fn remote_branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
+        let pattern = format!("refs/heads/{prefix}*");
+        let listed = self.git(&["ls-remote", "--heads", "origin", &pattern])?;
+        let refs: String = listed
+            .lines()
+            .filter_map(|line| line.split_once('\t').map(|(_, name)| format!("{name}\n")))
+            .collect();
+        Ok(named_starting(&refs, prefix))
+    }
+
+    /// Makes the local `branch` from `origin`'s, fetched now, with `origin`'s as its upstream.
+    pub fn track(&self, branch: &str) -> Result<(), GitError> {
+        self.fetch(branch)?;
+        let upstream = format!("refs/remotes/origin/{branch}");
+        self.git(&["branch", "--quiet", "--track", branch, &upstream])
+            .map(drop)
+    }
+
     /// Runs git to its end, whatever its exit status.
     fn output(&self, args: &[&str]) -> Result<Output, GitError> {
         let timeout = self
@@ -346,6 +372,16 @@ impl Drop for Checkout {
 }
 
 /// Where [`Cleanup::delete_branch`] keeps the tip of the local `branch` it deleted.
+/// The branches `refs`, one full ref name a line, names under `refs/heads/` that start with
+/// `prefix`.
+fn named_starting(refs: &str, prefix: &str) -> Vec<String> {
+    refs.lines()
+        .filter_map(|name| name.strip_prefix("refs/heads/"))
+        .filter(|name| name.starts_with(prefix))
+        .map(str::to_owned)
+        .collect()
+}
+
 fn kept_tip_ref(branch: &str) -> String {
     format!("refs/factory/deleted/{branch}")
 }

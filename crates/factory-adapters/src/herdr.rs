@@ -74,6 +74,15 @@ pub trait HerdrApi: Send + Sync + 'static {
         label: &str,
     ) -> impl Future<Output = Result<NewWorktree, HerdrError>> + Send;
 
+    /// Opens a new workspace on the worktree of `repo` already at `path`, labelled `label`. herdr
+    /// hands back the workspace open there, if there is one, as it is.
+    fn open_worktree(
+        &self,
+        repo: &Path,
+        path: &str,
+        label: &str,
+    ) -> impl Future<Output = Result<NewWorktree, HerdrError>> + Send;
+
     /// Starts the Claude agent `name` in `pane_id` with `args` and waits up to `timeout` for
     /// it to be ready for input, as herdr's own `agent start` does. One blocked while coming up
     /// (at the folder-trust dialog, say) is refused with `agent_not_ready` at once, and keeps
@@ -402,6 +411,40 @@ impl HerdrApi for Herdr {
             workspace_id: created.workspace.workspace_id,
             pane_id: created.root_pane.pane_id,
             path: created.worktree.path,
+        })
+    }
+
+    async fn open_worktree(
+        &self,
+        repo: &Path,
+        path: &str,
+        label: &str,
+    ) -> Result<NewWorktree, HerdrError> {
+        #[derive(Deserialize)]
+        struct Opened {
+            workspace: Workspace,
+            root_pane: Pane,
+            worktree: Folder,
+        }
+        #[derive(Deserialize)]
+        struct Pane {
+            pane_id: String,
+        }
+        #[derive(Deserialize)]
+        struct Folder {
+            path: String,
+        }
+        let params = json!({
+            "cwd": repo.to_string_lossy(),
+            "path": path,
+            "label": label,
+            "focus": false,
+        });
+        let opened: Opened = self.call("worktree.open", params).await?;
+        Ok(NewWorktree {
+            workspace_id: opened.workspace.workspace_id,
+            pane_id: opened.root_pane.pane_id,
+            path: opened.worktree.path,
         })
     }
 

@@ -269,6 +269,31 @@ impl HerdrApi for FakeHerdr {
         })
     }
 
+    async fn open_worktree(
+        &self,
+        repo: &Path,
+        path: &str,
+        _label: &str,
+    ) -> Result<NewWorktree, HerdrError> {
+        let mut state = self.call("worktree.open")?;
+        let name = repo
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let workspace_id = format!("w{}", state.workspaces.len() + 1);
+        state.workspaces.push(Workspace {
+            workspace_id: workspace_id.clone(),
+            worktree: Some(Worktree {
+                repo_name: name,
+                checkout_path: path.to_owned(),
+            }),
+        });
+        Ok(NewWorktree {
+            pane_id: format!("{workspace_id}:p1"),
+            path: path.to_owned(),
+            workspace_id,
+        })
+    }
+
     async fn close_workspace(&self, workspace_id: &str) -> Result<(), HerdrError> {
         let mut state = self.call("workspace.close")?;
         state
