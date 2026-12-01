@@ -46,6 +46,8 @@ pub struct Steward<H: HerdrApi = Herdr> {
     task: Mutex<Option<AbortHandle>>,
     /// The context table as the task last saw it.
     table: Mutex<Vec<LeadContext>>,
+    /// The thresholds the running steward started with.
+    policy: Mutex<Option<Policy>>,
 }
 
 impl<H: HerdrApi> Steward<H> {
@@ -57,6 +59,7 @@ impl<H: HerdrApi> Steward<H> {
             turn: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
             table: Mutex::new(Vec::new()),
+            policy: Mutex::new(None),
         })
     }
 
@@ -97,6 +100,7 @@ impl<H: HerdrApi> Steward<H> {
             ))
         })?;
         self.remember(true)?;
+        *lock(&self.policy) = Some(policy);
         let task = tokio::spawn(Arc::clone(self).run(policy, inotify));
         *lock(&self.task) = Some(task.abort_handle());
         Ok(switched(true, true))
@@ -131,6 +135,11 @@ impl<H: HerdrApi> Steward<H> {
                 lock(&self.table).clone()
             } else {
                 Vec::new()
+            },
+            subagent_at: if running {
+                lock(&self.policy).and_then(|policy| policy.subagent_at)
+            } else {
+                None
             },
         }
     }
@@ -484,16 +493,14 @@ impl<H: HerdrApi> Steward<H> {
                 if !policy.tells(tokens, sub.told) {
                     continue;
                 }
+                let Some(threshold) = policy.subagent_at else {
+                    continue;
+                };
                 if let Some(retry) = sub.retry_at.filter(|retry| now < *retry) {
                     at(retry);
                     continue;
                 }
-                let text = tell(
-                    agent,
-                    sub.description.as_deref(),
-                    tokens,
-                    policy.subagent_at,
-                );
+                let text = tell(agent, sub.description.as_deref(), tokens, threshold);
                 match self.leads.prompt(name, &text, None).await {
                     Ok(()) => {
                         sub.told = true;

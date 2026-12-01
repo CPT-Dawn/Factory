@@ -490,3 +490,74 @@ fn kill_daemon(sandbox: &Sandbox) {
         "the daemon outlived SIGKILL"
     );
 }
+
+#[test]
+fn monitor_status_gives_the_subagent_threshold_the_config_sets() {
+    let cases = [
+        (None, json!(200_000)),
+        (Some("subagent = 150000"), json!(150_000)),
+        (Some("subagent = \"off\""), Value::Null),
+        (Some("subagent = false"), Value::Null),
+    ];
+    for (line, expected) in cases {
+        let sandbox = Sandbox::new();
+        if let Some(line) = line {
+            configure(&sandbox, &format!("[monitor]\n{line}\n"));
+        }
+        let _herdr = FakeHerdr::start(&sandbox);
+        start(&sandbox);
+
+        let shown = status(&sandbox);
+
+        assert_eq!(shown["subagent_at"], expected, "{line:?}: {shown}");
+        let said = sandbox.factory(&["monitor", "status"]).stdout;
+        let off = expected.is_null();
+        assert_eq!(
+            said.ends_with("; subagent messages off\n"),
+            off,
+            "{line:?}: {said}"
+        );
+    }
+}
+
+#[test]
+fn a_subagent_setting_that_is_neither_a_number_nor_off_stops_the_monitor_starting() {
+    for value in ["\"never\"", "true", "-5"] {
+        let sandbox = Sandbox::new();
+        configure(&sandbox, &format!("[monitor]\nsubagent = {value}\n"));
+        let _herdr = FakeHerdr::start(&sandbox);
+
+        let out = sandbox.factory(&["monitor", "start"]);
+
+        assert_eq!(out.code, 3, "{value}: {out:?}");
+        assert!(
+            out.stderr.contains(
+                "line 2: monitor.subagent: a context size in tokens, \"off\" or false; fix the config"
+            ),
+            "{value}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn with_subagent_messages_off_no_subagent_is_told_about_at_any_size() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\nsubagent = \"off\"\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    append(&log, &[usage(90_000, false)]);
+    append(&subagent_log(&log, "a1"), &[usage(950_000, true)]);
+    start(&sandbox);
+
+    await_status(&sandbox, "the subagent at 950k", |s| {
+        s["leads"][0]["subagents"][0]["tokens"] == 950_000
+    });
+    append(&subagent_log(&log, "a2"), &[usage(400_000, true)]);
+    let shown = await_status(&sandbox, "the second subagent at 400k", |s| {
+        s["leads"][0]["subagents"][1]["tokens"] == 400_000
+    });
+
+    assert_eq!(shown["leads"][0]["subagents"][0]["told"], false, "{shown}");
+    assert_eq!(shown["leads"][0]["subagents"][1]["told"], false, "{shown}");
+    assert!(herdr.prompts().is_empty(), "{:?}", herdr.prompts());
+}

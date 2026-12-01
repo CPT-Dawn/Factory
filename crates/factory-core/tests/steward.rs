@@ -8,7 +8,7 @@ use factory_core::steward::{LeadNow, Policy, Reading, Step, reading};
 const POLICY: Policy = Policy {
     ask_at: 300_000,
     grace: Duration::from_secs(120),
-    subagent_at: 250_000,
+    subagent_at: Some(250_000),
 };
 
 #[test]
@@ -100,5 +100,16 @@ fn a_subagent_over_its_threshold_is_told_about_once() {
     ];
     for (tokens, told, expected) in cases {
         assert_eq!(POLICY.tells(tokens, told), expected, "{tokens} told={told}");
+    }
+}
+
+#[test]
+fn with_subagent_messages_off_no_subagent_is_ever_told_about() {
+    let off = Policy {
+        subagent_at: None,
+        ..POLICY
+    };
+    for tokens in [0, 250_000, 1_000_000, u64::MAX] {
+        assert!(!off.tells(tokens, false), "{tokens}");
     }
 }
