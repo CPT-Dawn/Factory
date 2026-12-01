@@ -22,10 +22,13 @@ mod timing {
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, waitid};
     use serde_json::{Value, json};
 
-    use crate::support::{Run, Sandbox, finish, spawn};
+    use std::sync::mpsc;
+    use std::thread;
+
+    use crate::support::{DEADLINE, Run, Sandbox, finish, kill_group, spawn};
 
     /// The built binary, as the harness runs it.
     const FACTORY: &str = env!("CARGO_BIN_EXE_factory");
@@ -57,11 +60,11 @@ mod timing {
         std::fs::write(dir.join("config.toml"), text).unwrap();
     }
 
-    /// What a hook call may spend, as CPU time and as time blocked: what it spends where nothing
-    /// else runs. A debug build on a shared CI runner cannot promise spec #1's 5 ms (the runs
-    /// that failed there took 5.1 and 7.2 ms of wall time), so under CI the bound only catches a
-    /// call that starts doing real work, such as reaching for the daemon or a network.
-    fn budget(spec: Duration) -> Duration {
+    /// The CPU time a hook call may spend, given what it spends where nothing else runs. A debug
+    /// build on a shared CI runner cannot promise spec #1's 5 ms (the runs that failed there
+    /// took 5.1 and 7.2 ms of wall time), so under CI this bound only catches a call that starts
+    /// doing real work. Time blocked has no such leeway: a debug build does not sleep longer.
+    fn cpu_budget(spec: Duration) -> Duration {
         if cfg!(debug_assertions) && std::env::var_os("CI").is_some() {
             Duration::from_millis(100)
         } else {
@@ -105,40 +108,54 @@ mod timing {
         Stdio::from(File::open(&path).unwrap())
     }
 
-    /// The nanoseconds a task has run and waited on a run queue, from its `schedstat`; none
-    /// where the kernel keeps no such count.
-    fn schedstat(path: &str) -> Option<(Duration, Duration)> {
-        let text = std::fs::read_to_string(path).ok()?;
+    /// The time a task has run and waited on a run queue, from its `schedstat`. The blocked
+    /// time below needs them: without them it would count load against the hook.
+    fn schedstat(path: &str) -> (Duration, Duration) {
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_else(|e| panic!("{path}: {e}; the kernel keeps no schedstat"));
         let mut fields = text.split_whitespace().map(|f| f.parse().ok());
-        let ran = fields.next()??;
-        let queued = fields.next()??;
-        Some((Duration::from_nanos(ran), Duration::from_nanos(queued)))
+        let mut next = || {
+            let nanos = fields.next().flatten();
+            Duration::from_nanos(nanos.unwrap_or_else(|| panic!("{path} reads {text:?}")))
+        };
+        (next(), next())
     }
 
     /// How long a call of the hook was blocked: its wall time less the time the hook ran and
-    /// waited for a CPU, and less the time this thread waited for one to start and reap it. A
-    /// sleep, or a wait on the daemon, a lock or the network, is left; load is not. The hook is
-    /// waited for without being reaped, so its `schedstat` can still be read. Its git calls
-    /// are its children: the time it waits on them is left too, their own waits for a CPU
-    /// included.
+    /// waited for a CPU, and less the time this process's threads waited for one to start it
+    /// and see it end. A sleep, or a wait on the daemon, a lock or the network, is left; load is
+    /// not. The hook is waited for without being reaped, so its `schedstat` can still be read,
+    /// by a thread of its own, so a hook that never ends fails the test at [`DEADLINE`] with its
+    /// process group killed. Its git calls are its children: the time it waits on them is left
+    /// too, their own waits for a CPU included.
     fn blocked(sandbox: &Sandbox, args: &[&str], input: &str) -> (Duration, Run) {
         let ours = "/proc/thread-self/schedstat";
         let mut cmd = sandbox.factory_command(args);
         cmd.stdin(input_file(sandbox, input));
-        let (_, queued_before) = schedstat(ours).unwrap_or_default();
+        let (_, spawn_queued) = schedstat(ours);
         let started = Instant::now();
         let child = spawn(cmd);
+        let spawn_queued = schedstat(ours).1.saturating_sub(spawn_queued);
         let pid = Pid::from_child(&child);
-        waitid(
-            WaitId::Pid(pid),
-            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-        )
-        .expect("wait for the call to end");
-        let wall = started.elapsed();
-        let (ran, queued) = schedstat(&format!("/proc/{pid}/schedstat")).unwrap_or_default();
-        let (_, queued_after) = schedstat(ours).unwrap_or_default();
-        let ours = queued_after.saturating_sub(queued_before);
-        (wall.saturating_sub(ran + queued + ours), finish(child))
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let (_, before) = schedstat(ours);
+            let ended = waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+            );
+            let wall = started.elapsed();
+            let (_, after) = schedstat(ours);
+            let _ = tx.send(ended.map(|_| (wall, after.saturating_sub(before))));
+        });
+        let Ok(ended) = rx.recv_timeout(DEADLINE) else {
+            kill_group(child.id(), Signal::KILL);
+            panic!("hook {args:?} outlived {DEADLINE:?}");
+        };
+        let (wall, wait_queued) = ended.expect("wait for the call to end");
+        let (ran, queued) = schedstat(&format!("/proc/{pid}/schedstat"));
+        let waited = wall.saturating_sub(ran + queued + spawn_queued + wait_queued);
+        (waited, finish(child))
     }
 
     /// Spec #1: "a hook call completes in under 5 ms on this machine". Load stretches wall time,
@@ -197,16 +214,15 @@ mod timing {
                     .unwrap()
             };
             let cpu = fastest(&|| cpu_time(&sandbox, &[FACTORY, "hook", hook], &input));
-            let cpu_budget = budget(cpu_spec);
+            let cpu_budget = cpu_budget(cpu_spec);
             assert!(
                 cpu < cpu_budget,
                 "{hook} spent {cpu:?} of CPU, over {cpu_budget:?}"
             );
             let waited = fastest(&|| blocked(&sandbox, &["hook", hook], &input));
-            let blocked_budget = budget(blocked_spec);
             assert!(
-                waited < blocked_budget,
-                "{hook} was blocked {waited:?}, over {blocked_budget:?}: it waits for something"
+                waited < blocked_spec,
+                "{hook} was blocked {waited:?}, over {blocked_spec:?}: it waits for something"
             );
         }
     }
