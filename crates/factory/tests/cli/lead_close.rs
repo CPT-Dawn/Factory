@@ -582,6 +582,68 @@ if [ \"$1\" = prepared ] && grep -q ' refs/heads/factory/cart$'; then\n\
 }
 
 #[test]
+fn a_branch_that_cannot_be_put_back_on_restart_is_pending_not_closed() {
+    let world = World::merged();
+    let tip = world
+        .sandbox
+        .git(&world.repo, &["rev-parse", BRANCH])
+        .trim()
+        .to_owned();
+    let other = world.sandbox.path("other");
+    let path = other.display().to_string();
+    world.sandbox.git(
+        &world.repo,
+        &["worktree", "add", "-q", "--detach", &path, "main"],
+    );
+    let checkout = format!(
+        "/usr/bin/git \"$@\"\n/usr/bin/git -C '{path}' symbolic-ref HEAD refs/heads/{BRANCH}"
+    );
+    world.finish_and_kill_after(UPDATE_REF, false, &checkout);
+    world.switch_closing_off();
+    // A lock in the way of putting it back.
+    world.git_does("if [ \"$1 $2\" = 'update-ref --stdin' ]; then exit 1; fi");
+
+    let end = world.restart_and_end();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert_eq!(end["pending"], "branch", "{end}");
+    world.git_does("");
+    world.restart();
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled[0].get("closed"), None, "{settled:?}");
+    assert_eq!(settled[0]["kept"], "branch", "{settled:?}");
+    let on = world.sandbox.git(&other, &["rev-parse", "HEAD"]);
+    assert_eq!(on.trim(), tip);
+}
+
+#[test]
+fn a_kept_tip_that_cannot_be_let_go_leaves_the_branch_pending_until_it_is() {
+    let world = World::merged();
+    world.git_does("if [ \"$1 $2\" = 'update-ref -d' ]; then exit 1; fi");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree", "{end}");
+    assert_eq!(end["pending"], "branch", "{end}");
+    world.git_does("");
+    world.restart();
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled[0]["closed"], "branch", "{settled:?}");
+    let kept = world
+        .sandbox
+        .git(&world.repo, &["for-each-ref", "refs/factory/"]);
+    assert_eq!(kept, "", "the kept tip stayed");
+}
+
+#[test]
 fn a_normal_close_keeps_no_tip_of_the_branch() {
     let world = World::merged();
 
@@ -805,6 +867,42 @@ fn a_respawn_under_the_same_name_leaves_its_predecessors_pending_branch_to_be_se
     let why = settled[0]["why"].as_str().unwrap_or_default();
     assert!(why.contains("later run"), "{settled:?}");
     assert!(!why.contains("delete"), "{settled:?}");
+    assert!(world.local_branch(), "the respawn lost its branch");
+}
+
+#[test]
+fn a_pending_branch_an_earlier_build_kept_on_the_leads_row_survives_a_respawn() {
+    let (world, end) = World::pending();
+    assert_eq!(end["pending"], "branch", "{end}");
+    stop_daemon(&world.sandbox);
+    // As an earlier build kept it: on the lead's own row, which a respawn takes over.
+    let db = rusqlite::Connection::open(world.sandbox.path("state/factory/factory.db"))
+        .expect("open the database");
+    db.execute_batch(
+        "ALTER TABLE lead ADD COLUMN pending_run INTEGER;
+         UPDATE lead SET pending_run = (SELECT run FROM lead_pending
+             WHERE lead_pending.name = lead.name AND lead_pending.repo = lead.repo);
+         DELETE FROM lead_pending;",
+    )
+    .expect("keep the pending run as an earlier build did");
+    drop(db);
+    let again = world.sandbox.factory_in(
+        &world.repo,
+        &["lead", "spawn", "cart", "#12", "main", "implement"],
+    );
+    assert_eq!(again.code, 0, "{again:?}");
+
+    world.bring_origin_back();
+    world.restart_and_look();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0]["run"], "1", "{settled:?}");
+    assert_eq!(settled[0]["kept"], "branch", "{settled:?}");
     assert!(world.local_branch(), "the respawn lost its branch");
 }
 
@@ -1439,6 +1537,31 @@ fn ignored_files_without_a_repository_go_with_the_worktree() {
     let output = world.worktree.join("build/out");
     fs::create_dir_all(&output).expect("create the build folder");
     fs::write(output.join("app"), "binary\n").expect("write the build output");
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert!(!world.worktree_there(), "the worktree stayed");
+}
+
+#[test]
+fn an_ignored_folder_that_only_looks_like_a_repository_goes_with_the_worktree() {
+    let world = World::new();
+    fs::write(world.worktree.join(".gitignore"), "build/\n").expect("write the ignore file");
+    world.sandbox.git(&world.worktree, &["add", ".gitignore"]);
+    world.sandbox.git(
+        &world.worktree,
+        &["commit", "-q", "-m", "chore: ignore build"],
+    );
+    let head = world.work("b.txt");
+    world.pulls(&[("MERGED", "main", &head)]);
+    // A HEAD git would not take, beside objects and refs folders.
+    let output = world.worktree.join("build/out");
+    for folder in ["objects", "refs"] {
+        fs::create_dir_all(output.join(folder)).expect("create a build folder");
+        fs::write(output.join(folder).join("part"), "binary\n").expect("write the build output");
+    }
+    fs::write(output.join("HEAD"), "not a ref\n").expect("write the build output");
 
     let end = world.finish();
 
