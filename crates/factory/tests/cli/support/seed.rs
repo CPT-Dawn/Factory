@@ -1,8 +1,8 @@
 //! The one fixture that writes persisted state directly: the daemon's SQLite stores and the
 //! ledger. CODING_STANDARDS.md, "Seams"; ADR 0004.
 //!
-//! A test reaches for it only to stand in for state another build wrote (an earlier factory,
-//! devlab before the cutover, a newer factory a downgrade meets) or a race the binary can't make
+//! A test reaches for it only to stand in for state another build wrote (an earlier factory, or
+//! a newer one a downgrade meets) or a race the binary can't make
 //! deterministic (two callers at once, another writer's lock, a crash between two writes). The
 //! test then drives the binary, or for a race the one type that races, and observes through a
 //! command as any other test does. Each call says, in a comment, which build or race it stands

@@ -11,12 +11,13 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::thread;
 
+use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::devlab_golden::transcript;
 use crate::support::golden;
 use crate::support::world::World;
-use crate::support::{Run, Sandbox, run, seed, write_executable};
+use crate::support::{Run, Sandbox, run, write_executable};
 
 /// What today's devlab says to every call once it was cut over.
 const REFUSAL: &str = "devlab: this devlab was cut over to factory lab; run devlab from ~/.local/bin, or roll back with factory cutover --rollback\n";
@@ -139,12 +140,11 @@ fn machine() -> (Sandbox, World) {
     machine_with(true)
 }
 
-/// Today's devlab's ledger, with its tables as it creates them and nothing in them: what devlab,
-/// which the cutover retires, left.
-fn ledger(sandbox: &Sandbox) -> PathBuf {
-    let db = sandbox.path("state/devlab/devlab.db");
-    seed::write(
-        &db,
+/// Today's devlab's ledger, with its tables as it creates them and nothing in them.
+fn ledger(sandbox: &Sandbox) -> Connection {
+    fs::create_dir_all(sandbox.path("state/devlab")).unwrap();
+    let db = Connection::open(sandbox.path("state/devlab/devlab.db")).unwrap();
+    db.execute_batch(
         "PRAGMA journal_mode = WAL;
          CREATE TABLE IF NOT EXISTS leases (
            id INTEGER PRIMARY KEY, project TEXT, worktree TEXT NOT NULL,
@@ -155,7 +155,8 @@ fn ledger(sandbox: &Sandbox) -> PathBuf {
            label TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL DEFAULT '',
            owner_label TEXT NOT NULL DEFAULT '', project TEXT, slot_cap INTEGER,
            max_slots INTEGER NOT NULL DEFAULT 0);",
-    );
+    )
+    .unwrap();
     db
 }
 
@@ -236,12 +237,13 @@ fn the_cutover_refuses_in_one_line_while_devlab_status_shows_a_lease() {
 #[test]
 fn a_lease_in_the_ledger_that_status_did_not_show_still_refuses_the_cutover() {
     let (sandbox, _world) = machine();
-    // A lease devlab kept in its database while its status left it out.
-    seed::write(
-        &ledger(&sandbox),
-        "INSERT INTO leases (id, project, worktree, owner_pid, owner_start, owner_label, slot, created, touched)
-         VALUES (9, NULL, '/wt/plain-c', 1, 'x', 'codex', NULL, 0, 0)",
-    );
+    ledger(&sandbox)
+        .execute(
+            "INSERT INTO leases (id, project, worktree, owner_pid, owner_start, owner_label, slot, created, touched)
+             VALUES (9, NULL, '/wt/plain-c', 1, 'x', 'codex', NULL, 0, 0)",
+            [],
+        )
+        .unwrap();
 
     let out = sandbox.factory(&["cutover"]);
 
