@@ -2,34 +2,8 @@
 w='@WORLD@'
 row() { awk -v s="$1" '$1 == s' "$w/devices"; }
 frame() { awk '{ printf "%s\t%s\n", $1, $2 }' "$w/devices"; }
-# Waits until every running track stream has shown the device list as it is now: a stream has
-# polled twice since this began (one that had not polled yet, twice at all), so it has read the
-# list after any change made before, and the list it noted last (tracked.<pid>) is that list. A
-# stream counts from polled.<pid>, which it writes before its first frame. Each look that finds a
-# stream behind is counted in world/stop-looks.<pid>, for the harness. It fails after 10 s.
-streamed() {
-  began=' '
-  for f in "$w"/polled.*; do [ -e "$f" ] && began="$began${f##*.}:$(cat "$f") "; done
-  n=0
-  while [ "$n" -lt 200 ]; do
-    now=$(cat "$w/devices") shown=1
-    for f in "$w"/polled.*; do
-      pid=${f##*.}
-      [ -e "$f" ] && kill -0 "$pid" 2>/dev/null || continue
-      polls=$(cat "$f" 2>/dev/null || echo 0)
-      from=${began#* $pid:}
-      if [ "$from" = "$began" ]; then from=0; else from=${from%% *}; fi
-      [ "$polls" -ge $((from + 2)) ] || shown=
-      [ -e "$w/tracked.$pid" ] && [ "$(cat "$w/tracked.$pid")" = "$now" ] || shown=
-    done
-    if [ -n "$shown" ]; then rm -f "$w/stop-looks.$$"; return 0; fi
-    n=$((n + 1))
-    printf '%s' "$n" > "$w/.stop-looks.$$" && mv -f "$w/.stop-looks.$$" "$w/stop-looks.$$"
-    sleep 0.05
-  done
-  rm -f "$w/stop-looks.$$"
-  return 1
-}
+# streamed(), shared with the fake systemctl.
+. "$w/streamed.sh"
 # A yanked phone is unplugged now, once every running track stream has shown it gone; it is
 # yanked once.
 yank() {
@@ -39,7 +13,7 @@ yank() {
     flock 9
     awk -v s="$1" '$1 != s' "$w/devices" > "$w/devices.new"; mv "$w/devices.new" "$w/devices"
   ) 9> "$w/devices.lock"
-  streamed || { echo "fake adb: an adb track stream never showed $1 gone within 10 s" >&2; exit 1; }
+  streamed "$1" || { echo "fake adb: an adb track stream never showed $1 gone within 10 s" >&2; exit 1; }
   echo "adb: device '$1' not found" >&2
 }
 case "$1" in
@@ -153,7 +127,7 @@ track-devices)
         awk -v s="$serial" '$1 != s' "$w/devices" > "$w/devices.new"
         mv "$w/devices.new" "$w/devices"
       ) 9> "$w/devices.lock"
-      streamed || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
+      streamed "$serial" || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
       if [ -n "$unit" ]; then
         (
           flock 9

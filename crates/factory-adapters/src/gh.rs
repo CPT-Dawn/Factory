@@ -35,10 +35,46 @@ impl fmt::Display for GhError {
 
 impl std::error::Error for GhError {}
 
-/// What gh fails with when GitHub answers a branch read 404 because the repo has no such
-/// branch: GitHub's message, then the status. A repo that is gone, or that the token cannot see,
-/// answers `Not Found` instead, which stays an error.
-const NO_BRANCH: &str = "gh: Branch not found (HTTP 404)";
+/// GitHub's message when it answers a branch read 404 because the repo has no such branch. A
+/// repo that is gone, or that the token cannot see, answers `Not Found` instead, which stays an
+/// error.
+const NO_BRANCH: &str = "Branch not found";
+
+/// GitHub's answer to one read, as `gh api -i` prints it, and what gh said beside it.
+struct Answer {
+    status: u16,
+    etag: Option<String>,
+    body: String,
+    stderr: Vec<u8>,
+}
+
+impl Answer {
+    /// The body of a 2xx as JSON with its ETag, or [`Fetched::NotModified`] on a 304; gh's
+    /// error on any other status.
+    fn fetched(self, path: &str) -> Result<Fetched<Value>, GhError> {
+        match self.status {
+            304 => Ok(Fetched::NotModified),
+            200..=299 => {
+                let value = serde_json::from_str(&self.body).map_err(|e| {
+                    GhError(format!("GitHub answered {path} with unreadable JSON: {e}"))
+                })?;
+                Ok(Fetched::Fresh {
+                    etag: self.etag,
+                    value,
+                })
+            }
+            _ => Err(failed(&self.stderr)),
+        }
+    }
+
+    /// Whether GitHub answered that the repo has no such branch: a 404 whose body's message
+    /// says so.
+    fn no_branch(&self) -> bool {
+        self.status == 404
+            && serde_json::from_str::<Value>(&self.body)
+                .is_ok_and(|body| body["message"] == NO_BRANCH)
+    }
+}
 
 /// The issue tracker of the repository in the working directory.
 pub trait Issues {
@@ -290,14 +326,9 @@ pub trait PullRequests: Send + Sync + 'static {
 }
 
 impl Gh {
-    /// `gh api -i` on `path` with `etag` as If-None-Match: the body and ETag of a 200, or
-    /// [`Fetched::NotModified`] on a 304 (which gh exits 1 on).
-    fn conditional(
-        &self,
-        host: &str,
-        path: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Value>, GhError> {
+    /// `gh api -i` on `path` with `etag` as If-None-Match: GitHub's answer, whatever its
+    /// status (gh exits 1 on a 304 too).
+    fn answer(&self, host: &str, path: &str, etag: Option<&str>) -> Result<Answer, GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(["api", "--hostname", host, "-i"]);
         if let Some(etag) = etag {
@@ -312,16 +343,23 @@ impl Gh {
         let Some((status, etag, body)) = http_response(&text) else {
             return Err(failed(&output.stderr));
         };
-        match status {
-            304 => Ok(Fetched::NotModified),
-            200..=299 => {
-                let value = serde_json::from_str(body).map_err(|e| {
-                    GhError(format!("GitHub answered {path} with unreadable JSON: {e}"))
-                })?;
-                Ok(Fetched::Fresh { etag, value })
-            }
-            _ => Err(failed(&output.stderr)),
-        }
+        Ok(Answer {
+            status,
+            etag,
+            body: body.to_owned(),
+            stderr: output.stderr,
+        })
+    }
+
+    /// [`Gh::answer`] read as JSON: [`Fetched::NotModified`] on a 304, an error on any status
+    /// but a 2xx.
+    fn conditional(
+        &self,
+        host: &str,
+        path: &str,
+        etag: Option<&str>,
+    ) -> Result<Fetched<Value>, GhError> {
+        self.answer(host, path, etag)?.fetched(path)
     }
 
     /// Every entry of the list `list` in a paged response at `path` (which has a query
@@ -696,6 +734,8 @@ pub trait Actions: Send + Sync + 'static {
 #[derive(Default)]
 pub struct GhActions {
     pages: Cache<Value>,
+    /// Each branch's head commit; none when the repo has no such branch.
+    heads: Cache<Option<String>>,
 }
 
 /// The last answer to each path, with its ETag.
@@ -845,14 +885,29 @@ impl Actions for GhActions {
 
     fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
         let path = format!("repos/{repo}/branches/{branch}");
-        let page = match self.page(&path) {
-            Err(GhError(why)) if why == NO_BRANCH => return Ok(None),
-            page => page?,
-        };
-        page["commit"]["sha"]
-            .as_str()
-            .map(|sha| Some(sha.to_owned()))
-            .ok_or_else(|| GhError(format!("GitHub's {path} names no head commit")))
+        self.heads.read(&path, |etag| {
+            let answer = Gh.answer(HOST, &path, etag)?;
+            if answer.no_branch() {
+                return Ok(Fetched::Fresh {
+                    etag: None,
+                    value: None,
+                });
+            }
+            Ok(match answer.fetched(&path)? {
+                Fetched::NotModified => Fetched::NotModified,
+                Fetched::Fresh { etag, value } => Fetched::Fresh {
+                    etag,
+                    value: Some(
+                        value["commit"]["sha"]
+                            .as_str()
+                            .ok_or_else(|| {
+                                GhError(format!("GitHub's {path} names no head commit"))
+                            })?
+                            .to_owned(),
+                    ),
+                },
+            })
+        })
     }
 
     fn checks(&self, repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError> {
@@ -880,6 +935,7 @@ impl Actions for GhActions {
 
     fn sweep(&self) {
         self.pages.sweep();
+        self.heads.sweep();
     }
 }
 

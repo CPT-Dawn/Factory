@@ -1,6 +1,7 @@
 //! `factory lead list|status` and `factory wait lead`, against a fake herdr.
 
 use std::fs;
+use std::path::Path;
 use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -298,6 +299,36 @@ fn wait_answers_10_with_the_screen_when_the_lead_blocks_or_asks() {
         );
         assert_eq!(herdr.count("agent.list"), 2, "{:?}", herdr.methods());
     }
+}
+
+/// A screen file that can't be written loses the pane's lines, not the answer: the line says
+/// so and names the command that shows them.
+#[test]
+fn wait_names_lead_status_when_the_screen_file_cannot_be_written() {
+    let sandbox = Sandbox::new();
+    let herdr = shop(&sandbox, &[("lead-pay", "w2:p1", "working")]);
+    herdr.screen("w2:p1", "Run cargo publish?\n1. Yes  2. No\n");
+    let file = screen_file(&sandbox, "lead-pay");
+    let screens = Path::new(&file).parent().expect("the screens dir");
+    fs::create_dir_all(screens.parent().expect("the leads dir")).expect("create the leads dir");
+    // A file where the screens dir goes: no screen can be written under it.
+    fs::write(screens, "").expect("block the screens dir");
+    let child = waiting(&sandbox, &herdr, &["pay"], "w2:p1");
+
+    herdr.status("w2:p1", "blocked");
+    let out = finish(child);
+
+    assert_eq!(out.code, 10, "{out:?}");
+    assert_eq!(out.stdout_lines().len(), 1, "{out:?}");
+    let line = out.stdout.trim_end();
+    assert!(
+        line.starts_with(&format!(
+            "lead-pay blocked; cannot write its last lines to {file}: "
+        )),
+        "{out:?}"
+    );
+    assert!(line.ends_with("; see factory lead status pay"), "{out:?}");
+    assert_eq!(out.stderr, "");
 }
 
 #[test]

@@ -129,10 +129,10 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
                 .unwrap_or(false);
             match git_actions(command) {
                 actions if actions.is_empty() => PreTool::Allow,
-                actions => PreTool::Check(
-                    actions,
-                    guard::bash_hint(command, timeout, background, push_timeout),
-                ),
+                actions => {
+                    let hint = guard::bash_hint(&actions, timeout, background, push_timeout);
+                    PreTool::Check(actions, hint)
+                }
             }
         }
         Some("REPL") => {

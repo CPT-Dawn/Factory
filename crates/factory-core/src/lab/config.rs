@@ -1,6 +1,8 @@
 //! The machine config (`~/.config/devlab/config.json`, optional) and a project's `devlab.json`,
 //! read from their text, and the per-owner slot and device caps they set.
 
+use std::time::Duration;
+
 use serde_json::{Map, Value};
 
 /// A config file that can't be used: the line devlab prints, exit 3.
@@ -84,6 +86,21 @@ impl Default for MachineConfig {
             readiness_check_sec: 120.0,
             ci_slice: crate::lab::memory::DEFAULT_CI_SLICE.to_owned(),
         }
+    }
+}
+
+/// The longest wait between two looks the config can ask for: a day. A longer one (`1e19`)
+/// would put the next look past what a clock can say, and the thread that keeps it would die.
+pub const LONGEST_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
+
+impl MachineConfig {
+    /// The time between two looks of the phone probes and the stack sweep: `readinessCheckSec`,
+    /// at most [`LONGEST_CHECK`].
+    #[must_use]
+    pub fn readiness_every(&self) -> Duration {
+        Duration::try_from_secs_f64(self.readiness_check_sec)
+            .unwrap_or(LONGEST_CHECK)
+            .min(LONGEST_CHECK)
     }
 }
 
@@ -676,5 +693,15 @@ mod tests {
                 "m: \"readinessCheckSec\" must be a number of seconds above 0".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn a_check_too_far_off_for_a_clock_waits_a_day() {
+        let cfg = machine_config("m", r#"{"readinessCheckSec":1e19}"#).unwrap();
+        assert_eq!(cfg.readiness_every(), LONGEST_CHECK);
+        let cfg = machine_config("m", r#"{"readinessCheckSec":1e300}"#).unwrap();
+        assert_eq!(cfg.readiness_every(), LONGEST_CHECK);
+        let cfg = machine_config("m", r#"{"readinessCheckSec":0.5}"#).unwrap();
+        assert_eq!(cfg.readiness_every(), Duration::from_millis(500));
     }
 }

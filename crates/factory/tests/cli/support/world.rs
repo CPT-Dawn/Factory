@@ -33,6 +33,9 @@ const WORLD_TOOLS: &[&str] = &[
     "notify-send",
 ];
 
+/// The shell the fakes share, each `fakes/lib/<name>`, copied into the world.
+const WORLD_LIBS: &[&str] = &["streamed.sh"];
+
 /// The files that hold a world's state, one entry per line.
 const STATE_FILES: &[&str] = &[
     "devices",
@@ -73,6 +76,10 @@ impl World {
         }
         let fakes = fixtures().join("fakes");
         let at = world.dir.display().to_string();
+        // What more than one fake does, which each sources from the world.
+        for lib in WORLD_LIBS {
+            fs::copy(fakes.join("lib").join(lib), world.dir.join(lib)).expect("copy a fake's lib");
+        }
         for tool in WORLD_TOOLS {
             let body = fs::read_to_string(fakes.join(format!("{tool}.sh"))).expect("read a fake");
             sandbox.fake(tool, &body.replace("@WORLD@", &at));
@@ -379,6 +386,16 @@ impl Tracking {
     /// Stops the stream where it is (SIGSTOP to its process group) until [`Tracking::thaw`].
     pub fn freeze(&self) {
         kill_group(self.child.id(), Signal::STOP);
+    }
+
+    /// Whether the stream's process is stopped (by [`Tracking::freeze`], or by itself where
+    /// the world breaks it so): a thaw before that point would be lost.
+    pub fn paused(&self) -> bool {
+        fs::read_to_string(format!("/proc/{}/stat", self.child.id())).is_ok_and(|stat| {
+            stat.rsplit(')')
+                .next()
+                .is_some_and(|s| s.trim_start().starts_with('T'))
+        })
     }
 
     /// Lets a frozen stream go on.

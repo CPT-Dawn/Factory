@@ -1,5 +1,6 @@
 //! The sandbox's fakes behave as later tests rely on.
 
+use std::fs;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -275,6 +276,9 @@ fn a_stop_waits_for_a_stream_whose_first_frame_is_out_before_its_list_is_noted()
         poll_until(|| stream.last_frame().contains("emulator-5580")),
         "the stream never showed the emulator"
     );
+    // The frame is out before the stream stops itself: a thaw sent before that stop would be
+    // lost, and the stream would stay stopped past the kill's wait.
+    assert!(poll_until(|| stream.paused()), "the stream never paused");
 
     let mut kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
     let waited = poll_until(|| world.stop_looks() >= 2);
@@ -289,6 +293,51 @@ fn a_stop_waits_for_a_stream_whose_first_frame_is_out_before_its_list_is_noted()
     assert_eq!(early, None, "the kill returned while the stream was paused");
     assert_eq!(killed.code, 0, "{killed:?}");
     assert!(!stream.last_frame().contains("emulator-5580"));
+}
+
+/// A serial back in the list before a paused stream looked again was never shown gone by it: the
+/// stop's wait on it runs out rather than taking the stream's old frame for the new list.
+#[test]
+fn a_stop_is_not_answered_by_a_stream_that_never_showed_the_serial_gone() {
+    let sandbox = Sandbox::new();
+    let world = World::install(&sandbox);
+    let started = run(sandbox.command(
+        "systemd-run",
+        &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
+    ));
+    assert_eq!(started.code, 0, "{started:?}");
+    world
+        .apply("break track-devices first-frame")
+        .expect("pause new streams after their first frame");
+    let stream = world.track_devices_long(&sandbox);
+    assert!(
+        poll_until(|| stream.last_frame().contains("emulator-5580")),
+        "the stream never showed the emulator"
+    );
+    assert!(poll_until(|| stream.paused()), "the stream never paused");
+    let devices = sandbox.path("world/devices");
+    let listed = fs::read_to_string(&devices).expect("read the devices");
+
+    let kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
+    assert!(
+        poll_until(|| world.stop_looks() >= 2),
+        "the kill never waited for the paused stream"
+    );
+    // The serial is back, on the same row, before the stream looks again.
+    let staged = sandbox.path("world/devices.back");
+    fs::write(&staged, &listed).expect("stage the old devices");
+    fs::rename(&staged, &devices).expect("put the serial back");
+    stream.thaw();
+    let killed = finish(kill);
+
+    assert_eq!(
+        (killed.code, killed.stderr.as_str()),
+        (
+            1,
+            "fake adb: an adb track stream never showed emulator-5580 gone within 10 s\n"
+        ),
+        "{killed:?}"
+    );
 }
 
 /// A stop whose wait for the streams runs out fails and leaves the unit running: it never ends

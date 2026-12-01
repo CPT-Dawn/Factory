@@ -22,6 +22,9 @@ tokio.workspace = true
 toml.workspace = true
 jiff.workspace = true
 
+[build-dependencies]
+factory-adapters.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
 
