@@ -47,8 +47,9 @@ pub struct Policy {
     pub ask_at: u64,
     /// How long an asked lead must stay idle before it is compacted.
     pub grace: Duration,
-    /// The context at which a subagent is told about to its lead.
-    pub subagent_at: u64,
+    /// The context at which a subagent is told about to its lead; none when subagent messages
+    /// are switched off.
+    pub subagent_at: Option<u64>,
 }
 
 /// What the steward knows of one lead now.
@@ -110,9 +111,10 @@ impl Policy {
         }
     }
 
-    /// Whether a subagent at `tokens` is told about to its lead: once.
+    /// Whether a subagent at `tokens` is told about to its lead: once, and never while subagent
+    /// messages are off.
     pub fn tells(&self, tokens: u64, told: bool) -> bool {
-        tokens >= self.subagent_at && !told
+        self.subagent_at.is_some_and(|at| tokens >= at) && !told
     }
 }
 

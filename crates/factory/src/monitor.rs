@@ -88,6 +88,9 @@ fn line(status: &MonitorStatus) -> String {
     if let Some((tokens, name)) = fullest {
         line.push_str(&format!("; most context: {name} {}", kilo(tokens)));
     }
+    if status.subagent_at.is_none() {
+        line.push_str("; subagent messages off");
+    }
     line
 }
 

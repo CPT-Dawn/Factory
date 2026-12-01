@@ -76,8 +76,8 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         skill: Option<PathBuf>,
         /// An escalation's review, which may run rounds 3 and 4 (every ticket gets rounds 1 and 2,
-        /// and one light review, <prefix>-r2-light, after the last); needs the lead's
-        /// escalation event for the prefix in the ledger
+        /// and one light review, <prefix>-r2-light, after the last); logs the prefix's
+        /// escalation event as the reviewer starts, unless the lead logged one
         #[arg(long)]
         escalation: bool,
         /// A review outside a ticket's rounds, such as a retro's: its label names no -rN round
