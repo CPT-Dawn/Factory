@@ -218,6 +218,34 @@ pub struct NewWorktree {
     pub path: String,
 }
 
+/// What `worktree.create` and `worktree.open` answer alike.
+#[derive(Deserialize)]
+struct Made {
+    workspace: Workspace,
+    root_pane: MadePane,
+    worktree: MadeFolder,
+}
+
+#[derive(Deserialize)]
+struct MadePane {
+    pane_id: String,
+}
+
+#[derive(Deserialize)]
+struct MadeFolder {
+    path: String,
+}
+
+impl From<Made> for NewWorktree {
+    fn from(made: Made) -> NewWorktree {
+        NewWorktree {
+            workspace_id: made.workspace.workspace_id,
+            pane_id: made.root_pane.pane_id,
+            path: made.worktree.path,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Workspace {
     pub workspace_id: String,
@@ -385,20 +413,6 @@ impl HerdrApi for Herdr {
         base: &str,
         label: &str,
     ) -> Result<NewWorktree, HerdrError> {
-        #[derive(Deserialize)]
-        struct Created {
-            workspace: Workspace,
-            root_pane: Pane,
-            worktree: Folder,
-        }
-        #[derive(Deserialize)]
-        struct Pane {
-            pane_id: String,
-        }
-        #[derive(Deserialize)]
-        struct Folder {
-            path: String,
-        }
         let params = json!({
             "cwd": repo.to_string_lossy(),
             "branch": branch,
@@ -406,12 +420,8 @@ impl HerdrApi for Herdr {
             "label": label,
             "focus": false,
         });
-        let created: Created = self.call("worktree.create", params).await?;
-        Ok(NewWorktree {
-            workspace_id: created.workspace.workspace_id,
-            pane_id: created.root_pane.pane_id,
-            path: created.worktree.path,
-        })
+        let created: Made = self.call("worktree.create", params).await?;
+        Ok(created.into())
     }
 
     async fn open_worktree(
@@ -420,32 +430,14 @@ impl HerdrApi for Herdr {
         path: &str,
         label: &str,
     ) -> Result<NewWorktree, HerdrError> {
-        #[derive(Deserialize)]
-        struct Opened {
-            workspace: Workspace,
-            root_pane: Pane,
-            worktree: Folder,
-        }
-        #[derive(Deserialize)]
-        struct Pane {
-            pane_id: String,
-        }
-        #[derive(Deserialize)]
-        struct Folder {
-            path: String,
-        }
         let params = json!({
             "cwd": repo.to_string_lossy(),
             "path": path,
             "label": label,
             "focus": false,
         });
-        let opened: Opened = self.call("worktree.open", params).await?;
-        Ok(NewWorktree {
-            workspace_id: opened.workspace.workspace_id,
-            pane_id: opened.root_pane.pane_id,
-            path: opened.worktree.path,
-        })
+        let opened: Made = self.call("worktree.open", params).await?;
+        Ok(opened.into())
     }
 
     async fn close_workspace(&self, workspace_id: &str) -> Result<(), HerdrError> {
