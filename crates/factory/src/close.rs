@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_adapters::gh::{BranchPulls, Gh};
-use factory_adapters::git::{Cleanup, GitError, GitRepo};
+use factory_adapters::git::{Cleanup, GitError, GitRepo, kept_tip_ref, ticket_note};
 use factory_adapters::herdr::{Agent, HerdrApi};
 use factory_core::close::{
     BranchPull, Closed, Evidence, Standing, Ticket, base_branch, branch_standing, judged_base,
@@ -51,6 +51,8 @@ struct Merged {
     remote: Option<String>,
     /// The branches of the lead's tickets, each landed, and the commits each was judged at.
     tickets: Vec<Tips>,
+    /// Some of them hold work of the lead's, or an earlier close judged so.
+    ticket_work: bool,
 }
 
 /// A branch of the lead's tickets, and the commits it was judged at, here and on `origin`.
@@ -316,6 +318,7 @@ async fn steps<H: HerdrApi>(
     let judged = {
         let (checkout, slug) = (checkout.clone(), lead::slug(name).to_owned());
         let worktree = GitRepo::at(&checkout.worktree);
+        let ticket_work = progress.intended.tickets;
         let judging = blocking(move || {
             judge(
                 &GitRepo::at(&checkout.repo),
@@ -323,6 +326,7 @@ async fn steps<H: HerdrApi>(
                 &Gh,
                 &checkout,
                 &slug,
+                ticket_work,
             )
         });
         // Not closed at all: the end says why, for whoever reads it to settle.
@@ -364,12 +368,15 @@ async fn blocking<T: Send + 'static>(
 /// Whether the lead's branch, and every branch of its tickets, is merged into its base, and the
 /// commits that says it of. `worktree` is the lead's, whose checkouts name branches of its
 /// tickets as `slug`'s ticket prefix does; a branch another worktree has checked out is that one's.
+/// `ticket_work`: an earlier daemon judged landed branches of its tickets its work, and set out to
+/// delete them.
 fn judge(
     repo: &impl Cleanup,
     worktree: &impl Cleanup,
     gh: &impl BranchPulls,
     checkout: &Checkout,
     slug: &str,
+    ticket_work: bool,
 ) -> Result<Merged, String> {
     let said = |e: GitError| e.to_string();
     let local = repo
@@ -412,17 +419,18 @@ fn judge(
         remote: remote.as_deref(),
         pulls: &pulls,
         tickets: &tickets,
+        ticket_work,
     };
-    merged(&evidence, |rev, commit| {
-        repo.holds(rev, commit).unwrap_or(false)
-    })
-    .map_err(|kept| kept.to_string())?;
+    let holds = |rev: &str, commit: &str| repo.holds(rev, commit).unwrap_or(false);
+    merged(&evidence, holds).map_err(|kept| kept.to_string())?;
+    let ticket_work = factory_core::close::ticket_work(&evidence, &holds);
     let local = local.ok_or("its branch is gone")?;
     let tickets = found.into_iter().map(|(tips, _)| tips).collect();
     Ok(Merged {
         local,
         remote,
         tickets,
+        ticket_work,
     })
 }
 
@@ -608,7 +616,7 @@ fn tidy(
     // Each before the worktree, whose checkouts named some, goes: a restart still finds them.
     drop_tickets(repo, &checkout.branch, judged, progress, |ticket| {
         on.as_deref() != Some(ticket)
-    });
+    })?;
     if let Some(own) = own {
         // Left on a landed branch of its tickets, it is as done as on its own.
         let landed_ticket = judged
@@ -661,7 +669,7 @@ fn tidy(
         progress.seen.worktree = true;
     }
     // The one its worktree is on goes once the worktree has.
-    drop_tickets(repo, &checkout.branch, judged, progress, |_| true);
+    drop_tickets(repo, &checkout.branch, judged, progress, |_| true)?;
     let name = format!("refs/heads/{}", checkout.branch);
     if repo.commit(&name).map_err(said)?.as_ref() != Some(&judged.local) {
         return Err("its branch moved while it was being closed".to_owned());
@@ -727,26 +735,31 @@ fn tidy(
 
 /// Deletes each landed branch of the lead's tickets that `now` picks and no other worktree has
 /// checked out, and not yet gone; one that can't be is kept, and the daemon's log says how to
-/// finish it by hand.
+/// finish it by hand. Before the first goes, or loses its note, that they were judged the lead's
+/// work is kept, where they were, so a restart that finds none of them left still counts it; an
+/// error leaves them all.
 fn drop_tickets(
     repo: &impl Cleanup,
     lead: &str,
     judged: &Merged,
     progress: &mut Progress,
     now: impl Fn(&str) -> bool,
-) {
+) -> Result<(), String> {
     for ticket in &judged.tickets {
         let branch = &ticket.branch;
         if ticket.taken || !now(branch) || progress.tickets.contains(branch) {
             continue;
         }
+        if judged.ticket_work && !progress.intended.tickets {
+            progress.intend(|part| part.tickets = true)?;
+        }
         if ticket.local.is_none() && ticket.remote.is_none() {
-            repo.forget_ticket(lead, branch);
+            forget_ticket(repo, lead, branch);
             continue;
         }
         match drop_ticket(repo, ticket) {
             Ok(()) => {
-                repo.forget_ticket(lead, branch);
+                forget_ticket(repo, lead, branch);
                 progress.tickets.push(branch.clone());
             }
             Err(why) => {
@@ -757,6 +770,20 @@ fn drop_tickets(
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// Drops the note of `ticket` as a branch of the lead on `lead`'s tickets; the daemon's log says
+/// how to drop one git won't.
+fn forget_ticket(repo: &impl Cleanup, lead: &str, ticket: &str) {
+    if let Err(e) = repo.forget_ticket(lead, ticket) {
+        let note = ticket_note(lead, ticket);
+        eprintln!(
+            "factory: kept {note}, the note of {ticket} as a branch of a closed lead's tickets: {e}; \
+             drop it by hand with git update-ref -d {}",
+            quoted(&note)
+        );
     }
 }
 
@@ -804,8 +831,17 @@ fn drop_ticket(repo: &impl Cleanup, ticket: &Tips) -> Result<(), String> {
             "a worktree checked it out as it was deleted; {put_back}"
         ));
     }
-    if repo.forget_tip(branch, local).is_ok() {
-        repo.forget_branch(branch);
+    match repo.forget_tip(branch, local) {
+        Ok(()) => repo.forget_branch(branch),
+        // Nothing puts back a ticket's branch, so no later look lets go of its tip.
+        Err(e) => {
+            let kept = kept_tip_ref(branch);
+            eprintln!(
+                "factory: kept {kept}, the tip of {branch}, a deleted branch of a closed lead's \
+                 tickets: {e}; drop it by hand with git update-ref -d {} {local}",
+                quoted(&kept)
+            );
+        }
     }
     Ok(())
 }
