@@ -5,7 +5,6 @@ use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -14,6 +13,7 @@ use factory_adapters::git::{Cleanup, GitRepo, Repo};
 use factory_core::duration;
 use factory_core::exit::Exit;
 use factory_core::lead::{self, lead_name};
+use factory_core::wait;
 use serde_json::{Value, json};
 
 use crate::client;
@@ -25,6 +25,7 @@ use crate::protocol::{
     LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LeadList, LeadParams, LeadReport, NotifyOn, Refusal,
     SpawnParams, SpawnResult, SpecLead, WAIT_LEAD, WaitLeadParams, WaitLeadResult,
 };
+use crate::whole;
 
 /// What the daemon asks of herdr around a spawn, beyond the spawn's own steps: its ping, and
 /// the listings and subscription before and after.
@@ -311,16 +312,10 @@ pub fn screened(file: &Path, report: &LeadReport) -> String {
 /// Writes `file` whole or not at all, so a reader never sees half a screen. Each write stages
 /// in a file of its own: the daemon's notified waits on one lead write the same screen at once.
 fn write_whole(file: &Path, content: &str) -> std::io::Result<()> {
-    static WRITES: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
-    let n = WRITES.fetch_add(1, Ordering::Relaxed);
-    let partial = file.with_extension(format!("txt.{}.{n}.tmp", std::process::id()));
-    fs::write(&partial, content)?;
-    fs::rename(&partial, file).inspect_err(|_| {
-        let _ = fs::remove_file(&partial);
-    })
+    whole::write(file, content.as_bytes())
 }
 
 /// `factory wait lead --any`: one wait per lead, each held by the daemon as `wait` holds it,
@@ -349,10 +344,8 @@ pub fn wait_any(leads: &[String], timeout: Duration) -> Result<Done, Failure> {
         if let Err(e) = worker {
             // A lead that has already answered is the wait's answer, as it would have been had
             // this one started.
-            while let Ok(answer) = rx.try_recv() {
-                if !matches!(&answer, Err(failure) if failure.exit == Exit::Timeout) {
-                    return answer;
-                }
+            if let Some(answer) = wait::first_settled(rx.try_iter(), timed_out) {
+                return answer;
             }
             return Err(Failure::new(
                 Exit::Precondition,
@@ -361,14 +354,16 @@ pub fn wait_any(leads: &[String], timeout: Duration) -> Result<Done, Failure> {
         }
     }
     drop(tx);
-    let mut timed_out = 0;
-    while let Ok(answer) = rx.recv() {
-        match answer {
-            Err(failure) if failure.exit == Exit::Timeout => timed_out += 1,
-            answer => return answer,
+    let mut timeouts = 0;
+    let answers = rx.iter().inspect(|answer| {
+        if matches!(answer, Err(failure) if timed_out(failure)) {
+            timeouts += 1;
         }
+    });
+    if let Some(answer) = wait::first_settled(answers, timed_out) {
+        return answer;
     }
-    let message = if timed_out == names.len() {
+    let message = if timeouts == names.len() {
         format!(
             "none of {} settled within {}; wait again, or see factory lead list",
             names.join(", "),
@@ -378,6 +373,11 @@ pub fn wait_any(leads: &[String], timeout: Duration) -> Result<Done, Failure> {
         "a lead's wait ended without an answer; wait again".to_owned()
     };
     Err(Failure::new(Exit::Timeout, message))
+}
+
+/// Whether a lead's wait ran out of time rather than answering.
+fn timed_out(failure: &Failure) -> bool {
+    failure.exit == Exit::Timeout
 }
 
 /// `factory wait lead --notify`: registers the wait, and the daemon posts its line when it ends.

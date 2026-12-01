@@ -108,3 +108,15 @@ impl Waits {
             .map(|wait| &wait.on)
     }
 }
+
+/// The first of `answers` that is not a timeout: what a wait on several things answers once one
+/// of them has settled, an answer already in hand before any failure to wait on the rest. None
+/// when every answer is a timeout.
+pub fn first_settled<T, E>(
+    answers: impl IntoIterator<Item = Result<T, E>>,
+    timed_out: impl Fn(&E) -> bool,
+) -> Option<Result<T, E>> {
+    answers
+        .into_iter()
+        .find(|answer| !matches!(answer, Err(e) if timed_out(e)))
+}
