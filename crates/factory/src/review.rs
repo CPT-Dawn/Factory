@@ -889,6 +889,9 @@ struct Logged {
     branch: String,
     /// The path of its report.
     report: String,
+    /// The issues it was for: its spec's, its follow-up's, and the spec it saved (an event
+    /// older than `spec_issue` names only the file a fetched issue was saved to).
+    issues: [String; 3],
 }
 
 /// An issue a past review was for: a ref gh can view, or the text of the spec file an older
@@ -958,9 +961,6 @@ fn held(
         _ => None,
     };
     let mut reviews: Vec<Logged> = Vec::new();
-    // The issues each review was for: its spec's, its follow-up's, and the spec it saved (an
-    // event older than `spec_issue` names only the file a fetched issue was saved to).
-    let mut issues: Vec<[String; 3]> = Vec::new();
     let mut escalated: Vec<String> = Vec::new();
     for event in text
         .lines()
@@ -976,14 +976,6 @@ fn held(
                 {
                     let base = field(&event, "base").unwrap_or_default();
                     let base_commit = field(&event, "base_commit").unwrap_or_default();
-                    reviews.push(Logged {
-                        label,
-                        base,
-                        base_commit,
-                        head,
-                        branch: field(&event, "branch").unwrap_or_default(),
-                        report: field(&event, "report").unwrap_or_default(),
-                    });
                     let [spec_issue, follow_up, spec] = ["spec_issue", "follow_up", "spec"]
                         .map(|key| field(&event, key).unwrap_or_default());
                     // The saved spec stands in for the issue only where the event names none.
@@ -992,7 +984,15 @@ fn held(
                     } else {
                         String::new()
                     };
-                    issues.push([spec_issue, follow_up, spec]);
+                    reviews.push(Logged {
+                        label,
+                        base,
+                        base_commit,
+                        head,
+                        branch: field(&event, "branch").unwrap_or_default(),
+                        report: field(&event, "report").unwrap_or_default(),
+                        issues: [spec_issue, follow_up, spec],
+                    });
                 }
             }
             Some("escalation") => escalated.extend(field(&event, "prefix")),
@@ -1139,11 +1139,11 @@ fn held(
     // A prefix's rounds share its issue, which round 1 alone may name as the follow-up.
     let issues_of = |prefix: &str| -> Vec<Named> {
         let mut found: Vec<Named> = Vec::new();
-        for (past, refs) in history.reviews.iter().zip(&issues) {
-            if Place::of(past.label).prefix() != Some(prefix) {
+        for logged in &reviews {
+            if Place::of(&logged.label).prefix() != Some(prefix) {
                 continue;
             }
-            for named in refs.iter().filter(|named| !named.is_empty()) {
+            for named in logged.issues.iter().filter(|named| !named.is_empty()) {
                 let issue = review::issue_ref(named)
                     .map(|_| Named::Ref(named.clone()))
                     .or_else(|| {
