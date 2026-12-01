@@ -159,6 +159,10 @@ pub fn admit(label: &str, asked: &Asked<'_>) -> Result<(), String> {
             CAP + 1
         )),
         Place::Round { .. } => Ok(()),
+        Place::Light { after: CAP, .. } if escalation => Err(format!(
+            "--escalation is for rounds {} and {ESCALATION_CAP} and the light review after round {ESCALATION_CAP}, not {label}",
+            CAP + 1
+        )),
         Place::Light { prefix, after } if after != CAP && after != ESCALATION_CAP => Err(format!(
             "{label}: a light review follows the last round, {prefix}-r{CAP} or an escalation's {prefix}-r{ESCALATION_CAP}"
         )),
@@ -229,7 +233,7 @@ pub fn hold<'l>(
         }
         return Err(if asked.escalation {
             format!(
-                "--escalation is for {prefix}'s rounds {} and {ESCALATION_CAP} and the light review after them, not {label}",
+                "--escalation is for rounds {} and {ESCALATION_CAP} and the light review after round {ESCALATION_CAP}, not {label}",
                 CAP + 1
             )
         } else {
@@ -1227,6 +1231,7 @@ mod tests {
             ("t1-r5", true, false),
             ("t1-r1-light", false, false),
             ("t1-r2-light", false, true),
+            ("t1-r2-light", true, false),
             ("t1-r3-light", true, false),
             ("t1-r4-light", false, true),
             ("spec-x-r2", false, true),
@@ -1362,7 +1367,7 @@ mod tests {
         // Round 2's light review is no escalation's: the flag escalates nothing there.
         assert_eq!(
             hold("t1-r2-light", &flag, &history, |_| Ok(false)),
-            Err("--escalation is for t1's rounds 3 and 4 and the light review after them, not t1-r2-light".to_owned())
+            Err("--escalation is for rounds 3 and 4 and the light review after round 4, not t1-r2-light".to_owned())
         );
         assert_eq!(
             hold("t1-r2-light", &Asked::default(), &history, |_| Ok(false)),

@@ -1189,7 +1189,7 @@ fn an_escalations_round_3_logs_its_own_escalation_event_in_one_call() {
         &sandbox,
         &repo,
         FINDINGS_REPORT,
-        &[&["t1-r1"], &["t1-r2"], &["t1-r3", "--escalation=review"]],
+        &[&["t1-r1"], &["t1-r2"], &["t1-r3", "--escalation"]],
     );
 
     assert_eq!(out.code, 10, "{out:?}");
@@ -1199,7 +1199,6 @@ fn an_escalations_round_3_logs_its_own_escalation_event_in_one_call() {
     assert_eq!(logged[0]["repo"], "repo", "{logged:?}");
     assert_eq!(logged[0]["ticket"], "t1", "{logged:?}");
     assert_eq!(logged[0]["label"], "t1-r3", "{logged:?}");
-    assert_eq!(logged[0]["reason"], "review", "{logged:?}");
     // It lands before the round's own review event.
     let lines = sandbox.ledger_lines();
     let at = |kind: &str| {
@@ -1236,6 +1235,50 @@ fn an_escalation_the_lead_logged_gets_no_second_event() {
 
     assert_eq!(out.code, 10, "{out:?}");
     assert_eq!(escalations(&sandbox, "t1").len(), 1);
+}
+
+#[test]
+fn an_escalation_no_backend_can_start_logs_no_escalation_event() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    rounds(&sandbox, &repo, FINDINGS_REPORT, &[&["t1-r1"], &["t1-r2"]]);
+    // The one backend left fails its preflight: no reviewer starts round 3.
+    fs::create_dir_all(sandbox.path("config/factory")).unwrap();
+    fs::write(
+        sandbox.path("config/factory/config.toml"),
+        "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n",
+    )
+    .unwrap();
+    fs::write(repo.join("t1-r3.txt"), "fix\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: before t1-r3"]);
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t1-r3", "none", "--escalation"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(out.stderr.contains("GEMINI_API_KEY"), "{out:?}");
+    assert!(escalations(&sandbox, "t1").is_empty(), "{out:?}");
+}
+
+#[test]
+fn escalation_is_refused_on_round_2s_light_review_even_once_escalated() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    escalate(&sandbox, &repo, "t1");
+
+    let out = rounds(
+        &sandbox,
+        &repo,
+        FINDINGS_REPORT,
+        &[&["t1-r1"], &["t1-r2"], &["t1-r2-light", "--escalation"]],
+    );
+
+    assert_eq!(out.code, 2, "{out:?}");
+    assert_eq!(
+        out.stderr,
+        "factory: code-review: --escalation is for rounds 3 and 4 and the light review after round 4, not t1-r2-light\n"
+    );
+    assert_eq!(sandbox.calls("codex").len(), 2, "{out:?}");
 }
 
 #[test]

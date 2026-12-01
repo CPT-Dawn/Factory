@@ -1,4 +1,4 @@
-//! `factory review [--tier] [--escalation[=reason]] <base> <label> [spec] [prev]`: review.sh's arguments,
+//! `factory review [--tier] [--escalation] <base> <label> [spec] [prev]`: review.sh's arguments,
 //! a prepared review bundle, a run on the first step of the tier's chain the daemon's router
 //! grants a slot, and one line back.
 //!
@@ -87,9 +87,8 @@ pub struct Args {
     pub tier: Option<String>,
     /// The reviewer skill the prompt carries, over the config's.
     pub skill: Option<PathBuf>,
-    /// The review is an escalation's, which may run rounds 3 and 4: the reason its escalation
-    /// event gives, empty for none.
-    pub escalation: Option<String>,
+    /// The review is an escalation's, which may run rounds 3 and 4.
+    pub escalation: bool,
     /// The review is outside a ticket's rounds, its label naming none.
     pub standalone: bool,
     /// The follow-up issue a new round 1 reviews, past another prefix's cap.
@@ -99,7 +98,7 @@ pub struct Args {
 impl Args {
     fn asked(&self) -> Asked<'_> {
         Asked {
-            escalation: self.escalation.is_some(),
+            escalation: self.escalation,
             standalone: self.standalone,
             follow_up: self.follow_up.as_deref(),
         }
@@ -296,7 +295,7 @@ fn review(
     run.branch = repo.branch().unwrap_or_default();
     let files = Files::new(paths, &run.repo, &args.label)?;
     let followed = follow_up(args)?;
-    let escalate = held(&repo, args, &run.repo, &files.events, followed.as_ref())?;
+    let mut escalate = held(&repo, args, &run.repo, &files.events, followed.as_ref())?;
     run.follow_up = followed.map(|(issue, _)| issue).unwrap_or_default();
     let previous = previous_report(args, &files)?;
     let inputs = Inputs::gather(&repo, args, previous.as_deref(), &files)?;
@@ -328,10 +327,6 @@ fn review(
     // The steps tried and done with: one whose model ran out while its pool's next model
     // is next in the chain.
     let mut spent = vec![false; chain.len()];
-    // Every refusal is behind it: the round starts, and logs the escalation it is.
-    if let Some(prefix) = escalate {
-        escalated(args, paths, &run.repo, &prefix)?;
-    }
     // The daemon holds the backend's slot for as long as this session lives.
     let mut daemon = client::Session::open(paths)?;
     let codex = config::codex_params(paths)?;
@@ -470,6 +465,11 @@ fn review(
             stream: stream.clone(),
             timeout: args.timeout.unwrap_or(backend.timeout),
         };
+        // Every refusal and preflight is behind it: the reviewer starts the round, which logs
+        // the escalation it is, once.
+        if let Some(prefix) = escalate.take() {
+            escalated(&args.label, paths, &run.repo, &prefix, &files.events)?;
+        }
         files.clear_outputs(&stream)?;
         run.report = files.report.display().to_string();
         run.stream = stream.display().to_string();
@@ -888,30 +888,51 @@ enum Named {
     Saved(String),
 }
 
-/// Logs the `escalation` event of an `--escalation` round for `prefix`, which the ledger had
-/// none of: the event the lead used to log before re-dispatching the ticket.
-fn escalated(args: &Args, paths: &Paths, repo: &str, prefix: &str) -> Result<(), Failure> {
-    let mut pairs = vec![
+/// Logs the `escalation` event of an `--escalation` round of `prefix`, the event the lead
+/// used to log before re-dispatching the ticket, unless the ledger holds one by now: `held`
+/// read it while preparing the round, and the lead may have logged one since.
+fn escalated(
+    label: &str,
+    paths: &Paths,
+    repo: &str,
+    prefix: &str,
+    events: &Path,
+) -> Result<(), Failure> {
+    let text = match fs::metadata(events).map(|meta| meta.is_file()) {
+        Ok(true) => fs::read_to_string(events).unwrap_or_default(),
+        _ => String::new(),
+    };
+    // The ledger logs a value of digits (a repo, a prefix) as a number.
+    let is = |value: &Value, want: &str| match value {
+        Value::String(text) => text == want,
+        Value::Number(n) => n.to_string() == want,
+        _ => false,
+    };
+    let logged = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .any(|event| {
+            event["type"] == "escalation"
+                && is(&event["repo"], repo)
+                && is(&event["prefix"], prefix)
+        });
+    if logged {
+        return Ok(());
+    }
+    let pairs = [
         format!("repo={repo}"),
         format!("prefix={prefix}"),
         format!("ticket={prefix}"),
-        format!("label={}", args.label),
+        format!("label={label}"),
     ];
-    if let Some(reason) = args
-        .escalation
-        .as_deref()
-        .filter(|reason| !reason.is_empty())
-    {
-        pairs.push(format!("reason={reason}"));
-    }
     log::land(paths, "escalation", &pairs)
         .map(drop)
         .map_err(|e| {
             Failure::new(
                 e.exit,
                 format!(
-                    "cannot log the escalation event for {prefix}: {}; run {} again",
-                    e.message, args.label
+                    "cannot log the escalation event for {prefix}: {}; run {label} again",
+                    e.message
                 ),
             )
         })
