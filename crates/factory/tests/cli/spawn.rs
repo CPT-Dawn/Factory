@@ -1809,3 +1809,39 @@ fn a_lead_from_before_spec_branches_is_named_before_an_unknown_base() {
     assert_eq!(out.code, 2, "{out:?}");
     assert!(out.stderr.contains("unknown base: trunk"), "{out:?}");
 }
+
+#[test]
+fn a_bare_issue_number_spawns_the_same_lead_as_its_hash_ref() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let prompted = herdr.requests("agent.prompt");
+    assert_eq!(prompted.len(), 1, "{prompted:?}");
+    assert_eq!(prompted[0]["text"], cart_prompt(&sandbox));
+    assert_eq!(events(&sandbox, "lead-start")[0]["spec"], "#12");
+}
+
+/// `#12` unquoted in a shell is a comment: the spec never arrives, and the refusal says how
+/// to write it so it does.
+#[test]
+fn a_missing_spec_names_the_bare_number_form() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart"]);
+
+    assert_eq!(out.code, 2, "{out:?}");
+    assert_eq!(out.stdout, "");
+    assert!(
+        out.stderr
+            .contains("pass the issue number (83), not #83 unquoted"),
+        "{out:?}"
+    );
+    assert_eq!(out.stderr.lines().count(), 1, "{out:?}");
+    assert_eq!(herdr.count("worktree.create"), 0);
+}

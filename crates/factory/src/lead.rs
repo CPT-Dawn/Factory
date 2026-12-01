@@ -135,7 +135,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         repo_name,
         base: args.base.clone(),
         skill: args.skill.clone(),
-        spec: args.spec.clone(),
+        spec: lead::spec_ref(&args.spec),
         claude_args: lead::claude_args(&model, &effort, &setup.disable_plugins),
         model,
         effort,
