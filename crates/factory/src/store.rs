@@ -1012,11 +1012,24 @@ impl Store {
         Ok(chief.and_then(|(pane, session)| Some((pane?, session))))
     }
 
-    /// Registers the chief of staff in `pane`, its session not known yet, or (none) forgets it.
-    pub fn set_monitor_chief(&self, pane: Option<&str>) -> rusqlite::Result<()> {
+    /// Registers the chief of staff in `pane` as `session`, when known, or (none) forgets it.
+    pub fn set_monitor_chief(
+        &self,
+        pane: Option<&str>,
+        session: Option<&str>,
+    ) -> rusqlite::Result<()> {
         self.db.execute(
-            "INSERT INTO monitor (id, running, chief) VALUES (1, 0, ?1)
-             ON CONFLICT (id) DO UPDATE SET chief = ?1, chief_session = NULL",
+            "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 0, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET chief = ?1, chief_session = ?2",
+            params![pane, session],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the chief of staff registered in `pane`, if it is still the one registered.
+    pub fn forget_monitor_chief(&self, pane: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE monitor SET chief = NULL, chief_session = NULL WHERE id = 1 AND chief = ?1",
             params![pane],
         )?;
         Ok(())

@@ -597,6 +597,10 @@ pub struct MonitorStartParams {
     /// watches beside the leads'. None outside herdr, which keeps the one it watched.
     #[serde(default)]
     pub pane: Option<String>,
+    /// The caller's Claude Code session, which pins the registration to it: another session in
+    /// the pane later is not the chief of staff. None when the caller isn't Claude Code.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// What a start or stop of the context steward did.

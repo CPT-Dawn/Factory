@@ -1404,6 +1404,23 @@ impl<H: HerdrApi> Leads<H> {
                 lead.since = Instant::now();
             }
         }
+        self.forget_unpinned_chief(inner);
+    }
+
+    /// Forgets a chief of staff whose session was never pinned once its agent has left its pane:
+    /// whoever comes there next did not register.
+    fn forget_unpinned_chief(&self, inner: &mut Inner) {
+        let left = inner.chief.as_ref().is_some_and(|chief| {
+            chief.session.is_none() && chief.lead.as_ref().is_some_and(|lead| lead.agent.is_none())
+        });
+        let Some(chief) = inner.chief.take_if(|_| left) else {
+            return;
+        };
+        if let Err(e) = self.store().forget_monitor_chief(&chief.pane) {
+            eprintln!(
+                "factory: monitor: cannot forget the chief of staff in the database: {e}; a restart may watch its pane again"
+            );
+        }
     }
 
     /// Reads one subscription until herdr hangs up or a newer one replaces it.
@@ -1448,6 +1465,7 @@ impl<H: HerdrApi> Leads<H> {
                     lead.since = Instant::now();
                 }
             }
+            self.forget_unpinned_chief(inner);
         }
         self.bump();
     }

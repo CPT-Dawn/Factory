@@ -511,7 +511,12 @@ async fn respond(
             Err(refused) => refused,
         },
         MONITOR_START => match params::<MonitorStartParams>(MONITOR_START, request.params) {
-            Ok(params) => answered(daemon.steward.start(params.pane).await),
+            Ok(params) => answered(
+                daemon
+                    .steward
+                    .start(params.pane.map(|pane| (pane, params.session)))
+                    .await,
+            ),
             Err(refused) => refused,
         },
         MONITOR_STOP => answered(daemon.steward.stop().await),

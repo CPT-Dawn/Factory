@@ -14,6 +14,9 @@ use crate::protocol::{
 pub fn start() -> Result<Done, Failure> {
     let params = MonitorStartParams {
         pane: client::waiter(),
+        session: std::env::var("CLAUDE_CODE_SESSION_ID")
+            .ok()
+            .filter(|session| !session.is_empty()),
     };
     switch(
         MONITOR_START,

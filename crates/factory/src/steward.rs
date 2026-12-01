@@ -87,15 +87,18 @@ impl<H: HerdrApi> Steward<H> {
         }
     }
 
-    /// Starts the steward unless it runs, registering the session in the herdr pane `chief` as the
-    /// chief of staff's from now on; none keeps the one registered. Nothing is registered unless
+    /// Starts the steward unless it runs, registering `chief`, a herdr pane and the Claude Code
+    /// session in it when known, as the chief of staff from now on; none keeps the one registered. Nothing is registered unless
     /// the steward runs once this returns.
-    pub async fn start(self: &Arc<Self>, chief: Option<String>) -> Result<MonitorSwitch, Failure> {
+    pub async fn start(
+        self: &Arc<Self>,
+        chief: Option<(String, Option<String>)>,
+    ) -> Result<MonitorSwitch, Failure> {
         let _turn = self.turn.lock().await;
         if self.running() {
-            if let Some(pane) = chief {
-                self.remember_chief(Some(&pane))?;
-                self.leads.set_chief(Some((pane, None))).await;
+            if chief.is_some() {
+                self.remember_chief(chief.as_ref())?;
+                self.leads.set_chief(chief).await;
             }
             return Ok(switched(true, false));
         }
@@ -112,9 +115,9 @@ impl<H: HerdrApi> Steward<H> {
             ))
         })?;
         let chief = match chief {
-            Some(pane) => {
-                self.remember_chief(Some(&pane))?;
-                Some((pane, None))
+            Some(chief) => {
+                self.remember_chief(Some(&chief))?;
+                Some(chief)
             }
             None => kept,
         };
@@ -170,8 +173,10 @@ impl<H: HerdrApi> Steward<H> {
             })
     }
 
-    fn remember_chief(&self, pane: Option<&str>) -> Result<(), Failure> {
-        lock(&self.store).set_monitor_chief(pane).map_err(|e| {
+    fn remember_chief(&self, chief: Option<&(String, Option<String>)>) -> Result<(), Failure> {
+        let pane = chief.map(|(pane, _)| pane.as_str());
+        let session = chief.and_then(|(_, session)| session.as_deref());
+        lock(&self.store).set_monitor_chief(pane, session).map_err(|e| {
             Failure::precondition(format!(
                 "cannot record the chief of staff's pane in the database: {e}; check the disk, then retry"
             ))
