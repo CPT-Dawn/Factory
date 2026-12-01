@@ -875,8 +875,6 @@ fn follow_up(args: &Args) -> Result<Option<(String, String)>, Failure> {
     Ok(Some((issue, url)))
 }
 
-/// An issue a past review was for: a ref gh can view, or the text of the spec file an older
-/// event saved a fetched issue to.
 /// A review the event ledger holds, as `held` reads it.
 struct Logged {
     label: String,
@@ -888,6 +886,8 @@ struct Logged {
     report: String,
 }
 
+/// An issue a past review was for: a ref gh can view, or the text of the spec file an older
+/// event saved a fetched issue to.
 #[derive(Clone, PartialEq)]
 enum Named {
     Ref(String),
@@ -1039,27 +1039,33 @@ fn held(
     review::hold(&args.label, &args.asked(), &history, |past| same(past)).map_err(refused)?;
     if args.standalone {
         // The report given is a past review's when the ledger names its path, or when it reads
-        // the same as that review's report (a copy under another name); else its file name
-        // names its label.
-        let previous = args.previous.as_ref().map(|given| {
+        // the same as that review's report (a copy under another name), a capped prefix's
+        // before any other; else its file name names its label.
+        let previous = args.previous.as_ref().and_then(|given| {
             let path = given.display().to_string();
             let text = fs::read(given).ok().filter(|text| !text.is_empty());
-            reviews
+            let found: Vec<&str> = reviews
                 .iter()
                 .rev()
-                .find(|logged| {
+                .filter(|logged| {
                     !logged.report.is_empty()
                         && (logged.report == path
                             || text.is_some() && fs::read(&logged.report).ok() == text)
                 })
-                .map(|logged| logged.label.clone())
+                .map(|logged| logged.label.as_str())
+                .collect();
+            let capped = |label: &str| Place::of(label).prefix().is_some_and(|p| history.capped(p));
+            found
+                .iter()
+                .find(|label| capped(label))
+                .or(found.first())
+                .map(|label| (*label).to_owned())
                 .or_else(|| {
                     given
                         .file_stem()
                         .map(|stem| stem.to_string_lossy().into_owned())
                 })
         });
-        let previous = previous.flatten();
         let branch = repo.branch().map_err(git_failed)?;
         let holds = |rev: &str, commit: &str| {
             repo.holds(rev, commit).map_err(|e| {
@@ -1071,19 +1077,21 @@ fn held(
         // the branch it ran on that holds it; on that branch, whatever it holds now (an amend
         // drops the head); or on a branch that holds its head when the base does not.
         let tied = |past: &Past<'_>| -> Result<Option<Tie>, String> {
+            // The base's own branch is where the work goes, not the work.
+            let on_branch = !branch.is_empty() && branch == past.branch && past.branch != args.base;
+            // A head git no longer has (a rewrite, then a prune) leaves only the branch's name.
             let Some(past_head) = lookup(repo.commit(past.head))? else {
-                return Ok(None);
+                return Ok(on_branch.then_some(Tie::Branch));
             };
             let Some(base) = &base else {
-                return Ok(holds("HEAD", &past_head)?.then_some(Tie::Branch));
+                return Ok((on_branch || holds("HEAD", &past_head)?).then_some(Tie::Branch));
             };
             let later =
                 !past.branch.is_empty() && holds(base, &past_head)? && holds(past.branch, base)?;
             if *base == past_head || later {
                 return Ok(Some(Tie::Base));
             }
-            // The base's own branch is where the work goes, not the work.
-            if !branch.is_empty() && branch == past.branch && past.branch != args.base {
+            if on_branch {
                 return Ok(Some(Tie::Branch));
             }
             Ok((!holds(base, &past_head)? && holds("HEAD", &past_head)?).then_some(Tie::Branch))

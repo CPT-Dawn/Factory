@@ -1309,9 +1309,26 @@ fn a_standalone_review_of_a_capped_prefixs_fix_is_refused_naming_its_escalation(
         ],
     );
     refused(&again, "t1-again", "its previous report is t1-r2's");
-    // A copy of the report under another name is still t1-r2's.
+    // A copy of the report under another name is still t1-r2's, even when a later review
+    // that is within its cap logged that very path.
     let copy = sandbox.reviews().join("last-review.md");
     fs::copy(&report, &copy).unwrap();
+    let main = sandbox.git(&repo, &["rev-parse", "--short=8", "main"]);
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=t5-r1",
+            "round=1",
+            "base=main",
+            &format!("head={}", main.trim()),
+            &format!("report={}", copy.display()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
     let copied = sandbox.factory_in(
         &repo,
         &[
@@ -1349,6 +1366,31 @@ fn a_standalone_review_of_a_capped_prefixs_fix_is_refused_naming_its_escalation(
     let fresh = sandbox.factory_in(&repo, &["review", "--standalone", "main", "fresh-check"]);
     assert_eq!(fresh.code, 10, "{fresh:?}");
     assert_eq!(sandbox.calls("codex").len(), 3);
+    // Once git has lost a capped prefix's heads, its branch's name still ties the work to it.
+    for label in ["t7-r1", "t7-r2"] {
+        let logged = sandbox.factory_in(
+            &repo,
+            &[
+                "log",
+                "review",
+                "repo=repo",
+                &format!("label={label}"),
+                "base=main",
+                "head=deadbeef",
+                "branch=fresh",
+                "outcome=ok",
+            ],
+        );
+        assert_eq!(logged.code, 0, "{logged:?}");
+    }
+    let lost = sandbox.factory_in(&repo, &["review", "--standalone", "main", "fresh-again"]);
+    assert_eq!(lost.code, 2, "{lost:?}");
+    assert!(
+        lost.stderr.contains(
+            "fresh-again: its branch holds work t7-r2 reviewed, and t7 has used its review cap"
+        ),
+        "{lost:?}"
+    );
 }
 
 #[test]
