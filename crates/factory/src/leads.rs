@@ -451,6 +451,7 @@ impl<H: HerdrApi> Leads<H> {
         let prompt = lead::prompt(
             &params.skill,
             &params.spec,
+            slug,
             &branch,
             &report.to_string_lossy(),
             params.attended,
@@ -1017,6 +1018,9 @@ impl<H: HerdrApi> Leads<H> {
         if let Some(kept) = &lead.ended.kept {
             pairs.push(format!("kept={}", kept.part));
             pairs.push(format!("why={}", kept.why));
+        }
+        if !lead.ended.tickets.is_empty() {
+            pairs.push(format!("tickets={}", lead.ended.tickets.join(",")));
         }
         // A lead-end the ledger already holds, whoever logged it, is not written again. The row
         // is marked under the ledger's lock: a respawn keeps its own row under it too.
