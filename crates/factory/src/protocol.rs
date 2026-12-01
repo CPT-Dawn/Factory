@@ -637,6 +637,10 @@ pub struct MonitorStatus {
     pub running: bool,
     /// Every lead it watches, by name.
     pub leads: Vec<LeadContext>,
+    /// While it runs, the context at which a subagent is told about to its lead; none when
+    /// subagent messages are off, or the steward is.
+    #[serde(default)]
+    pub subagent_at: Option<u64>,
 }
 
 /// One lead's context, and its subagents'.
