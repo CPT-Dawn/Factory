@@ -1117,6 +1117,7 @@ fn round_3_without_escalation_is_refused_in_one_line_that_says_to_report_what_is
     );
     assert_eq!(sandbox.calls("codex").len(), 2, "{out:?}");
     assert!(!sandbox.reviews().join("t1-r3.bundle.md").exists());
+    assert!(sandbox.events("escalation").is_empty(), "{out:?}");
 }
 
 #[test]
@@ -1169,8 +1170,17 @@ fn escalate(sandbox: &Sandbox, repo: &std::path::Path, prefix: &str) {
     assert_eq!(out.code, 0, "{out:?}");
 }
 
+/// The escalation events the ledger holds for `prefix`.
+fn escalations(sandbox: &Sandbox, prefix: &str) -> Vec<Value> {
+    sandbox
+        .events("escalation")
+        .into_iter()
+        .filter(|event| event["prefix"] == prefix)
+        .collect()
+}
+
 #[test]
-fn an_escalation_with_no_escalation_event_for_its_prefix_is_refused() {
+fn an_escalations_round_3_logs_its_own_escalation_event_in_one_call() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
     escalate(&sandbox, &repo, "t2");
@@ -1179,15 +1189,70 @@ fn an_escalation_with_no_escalation_event_for_its_prefix_is_refused() {
         &sandbox,
         &repo,
         FINDINGS_REPORT,
+        &[&["t1-r1"], &["t1-r2"], &["t1-r3", "--escalation=review"]],
+    );
+
+    assert_eq!(out.code, 10, "{out:?}");
+    assert_eq!(sandbox.calls("codex").len(), 3, "{out:?}");
+    let logged = escalations(&sandbox, "t1");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert_eq!(logged[0]["repo"], "repo", "{logged:?}");
+    assert_eq!(logged[0]["ticket"], "t1", "{logged:?}");
+    assert_eq!(logged[0]["label"], "t1-r3", "{logged:?}");
+    assert_eq!(logged[0]["reason"], "review", "{logged:?}");
+    // It lands before the round's own review event.
+    let lines = sandbox.ledger_lines();
+    let at = |kind: &str| {
+        lines
+            .iter()
+            .position(|line| {
+                line.contains(&format!("\"type\":\"{kind}\"")) && line.contains("t1-r3")
+            })
+            .unwrap_or_else(|| panic!("no {kind} event for t1-r3: {lines:?}"))
+    };
+    assert!(at("escalation") < at("review"), "{lines:?}");
+
+    // Round 4 finds it and logs no second one.
+    fs::write(repo.join("t1-r4.txt"), "fix\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: before t1-r4"]);
+    let fourth = sandbox.factory_in(&repo, &["review", "main", "t1-r4", "none", "--escalation"]);
+    assert_eq!(fourth.code, 10, "{fourth:?}");
+    assert_eq!(escalations(&sandbox, "t1").len(), 1);
+}
+
+#[test]
+fn an_escalation_the_lead_logged_gets_no_second_event() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    escalate(&sandbox, &repo, "t1");
+
+    let out = rounds(
+        &sandbox,
+        &repo,
+        FINDINGS_REPORT,
         &[&["t1-r1"], &["t1-r2"], &["t1-r3", "--escalation"]],
     );
 
-    assert_eq!(out.code, 2, "{out:?}");
-    assert_eq!(
-        out.stderr,
-        "factory: code-review: --escalation needs an escalation event for t1 in the ledger, which the lead logs when it re-dispatches the ticket (factory log escalation repo=repo prefix=t1): without one, report what is still open as open in your final report\n"
+    assert_eq!(out.code, 10, "{out:?}");
+    assert_eq!(escalations(&sandbox, "t1").len(), 1);
+}
+
+#[test]
+fn a_refused_escalation_logs_no_escalation_event() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+
+    // Round 3 with no round 2 to continue is refused before the reviewer starts.
+    let out = rounds(
+        &sandbox,
+        &repo,
+        FINDINGS_REPORT,
+        &[&["t1-r1"], &["t1-r3", "--escalation"]],
     );
-    assert_eq!(sandbox.calls("codex").len(), 2, "{out:?}");
+
+    assert_eq!(out.code, 2, "{out:?}");
+    assert!(escalations(&sandbox, "t1").is_empty(), "{out:?}");
     assert!(!sandbox.reviews().join("t1-r3.bundle.md").exists());
 }
 

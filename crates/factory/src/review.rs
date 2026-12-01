@@ -1,9 +1,9 @@
-//! `factory review [--tier] [--escalation] <base> <label> [spec] [prev]`: review.sh's arguments,
+//! `factory review [--tier] [--escalation[=reason]] <base> <label> [spec] [prev]`: review.sh's arguments,
 //! a prepared review bundle, a run on the first step of the tier's chain the daemon's router
 //! grants a slot, and one line back.
 //!
 //! The label's round is held to the cap (docs/adr/0002): rounds 1 and 2, 3 and 4 for an
-//! escalation the lead logged, then one light review (`-rN-light`); a label with no round runs
+//! escalation (which logs its `escalation` event unless the lead did), then one light review (`-rN-light`); a label with no round runs
 //! only `--standalone`, and work a prefix reviewed to its cap gets a new round 1 only for a
 //! `--follow-up` issue. A later round finds the round before it among this repo's reviews when
 //! the caller names no previous report.
@@ -87,8 +87,9 @@ pub struct Args {
     pub tier: Option<String>,
     /// The reviewer skill the prompt carries, over the config's.
     pub skill: Option<PathBuf>,
-    /// The review is an escalation's, which may run rounds 3 and 4.
-    pub escalation: bool,
+    /// The review is an escalation's, which may run rounds 3 and 4: the reason its escalation
+    /// event gives, empty for none.
+    pub escalation: Option<String>,
     /// The review is outside a ticket's rounds, its label naming none.
     pub standalone: bool,
     /// The follow-up issue a new round 1 reviews, past another prefix's cap.
@@ -98,7 +99,7 @@ pub struct Args {
 impl Args {
     fn asked(&self) -> Asked<'_> {
         Asked {
-            escalation: self.escalation,
+            escalation: self.escalation.is_some(),
             standalone: self.standalone,
             follow_up: self.follow_up.as_deref(),
         }
@@ -295,7 +296,7 @@ fn review(
     run.branch = repo.branch().unwrap_or_default();
     let files = Files::new(paths, &run.repo, &args.label)?;
     let followed = follow_up(args)?;
-    held(&repo, args, &run.repo, &files.events, followed.as_ref())?;
+    let escalate = held(&repo, args, &run.repo, &files.events, followed.as_ref())?;
     run.follow_up = followed.map(|(issue, _)| issue).unwrap_or_default();
     let previous = previous_report(args, &files)?;
     let inputs = Inputs::gather(&repo, args, previous.as_deref(), &files)?;
@@ -327,6 +328,10 @@ fn review(
     // The steps tried and done with: one whose model ran out while its pool's next model
     // is next in the chain.
     let mut spent = vec![false; chain.len()];
+    // Every refusal is behind it: the round starts, and logs the escalation it is.
+    if let Some(prefix) = escalate {
+        escalated(args, paths, &run.repo, &prefix)?;
+    }
     // The daemon holds the backend's slot for as long as this session lives.
     let mut daemon = client::Session::open(paths)?;
     let codex = config::codex_params(paths)?;
@@ -883,17 +888,47 @@ enum Named {
     Saved(String),
 }
 
-/// Holds the review to what the event ledger says of this repo's reviews: an escalation
-/// needs the lead's `escalation` event, and a new round 1 or a standalone review may not
-/// re-review work a prefix reviewed to its cap. The same work is the same head, or the same
-/// tree reviewed from the same base commit (a commit that changes nothing).
+/// Logs the `escalation` event of an `--escalation` round for `prefix`, which the ledger had
+/// none of: the event the lead used to log before re-dispatching the ticket.
+fn escalated(args: &Args, paths: &Paths, repo: &str, prefix: &str) -> Result<(), Failure> {
+    let mut pairs = vec![
+        format!("repo={repo}"),
+        format!("prefix={prefix}"),
+        format!("ticket={prefix}"),
+        format!("label={}", args.label),
+    ];
+    if let Some(reason) = args
+        .escalation
+        .as_deref()
+        .filter(|reason| !reason.is_empty())
+    {
+        pairs.push(format!("reason={reason}"));
+    }
+    log::land(paths, "escalation", &pairs)
+        .map(drop)
+        .map_err(|e| {
+            Failure::new(
+                e.exit,
+                format!(
+                    "cannot log the escalation event for {prefix}: {}; run {} again",
+                    e.message, args.label
+                ),
+            )
+        })
+}
+
+/// Holds the review to what the event ledger says of this repo's reviews: a round past the
+/// cap needs an `escalation` event, the lead's or the one `--escalation` logs (the prefix it
+/// returns), and a new round 1 or a standalone review may not re-review work a prefix
+/// reviewed to its cap. The same work is the same head, or the same tree reviewed from the
+/// same base commit (a commit that changes nothing).
 fn held(
     repo: &impl Repo,
     args: &Args,
     name: &str,
     events: &Path,
     follow_up: Option<&(String, String)>,
-) -> Result<(), Failure> {
+) -> Result<Option<String>, Failure> {
     // A ledger that is no file (a device) holds no reviews, and reading one may never end.
     let text = match fs::metadata(events).map(|meta| meta.is_file()) {
         Ok(true) => fs::read_to_string(events),
@@ -1017,10 +1052,12 @@ fn held(
             Failure::usage(e)
         }
     };
-    review::hold(&args.label, &args.asked(), &history, |past| same(past)).map_err(refused)?;
+    let escalate = review::hold(&args.label, &args.asked(), &history, |past| same(past))
+        .map_err(refused)?
+        .map(str::to_owned);
     // A follow-up is a new issue: never the ticket a capped prefix reviewed this work for.
     let Some((followed, url)) = follow_up else {
-        return Ok(());
+        return Ok(escalate);
     };
     let named = args.follow_up.as_deref().unwrap_or_default();
     // A prefix's rounds share its issue, which round 1 alone may name as the follow-up.
@@ -1112,7 +1149,7 @@ fn held(
             }
         }
     }
-    Ok(())
+    Ok(escalate)
 }
 
 /// The report a fix round continues: the caller's, else, for round N > 1 and the light review,

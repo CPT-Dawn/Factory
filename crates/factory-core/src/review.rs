@@ -202,32 +202,45 @@ impl History<'_> {
     }
 }
 
-/// Holds a review to what the ledger says: `--escalation` only for a prefix a lead escalated,
-/// and a new round 1 or a standalone review never on work a prefix reviewed to its cap, unless
-/// it is a follow-up issue's. `same` says whether a past review's head is this review's work;
-/// when it cannot tell (git failed), the fresh review is refused, never let through.
-pub fn hold(
-    label: &str,
+/// Holds a review to what the ledger says: past round `CAP` only for a prefix escalated, by
+/// the lead's `escalation` event or by this review's `--escalation`, and a new round 1 or a
+/// standalone review never on work a prefix reviewed to its cap, unless it is a follow-up
+/// issue's. `same` says whether a past review's head is this review's work; when it cannot
+/// tell (git failed), the fresh review is refused, never let through.
+///
+/// `Ok(Some(prefix))` is an `--escalation` round past `CAP` of a prefix the ledger has no
+/// escalation event for: the review logs that event itself as it starts the round.
+pub fn hold<'l>(
+    label: &'l str,
     asked: &Asked<'_>,
     history: &History<'_>,
     same: impl Fn(&Past<'_>) -> Result<bool, String>,
-) -> Result<(), String> {
+) -> Result<Option<&'l str>, String> {
     let place = Place::of(label);
+    let past_cap =
+        matches!(place, Place::Round { n, .. } | Place::Light { after: n, .. } if n > CAP);
     // Past round `CAP` is an escalation's, whether the caller says so or not.
-    let escalates = asked.escalation
-        || matches!(place, Place::Round { n, .. } | Place::Light { after: n, .. } if n > CAP);
     if let Some(prefix) = place.prefix()
-        && escalates
+        && (asked.escalation || past_cap)
         && !history.escalated.contains(&prefix)
     {
-        return Err(format!(
-            "--escalation needs an escalation event for {prefix} in the ledger, which the lead logs when it re-dispatches the ticket (factory log escalation repo={} prefix={prefix}): without one, report what is still open as open in your final report",
-            history.repo
-        ));
+        if asked.escalation && past_cap {
+            return Ok(Some(prefix));
+        }
+        return Err(if asked.escalation {
+            format!(
+                "--escalation is for {prefix}'s rounds {} and {ESCALATION_CAP} and the light review after them, not {label}",
+                CAP + 1
+            )
+        } else {
+            format!(
+                "{label} follows an escalation the ledger has no escalation event for: run it with --escalation, which logs one, or report what is still open as open in your final report"
+            )
+        });
     }
     let fresh = matches!(place, Place::Single | Place::Round { n: 1, .. });
     if !fresh || asked.follow_up.is_some() {
-        return Ok(());
+        return Ok(None);
     }
     for past in &history.reviews {
         let Some(prefix) = Place::of(past.label).prefix() else {
@@ -249,7 +262,7 @@ pub fn hold(
             ));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Whether a spec file `factory review` saved from an issue (`# #12 Title`, a blank line, then
@@ -1318,8 +1331,8 @@ mod tests {
     }
 
     #[test]
-    fn escalation_needs_the_leads_escalation_event_for_its_prefix() {
-        let asked = Asked {
+    fn an_escalation_past_round_2_logs_its_own_event_when_the_lead_logged_none() {
+        let flag = Asked {
             escalation: true,
             ..Asked::default()
         };
@@ -1328,34 +1341,41 @@ mod tests {
             reviews: vec![past("t1-r1", "a"), past("t1-r2", "b")],
             escalated: vec!["t2"],
         };
-        assert_eq!(
-            hold("t1-r3", &asked, &history, |_| Ok(false)),
-            Err("--escalation needs an escalation event for t1 in the ledger, which the lead logs when it re-dispatches the ticket (factory log escalation repo=repo prefix=t1): without one, report what is still open as open in your final report".to_owned())
-        );
         let escalated = History {
             escalated: vec!["t1"],
             ..history.clone()
         };
-        assert_eq!(hold("t1-r3", &asked, &escalated, |_| Ok(false)), Ok(()));
-        // A light review past round 2 is an escalation's too, flag or no flag.
-        for (label, asked) in [
-            ("t1-r2-light", asked),
-            ("t1-r4-light", asked),
-            ("t1-r4-light", Asked::default()),
-        ] {
-            assert!(
-                hold(label, &asked, &history, |_| Ok(false)).is_err(),
-                "{label} {asked:?}"
+        // With the flag, a round past 2 escalates the prefix itself; one the lead escalated
+        // needs no second event.
+        for label in ["t1-r3", "t1-r4", "t1-r4-light"] {
+            assert_eq!(
+                hold(label, &flag, &history, |_| Ok(false)),
+                Ok(Some("t1")),
+                "{label}"
             );
             assert_eq!(
-                hold(label, &asked, &escalated, |_| Ok(false)),
-                Ok(()),
+                hold(label, &flag, &escalated, |_| Ok(false)),
+                Ok(None),
                 "{label}"
             );
         }
+        // Round 2's light review is no escalation's: the flag escalates nothing there.
+        assert_eq!(
+            hold("t1-r2-light", &flag, &history, |_| Ok(false)),
+            Err("--escalation is for t1's rounds 3 and 4 and the light review after them, not t1-r2-light".to_owned())
+        );
         assert_eq!(
             hold("t1-r2-light", &Asked::default(), &history, |_| Ok(false)),
-            Ok(())
+            Ok(None)
+        );
+        // A light review past round 2 is an escalation's, flag or no flag.
+        assert_eq!(
+            hold("t1-r4-light", &Asked::default(), &history, |_| Ok(false)),
+            Err("t1-r4-light follows an escalation the ledger has no escalation event for: run it with --escalation, which logs one, or report what is still open as open in your final report".to_owned())
+        );
+        assert_eq!(
+            hold("t1-r4-light", &Asked::default(), &escalated, |_| Ok(false)),
+            Ok(None)
         );
     }
 
@@ -1385,17 +1405,17 @@ mod tests {
         // t2 has not used its cap, and later rounds continue their own work.
         assert_eq!(
             hold("t3-r1", &Asked::default(), &history, same("cccc")),
-            Ok(())
+            Ok(None)
         );
         assert_eq!(
             hold("t1-r2-light", &Asked::default(), &history, same("bbbb")),
-            Ok(())
+            Ok(None)
         );
         let follow_up = Asked {
             follow_up: Some("#9"),
             ..Asked::default()
         };
-        assert_eq!(hold("t9-r1", &follow_up, &history, same("bbbb")), Ok(()));
+        assert_eq!(hold("t9-r1", &follow_up, &history, same("bbbb")), Ok(None));
     }
 
     #[test]
