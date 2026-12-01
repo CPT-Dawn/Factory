@@ -1266,6 +1266,134 @@ fn a_new_round_1_on_work_a_prefix_reviewed_to_its_cap_needs_a_follow_up_issue() 
 }
 
 #[test]
+fn a_standalone_review_of_a_capped_prefixs_fix_is_refused_naming_its_escalation() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    rounds(&sandbox, &repo, FINDINGS_REPORT, &[&["t1-r1"], &["t1-r2"]]);
+    let capped = sandbox.git(&repo, &["rev-parse", "--short=8", "HEAD"]);
+    let capped = capped.trim();
+    // The post-cap fix: new work, so not the same work the cap already refuses.
+    fs::write(
+        repo.join("fix.txt"),
+        "fix
+",
+    )
+    .unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: after the cap"]);
+    let refused = |out: &crate::support::Run, label: &str, how: &str| {
+        assert_eq!(out.code, 2, "{out:?}");
+        assert_eq!(out.stdout, "", "{out:?}");
+        assert_eq!(
+            out.stderr,
+            format!(
+                "factory: code-review: {label}: {how}, and t1 has used its review cap: a standalone review is no round of t1's; rounds 3 and 4 need an escalation event for t1 in the ledger (factory log escalation repo=repo prefix=t1) and --escalation, and without one, report what is still open as open in your final report\n"
+            )
+        );
+    };
+
+    let fixdiff = sandbox.factory_in(&repo, &["review", "--standalone", capped, "t1-fixdiff"]);
+    refused(&fixdiff, "t1-fixdiff", "its base is work t1-r2 reviewed");
+    let check = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1-check"]);
+    refused(&check, "t1-check", "its branch holds work t1-r2 reviewed");
+    let report = sandbox.reviews().join("t1-r2.md");
+    let again = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "--standalone",
+            "HEAD",
+            "t1-again",
+            "none",
+            &report.display().to_string(),
+        ],
+    );
+    refused(&again, "t1-again", "its previous report is t1-r2's");
+    // A copy of the report under another name is still t1-r2's, even when a later review
+    // that is within its cap logged that very path.
+    let copy = sandbox.reviews().join("last-review.md");
+    fs::copy(&report, &copy).unwrap();
+    let main = sandbox.git(&repo, &["rev-parse", "--short=8", "main"]);
+    let logged = sandbox.factory_in(
+        &repo,
+        &[
+            "log",
+            "review",
+            "repo=repo",
+            "label=t5-r1",
+            "round=1",
+            "base=main",
+            &format!("head={}", main.trim()),
+            &format!("report={}", copy.display()),
+            "outcome=ok",
+        ],
+    );
+    assert_eq!(logged.code, 0, "{logged:?}");
+    let copied = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "--standalone",
+            "HEAD",
+            "t1-copied",
+            "none",
+            &copy.display().to_string(),
+        ],
+    );
+    refused(&copied, "t1-copied", "its previous report is t1-r2's");
+    // Work stacked on the ticket branch's post-cap tip goes on from what t1 reviewed.
+    sandbox.git(&repo, &["checkout", "-q", "-b", "stacked"]);
+    fs::write(repo.join("stacked.txt"), "stacked\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: stacked"]);
+    let stacked = sandbox.factory_in(&repo, &["review", "--standalone", "work", "t1-stacked"]);
+    refused(&stacked, "t1-stacked", "its base is work t1-r2 reviewed");
+    // Rewriting the ticket branch drops the reviewed heads, not the branch's rounds.
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["reset", "-q", "--hard", "main"]);
+    fs::write(repo.join("redo.txt"), "redo\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: redone"]);
+    let redone = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1-redone"]);
+    refused(&redone, "t1-redone", "its branch holds work t1-r2 reviewed");
+    assert_eq!(sandbox.calls("codex").len(), 2);
+
+    // A branch no review has seen still runs standalone.
+    sandbox.git(&repo, &["checkout", "-q", "-b", "fresh", "main"]);
+    fs::write(repo.join("fresh.txt"), "fresh\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: fresh"]);
+    let fresh = sandbox.factory_in(&repo, &["review", "--standalone", "main", "fresh-check"]);
+    assert_eq!(fresh.code, 10, "{fresh:?}");
+    assert_eq!(sandbox.calls("codex").len(), 3);
+    // Once git has lost a capped prefix's heads, its branch's name still ties the work to it.
+    for label in ["t7-r1", "t7-r2"] {
+        let logged = sandbox.factory_in(
+            &repo,
+            &[
+                "log",
+                "review",
+                "repo=repo",
+                &format!("label={label}"),
+                "base=main",
+                "head=deadbeef",
+                "branch=fresh",
+                "outcome=ok",
+            ],
+        );
+        assert_eq!(logged.code, 0, "{logged:?}");
+    }
+    let lost = sandbox.factory_in(&repo, &["review", "--standalone", "main", "fresh-again"]);
+    assert_eq!(lost.code, 2, "{lost:?}");
+    assert!(
+        lost.stderr.contains(
+            "fresh-again: its branch holds work t7-r2 reviewed, and t7 has used its review cap"
+        ),
+        "{lost:?}"
+    );
+}
+
+#[test]
 fn an_event_from_before_base_commit_reads_its_base_as_the_commit_it_names() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
