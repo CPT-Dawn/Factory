@@ -29,38 +29,63 @@ pub fn repl_trap(code: &str) -> Option<String> {
     })
 }
 
-/// The time a `git push` needs in this repository's REPL calls: the pre-push hook runs verify.
-const PUSH_TIME_MS: u64 = 590_000;
-
 /// The time the Bash tool gives a call that names none.
 const BASH_DEFAULT_MS: u64 = 120_000;
 
+/// The most time the Bash tool gives a call in the foreground, whatever its `timeout` says.
+const BASH_CAP_MS: u64 = 600_000;
+
 /// The context for a Bash call that pushes on a timeout the pre-push verify outlasts: its own
-/// `timeout`, or the tool's two minutes when it gives none. A call run in the background has no
-/// timeout to outlast.
-pub fn bash_hint(command: &str, timeout: Option<u64>, background: bool) -> Option<String> {
-    let short = timeout.unwrap_or(BASH_DEFAULT_MS) < PUSH_TIME_MS;
+/// `timeout` (at most the tool's cap), or the tool's two minutes when it gives none. A call run
+/// in the background has no timeout to outlast. When the push timeout is past the cap, the
+/// background is the only way, and the hint says so.
+pub fn bash_hint(
+    command: &str,
+    timeout: Option<u64>,
+    background: bool,
+    push_timeout: impl FnOnce() -> u64,
+) -> Option<String> {
     let pushes = super::git_actions(command)
         .iter()
         .any(|action| action.push.is_some());
-    (short && pushes && !background).then(|| {
-        "the pre-push hook runs verify (212-290 s); give the Bash call timeout: 590000, or run_in_background: true and read its output.".to_owned()
+    if background || !pushes {
+        return None;
+    }
+    let needed = push_timeout();
+    let given = timeout.unwrap_or(BASH_DEFAULT_MS).min(BASH_CAP_MS);
+    (given < needed).then(|| {
+        if needed > BASH_CAP_MS {
+            format!(
+                "the pre-push hook runs verify, which can take up to {needed} ms, past the Bash tool's {BASH_CAP_MS} ms cap; run the push with run_in_background: true and read its output."
+            )
+        } else {
+            format!(
+                "the pre-push hook runs verify, which can take up to {needed} ms; give the Bash call timeout: {needed}, or run_in_background: true and read its output."
+            )
+        }
     })
 }
 
 /// The context for a REPL script that pushes with a `.timeout` the pre-push verify outlasts.
-pub fn repl_hint(code: &str) -> Option<String> {
-    let short = |call: &&js::ShellCall| call.timeout.is_some_and(|ms| ms < PUSH_TIME_MS);
-    let pushes = |call: &&js::ShellCall| {
+pub fn repl_hint(code: &str, push_timeout: impl FnOnce() -> u64) -> Option<String> {
+    let pushes = |call: &js::ShellCall| {
         super::git_actions(&call.text)
             .iter()
             .any(|action| action.push.is_some())
     };
-    let call = js::shell_calls(code)
+    let timed: Vec<_> = js::shell_calls(code)
         .into_iter()
-        .find(|call| short(&call) && pushes(&call))?;
+        .filter(|call| call.timeout.is_some() && pushes(call))
+        .collect();
+    if timed.is_empty() {
+        return None;
+    }
+    let needed = push_timeout();
+    let call = timed
+        .into_iter()
+        .find(|call| call.timeout.is_some_and(|ms| ms < needed))?;
     Some(format!(
-        "REPL line {}: the pre-push hook runs verify (212-290 s); give the push .timeout(590000) and read its output file if it moves to the background.",
+        "REPL line {}: the pre-push hook runs verify, which can take up to {needed} ms; give the push .timeout({needed}) and read its output file if it moves to the background.",
         call.line
     ))
 }

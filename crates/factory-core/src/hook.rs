@@ -19,6 +19,10 @@ use shell::Part;
 /// hook runs in, or in front of the command itself.
 pub const ESCAPE: &str = "FACTORY_ALLOW_NPM";
 
+/// The time a `git push` is given unless `[guard] push_timeout_ms` says: the pre-push hook runs
+/// verify, which outlasts the Bash tool's cap on a busy host.
+pub const DEFAULT_PUSH_TIMEOUT_MS: u64 = 900_000;
+
 /// What the pre-tool hook decides about a tool call.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PreTool {
@@ -96,8 +100,9 @@ pub enum PushRef {
 }
 
 /// The pre-tool rules over Claude Code's hook input. `escape` says the escape variable is set
-/// in the hook's own environment.
-pub fn pre_tool(input: &Value, escape: bool) -> PreTool {
+/// in the hook's own environment. `push_timeout` gives the time a `git push` needs (see
+/// [`DEFAULT_PUSH_TIMEOUT_MS`]); it is asked only of a call that pushes.
+pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64) -> PreTool {
     let tool = input.get("tool_name").and_then(Value::as_str);
     let params = input.get("tool_input");
     let text = |key: &str| params?.get(key)?.as_str();
@@ -124,7 +129,10 @@ pub fn pre_tool(input: &Value, escape: bool) -> PreTool {
                 .unwrap_or(false);
             match git_actions(command) {
                 actions if actions.is_empty() => PreTool::Allow,
-                actions => PreTool::Check(actions, guard::bash_hint(command, timeout, background)),
+                actions => PreTool::Check(
+                    actions,
+                    guard::bash_hint(command, timeout, background, push_timeout),
+                ),
             }
         }
         Some("REPL") => {
@@ -134,7 +142,7 @@ pub fn pre_tool(input: &Value, escape: bool) -> PreTool {
             if let Some(reason) = repl_misuse(code).or_else(|| guard::repl_trap(code)) {
                 return PreTool::Block(reason);
             }
-            guard::repl_hint(code).map_or(PreTool::Allow, PreTool::Hint)
+            guard::repl_hint(code, push_timeout).map_or(PreTool::Allow, PreTool::Hint)
         }
         _ => PreTool::Allow,
     }

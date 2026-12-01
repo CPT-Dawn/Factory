@@ -147,17 +147,69 @@ fn pre_tool_adds_the_verify_hint_to_a_push_with_a_short_timeout() {
     assert_eq!(verdict.get("permissionDecision"), None, "{said}");
     let context = verdict["additionalContext"].as_str().unwrap();
     assert!(
-        context.contains("pre-push hook runs verify (212-290 s)")
-            && context.contains(".timeout(590000)"),
+        context.contains("pre-push hook runs verify") && context.contains(".timeout(900000)"),
         "{context}"
     );
+}
+
+/// The context beside a call the hook lets through.
+fn context_of(out: &Run) -> String {
+    let said = answer(out);
+    let verdict = &said["hookSpecificOutput"];
+    assert_eq!(verdict.get("permissionDecision"), None, "{said}");
+    verdict["additionalContext"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn pre_tool_names_the_push_timeout_the_config_gives() {
+    let sandbox = Sandbox::new();
+    config(&sandbox, "[guard]\npush_timeout_ms = 700000\n");
+
+    let context = context_of(&pre_tool(
+        &sandbox,
+        &repl("await $`git push`.timeout(600000)"),
+    ));
+    assert!(context.contains(".timeout(700000)"), "{context}");
+    let out = pre_tool(&sandbox, &repl("await $`git push`.timeout(700000)"));
+    assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{out:?}");
+
+    // A push timeout the Bash tool can give is named as its timeout.
+    config(&sandbox, "[guard]\npush_timeout_ms = 500000\n");
+    let context = context_of(&pre_tool(&sandbox, &bash("git push")));
+    assert!(
+        context.contains("timeout: 500000") && context.contains("run_in_background: true"),
+        "{context}"
+    );
+}
+
+#[test]
+fn a_guard_table_the_hook_cannot_read_keeps_the_default_and_the_guards() {
+    let sandbox = Sandbox::new();
+    for text in [
+        "[guard]\npush_timeout_ms = \"soon\"\n",
+        "[guard]\npush_timeout_ms = 0\n",
+        "[guard]\npush_budget = 5\n",
+    ] {
+        config(&sandbox, text);
+
+        let context = context_of(&pre_tool(
+            &sandbox,
+            &repl("await $`git push`.timeout(1000)"),
+        ));
+        assert!(context.contains(".timeout(900000)"), "{text}: {context}");
+        let said = answer(&pre_tool(&sandbox, &bash("npm install left-pad")));
+        assert_eq!(
+            said["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{text}"
+        );
+    }
 }
 
 #[test]
 fn pre_tool_lets_a_push_given_its_time_through_in_silence() {
     let sandbox = Sandbox::new();
 
-    let out = pre_tool(&sandbox, &repl("await $`git push`.timeout(590000)"));
+    let out = pre_tool(&sandbox, &repl("await $`git push`.timeout(900000)"));
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
@@ -356,14 +408,14 @@ fn leak_config(sandbox: &Sandbox) {
     );
 }
 
-/// A Bash call in `dir`, given the time a push needs, so a push the hook lets through gets no
-/// verify hint beside it.
+/// A Bash call in `dir`, run in the background, so a push the hook lets through gets no verify
+/// hint beside it.
 fn bash_in(dir: &std::path::Path, command: &str) -> Value {
     json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
         "cwd": dir,
-        "tool_input": {"command": command, "timeout": 590000},
+        "tool_input": {"command": command, "run_in_background": true},
     })
 }
 
@@ -468,7 +520,7 @@ fn a_push_to_an_existing_branch_checks_only_what_the_remote_branch_lacks() {
 }
 
 #[test]
-fn a_clean_bash_push_on_the_default_timeout_gets_the_verify_hint() {
+fn a_clean_bash_push_in_the_foreground_gets_the_verify_hint() {
     let sandbox = Sandbox::new();
     leak_config(&sandbox);
     let repo = repo_with_a_remote(&sandbox);
@@ -477,7 +529,7 @@ fn a_clean_bash_push_on_the_default_timeout_gets_the_verify_hint() {
     call["tool_input"]
         .as_object_mut()
         .unwrap()
-        .remove("timeout");
+        .remove("run_in_background");
 
     let out = pre_tool(&sandbox, &call);
 
@@ -486,8 +538,7 @@ fn a_clean_bash_push_on_the_default_timeout_gets_the_verify_hint() {
     assert_eq!(verdict.get("permissionDecision"), None, "{said}");
     let context = verdict["additionalContext"].as_str().unwrap();
     assert!(
-        context.contains("pre-push hook runs verify (212-290 s)")
-            && context.contains("timeout: 590000"),
+        context.contains("900000") && context.contains("run_in_background: true"),
         "{context}"
     );
 }
@@ -502,7 +553,7 @@ fn a_leaking_bash_push_is_refused_with_no_hint_in_the_way() {
     call["tool_input"]
         .as_object_mut()
         .unwrap()
-        .remove("timeout");
+        .remove("run_in_background");
 
     let out = pre_tool(&sandbox, &call);
 
