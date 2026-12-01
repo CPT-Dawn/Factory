@@ -127,8 +127,19 @@ struct Inner {
 /// The chief of staff's session: the one that started the context steward.
 struct Chief {
     pane: String,
+    /// The session registered: the one in its pane when it registered, once herdr reports it.
+    /// Another session in the pane later is not the chief of staff.
+    session: Option<String>,
     /// None until a listing has it.
     lead: Option<Lead>,
+}
+
+impl Chief {
+    /// Whether the agent in its pane now is the session that registered.
+    fn registered(&self, lead: &Lead) -> bool {
+        self.session.is_none()
+            || lead.session.as_ref().map(|session| &session.value) == self.session.as_ref()
+    }
 }
 
 /// The name the context steward gives the chief of staff; no lead can have it.
@@ -341,31 +352,40 @@ impl<H: HerdrApi> Leads<H> {
         self.herdr.prompt(name, text, wait).await
     }
 
-    /// Whether the lead `name`, or the chief of staff as [`CHIEF`], has a wait registered in its
-    /// pane now.
-    pub fn waiting(&self, name: &str) -> bool {
+    /// Whether `target`, what [`Seen::target`] names (a lead's name, or the chief of staff's
+    /// pane), has a wait registered in its pane now.
+    pub fn waiting(&self, target: &str) -> bool {
         let inner = self.lock();
-        let pane = if name == CHIEF {
-            inner.chief.as_ref().map(|chief| &chief.pane)
-        } else {
-            inner.leads.get(name).map(|lead| &lead.pane)
-        };
-        pane.is_some_and(|pane| inner.waits.waiting_on(pane).is_some())
+        let pane = inner
+            .leads
+            .get(target)
+            .map_or(target, |lead| lead.pane.as_str());
+        inner.waits.waiting_on(pane).is_some()
     }
 
     /// Follows the chief of staff in `pane` beside the leads, or none: its status, its session and
-    /// its waits, as [`Leads::seen`] gives them.
-    pub fn set_chief(self: &Arc<Self>, pane: Option<String>) {
+    /// its waits, as [`Leads::seen`] gives them. `session` is the session it registered as, when
+    /// known; otherwise the first one herdr reports in the pane is pinned as it.
+    /// Once the link to herdr is up, it is listed again before this returns, so its pane is
+    /// subscribed to.
+    pub async fn set_chief(self: &Arc<Self>, chief: Option<(String, Option<String>)>) {
         {
             let mut inner = self.lock();
-            if inner.chief.as_ref().map(|chief| &chief.pane) == pane.as_ref() {
+            let now = inner
+                .chief
+                .as_ref()
+                .map(|chief| (chief.pane.clone(), chief.session.clone()));
+            if now == chief {
                 return;
             }
-            inner.chief = pane.map(|pane| Chief { pane, lead: None });
+            inner.chief = chief.map(|(pane, session)| Chief {
+                pane,
+                session,
+                lead: None,
+            });
         }
         self.bump();
-        // Listed again, so its pane is subscribed to.
-        self.relist();
+        Arc::clone(self).refresh().await;
     }
 
     /// Every lead seen since the daemon started, or none while the link to herdr is down.
@@ -375,7 +395,7 @@ impl<H: HerdrApi> Leads<H> {
             return None;
         }
         let chief = inner.chief.as_ref().and_then(|chief| {
-            let lead = chief.lead.as_ref()?;
+            let lead = chief.lead.as_ref().filter(|lead| chief.registered(lead))?;
             Some(Seen {
                 name: CHIEF.to_owned(),
                 target: chief.pane.clone(),
@@ -1323,7 +1343,13 @@ impl<H: HerdrApi> Leads<H> {
         for agent in agents {
             if is_chief(inner.chief.as_ref(), &agent) {
                 chief_listed = true;
-                take_in_chief(inner, agent);
+                if let Some((pane, session)) = take_in_chief(inner, agent)
+                    && let Err(e) = self.store().set_monitor_chief_session(&pane, &session)
+                {
+                    eprintln!(
+                        "factory: monitor: cannot record the chief of staff's session in the database: {e}; a restart pins it again"
+                    );
+                }
                 continue;
             }
             let Some(name) = agent.name.filter(|name| is_lead(name)) else {
@@ -1634,11 +1660,17 @@ fn is_chief(chief: Option<&Chief>, agent: &Agent) -> bool {
         && !agent.name.as_deref().is_some_and(is_lead)
 }
 
-/// Takes the chief of staff's agent from a listing into the picture, as a lead's is taken in.
-fn take_in_chief(inner: &mut Inner, agent: Agent) {
+/// Takes the chief of staff's agent from a listing into the picture, as a lead's is taken in;
+/// returns its pane and session when that session is pinned as the chief of staff's just now.
+fn take_in_chief(inner: &mut Inner, agent: Agent) -> Option<(String, String)> {
     let watched = inner.watched.contains(&agent.pane_id);
-    let Some(chief) = inner.chief.as_mut() else {
-        return;
+    let chief = inner.chief.as_mut()?;
+    let pinned = match (&chief.session, &agent.agent_session) {
+        (None, Some(session)) => {
+            chief.session = Some(session.value.clone());
+            Some((agent.pane_id.clone(), session.value.clone()))
+        }
+        _ => None,
     };
     let listed = agent
         .agent
@@ -1661,6 +1693,7 @@ fn take_in_chief(inner: &mut Inner, agent: Agent) {
         session: agent.agent_session,
         since,
     });
+    pinned
 }
 
 /// The last [`SCREEN_LINES`] lines of a pane's text, after dropping the blank rows at its end.

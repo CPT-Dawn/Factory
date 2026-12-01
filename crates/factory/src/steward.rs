@@ -87,39 +87,45 @@ impl<H: HerdrApi> Steward<H> {
         }
     }
 
-    /// Starts the steward unless it runs, watching the chief of staff in `chief`, its pane, from
-    /// now on; none keeps the one it watched.
+    /// Starts the steward unless it runs, registering the session in the herdr pane `chief` as the
+    /// chief of staff's from now on; none keeps the one registered. Nothing is registered unless
+    /// the steward runs once this returns.
     pub async fn start(self: &Arc<Self>, chief: Option<String>) -> Result<MonitorSwitch, Failure> {
         let _turn = self.turn.lock().await;
-        if let Some(pane) = &chief {
-            self.remember_chief(Some(pane))?;
-        }
         if self.running() {
-            if chief.is_some() {
-                self.leads.set_chief(chief);
+            if let Some(pane) = chief {
+                self.remember_chief(Some(&pane))?;
+                self.leads.set_chief(Some((pane, None))).await;
             }
             return Ok(switched(true, false));
         }
         let policy = config::monitor_policy(&self.paths)?;
-        let chief = lock(&self.store).monitor_chief().map_err(|e| {
+        let kept = lock(&self.store).monitor_chief().map_err(|e| {
             Failure::precondition(format!(
                 "cannot read the chief of staff's pane from the database: {e}; check the disk, then retry"
             ))
         })?;
-        self.leads.set_chief(chief);
         self.leads.check().await?;
         let inotify = Inotify::new().map_err(|e| {
             Failure::precondition(format!(
                 "cannot watch session logs: {e}; raise fs.inotify.max_user_instances, then retry"
             ))
         })?;
+        let chief = match chief {
+            Some(pane) => {
+                self.remember_chief(Some(&pane))?;
+                Some((pane, None))
+            }
+            None => kept,
+        };
         self.remember(true)?;
+        self.leads.set_chief(chief).await;
         let task = tokio::spawn(Arc::clone(self).run(policy, inotify));
         *lock(&self.task) = Some(task.abort_handle());
         Ok(switched(true, true))
     }
 
-    /// Stops the steward; a compaction under way still finishes.
+    /// Stops the steward, forgetting the chief of staff; a compaction under way still finishes.
     pub async fn stop(&self) -> Result<MonitorSwitch, Failure> {
         let _turn = self.turn.lock().await;
         let task = lock(&self.task).take();
@@ -129,9 +135,9 @@ impl<H: HerdrApi> Steward<H> {
             lock(&self.table).clear();
             // A task that ended on its own left the switch on; it goes off here too.
             self.remember(false)?;
-            self.remember_chief(None)?;
-            self.leads.set_chief(None);
         }
+        self.remember_chief(None)?;
+        self.leads.set_chief(None).await;
         Ok(switched(false, was))
     }
 
@@ -560,7 +566,7 @@ impl<H: HerdrApi> Steward<H> {
                     self.save_lead(name, lead);
                 }
                 // Prompts to the leads before took time: a wait registered meanwhile still holds.
-                Step::Ask | Step::Compact if self.leads.waiting(name) => {
+                Step::Ask | Step::Compact if self.leads.waiting(&lead.target) => {
                     lead.waiting = true;
                     lead.idle_since = None;
                 }
@@ -703,7 +709,7 @@ async fn compact<H: HerdrApi>(
         until: vec![AgentStatus::Idle, AgentStatus::Done],
         timeout: COMPACT_TIMEOUT,
     };
-    compaction.outcome = if leads.waiting(&name) {
+    compaction.outcome = if leads.waiting(&compaction.target) {
         Outcome::Waiting
     } else {
         let target = &compaction.target;

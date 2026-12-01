@@ -816,8 +816,8 @@ fn add_lead_column(db: &Connection, column: &str, kind: &str) -> rusqlite::Resul
     Ok(())
 }
 
-/// `monitor.chief`, on a table an earlier build made without it (at this same schema): no chief
-/// of staff watched until a `monitor start` names one.
+/// `monitor.chief` and `monitor.chief_session`, on a table an earlier build made without them (at
+/// this same schema): no chief of staff watched until a `monitor start` names one.
 fn add_monitor_chief_column(db: &Connection) -> rusqlite::Result<()> {
     let present: bool = db.query_row(
         "SELECT COUNT(*) > 0 FROM pragma_table_info('monitor') WHERE name = 'chief'",
@@ -826,6 +826,14 @@ fn add_monitor_chief_column(db: &Connection) -> rusqlite::Result<()> {
     )?;
     if !present {
         db.execute_batch("ALTER TABLE monitor ADD COLUMN chief TEXT;")?;
+    }
+    let present: bool = db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('monitor') WHERE name = 'chief_session'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        db.execute_batch("ALTER TABLE monitor ADD COLUMN chief_session TEXT;")?;
     }
     Ok(())
 }
@@ -990,22 +998,35 @@ impl Store {
         Ok(())
     }
 
-    /// The herdr pane of the chief of staff the context steward watches, if it watches one.
-    pub fn monitor_chief(&self) -> rusqlite::Result<Option<String>> {
-        let chief: Option<Option<String>> = self
+    /// The chief of staff the context steward watches, if it watches one: its herdr pane, and the
+    /// session it was registered as once that is known.
+    pub fn monitor_chief(&self) -> rusqlite::Result<Option<(String, Option<String>)>> {
+        let chief: Option<(Option<String>, Option<String>)> = self
             .db
-            .query_row("SELECT chief FROM monitor WHERE id = 1", [], |row| {
-                row.get(0)
-            })
+            .query_row(
+                "SELECT chief, chief_session FROM monitor WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
             .optional()?;
-        Ok(chief.flatten())
+        Ok(chief.and_then(|(pane, session)| Some((pane?, session))))
     }
 
+    /// Registers the chief of staff in `pane`, its session not known yet, or (none) forgets it.
     pub fn set_monitor_chief(&self, pane: Option<&str>) -> rusqlite::Result<()> {
         self.db.execute(
             "INSERT INTO monitor (id, running, chief) VALUES (1, 0, ?1)
-             ON CONFLICT (id) DO UPDATE SET chief = ?1",
+             ON CONFLICT (id) DO UPDATE SET chief = ?1, chief_session = NULL",
             params![pane],
+        )?;
+        Ok(())
+    }
+
+    /// Pins the chief of staff registered in `pane` to the session `session`.
+    pub fn set_monitor_chief_session(&self, pane: &str, session: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE monitor SET chief_session = ?2 WHERE id = 1 AND chief = ?1",
+            params![pane, session],
         )?;
         Ok(())
     }
