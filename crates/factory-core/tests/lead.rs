@@ -5,6 +5,7 @@ use std::time::Duration;
 use factory_core::exit::Exit;
 use factory_core::lead::{
     AgentStatus, LeadFacts, LeadState, branch, claude_args, lead_name, prompt, slug, spawn_longest,
+    spec_ref,
 };
 use factory_core::wait::{Wait, WaitOn, Waits};
 
@@ -226,4 +227,21 @@ fn each_second_of_pause_adds_five_to_a_spawns_longest_run() {
         spawn_longest(Duration::from_secs(30)) - spawn_longest(Duration::from_secs(2)),
         Duration::from_secs(5 * 28)
     );
+}
+
+#[test]
+fn a_bare_issue_number_is_the_same_spec_as_its_hash_ref() {
+    for (given, spec) in [
+        ("83", "#83"),
+        ("#83", "#83"),
+        (
+            "https://github.com/o/r/issues/83",
+            "https://github.com/o/r/issues/83",
+        ),
+        ("o/r#83", "o/r#83"),
+        ("docs/spec.md", "docs/spec.md"),
+        ("", ""),
+    ] {
+        assert_eq!(spec_ref(given), spec, "{given}");
+    }
 }

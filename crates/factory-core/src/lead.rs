@@ -196,6 +196,17 @@ pub fn branch(slug: &str) -> String {
     format!("factory/{slug}")
 }
 
+/// The spec a lead is told to work, given as `factory lead spawn` took it: a bare issue number
+/// (`83`, the form a shell can't swallow) is the issue ref `#83`; anything else (`#83`, an issue
+/// URL, `owner/repo#83`, a file) is kept as it was given.
+pub fn spec_ref(spec: &str) -> String {
+    if !spec.is_empty() && spec.bytes().all(|b| b.is_ascii_digit()) {
+        format!("#{spec}")
+    } else {
+        spec.to_owned()
+    }
+}
+
 /// What a freshly started lead is told: run `skill` on `spec`, unattended unless `attended`
 /// says a person is at its pane, and leave the final report at `report`.
 pub fn prompt(skill: &str, spec: &str, branch: &str, report: &str, attended: bool) -> String {
