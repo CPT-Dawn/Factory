@@ -153,6 +153,9 @@ pub trait Cleanup: Repo {
     /// git refuses a locked one, one with uncommitted changes, untracked files, a submodule or a
     /// nested repository not ignored.
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError>;
+    /// The names this working tree's HEAD moved from and to on each checkout its reflog keeps,
+    /// newest first: branches mostly, a commit's id where it was detached.
+    fn visited_branches(&self) -> Result<Vec<String>, GitError>;
 }
 
 /// Opens the repository at a directory: how an adapter handed only a directory reaches it.
@@ -1007,6 +1010,21 @@ impl Cleanup for GitRepo {
             .ok_or_else(|| GitError(format!("{} is not UTF-8", dir.display())))?;
         self.done_within(&["worktree", "remove", path], REMOVE_TIMEOUT)
     }
+
+    fn visited_branches(&self) -> Result<Vec<String>, GitError> {
+        let logged = self.git(&["reflog", "show", "--format=%gs", "HEAD", "--"])?;
+        Ok(checkouts_in(&logged))
+    }
+}
+
+/// The names a reflog's `checkout: moving from <from> to <to>` lines name, in order.
+fn checkouts_in(reflog: &str) -> Vec<String> {
+    reflog
+        .lines()
+        .filter_map(|line| line.strip_prefix("checkout: moving from "))
+        .filter_map(|moved| moved.split_once(" to "))
+        .flat_map(|(from, to)| [from.to_owned(), to.to_owned()])
+        .collect()
 }
 
 /// A repository held in memory, for tests of code that reads one.
@@ -1042,6 +1060,8 @@ pub struct FakeRepo {
     /// The branches `origin` has and the commit each is at; none for no `origin`.
     pub origin: Option<Vec<(String, String)>>,
     pub worktrees: Vec<Worktree>,
+    /// What [`Cleanup::visited_branches`] answers.
+    pub visited: Vec<String>,
     /// Whether the working tree has changes to tracked files.
     pub dirty: bool,
     /// The repositories nested in the working tree's ignored folders.
@@ -1144,6 +1164,10 @@ impl Cleanup for FakeRepo {
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
         lock(&self.removed).push(dir.display().to_string());
         Ok(())
+    }
+
+    fn visited_branches(&self) -> Result<Vec<String>, GitError> {
+        Ok(self.visited.clone())
     }
 }
 

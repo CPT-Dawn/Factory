@@ -1,8 +1,14 @@
 //! Closing a finished lead whose branch is merged (#101): its herdr workspace, then its worktree,
-//! then its branch on `origin` and here. The report, the transcript and the stats stay.
+//! then the merged branches of its tickets, then its branch on `origin` and here. The report, the
+//! transcript and the stats stay.
+//!
+//! The branches of its tickets (#111) are those named `factory/<slug>-…` and those its worktree
+//! checked out. A pull request from any of them still open, or one with commits not landed, keeps
+//! the lead whole; a landed one counts as its work, though its own branch has none.
 //!
 //! Each step asks again before it removes, and git is left to refuse a removal of what has
-//! changed since: whatever can't be proven safe is kept, and why goes to the daemon's log.
+//! changed since: whatever can't be proven safe is kept, and why goes to the daemon's log. A lead
+//! not closed at all says why in its `lead-end`, as `kept=workspace`.
 //!
 //! Before it removes a part (workspace, worktree, branch) the daemon keeps that it is about to,
 //! and removes nothing it cannot keep so. A daemon that runs this again after one that stopped
@@ -18,9 +24,10 @@ use factory_adapters::gh::{BranchPulls, Gh};
 use factory_adapters::git::{Cleanup, GitError, GitRepo};
 use factory_adapters::herdr::{Agent, HerdrApi};
 use factory_core::close::{
-    Closed, Evidence, Standing, base_branch, branch_standing, judged_base, merged,
+    BranchPull, Closed, Evidence, Standing, Ticket, base_branch, branch_standing, judged_base,
+    merged, ticket_branches,
 };
-use factory_core::lead::AgentStatus;
+use factory_core::lead::{self, AgentStatus};
 use serde::{Deserialize, Serialize};
 
 /// What a spawn made of a repository, which a finished lead may leave behind.
@@ -42,6 +49,15 @@ pub struct Checkout {
 struct Merged {
     local: String,
     remote: Option<String>,
+    /// The branches of the lead's tickets, each landed, and the commits each was judged at.
+    tickets: Vec<Tips>,
+}
+
+/// A branch of the lead's tickets, and the commits it was judged at, here and on `origin`.
+struct Tips {
+    branch: String,
+    local: Option<String>,
+    remote: Option<String>,
 }
 
 /// A part kept, and why: for the `lead-end` to say.
@@ -60,8 +76,11 @@ pub struct Ended {
     /// listed as closed until it can be: the daemon asks again, and writes a `lead-settled`
     /// when `origin` answers.
     pub pending: bool,
-    /// The part git refused to remove, or that changed since it was judged, and why.
+    /// The part git refused to remove, or that changed since it was judged, and why; the
+    /// workspace, when the lead was judged not to be closed at all.
     pub kept: Option<Kept>,
+    /// The branches of its tickets deleted with it, here and on `origin`.
+    pub tickets: Vec<String>,
 }
 
 /// Keeps, where a restarted daemon finds them, the parts about to have been removed.
@@ -76,6 +95,8 @@ struct Progress {
     seen: Closed,
     keep: Keep,
     kept: Option<Kept>,
+    /// The branches of its tickets this daemon deleted.
+    tickets: Vec<String>,
 }
 
 impl Progress {
@@ -102,6 +123,7 @@ pub async fn close<H: HerdrApi>(
         seen: Closed::default(),
         keep,
         kept: None,
+        tickets: Vec::new(),
     };
     if remove && let Err(kept) = steps(herdr, name, checkout, &mut progress).await {
         eprintln!(
@@ -119,6 +141,7 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         intended,
         seen,
         ref kept,
+        ref tickets,
         ..
     } = *progress;
     let mut closed = seen;
@@ -153,6 +176,7 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         closed,
         pending,
         kept: kept.clone(),
+        tickets: tickets.clone(),
     }
 }
 
@@ -286,8 +310,24 @@ async fn steps<H: HerdrApi>(
     progress: &mut Progress,
 ) -> Result<(), String> {
     let judged = {
-        let checkout = checkout.clone();
-        blocking(move || judge(&GitRepo::at(&checkout.repo), &Gh, &checkout)).await?
+        let (checkout, slug) = (checkout.clone(), lead::slug(name).to_owned());
+        let worktree = GitRepo::at(&checkout.worktree);
+        let judging = blocking(move || {
+            judge(
+                &GitRepo::at(&checkout.repo),
+                &worktree,
+                &Gh,
+                &checkout,
+                &slug,
+            )
+        });
+        // Not closed at all: the end says why, for whoever reads it to settle.
+        judging.await.inspect_err(|why| {
+            progress.kept = Some(Kept {
+                part: "workspace",
+                why: why.clone(),
+            });
+        })?
     };
     close_workspace(herdr, name, checkout, progress).await?;
     let checkout = checkout.clone();
@@ -317,18 +357,23 @@ async fn blocking<T: Send + 'static>(
         .map_err(|e| e.to_string())?
 }
 
-/// Whether the lead's branch is merged into its base, and the commits that says it of.
+/// Whether the lead's branch, and every branch of its tickets, is merged into its base, and the
+/// commits that says it of. `worktree` is the lead's, whose checkouts name branches of its
+/// tickets as `slug`'s ticket prefix does; a branch another worktree has checked out is that one's.
 fn judge(
     repo: &impl Cleanup,
+    worktree: &impl Cleanup,
     gh: &impl BranchPulls,
     checkout: &Checkout,
+    slug: &str,
 ) -> Result<Merged, String> {
     let said = |e: GitError| e.to_string();
     let local = repo
         .commit(&format!("refs/heads/{}", checkout.branch))
         .map_err(said)?;
+    let origin = repo.has_origin().map_err(said)?;
     let (mut remote, mut pulls) = (None, Vec::new());
-    if repo.has_origin().map_err(said)? {
+    if origin {
         // A base `origin` lacks, or can't send now, leaves the refs here to judge by.
         if let Err(e) = repo.fetch(base_branch(judged_base(&checkout.branch, &checkout.base))) {
             eprintln!("factory: {e}");
@@ -344,6 +389,16 @@ fn judge(
             .branch_pulls(&checkout.branch, &checkout.repo)
             .map_err(|e| format!("cannot list its pull requests: {e}"))?;
     }
+    let found = tickets_of(repo, worktree, gh, checkout, slug, origin)?;
+    let tickets: Vec<Ticket> = found
+        .iter()
+        .map(|(tips, pulls)| Ticket {
+            branch: &tips.branch,
+            local: tips.local.as_deref(),
+            remote: tips.remote.as_deref(),
+            pulls,
+        })
+        .collect();
     let evidence = Evidence {
         branch: &checkout.branch,
         base: &checkout.base,
@@ -351,13 +406,87 @@ fn judge(
         local: local.as_deref(),
         remote: remote.as_deref(),
         pulls: &pulls,
+        tickets: &tickets,
     };
     merged(&evidence, |rev, commit| {
         repo.holds(rev, commit).unwrap_or(false)
     })
     .map_err(|kept| kept.to_string())?;
     let local = local.ok_or("its branch is gone")?;
-    Ok(Merged { local, remote })
+    let tickets = found.into_iter().map(|(tips, _)| tips).collect();
+    Ok(Merged {
+        local,
+        remote,
+        tickets,
+    })
+}
+
+/// The branches of the lead's tickets that are still somewhere, with their pull requests: those
+/// named for them, here and on `origin`, and those its worktree checked out, less any another
+/// worktree has checked out.
+fn tickets_of(
+    repo: &impl Cleanup,
+    worktree: &impl Cleanup,
+    gh: &impl BranchPulls,
+    checkout: &Checkout,
+    slug: &str,
+    origin: bool,
+) -> Result<Vec<(Tips, Vec<BranchPull>)>, String> {
+    let said = |e: GitError| e.to_string();
+    let prefix = lead::ticket_prefix(slug);
+    let mut named = repo.branches_starting(&prefix).map_err(said)?;
+    if origin {
+        named.extend(repo.remote_branches_starting(&prefix).map_err(said)?);
+    }
+    // A worktree removed by an earlier daemon has no checkouts left to tell.
+    let visited = if checkout.worktree.is_dir() {
+        worktree.visited_branches().map_err(said)?
+    } else {
+        Vec::new()
+    };
+    let here = resolved(&checkout.worktree);
+    let elsewhere: Vec<String> = repo
+        .worktrees()
+        .map_err(said)?
+        .into_iter()
+        .filter(|other| other.path != here)
+        .filter_map(|other| other.branch)
+        .collect();
+    let mut found = Vec::new();
+    for branch in ticket_branches(&checkout.branch, &checkout.base, &named, &visited) {
+        if elsewhere.contains(&branch) {
+            continue;
+        }
+        let local = repo.commit(&format!("refs/heads/{branch}")).map_err(said)?;
+        let remote = if origin {
+            repo.remote_commit(&branch).map_err(said)?
+        } else {
+            None
+        };
+        if local.is_none() && remote.is_none() {
+            continue;
+        }
+        if remote.is_some()
+            && let Err(e) = repo.fetch(&branch)
+        {
+            eprintln!("factory: {e}");
+        }
+        let pulls = if origin {
+            gh.branch_pulls(&branch, &checkout.repo)
+                .map_err(|e| format!("cannot list the pull requests of {branch}: {e}"))?
+        } else {
+            Vec::new()
+        };
+        found.push((
+            Tips {
+                branch,
+                local,
+                remote,
+            },
+            pulls,
+        ));
+    }
+    Ok(found)
 }
 
 /// Closes the workspace the spawn opened, if it is still on the lead's worktree, unless an agent
@@ -499,6 +628,12 @@ fn tidy(
         }
         progress.seen.worktree = true;
     }
+    for ticket in &judged.tickets {
+        match drop_ticket(repo, ticket) {
+            Ok(()) => progress.tickets.push(ticket.branch.clone()),
+            Err(why) => eprintln!("factory: kept {}: {why}", ticket.branch),
+        }
+    }
     let name = format!("refs/heads/{}", checkout.branch);
     if repo.commit(&name).map_err(said)?.as_ref() != Some(&judged.local) {
         return Err("its branch moved while it was being closed".to_owned());
@@ -558,6 +693,51 @@ fn tidy(
         repo.forget_branch(&checkout.branch);
     }
     progress.seen.branch = true;
+    Ok(())
+}
+
+/// Deletes a landed branch of the lead's tickets on `origin`, then here, each only while it is
+/// where it was judged; one a worktree has checked out stays here.
+fn drop_ticket(repo: &impl Cleanup, ticket: &Tips) -> Result<(), String> {
+    let said = |e: GitError| e.to_string();
+    let branch = ticket.branch.as_str();
+    if let Some(judged) = &ticket.remote {
+        match repo.remote_commit(branch).map_err(said)? {
+            Some(now) if now == *judged => {
+                repo.delete_remote_branch(branch, judged).map_err(said)?;
+            }
+            Some(_) => return Err("it moved on origin while it was being closed".to_owned()),
+            None => {}
+        }
+    }
+    let Some(local) = &ticket.local else {
+        return Ok(());
+    };
+    let checked_out = || -> Result<bool, GitError> {
+        Ok(repo
+            .worktrees()?
+            .iter()
+            .any(|on| on.branch.as_deref() == Some(branch)))
+    };
+    if !repo
+        .delete_branch(branch, local, &mut || checked_out())
+        .map_err(said)?
+    {
+        return Err("a worktree has it checked out".to_owned());
+    }
+    // One checked out between that look and the commit is on a branch that is gone: put back.
+    if !matches!(checked_out(), Ok(false)) {
+        let put_back = match repo.restore_branch(branch, local) {
+            Ok(()) => format!("put back at {local}"),
+            Err(e) => format!("not put back: {e}"),
+        };
+        return Err(format!(
+            "a worktree checked it out as it was deleted; {put_back}"
+        ));
+    }
+    if repo.forget_tip(branch, local).is_ok() {
+        repo.forget_branch(branch);
+    }
     Ok(())
 }
 
