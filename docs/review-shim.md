@@ -31,8 +31,12 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
 - A label that names no round (`t1`, `retro-lab-light2`, `t1-r5-light-2`, a zero-padded `t1-r02`, an empty
   prefix `-r1`) is refused unless the review is
   `--standalone`, a review outside a ticket such as a retro's; `--standalone` with a `-rN` label is refused.
-- `--escalation` needs an `escalation` event naming the prefix in this repo's ledger, which the lead logs when it
-  re-dispatches the ticket: `factory log escalation repo=<repo> prefix=<prefix>`. Without one it is refused.
+- A round past 2 needs an `escalation` event naming the prefix in this repo's ledger. `--escalation` on round 3,
+  round 4 or the light review after round 4 logs that event itself (`repo`, `prefix`, `ticket`, `label`) as
+  the reviewer starts, once a backend has passed its preflight, so a round refused or with no backend to run it
+  logs nothing. When the ledger holds one by then, the lead's (`factory log escalation repo=<repo>
+  prefix=<prefix> …`), it logs no second one: the daemon checks and appends under one lock. `--escalation` on round 2's light review, and round 4's light
+  review with no event and no `--escalation`, are refused.
 - A new round 1, or a standalone review, of work a prefix has reviewed to its cap (its round 2 with no
   escalation, its round 4, or its light review) is refused, with a line saying to file a follow-up issue for
   what is still open. The same work is the same head, or the same tree reviewed from the same base commit,

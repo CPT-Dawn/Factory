@@ -153,6 +153,16 @@ pub trait Cleanup: Repo {
     /// git refuses a locked one, one with uncommitted changes, untracked files, a submodule or a
     /// nested repository not ignored.
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError>;
+    /// The names this working tree's HEAD moved from and to on each checkout its reflog keeps,
+    /// newest first: branches mostly, a commit's id where it was detached.
+    fn visited_branches(&self) -> Result<Vec<String>, GitError>;
+    /// Notes, for as long as it is to be deleted, that `ticket` at `commit` is a branch of the
+    /// tickets of the lead on `lead`.
+    fn note_ticket(&self, lead: &str, ticket: &str, commit: &str) -> Result<(), GitError>;
+    /// The branches noted as the tickets of the lead on `lead`.
+    fn noted_tickets(&self, lead: &str) -> Result<Vec<String>, GitError>;
+    /// Drops the note of `ticket` as a branch of the lead on `lead`'s tickets.
+    fn forget_ticket(&self, lead: &str, ticket: &str);
 }
 
 /// Opens the repository at a directory: how an adapter handed only a directory reaches it.
@@ -1030,6 +1040,50 @@ impl Cleanup for GitRepo {
             .ok_or_else(|| GitError(format!("{} is not UTF-8", dir.display())))?;
         self.done_within(&["worktree", "remove", path], REMOVE_TIMEOUT)
     }
+
+    fn visited_branches(&self) -> Result<Vec<String>, GitError> {
+        let logged = self.git(&["reflog", "show", "--format=%gs", "HEAD", "--"])?;
+        Ok(checkouts_in(&logged))
+    }
+
+    fn note_ticket(&self, lead: &str, ticket: &str, commit: &str) -> Result<(), GitError> {
+        let name = format!("{}{ticket}", ticket_notes(lead));
+        self.git(&["update-ref", &name, commit]).map(drop)
+    }
+
+    fn noted_tickets(&self, lead: &str) -> Result<Vec<String>, GitError> {
+        let notes = ticket_notes(lead);
+        let listed = self.git(&["for-each-ref", "--format=%(refname)", &notes])?;
+        Ok(listed
+            .lines()
+            .filter_map(|name| name.strip_prefix(&notes))
+            .map(str::to_owned)
+            .collect())
+    }
+
+    fn forget_ticket(&self, lead: &str, ticket: &str) {
+        // One left behind names a branch gone, which a later look passes over.
+        let _ = self.git(&[
+            "update-ref",
+            "-d",
+            &format!("{}{ticket}", ticket_notes(lead)),
+        ]);
+    }
+}
+
+/// Where the notes of the branches of the tickets of the lead on `lead` are kept.
+fn ticket_notes(lead: &str) -> String {
+    format!("refs/factory/tickets/{lead}/")
+}
+
+/// The names a reflog's `checkout: moving from <from> to <to>` lines name, in order.
+fn checkouts_in(reflog: &str) -> Vec<String> {
+    reflog
+        .lines()
+        .filter_map(|line| line.strip_prefix("checkout: moving from "))
+        .filter_map(|moved| moved.split_once(" to "))
+        .flat_map(|(from, to)| [from.to_owned(), to.to_owned()])
+        .collect()
 }
 
 /// A repository held in memory, for tests of code that reads one.
@@ -1065,6 +1119,10 @@ pub struct FakeRepo {
     /// The branches `origin` has and the commit each is at; none for no `origin`.
     pub origin: Option<Vec<(String, String)>>,
     pub worktrees: Vec<Worktree>,
+    /// What [`Cleanup::visited_branches`] answers.
+    pub visited: Vec<String>,
+    /// The tickets noted, as (lead, ticket).
+    pub noted: Arc<Mutex<Vec<(String, String)>>>,
     /// Whether the working tree has changes to tracked files.
     pub dirty: bool,
     /// The repositories nested in the working tree's ignored folders.
@@ -1167,6 +1225,27 @@ impl Cleanup for FakeRepo {
     fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
         lock(&self.removed).push(dir.display().to_string());
         Ok(())
+    }
+
+    fn visited_branches(&self) -> Result<Vec<String>, GitError> {
+        Ok(self.visited.clone())
+    }
+
+    fn note_ticket(&self, lead: &str, ticket: &str, _commit: &str) -> Result<(), GitError> {
+        lock(&self.noted).push((lead.to_owned(), ticket.to_owned()));
+        Ok(())
+    }
+
+    fn noted_tickets(&self, lead: &str) -> Result<Vec<String>, GitError> {
+        Ok(lock(&self.noted)
+            .iter()
+            .filter(|(of, _)| of == lead)
+            .map(|(_, ticket)| ticket.clone())
+            .collect())
+    }
+
+    fn forget_ticket(&self, lead: &str, ticket: &str) {
+        lock(&self.noted).retain(|(of, noted)| !(of == lead && noted == ticket));
     }
 }
 

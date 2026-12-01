@@ -46,7 +46,8 @@ pub const WAIT_LEASE: &str = "wait.lease";
 /// in, [`NotifyResult`] out. When the wait ends, the daemon posts one line into the session
 /// the params address; a refusal with exit 3 when event delivery is switched off.
 pub const WAIT_NOTIFY: &str = "wait.notify";
-/// Starts the context steward unless it runs: no params, [`MonitorSwitch`] out.
+/// Starts the context steward unless it runs, and watches the caller's session as the chief of
+/// staff's: [`MonitorStartParams`] in, [`MonitorSwitch`] out.
 pub const MONITOR_START: &str = "monitor.start";
 /// Stops the context steward if it runs: no params, [`MonitorSwitch`] out.
 pub const MONITOR_STOP: &str = "monitor.stop";
@@ -133,14 +134,21 @@ pub struct LogParams {
     #[serde(rename = "type")]
     pub kind: String,
     pub fields: Fields,
+    /// The fields that make the event a repeat: when the ledger holds an event of its type
+    /// with the same values of these, none is appended. Empty appends always.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub once_by: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LogResult {
     /// The ledger's path, lossily UTF-8 so any path can be answered.
     pub ledger: String,
-    /// The line as it landed.
+    /// The line as it landed, or for an event logged once that was there already, that line.
     pub event: Fields,
+    /// The event was there already, so none was appended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -602,6 +610,19 @@ pub struct WaitCiResult {
     pub exit: u8,
 }
 
+/// Who starts the context steward.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct MonitorStartParams {
+    /// The herdr pane the caller runs in: the chief of staff's, whose context the steward
+    /// watches beside the leads'. None outside herdr, which keeps the one it watched.
+    #[serde(default)]
+    pub pane: Option<String>,
+    /// The caller's Claude Code session, which pins the registration to it: another session in
+    /// the pane later is not the chief of staff. None when the caller isn't Claude Code.
+    #[serde(default)]
+    pub session: Option<String>,
+}
+
 /// What a start or stop of the context steward did.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MonitorSwitch {
@@ -621,7 +642,11 @@ pub struct MonitorStatus {
 /// One lead's context, and its subagents'.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LeadContext {
+    /// The lead's name, or `chief` for the chief of staff.
     pub lead: String,
+    /// Whether this is the chief of staff's session, which started the steward, not a lead's.
+    #[serde(default)]
+    pub chief: bool,
     /// The Claude Code session herdr reports for it.
     pub session: Option<String>,
     /// The session log the context is read from, once it is found.

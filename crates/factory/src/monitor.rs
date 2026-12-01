@@ -6,14 +6,33 @@ use serde_json::{Value, json};
 use crate::client;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
-use crate::protocol::{MONITOR_START, MONITOR_STATUS, MONITOR_STOP, MonitorStatus, MonitorSwitch};
+use crate::protocol::{
+    MONITOR_START, MONITOR_STATUS, MONITOR_STOP, MonitorStartParams, MonitorStatus, MonitorSwitch,
+};
 
+/// Starts the steward, which watches the caller's session too, as the chief of staff's.
 pub fn start() -> Result<Done, Failure> {
-    switch(MONITOR_START, "monitor started", "monitor already running")
+    let params = MonitorStartParams {
+        pane: client::waiter(),
+        session: std::env::var("CLAUDE_CODE_SESSION_ID")
+            .ok()
+            .filter(|session| !session.is_empty()),
+    };
+    switch(
+        MONITOR_START,
+        &params,
+        "monitor started",
+        "monitor already running",
+    )
 }
 
 pub fn stop() -> Result<Done, Failure> {
-    switch(MONITOR_STOP, "monitor stopped", "monitor was not running")
+    switch(
+        MONITOR_STOP,
+        &json!({}),
+        "monitor stopped",
+        "monitor was not running",
+    )
 }
 
 pub fn status() -> Result<Done, Failure> {
@@ -23,9 +42,14 @@ pub fn status() -> Result<Done, Failure> {
     Ok(Done::new(line(&status), json))
 }
 
-fn switch(method: &str, changed: &str, unchanged: &str) -> Result<Done, Failure> {
+fn switch(
+    method: &str,
+    params: &impl serde::Serialize,
+    changed: &str,
+    unchanged: &str,
+) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    let switch: MonitorSwitch = client::call(&paths, method, &json!({}))?;
+    let switch: MonitorSwitch = client::call(&paths, method, params)?;
     let json = serde_json::to_value(&switch).unwrap_or(Value::Null);
     Ok(Done::new(
         if switch.changed { changed } else { unchanged },
@@ -33,15 +57,22 @@ fn switch(method: &str, changed: &str, unchanged: &str) -> Result<Done, Failure>
     ))
 }
 
-/// `monitor off`, or how many leads and subagents it watches and the one with the most context.
+/// `monitor off`, or whether it watches the chief of staff, how many leads and subagents, and
+/// the one with the most context.
 fn line(status: &MonitorStatus) -> String {
     if !status.running {
         return "monitor off".to_owned();
     }
     let subagents: usize = status.leads.iter().map(|lead| lead.subagents.len()).sum();
+    let leads = status.leads.iter().filter(|lead| !lead.chief).count();
+    let chief = if status.leads.iter().any(|lead| lead.chief) {
+        "chief of staff, "
+    } else {
+        ""
+    };
     let mut line = format!(
-        "monitor on: {}, {}",
-        count(status.leads.len(), "lead"),
+        "monitor on: {chief}{}, {}",
+        count(leads, "lead"),
         count(subagents, "subagent")
     );
     let sessions = status.leads.iter().flat_map(|lead| {

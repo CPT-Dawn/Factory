@@ -196,6 +196,11 @@ pub fn branch(slug: &str) -> String {
     format!("factory/{slug}")
 }
 
+/// What the name of each branch of a lead's tickets starts with: `factory/<slug>-`.
+pub fn ticket_prefix(slug: &str) -> String {
+    format!("{}-", branch(slug))
+}
+
 /// The spec a lead is told to work, given as `factory lead spawn` took it: a bare issue number
 /// (`83`, the form a shell can't swallow) is the issue ref `#83`; anything else (`#83`, an issue
 /// URL, `owner/repo#83`, a file) is kept as it was given.
@@ -246,9 +251,18 @@ pub fn spec_of(branch: &str) -> Option<u64> {
     spec_number(digits)
 }
 
-/// What a freshly started lead is told: run `skill` on `spec`, unattended unless `attended`
-/// says a person is at its pane, and leave the final report at `report`.
-pub fn prompt(skill: &str, spec: &str, branch: &str, report: &str, attended: bool) -> String {
+/// What a freshly started lead `slug` is told: run `skill` on `spec`, name its tickets'
+/// branches for it, so that its close finds them, work unattended unless `attended` says a person
+/// is at its pane, and leave the final report at `report`.
+pub fn prompt(
+    skill: &str,
+    spec: &str,
+    slug: &str,
+    branch: &str,
+    report: &str,
+    attended: bool,
+) -> String {
+    let tickets = ticket_prefix(slug);
     let unattended = if attended {
         ""
     } else {
@@ -257,6 +271,7 @@ pub fn prompt(skill: &str, spec: &str, branch: &str, report: &str, attended: boo
     };
     format!(
         "/{skill} {spec}. Integration branch: {branch}, already checked out here. \
+         Name each ticket's branch {tickets}t<its issue number>, such as {tickets}t12. \
          {unattended}When everything is finished, run devlab release (a finished lead must not \
          hold a stack slot or a phone), then write your final report to {report}."
     )

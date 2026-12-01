@@ -209,6 +209,7 @@ impl Store {
         add_main_unfinished_column(&migration).map_err(cannot)?;
         add_lead_column(&migration, "checkout", "TEXT").map_err(cannot)?;
         add_lead_column(&migration, "closing", "TEXT").map_err(cannot)?;
+        add_monitor_chief_column(&migration).map_err(cannot)?;
         move_pending_runs(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
@@ -815,6 +816,28 @@ fn add_lead_column(db: &Connection, column: &str, kind: &str) -> rusqlite::Resul
     Ok(())
 }
 
+/// `monitor.chief` and `monitor.chief_session`, on a table an earlier build made without them (at
+/// this same schema): no chief of staff watched until a `monitor start` names one.
+fn add_monitor_chief_column(db: &Connection) -> rusqlite::Result<()> {
+    let present: bool = db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('monitor') WHERE name = 'chief'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        db.execute_batch("ALTER TABLE monitor ADD COLUMN chief TEXT;")?;
+    }
+    let present: bool = db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('monitor') WHERE name = 'chief_session'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        db.execute_batch("ALTER TABLE monitor ADD COLUMN chief_session TEXT;")?;
+    }
+    Ok(())
+}
+
 /// `ci_main.unfinished`, on a table an earlier build made without it (at this same schema): 0
 /// until the next read of main says otherwise.
 fn add_main_unfinished_column(db: &Connection) -> rusqlite::Result<()> {
@@ -971,6 +994,52 @@ impl Store {
             "INSERT INTO monitor (id, running) VALUES (1, ?1)
              ON CONFLICT (id) DO UPDATE SET running = ?1",
             params![running],
+        )?;
+        Ok(())
+    }
+
+    /// The chief of staff the context steward watches, if it watches one: its herdr pane, and the
+    /// session it was registered as once that is known.
+    pub fn monitor_chief(&self) -> rusqlite::Result<Option<(String, Option<String>)>> {
+        let chief: Option<(Option<String>, Option<String>)> = self
+            .db
+            .query_row(
+                "SELECT chief, chief_session FROM monitor WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        Ok(chief.and_then(|(pane, session)| Some((pane?, session))))
+    }
+
+    /// Registers the chief of staff in `pane` as `session`, when known, or (none) forgets it.
+    pub fn set_monitor_chief(
+        &self,
+        pane: Option<&str>,
+        session: Option<&str>,
+    ) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 0, ?1, ?2)
+             ON CONFLICT (id) DO UPDATE SET chief = ?1, chief_session = ?2",
+            params![pane, session],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the chief of staff registered in `pane`, if it is still the one registered.
+    pub fn forget_monitor_chief(&self, pane: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE monitor SET chief = NULL, chief_session = NULL WHERE id = 1 AND chief = ?1",
+            params![pane],
+        )?;
+        Ok(())
+    }
+
+    /// Pins the chief of staff registered in `pane` to the session `session`.
+    pub fn set_monitor_chief_session(&self, pane: &str, session: &str) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE monitor SET chief_session = ?2 WHERE id = 1 AND chief = ?1",
+            params![pane, session],
         )?;
         Ok(())
     }
