@@ -411,18 +411,31 @@ pub struct SpawnParams {
     pub retry_pause_ms: u64,
     /// The Claude Code session that asked, for the ledger.
     pub session: Option<String>,
-    /// The lead's integration branch; none for `factory/<slug>`.
+    /// The spec branch an implement-spec lead works on; none for a lead on `factory/<slug>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    /// The spec the lead works on its spec branch: no second lead may run on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spec_number: Option<u64>,
+    pub spec_lead: Option<SpecLead>,
+}
+
+/// What the CLI found of the spec branch a lead is to work on.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SpecLead {
+    /// The spec's issue number: no second lead may run on it.
+    pub number: u64,
+    /// The lead's integration branch, `spec/<n>-<slug>`.
+    pub branch: String,
     /// The worktree that already has the branch checked out, to open rather than cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree: Option<String>,
     /// Why the spawn can't go on, said once no lead running on the spec is to be named instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refused: Option<String>,
+    pub refused: Option<Refusal>,
+}
+
+/// A refusal the CLI found and the daemon says: its exit code and its line.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Refusal {
+    pub exit: u8,
+    pub message: String,
 }
 
 /// The lead a spawn started, as the night page takes it.

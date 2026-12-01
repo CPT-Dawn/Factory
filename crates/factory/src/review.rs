@@ -33,13 +33,13 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use factory_adapters::gh::{Gh, Issues};
-use factory_adapters::git::{GitError, GitRepo, Repo};
+use factory_adapters::git::{Cleanup, GitError, GitRepo, Repo};
 use factory_adapters::reviewer::{Agy, Claude, Codex, Job, Reviewer, ReviewerError, home_of};
 use factory_core::exit::Exit;
 use factory_core::quota::{Reset, WhenBusy};
 use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
-    Verdict,
+    Tie, Verdict,
 };
 use factory_core::tier::{self, Tier};
 use factory_core::timestamp::Timestamp;
@@ -880,6 +880,17 @@ fn follow_up(args: &Args) -> Result<Option<(String, String)>, Failure> {
     Ok(Some((issue, url)))
 }
 
+/// A review the event ledger holds, as `held` reads it.
+struct Logged {
+    label: String,
+    base: String,
+    base_commit: String,
+    head: String,
+    branch: String,
+    /// The path of its report.
+    report: String,
+}
+
 /// An issue a past review was for: a ref gh can view, or the text of the spec file an older
 /// event saved a fetched issue to.
 #[derive(Clone, PartialEq)]
@@ -918,7 +929,7 @@ fn escalated(label: &str, paths: &Paths, repo: &str, prefix: &str) -> Result<(),
 /// reviewed to its cap. The same work is the same head, or the same tree reviewed from the
 /// same base commit (a commit that changes nothing).
 fn held(
-    repo: &impl Repo,
+    repo: &impl Cleanup,
     args: &Args,
     name: &str,
     events: &Path,
@@ -946,7 +957,7 @@ fn held(
         Value::Number(n) => Some(n.to_string()),
         _ => None,
     };
-    let mut reviews: Vec<(String, String, String, String)> = Vec::new();
+    let mut reviews: Vec<Logged> = Vec::new();
     // The issues each review was for: its spec's, its follow-up's, and the spec it saved (an
     // event older than `spec_issue` names only the file a fetched issue was saved to).
     let mut issues: Vec<[String; 3]> = Vec::new();
@@ -965,7 +976,14 @@ fn held(
                 {
                     let base = field(&event, "base").unwrap_or_default();
                     let base_commit = field(&event, "base_commit").unwrap_or_default();
-                    reviews.push((label, base, base_commit, head));
+                    reviews.push(Logged {
+                        label,
+                        base,
+                        base_commit,
+                        head,
+                        branch: field(&event, "branch").unwrap_or_default(),
+                        report: field(&event, "report").unwrap_or_default(),
+                    });
                     let [spec_issue, follow_up, spec] = ["spec_issue", "follow_up", "spec"]
                         .map(|key| field(&event, key).unwrap_or_default());
                     // The saved spec stands in for the issue only where the event names none.
@@ -985,11 +1003,12 @@ fn held(
         repo: name,
         reviews: reviews
             .iter()
-            .map(|(label, base, base_commit, head)| Past {
-                label,
-                base,
-                base_commit,
-                head,
+            .map(|logged| Past {
+                label: &logged.label,
+                base: &logged.base,
+                base_commit: &logged.base_commit,
+                head: &logged.head,
+                branch: &logged.branch,
             })
             .collect(),
         escalated: escalated.iter().map(String::as_str).collect(),
@@ -1050,6 +1069,68 @@ fn held(
     let escalate = review::hold(&args.label, &args.asked(), &history, |past| same(past))
         .map_err(refused)?
         .map(str::to_owned);
+    if args.standalone {
+        // The report given is a past review's when the ledger names its path, or when it reads
+        // the same as that review's report (a copy under another name), a capped prefix's
+        // before any other; else its file name names its label.
+        let previous = args.previous.as_ref().and_then(|given| {
+            let path = given.display().to_string();
+            let text = fs::read(given).ok().filter(|text| !text.is_empty());
+            let found: Vec<&str> = reviews
+                .iter()
+                .rev()
+                .filter(|logged| {
+                    !logged.report.is_empty()
+                        && (logged.report == path
+                            || text.is_some() && fs::read(&logged.report).ok() == text)
+                })
+                .map(|logged| logged.label.as_str())
+                .collect();
+            let capped = |label: &str| Place::of(label).prefix().is_some_and(|p| history.capped(p));
+            found
+                .iter()
+                .find(|label| capped(label))
+                .or(found.first())
+                .map(|label| (*label).to_owned())
+                .or_else(|| {
+                    given
+                        .file_stem()
+                        .map(|stem| stem.to_string_lossy().into_owned())
+                })
+        });
+        let branch = repo.branch().map_err(git_failed)?;
+        let holds = |rev: &str, commit: &str| {
+            repo.holds(rev, commit).map_err(|e| {
+                lost.set(true);
+                e.to_string()
+            })
+        };
+        // Tied work runs on from what the capped review reviewed: from its head or a commit of
+        // the branch it ran on that holds it; on that branch, whatever it holds now (an amend
+        // drops the head); or on a branch that holds its head when the base does not.
+        let tied = |past: &Past<'_>| -> Result<Option<Tie>, String> {
+            // The base's own branch is where the work goes, not the work.
+            let on_branch = !branch.is_empty() && branch == past.branch && past.branch != args.base;
+            // A head git no longer has (a rewrite, then a prune) leaves only the branch's name.
+            let Some(past_head) = lookup(repo.commit(past.head))? else {
+                return Ok(on_branch.then_some(Tie::Branch));
+            };
+            let Some(base) = &base else {
+                return Ok((on_branch || holds("HEAD", &past_head)?).then_some(Tie::Branch));
+            };
+            let later =
+                !past.branch.is_empty() && holds(base, &past_head)? && holds(past.branch, base)?;
+            if *base == past_head || later {
+                return Ok(Some(Tie::Base));
+            }
+            if on_branch {
+                return Ok(Some(Tie::Branch));
+            }
+            Ok((!holds(base, &past_head)? && holds("HEAD", &past_head)?).then_some(Tie::Branch))
+        };
+        review::hold_standalone(&args.label, previous.as_deref(), &history, tied)
+            .map_err(refused)?;
+    }
     // A follow-up is a new issue: never the ticket a capped prefix reviewed this work for.
     let Some((followed, url)) = follow_up else {
         return Ok(escalate);

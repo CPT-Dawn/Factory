@@ -180,6 +180,8 @@ pub struct Past<'a> {
     pub base_commit: &'a str,
     /// The head it reviewed, as the event has it (short).
     pub head: &'a str,
+    /// The branch it ran on, empty when detached or in an event older than the field.
+    pub branch: &'a str,
 }
 
 /// What the event ledger says about one repo's reviews: those that ran, and the prefixes a
@@ -267,6 +269,71 @@ pub fn hold<'l>(
         }
     }
     Ok(None)
+}
+
+/// How a standalone review's work runs on from a past review's, other than being that work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tie {
+    /// Its base is the head the past review reviewed, or a commit of the branch it ran on that
+    /// holds that head.
+    Base,
+    /// Its branch is the one the past review ran on, or holds the head it reviewed, which its
+    /// base does not.
+    Branch,
+}
+
+/// Holds a standalone review outside every capped prefix's rounds: past `hold`'s check of the
+/// same work, it may not continue a capped prefix's report (`previous`, the label of the
+/// report it was given), nor review from or on top of work the prefix reviewed (`tied`, asked
+/// only of a capped prefix's reviews). A standalone review of work no prefix reviewed runs.
+pub fn hold_standalone(
+    label: &str,
+    previous: Option<&str>,
+    history: &History<'_>,
+    tied: impl Fn(&Past<'_>) -> Result<Option<Tie>, String>,
+) -> Result<(), String> {
+    let refuse = |prefix: &str, how: String| {
+        let tail = if history.escalated.contains(&prefix) {
+            "report what is still open as open in your final report".to_owned()
+        } else {
+            format!(
+                "a standalone review is no round of {prefix}'s; rounds {} and {ESCALATION_CAP} need an escalation event for {prefix} in the ledger (factory log escalation repo={} prefix={prefix}) and --escalation, and without one, report what is still open as open in your final report",
+                CAP + 1,
+                history.repo
+            )
+        };
+        Err(format!(
+            "{label}: {how}, and {prefix} has used its review cap: {tail}"
+        ))
+    };
+    if let Some(previous) = previous
+        && let Some(prefix) = Place::of(previous).prefix()
+        && history.capped(prefix)
+    {
+        return refuse(prefix, format!("its previous report is {previous}'s"));
+    }
+    // The latest review first: the work a tie runs on from is most likely its.
+    for past in history.reviews.iter().rev() {
+        let Some(prefix) = Place::of(past.label).prefix() else {
+            continue;
+        };
+        if !history.capped(prefix) {
+            continue;
+        }
+        let tie = tied(past).map_err(|e| {
+            format!(
+                "{label}: cannot tell whether {} reviewed this work: {e}; run the review again once git answers",
+                past.label
+            )
+        })?;
+        let how = match tie {
+            None => continue,
+            Some(Tie::Base) => format!("its base is work {} reviewed", past.label),
+            Some(Tie::Branch) => format!("its branch holds work {} reviewed", past.label),
+        };
+        return refuse(prefix, how);
+    }
+    Ok(())
 }
 
 /// Whether a spec file `factory review` saved from an issue (`# #12 Title`, a blank line, then
@@ -1309,6 +1376,7 @@ mod tests {
             base: "main",
             base_commit: "",
             head,
+            branch: "",
         }
     }
 
@@ -1421,6 +1489,73 @@ mod tests {
             ..Asked::default()
         };
         assert_eq!(hold("t9-r1", &follow_up, &history, same("bbbb")), Ok(None));
+    }
+
+    #[test]
+    fn a_standalone_review_tied_to_a_capped_prefix_is_refused_naming_its_escalation() {
+        let history = History {
+            repo: "repo",
+            reviews: vec![
+                past("t1-r1", "aaaa"),
+                past("t1-r2", "bbbb"),
+                past("t2-r1", "cccc"),
+                past("retro", "dddd"),
+            ],
+            escalated: vec![],
+        };
+        let tie = |head: &'static str, tie: Tie| {
+            move |past: &Past<'_>| Ok((past.head == head).then_some(tie))
+        };
+        let escalation = "a standalone review is no round of t1's; rounds 3 and 4 need an escalation event for t1 in the ledger (factory log escalation repo=repo prefix=t1) and --escalation, and without one, report what is still open as open in your final report";
+        assert_eq!(
+            hold_standalone("t1-fixdiff", None, &history, tie("bbbb", Tie::Base)),
+            Err(format!(
+                "t1-fixdiff: its base is work t1-r2 reviewed, and t1 has used its review cap: {escalation}"
+            ))
+        );
+        assert_eq!(
+            hold_standalone("t1-check", None, &history, tie("aaaa", Tie::Branch)),
+            Err(format!(
+                "t1-check: its branch holds work t1-r1 reviewed, and t1 has used its review cap: {escalation}"
+            ))
+        );
+        let none = |_: &Past<'_>| Ok(None);
+        assert_eq!(
+            hold_standalone("t1-again", Some("t1-r2"), &history, none),
+            Err(format!(
+                "t1-again: its previous report is t1-r2's, and t1 has used its review cap: {escalation}"
+            ))
+        );
+        // A prefix within its cap, a standalone review's own work, and untied work run.
+        assert_eq!(
+            hold_standalone(
+                "t2-check",
+                Some("t2-r1"),
+                &history,
+                tie("cccc", Tie::Branch)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            hold_standalone("retro2", Some("retro"), &history, tie("dddd", Tie::Base)),
+            Ok(())
+        );
+        assert_eq!(hold_standalone("retro2", None, &history, none), Ok(()));
+        // Once the escalation's rounds are used too, only the report is left.
+        let used = History {
+            reviews: vec![past("t1-r3", "eeee"), past("t1-r4", "ffff")],
+            escalated: vec!["t1"],
+            ..history.clone()
+        };
+        assert_eq!(
+            hold_standalone("t1-more", None, &used, tie("ffff", Tie::Base)),
+            Err("t1-more: its base is work t1-r4 reviewed, and t1 has used its review cap: report what is still open as open in your final report".to_owned())
+        );
+        let lost = |_: &Past<'_>| Err("git merge-base: timed out".to_owned());
+        assert_eq!(
+            hold_standalone("t1-check", None, &history, lost),
+            Err("t1-check: cannot tell whether t1-r2 reviewed this work: git merge-base: timed out; run the review again once git answers".to_owned())
+        );
     }
 
     #[test]

@@ -122,6 +122,27 @@ struct Inner {
     spawning: BTreeMap<(String, u64), (String, String)>,
 }
 
+/// The leads of `repo` that run or whose end is not read yet, each with the branch it works on
+/// when that is known.
+fn running_in(inner: &Inner, repo: &str) -> Vec<(String, Option<String>)> {
+    let unfinished = inner
+        .unfinished
+        .iter()
+        .map(|(name, lead)| (name, lead.repo.as_str(), &lead.checkout));
+    let unread = inner
+        .unread
+        .iter()
+        .map(|(name, lead)| (name, lead.repo.as_str(), &lead.checkout));
+    unfinished
+        .chain(unread)
+        .filter(|(_, lead_repo, _)| *lead_repo == repo)
+        .map(|(name, _, checkout)| {
+            let on = checkout.as_ref().map(|checkout| checkout.branch.clone());
+            (name.clone(), on)
+        })
+        .collect()
+}
+
 /// A spawn's hold on its spec: let go when it drops.
 struct SpecClaim<H: HerdrApi> {
     leads: Arc<Leads<H>>,
@@ -409,16 +430,19 @@ impl<H: HerdrApi> Leads<H> {
         let name = lead::lead_name(&params.lead).map_err(|e| Failure::usage(e.to_string()))?;
         self.check().await?;
         let slug = lead::slug(&name);
-        let branch = params.branch.clone().unwrap_or_else(|| lead::branch(slug));
+        let spec = params.spec_lead.as_ref();
+        let branch = spec.map_or_else(|| lead::branch(slug).to_owned(), |spec| spec.branch.clone());
+        let worktree = spec.and_then(|spec| spec.worktree.as_deref());
         // Held until the spawn ends, so a second spawn on the spec meanwhile is refused too.
-        let _claim = match params.spec_number {
-            Some(number) => Some(self.claim_spec(&params.repo_name, number, &name, &branch)?),
+        let _claim = match spec {
+            Some(spec) => Some(self.claim_spec(&params.repo_name, spec.number, &name, &branch)?),
             None => None,
         };
-        if let Some(why) = &params.refused {
-            return Err(Failure::precondition(why.clone()));
+        if let Some(refused) = spec.and_then(|spec| spec.refused.as_ref()) {
+            let exit = Exit::from_code(refused.exit).unwrap_or(Exit::Precondition);
+            return Err(Failure::new(exit, refused.message.clone()));
         }
-        if let Some(worktree) = &params.worktree {
+        if let Some(worktree) = worktree {
             self.make_way(Path::new(worktree), &branch).await?;
         }
         let report = self.paths.lead_report(&params.repo_name, slug);
@@ -436,7 +460,7 @@ impl<H: HerdrApi> Leads<H> {
             repo: Path::new(&params.repo_path),
             branch: &branch,
             base: &params.base,
-            worktree: params.worktree.as_deref(),
+            worktree,
             label: slug,
             claude_args: &params.claude_args,
             prompt: &prompt,
@@ -571,48 +595,41 @@ impl<H: HerdrApi> Leads<H> {
                 ),
             )
         };
-        let running: Vec<(String, Option<String>)> = {
+        let mut running = {
             let inner = self.lock();
             if let Some((other, on)) = inner.spawning.get(&key) {
                 return Err(busy(other, on));
             }
-            inner
-                .unfinished
-                .iter()
-                .map(|(other, lead)| (other, lead.repo.as_str(), &lead.checkout))
-                .chain(
-                    inner
-                        .unread
-                        .iter()
-                        .map(|(other, lead)| (other, lead.repo.as_str(), &lead.checkout)),
-                )
-                .filter(|(_, lead_repo, _)| *lead_repo == repo)
-                .map(|(other, _, checkout)| {
-                    let on = checkout.as_ref().map(|checkout| checkout.branch.clone());
-                    (other.clone(), on)
-                })
-                .collect()
+            running_in(&inner, repo)
         };
-        for (other, on) in &running {
-            let on_spec = match on {
-                Some(on) if lead::is_spec_branch(on) => on.starts_with(&prefix),
-                _ => self.started_on_spec(repo, other, number),
-            };
-            if on_spec {
-                return Err(busy(other, on.as_deref().unwrap_or("its branch")));
+        loop {
+            // The ledger is read unlocked: a lead that registers meanwhile is checked next round.
+            for (other, on) in &running {
+                let on_spec = match on {
+                    Some(on) if lead::is_spec_branch(on) => on.starts_with(&prefix),
+                    _ => self.started_on_spec(repo, other, number),
+                };
+                if on_spec {
+                    return Err(busy(other, on.as_deref().unwrap_or("its branch")));
+                }
             }
+            let mut inner = self.lock();
+            if let Some((other, on)) = inner.spawning.get(&key) {
+                return Err(busy(other, on));
+            }
+            let now = running_in(&inner, repo);
+            if now != running {
+                running = now;
+                continue;
+            }
+            inner
+                .spawning
+                .insert(key.clone(), (name.to_owned(), branch.to_owned()));
+            return Ok(SpecClaim {
+                leads: Arc::clone(self),
+                key,
+            });
         }
-        let mut inner = self.lock();
-        if let Some((other, on)) = inner.spawning.get(&key) {
-            return Err(busy(other, on));
-        }
-        inner
-            .spawning
-            .insert(key.clone(), (name.to_owned(), branch.to_owned()));
-        Ok(SpecClaim {
-            leads: Arc::clone(self),
-            key,
-        })
     }
 
     /// Whether the latest start of the lead `name` of `repo` ran implement-spec on spec `number`;
