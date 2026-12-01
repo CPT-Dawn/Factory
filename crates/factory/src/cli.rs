@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
-use clap::error::ErrorKind;
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use factory_core::exit::Exit;
 use factory_core::lead::EFFORTS;
@@ -163,7 +163,7 @@ pub enum LeadCommand {
     Spawn {
         /// The lead's slug: lowercase letters, digits and -, at most 27
         slug: String,
-        /// The spec the lead works: an issue ref such as #12
+        /// The spec the lead works: an issue number (12), #12 quoted, or an issue URL
         spec: String,
         /// The branch the lead's branch is cut from, when it is new
         #[arg(default_value = "main")]
@@ -285,6 +285,15 @@ pub fn refuse(refusal: clap::Error, json: bool) -> ExitCode {
         let _ = refusal.print();
         return ExitCode::SUCCESS;
     }
+    if lacks_spec(&refusal) {
+        return output::finish(
+            Err(Failure::usage(
+                "lead spawn needs a spec: pass the issue number (83), not #83 unquoted, which a \
+                 shell reads as a comment; see factory --help",
+            )),
+            json,
+        );
+    }
     let rendered = refusal.render().to_string();
     let reason = rendered.lines().next().unwrap_or_default();
     let reason = reason.strip_prefix("error: ").unwrap_or(reason);
@@ -292,6 +301,16 @@ pub fn refuse(refusal: clap::Error, json: bool) -> ExitCode {
         Err(Failure::usage(format!("{reason}; see factory --help"))),
         json,
     )
+}
+
+/// Whether `refusal` is `lead spawn` missing its spec, as an unquoted `#83` leaves it: the
+/// shell takes the rest of the line for a comment.
+fn lacks_spec(refusal: &clap::Error) -> bool {
+    refusal.kind() == ErrorKind::MissingRequiredArgument
+        && matches!(
+            refusal.get(ContextKind::InvalidArg),
+            Some(ContextValue::Strings(args)) if args.iter().any(|arg| arg == "<SPEC>")
+        )
 }
 
 fn exit_codes() -> String {
