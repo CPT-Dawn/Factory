@@ -40,10 +40,39 @@ pub struct Evidence<'a> {
     /// The commit of the branch on `origin`; none when `origin` has no such branch.
     pub remote: Option<&'a str>,
     pub pulls: &'a [BranchPull],
+    /// The branches of the lead's tickets.
+    pub tickets: &'a [Ticket<'a>],
+}
+
+/// What git and GitHub say of a branch of a lead's tickets: one the lead's worktree checked out,
+/// or one named for the lead's tickets (`factory/<slug>-…`).
+#[derive(Clone, Copy, Debug)]
+pub struct Ticket<'a> {
+    pub branch: &'a str,
+    /// The local branch's commit; none when there is no such branch.
+    pub local: Option<&'a str>,
+    /// The commit of the branch on `origin`; none when `origin` has no such branch.
+    pub remote: Option<&'a str>,
+    /// The pull requests whose head branch has its name.
+    pub pulls: &'a [BranchPull],
+    /// Another worktree has it checked out: it is that one's, and keeps the lead only by an open
+    /// pull request of its own.
+    pub taken: bool,
+}
+
+impl<'a> Ticket<'a> {
+    /// Its commits, here and on `origin`.
+    fn tips(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        [self.local, self.remote].into_iter().flatten()
+    }
+
+    fn own_pulls(&self) -> impl Iterator<Item = &BranchPull> {
+        self.pulls.iter().filter(|pull| !pull.fork)
+    }
 }
 
 /// Why a lead's branch does not count as merged.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kept {
     NoBranch,
     /// The branch is where it was cut: nothing of the lead's was merged.
@@ -52,6 +81,10 @@ pub enum Kept {
     Unmerged,
     /// A spec branch whose pull request into main has not merged.
     SpecUnmerged,
+    /// A pull request from the named branch of its tickets is open.
+    TicketPull(String),
+    /// The named branch of its tickets has commits that have not landed.
+    TicketUnmerged(String),
 }
 
 impl fmt::Display for Kept {
@@ -62,6 +95,15 @@ impl fmt::Display for Kept {
             Kept::OpenPull => "its pull request is open",
             Kept::Unmerged => "its branch has commits the base lacks",
             Kept::SpecUnmerged => "it is a spec branch whose pull request into main has not merged",
+            Kept::TicketPull(branch) => {
+                return write!(f, "the pull request from {branch} is open");
+            }
+            Kept::TicketUnmerged(branch) => {
+                return write!(
+                    f,
+                    "{branch}, a branch of its tickets, has commits the base lacks"
+                );
+            }
         })
     }
 }
@@ -72,7 +114,10 @@ impl fmt::Display for Kept {
 /// local ref (`refs/heads/main`) as that alone; a bare name counts as the branch here and on
 /// `origin`. `holds(rev, commit)` says whether the history
 /// of `rev` has `commit`; one that can't tell says no. An open pull request from the branch keeps
-/// it whatever git says. A spec branch (any under `spec/`) is judged against main whatever its
+/// it whatever git says, as does one open from a branch of its tickets, or such a branch with
+/// commits that have not landed in the base nor in the head of a merged pull request of its own.
+/// A landed branch of its tickets with something the lead's start lacks is the lead's work, so
+/// that a lead whose own branch is where it was cut is not kept for that. A spec branch (any under `spec/`) is judged against main whatever its
 /// spawn's base, and stays until a pull request of its own into main has merged: its tickets land
 /// in it, and it lands in main once.
 pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result<(), Kept> {
@@ -83,11 +128,51 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     if own().any(|pull| pull.state == PullState::Open) {
         return Err(Kept::OpenPull);
     }
-    if local == evidence.start {
-        return Err(Kept::NoCommits);
+    if let Some(open) = evidence
+        .tickets
+        .iter()
+        .find(|ticket| ticket.own_pulls().any(|pull| pull.state == PullState::Open))
+    {
+        return Err(Kept::TicketPull(open.branch.to_owned()));
     }
     let judged = judged_base(evidence.branch, evidence.base);
     let base = base_branch(judged);
+    let base_holds = |commit: &str| base_refs(judged).iter().any(|target| holds(target, commit));
+    // A ticket's branch has landed when every commit of it is in the base, or in the head of a
+    // pull request of its own that merged, into whichever branch.
+    let ticket_landed = |ticket: &Ticket| {
+        ticket.tips().all(|commit| {
+            base_holds(commit)
+                || ticket
+                    .own_pulls()
+                    .filter(|pull| pull.state == PullState::Merged)
+                    .any(|pull| holds(&pull.head, commit))
+        })
+    };
+    // Its work, when it has something the lead's start had not: in its tips, or in the head of
+    // a pull request of its own that merged, which tells it once the branch is gone everywhere.
+    let ticket_work = |ticket: &Ticket| {
+        let merged_heads = ticket
+            .own_pulls()
+            .filter(|pull| pull.state == PullState::Merged)
+            .map(|pull| pull.head.as_str());
+        !ticket.taken
+            && ticket_landed(ticket)
+            && ticket
+                .tips()
+                .chain(merged_heads)
+                .any(|commit| !holds(evidence.start, commit))
+    };
+    if let Some(unmerged) = evidence
+        .tickets
+        .iter()
+        .find(|ticket| !ticket.taken && !ticket_landed(ticket))
+    {
+        return Err(Kept::TicketUnmerged(unmerged.branch.to_owned()));
+    }
+    if local == evidence.start && !evidence.tickets.iter().any(ticket_work) {
+        return Err(Kept::NoCommits);
+    }
     let landed_by_pull = || own().any(|pull| pull.state == PullState::Merged && pull.base == base);
     if crate::lead::is_spec_branch(evidence.branch) && !landed_by_pull() {
         return Err(Kept::SpecUnmerged);
@@ -108,6 +193,41 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     } else {
         Err(Kept::Unmerged)
     }
+}
+
+/// The branches a lead on `branch`, cut from `base`, may have its tickets on: those of `named`
+/// that are `prefix` and `t<number>`, then `visited`, those its worktree checked out, each once.
+/// Neither its own branch, its base, main nor a commit named by its id is one.
+pub fn ticket_branches(
+    branch: &str,
+    base: &str,
+    prefix: &str,
+    named: &[String],
+    visited: &[String],
+) -> Vec<String> {
+    let numbered = |name: &&String| {
+        name.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_prefix('t'))
+            .is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let not_tickets = [
+        branch,
+        base_branch(base),
+        base_branch(judged_base(branch, base)),
+        crate::lead::SPEC_TARGET,
+    ];
+    let commit_id = |name: &str| name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit());
+    let mut tickets: Vec<String> = Vec::new();
+    for name in named.iter().filter(numbered).chain(visited) {
+        if !name.is_empty()
+            && !commit_id(name)
+            && !not_tickets.contains(&name.as_str())
+            && !tickets.contains(name)
+        {
+            tickets.push(name.clone());
+        }
+    }
+    tickets
 }
 
 /// The base a lead's `branch` is judged merged into: main for a spec branch, else the spawn's.

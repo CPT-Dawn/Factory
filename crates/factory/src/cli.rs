@@ -76,8 +76,8 @@ pub enum Command {
         #[arg(long, value_name = "FILE")]
         skill: Option<PathBuf>,
         /// An escalation's review, which may run rounds 3 and 4 (every ticket gets rounds 1 and 2,
-        /// and one light review, <prefix>-r2-light, after the last); needs the lead's
-        /// escalation event for the prefix in the ledger
+        /// and one light review, <prefix>-r2-light, after the last); logs the prefix's
+        /// escalation event as the reviewer starts, unless the lead logged one
         #[arg(long)]
         escalation: bool,
         /// A review outside a ticket's rounds, such as a retro's: its label names no -rN round
@@ -195,11 +195,12 @@ pub enum LeadCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum MonitorCommand {
-    /// Start the context steward in the daemon; starting it twice changes nothing
+    /// Start the context steward in the daemon, watching this herdr pane's session too, as the
+    /// chief of staff's; starting it twice changes nothing but that
     Start,
     /// Stop it; a compaction under way still finishes
     Stop,
-    /// Whether it runs, and the context of each lead and subagent it watches
+    /// Whether it runs, and the context of the chief of staff and each lead and subagent it watches
     Status,
 }
 

@@ -479,6 +479,254 @@ fn a_lead_that_works_after_the_ask_gets_its_whole_grace_once_idle_again() {
     );
 }
 
+/// A herdr with the chief of staff, an unnamed agent, in pane `w9:p1`, its session `c1` run in
+/// `/work/chief`; returns the session's log.
+fn chief(sandbox: &Sandbox, herdr: &FakeHerdr, status: &str) -> PathBuf {
+    herdr.agent(None, "w9:p1", status);
+    herdr.session("w9:p1", "/work/chief", "c1");
+    session_log(sandbox, "/work/chief", "c1")
+}
+
+/// Starts the monitor from the chief of staff's pane.
+fn start_from_chief(sandbox: &Sandbox) {
+    let mut cmd = sandbox.factory_command(&["monitor", "start"]);
+    cmd.env("HERDR_PANE_ID", "w9:p1")
+        .env("CLAUDE_CODE_SESSION_ID", "c1");
+    let out = finish(spawn(cmd));
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (0, "monitor started\n"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn the_chief_of_staff_who_starts_the_monitor_is_watched_beside_the_leads() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "working");
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    append(&own, &[usage(250_000, false)]);
+    append(&log, &[usage(120_000, false)]);
+    start_from_chief(&sandbox);
+
+    let shown = await_status(&sandbox, "the chief and the lead", |s| {
+        s["leads"].as_array().is_some_and(|leads| leads.len() == 2)
+            && s["leads"][0]["tokens"] == 250_000
+            && s["leads"][1]["tokens"] == 120_000
+    });
+    assert_eq!(shown["leads"][0]["lead"], "chief", "{shown}");
+    assert_eq!(shown["leads"][0]["chief"], true, "{shown}");
+    assert_eq!(shown["leads"][0]["log"], own.to_str().unwrap(), "{shown}");
+    assert_eq!(shown["leads"][1]["lead"], "lead-cart", "{shown}");
+    assert_eq!(shown["leads"][1]["chief"], false, "{shown}");
+    assert_eq!(
+        sandbox.factory(&["monitor", "status"]).stdout,
+        "monitor on: chief of staff, 1 lead, 0 subagents; most context: chief 250k\n"
+    );
+
+    // A restarted daemon still watches it; stopping the monitor forgets it.
+    kill_daemon(&sandbox);
+    await_status(&sandbox, "the chief after a restart", |s| {
+        s["leads"][0]["lead"] == "chief" && s["leads"][0]["tokens"] == 250_000
+    });
+    sandbox.factory(&["monitor", "stop"]);
+    start(&sandbox);
+    await_status(&sandbox, "the lead alone", |s| {
+        s["leads"].as_array().is_some_and(|leads| leads.len() == 1)
+            && s["leads"][0]["lead"] == "lead-cart"
+    });
+    assert!(herdr.prompts().is_empty(), "{:?}", herdr.prompts());
+}
+
+#[test]
+fn a_chief_of_staff_crossing_the_threshold_is_asked_once_idle_then_compacted() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\nask = 300000\ngrace = \"1s\"\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "working");
+    append(&own, &[usage(250_000, false)]);
+    start_from_chief(&sandbox);
+    await_status(&sandbox, "the chief at 250k", |s| {
+        s["leads"][0]["tokens"] == 250_000
+    });
+
+    append(&own, &[usage(400_000, false)]);
+    await_status(&sandbox, "the chief at 400k", |s| {
+        s["leads"][0]["tokens"] == 400_000
+    });
+    assert!(herdr.prompts().is_empty(), "{:?}", herdr.prompts());
+    herdr.status("w9:p1", "idle");
+
+    let prompts = herdr.await_prompts(3);
+    let targets: Vec<&str> = prompts.iter().map(|(target, _)| target.as_str()).collect();
+    assert_eq!(targets, ["w9:p1"; 3], "{prompts:?}");
+    assert!(
+        prompts[0]
+            .1
+            .starts_with("factory monitor: your context is at 400k. At your next natural break"),
+        "{prompts:?}"
+    );
+    assert!(prompts[1].1.starts_with("/compact Keep: "), "{prompts:?}");
+    assert_eq!(prompts[2].1, "Compacted. Continue where you left off.");
+    let shown = await_status(&sandbox, "the compacted chief", |s| {
+        s["leads"][0]["compacting"] == false && s["leads"][0]["asked"] == false
+    });
+    assert_eq!(shown["leads"][0]["tokens"], Value::Null, "{shown}");
+}
+
+#[test]
+fn a_chief_of_staff_with_a_registered_wait_is_not_asked() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\ngrace = \"1s\"\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "idle");
+    let free = lead(&sandbox, &herdr, 2, "pay", "idle");
+    lead(&sandbox, &herdr, 3, "ship", "working");
+    append(&own, &[usage(330_000, false)]);
+    append(&free, &[usage(320_000, false)]);
+    let mut cmd = sandbox.factory_command(&["wait", "lead", "ship"]);
+    cmd.env("HERDR_PANE_ID", "w9:p1");
+    let waiter = spawn(cmd);
+    assert!(
+        poll_until(|| sandbox
+            .factory(&["status", "--json"])
+            .stdout
+            .contains("w9:p1")),
+        "the wait never registered"
+    );
+    start_from_chief(&sandbox);
+
+    // The free lead is asked and compacted meanwhile; the waiting chief is left alone.
+    let prompts = herdr.await_prompts(3);
+    assert!(
+        prompts.iter().all(|(target, _)| target == "lead-pay"),
+        "{prompts:?}"
+    );
+    await_status(&sandbox, "the free lead compacted", |s| {
+        s["leads"][1]["lead"] == "lead-pay"
+            && s["leads"][1]["compacting"] == false
+            && s["leads"][1]["asked"] == false
+    });
+    assert_eq!(herdr.prompts().len(), 3, "{:?}", herdr.prompts());
+
+    herdr.status("w3:p1", "done");
+    finish(waiter);
+
+    let prompts = herdr.await_prompts(4);
+    assert_eq!(prompts[3].0, "w9:p1", "{prompts:?}");
+    assert!(prompts[3].1.contains("330k"), "{prompts:?}");
+}
+
+#[test]
+fn another_session_in_the_chief_of_staffs_pane_is_not_watched() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "working");
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    append(&own, &[usage(250_000, false)]);
+    append(&log, &[usage(120_000, false)]);
+    start_from_chief(&sandbox);
+    await_status(&sandbox, "the chief at 250k", |s| {
+        s["leads"][0]["lead"] == "chief" && s["leads"][0]["tokens"] == 250_000
+    });
+
+    // The chief of staff leaves; another session opens in its pane.
+    herdr.session("w9:p1", "/work/chief", "c2");
+    append(
+        &session_log(&sandbox, "/work/chief", "c2"),
+        &[usage(360_000, false)],
+    );
+    kill_daemon(&sandbox);
+
+    let shown = await_status(&sandbox, "the lead after a restart", |s| {
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+    });
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+}
+
+#[test]
+fn a_session_that_takes_the_pane_before_herdr_names_the_chief_of_staff_is_not_watched() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.agent(None, "w9:p1", "working");
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    append(&log, &[usage(120_000, false)]);
+    start_from_chief(&sandbox);
+    await_status(&sandbox, "the lead", |s| {
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+    });
+
+    // Another session takes the pane before herdr ever named the chief of staff's.
+    herdr.session("w9:p1", "/work/chief", "c2");
+    append(
+        &session_log(&sandbox, "/work/chief", "c2"),
+        &[usage(360_000, false)],
+    );
+    kill_daemon(&sandbox);
+
+    let shown = await_status(&sandbox, "the lead after a restart", |s| {
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+    });
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+}
+
+#[test]
+fn a_chief_of_staff_outside_claude_code_is_forgotten_once_it_leaves_its_pane() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.agent(None, "w9:p1", "working");
+    lead(&sandbox, &herdr, 1, "cart", "working");
+    let mut cmd = sandbox.factory_command(&["monitor", "start"]);
+    cmd.env("HERDR_PANE_ID", "w9:p1");
+    assert_eq!(finish(spawn(cmd)).code, 0);
+    await_status(&sandbox, "the chief", |s| s["leads"][0]["lead"] == "chief");
+    herdr.await_watch("w9:p1");
+
+    herdr.close("w9:p1");
+    await_status(&sandbox, "the lead alone", |s| {
+        s["leads"].as_array().is_some_and(|leads| leads.len() == 1)
+    });
+    // A session that opens there later did not register.
+    herdr.agent(None, "w9:p1", "idle");
+    herdr.session("w9:p1", "/work/chief", "c2");
+    kill_daemon(&sandbox);
+
+    let shown = await_status(&sandbox, "the lead after a restart", |s| {
+        s["leads"][0]["lead"] == "lead-cart"
+    });
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+}
+
+#[test]
+fn a_start_that_fails_registers_no_chief_of_staff() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\nask = \"lots\"\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "working");
+    lead(&sandbox, &herdr, 1, "cart", "working");
+    append(&own, &[usage(250_000, false)]);
+    let mut cmd = sandbox.factory_command(&["monitor", "start"]);
+    cmd.env("HERDR_PANE_ID", "w9:p1");
+    let out = finish(spawn(cmd));
+    assert_ne!(out.code, 0, "{out:?}");
+
+    configure(&sandbox, "");
+    start(&sandbox);
+
+    let shown = await_status(&sandbox, "the lead", |s| s["leads"][0].is_object());
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+}
+
 fn kill_daemon(sandbox: &Sandbox) {
     let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default();
     let pid: u32 = pid.trim().parse().unwrap_or(0);

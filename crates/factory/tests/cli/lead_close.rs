@@ -16,6 +16,9 @@ use crate::support::{
 
 const BRANCH: &str = "factory/cart";
 
+/// A pull request as `gh pr list` answers it: (state, base, head).
+type Pull<'a> = (&'a str, &'a str, &'a str);
+
 /// A removal at which a test kills the daemon: herdr closing the workspace, or a git call, named
 /// by its first two arguments.
 #[derive(Clone, Copy, Debug)]
@@ -120,6 +123,51 @@ impl World {
         fs::write(&path, Value::Array(listed).to_string()).expect("write the pulls");
         self.sandbox
             .fake("gh", &format!("cat '{}'", path.display()));
+    }
+
+    /// What `gh pr list --head <branch>` answers for each branch named, as (state, base, head);
+    /// none for any other branch.
+    fn pulls_of(&self, branches: &[(&str, &[Pull])]) {
+        let mut script = String::from("case \"$4\" in\n");
+        for (n, (branch, pulls)) in branches.iter().enumerate() {
+            let listed: Vec<Value> = pulls
+                .iter()
+                .map(|(state, base, head)| {
+                    json!({"state": state, "baseRefName": base, "headRefOid": head,
+                        "isCrossRepository": false})
+                })
+                .collect();
+            let path = self.sandbox.path(format!("pulls-{n}.json"));
+            fs::write(&path, Value::Array(listed).to_string()).expect("write the pulls");
+            script.push_str(&format!("  '{branch}') cat '{}' ;;\n", path.display()));
+        }
+        script.push_str("  *) echo '[]' ;;\nesac");
+        self.sandbox.fake("gh", &script);
+    }
+
+    /// Commits `file` on a new branch `name` cut from main, in the repo's own checkout, and
+    /// pushes it; the new commit.
+    fn ticket(&self, name: &str, file: &str) -> String {
+        let git = |args: &[&str]| self.sandbox.git(&self.repo, args);
+        git(&["checkout", "-q", "-b", name, "main"]);
+        fs::write(self.repo.join(file), "ticket\n").expect("write the ticket's work");
+        git(&["add", file]);
+        git(&["commit", "-q", "-m", "feat: ticket"]);
+        git(&["push", "-q", "origin", name]);
+        let sha = git(&["rev-parse", "HEAD"]).trim().to_owned();
+        git(&["checkout", "-q", "work"]);
+        sha
+    }
+
+    /// Whether `name` is a branch here, and on `origin`.
+    fn has_branch(&self, name: &str) -> (bool, bool) {
+        let listed = |dir: &PathBuf| {
+            !self
+                .sandbox
+                .git(dir, &["branch", "--list", name])
+                .is_empty()
+        };
+        (listed(&self.repo), listed(&self.origin))
     }
 
     /// Scripts the git on the daemon's PATH: `first` runs once a call is recorded, with its
@@ -1447,19 +1495,21 @@ fn ignored_files_without_a_repository_go_with_the_worktree() {
 }
 
 #[test]
-fn a_worktree_moved_off_the_leads_branch_is_kept() {
+fn a_worktree_moved_off_the_leads_branch_onto_unmerged_work_keeps_the_lead() {
     let world = World::new();
     let head = world.work("b.txt");
-    world.pulls(&[("MERGED", "main", &head)]);
+    world.pulls_of(&[(BRANCH, &[("MERGED", "main", &head)])]);
     world
         .sandbox
         .git(&world.worktree, &["checkout", "-q", "-b", "aside"]);
 
     let end = world.finish();
 
-    assert_eq!(end["closed"], "workspace", "{end}");
-    assert!(world.worktree_there(), "the worktree is gone");
-    assert!(world.local_branch(), "the local branch is gone");
+    world.assert_all_kept(&end);
+    assert_eq!(
+        end["why"], "aside, a branch of its tickets, has commits the base lacks",
+        "{end}"
+    );
 }
 
 #[test]
@@ -1519,4 +1569,156 @@ fn a_restarted_daemon_closes_a_lead_that_finished_while_it_was_down() {
 
     assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
     assert!(!world.worktree_there(), "the worktree is still there");
+}
+
+#[test]
+fn a_finished_lead_whose_tickets_pull_request_is_open_stays_and_says_why() {
+    let world = World::new();
+    let head = world.work("b.txt");
+    let ticket = world.ticket("factory/cart-t1", "t1.txt");
+    world.pulls_of(&[
+        (BRANCH, &[("MERGED", "main", &head)]),
+        ("factory/cart-t1", &[("OPEN", "main", &ticket)]),
+    ]);
+
+    let end = world.finish();
+
+    assert_eq!(end["outcome"], "finished");
+    world.assert_all_kept(&end);
+    assert_eq!(end["kept"], "workspace", "{end}");
+    assert_eq!(
+        end["why"], "the pull request from factory/cart-t1 is open",
+        "{end}"
+    );
+    assert_eq!(world.has_branch("factory/cart-t1"), (true, true));
+}
+
+#[test]
+fn a_branch_the_leads_worktree_checked_out_with_an_open_pull_request_keeps_the_lead() {
+    let world = World::new();
+    let head = world.work("b.txt");
+    // As a lead that lands another's pull request does: on its branch, in its own worktree.
+    let git = |args: &[&str]| world.sandbox.git(&world.worktree, args);
+    git(&["switch", "-q", "-c", "factory/t83", "main"]);
+    fs::write(world.worktree.join("t83.txt"), "t83\n").expect("write t83");
+    git(&["add", "t83.txt"]);
+    git(&["commit", "-q", "-m", "feat: t83"]);
+    git(&["push", "-q", "origin", "factory/t83"]);
+    let t83 = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    git(&["switch", "-q", BRANCH]);
+    world.pulls_of(&[
+        (BRANCH, &[("MERGED", "main", &head)]),
+        ("factory/t83", &[("OPEN", "main", &t83)]),
+    ]);
+
+    let end = world.finish();
+
+    world.assert_all_kept(&end);
+    assert_eq!(
+        end["why"], "the pull request from factory/t83 is open",
+        "{end}"
+    );
+}
+
+#[test]
+fn merged_ticket_branches_go_with_a_lead_that_has_no_commit_of_its_own() {
+    let world = World::new();
+    let squashed = world.ticket("factory/cart-t1", "t1.txt");
+    let merged = world.ticket("factory/cart-t2", "t2.txt");
+    // t2 merged into origin's main with a merge commit; t1 squashed, as GitHub's button does.
+    let git = |args: &[&str]| world.sandbox.git(&world.repo, args);
+    git(&["checkout", "-q", "-b", "merging", "main"]);
+    git(&[
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "merge: t2",
+        "factory/cart-t2",
+    ]);
+    git(&["push", "-q", "origin", "merging:main"]);
+    git(&["checkout", "-q", "work"]);
+    git(&["branch", "-q", "-D", "merging"]);
+    world.pulls_of(&[
+        ("factory/cart-t1", &[("MERGED", "main", &squashed)]),
+        ("factory/cart-t2", &[("MERGED", "main", &merged)]),
+    ]);
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert_eq!(end["tickets"], "factory/cart-t1,factory/cart-t2", "{end}");
+    assert!(!world.worktree_there(), "the worktree is still there");
+    assert_eq!(world.has_branch("factory/cart-t1"), (false, false));
+    assert_eq!(world.has_branch("factory/cart-t2"), (false, false));
+}
+
+#[test]
+fn a_tickets_open_pull_request_keeps_the_lead_though_another_worktree_has_its_branch() {
+    let world = World::new();
+    let head = world.work("b.txt");
+    let ticket = world.ticket("factory/cart-t1", "t1.txt");
+    let other = world.sandbox.path("worktrees/repo/t1");
+    let other_path = other.display().to_string();
+    world.sandbox.git(
+        &world.repo,
+        &["worktree", "add", "-q", &other_path, "factory/cart-t1"],
+    );
+    world.pulls_of(&[
+        (BRANCH, &[("MERGED", "main", &head)]),
+        ("factory/cart-t1", &[("OPEN", "main", &ticket)]),
+    ]);
+
+    let end = world.finish();
+
+    world.assert_all_kept(&end);
+    assert_eq!(
+        end["why"], "the pull request from factory/cart-t1 is open",
+        "{end}"
+    );
+}
+
+#[test]
+fn a_lead_left_on_its_merged_ticket_branch_closes_with_it() {
+    let world = World::new();
+    let git = |args: &[&str]| world.sandbox.git(&world.worktree, args);
+    git(&["switch", "-q", "-c", "factory/cart-t1", "main"]);
+    fs::write(world.worktree.join("t1.txt"), "t1\n").expect("write t1");
+    git(&["add", "t1.txt"]);
+    git(&["commit", "-q", "-m", "feat: t1"]);
+    git(&["push", "-q", "origin", "factory/cart-t1"]);
+    let t1 = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    world.pulls_of(&[("factory/cart-t1", &[("MERGED", "main", &t1)])]);
+
+    let end = world.finish();
+
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert_eq!(end["tickets"], "factory/cart-t1", "{end}");
+    assert!(!world.worktree_there(), "the worktree is still there");
+    assert_eq!(world.has_branch("factory/cart-t1"), (false, false));
+}
+
+#[test]
+fn a_ticket_branch_its_worktree_was_on_goes_though_the_daemon_is_killed_once_that_is_removed() {
+    let world = World::new();
+    let git = |args: &[&str]| world.sandbox.git(&world.worktree, args);
+    git(&["switch", "-q", "-c", "factory/t83", "main"]);
+    fs::write(world.worktree.join("t83.txt"), "t83\n").expect("write t83");
+    git(&["add", "t83.txt"]);
+    git(&["commit", "-q", "-m", "feat: t83"]);
+    git(&["push", "-q", "origin", "factory/t83"]);
+    let t83 = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    world.pulls_of(&[("factory/t83", &[("MERGED", "main", &t83)])]);
+
+    world.finish_and_kill(WORKTREE_REMOVE, true);
+    assert!(!world.worktree_there(), "the worktree is still there");
+    world.git_does("");
+    let end = world.restart_and_end();
+
+    assert_eq!(end["tickets"], "factory/t83", "{end}");
+    assert_eq!(world.has_branch("factory/t83"), (false, false));
+    let noted = world
+        .sandbox
+        .git(&world.repo, &["for-each-ref", "refs/factory/tickets/"]);
+    assert_eq!(noted, "", "a note of the ticket is left");
 }

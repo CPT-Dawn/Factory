@@ -1,7 +1,8 @@
 //! What a finished lead's branch must show before the lead is closed.
 
 use factory_core::close::{
-    BranchPull, Closed, Evidence, Kept, PullState, Standing, base_branch, branch_standing, merged,
+    BranchPull, Closed, Evidence, Kept, PullState, Standing, Ticket, base_branch, branch_standing,
+    merged, ticket_branches,
 };
 
 const START: &str = "start";
@@ -47,6 +48,19 @@ fn judge(
     pulls: &[BranchPull],
     holds: &[(&str, &str)],
 ) -> Result<(), Kept> {
+    judge_with(branch, base, local, remote, pulls, &[], holds)
+}
+
+/// As [`judge`], with `tickets` the branches of the lead's tickets.
+fn judge_with(
+    branch: &str,
+    base: &str,
+    local: Option<&str>,
+    remote: Option<&str>,
+    pulls: &[BranchPull],
+    tickets: &[Ticket],
+    holds: &[(&str, &str)],
+) -> Result<(), Kept> {
     merged(
         &Evidence {
             branch,
@@ -55,6 +69,7 @@ fn judge(
             local,
             remote,
             pulls,
+            tickets,
         },
         |rev, commit| rev == commit || holds.contains(&(rev, commit)),
     )
@@ -349,4 +364,157 @@ fn only_spec_slash_number_dash_names_a_spec_branch() {
     for other in ["", "#", "#0", "#+12", "PeekaBus#12", "#12a"] {
         assert_eq!(spec_number(other), None, "{other}");
     }
+}
+
+/// The verdict on the lead `cart` cut from `main` with its branch at `local`, merged by
+/// `main` there, and `tickets` its tickets' branches.
+fn with_tickets(local: &str, tickets: &[Ticket], holds: &[(&str, &str)]) -> Result<(), Kept> {
+    let mut held = vec![("refs/heads/main", local)];
+    held.extend_from_slice(holds);
+    judge_with(
+        "factory/cart",
+        "main",
+        Some(local),
+        None,
+        &[],
+        tickets,
+        &held,
+    )
+}
+
+fn ticket<'a>(branch: &'a str, local: Option<&'a str>, pulls: &'a [BranchPull]) -> Ticket<'a> {
+    Ticket {
+        branch,
+        local,
+        remote: local,
+        pulls,
+        taken: false,
+    }
+}
+
+#[test]
+fn an_open_pull_request_from_a_ticket_branch_keeps_a_merged_lead() {
+    let open = [pull(PullState::Open, "main", "t1")];
+    let tickets = [ticket("factory/t83", Some("t1"), &open)];
+
+    assert_eq!(
+        with_tickets(TIP, &tickets, &[]),
+        Err(Kept::TicketPull("factory/t83".to_owned()))
+    );
+    assert_eq!(
+        Kept::TicketPull("factory/t83".to_owned()).to_string(),
+        "the pull request from factory/t83 is open"
+    );
+}
+
+#[test]
+fn a_merged_ticket_branch_is_the_leads_work_though_its_own_branch_has_none() {
+    let squashed = [pull(PullState::Merged, "main", "t1")];
+    let tickets = [ticket("factory/cart-t1", Some("t1"), &squashed)];
+
+    assert_eq!(with_tickets(START, &tickets, &[]), Ok(()));
+}
+
+#[test]
+fn a_ticket_branch_with_commits_nothing_merged_keeps_the_lead() {
+    let tickets = [ticket("factory/cart-t1", Some("t1"), &[])];
+
+    assert_eq!(
+        with_tickets(TIP, &tickets, &[]),
+        Err(Kept::TicketUnmerged("factory/cart-t1".to_owned()))
+    );
+    assert_eq!(
+        Kept::TicketUnmerged("factory/cart-t1".to_owned()).to_string(),
+        "factory/cart-t1, a branch of its tickets, has commits the base lacks"
+    );
+}
+
+#[test]
+fn a_ticket_branch_with_nothing_new_is_no_work_of_the_leads() {
+    // Cut and never committed to: main has it, as it had the lead's start.
+    let tickets = [ticket("factory/cart-t1", Some(START), &[])];
+
+    assert_eq!(
+        with_tickets(START, &tickets, &[("refs/heads/main", START)]),
+        Err(Kept::NoCommits)
+    );
+}
+
+#[test]
+fn a_leads_tickets_are_on_the_branches_named_for_them_and_those_its_worktree_visited() {
+    let named = ["factory/cart-t1".to_owned(), "factory/cart-t2".to_owned()];
+    let visited = [
+        "factory/cart".to_owned(),
+        "factory/t83".to_owned(),
+        "main".to_owned(),
+        "release".to_owned(),
+        "factory/cart-t1".to_owned(),
+        "884e525d179d7984d4dae4609f2ee6d9aa06c538".to_owned(),
+    ];
+
+    assert_eq!(
+        ticket_branches(
+            "factory/cart",
+            "origin/release",
+            "factory/cart-",
+            &named,
+            &visited
+        ),
+        ["factory/cart-t1", "factory/cart-t2", "factory/t83"]
+    );
+}
+
+#[test]
+fn only_a_ticket_number_after_the_prefix_names_a_branch_for_the_leads_tickets() {
+    // `cart-export` is another lead, with tickets of its own.
+    let named = [
+        "factory/cart-t12".to_owned(),
+        "factory/cart-export".to_owned(),
+        "factory/cart-export-t1".to_owned(),
+        "factory/cart-t".to_owned(),
+        "factory/cart-t1x".to_owned(),
+    ];
+
+    assert_eq!(
+        ticket_branches("factory/cart", "main", "factory/cart-", &named, &[]),
+        ["factory/cart-t12"]
+    );
+}
+
+#[test]
+fn a_ticket_branch_another_worktree_holds_keeps_the_lead_only_by_an_open_pull_request() {
+    let open = [pull(PullState::Open, "main", "t1")];
+    let taken = |pulls| Ticket {
+        taken: true,
+        ..ticket("factory/cart-t1", Some("t1"), pulls)
+    };
+
+    assert_eq!(
+        with_tickets(TIP, &[taken(&open)], &[]),
+        Err(Kept::TicketPull("factory/cart-t1".to_owned()))
+    );
+    // Unmerged, it is the other worktree's to settle.
+    assert_eq!(with_tickets(TIP, &[taken(&[])], &[]), Ok(()));
+    // Merged, it is no work of this lead's either.
+    let merged = [pull(PullState::Merged, "main", "t1")];
+    assert_eq!(
+        with_tickets(START, &[taken(&merged)], &[]),
+        Err(Kept::NoCommits)
+    );
+}
+
+#[test]
+fn a_ticket_branch_gone_everywhere_is_the_leads_work_by_its_merged_pull_request() {
+    let merged = [pull(PullState::Merged, "main", "t1")];
+    let gone = Ticket {
+        remote: None,
+        ..ticket("factory/t83", None, &merged)
+    };
+
+    assert_eq!(with_tickets(START, &[gone], &[]), Ok(()));
+    let never = Ticket {
+        remote: None,
+        ..ticket("factory/t83", None, &[])
+    };
+    assert_eq!(with_tickets(START, &[never], &[]), Err(Kept::NoCommits));
 }

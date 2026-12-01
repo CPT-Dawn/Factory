@@ -54,3 +54,17 @@ escalated. So `factory review` now refuses, each time in one line that says what
 The ledger is the record because it is what the daemon already keeps per repo and what factory-stats reads; the
 reviews directory alone would forget a review whose files were removed. Rejected: checking that a follow-up issue
 is younger than the capped review (one more gh field for a rule the owner reads in the event anyway).
+
+## Amendment, 2026-12-02: `--escalation` logs its own event (Factory#110)
+
+Leads ran the escalated round first, were refused for the missing event, then logged it and ran the round again:
+5 refusals over 3 nights, each a wasted turn. Now `--escalation` on a round past 2 (rounds 3 and 4, and round
+4's light review) logs the prefix's `escalation` event itself when the ledger has none, as the reviewer starts
+(after a backend passes its preflight), so a round refused, or with no backend to run it, logs nothing. A lead's
+event, logged beforehand with factory-stats' `from`, `to` and `reason`, still counts, and the review logs no
+second one: the daemon reads the ledger and appends under its one lock (`once_by` in the `log` request), so a
+lead's event that lands while the round is being prepared still wins. A round past 2 without the flag is refused as before.
+Rejected: `--escalation <reason>`, as review.sh passes the bare flag right before `<base>`, which a value would
+swallow; the reason stays in the lead's event. This drops the "lead's word"
+check from the 2026-11-29 amendment: the flag is now the word, and the event records who passed it, through its
+`label` and the session it was logged from.

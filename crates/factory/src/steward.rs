@@ -1,7 +1,10 @@
-//! The context steward: the daemon's watch over every lead's and subagent's context.
+//! The context steward: the daemon's watch over every lead's and subagent's context, and the chief
+//! of staff's.
 //!
 //! `factory monitor start` switches it on and `stop` off; the switch is kept in the database, so
-//! a restarted daemon resumes it. While on, one task follows herdr's picture of the leads and
+//! a restarted daemon resumes it. The session that starts it, when it runs in herdr, is the chief
+//! of staff's: the steward watches it beside the leads, as `chief`, by the same rules, and the
+//! database keeps its pane until the steward is stopped. While on, one task follows herdr's picture of the leads and
 //! inotify's word on their session logs, and nothing polls: a lead's context is the latest
 //! reading its log gives, a subagent's likewise. The rules are `factory_core::steward`'s.
 //!
@@ -72,7 +75,7 @@ impl<H: HerdrApi> Steward<H> {
                     return;
                 }
             }
-            match self.start().await {
+            match self.start(None).await {
                 Ok(_) => return,
                 Err(failure) => eprintln!(
                     "factory: monitor: cannot resume: {}; trying again in {}s",
@@ -84,25 +87,48 @@ impl<H: HerdrApi> Steward<H> {
         }
     }
 
-    pub async fn start(self: &Arc<Self>) -> Result<MonitorSwitch, Failure> {
+    /// Starts the steward unless it runs, registering `chief`, a herdr pane and the Claude Code
+    /// session in it when known, as the chief of staff from now on; none keeps the one registered. Nothing is registered unless
+    /// the steward runs once this returns.
+    pub async fn start(
+        self: &Arc<Self>,
+        chief: Option<(String, Option<String>)>,
+    ) -> Result<MonitorSwitch, Failure> {
         let _turn = self.turn.lock().await;
         if self.running() {
+            if chief.is_some() {
+                self.remember_chief(chief.as_ref())?;
+                self.leads.set_chief(chief).await;
+            }
             return Ok(switched(true, false));
         }
         let policy = config::monitor_policy(&self.paths)?;
+        let kept = lock(&self.store).monitor_chief().map_err(|e| {
+            Failure::precondition(format!(
+                "cannot read the chief of staff's pane from the database: {e}; check the disk, then retry"
+            ))
+        })?;
         self.leads.check().await?;
         let inotify = Inotify::new().map_err(|e| {
             Failure::precondition(format!(
                 "cannot watch session logs: {e}; raise fs.inotify.max_user_instances, then retry"
             ))
         })?;
+        let chief = match chief {
+            Some(chief) => {
+                self.remember_chief(Some(&chief))?;
+                Some(chief)
+            }
+            None => kept,
+        };
         self.remember(true)?;
+        self.leads.set_chief(chief).await;
         let task = tokio::spawn(Arc::clone(self).run(policy, inotify));
         *lock(&self.task) = Some((task.abort_handle(), policy));
         Ok(switched(true, true))
     }
 
-    /// Stops the steward; a compaction under way still finishes.
+    /// Stops the steward, forgetting the chief of staff; a compaction under way still finishes.
     pub async fn stop(&self) -> Result<MonitorSwitch, Failure> {
         let _turn = self.turn.lock().await;
         let task = lock(&self.task).take().map(|(task, _)| task);
@@ -113,6 +139,8 @@ impl<H: HerdrApi> Steward<H> {
             // A task that ended on its own left the switch on; it goes off here too.
             self.remember(false)?;
         }
+        self.remember_chief(None)?;
+        self.leads.set_chief(None).await;
         Ok(switched(false, was))
     }
 
@@ -152,6 +180,16 @@ impl<H: HerdrApi> Steward<H> {
                     "cannot record the monitor's switch in the database: {e}; check the disk, then retry"
                 ))
             })
+    }
+
+    fn remember_chief(&self, chief: Option<&(String, Option<String>)>) -> Result<(), Failure> {
+        let pane = chief.map(|(pane, _)| pane.as_str());
+        let session = chief.and_then(|(_, session)| session.as_deref());
+        lock(&self.store).set_monitor_chief(pane, session).map_err(|e| {
+            Failure::precondition(format!(
+                "cannot record the chief of staff's pane in the database: {e}; check the disk, then retry"
+            ))
+        })
     }
 
     /// The steward's task: looks at every lead after each change, until it is stopped.
@@ -229,6 +267,8 @@ impl<H: HerdrApi> Steward<H> {
                 *watched = Watched::new(log);
             }
             watched.session = lead.session.as_ref().map(|session| session.value.clone());
+            watched.target.clone_from(&lead.target);
+            watched.chief = lead.chief;
             let idle = matches!(lead.agent, Some(AgentStatus::Idle | AgentStatus::Done));
             watched.waiting = lead.waiting;
             // A lead that worked since it went idle, even unseen between two looks, is idle anew.
@@ -501,7 +541,7 @@ impl<H: HerdrApi> Steward<H> {
                     continue;
                 }
                 let text = tell(agent, sub.description.as_deref(), tokens, threshold);
-                match self.leads.prompt(name, &text, None).await {
+                match self.leads.prompt(&lead.target, &text, None).await {
                     Ok(()) => {
                         sub.told = true;
                         sub.retry_at = None;
@@ -538,13 +578,13 @@ impl<H: HerdrApi> Steward<H> {
                     self.save_lead(name, lead);
                 }
                 // Prompts to the leads before took time: a wait registered meanwhile still holds.
-                Step::Ask | Step::Compact if self.leads.waiting(name) => {
+                Step::Ask | Step::Compact if self.leads.waiting(&lead.target) => {
                     lead.waiting = true;
                     lead.idle_since = None;
                 }
                 Step::Ask => {
                     let text = ask(lead.tokens.unwrap_or_default());
-                    match self.leads.prompt(name, &text, None).await {
+                    match self.leads.prompt(&lead.target, &text, None).await {
                         Ok(()) => {
                             lead.asked_at = Some(now);
                             lead.retry_at = None;
@@ -568,6 +608,7 @@ impl<H: HerdrApi> Steward<H> {
                     let leads = Arc::clone(&self.leads);
                     let compaction = Compacted {
                         lead: name.clone(),
+                        target: lead.target.clone(),
                         log: lead.log.clone(),
                         outcome: Outcome::Failed,
                     };
@@ -604,6 +645,7 @@ impl<H: HerdrApi> Steward<H> {
             .iter()
             .map(|(name, lead)| LeadContext {
                 lead: name.clone(),
+                chief: lead.chief,
                 session: lead.session.clone(),
                 log: lead
                     .log
@@ -679,11 +721,12 @@ async fn compact<H: HerdrApi>(
         until: vec![AgentStatus::Idle, AgentStatus::Done],
         timeout: COMPACT_TIMEOUT,
     };
-    compaction.outcome = if leads.waiting(&name) {
+    compaction.outcome = if leads.waiting(&compaction.target) {
         Outcome::Waiting
     } else {
-        let result = match leads.prompt(&name, COMPACT, Some(&wait)).await {
-            Ok(()) => leads.prompt(&name, CONTINUE, None).await,
+        let target = &compaction.target;
+        let result = match leads.prompt(target, COMPACT, Some(&wait)).await {
+            Ok(()) => leads.prompt(target, CONTINUE, None).await,
             Err(e) => Err(e),
         };
         match result {
@@ -768,8 +811,11 @@ enum Role {
     Subagents(String),
 }
 
-/// One lead the steward watches.
+/// One lead the steward watches, or the chief of staff.
 struct Watched {
+    /// What a prompt to it names: a lead's name, or the chief of staff's pane.
+    target: String,
+    chief: bool,
     /// The session herdr reports.
     session: Option<String>,
     log: Option<PathBuf>,
@@ -790,6 +836,8 @@ struct Watched {
 impl Watched {
     fn new(log: Option<PathBuf>) -> Watched {
         Watched {
+            target: String::new(),
+            chief: false,
             session: None,
             log,
             tail: None,
@@ -816,6 +864,8 @@ struct Sub {
 /// A compaction the steward started, and whether it went through.
 struct Compacted {
     lead: String,
+    /// What the prompts name.
+    target: String,
     log: Option<PathBuf>,
     outcome: Outcome,
 }

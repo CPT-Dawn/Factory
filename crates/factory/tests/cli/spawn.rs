@@ -30,6 +30,7 @@ fn cart_prompt(sandbox: &Sandbox) -> String {
     factory_core::lead::prompt(
         "implement-spec",
         "#12",
+        "cart",
         "spec/12-cart",
         &report.to_string_lossy(),
         false,

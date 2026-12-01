@@ -145,10 +145,11 @@ fn a_leads_branch_is_factory_slash_its_slug() {
 }
 
 #[test]
-fn the_lead_prompt_is_the_one_lead_sh_sent() {
+fn the_lead_prompt_names_its_branches_and_its_report() {
     let text = prompt(
         "implement-spec",
         "#12",
+        "cart",
         "factory/cart",
         "$HOME/leads/Shop/cart.md",
         false,
@@ -157,6 +158,7 @@ fn the_lead_prompt_is_the_one_lead_sh_sent() {
     assert_eq!(
         text,
         "/implement-spec #12. Integration branch: factory/cart, already checked out here. \
+         Name each ticket's branch factory/cart-t<its issue number>, such as factory/cart-t12. \
          You run unattended: wherever a skill says to ask or confirm with the user, decide from \
          the spec and tickets yourself and list each such decision in your report. When everything \
          is finished, run devlab release (a finished lead must not hold a stack slot or a phone), \
@@ -169,6 +171,7 @@ fn an_attended_lead_prompt_leaves_out_only_the_unattended_sentences() {
     let text = prompt(
         "implement-spec",
         "#12",
+        "cart",
         "factory/cart",
         "$HOME/leads/Shop/cart.md",
         true,
@@ -177,6 +180,7 @@ fn an_attended_lead_prompt_leaves_out_only_the_unattended_sentences() {
     assert_eq!(
         text,
         "/implement-spec #12. Integration branch: factory/cart, already checked out here. \
+         Name each ticket's branch factory/cart-t<its issue number>, such as factory/cart-t12. \
          When everything is finished, run devlab release (a finished lead must not hold a stack \
          slot or a phone), then write your final report to $HOME/leads/Shop/cart.md."
     );
