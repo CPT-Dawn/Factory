@@ -209,6 +209,7 @@ impl Store {
         add_main_unfinished_column(&migration).map_err(cannot)?;
         add_lead_column(&migration, "checkout", "TEXT").map_err(cannot)?;
         add_lead_column(&migration, "closing", "TEXT").map_err(cannot)?;
+        add_monitor_chief_column(&migration).map_err(cannot)?;
         move_pending_runs(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
@@ -815,6 +816,20 @@ fn add_lead_column(db: &Connection, column: &str, kind: &str) -> rusqlite::Resul
     Ok(())
 }
 
+/// `monitor.chief`, on a table an earlier build made without it (at this same schema): no chief
+/// of staff watched until a `monitor start` names one.
+fn add_monitor_chief_column(db: &Connection) -> rusqlite::Result<()> {
+    let present: bool = db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('monitor') WHERE name = 'chief'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        db.execute_batch("ALTER TABLE monitor ADD COLUMN chief TEXT;")?;
+    }
+    Ok(())
+}
+
 /// `ci_main.unfinished`, on a table an earlier build made without it (at this same schema): 0
 /// until the next read of main says otherwise.
 fn add_main_unfinished_column(db: &Connection) -> rusqlite::Result<()> {
@@ -971,6 +986,26 @@ impl Store {
             "INSERT INTO monitor (id, running) VALUES (1, ?1)
              ON CONFLICT (id) DO UPDATE SET running = ?1",
             params![running],
+        )?;
+        Ok(())
+    }
+
+    /// The herdr pane of the chief of staff the context steward watches, if it watches one.
+    pub fn monitor_chief(&self) -> rusqlite::Result<Option<String>> {
+        let chief: Option<Option<String>> = self
+            .db
+            .query_row("SELECT chief FROM monitor WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(chief.flatten())
+    }
+
+    pub fn set_monitor_chief(&self, pane: Option<&str>) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO monitor (id, running, chief) VALUES (1, 0, ?1)
+             ON CONFLICT (id) DO UPDATE SET chief = ?1",
+            params![pane],
         )?;
         Ok(())
     }

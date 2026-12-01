@@ -195,11 +195,12 @@ pub enum LeadCommand {
 
 #[derive(Subcommand, Debug)]
 pub enum MonitorCommand {
-    /// Start the context steward in the daemon; starting it twice changes nothing
+    /// Start the context steward in the daemon, watching this herdr pane's session too, as the
+    /// chief of staff's; starting it twice changes nothing but that
     Start,
     /// Stop it; a compaction under way still finishes
     Stop,
-    /// Whether it runs, and the context of each lead and subagent it watches
+    /// Whether it runs, and the context of the chief of staff and each lead and subagent it watches
     Status,
 }
 

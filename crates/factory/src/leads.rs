@@ -120,7 +120,19 @@ struct Inner {
     unread: BTreeMap<String, Inherited>,
     /// The specs a spawn is starting a lead on, by repo and spec number: the lead and its branch.
     spawning: BTreeMap<(String, u64), (String, String)>,
+    /// The chief of staff the context steward watches, if it watches one.
+    chief: Option<Chief>,
 }
+
+/// The chief of staff's session: the one that started the context steward.
+struct Chief {
+    pane: String,
+    /// None until a listing has it.
+    lead: Option<Lead>,
+}
+
+/// The name the context steward gives the chief of staff; no lead can have it.
+pub const CHIEF: &str = "chief";
 
 /// A spawn's hold on its spec: let go when it drops.
 struct SpecClaim<H: HerdrApi> {
@@ -201,6 +213,10 @@ struct Lead {
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub name: String,
+    /// What a prompt to it names: a lead's name, or the chief of staff's pane.
+    pub target: String,
+    /// Whether it is the chief of staff, not a lead.
+    pub chief: bool,
     /// None once the agent or its pane is gone.
     pub agent: Option<AgentStatus>,
     /// Whether a wait is registered in its pane.
@@ -295,6 +311,7 @@ impl<H: HerdrApi> Leads<H> {
                 unfinished,
                 unread,
                 spawning: BTreeMap::new(),
+                chief: None,
             }),
             turn: tokio::sync::Mutex::new(()),
             closing: tokio::sync::Mutex::new(()),
@@ -324,13 +341,31 @@ impl<H: HerdrApi> Leads<H> {
         self.herdr.prompt(name, text, wait).await
     }
 
-    /// Whether the lead `name` has a wait registered in its pane now.
+    /// Whether the lead `name`, or the chief of staff as [`CHIEF`], has a wait registered in its
+    /// pane now.
     pub fn waiting(&self, name: &str) -> bool {
         let inner = self.lock();
-        inner
-            .leads
-            .get(name)
-            .is_some_and(|lead| inner.waits.waiting_on(&lead.pane).is_some())
+        let pane = if name == CHIEF {
+            inner.chief.as_ref().map(|chief| &chief.pane)
+        } else {
+            inner.leads.get(name).map(|lead| &lead.pane)
+        };
+        pane.is_some_and(|pane| inner.waits.waiting_on(pane).is_some())
+    }
+
+    /// Follows the chief of staff in `pane` beside the leads, or none: its status, its session and
+    /// its waits, as [`Leads::seen`] gives them.
+    pub fn set_chief(self: &Arc<Self>, pane: Option<String>) {
+        {
+            let mut inner = self.lock();
+            if inner.chief.as_ref().map(|chief| &chief.pane) == pane.as_ref() {
+                return;
+            }
+            inner.chief = pane.map(|pane| Chief { pane, lead: None });
+        }
+        self.bump();
+        // Listed again, so its pane is subscribed to.
+        self.relist();
     }
 
     /// Every lead seen since the daemon started, or none while the link to herdr is down.
@@ -339,11 +374,27 @@ impl<H: HerdrApi> Leads<H> {
         if inner.down.is_some() {
             return None;
         }
+        let chief = inner.chief.as_ref().and_then(|chief| {
+            let lead = chief.lead.as_ref()?;
+            Some(Seen {
+                name: CHIEF.to_owned(),
+                target: chief.pane.clone(),
+                chief: true,
+                agent: lead.agent,
+                waiting: inner.waits.waiting_on(&chief.pane).is_some(),
+                reported: false,
+                cwd: lead.cwd.clone(),
+                session: lead.session.clone(),
+                since: lead.since,
+            })
+        });
         let seen = inner
             .leads
             .iter()
             .map(|(name, lead)| Seen {
                 name: name.clone(),
+                target: name.clone(),
+                chief: false,
                 agent: lead.agent,
                 waiting: inner.waits.waiting_on(&lead.pane).is_some(),
                 reported: lead.report.as_ref().is_some_and(|path| path.is_file()),
@@ -351,6 +402,7 @@ impl<H: HerdrApi> Leads<H> {
                 session: lead.session.clone(),
                 since: lead.since,
             })
+            .chain(chief)
             .collect();
         Some(seen)
     }
@@ -1210,7 +1262,8 @@ impl<H: HerdrApi> Leads<H> {
     /// watches, and a listing only adds and removes leads.
     async fn rebuild(self: &Arc<Self>) -> Result<(), Failure> {
         let (agents, repos) = self.listing().await?;
-        let panes = lead_panes(&agents);
+        let chief = self.lock().chief.as_ref().map(|chief| chief.pane.clone());
+        let panes = lead_panes(&agents, chief.as_deref());
         {
             let mut inner = self.lock();
             let unchanged = inner.follower.is_some() && inner.watched == panes;
@@ -1266,7 +1319,13 @@ impl<H: HerdrApi> Leads<H> {
     /// the status its events gave it; a lead the listing lacks is gone.
     fn take_in(&self, inner: &mut Inner, agents: Vec<Agent>, repos: &HashMap<String, String>) {
         let mut seen = BTreeSet::new();
+        let mut chief_listed = false;
         for agent in agents {
+            if is_chief(inner.chief.as_ref(), &agent) {
+                chief_listed = true;
+                take_in_chief(inner, agent);
+                continue;
+            }
             let Some(name) = agent.name.filter(|name| is_lead(name)) else {
                 continue;
             };
@@ -1303,8 +1362,18 @@ impl<H: HerdrApi> Leads<H> {
                 },
             );
         }
-        for (name, lead) in &mut inner.leads {
-            if !seen.contains(name) && lead.agent.is_some() {
+        let unlisted = inner
+            .leads
+            .iter_mut()
+            .filter(|(name, _)| !seen.contains(*name))
+            .map(|(_, lead)| lead);
+        let chief = inner
+            .chief
+            .as_mut()
+            .and_then(|chief| chief.lead.as_mut())
+            .filter(|_| !chief_listed);
+        for lead in unlisted.chain(chief) {
+            if lead.agent.is_some() {
                 lead.agent = None;
                 lead.since = Instant::now();
             }
@@ -1344,7 +1413,10 @@ impl<H: HerdrApi> Leads<H> {
     fn update(&self, pane: &str, agent: Option<AgentStatus>) {
         {
             let mut inner = self.lock();
-            for lead in inner.leads.values_mut().filter(|lead| lead.pane == pane) {
+            let inner = &mut *inner;
+            let chief = inner.chief.as_mut().and_then(|chief| chief.lead.as_mut());
+            let leads = inner.leads.values_mut().chain(chief);
+            for lead in leads.filter(|lead| lead.pane == pane) {
                 if lead.agent != agent {
                     lead.agent = agent;
                     lead.since = Instant::now();
@@ -1542,13 +1614,53 @@ impl<H: HerdrApi> Drop for Registered<H> {
     }
 }
 
-/// The panes of the leads in a listing that have an agent: the ones a subscription watches.
-fn lead_panes(agents: &[Agent]) -> BTreeSet<String> {
+/// The panes of the leads in a listing that have an agent, and the chief of staff's in `chief`:
+/// the ones a subscription watches.
+fn lead_panes(agents: &[Agent], chief: Option<&str>) -> BTreeSet<String> {
     agents
         .iter()
-        .filter(|agent| agent.agent.is_some() && agent.name.as_deref().is_some_and(is_lead))
+        .filter(|agent| {
+            agent.agent.is_some()
+                && (agent.name.as_deref().is_some_and(is_lead)
+                    || chief == Some(agent.pane_id.as_str()))
+        })
         .map(|agent| agent.pane_id.clone())
         .collect()
+}
+
+/// Whether `agent` is the chief of staff: in its pane, and no lead, which is watched as one.
+fn is_chief(chief: Option<&Chief>, agent: &Agent) -> bool {
+    chief.is_some_and(|chief| chief.pane == agent.pane_id)
+        && !agent.name.as_deref().is_some_and(is_lead)
+}
+
+/// Takes the chief of staff's agent from a listing into the picture, as a lead's is taken in.
+fn take_in_chief(inner: &mut Inner, agent: Agent) {
+    let watched = inner.watched.contains(&agent.pane_id);
+    let Some(chief) = inner.chief.as_mut() else {
+        return;
+    };
+    let listed = agent
+        .agent
+        .as_ref()
+        .map(|_| AgentStatus::parse(&agent.agent_status));
+    let status = match &chief.lead {
+        Some(known) if known.pane == agent.pane_id && watched => known.agent,
+        _ => listed,
+    };
+    let since = chief
+        .lead
+        .as_ref()
+        .filter(|old| old.agent == status)
+        .map_or_else(Instant::now, |old| old.since);
+    chief.lead = Some(Lead {
+        pane: agent.pane_id,
+        report: None,
+        agent: status,
+        cwd: agent.cwd,
+        session: agent.agent_session,
+        since,
+    });
 }
 
 /// The last [`SCREEN_LINES`] lines of a pane's text, after dropping the blank rows at its end.

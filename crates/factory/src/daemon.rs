@@ -50,10 +50,11 @@ use crate::protocol::{
     AGY_QUOTA, BAR, BarParams, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, CODEX_QUOTA,
     ClaudeLimitParams, ClaudeQuotaParams, ClaudeWindowParams, CodexQuotaParams, ErrorBody,
     HistoryParams, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LOG, LeadParams, LogParams, LogResult,
-    MISMATCH, MONITOR_START, MONITOR_STATUS, MONITOR_STOP, NotifyParams, Outcome, QUOTA_HISTORY,
-    REVIEW_ACQUIRE, REVIEW_QUOTA, Request, Response, ReviewRef, STATUS, SpawnParams, StatusParams,
-    WAIT_CI, WAIT_CLAUDE, WAIT_LEAD, WAIT_LEASE, WAIT_NOTIFY, WAIT_REVIEW, WaitCiParams,
-    WaitCiResult, WaitClaudeParams, WaitLeadParams, WaitLeaseParams, WaitReviewParams,
+    MISMATCH, MONITOR_START, MONITOR_STATUS, MONITOR_STOP, MonitorStartParams, NotifyParams,
+    Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_QUOTA, Request, Response, ReviewRef, STATUS,
+    SpawnParams, StatusParams, WAIT_CI, WAIT_CLAUDE, WAIT_LEAD, WAIT_LEASE, WAIT_NOTIFY,
+    WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams, WaitLeadParams, WaitLeaseParams,
+    WaitReviewParams,
 };
 use crate::quotas::QuotaKeeper;
 use crate::reviews::Reviews;
@@ -509,7 +510,10 @@ async fn respond(
             },
             Err(refused) => refused,
         },
-        MONITOR_START => answered(daemon.steward.start().await),
+        MONITOR_START => match params::<MonitorStartParams>(MONITOR_START, request.params) {
+            Ok(params) => answered(daemon.steward.start(params.pane).await),
+            Err(refused) => refused,
+        },
         MONITOR_STOP => answered(daemon.steward.stop().await),
         MONITOR_STATUS => answered(Ok::<_, Failure>(daemon.steward.status())),
         STATUS => match params::<StatusParams>(STATUS, request.params) {
