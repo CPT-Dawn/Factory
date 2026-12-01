@@ -752,30 +752,32 @@ fn a_chief_of_staff_whose_session_herdr_cannot_name_is_refused() {
 }
 
 #[test]
-fn a_chief_of_staff_an_earlier_build_left_unpinned_is_not_watched_after_a_restart() {
+fn a_chief_of_staff_herdr_cannot_name_yet_is_not_watched_once_another_session_takes_its_pane() {
     let sandbox = Sandbox::new();
     let herdr = FakeHerdr::start(&sandbox);
-    let own = chief(&sandbox, &herdr, "working");
+    herdr.agent(None, "w9:p1", "working");
     let log = lead(&sandbox, &herdr, 1, "cart", "working");
-    append(&own, &[usage(250_000, false)]);
     append(&log, &[usage(120_000, false)]);
     start(&sandbox);
-    await_status(&sandbox, "the lead", |s| s["leads"][0]["tokens"] == 120_000);
+    // The chief of staff starts outside Claude Code before herdr names its session.
+    let mut cmd = sandbox.factory_command(&["monitor", "start"]);
+    cmd.env("HERDR_PANE_ID", "w9:p1");
+    assert_ne!(finish(spawn(cmd)).code, 0);
 
-    // An earlier build registered the pane alone; whoever is in it now may not have registered.
+    // While the daemon is down, another session takes the pane.
+    let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default();
     kill_daemon(&sandbox);
-    let db = rusqlite::Connection::open(sandbox.path("state/factory/factory.db")).unwrap();
-    db.execute(
-        "UPDATE monitor SET chief = 'w9:p1', chief_session = NULL WHERE id = 1",
-        [],
-    )
-    .unwrap();
-    drop(db);
+    herdr.session("w9:p1", "/work/chief", "c2");
+    append(
+        &session_log(&sandbox, "/work/chief", "c2"),
+        &[usage(360_000, false)],
+    );
 
     let shown = await_status(&sandbox, "the lead after a restart", |s| {
-        s["leads"]
-            .as_array()
-            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+        fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default() != pid
+            && s["leads"]
+                .as_array()
+                .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
     });
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
