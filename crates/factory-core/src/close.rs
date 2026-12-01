@@ -42,6 +42,9 @@ pub struct Evidence<'a> {
     pub pulls: &'a [BranchPull],
     /// The branches of the lead's tickets.
     pub tickets: &'a [Ticket<'a>],
+    /// An earlier close judged landed branches of its tickets the lead's work, and set out to
+    /// delete them: that work counts, though none of them is left to tell it.
+    pub ticket_work: bool,
 }
 
 /// What git and GitHub say of a branch of a lead's tickets: one the lead's worktree checked out,
@@ -170,7 +173,8 @@ pub fn merged(evidence: &Evidence, holds: impl Fn(&str, &str) -> bool) -> Result
     {
         return Err(Kept::TicketUnmerged(unmerged.branch.to_owned()));
     }
-    if local == evidence.start && !evidence.tickets.iter().any(ticket_work) {
+    if local == evidence.start && !evidence.ticket_work && !evidence.tickets.iter().any(ticket_work)
+    {
         return Err(Kept::NoCommits);
     }
     let landed_by_pull = || own().any(|pull| pull.state == PullState::Merged && pull.base == base);
@@ -274,6 +278,9 @@ pub struct Closed {
     /// Kept only, never listed as closed: `origin` has dropped the branch, as of when the local
     /// ref was about to go, so that a restart need not ask `origin` again.
     pub origin: bool,
+    /// Kept only, never listed as closed: landed branches of its tickets, the lead's work, were
+    /// about to be deleted, so that a restart that finds none of them still counts that work.
+    pub tickets: bool,
 }
 
 impl Closed {
@@ -285,6 +292,7 @@ impl Closed {
             worktree: has("worktree"),
             branch: has("branch"),
             origin: has("origin"),
+            tickets: has("tickets"),
         }
     }
 
@@ -292,6 +300,7 @@ impl Closed {
     pub fn list(self) -> Option<String> {
         Closed {
             origin: false,
+            tickets: false,
             ..self
         }
         .keep_list()
@@ -303,6 +312,7 @@ impl Closed {
             (self.workspace, "workspace"),
             (self.worktree, "worktree"),
             (self.origin, "origin"),
+            (self.tickets, "tickets"),
             (self.branch, "branch"),
         ]
         .into_iter()

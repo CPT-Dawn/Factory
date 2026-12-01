@@ -70,6 +70,7 @@ fn judge_with(
             remote,
             pulls,
             tickets,
+            ticket_work: false,
         },
         |rev, commit| rev == commit || holds.contains(&(rev, commit)),
     )
@@ -200,12 +201,13 @@ fn which_refs_count_as_the_base_follows_how_it_was_named() {
 
 #[test]
 fn a_kept_list_reads_back_as_what_it_lists() {
-    for bits in 0..16 {
+    for bits in 0..32 {
         let closed = Closed {
             workspace: bits & 1 != 0,
             worktree: bits & 2 != 0,
             branch: bits & 4 != 0,
             origin: bits & 8 != 0,
+            tickets: bits & 16 != 0,
         };
         let list = closed.keep_list().unwrap_or_default();
         assert_eq!(Closed::parse(&list), closed, "{list}");
@@ -220,6 +222,7 @@ fn what_was_closed_is_listed_in_order_and_nothing_is_no_list() {
         worktree: true,
         branch: true,
         origin: false,
+        tickets: false,
     };
     assert_eq!(all.list().as_deref(), Some("workspace,worktree,branch"));
     let one = Closed {
@@ -517,4 +520,32 @@ fn a_ticket_branch_gone_everywhere_is_the_leads_work_by_its_merged_pull_request(
         ..ticket("factory/t83", None, &[])
     };
     assert_eq!(with_tickets(START, &[never], &[]), Err(Kept::NoCommits));
+}
+
+#[test]
+fn that_ticket_work_was_judged_is_kept_but_never_listed_as_closed() {
+    let judged = Closed {
+        worktree: true,
+        tickets: true,
+        ..Closed::default()
+    };
+    assert_eq!(judged.list().as_deref(), Some("worktree"));
+    assert_eq!(judged.keep_list().as_deref(), Some("worktree,tickets"));
+}
+
+#[test]
+fn ticket_work_an_earlier_close_judged_counts_though_no_ticket_is_left() {
+    let evidence = |ticket_work| Evidence {
+        branch: "factory/cart",
+        base: "main",
+        start: START,
+        local: Some(START),
+        remote: None,
+        pulls: &[],
+        tickets: &[],
+        ticket_work,
+    };
+    let holds = |rev: &str, commit: &str| rev == "refs/heads/main" && commit == START;
+    assert_eq!(merged(&evidence(false), holds), Err(Kept::NoCommits));
+    assert_eq!(merged(&evidence(true), holds), Ok(()));
 }
