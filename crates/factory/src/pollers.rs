@@ -601,9 +601,9 @@ impl<G: PullRequests> Reader<G> {
 mod private {
     //! Files only their owner reads.
 
-    use std::fs::{self, DirBuilder, OpenOptions};
-    use std::io::{self, Write};
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use std::fs::DirBuilder;
+    use std::io;
+    use std::os::unix::fs::DirBuilderExt;
     use std::path::Path;
 
     /// Replaces `path` with `text`, as a file only its owner can read, in dirs only its owner
@@ -612,20 +612,7 @@ mod private {
         if let Some(dir) = path.parent() {
             DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         }
-        // A fresh staging file, so no mode an old one had carries over.
-        let tmp = path.with_extension(format!("md.{}.tmp", std::process::id()));
-        match fs::remove_file(&tmp) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        drop(file);
-        fs::rename(&tmp, path)
+        crate::whole::write_private(path, text.as_bytes())
     }
 }
 

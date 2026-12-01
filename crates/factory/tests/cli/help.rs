@@ -1,6 +1,8 @@
 //! `factory --help` stays short, and the command line refuses in one line.
 
-use std::process::Command;
+use std::path::Path;
+
+use factory_adapters::git::{Build, GitRepo};
 
 use crate::support::Sandbox;
 
@@ -52,45 +54,25 @@ fn a_bad_command_line_with_json_is_one_object() {
     assert_eq!(shown["exit"], 2);
 }
 
-#[path = "../../build/git_env.rs"]
-mod git_env;
-
-/// Git as the build script runs it: with no `GIT_DIR` or kin from a hook the tests may run in.
-fn git() -> Command {
-    let mut command = Command::new("git");
-    git_env::found_from_dir(&mut command);
-    command
+/// This crate's checkout, as the build script asks it: found from the crate's directory, with
+/// no `GIT_DIR` or kin from a hook the tests may run in.
+fn checkout() -> GitRepo {
+    GitRepo::at(Path::new(env!("CARGO_MANIFEST_DIR"))).found_from_dir()
 }
 
 /// The build's commit, from the checkout the tests were built in: its short sha, or `unknown`
 /// when there is no git to ask, as in a source tarball.
 fn checkout_sha() -> String {
-    git()
-        .args(["rev-parse", "--short=7", "HEAD"])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .ok()
-        .filter(|out| out.status.success())
-        .map_or_else(
-            || "unknown".to_owned(),
-            |out| String::from_utf8_lossy(&out.stdout).trim().to_owned(),
-        )
+    checkout()
+        .short_head()
+        .unwrap_or_else(|_| "unknown".to_owned())
 }
 
 /// Whether anything tracked or new under the workspace's source differs from its commit.
 fn edited_since_commit() -> bool {
-    git()
-        .args([
-            "status",
-            "--porcelain",
-            "--",
-            "../../crates",
-            "../../Cargo.toml",
-            "../../Cargo.lock",
-        ])
-        .current_dir(env!("CARGO_MANIFEST_DIR"))
-        .output()
-        .map_or(true, |out| !out.stdout.is_empty())
+    checkout()
+        .edited(&["../../crates", "../../Cargo.toml", "../../Cargo.lock"])
+        .unwrap_or(true)
 }
 
 #[test]

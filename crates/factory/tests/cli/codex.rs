@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::claude::{HOUR, now_secs};
 use crate::review::codex_writes;
 use crate::router::{CLEAN_REPORT, claude_writes, codex_out_of_quota, configure, gate, open};
-use crate::support::{self, APP_SERVER, Run, Sandbox, world};
+use crate::support::{self, APP_SERVER, Run, Sandbox, seed, world};
 
 /// The app-server's reply to `account/rateLimits/read`: a 5-hour window `five` percent spent
 /// and a weekly one `weekly` percent spent, on the plus plan with two reset credits.
@@ -692,32 +692,29 @@ fn a_store_from_before_the_ask_was_kept_holds_beside_a_failed_ask() {
     // A database an earlier build made: its `codex_quota` has no `asked_ms`, and holds a week
     // at 92% read ten minutes ago.
     let sandbox = Sandbox::new();
-    std::fs::create_dir_all(sandbox.path("state/factory")).unwrap_or_default();
-    {
-        let db = rusqlite::Connection::open(sandbox.path("state/factory/factory.db"))
-            .unwrap_or_else(|e| panic!("make an old store: {e}"));
-        let made = db.execute_batch(
-            "CREATE TABLE codex_quota (
-                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                 used_percent REAL,
-                 resets_ms INTEGER,
-                 seen_ms INTEGER,
-                 weekly_used_percent REAL,
-                 weekly_resets_ms INTEGER,
-                 weekly_seen_ms INTEGER,
-                 plan TEXT,
-                 reset_credits INTEGER NOT NULL DEFAULT 0
-             );
-             PRAGMA user_version = 6;",
-        );
-        assert_eq!(made, Ok(()));
-        let seeded = db.execute(
-            "INSERT INTO codex_quota (id, weekly_used_percent, weekly_resets_ms, weekly_seen_ms, plan)
-             VALUES (1, 92.0, ?1, ?2, 'plus')",
-            [(now_secs() + 48 * HOUR) * 1000, (now_secs() - 600) * 1000],
-        );
-        assert_eq!(seeded, Ok(1));
-    }
+    let path = sandbox.path("state/factory/factory.db");
+    seed::write(
+        &path,
+        "CREATE TABLE codex_quota (
+             id INTEGER PRIMARY KEY CHECK (id = 1),
+             used_percent REAL,
+             resets_ms INTEGER,
+             seen_ms INTEGER,
+             weekly_used_percent REAL,
+             weekly_resets_ms INTEGER,
+             weekly_seen_ms INTEGER,
+             plan TEXT,
+             reset_credits INTEGER NOT NULL DEFAULT 0
+         );
+         PRAGMA user_version = 6;",
+    );
+    let seeded = seed::write_with(
+        &path,
+        "INSERT INTO codex_quota (id, weekly_used_percent, weekly_resets_ms, weekly_seen_ms, plan)
+         VALUES (1, 92.0, ?1, ?2, 'plus')",
+        [(now_secs() + 48 * HOUR) * 1000, (now_secs() - 600) * 1000],
+    );
+    assert_eq!(seeded, 1);
     sandbox.fake(APP_SERVER, "exit 1");
 
     let out = quota(&sandbox);

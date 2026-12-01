@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::lab::{Agent, for_owner, lab, owned, write_machine_config};
 use crate::support::world::{World, poll_until};
-use crate::support::{Sandbox, SetOnDrop, run};
+use crate::support::{Sandbox, SetOnDrop, run, seed};
 
 const PIXEL: &str = "plug FAKEPHONE01 device usb:1-1 model:Pixel_8";
 
@@ -270,12 +270,11 @@ fn the_bar_reads_the_lab_without_writing_to_it() {
     assert!(seen, "{last}");
 
     // Another writer holds the store: a bar that wrote would wait for it, one that reads doesn't.
-    let db = rusqlite::Connection::open(sandbox.path("state/factory/lab.db")).unwrap();
-    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let lock = seed::hold_write_lock(&sandbox.path("state/factory/lab.db"));
     let started = Instant::now();
     let last = feed(&sandbox);
     let took = started.elapsed();
-    db.execute_batch("ROLLBACK").unwrap();
+    drop(lock);
 
     assert_eq!(
         row(&last, "demo slot 0")["text"],

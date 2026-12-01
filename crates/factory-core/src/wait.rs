@@ -108,3 +108,25 @@ impl Waits {
             .map(|wait| &wait.on)
     }
 }
+
+/// The first of `answers` that is not a timeout: what a wait on several things answers once one
+/// of them has settled, an answer already in hand before any failure to wait on the rest. None
+/// when every answer is a timeout.
+pub fn first_settled<T, E>(
+    answers: impl IntoIterator<Item = Result<T, E>>,
+    timed_out: impl Fn(&E) -> bool,
+) -> Option<Result<T, E>> {
+    answers
+        .into_iter()
+        .find(|answer| !matches!(answer, Err(e) if timed_out(e)))
+}
+
+/// What a wait on several things answers when it can't wait on one of them: an answer already
+/// in hand ([`first_settled`]), else `failure`, the failure to wait.
+pub fn settled_or<T, E>(
+    answers: impl IntoIterator<Item = Result<T, E>>,
+    timed_out: impl Fn(&E) -> bool,
+    failure: impl FnOnce() -> E,
+) -> Result<T, E> {
+    first_settled(answers, timed_out).unwrap_or_else(|| Err(failure()))
+}

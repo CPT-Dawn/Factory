@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
-use crate::support::{self, Sandbox, finish, spawn};
+use crate::support::{self, Sandbox, finish, seed, spawn};
 
 #[test]
 fn starting_twice_is_a_no_op_and_stopping_stops_it() {
@@ -717,25 +717,74 @@ fn a_chief_of_staff_outside_claude_code_is_pinned_to_the_session_herdr_names() {
 }
 
 #[test]
+fn a_chief_of_staff_an_earlier_build_kept_by_its_pane_alone_is_not_watched_after_a_restart() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "working");
+    append(&own, &[usage(250_000, false)]);
+    stopped_with_a_legacy_chief(&sandbox, &herdr);
+
+    only_the_lead_after_a_restart(&sandbox);
+}
+
+#[test]
+fn a_chief_of_staff_an_earlier_build_kept_by_its_pane_alone_is_not_watched_once_another_session_takes_it()
+ {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "working");
+    append(&own, &[usage(250_000, false)]);
+    stopped_with_a_legacy_chief(&sandbox, &herdr);
+
+    // While the daemon is down, the chief of staff leaves and another session takes its pane.
+    herdr.session("w9:p1", "/work/chief", "c2");
+    append(
+        &session_log(&sandbox, "/work/chief", "c2"),
+        &[usage(360_000, false)],
+    );
+
+    only_the_lead_after_a_restart(&sandbox);
+}
+
+/// Watches lead-cart at 120k beside the chief of staff in w9:p1, then stops the daemon and leaves
+/// its database holding the chief of staff as an earlier build kept it.
+fn stopped_with_a_legacy_chief(sandbox: &Sandbox, herdr: &FakeHerdr) {
+    let log = lead(sandbox, herdr, 1, "cart", "working");
+    append(&log, &[usage(120_000, false)]);
+    start(sandbox);
+    await_status(sandbox, "the lead", |s| s["leads"][0]["tokens"] == 120_000);
+    support::stop_daemon(sandbox);
+    // As an earlier build kept its chief of staff: by pane alone, with no session.
+    seed::write(
+        &sandbox.path("state/factory/factory.db"),
+        "UPDATE monitor SET chief = 'w9:p1', chief_session = NULL WHERE id = 1",
+    );
+}
+
+/// The restarted daemon watches lead-cart at 120k and no chief of staff.
+fn only_the_lead_after_a_restart(sandbox: &Sandbox) {
+    let shown = await_status(sandbox, "the lead after a restart", |s| {
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+    });
+
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+    assert_eq!(
+        sandbox.factory(&["monitor", "status"]).stdout,
+        "monitor on: 1 lead, 0 subagents; most context: lead-cart 120k\n"
+    );
+}
+
+#[test]
 fn a_chief_of_staff_whose_session_herdr_cannot_name_is_refused() {
     let sandbox = Sandbox::new();
     let herdr = FakeHerdr::start(&sandbox);
     herdr.agent(None, "w9:p1", "working");
     lead(&sandbox, &herdr, 1, "cart", "working");
-    let refused = |sandbox: &Sandbox| {
-        let mut cmd = sandbox.factory_command(&["monitor", "start"]);
-        cmd.env("HERDR_PANE_ID", "w9:p1");
-        let out = finish(spawn(cmd));
-        assert_ne!(out.code, 0, "{out:?}");
-        assert!(
-            out.stdout.contains("names no session in pane w9:p1")
-                || out.stderr.contains("names no session in pane w9:p1"),
-            "{out:?}"
-        );
-    };
-
     // Not running: the steward does not start.
-    refused(&sandbox);
+    refused_for_no_session(&sandbox);
     assert_eq!(
         sandbox.factory(&["monitor", "status"]).stdout,
         "monitor off\n"
@@ -743,7 +792,7 @@ fn a_chief_of_staff_whose_session_herdr_cannot_name_is_refused() {
 
     // Running: it keeps watching the leads alone.
     start(&sandbox);
-    refused(&sandbox);
+    refused_for_no_session(&sandbox);
     let shown = await_status(&sandbox, "the lead", |s| s["leads"][0].is_object());
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
@@ -758,9 +807,7 @@ fn a_chief_of_staff_herdr_cannot_name_yet_is_not_watched_once_another_session_ta
     append(&log, &[usage(120_000, false)]);
     start(&sandbox);
     // The chief of staff starts outside Claude Code before herdr names its session.
-    let mut cmd = sandbox.factory_command(&["monitor", "start"]);
-    cmd.env("HERDR_PANE_ID", "w9:p1");
-    assert_ne!(finish(spawn(cmd)).code, 0);
+    refused_for_no_session(&sandbox);
 
     // While the daemon is down, another session takes the pane.
     kill_daemon(&sandbox);
@@ -798,6 +845,19 @@ fn a_start_that_fails_registers_no_chief_of_staff() {
     let shown = await_status(&sandbox, "the lead", |s| s["leads"][0].is_object());
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+}
+
+/// Starts the monitor from w9:p1 outside Claude Code, which fails as herdr names no session there.
+fn refused_for_no_session(sandbox: &Sandbox) {
+    let mut cmd = sandbox.factory_command(&["monitor", "start"]);
+    cmd.env("HERDR_PANE_ID", "w9:p1");
+    let out = finish(spawn(cmd));
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(
+        out.stdout.contains("names no session in pane w9:p1")
+            || out.stderr.contains("names no session in pane w9:p1"),
+        "{out:?}"
+    );
 }
 
 fn kill_daemon(sandbox: &Sandbox) {

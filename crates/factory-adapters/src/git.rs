@@ -25,6 +25,38 @@ const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 const UNTRACKED_LIMIT: usize = 200;
 const UNTRACKED_BYTES: u64 = 16 << 20;
 
+/// What naming a build asks of the checkout it is built from (`factory --version`).
+pub trait Build {
+    /// Where the directory sits in its work tree, as `git rev-parse --show-prefix` says.
+    fn prefix(&self) -> Result<String, GitError>;
+    /// HEAD's short id, at least 7 characters.
+    fn short_head(&self) -> Result<String, GitError>;
+    /// Whether anything tracked or new under `paths` differs from HEAD.
+    fn edited(&self, paths: &[&str]) -> Result<bool, GitError>;
+}
+
+/// A [`Build`] that says what it is given.
+#[derive(Clone, Debug, Default)]
+pub struct FakeBuild {
+    pub prefix: String,
+    pub short_head: String,
+    pub edited: bool,
+}
+
+impl Build for FakeBuild {
+    fn prefix(&self) -> Result<String, GitError> {
+        Ok(self.prefix.clone())
+    }
+
+    fn short_head(&self) -> Result<String, GitError> {
+        Ok(self.short_head.clone())
+    }
+
+    fn edited(&self, _paths: &[&str]) -> Result<bool, GitError> {
+        Ok(self.edited)
+    }
+}
+
 /// A git command that failed: which one, and what it said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitError(pub String);
@@ -190,6 +222,9 @@ pub struct GitRepo {
     work_tree: Option<PathBuf>,
     /// The most any call that has no longer timeout of its own is given, when under the usual.
     patience: Option<Duration>,
+    /// Whether the repository is found from `dir` whatever this process inherited: none of the
+    /// variables that say where a repository is ([`factory_core::git_env`]) reach git.
+    from_dir: bool,
 }
 
 impl GitRepo {
@@ -199,7 +234,17 @@ impl GitRepo {
             git_dir: None,
             work_tree: None,
             patience: None,
+            from_dir: false,
         }
+    }
+
+    /// The same repository, found from its directory alone: a process a git hook started (the
+    /// pre-push verify, and the build it runs) inherits `GIT_DIR` and its kin, which would make
+    /// git take the directory for the top of the work tree. Configuration given on git's command
+    /// line (`GIT_CONFIG_COUNT`) still reaches it.
+    pub fn found_from_dir(mut self) -> GitRepo {
+        self.from_dir = true;
+        self
     }
 
     /// The same repository, each call it makes with the usual timeout given at most `patience`.
@@ -245,6 +290,11 @@ impl GitRepo {
     /// git with `args`, run in this repository, its stdout and stderr piped.
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new("git");
+        if self.from_dir {
+            for name in factory_core::git_env::REPO_LOCATION {
+                cmd.env_remove(name);
+            }
+        }
         cmd.args(args)
             .current_dir(&self.dir)
             // A hook runs on every tool call; it must not take the index lock to refresh stat info.
@@ -446,6 +496,25 @@ fn failed(args: &[&str], output: &Output) -> GitError {
         args.join(" "),
         stderr.lines().next().unwrap_or_default()
     ))
+}
+
+impl Build for GitRepo {
+    fn prefix(&self) -> Result<String, GitError> {
+        Ok(self.git(&["rev-parse", "--show-prefix"])?.trim().to_owned())
+    }
+
+    fn short_head(&self) -> Result<String, GitError> {
+        Ok(self
+            .git(&["rev-parse", "--short=7", "HEAD"])?
+            .trim()
+            .to_owned())
+    }
+
+    fn edited(&self, paths: &[&str]) -> Result<bool, GitError> {
+        let mut args = vec!["status", "--porcelain", "--"];
+        args.extend(paths);
+        Ok(!self.git(&args)?.trim().is_empty())
+    }
 }
 
 impl Repo for GitRepo {

@@ -126,9 +126,9 @@ struct Inner {
 
 /// The chief of staff's session: the one that started the context steward.
 struct Chief {
-    pane: String,
-    /// The session registered. Another session in the pane later is not the chief of staff.
-    session: String,
+    /// The pane and session it registered with. Another session in the pane later is not the
+    /// chief of staff.
+    registered: MonitorChief,
     /// None until a listing has it.
     lead: Option<Lead>,
 }
@@ -138,7 +138,7 @@ impl Chief {
     fn registered(&self, lead: &Lead) -> bool {
         lead.session
             .as_ref()
-            .is_some_and(|session| session.value == self.session)
+            .is_some_and(|session| session.value == self.registered.session)
     }
 }
 
@@ -391,16 +391,11 @@ impl<H: HerdrApi> Leads<H> {
     pub async fn set_chief(self: &Arc<Self>, chief: Option<MonitorChief>) {
         {
             let mut inner = self.lock();
-            let now = inner.chief.as_ref().map(|chief| MonitorChief {
-                pane: chief.pane.clone(),
-                session: chief.session.clone(),
-            });
-            if now == chief {
+            if inner.chief.as_ref().map(|chief| &chief.registered) == chief.as_ref() {
                 return;
             }
-            inner.chief = chief.map(|MonitorChief { pane, session }| Chief {
-                pane,
-                session,
+            inner.chief = chief.map(|registered| Chief {
+                registered,
                 lead: None,
             });
         }
@@ -435,10 +430,10 @@ impl<H: HerdrApi> Leads<H> {
             let lead = chief.lead.as_ref().filter(|lead| chief.registered(lead))?;
             Some(Seen {
                 name: CHIEF.to_owned(),
-                target: chief.pane.clone(),
+                target: chief.registered.pane.clone(),
                 chief: true,
                 agent: lead.agent,
-                waiting: inner.waits.waiting_on(&chief.pane).is_some(),
+                waiting: inner.waits.waiting_on(&chief.registered.pane).is_some(),
                 reported: false,
                 cwd: lead.cwd.clone(),
                 session: lead.session.clone(),
@@ -1319,7 +1314,11 @@ impl<H: HerdrApi> Leads<H> {
     /// watches, and a listing only adds and removes leads.
     async fn rebuild(self: &Arc<Self>) -> Result<(), Failure> {
         let (agents, repos) = self.listing().await?;
-        let chief = self.lock().chief.as_ref().map(|chief| chief.pane.clone());
+        let chief = self
+            .lock()
+            .chief
+            .as_ref()
+            .map(|chief| chief.registered.pane.clone());
         let panes = lead_panes(&agents, chief.as_deref());
         {
             let mut inner = self.lock();
@@ -1671,7 +1670,7 @@ fn lead_panes(agents: &[Agent], chief: Option<&str>) -> BTreeSet<String> {
 
 /// Whether `agent` is the chief of staff: in its pane, and no lead, which is watched as one.
 fn is_chief(chief: Option<&Chief>, agent: &Agent) -> bool {
-    chief.is_some_and(|chief| chief.pane == agent.pane_id)
+    chief.is_some_and(|chief| chief.registered.pane == agent.pane_id)
         && !agent.name.as_deref().is_some_and(is_lead)
 }
 

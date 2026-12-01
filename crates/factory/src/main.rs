@@ -33,11 +33,17 @@ mod quotas;
 mod review;
 mod reviews;
 mod router;
+// The one fixture that seeds persisted state (CODING_STANDARDS.md, "Seams"), shared with the CLI
+// tests.
+#[cfg(test)]
+#[path = "../tests/cli/support/seed.rs"]
+mod seed;
 mod sessions;
 mod spawn;
 mod status;
 mod steward;
 mod store;
+mod whole;
 
 use std::ffi::OsString;
 use std::path::Path;

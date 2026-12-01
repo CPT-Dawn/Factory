@@ -217,7 +217,7 @@ fn config() -> MachineConfig {
 }
 
 fn every(cfg: &MachineConfig) -> Duration {
-    Duration::try_from_secs_f64(cfg.readiness_check_sec).unwrap_or(Duration::from_secs(120))
+    cfg.readiness_every()
 }
 
 impl Watcher {
