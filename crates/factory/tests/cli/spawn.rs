@@ -1799,7 +1799,11 @@ fn a_lead_from_before_spec_branches_is_named_before_an_unknown_base() {
         "{out:?}"
     );
     assert_eq!(herdr.listed_workspace_ids(), vec!["w1"]);
-    // With no lead on the spec, the unknown base is still refused as one.
+    // With no lead on the spec, the unknown base is still refused as one, origin out of reach
+    // or not.
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "pay", "#13", "trunk"]);
+    assert_eq!(out.code, 2, "{out:?}");
+    assert!(out.stderr.contains("unknown base: trunk"), "{out:?}");
     fs::rename(sandbox.path("gone.git"), sandbox.path("origin.git")).expect("restore origin");
     let out = sandbox.factory_in(&repo, &["lead", "spawn", "pay", "#13", "trunk"]);
     assert_eq!(out.code, 2, "{out:?}");

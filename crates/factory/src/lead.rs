@@ -95,15 +95,14 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
             ))
         })?;
         let found = spec_branch(&git, &top, &repo_name, number)?;
-        // Said by the daemon too, so that a lead running on the spec is named first.
-        let refused = match found.refused {
-            Some(refused) => Some(refused),
-            None if found.branch.is_none()
-                && git.commit(&args.base).map_err(git_failed)?.is_none() =>
-            {
-                Some(unknown_base())
-            }
-            None => None,
+        // Said by the daemon too, so that a lead running on the spec is named first. A base the
+        // repo doesn't have is named before an origin out of reach, as it was before.
+        let base_unknown =
+            found.branch.is_none() && git.commit(&args.base).map_err(git_failed)?.is_none();
+        let refused = if base_unknown {
+            Some(unknown_base())
+        } else {
+            found.refused
         };
         Some(SpecLead {
             number,
