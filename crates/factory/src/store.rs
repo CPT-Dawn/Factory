@@ -1222,31 +1222,3 @@ fn quota_of(state: &str, until: Option<i64>) -> Quota {
         _ => Quota::Unknown,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_chief_of_staff_an_earlier_build_kept_without_a_session_is_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("factory.db");
-        let store = Store::open(&path).unwrap();
-        // As an earlier build kept its chief: by pane alone.
-        crate::seed::write(
-            &path,
-            "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 1, 'w9:p1', NULL)",
-        );
-        assert_eq!(store.monitor_chief().unwrap(), None);
-
-        let chief = MonitorChief {
-            pane: "w9:p1".to_owned(),
-            session: "c1".to_owned(),
-        };
-        store.set_monitor_chief(&chief).unwrap();
-        assert_eq!(store.monitor_chief().unwrap(), Some(chief));
-        store.stop_monitor().unwrap();
-        assert_eq!(store.monitor_chief().unwrap(), None);
-        assert!(!store.monitor_running().unwrap());
-    }
-}

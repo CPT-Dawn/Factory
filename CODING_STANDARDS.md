@@ -9,7 +9,7 @@ What review checks that tooling does not. The rules under "Enforced by tooling" 
 - Tests sit at three seams:
   - The binary: argv in; stdout, stderr and exit code out. State is observed through another command.
   - The core's pure functions: table and property tests.
-  - Persisted state, seeded through `crates/factory/tests/cli/support/seed.rs` and nothing else: the daemon's SQLite stores (and the devlab database the cutover reads) and the ledger. Only to stand in for what no command of this build can make: state an earlier build or devlab left, a crash between two writes, or a race the binary can't make deterministic (`Ledger::append_once`'s). The test then drives the binary, or for a race the one type that races, and observes as the other seams do. Each call says in a comment which earlier build, crash or race it stands in for. ADR 0004.
+  - Persisted state, seeded through `crates/factory/tests/cli/support/seed.rs` and nothing else: the daemon's SQLite stores and the ledger. Only to stand in for state another build wrote or a race the binary can't make deterministic. Another build is an earlier factory, devlab (the lab's earlier build, whose database the cutover reads), or a newer factory, which a downgrade meets. A race is two callers at once (`Ledger::append_once`'s), another writer holding a store's lock, or a crash landing between two of the daemon's writes. The test then drives the binary, or for a race the one type that races, and observes as the other seams do. Each call says in a comment which build or race it stands in for. ADR 0004.
 
   A test that reaches into the daemon's tables or private types any other way is a finding, and so is a seed of state a command could make.
 - Settled, so review does not raise them again:

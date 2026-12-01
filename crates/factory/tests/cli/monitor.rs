@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
-use crate::support::{self, Sandbox, finish, spawn};
+use crate::support::{self, Sandbox, finish, seed, spawn};
 
 #[test]
 fn starting_twice_is_a_no_op_and_stopping_stops_it() {
@@ -714,6 +714,37 @@ fn a_chief_of_staff_outside_claude_code_is_pinned_to_the_session_herdr_names() {
     });
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+}
+
+#[test]
+fn a_chief_of_staff_an_earlier_build_kept_by_its_pane_alone_is_not_watched_after_a_restart() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let own = chief(&sandbox, &herdr, "working");
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    append(&own, &[usage(250_000, false)]);
+    append(&log, &[usage(120_000, false)]);
+    start(&sandbox);
+    await_status(&sandbox, "the lead", |s| s["leads"][0]["tokens"] == 120_000);
+    support::stop_daemon(&sandbox);
+    // As an earlier build kept its chief of staff: by pane alone, with no session.
+    seed::write(
+        &sandbox.path("state/factory/factory.db"),
+        "UPDATE monitor SET chief = 'w9:p1', chief_session = NULL WHERE id = 1",
+    );
+
+    let shown = await_status(&sandbox, "the lead after a restart", |s| {
+        s["leads"]
+            .as_array()
+            .is_some_and(|leads| leads.iter().any(|lead| lead["tokens"] == 120_000))
+    });
+
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-cart", "{shown}");
+    assert_eq!(
+        sandbox.factory(&["monitor", "status"]).stdout,
+        "monitor on: 1 lead, 0 subagents; most context: lead-cart 120k\n"
+    );
 }
 
 #[test]

@@ -1,11 +1,12 @@
-//! The one fixture that writes persisted state directly: the daemon's SQLite stores (and the
-//! devlab database the cutover reads) and the ledger. CODING_STANDARDS.md, "Seams"; ADR 0004.
+//! The one fixture that writes persisted state directly: the daemon's SQLite stores and the
+//! ledger. CODING_STANDARDS.md, "Seams"; ADR 0004.
 //!
-//! A test reaches for it only to stand in for what no command of this build can make: state an
-//! earlier build (or devlab) left on disk, a crash between two writes, or a race the binary
-//! can't make deterministic. The test then drives the binary, or for a race the one type that
-//! races, and observes through a command as any other test does. Each call says, in a comment,
-//! which earlier build, crash or race it stands in for.
+//! A test reaches for it only to stand in for state another build wrote (an earlier factory,
+//! devlab before the cutover, a newer factory a downgrade meets) or a race the binary can't make
+//! deterministic (two callers at once, another writer's lock, a crash between two writes). The
+//! test then drives the binary, or for a race the one type that races, and observes through a
+//! command as any other test does. Each call says, in a comment, which build or race it stands
+//! in for.
 //!
 //! The binary's own unit tests include this file as well (`src/main.rs`), so it uses std,
 //! rusqlite and nothing of either crate.
@@ -15,8 +16,9 @@
 
 use std::fs;
 use std::path::Path;
-use std::sync::Barrier;
+use std::sync::{Condvar, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, Params};
 
@@ -79,16 +81,32 @@ pub fn rewrite_ledger(path: &Path, edit: impl FnOnce(&str) -> String) {
     fs::write(path, edit(&text)).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
 }
 
-/// Runs `racer` on `count` threads let go at once, for a race the binary can't make
-/// deterministic; what each returned, in the order of its index.
+/// Runs `racer` on `count` threads let go together, for a race the binary can't make
+/// deterministic; what each returned, in the order of its index. A racer whose fellows never all
+/// start (a thread the system refused) runs anyway after ten seconds, so the race always ends.
 pub fn race<T: Send>(count: usize, racer: impl Fn(usize) -> T + Sync) -> Vec<T> {
-    let start = Barrier::new(count);
+    let ready = (Mutex::new(0), Condvar::new());
+    let deadline = Instant::now() + Duration::from_secs(10);
     thread::scope(|scope| {
         let racers: Vec<_> = (0..count)
             .map(|at| {
-                let (start, racer) = (&start, &racer);
+                let (ready, racer) = (&ready, &racer);
                 scope.spawn(move || {
-                    start.wait();
+                    let (started, all) = ready;
+                    let mut started = started.lock().unwrap_or_else(|e| e.into_inner());
+                    *started += 1;
+                    all.notify_all();
+                    while *started < count {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            break;
+                        }
+                        started = all
+                            .wait_timeout(started, left)
+                            .unwrap_or_else(|e| e.into_inner())
+                            .0;
+                    }
+                    drop(started);
                     racer(at)
                 })
             })
