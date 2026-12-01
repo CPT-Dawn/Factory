@@ -375,8 +375,12 @@ fn is_git_dir(dir: &Path) -> bool {
 /// Whether `head` is a HEAD as git takes one: a link into `refs/`, or a file that names a ref
 /// there (`ref: refs/…`) or an object id.
 fn is_head(head: &Path) -> bool {
-    if fs::read_link(head).is_ok_and(|to| to.starts_with("refs/")) {
-        return true;
+    if let Ok(to) = fs::read_link(head) {
+        // A link to a ref, not to the `refs` folder itself.
+        return to
+            .to_str()
+            .and_then(|to| to.strip_prefix("refs/"))
+            .is_some_and(|name| !name.is_empty());
     }
     if !head.is_file() {
         return false;

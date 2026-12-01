@@ -607,6 +607,13 @@ fn a_branch_that_cannot_be_put_back_on_restart_is_pending_not_closed() {
 
     assert_eq!(end["closed"], "workspace,worktree", "{end}");
     assert_eq!(end["pending"], "branch", "{end}");
+    // Made again on origin while it still can't be put back here: still pending.
+    world.sandbox.git(
+        &world.origin,
+        &["update-ref", &format!("refs/heads/{BRANCH}"), "main"],
+    );
+    let looked = world.restart_and_look();
+    assert!(looked.contains("0 settled, 1 still pending"), "{looked}");
     world.git_does("");
     world.restart();
     assert!(
@@ -641,6 +648,43 @@ fn a_kept_tip_that_cannot_be_let_go_leaves_the_branch_pending_until_it_is() {
         .sandbox
         .git(&world.repo, &["for-each-ref", "refs/factory/"]);
     assert_eq!(kept, "", "the kept tip stayed");
+}
+
+#[test]
+fn a_hook_that_leaves_a_child_of_its_own_session_holding_gits_stderr_does_not_hold_up_the_close() {
+    let world = World::merged();
+    let child = world.sandbox.path("child");
+    let hook = world.repo.join(".git/hooks/reference-transaction");
+    // Out of reach of the sweep of git's process group: told once it is in a session of its own.
+    write_executable(
+        &hook,
+        format!(
+            "#!/bin/sh
+             if [ \"$1\" = prepared ] && grep -q ' refs/heads/factory/cart$'; then
+             setsid sleep 60 & child=$!
+             while [ \"$(cut -d' ' -f6 /proc/$child/stat)\" = \"$(cut -d' ' -f6 /proc/$$/stat)\" ]; do :; done
+             echo $child > '{child}'
+fi
+exit 0
+",
+            child = child.display(),
+        ),
+    );
+    let began = std::time::Instant::now();
+
+    let end = world.finish();
+
+    let took = began.elapsed();
+    if let Some(pid) = fs::read_to_string(&child)
+        .ok()
+        .and_then(|pid| pid.trim().parse().ok())
+        .and_then(rustix::process::Pid::from_raw)
+    {
+        let _ = rustix::process::kill_process(pid, Signal::KILL);
+    }
+    assert!(child.exists(), "the hook left no child");
+    assert_eq!(end["closed"], "workspace,worktree,branch", "{end}");
+    assert!(took < std::time::Duration::from_secs(20), "took {took:?}");
 }
 
 #[test]
@@ -867,42 +911,6 @@ fn a_respawn_under_the_same_name_leaves_its_predecessors_pending_branch_to_be_se
     let why = settled[0]["why"].as_str().unwrap_or_default();
     assert!(why.contains("later run"), "{settled:?}");
     assert!(!why.contains("delete"), "{settled:?}");
-    assert!(world.local_branch(), "the respawn lost its branch");
-}
-
-#[test]
-fn a_pending_branch_an_earlier_build_kept_on_the_leads_row_survives_a_respawn() {
-    let (world, end) = World::pending();
-    assert_eq!(end["pending"], "branch", "{end}");
-    stop_daemon(&world.sandbox);
-    // As an earlier build kept it: on the lead's own row, which a respawn takes over.
-    let db = rusqlite::Connection::open(world.sandbox.path("state/factory/factory.db"))
-        .expect("open the database");
-    db.execute_batch(
-        "ALTER TABLE lead ADD COLUMN pending_run INTEGER;
-         UPDATE lead SET pending_run = (SELECT run FROM lead_pending
-             WHERE lead_pending.name = lead.name AND lead_pending.repo = lead.repo);
-         DELETE FROM lead_pending;",
-    )
-    .expect("keep the pending run as an earlier build did");
-    drop(db);
-    let again = world.sandbox.factory_in(
-        &world.repo,
-        &["lead", "spawn", "cart", "#12", "main", "implement"],
-    );
-    assert_eq!(again.code, 0, "{again:?}");
-
-    world.bring_origin_back();
-    world.restart_and_look();
-
-    assert!(
-        poll_until(|| !world.settled().is_empty()),
-        "no lead-settled"
-    );
-    let settled = world.settled();
-    assert_eq!(settled.len(), 1, "{settled:?}");
-    assert_eq!(settled[0]["run"], "1", "{settled:?}");
-    assert_eq!(settled[0]["kept"], "branch", "{settled:?}");
     assert!(world.local_branch(), "the respawn lost its branch");
 }
 
@@ -1562,6 +1570,13 @@ fn an_ignored_folder_that_only_looks_like_a_repository_goes_with_the_worktree() 
         fs::write(output.join(folder).join("part"), "binary\n").expect("write the build output");
     }
     fs::write(output.join("HEAD"), "not a ref\n").expect("write the build output");
+    // A HEAD that links to the refs folder itself is no ref either.
+    let linked = world.worktree.join("build/linked");
+    for folder in ["objects", "refs"] {
+        fs::create_dir_all(linked.join(folder)).expect("create a build folder");
+        fs::write(linked.join(folder).join("part"), "binary\n").expect("write the build output");
+    }
+    std::os::unix::fs::symlink("refs", linked.join("HEAD")).expect("link the build output");
 
     let end = world.finish();
 

@@ -137,13 +137,16 @@ async fn reconcile<H: HerdrApi>(herdr: &H, checkout: &Checkout, progress: &Progr
         }
         let mut pending = false;
         if intended.branch && !seen.branch {
-            let tip_kept = !recover(&repo, &checkout.branch);
-            let here = local_standing(&repo, &checkout.branch);
-            // A tip still kept is let go, or its branch put back, by a later look: not closed yet.
-            match branch_standing_of(&repo, &checkout.branch, here, intended.origin) {
-                Standing::Gone if !tip_kept => closed.branch = true,
-                Standing::Gone | Standing::Unknown => pending = true,
-                Standing::Here => {}
+            // A tip still kept is let go, or its branch put back, by a later look: pending till then.
+            if recover(&repo, &checkout.branch) {
+                let here = local_standing(&repo, &checkout.branch);
+                match branch_standing_of(&repo, &checkout.branch, here, intended.origin) {
+                    Standing::Gone => closed.branch = true,
+                    Standing::Unknown => pending = true,
+                    Standing::Here => {}
+                }
+            } else {
+                pending = true;
             }
         }
         (closed, pending)
@@ -186,13 +189,15 @@ pub async fn settle(checkout: Checkout, patience: Duration) -> Settled {
 }
 
 fn settled(repo: &impl Cleanup, branch: &str) -> Settled {
-    let tip_kept = !recover(repo, branch);
+    if !recover(repo, branch) {
+        return Settled::Still;
+    }
     match local_standing(repo, branch) {
         None => Settled::Still,
         Some(true) => Settled::Here,
         Some(false) => match branch_standing_of(repo, branch, Some(false), false) {
-            Standing::Gone if !tip_kept => Settled::Closed,
-            Standing::Gone | Standing::Unknown => Settled::Still,
+            Standing::Gone => Settled::Closed,
+            Standing::Unknown => Settled::Still,
             Standing::Here => Settled::Kept(kept_back("origin has it again")),
         },
     }
