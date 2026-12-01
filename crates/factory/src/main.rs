@@ -38,6 +38,7 @@ mod spawn;
 mod status;
 mod steward;
 mod store;
+mod whole;
 
 use std::ffi::OsString;
 use std::path::Path;

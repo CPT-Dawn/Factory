@@ -15,6 +15,7 @@ use crate::clock;
 use crate::output::{Done, Failure, LINE_LIMIT};
 use crate::paths::Paths;
 use crate::protocol::{HistoryParams, HistoryRows, QUOTA_HISTORY};
+use crate::whole;
 
 /// How long an export file stays after it was written.
 const EXPORT_LIFE: Duration = Duration::from_secs(24 * 3600);
@@ -65,17 +66,11 @@ fn export(state: &Path, content: &str) -> Result<std::path::PathBuf, Failure> {
     let mut hasher = DefaultHasher::new();
     content.hash(&mut hasher);
     let file = state.join(format!("quota-history-{:016x}.json", hasher.finish()));
-    let partial = file.with_extension(format!("json.{}.tmp", std::process::id()));
-    let cannot = |e: std::io::Error| {
+    whole::write(&file, format!("{content}\n").as_bytes()).map_err(|e| {
         Failure::precondition(format!(
             "cannot write {}: {e}; check FACTORY_STATE",
             file.display()
         ))
-    };
-    fs::write(&partial, format!("{content}\n")).map_err(cannot)?;
-    fs::rename(&partial, &file).map_err(|e| {
-        let _ = fs::remove_file(&partial);
-        cannot(e)
     })?;
     forget_old_exports(state, &file);
     Ok(file)
