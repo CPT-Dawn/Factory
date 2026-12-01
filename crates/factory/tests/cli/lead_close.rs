@@ -1697,3 +1697,28 @@ fn a_lead_left_on_its_merged_ticket_branch_closes_with_it() {
     assert!(!world.worktree_there(), "the worktree is still there");
     assert_eq!(world.has_branch("factory/cart-t1"), (false, false));
 }
+
+#[test]
+fn a_ticket_branch_its_worktree_was_on_goes_though_the_daemon_is_killed_once_that_is_removed() {
+    let world = World::new();
+    let git = |args: &[&str]| world.sandbox.git(&world.worktree, args);
+    git(&["switch", "-q", "-c", "factory/t83", "main"]);
+    fs::write(world.worktree.join("t83.txt"), "t83\n").expect("write t83");
+    git(&["add", "t83.txt"]);
+    git(&["commit", "-q", "-m", "feat: t83"]);
+    git(&["push", "-q", "origin", "factory/t83"]);
+    let t83 = git(&["rev-parse", "HEAD"]).trim().to_owned();
+    world.pulls_of(&[("factory/t83", &[("MERGED", "main", &t83)])]);
+
+    world.finish_and_kill(WORKTREE_REMOVE, true);
+    assert!(!world.worktree_there(), "the worktree is still there");
+    world.git_does("");
+    let end = world.restart_and_end();
+
+    assert_eq!(end["tickets"], "factory/t83", "{end}");
+    assert_eq!(world.has_branch("factory/t83"), (false, false));
+    let noted = world
+        .sandbox
+        .git(&world.repo, &["for-each-ref", "refs/factory/tickets/"]);
+    assert_eq!(noted, "", "a note of the ticket is left");
+}

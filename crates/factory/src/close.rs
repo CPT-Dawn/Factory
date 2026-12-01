@@ -441,12 +441,12 @@ fn tickets_of(
     if origin {
         named.extend(repo.remote_branches_starting(&prefix).map_err(said)?);
     }
-    // A worktree removed by an earlier daemon has no checkouts left to tell.
-    let visited = if checkout.worktree.is_dir() {
-        worktree.visited_branches().map_err(said)?
-    } else {
-        Vec::new()
-    };
+    // A worktree removed by an earlier daemon has no checkouts left to tell: the one it was on
+    // was noted before it went.
+    let mut visited = repo.noted_tickets(&checkout.branch).map_err(said)?;
+    if checkout.worktree.is_dir() {
+        visited.extend(worktree.visited_branches().map_err(said)?);
+    }
     let here = resolved(&checkout.worktree);
     let elsewhere: Vec<String> = repo
         .worktrees()
@@ -604,7 +604,7 @@ fn tidy(
     let own = worktrees.iter().find(|own| own.path == *here);
     let on = own.and_then(|own| own.branch.clone());
     // Each before the worktree, whose checkouts named some, goes: a restart still finds them.
-    drop_tickets(repo, judged, progress, |ticket| {
+    drop_tickets(repo, &checkout.branch, judged, progress, |ticket| {
         on.as_deref() != Some(ticket)
     });
     if let Some(own) = own {
@@ -629,6 +629,19 @@ fn tidy(
             return Err(keep_worktree(progress, here, why));
         }
         progress.intend(|part| part.worktree = true)?;
+        // A restart finds the landed ticket it is on by this note, once its reflog has gone.
+        if landed_ticket
+            && let Some((ticket, Some(local))) = own.branch.as_deref().and_then(|on| {
+                judged
+                    .tickets
+                    .iter()
+                    .find(|ticket| ticket.branch == on)
+                    .map(|ticket| (on, ticket.local.as_deref()))
+            })
+        {
+            repo.note_ticket(&checkout.branch, ticket, local)
+                .map_err(said)?;
+        }
         // git removes ignored files with the worktree, a repository among them, without a word:
         // asked last, right before git is.
         if let Some(nested) = worktree.ignored_repositories().map_err(said)?.first() {
@@ -646,7 +659,7 @@ fn tidy(
         progress.seen.worktree = true;
     }
     // The one its worktree is on goes once the worktree has.
-    drop_tickets(repo, judged, progress, |_| true);
+    drop_tickets(repo, &checkout.branch, judged, progress, |_| true);
     let name = format!("refs/heads/{}", checkout.branch);
     if repo.commit(&name).map_err(said)?.as_ref() != Some(&judged.local) {
         return Err("its branch moved while it was being closed".to_owned());
@@ -714,6 +727,7 @@ fn tidy(
 /// finish it by hand.
 fn drop_tickets(
     repo: &impl Cleanup,
+    lead: &str,
     judged: &Merged,
     progress: &mut Progress,
     now: impl Fn(&str) -> bool,
@@ -724,16 +738,28 @@ fn drop_tickets(
             continue;
         }
         if ticket.local.is_none() && ticket.remote.is_none() {
+            repo.forget_ticket(lead, branch);
             continue;
         }
         match drop_ticket(repo, ticket) {
-            Ok(()) => progress.tickets.push(branch.clone()),
-            Err(why) => eprintln!(
-                "factory: kept {branch}, a branch of a closed lead's tickets: {why}; once it is \
-                 settled, delete it by hand with git push origin --delete {branch} and git branch -D {branch}"
-            ),
+            Ok(()) => {
+                repo.forget_ticket(lead, branch);
+                progress.tickets.push(branch.clone());
+            }
+            Err(why) => {
+                let quoted = quoted(branch);
+                eprintln!(
+                    "factory: kept {branch}, a branch of a closed lead's tickets: {why}; once it is \
+                     settled, delete it by hand with git push origin --delete {quoted} and git branch -D {quoted}"
+                );
+            }
         }
     }
+}
+
+/// `text` as one shell word, in single quotes: a branch name may hold `;`, `$` or `'`.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
 }
 
 /// Deletes a landed branch of the lead's tickets on `origin`, then here, each only while it is
