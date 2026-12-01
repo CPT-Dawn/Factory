@@ -465,12 +465,12 @@ fn review(
             stream: stream.clone(),
             timeout: args.timeout.unwrap_or(backend.timeout),
         };
-        // Every refusal and preflight is behind it: the reviewer starts the round, which logs
-        // the escalation it is, once.
-        if let Some(prefix) = escalate.take() {
-            escalated(&args.label, paths, &run.repo, &prefix, &files.events)?;
-        }
         files.clear_outputs(&stream)?;
+        // Every refusal, preflight and setup is behind it: the reviewer starts the round, which
+        // logs the escalation it is, once.
+        if let Some(prefix) = escalate.take() {
+            escalated(&args.label, paths, &run.repo, &prefix)?;
+        }
         run.report = files.report.display().to_string();
         run.stream = stream.display().to_string();
         let outcome = reviewer.review(&job);
@@ -890,42 +890,16 @@ enum Named {
 
 /// Logs the `escalation` event of an `--escalation` round of `prefix`, the event the lead
 /// used to log before re-dispatching the ticket, unless the ledger holds one by now: `held`
-/// read it while preparing the round, and the lead may have logged one since.
-fn escalated(
-    label: &str,
-    paths: &Paths,
-    repo: &str,
-    prefix: &str,
-    events: &Path,
-) -> Result<(), Failure> {
-    let text = match fs::metadata(events).map(|meta| meta.is_file()) {
-        Ok(true) => fs::read_to_string(events).unwrap_or_default(),
-        _ => String::new(),
-    };
-    // The ledger logs a value of digits (a repo, a prefix) as a number.
-    let is = |value: &Value, want: &str| match value {
-        Value::String(text) => text == want,
-        Value::Number(n) => n.to_string() == want,
-        _ => false,
-    };
-    let logged = text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .any(|event| {
-            event["type"] == "escalation"
-                && is(&event["repo"], repo)
-                && is(&event["prefix"], prefix)
-        });
-    if logged {
-        return Ok(());
-    }
+/// read it while preparing the round, and the lead may have logged one since. The daemon
+/// checks and appends under one lock, so the prefix never gets two.
+fn escalated(label: &str, paths: &Paths, repo: &str, prefix: &str) -> Result<(), Failure> {
     let pairs = [
         format!("repo={repo}"),
         format!("prefix={prefix}"),
         format!("ticket={prefix}"),
         format!("label={label}"),
     ];
-    log::land(paths, "escalation", &pairs)
+    log::land_once_by(paths, "escalation", &pairs, &["repo", "prefix"])
         .map(drop)
         .map_err(|e| {
             Failure::new(

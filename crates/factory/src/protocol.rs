@@ -133,14 +133,21 @@ pub struct LogParams {
     #[serde(rename = "type")]
     pub kind: String,
     pub fields: Fields,
+    /// The fields that make the event a repeat: when the ledger holds an event of its type
+    /// with the same values of these, none is appended. Empty appends always.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub once_by: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct LogResult {
     /// The ledger's path, lossily UTF-8 so any path can be answered.
     pub ledger: String,
-    /// The line as it landed.
+    /// The line as it landed, or for an event logged once that was there already, that line.
     pub event: Fields,
+    /// The event was there already, so none was appended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

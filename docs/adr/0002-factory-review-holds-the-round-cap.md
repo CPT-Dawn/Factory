@@ -51,8 +51,9 @@ Leads ran the escalated round first, were refused for the missing event, then lo
 5 refusals over 3 nights, each a wasted turn. Now `--escalation` on a round past 2 (rounds 3 and 4, and round
 4's light review) logs the prefix's `escalation` event itself when the ledger has none, as the reviewer starts
 (after a backend passes its preflight), so a round refused, or with no backend to run it, logs nothing. A lead's
-event, logged beforehand with factory-stats' `from`, `to` and `reason`, still counts: the review reads the
-ledger again just before it logs, and logs no second one. A round past 2 without the flag is refused as before.
+event, logged beforehand with factory-stats' `from`, `to` and `reason`, still counts, and the review logs no
+second one: the daemon reads the ledger and appends under its one lock (`once_by` in the `log` request), so a
+lead's event that lands while the round is being prepared still wins. A round past 2 without the flag is refused as before.
 Rejected: `--escalation <reason>`, as review.sh passes the bare flag right before `<base>`, which a value would
 swallow; the reason stays in the lead's event. This drops the "lead's word"
 check from the 2026-11-29 amendment: the flag is now the word, and the event records who passed it, through its

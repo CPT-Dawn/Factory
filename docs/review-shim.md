@@ -35,7 +35,7 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   round 4 or the light review after round 4 logs that event itself (`repo`, `prefix`, `ticket`, `label`) as
   the reviewer starts, once a backend has passed its preflight, so a round refused or with no backend to run it
   logs nothing. When the ledger holds one by then, the lead's (`factory log escalation repo=<repo>
-  prefix=<prefix> …`), it logs no second one. `--escalation` on round 2's light review, and round 4's light
+  prefix=<prefix> …`), it logs no second one: the daemon checks and appends under one lock. `--escalation` on round 2's light review, and round 4's light
   review with no event and no `--escalation`, are refused.
 - A new round 1, or a standalone review, of work a prefix has reviewed to its cap (its round 2 with no
   escalation, its round 4, or its light review) is refused, with a line saying to file a follow-up issue for
