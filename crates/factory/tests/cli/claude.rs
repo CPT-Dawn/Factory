@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::router::configure;
 use crate::support::world::poll_until;
-use crate::support::{Run, Sandbox, finish};
+use crate::support::{Run, Sandbox, finish, seed};
 
 pub(crate) const HOUR: i64 = 3_600;
 
@@ -493,12 +493,11 @@ fn a_wait_ends_when_a_new_window_has_room() {
 fn a_version_5_store_migrates_in_place_keeping_its_reading() {
     let sandbox = utc();
     let resets = now_secs() + 2 * HOUR;
-    std::fs::create_dir_all(sandbox.path("state/factory")).unwrap();
     let path = sandbox.path("state/factory/factory.db");
-    {
-        let db = rusqlite::Connection::open(&path).unwrap();
-        db.execute_batch(
-            "CREATE TABLE claude_quota (
+    // The store a schema-5 build made, holding its last 5h reading.
+    seed::write(
+        &path,
+        "CREATE TABLE claude_quota (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  used_percent REAL,
                  resets_ms INTEGER,
@@ -512,14 +511,12 @@ fn a_version_5_store_migrates_in_place_keeping_its_reading() {
                  until_ms INTEGER
              );
              PRAGMA user_version = 5;",
-        )
-        .unwrap();
-        db.execute(
-            "INSERT INTO claude_quota (id, used_percent, resets_ms, seen_ms) VALUES (1, 40.0, ?1, ?2)",
-            [resets * 1000, now_secs() * 1000],
-        )
-        .unwrap();
-    }
+    );
+    seed::write_with(
+        &path,
+        "INSERT INTO claude_quota (id, used_percent, resets_ms, seen_ms) VALUES (1, 40.0, ?1, ?2)",
+        [resets * 1000, now_secs() * 1000],
+    );
 
     let out = quota(&sandbox);
 
@@ -548,10 +545,11 @@ fn a_version_5_store_migrates_in_place_keeping_its_reading() {
 #[test]
 fn a_store_from_a_newer_factory_is_refused() {
     let sandbox = utc();
-    std::fs::create_dir_all(sandbox.path("state/factory")).unwrap();
-    let db = rusqlite::Connection::open(sandbox.path("state/factory/factory.db")).unwrap();
-    db.execute_batch("PRAGMA user_version = 7;").unwrap();
-    drop(db);
+    // As a newer build, at schema 7, left it.
+    seed::write(
+        &sandbox.path("state/factory/factory.db"),
+        "PRAGMA user_version = 7;",
+    );
 
     let out = quota(&sandbox);
 

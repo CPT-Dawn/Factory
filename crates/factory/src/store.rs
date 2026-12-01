@@ -1230,14 +1230,13 @@ mod tests {
     #[test]
     fn a_chief_of_staff_an_earlier_build_kept_without_a_session_is_none() {
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(&dir.path().join("factory.db")).unwrap();
-        store
-            .db
-            .execute(
-                "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 1, 'w9:p1', NULL)",
-                [],
-            )
-            .unwrap();
+        let path = dir.path().join("factory.db");
+        let store = Store::open(&path).unwrap();
+        // As an earlier build kept its chief: by pane alone.
+        crate::seed::write(
+            &path,
+            "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 1, 'w9:p1', NULL)",
+        );
         assert_eq!(store.monitor_chief().unwrap(), None);
 
         let chief = MonitorChief {

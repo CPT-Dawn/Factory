@@ -11,7 +11,7 @@ use crate::support::github::{
 };
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, finish, spawn, stop_daemon};
+use crate::support::{Sandbox, finish, seed, spawn, stop_daemon};
 
 /// A sandbox whose config watches acme/shop's CI, with `expected` runners, on a clock a test
 /// moves with [`move_clock`].
@@ -1057,8 +1057,7 @@ fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
     FakeGitHub::install(&sandbox);
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/cli/fixtures/ci-main-before-unfinished.db");
-    std::fs::create_dir_all(sandbox.path("state/factory")).unwrap();
-    std::fs::copy(fixture, sandbox.path("state/factory/factory.db")).unwrap();
+    seed::copy(&sandbox.path("state/factory/factory.db"), &fixture);
 
     // The read at start leaves an idle repo's main as the database kept it.
     let kept = idle(&sandbox)["repos"][0].clone();

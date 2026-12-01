@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{
-    COMMITTER, Sandbox, daemon_gone, kill_group, run, stop_daemon, write_executable,
+    COMMITTER, Sandbox, daemon_gone, kill_group, run, seed, stop_daemon, write_executable,
 };
 
 const BRANCH: &str = "factory/cart";
@@ -959,6 +959,39 @@ fn a_respawn_under_the_same_name_leaves_its_predecessors_pending_branch_to_be_se
     let why = settled[0]["why"].as_str().unwrap_or_default();
     assert!(why.contains("later run"), "{settled:?}");
     assert!(!why.contains("delete"), "{settled:?}");
+    assert!(world.local_branch(), "the respawn lost its branch");
+}
+
+#[test]
+fn a_pending_branch_an_earlier_build_kept_on_the_leads_row_survives_a_respawn() {
+    let (world, end) = World::pending();
+    assert_eq!(end["pending"], "branch", "{end}");
+    stop_daemon(&world.sandbox);
+    // As an earlier build kept it: on the lead's own row, which a respawn takes over.
+    seed::write(
+        &world.sandbox.path("state/factory/factory.db"),
+        "ALTER TABLE lead ADD COLUMN pending_run INTEGER;
+         UPDATE lead SET pending_run = (SELECT run FROM lead_pending
+             WHERE lead_pending.name = lead.name AND lead_pending.repo = lead.repo);
+         DELETE FROM lead_pending;",
+    );
+    let again = world.sandbox.factory_in(
+        &world.repo,
+        &["lead", "spawn", "cart", "#12", "main", "implement"],
+    );
+    assert_eq!(again.code, 0, "{again:?}");
+
+    world.bring_origin_back();
+    world.restart_and_look();
+
+    assert!(
+        poll_until(|| !world.settled().is_empty()),
+        "no lead-settled"
+    );
+    let settled = world.settled();
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert_eq!(settled[0]["run"], "1", "{settled:?}");
+    assert_eq!(settled[0]["kept"], "branch", "{settled:?}");
     assert!(world.local_branch(), "the respawn lost its branch");
 }
 

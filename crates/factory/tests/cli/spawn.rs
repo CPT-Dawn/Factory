@@ -4,9 +4,9 @@ use std::fs;
 
 use serde_json::{Value, json};
 
-use crate::support::Sandbox;
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
+use crate::support::{Sandbox, seed};
 
 /// Writes the factory config, `$XDG_CONFIG_HOME/factory/config.toml`.
 // cfg(test), as the harness is, so clippy lets it unwrap.
@@ -1019,8 +1019,7 @@ fn a_lead_whose_start_never_reached_the_ledger_gets_no_end_either() {
     assert_eq!(out.code, 0, "{out:?}");
     // The daemon kept cart as running, then died before its lead-start was written.
     crash_daemon(&sandbox);
-    let ledger = sandbox.path("state/factory/events.jsonl");
-    fs::write(&ledger, "").expect("empty the ledger");
+    seed::rewrite_ledger(&sandbox.ledger(), |_| String::new());
     fs::write(sandbox.path("state/factory/leads/repo/cart.md"), "done\n")
         .expect("write the report");
     herdr.status("w1:p1", "idle");
@@ -1715,11 +1714,11 @@ fn a_lead_spawned_on_the_spec_before_spec_branches_still_holds_it() {
     );
     assert_eq!(out.code, 0, "{out:?}");
     // As an implement-spec lead spawned before spec branches started: on factory/cart.
-    let ledger = sandbox.ledger();
-    let lines = fs::read_to_string(&ledger).expect("read the ledger");
-    let old = lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"");
-    assert_ne!(old, lines, "{lines}");
-    fs::write(&ledger, old).expect("write the ledger");
+    seed::rewrite_ledger(&sandbox.ledger(), |lines| {
+        let old = lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"");
+        assert_ne!(old, lines, "{lines}");
+        old
+    });
 
     let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#12"]);
 
@@ -1750,10 +1749,10 @@ fn a_lead_from_before_spec_branches_is_named_though_origin_is_out_of_reach() {
         &["lead", "spawn", "cart", "#12", "main", "implement"],
     );
     assert_eq!(out.code, 0, "{out:?}");
-    let ledger = sandbox.ledger();
-    let lines = fs::read_to_string(&ledger).expect("read the ledger");
-    let old = lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"");
-    fs::write(&ledger, old).expect("write the ledger");
+    // As an implement-spec lead spawned before spec branches started kept it.
+    seed::rewrite_ledger(&sandbox.ledger(), |lines| {
+        lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"")
+    });
     fs::rename(sandbox.path("origin.git"), sandbox.path("gone.git")).expect("hide origin");
 
     let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#12"]);
@@ -1780,10 +1779,10 @@ fn a_lead_from_before_spec_branches_is_named_before_an_unknown_base() {
         &["lead", "spawn", "cart", "#12", "main", "implement"],
     );
     assert_eq!(out.code, 0, "{out:?}");
-    let ledger = sandbox.ledger();
-    let lines = fs::read_to_string(&ledger).expect("read the ledger");
-    let old = lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"");
-    fs::write(&ledger, old).expect("write the ledger");
+    // As an implement-spec lead spawned before spec branches started kept it.
+    seed::rewrite_ledger(&sandbox.ledger(), |lines| {
+        lines.replace("\"skill\":\"implement\"", "\"skill\":\"implement-spec\"")
+    });
 
     // A base the repo doesn't have, with origin in reach and out of it.
     let out = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#12", "trunk"]);
