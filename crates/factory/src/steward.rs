@@ -28,7 +28,7 @@ use crate::output::Failure;
 use crate::paths::Paths;
 use crate::protocol::{LeadContext, MonitorStatus, MonitorSwitch, SubagentContext};
 use crate::sessions::{self, Change, Inotify, SubagentFile, Tail};
-use crate::store::{Context, Store};
+use crate::store::{Context, MonitorChief, Store};
 
 /// How long the steward waits before it tries again what herdr refused or couldn't do.
 const RETRY: Duration = Duration::from_secs(30);
@@ -75,7 +75,7 @@ impl<H: HerdrApi> Steward<H> {
                     return;
                 }
             }
-            match self.start(None).await {
+            match self.start(None, None).await {
                 Ok(_) => return,
                 Err(failure) => eprintln!(
                     "factory: monitor: cannot resume: {}; trying again in {}s",
@@ -87,18 +87,25 @@ impl<H: HerdrApi> Steward<H> {
         }
     }
 
-    /// Starts the steward unless it runs, registering `chief`, a herdr pane and the Claude Code
-    /// session in it when known, as the chief of staff from now on; none keeps the one registered. Nothing is registered unless
-    /// the steward runs once this returns.
+    /// Starts the steward unless it runs. A caller in herdr `pane` is registered as the chief of
+    /// staff from now on, pinned to `session`, its Claude Code session, or else to the session
+    /// herdr names in the pane; a caller herdr can name no session for is refused, as another
+    /// session in its pane later could pass for it. No pane keeps the one registered. Nothing is
+    /// registered unless the steward runs once this returns.
     pub async fn start(
         self: &Arc<Self>,
-        chief: Option<(String, Option<String>)>,
+        pane: Option<String>,
+        session: Option<String>,
     ) -> Result<MonitorSwitch, Failure> {
         let _turn = self.turn.lock().await;
         if self.running() {
-            if chief.is_some() {
-                self.remember_chief(chief.as_ref())?;
-                self.leads.set_chief(chief).await;
+            if let Some(chief) = self.name_chief(pane, session).await? {
+                lock(&self.store).set_monitor_chief(&chief).map_err(|e| {
+                    Failure::precondition(format!(
+                        "cannot record the chief of staff's pane in the database: {e}; check the disk, then retry"
+                    ))
+                })?;
+                self.leads.set_chief(Some(chief)).await;
             }
             return Ok(switched(true, false));
         }
@@ -109,23 +116,40 @@ impl<H: HerdrApi> Steward<H> {
             ))
         })?;
         self.leads.check().await?;
+        let chief = self.name_chief(pane, session).await?;
         let inotify = Inotify::new().map_err(|e| {
             Failure::precondition(format!(
                 "cannot watch session logs: {e}; raise fs.inotify.max_user_instances, then retry"
             ))
         })?;
-        let chief = match chief {
-            Some(chief) => {
-                self.remember_chief(Some(&chief))?;
-                Some(chief)
-            }
-            None => kept,
-        };
-        self.remember(true)?;
-        self.leads.set_chief(chief).await;
+        lock(&self.store)
+            .start_monitor(chief.as_ref())
+            .map_err(|e| {
+                Failure::precondition(format!(
+                    "cannot record the monitor's switch in the database: {e}; check the disk, then retry"
+                ))
+            })?;
+        self.leads.set_chief(chief.or(kept)).await;
         let task = tokio::spawn(Arc::clone(self).run(policy, inotify));
         *lock(&self.task) = Some(task.abort_handle());
         Ok(switched(true, true))
+    }
+
+    /// The chief of staff a caller in `pane` registers as: pinned to `session`, or else to the
+    /// session herdr names in the pane.
+    async fn name_chief(
+        &self,
+        pane: Option<String>,
+        session: Option<String>,
+    ) -> Result<Option<MonitorChief>, Failure> {
+        let Some(pane) = pane else {
+            return Ok(None);
+        };
+        let session = match session {
+            Some(session) => session,
+            None => self.leads.session_in(&pane).await?,
+        };
+        Ok(Some(MonitorChief { pane, session }))
     }
 
     /// Stops the steward, forgetting the chief of staff; a compaction under way still finishes.
@@ -136,10 +160,14 @@ impl<H: HerdrApi> Steward<H> {
         if let Some(task) = task {
             task.abort();
             lock(&self.table).clear();
-            // A task that ended on its own left the switch on; it goes off here too.
-            self.remember(false)?;
         }
-        self.remember_chief(None)?;
+        // A task that ended on its own, or a resume still retrying, left the switch on; it goes
+        // off here too.
+        lock(&self.store).stop_monitor().map_err(|e| {
+            Failure::precondition(format!(
+                "cannot record the monitor's switch in the database: {e}; check the disk, then retry"
+            ))
+        })?;
         self.leads.set_chief(None).await;
         Ok(switched(false, was))
     }
@@ -161,26 +189,6 @@ impl<H: HerdrApi> Steward<H> {
                 Vec::new()
             },
         }
-    }
-
-    fn remember(&self, running: bool) -> Result<(), Failure> {
-        lock(&self.store)
-            .set_monitor_running(running)
-            .map_err(|e| {
-                Failure::precondition(format!(
-                    "cannot record the monitor's switch in the database: {e}; check the disk, then retry"
-                ))
-            })
-    }
-
-    fn remember_chief(&self, chief: Option<&(String, Option<String>)>) -> Result<(), Failure> {
-        let pane = chief.map(|(pane, _)| pane.as_str());
-        let session = chief.and_then(|(_, session)| session.as_deref());
-        lock(&self.store).set_monitor_chief(pane, session).map_err(|e| {
-            Failure::precondition(format!(
-                "cannot record the chief of staff's pane in the database: {e}; check the disk, then retry"
-            ))
-        })
     }
 
     /// The steward's task: looks at every lead after each change, until it is stopped.
