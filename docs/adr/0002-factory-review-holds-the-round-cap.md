@@ -44,9 +44,10 @@ escalated. So `factory review` now refuses, each time in one line that says what
 - **A standalone review tied to a capped prefix** (Factory#109). After the amendment, three post-cap fix
   reviews ran as `--standalone` with fresh labels (`t550-fixdiff`, `t290-fixdiff`, `t104-f7f8-check`): new work,
   so not the same work, yet a round of a capped ticket that no count saw. A standalone review is now refused when
-  its previous report is a capped prefix's, when its base is a head the prefix reviewed or a later commit of the
-  branch that review ran on (short of the branch's tip, which is where the work stands), or when its branch holds
-  such a head and its base does not. The line names the prefix and the escalation event and `--escalation` it
+  its previous report is a capped prefix's (by the path the ledger logged, or the same text under another name),
+  when its base is a head the prefix reviewed or a commit of the branch that review ran on holding that head, when
+  it runs on that branch (unless it is the base's own name), rewritten or not, or when its branch holds such a
+  head and its base does not. The line names the prefix and the escalation event and `--escalation` it
   needs (or, past an escalation's rounds, says to report what is open). It exits 2 as every cap refusal does: 75
   means out of quota, which a caller waits out. A standalone review of work no capped prefix reviewed still runs.
 

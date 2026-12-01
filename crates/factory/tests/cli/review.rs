@@ -1309,9 +1309,39 @@ fn a_standalone_review_of_a_capped_prefixs_fix_is_refused_naming_its_escalation(
         ],
     );
     refused(&again, "t1-again", "its previous report is t1-r2's");
+    // A copy of the report under another name is still t1-r2's.
+    let copy = sandbox.reviews().join("last-review.md");
+    fs::copy(&report, &copy).unwrap();
+    let copied = sandbox.factory_in(
+        &repo,
+        &[
+            "review",
+            "--standalone",
+            "HEAD",
+            "t1-copied",
+            "none",
+            &copy.display().to_string(),
+        ],
+    );
+    refused(&copied, "t1-copied", "its previous report is t1-r2's");
+    // Work stacked on the ticket branch's post-cap tip goes on from what t1 reviewed.
+    sandbox.git(&repo, &["checkout", "-q", "-b", "stacked"]);
+    fs::write(repo.join("stacked.txt"), "stacked\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: stacked"]);
+    let stacked = sandbox.factory_in(&repo, &["review", "--standalone", "work", "t1-stacked"]);
+    refused(&stacked, "t1-stacked", "its base is work t1-r2 reviewed");
+    // Rewriting the ticket branch drops the reviewed heads, not the branch's rounds.
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["reset", "-q", "--hard", "main"]);
+    fs::write(repo.join("redo.txt"), "redo\n").unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "fix: redone"]);
+    let redone = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1-redone"]);
+    refused(&redone, "t1-redone", "its branch holds work t1-r2 reviewed");
     assert_eq!(sandbox.calls("codex").len(), 2);
 
-    // A branch no review has seen still runs standalone, as does one past the merged ticket.
+    // A branch no review has seen still runs standalone.
     sandbox.git(&repo, &["checkout", "-q", "-b", "fresh", "main"]);
     fs::write(repo.join("fresh.txt"), "fresh\n").unwrap();
     sandbox.git(&repo, &["add", "."]);

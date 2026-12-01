@@ -257,9 +257,11 @@ pub fn hold(
 /// How a standalone review's work runs on from a past review's, other than being that work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tie {
-    /// Its base is the head the past review reviewed, or a later commit on the branch it ran on.
+    /// Its base is the head the past review reviewed, or a commit of the branch it ran on that
+    /// holds that head.
     Base,
-    /// Its branch holds the head the past review reviewed, which its base does not.
+    /// Its branch is the one the past review ran on, or holds the head it reviewed, which its
+    /// base does not.
     Branch,
 }
 
