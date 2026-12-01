@@ -3,6 +3,7 @@
 //! command. Each looks at what the line says and lets through what it cannot read: a false
 //! positive stops every agent on the machine.
 
+use super::GitAction;
 use super::js;
 use super::shell::{self, Invocation, Part};
 
@@ -35,20 +36,23 @@ const BASH_DEFAULT_MS: u64 = 120_000;
 /// The most time the Bash tool gives a call in the foreground, whatever its `timeout` says.
 const BASH_CAP_MS: u64 = 600_000;
 
+/// Whether any of a command's git actions is a push.
+fn pushes(actions: &[GitAction]) -> bool {
+    actions.iter().any(|action| action.push.is_some())
+}
+
 /// The context for a Bash call that pushes on a timeout the pre-push verify outlasts: its own
 /// `timeout` (at most the tool's cap), or the tool's two minutes when it gives none. A call run
 /// in the background has no timeout to outlast. When the push timeout is past the cap, the
-/// background is the only way, and the hint says so.
+/// background is the only way, and the hint says so. `actions` are the call's git actions, as
+/// [`super::git_actions`] read them.
 pub fn bash_hint(
-    command: &str,
+    actions: &[GitAction],
     timeout: Option<u64>,
     background: bool,
     push_timeout: impl FnOnce() -> u64,
 ) -> Option<String> {
-    let pushes = super::git_actions(command)
-        .iter()
-        .any(|action| action.push.is_some());
-    if background || !pushes {
+    if background || !pushes(actions) {
         return None;
     }
     let needed = push_timeout();
@@ -68,14 +72,9 @@ pub fn bash_hint(
 
 /// The context for a REPL script that pushes with a `.timeout` the pre-push verify outlasts.
 pub fn repl_hint(code: &str, push_timeout: impl FnOnce() -> u64) -> Option<String> {
-    let pushes = |call: &js::ShellCall| {
-        super::git_actions(&call.text)
-            .iter()
-            .any(|action| action.push.is_some())
-    };
     let timed: Vec<_> = js::shell_calls(code)
         .into_iter()
-        .filter(|call| call.timeout.is_some() && pushes(call))
+        .filter(|call| call.timeout.is_some() && pushes(&super::git_actions(&call.text)))
         .collect();
     if timed.is_empty() {
         return None;
