@@ -269,6 +269,19 @@ impl<A: Actions> Fleet<A> {
     }
 }
 
+/// The state of commit `head`'s checks, and the workflow runs on it. The workflow runs are read
+/// first: a run seen completed has made all its check runs, so the checks read after it hold
+/// them.
+fn head_state<A: Actions>(
+    actions: &A,
+    repo: &str,
+    head: &str,
+) -> Result<(PullState, Vec<WorkflowRun>), GhError> {
+    let workflows = actions.head_runs(repo, head)?;
+    let state = PullState::of_head(&actions.checks(repo, head)?, &workflows);
+    Ok((state, workflows))
+}
+
 /// One read of `before`'s repo: its runners, the jobs of its active runs, of the latest runs
 /// updated since the last good answer (one that queued and completed between two reads, or a
 /// re-run, among them) and of the runs whose jobs `before` still waited on, its open factory
@@ -301,9 +314,7 @@ fn read<A: Actions>(
         if !is_factory_branch(&open.branch) {
             continue;
         }
-        // The workflow runs first, as for main: a run seen completed has made its check runs.
-        let workflows = actions.head_runs(repo, &open.head)?;
-        let state = PullState::of_head(&actions.checks(repo, &open.head)?, &workflows);
+        let (state, _) = head_state(actions, repo, &open.head)?;
         pulls.push(Pull {
             number: open.number,
             branch: open.branch,
@@ -322,10 +333,7 @@ fn read<A: Actions>(
         // A repo without main shows no main, and keeps the rest of its read.
         match actions.branch_head(repo, MAIN)? {
             Some(sha) => {
-                // The workflow runs first: a run seen completed here has made all its check
-                // runs.
-                let workflows = actions.head_runs(repo, &sha)?;
-                let state = PullState::of_head(&actions.checks(repo, &sha)?, &workflows);
+                let (state, workflows) = head_state(actions, repo, &sha)?;
                 let unfinished = workflows.iter().any(WorkflowRun::active);
                 Some(Main {
                     sha,
