@@ -6,7 +6,10 @@
 
 mod guard;
 mod js;
+mod kill;
 mod shell;
+
+pub use kill::{CI_SLICE, Process, Processes, SUB_UID_FLOOR, ci_job_kill};
 
 use std::collections::BTreeMap;
 use std::path::Path;

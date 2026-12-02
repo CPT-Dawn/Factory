@@ -66,6 +66,71 @@ fn pre_tool_lets_a_kill_of_one_pid_through() {
     );
 }
 
+/// A fake /proc with one process of the agent's and one of a CI job's, whose name holds a byte
+/// that is not UTF-8.
+fn fake_proc(sandbox: &Sandbox) -> std::path::PathBuf {
+    let root = sandbox.path("proc");
+    let process = |pid: u32, stat: &[u8], cgroup: &str| {
+        let dir = root.join(pid.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("stat"), stat).unwrap();
+        std::fs::write(dir.join("comm"), b"x\n").unwrap();
+        std::fs::write(dir.join("cmdline"), b"x\0").unwrap();
+        std::fs::write(dir.join("cgroup"), cgroup).unwrap();
+    };
+    process(
+        1001,
+        b"1001 (sleep) S 999 1000 1000",
+        "0::/user.slice/user@1000.service/app.slice/agent.scope\n",
+    );
+    process(
+        2001,
+        b"2001 (job \xff) x) S 1999 2000 2000",
+        "0::/user.slice/user@1000.service/peekabus-ci.slice/job-710.scope\n",
+    );
+    root
+}
+
+#[test]
+fn pre_tool_denies_a_kill_of_a_ci_jobs_process_saying_why() {
+    let sandbox = Sandbox::new();
+    let proc = fake_proc(&sandbox);
+    let sandbox = sandbox.env("FACTORY_PROC_DIR", &proc);
+
+    let out = pre_tool(&sandbox, &bash("kill -9 1001 2001"));
+
+    let said = answer(&out);
+    assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "deny");
+    let reason = said["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("2001") && reason.contains("peekabus-ci.slice"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn pre_tool_lets_a_kill_of_the_agents_own_process_through() {
+    let sandbox = Sandbox::new();
+    let proc = fake_proc(&sandbox);
+    let faked = Sandbox::new().env("FACTORY_PROC_DIR", &proc);
+    // The real /proc: the test's own process.
+    let real = Sandbox::new();
+
+    for (sandbox, command) in [
+        (&faked, "kill -9 1001".to_owned()),
+        (&real, format!("kill {}", std::process::id())),
+    ] {
+        let out = pre_tool(sandbox, &bash(&command));
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (0, "", ""),
+            "{command}"
+        );
+    }
+}
+
 #[test]
 fn pre_tool_says_nothing_to_a_call_it_allows() {
     let sandbox = Sandbox::new();
