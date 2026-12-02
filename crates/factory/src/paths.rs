@@ -53,12 +53,15 @@ pub fn config_dir() -> PathBuf {
         .join("factory")
 }
 
-/// The process table the hook's kill guard reads: `$FACTORY_PROC_DIR` (the tests' fake), else
-/// /proc.
+/// The process table the hook's kill guard reads: /proc. A debug build, the one the tests run,
+/// reads `$FACTORY_PROC_DIR` instead when it is set: the tests' fake. A release build ignores
+/// it, so nothing in the hook's environment can hide a CI job's process from the guard.
 pub fn proc_dir() -> PathBuf {
-    env::var_os("FACTORY_PROC_DIR")
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| PathBuf::from("/proc"), PathBuf::from)
+    let fake = env::var_os("FACTORY_PROC_DIR").filter(|value| !value.is_empty());
+    match fake {
+        Some(dir) if cfg!(debug_assertions) => PathBuf::from(dir),
+        _ => PathBuf::from("/proc"),
+    }
 }
 
 /// The runtime dir, `$XDG_RUNTIME_DIR/factory`, when the variable is set.
