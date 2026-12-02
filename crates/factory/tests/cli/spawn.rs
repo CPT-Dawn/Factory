@@ -1985,7 +1985,11 @@ fn the_repos_configured_setup_runs_in_place_of_bun() {
     let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12", "--json"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert!(sandbox.path("worktrees/repo/cart/readied").is_file());
+    let worktree = sandbox.path("worktrees/repo/cart");
+    assert_eq!(
+        sandbox.git(&worktree, &["status", "--porcelain", "--", "readied"]),
+        "?? readied\n"
+    );
     assert!(sandbox.calls("bun").is_empty());
     let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
     assert_eq!(said["setup"]["command"], "touch readied");

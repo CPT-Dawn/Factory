@@ -26,6 +26,7 @@ pub mod inbox;
 pub mod process;
 pub mod procfs;
 pub mod reviewer;
+pub mod setup;
 pub mod supabase;
 pub mod systemd;
 pub mod usb;
