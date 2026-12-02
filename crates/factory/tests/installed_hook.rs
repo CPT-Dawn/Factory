@@ -20,6 +20,7 @@ mod installed {
 
     use serde_json::json;
 
+    use crate::support::proc::{CI_JOB_CGROUP, FakeProc};
     use crate::support::{Run, Sandbox, finish, finish_within, spawn};
 
     /// A PID past the kernel's limit (2^22), which no real process has.
@@ -45,31 +46,25 @@ mod installed {
 
     /// A fake /proc whose one process is a CI job's.
     fn fake_proc(sandbox: &Sandbox) -> PathBuf {
-        let root = sandbox.path("proc");
-        let dir = root.join(FAKE_PID.to_string());
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            dir.join("stat"),
-            format!("{FAKE_PID} (job) S 1999 2000 2000"),
-        )
-        .unwrap();
-        std::fs::write(dir.join("comm"), "job\n").unwrap();
-        std::fs::write(dir.join("cmdline"), "job\0").unwrap();
-        std::fs::write(
-            dir.join("cgroup"),
-            "0::/user.slice/user@1000.service/peekabus-ci.slice/job-710.scope\n",
-        )
-        .unwrap();
-        root
+        let proc = FakeProc::new(sandbox);
+        let stat = format!("{FAKE_PID} (job) S 1999 2000 2000");
+        proc.process(FAKE_PID, stat.as_bytes(), CI_JOB_CGROUP);
+        proc.root().to_path_buf()
     }
 
     fn kill_the_fake_job(sandbox: &Sandbox, factory: &Path) -> Run {
+        kill_the_fake_job_as(sandbox, factory, factory)
+    }
+
+    /// The same, the binary told it was started as `arg0`.
+    fn kill_the_fake_job_as(sandbox: &Sandbox, factory: &Path, arg0: &Path) -> Run {
         let call = json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Bash",
             "tool_input": {"command": format!("kill -9 {FAKE_PID}")},
         });
         let mut cmd = sandbox.command(factory, &["hook", "pre-tool"]);
+        std::os::unix::process::CommandExt::arg0(&mut cmd, arg0);
         cmd.stdin(Stdio::piped());
         let mut child = spawn(cmd);
         child
@@ -97,6 +92,31 @@ mod installed {
             (out.code, out.stdout.as_str(), out.stderr.as_str()),
             (0, "", "")
         );
+    }
+
+    #[test]
+    fn a_symlink_to_the_test_build_reads_only_the_real_proc() {
+        let sandbox = Sandbox::new();
+        let proc = fake_proc(&sandbox);
+        // A hook installed as a link to the test build, or run from a linked bin dir.
+        let target = Path::new(env!("CARGO_BIN_EXE_factory"));
+        let linked = sandbox.path("bin/factory");
+        let linked_dir = sandbox.path("linked-bin");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &linked).unwrap();
+        std::os::unix::fs::symlink(target.parent().unwrap(), &linked_dir).unwrap();
+        let sandbox = sandbox.env("FACTORY_PROC_DIR", &proc);
+
+        for hook in [linked, linked_dir.join("factory")] {
+            // Even told it was started by the path cargo built it at.
+            let out = kill_the_fake_job_as(&sandbox, &hook, target);
+            assert_eq!(
+                (out.code, out.stdout.as_str(), out.stderr.as_str()),
+                (0, "", ""),
+                "{}",
+                hook.display()
+            );
+        }
     }
 
     #[test]

@@ -126,20 +126,26 @@ enum Target {
 /// A pattern pkill or killall reads as an extended regex (glibc's), as the hook reads it.
 enum Ere {
     Regex(regex::Regex),
-    /// One glibc reads and the regex crate can't, such as a backreference: it may match anything.
+    /// One glibc reads and the regex crate can't, even as `translate` rewrites it: it may match
+    /// anything.
     Unreadable,
 }
 
 impl Ere {
     /// None for a pattern glibc rejects too, such as `[`: the tool refuses it and kills nothing.
     fn new(pattern: &str, ignore_case: bool) -> Option<Ere> {
-        match regex::RegexBuilder::new(pattern)
-            .case_insensitive(ignore_case)
-            .build()
-        {
-            Ok(regex) => Some(Ere::Regex(regex)),
-            Err(_) if glibc_rejects(pattern) => None,
-            Err(_) => Some(Ere::Unreadable),
+        let build = |pattern: &str| {
+            regex::RegexBuilder::new(pattern)
+                .case_insensitive(ignore_case)
+                // As glibc's `.`, without REG_NEWLINE.
+                .dot_matches_new_line(true)
+                .build()
+                .map_or(Ere::Unreadable, Ere::Regex)
+        };
+        match translate(pattern) {
+            Reading::Rejected => None,
+            Reading::Rust(pattern) => Some(build(&pattern)),
+            Reading::Unreadable => Some(Ere::Unreadable),
         }
     }
 
@@ -151,58 +157,183 @@ impl Ere {
     }
 }
 
-/// Whether glibc's extended regcomp refuses the pattern, by the faults it surely refuses: a
-/// bracket expression or group left open, or a trailing backslash. A lone `)` it reads as itself.
-fn glibc_rejects(pattern: &str) -> bool {
+/// How the hook reads a glibc extended regex.
+enum Reading {
+    /// glibc surely refuses it: a bracket expression or group left open, a range that runs
+    /// backwards, or a trailing backslash.
+    Rejected,
+    /// The pattern in the regex crate's syntax, matching all that glibc's matches, and maybe more:
+    /// a backreference, `\1` to `\9`, matches anything.
+    Rust(String),
+    /// One that holds what the regex crate has no match for, such as `[=e=]`.
+    Unreadable,
+}
+
+/// Reads a glibc extended regex, as the regex crate's syntax. Out of a bracket expression, a
+/// backslash before any but GNU's word and anchor escapes makes the next character itself, and a
+/// `)` that closes no group is itself.
+fn translate(pattern: &str) -> Reading {
+    let mut rust = String::with_capacity(pattern.len());
+    let mut readable = true;
     let mut chars = pattern.chars();
     let mut open = 0usize;
     while let Some(c) = chars.next() {
         match c {
-            // The escaped character is skipped, whatever it is.
-            '\\' => {
-                if chars.next().is_none() {
-                    return true;
+            '\\' => match chars.next() {
+                None => return Reading::Rejected,
+                Some('1'..='9') => rust.push_str("(?s:.*)"),
+                Some(escape @ ('w' | 'W' | 's' | 'S' | 'b' | 'B' | '<' | '>')) => {
+                    rust.push('\\');
+                    rust.push(escape);
                 }
+                Some('`') => rust.push_str("\\A"),
+                Some('\'') => rust.push_str("\\z"),
+                Some(literal) => rust.push_str(&regex::escape(literal.encode_utf8(&mut [0; 4]))),
+            },
+            '[' => match bracket(&mut chars) {
+                Reading::Rejected => return Reading::Rejected,
+                Reading::Rust(class) => rust.push_str(&class),
+                Reading::Unreadable => readable = false,
+            },
+            '(' => {
+                open += 1;
+                rust.push('(');
             }
-            '[' => {
-                if !bracket_closes(&mut chars) {
-                    return true;
-                }
+            ')' if open == 0 => rust.push_str("\\)"),
+            ')' => {
+                open -= 1;
+                rust.push(')');
             }
-            '(' => open += 1,
-            ')' => open = open.saturating_sub(1),
-            _ => {}
+            _ => rust.push(c),
         }
     }
-    open > 0
+    match (open, readable) {
+        (1.., _) => Reading::Rejected,
+        (0, true) => Reading::Rust(rust),
+        (0, false) => Reading::Unreadable,
+    }
 }
 
-/// Reads a bracket expression past its `[`, and whether its `]` came: a `]` first (after any
-/// `^`) is a member, as are `[:class:]`, `[=x=]` and `[.x.]`, and a backslash is itself.
-fn bracket_closes(chars: &mut std::str::Chars<'_>) -> bool {
+/// Reads a bracket expression past its `[`, as a class in the regex crate's syntax. A `]` first
+/// (after any `^`) is a member, as is a backslash; `[:class:]` is read as `unicode_class`, while
+/// `[=x=]` and `[.x.]`, which hang on the locale, leave it unreadable.
+fn bracket(chars: &mut std::str::Chars<'_>) -> Reading {
+    let mut class = String::from("[");
     let rest = chars.as_str();
-    let rest = rest.strip_prefix('^').unwrap_or(rest);
-    *chars = rest.strip_prefix(']').unwrap_or(rest).chars();
+    let negated = rest.strip_prefix('^');
+    if negated.is_some() {
+        class.push('^');
+    }
+    let rest = negated.unwrap_or(rest);
+    let leading = rest.strip_prefix(']');
+    *chars = leading.unwrap_or(rest).chars();
+    // The member before, which a `-` makes the start of a range.
+    let mut start = leading.map(|_| ']');
+    if leading.is_some() {
+        push_member(&mut class, ']');
+    }
+    let mut readable = true;
+    // A class read wider than glibc's, which negated would pick fewer than glibc does.
+    let mut widened = false;
     while let Some(c) = chars.next() {
         match c {
-            ']' => return true,
+            ']' => {
+                class.push(']');
+                return if readable && !(widened && negated.is_some()) {
+                    Reading::Rust(class)
+                } else {
+                    Reading::Unreadable
+                };
+            }
             '[' => {
+                start = None;
                 let rest = chars.as_str();
                 let Some(delimiter) = rest.chars().next().filter(|d| matches!(d, ':' | '=' | '.'))
                 else {
+                    push_member(&mut class, '[');
+                    start = Some('[');
                     continue;
                 };
                 // Past the delimiter, to the same delimiter and a `]`.
                 let close: String = [delimiter, ']'].iter().collect();
-                match rest[delimiter.len_utf8()..].split_once(close.as_str()) {
-                    Some((_, after)) => *chars = after.chars(),
-                    None => return false,
+                let Some((name, after)) = rest[delimiter.len_utf8()..].split_once(close.as_str())
+                else {
+                    return Reading::Rejected;
+                };
+                match (delimiter, unicode_class(name)) {
+                    (':', Some(members)) => {
+                        class.push_str(members);
+                        widened |= !matches!(name, "digit" | "xdigit");
+                    }
+                    _ => readable = false,
+                }
+                *chars = after.chars();
+            }
+            '-' => {
+                let end = chars.clone().next().filter(|end| !matches!(end, ']' | '['));
+                match (start.take(), end) {
+                    (Some(from), Some(to)) => {
+                        chars.next();
+                        if runs_backwards(from, to) {
+                            return Reading::Rejected;
+                        }
+                        class.push('-');
+                        push_member(&mut class, to);
+                    }
+                    _ => {
+                        push_member(&mut class, '-');
+                        start = Some('-');
+                    }
                 }
             }
-            _ => {}
+            _ => {
+                push_member(&mut class, c);
+                start = Some(c);
+            }
         }
     }
-    false
+    Reading::Rejected
+}
+
+/// The members of a POSIX class in the regex crate's syntax, as many as glibc's in any UTF-8
+/// locale or more (the crate's own `[:alpha:]` is ASCII); None for a name glibc doesn't know.
+fn unicode_class(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "alpha" | "alnum" => r"\w",
+        "lower" => r"\p{Lowercase}\p{Lt}",
+        "upper" => r"\p{Uppercase}\p{Lt}",
+        "digit" => "0-9",
+        "xdigit" => "0-9A-Fa-f",
+        "space" => r"\s",
+        "blank" => r"\t\p{Zs}",
+        "punct" => r"\p{P}\p{S}",
+        "cntrl" => r"\p{C}\p{Zl}\p{Zp}",
+        "graph" => r"[^\s\p{Cc}]",
+        "print" => r"[^\p{Cc}]",
+        _ => return None,
+    })
+}
+
+/// A character as a member of a class in the regex crate's syntax, escaped where it means more.
+fn push_member(class: &mut String, member: char) {
+    if "\\[]^-&~".contains(member) {
+        class.push('\\');
+    }
+    class.push(member);
+}
+
+/// Whether a range runs backwards in every locale's order: both ends digits, lowercase letters or
+/// capitals (in which collation agrees with code points), the end before the start. glibc refuses
+/// it: `Invalid range end`.
+fn runs_backwards(from: char, to: char) -> bool {
+    let same_kind = [
+        char::is_ascii_digit,
+        char::is_ascii_lowercase,
+        char::is_ascii_uppercase,
+    ]
+    .iter()
+    .any(|kind| kind(&from) && kind(&to));
+    same_kind && to < from
 }
 
 impl Target {
@@ -347,12 +478,16 @@ fn short_options<'a>(
     first: bool,
     takes_value: &str,
     words: &mut impl Iterator<Item = (usize, &'a str)>,
-) -> (&'a str, Option<(&'a str, Option<&'a str>)>) {
+) -> ShortOptions<'a> {
+    let flags_only = |flags| ShortOptions {
+        flags,
+        valued: None,
+    };
     if first && is_signal(group) {
-        return ("", None);
+        return flags_only("");
     }
     let Some(at) = group.find(|flag| takes_value.contains(flag)) else {
-        return (group, None);
+        return flags_only(group);
     };
     let end = at + group[at..].chars().next().map_or(1, char::len_utf8);
     let rest = &group[end..];
@@ -361,7 +496,27 @@ fn short_options<'a>(
     } else {
         Some(rest)
     };
-    (&group[..at], Some((&group[at..end], value)))
+    ShortOptions {
+        flags: &group[..at],
+        valued: Some(Valued {
+            option: &group[at..end],
+            value,
+        }),
+    }
+}
+
+/// What a cluster of short options sets.
+struct ShortOptions<'a> {
+    /// The flags before the first option that takes a value, such as `fx` of `-fxu1000`.
+    flags: &'a str,
+    /// That option, if any, with its value.
+    valued: Option<Valued<'a>>,
+}
+
+/// A short option that takes a value, such as `u`, and the value it took, if one came.
+struct Valued<'a> {
+    option: &'a str,
+    value: Option<&'a str>,
 }
 
 /// The value of a long option given as `--name=value`, or whether the next word is its value.
@@ -457,12 +612,12 @@ fn pkill_target(args: &[String]) -> Option<Target> {
             continue;
         }
         if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
-            let (flags, valued) =
+            let ShortOptions { flags, valued } =
                 short_options(group, at == 0, super::PKILL_VALUE_SHORT, &mut words);
             full |= flags.contains('f');
             exact |= flags.contains('x');
             ignore_case |= flags.contains('i');
-            if let Some((option, value)) = valued {
+            if let Some(Valued { option, value }) = valued {
                 filters.extend(value.and_then(|value| Filter::of(option, value)));
             }
             continue;
@@ -519,7 +674,8 @@ fn killall_targets(args: &[String]) -> Vec<Target> {
                 words.next();
             }
         } else if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
-            let (flags, _) = short_options(group, at == 0, KILLALL_VALUE_SHORT, &mut words);
+            let ShortOptions { flags, .. } =
+                short_options(group, at == 0, KILLALL_VALUE_SHORT, &mut words);
             regexes |= flags.contains('r');
             ignore_case |= flags.contains('I');
         } else {
