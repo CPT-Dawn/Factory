@@ -479,7 +479,9 @@ impl Reviewer for Agy {
     }
 
     fn effort(&self) -> Option<&str> {
-        self.effort.as_deref()
+        self.effort
+            .as_deref()
+            .filter(|_| agy::takes_effort(&self.quota_model()))
     }
 
     fn opening(&self, base: &str) -> String {
@@ -535,7 +537,8 @@ impl Reviewer for Agy {
         if let Some(model) = &self.model {
             cmd.args(["--model", model]);
         }
-        if let Some(effort) = &self.effort {
+        // A model that takes no effort runs without one, whatever its chain says (#148).
+        if let Some(effort) = self.effort() {
             cmd.args(["--effort", effort]);
         }
         cmd.args(["--output-format", "json", "--print-timeout"])

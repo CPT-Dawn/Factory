@@ -368,14 +368,19 @@ pub fn spawn(mut cmd: Command) -> Child {
 /// Waits for a child [`spawn`] started, failing the test and killing its process group when it
 /// outlives [`DEADLINE`].
 pub fn finish(child: Child) -> Run {
+    finish_within(child, DEADLINE)
+}
+
+/// [`finish`], with a deadline of its own, for a command known to take longer, such as a build.
+pub fn finish_within(child: Child, deadline: Duration) -> Run {
     let pid = child.id();
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || tx.send(child.wait_with_output()));
-    let output: Output = match rx.recv_timeout(DEADLINE) {
+    let output: Output = match rx.recv_timeout(deadline) {
         Ok(output) => output.expect("wait for the command"),
         Err(_) => {
             kill_group(pid, Signal::KILL);
-            panic!("process {pid} outlived {DEADLINE:?}");
+            panic!("process {pid} outlived {deadline:?}");
         }
     };
     Run {

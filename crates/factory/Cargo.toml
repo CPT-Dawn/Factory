@@ -25,7 +25,14 @@ jiff.workspace = true
 [build-dependencies]
 factory-adapters.workspace = true
 
+[features]
+# Test builds only: the hook's kill guard reads $FACTORY_PROC_DIR in place of /proc, and only
+# while the binary runs from cargo's target dir. The dev-dependency on this crate turns it on for
+# `cargo test`; `cargo install` leaves it off, and an installed copy ignores it either way.
+fake-proc = []
+
 [dev-dependencies]
+factory = { path = ".", features = ["fake-proc"] }
 tempfile.workspace = true
 
 [lints]

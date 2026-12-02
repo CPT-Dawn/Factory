@@ -25,8 +25,10 @@ pub struct Process {
     pub ppid: u32,
     /// Its process group.
     pub pgid: u32,
-    /// The owner of `/proc/<pid>`, as `stat -c %u` gives it.
+    /// The owner of `/proc/<pid>`, as `stat -c %u` gives it: its effective UID.
     pub uid: u32,
+    /// Its real UID, the first of `/proc/<pid>/status`'s `Uid:` line: what `pkill -U` picks by.
+    pub real_uid: u32,
     /// Its name, `/proc/<pid>/comm`: what pkill and killall match.
     pub name: String,
     /// Its command line, the arguments joined by spaces: what `pkill -f` matches.
@@ -107,10 +109,9 @@ enum Target {
     /// Every process the caller may signal: `kill -- -1`.
     Every,
     /// pkill's pattern, over the name or (`-f`) the command line, and the filters it was given
-    /// that the hook can check (a filter it can't, such as a user by name, narrows nothing). A
-    /// pattern the regex engine can't read, such as one with a backreference, matches every name.
+    /// that the hook can check (a filter it can't, such as a user by name, narrows nothing).
     Pattern {
-        regex: Option<regex::Regex>,
+        regex: Ere,
         full: bool,
         filters: Vec<Filter>,
     },
@@ -118,8 +119,90 @@ enum Target {
     Name {
         name: String,
         ignore_case: bool,
-        regex: Option<regex::Regex>,
+        regex: Option<Ere>,
     },
+}
+
+/// A pattern pkill or killall reads as an extended regex (glibc's), as the hook reads it.
+enum Ere {
+    Regex(regex::Regex),
+    /// One glibc reads and the regex crate can't, such as a backreference: it may match anything.
+    Unreadable,
+}
+
+impl Ere {
+    /// None for a pattern glibc rejects too, such as `[`: the tool refuses it and kills nothing.
+    fn new(pattern: &str, ignore_case: bool) -> Option<Ere> {
+        match regex::RegexBuilder::new(pattern)
+            .case_insensitive(ignore_case)
+            .build()
+        {
+            Ok(regex) => Some(Ere::Regex(regex)),
+            Err(_) if glibc_rejects(pattern) => None,
+            Err(_) => Some(Ere::Unreadable),
+        }
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Ere::Regex(regex) => regex.is_match(text),
+            Ere::Unreadable => true,
+        }
+    }
+}
+
+/// Whether glibc's extended regcomp refuses the pattern, by the faults it surely refuses: a
+/// bracket expression or group left open, or a trailing backslash. A lone `)` it reads as itself.
+fn glibc_rejects(pattern: &str) -> bool {
+    let mut chars = pattern.chars();
+    let mut open = 0usize;
+    while let Some(c) = chars.next() {
+        match c {
+            // The escaped character is skipped, whatever it is.
+            '\\' => {
+                if chars.next().is_none() {
+                    return true;
+                }
+            }
+            '[' => {
+                if !bracket_closes(&mut chars) {
+                    return true;
+                }
+            }
+            '(' => open += 1,
+            ')' => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    open > 0
+}
+
+/// Reads a bracket expression past its `[`, and whether its `]` came: a `]` first (after any
+/// `^`) is a member, as are `[:class:]`, `[=x=]` and `[.x.]`, and a backslash is itself.
+fn bracket_closes(chars: &mut std::str::Chars<'_>) -> bool {
+    let rest = chars.as_str();
+    let rest = rest.strip_prefix('^').unwrap_or(rest);
+    *chars = rest.strip_prefix(']').unwrap_or(rest).chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ']' => return true,
+            '[' => {
+                let rest = chars.as_str();
+                let Some(delimiter) = rest.chars().next().filter(|d| matches!(d, ':' | '=' | '.'))
+                else {
+                    continue;
+                };
+                // Past the delimiter, to the same delimiter and a `]`.
+                let close: String = [delimiter, ']'].iter().collect();
+                match rest[delimiter.len_utf8()..].split_once(close.as_str()) {
+                    Some((_, after)) => *chars = after.chars(),
+                    None => return false,
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 impl Target {
@@ -138,8 +221,7 @@ impl Target {
                 } else {
                     &process.name
                 };
-                regex.as_ref().is_none_or(|regex| regex.is_match(text))
-                    && filters.iter().all(|filter| filter.admits(process))
+                regex.is_match(text) && filters.iter().all(|filter| filter.admits(process))
             }
             Target::Name {
                 name,
@@ -256,6 +338,32 @@ fn is_signal(word: &str) -> bool {
     (!word.is_empty() && word.bytes().all(|b| b.is_ascii_digit())) || SIGNALS.contains(&name)
 }
 
+/// A cluster of short options after its `-`, such as `fx` or `u1000`, as pkill's and killall's
+/// getopt read it: its flags up to the first option that takes a value, and that option with its
+/// value (the rest of the cluster, or else the next word). As the first word, a signal such as
+/// `9` or `KILL` is no cluster: it sets nothing.
+fn short_options<'a>(
+    group: &'a str,
+    first: bool,
+    takes_value: &str,
+    words: &mut impl Iterator<Item = (usize, &'a str)>,
+) -> (&'a str, Option<(&'a str, Option<&'a str>)>) {
+    if first && is_signal(group) {
+        return ("", None);
+    }
+    let Some(at) = group.find(|flag| takes_value.contains(flag)) else {
+        return (group, None);
+    };
+    let end = at + group[at..].chars().next().map_or(1, char::len_utf8);
+    let rest = &group[end..];
+    let value = if rest.is_empty() {
+        words.next().map(|(_, word)| word)
+    } else {
+        Some(rest)
+    };
+    (&group[..at], Some((&group[at..end], value)))
+}
+
 /// The value of a long option given as `--name=value`, or whether the next word is its value.
 fn long_option<'a>(long: &'a str, takes_value: &[&str]) -> (&'a str, bool) {
     match long.split_once('=') {
@@ -272,7 +380,8 @@ fn long_option<'a>(long: &'a str, takes_value: &[&str]) -> (&'a str, bool) {
 enum Filter {
     Parent(Vec<u32>),
     Group(Vec<u32>),
-    Uid(Vec<u32>),
+    EffectiveUid(Vec<u32>),
+    RealUid(Vec<u32>),
 }
 
 impl Filter {
@@ -286,7 +395,8 @@ impl Filter {
         match option {
             "P" | "parent" => Some(Filter::Parent(numbers)),
             "g" | "pgroup" if !numbers.contains(&0) => Some(Filter::Group(numbers)),
-            "u" | "euid" | "U" | "uid" => Some(Filter::Uid(numbers)),
+            "u" | "euid" => Some(Filter::EffectiveUid(numbers)),
+            "U" | "uid" => Some(Filter::RealUid(numbers)),
             _ => None,
         }
     }
@@ -295,7 +405,8 @@ impl Filter {
         match self {
             Filter::Parent(pids) => pids.contains(&process.ppid),
             Filter::Group(pgids) => pgids.contains(&process.pgid),
-            Filter::Uid(uids) => uids.contains(&process.uid),
+            Filter::EffectiveUid(uids) => uids.contains(&process.uid),
+            Filter::RealUid(uids) => uids.contains(&process.real_uid),
         }
     }
 }
@@ -322,10 +433,10 @@ fn pkill_target(args: &[String]) -> Option<Target> {
     let (mut full, mut exact, mut ignore_case) = (false, false, false);
     let mut filters = Vec::new();
     let mut pattern: Option<&str> = None;
-    let mut words = args.iter().enumerate();
+    let mut words = args.iter().map(String::as_str).enumerate();
     while let Some((at, arg)) = words.next() {
         if arg == "--" {
-            pattern = words.next().map(|(_, word)| word.as_str());
+            pattern = words.next().map(|(_, word)| word);
             break;
         }
         if let Some(long) = arg.strip_prefix("--") {
@@ -338,7 +449,7 @@ fn pkill_target(args: &[String]) -> Option<Target> {
                 Some("exact") => exact = true,
                 Some("ignore-case") => ignore_case = true,
                 Some(option) => {
-                    let value = given.or_else(|| words.next().map(|(_, word)| word.as_str()));
+                    let value = given.or_else(|| words.next().map(|(_, word)| word));
                     filters.extend(value.and_then(|value| Filter::of(option, value)));
                 }
                 None => {}
@@ -346,27 +457,13 @@ fn pkill_target(args: &[String]) -> Option<Target> {
             continue;
         }
         if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
-            if at == 0 && is_signal(group) {
-                continue;
-            }
-            for (at, flag) in group.char_indices() {
-                match flag {
-                    'f' => full = true,
-                    'x' => exact = true,
-                    'i' => ignore_case = true,
-                    _ if super::PKILL_VALUE_SHORT.contains(flag) => {
-                        let rest = &group[at + flag.len_utf8()..];
-                        let value = if rest.is_empty() {
-                            words.next().map(|(_, word)| word.as_str())
-                        } else {
-                            Some(rest)
-                        };
-                        let option = &group[at..at + flag.len_utf8()];
-                        filters.extend(value.and_then(|value| Filter::of(option, value)));
-                        break;
-                    }
-                    _ => {}
-                }
+            let (flags, valued) =
+                short_options(group, at == 0, super::PKILL_VALUE_SHORT, &mut words);
+            full |= flags.contains('f');
+            exact |= flags.contains('x');
+            ignore_case |= flags.contains('i');
+            if let Some((option, value)) = valued {
+                filters.extend(value.and_then(|value| Filter::of(option, value)));
             }
             continue;
         }
@@ -374,15 +471,13 @@ fn pkill_target(args: &[String]) -> Option<Target> {
         break;
     }
     let pattern = pattern.unwrap_or("");
+    // What pkill compiles for -x.
     let pattern = if exact {
-        format!("^(?:{pattern})$")
+        format!("^({pattern})$")
     } else {
         pattern.to_owned()
     };
-    let regex = regex::RegexBuilder::new(&pattern)
-        .case_insensitive(ignore_case)
-        .build()
-        .ok();
+    let regex = Ere::new(&pattern, ignore_case)?;
     Some(Target::Pattern {
         regex,
         full,
@@ -407,7 +502,7 @@ fn killall_targets(args: &[String]) -> Vec<Target> {
     let (mut regexes, mut ignore_case) = (false, false);
     let mut names: Vec<&str> = Vec::new();
     let mut operands = false;
-    let mut words = args.iter().enumerate();
+    let mut words = args.iter().map(String::as_str).enumerate();
     while let Some((at, arg)) = words.next() {
         if operands {
             names.push(arg);
@@ -424,22 +519,9 @@ fn killall_targets(args: &[String]) -> Vec<Target> {
                 words.next();
             }
         } else if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
-            if at == 0 && is_signal(group) {
-                continue;
-            }
-            for (at, flag) in group.char_indices() {
-                match flag {
-                    'r' => regexes = true,
-                    'I' => ignore_case = true,
-                    _ if KILLALL_VALUE_SHORT.contains(flag) => {
-                        if at + flag.len_utf8() == group.len() {
-                            words.next();
-                        }
-                        break;
-                    }
-                    _ => {}
-                }
-            }
+            let (flags, _) = short_options(group, at == 0, KILLALL_VALUE_SHORT, &mut words);
+            regexes |= flags.contains('r');
+            ignore_case |= flags.contains('I');
         } else {
             names.push(arg);
         }
@@ -448,12 +530,7 @@ fn killall_targets(args: &[String]) -> Vec<Target> {
         .into_iter()
         .filter_map(|name| {
             let regex = if regexes {
-                Some(
-                    regex::RegexBuilder::new(name)
-                        .case_insensitive(ignore_case)
-                        .build()
-                        .ok()?,
-                )
+                Some(Ere::new(name, ignore_case)?)
             } else {
                 None
             };
