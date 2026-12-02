@@ -1206,6 +1206,7 @@ impl Processes for Table {
 fn machine() -> Table {
     let mine = |pid, name: &str, cmdline: &str| Process {
         pid,
+        ppid: 999,
         pgid: 1000,
         uid: 1000,
         name: name.to_owned(),
@@ -1214,6 +1215,7 @@ fn machine() -> Table {
     };
     let ci = |pid, uid, name: &str, cmdline: &str| Process {
         pid,
+        ppid: 1999,
         pgid: 2000,
         uid,
         name: name.to_owned(),
@@ -1289,6 +1291,16 @@ fn a_pkill_or_killall_whose_pattern_matches_a_ci_jobs_process_is_refused() {
         "pkill -f -- '--workspace'",
         "pkill -u me bun",
         "pkill .",
+        // Filters that still pick a CI job's process, or that the hook can't check.
+        "pkill -P 1999 cargo",
+        "pkill --parent=999,1999 cargo",
+        "pkill -u 101000 cargo",
+        "pkill -U101000 cargo",
+        "pkill -u me cargo",
+        "pkill -g 0 cargo",
+        // A pattern the regex engine can't read may match anything.
+        "pkill '^worker([0-9])\\1$'",
+        "pkill '['",
         // killall matches whole names, or regexes with -r.
         "killall cargo",
         "killall -9 bun",
@@ -1323,7 +1335,12 @@ fn a_kill_of_the_agents_own_processes_still_runs() {
         "pkill sleep",
         "pkill -x car",
         "pkill -f 'sleep 30'",
-        "pkill '['",
+        // Filters that leave only the agent's own processes.
+        "pkill -P 999 '^cargo$'",
+        "pkill --parent 999 bun",
+        "pkill -u 1000 cargo",
+        "pkill -g 1000 bun",
+        "pkill -P 999,998 .",
         "killall sleep",
         "killall car",
         "killall -r '^sle'",
@@ -1366,6 +1383,7 @@ fn a_repl_scripts_kill_of_a_ci_jobs_process_is_refused_too() {
 fn a_ci_job_is_a_sub_uid_or_a_cgroup_under_the_ci_slice() {
     let process = |uid, cgroup: &str| Process {
         pid: 1,
+        ppid: 0,
         pgid: 1,
         uid,
         name: "x".to_owned(),

@@ -53,6 +53,14 @@ pub fn config_dir() -> PathBuf {
         .join("factory")
 }
 
+/// The process table the hook's kill guard reads: `$FACTORY_PROC_DIR` (the tests' fake), else
+/// /proc.
+pub fn proc_dir() -> PathBuf {
+    env::var_os("FACTORY_PROC_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(|| PathBuf::from("/proc"), PathBuf::from)
+}
+
 /// The runtime dir, `$XDG_RUNTIME_DIR/factory`, when the variable is set.
 pub fn runtime_dir() -> Option<PathBuf> {
     let dir = env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty())?;

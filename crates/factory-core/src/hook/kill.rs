@@ -21,6 +21,8 @@ pub const CI_SLICE: &str = "peekabus-ci.slice";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Process {
     pub pid: u32,
+    /// Its parent.
+    pub ppid: u32,
     /// Its process group.
     pub pgid: u32,
     /// The owner of `/proc/<pid>`, as `stat -c %u` gives it.
@@ -104,10 +106,13 @@ enum Target {
     Group(u32),
     /// Every process the caller may signal: `kill -- -1`.
     Every,
-    /// pkill's pattern, over the name or (`-f`) the command line.
+    /// pkill's pattern, over the name or (`-f`) the command line, and the filters it was given
+    /// that the hook can check (a filter it can't, such as a user by name, narrows nothing). A
+    /// pattern the regex engine can't read, such as one with a backreference, matches every name.
     Pattern {
-        regex: regex::Regex,
+        regex: Option<regex::Regex>,
         full: bool,
+        filters: Vec<Filter>,
     },
     /// One of killall's names: the process name or its program's, or (`-r`) a pattern.
     Name {
@@ -123,11 +128,19 @@ impl Target {
             Target::Pid(pid) => process.pid == *pid,
             Target::Group(pgid) => process.pgid == *pgid,
             Target::Every => true,
-            Target::Pattern { regex, full } => regex.is_match(if *full {
-                &process.cmdline
-            } else {
-                &process.name
-            }),
+            Target::Pattern {
+                regex,
+                full,
+                filters,
+            } => {
+                let text = if *full {
+                    &process.cmdline
+                } else {
+                    &process.name
+                };
+                regex.as_ref().is_none_or(|regex| regex.is_match(text))
+                    && filters.iter().all(|filter| filter.admits(process))
+            }
             Target::Name {
                 name,
                 ignore_case,
@@ -254,10 +267,60 @@ fn long_option<'a>(long: &'a str, takes_value: &[&str]) -> (&'a str, bool) {
     }
 }
 
+/// A pkill option that narrows the processes it picks: `-P`, `-g`, `-u` or `-U` with numbers.
+#[derive(Debug)]
+enum Filter {
+    Parent(Vec<u32>),
+    Group(Vec<u32>),
+    Uid(Vec<u32>),
+}
+
+impl Filter {
+    /// The filter an option and its value make, when the hook can check it: numbers only (a
+    /// user's name needs the passwd file), and no group 0 (the caller's own, unknown here).
+    fn of(option: &str, value: &str) -> Option<Filter> {
+        let numbers: Vec<u32> = value
+            .split(',')
+            .map(|n| n.parse().ok())
+            .collect::<Option<_>>()?;
+        match option {
+            "P" | "parent" => Some(Filter::Parent(numbers)),
+            "g" | "pgroup" if !numbers.contains(&0) => Some(Filter::Group(numbers)),
+            "u" | "euid" | "U" | "uid" => Some(Filter::Uid(numbers)),
+            _ => None,
+        }
+    }
+
+    fn admits(&self, process: &Process) -> bool {
+        match self {
+            Filter::Parent(pids) => pids.contains(&process.ppid),
+            Filter::Group(pgids) => pgids.contains(&process.pgid),
+            Filter::Uid(uids) => uids.contains(&process.uid),
+        }
+    }
+}
+
+/// The full name of the pkill long option a prefix names, as getopt matches it.
+fn pkill_long(prefix: &str) -> Option<&'static str> {
+    const FLAGS: &[&str] = &["full", "exact", "ignore-case"];
+    if prefix.is_empty() {
+        return None;
+    }
+    FLAGS
+        .iter()
+        .chain(super::PKILL_VALUE_LONG)
+        .find(|option| option.starts_with(prefix))
+        .copied()
+}
+
 /// `pkill`'s pattern, an extended regex over the process name, or the command line with `-f`;
 /// none named matches every process its other options pick.
 fn pkill_target(args: &[String]) -> Option<Target> {
+    if args.is_empty() {
+        return None;
+    }
     let (mut full, mut exact, mut ignore_case) = (false, false, false);
+    let mut filters = Vec::new();
     let mut pattern: Option<&str> = None;
     let mut words = args.iter().enumerate();
     while let Some((at, arg)) = words.next() {
@@ -266,13 +329,19 @@ fn pkill_target(args: &[String]) -> Option<Target> {
             break;
         }
         if let Some(long) = arg.strip_prefix("--") {
-            let (name, value_next) = long_option(long, super::PKILL_VALUE_LONG);
-            let is = |option: &str| !name.is_empty() && option.starts_with(name);
-            full |= is("full");
-            exact |= is("exact");
-            ignore_case |= is("ignore-case");
-            if value_next {
-                words.next();
+            let (prefix, given) = match long.split_once('=') {
+                Some((prefix, value)) => (prefix, Some(value)),
+                None => (long, None),
+            };
+            match pkill_long(prefix) {
+                Some("full") => full = true,
+                Some("exact") => exact = true,
+                Some("ignore-case") => ignore_case = true,
+                Some(option) => {
+                    let value = given.or_else(|| words.next().map(|(_, word)| word.as_str()));
+                    filters.extend(value.and_then(|value| Filter::of(option, value)));
+                }
+                None => {}
             }
             continue;
         }
@@ -286,9 +355,14 @@ fn pkill_target(args: &[String]) -> Option<Target> {
                     'x' => exact = true,
                     'i' => ignore_case = true,
                     _ if super::PKILL_VALUE_SHORT.contains(flag) => {
-                        if at + flag.len_utf8() == group.len() {
-                            words.next();
-                        }
+                        let rest = &group[at + flag.len_utf8()..];
+                        let value = if rest.is_empty() {
+                            words.next().map(|(_, word)| word.as_str())
+                        } else {
+                            Some(rest)
+                        };
+                        let option = &group[at..at + flag.len_utf8()];
+                        filters.extend(value.and_then(|value| Filter::of(option, value)));
                         break;
                     }
                     _ => {}
@@ -299,9 +373,6 @@ fn pkill_target(args: &[String]) -> Option<Target> {
         pattern = Some(arg);
         break;
     }
-    if args.is_empty() {
-        return None;
-    }
     let pattern = pattern.unwrap_or("");
     let pattern = if exact {
         format!("^(?:{pattern})$")
@@ -311,8 +382,12 @@ fn pkill_target(args: &[String]) -> Option<Target> {
     let regex = regex::RegexBuilder::new(&pattern)
         .case_insensitive(ignore_case)
         .build()
-        .ok()?;
-    Some(Target::Pattern { regex, full })
+        .ok();
+    Some(Target::Pattern {
+        regex,
+        full,
+        filters,
+    })
 }
 
 /// killall's options that take the next word as their value.
