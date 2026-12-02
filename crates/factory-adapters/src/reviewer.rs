@@ -153,6 +153,7 @@ impl Reviewer for Codex {
         let stream = File::create(&job.stream).map_err(ReviewerError::Files)?;
         let stream_err = stream.try_clone().map_err(ReviewerError::Files)?;
         let mut cmd = Command::new("codex");
+        leave_herdr(&mut cmd);
         cmd.arg("exec")
             .args(["--json", "-s", "read-only", "--ephemeral"]);
         if let Some(model) = self.model.as_ref().filter(|_| self.pinned_model) {
@@ -524,6 +525,7 @@ impl Reviewer for Agy {
         let guard = guard::Guard::start(&[checkout.dir(), own_log.as_path()], self.bus())
             .map_err(guard_down)?;
         let mut cmd = self.as_its_auth(guard.command("agy"));
+        leave_herdr(&mut cmd);
         cmd.arg("-p")
             .arg(prompt)
             .args(["--mode", "plan", "--sandbox", "--add-dir"])
@@ -777,6 +779,7 @@ impl Reviewer for Claude {
         let stream = File::create(&job.stream).map_err(ReviewerError::Files)?;
         let log = File::create(job.stream.with_extension("log")).map_err(ReviewerError::Files)?;
         let mut cmd = Command::new("claude");
+        leave_herdr(&mut cmd);
         cmd.arg("-p");
         if let Some(model) = &self.model {
             cmd.args(["--model", model]);
@@ -814,6 +817,24 @@ impl Reviewer for Claude {
                 .map_or(ReviewerError::Exited(code), ReviewerError::OutOfQuota));
         }
         fs::write(&job.report, report).map_err(ReviewerError::Files)
+    }
+}
+
+/// The variables herdr sets in its panes. A reviewer is never a pane's agent, yet its harness's
+/// herdr hook, seeing them, reports the reviewer's session as the pane's, and herdr and the
+/// lead watcher then take it for the lead's.
+const HERDR_PANE_VARS: [&str; 5] = [
+    "HERDR_ENV",
+    "HERDR_PANE_ID",
+    "HERDR_SOCKET_PATH",
+    "HERDR_TAB_ID",
+    "HERDR_WORKSPACE_ID",
+];
+
+/// Takes herdr's pane variables out of `cmd`, a review, so it can't pose as the caller's pane.
+fn leave_herdr(cmd: &mut Command) {
+    for var in HERDR_PANE_VARS {
+        cmd.env_remove(var);
     }
 }
 

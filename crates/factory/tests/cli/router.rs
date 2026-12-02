@@ -191,6 +191,54 @@ fn claude_reviews_with_user_settings_only_and_no_plugins_or_mcp_servers() {
     );
 }
 
+/// `sandbox` as a lead's herdr pane: herdr's pane variables are set.
+pub(crate) fn in_a_herdr_pane(sandbox: Sandbox) -> Sandbox {
+    let socket = sandbox.path("run/herdr.sock");
+    sandbox
+        .env("HERDR_ENV", "1")
+        .env("HERDR_PANE_ID", "w1-1")
+        .env("HERDR_SOCKET_PATH", socket)
+}
+
+/// A fake body that notes the herdr pane variables it sees in `bin/<cli>.herdr`, then runs
+/// `body`.
+pub(crate) fn notes_herdr(body: &str) -> String {
+    format!(
+        "printf '%s %s %s' \"${{HERDR_ENV-unset}}\" \"${{HERDR_PANE_ID-unset}}\" \"${{HERDR_SOCKET_PATH-unset}}\" > \"$0.herdr\"\n{body}"
+    )
+}
+
+/// What the fake `cli` noted of herdr's pane variables.
+pub(crate) fn herdr_seen_by(sandbox: &Sandbox, cli: &str) -> String {
+    fs::read_to_string(sandbox.path(format!("bin/{cli}.herdr"))).unwrap_or_default()
+}
+
+#[test]
+fn a_claude_review_does_not_see_the_callers_herdr_pane() {
+    let sandbox = in_a_herdr_pane(Sandbox::new());
+    let repo = sandbox.repo();
+    configure(&sandbox, "[[review.backend]]\ncli = \"claude\"\n");
+    sandbox.fake("claude", &notes_herdr(&claude_writes(CLEAN_REPORT)));
+
+    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(herdr_seen_by(&sandbox, "claude"), "unset unset unset");
+}
+
+#[test]
+fn a_codex_review_does_not_see_the_callers_herdr_pane() {
+    let sandbox = in_a_herdr_pane(Sandbox::new());
+    let repo = sandbox.repo();
+    configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
+    sandbox.fake("codex", &notes_herdr(&codex_writes(CLEAN_REPORT)));
+
+    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(herdr_seen_by(&sandbox, "codex"), "unset unset unset");
+}
+
 #[test]
 fn the_config_file_sets_the_backend_order_model_and_effort() {
     let sandbox = Sandbox::new();
