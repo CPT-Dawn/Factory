@@ -938,8 +938,9 @@ const DEFAULT_STANDARD: [&str; 5] = [
     "agy-claude:claude-sonnet-5-5-high:high",
     "claude:sonnet:high",
 ];
+/// Trivial leads with Gemini Flash, which takes no effort: agy refuses one for it (#148).
 const DEFAULT_TRIVIAL: [&str; 4] = [
-    "agy-gemini:gemini-3.8-flash-high:high",
+    "agy-gemini:gemini-3.8-flash-high",
     "agy-gemini:gemini-4-neon-low:low",
     "codex:gpt-6.2-sol:low",
     "claude:sonnet:medium",

@@ -1,4 +1,5 @@
-//! What Antigravity's own log says about a run: whether its terminal sandbox started.
+//! What Antigravity's own log says about a run: whether its terminal sandbox started; and which
+//! of its models take an `--effort`.
 //!
 //! agy logs, klog style, to the file its `--log-file` names. With `--sandbox` in effect it logs
 //! `Print mode: enabling terminal sandbox for this session` at startup (agy 1.5, established
@@ -48,4 +49,14 @@ pub fn sandbox(log: &str) -> Sandbox {
     } else {
         Sandbox::Unknown
     }
+}
+
+/// Whether agy takes an `--effort` for `model`, an ID such as `gemini-3.8-flash-high` or a label
+/// such as `Gemini 3.8 Flash (High)`. A Gemini Flash model carries its level in its name, and
+/// agy refuses an effort for it: "--effort is not supported for model gemini-3.8-flash-high"
+/// (2026-12-02, #148). Every other model takes one.
+pub fn takes_effort(model: &str) -> bool {
+    !model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("flash"))
 }
