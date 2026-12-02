@@ -1386,6 +1386,10 @@ fn a_pattern_pkill_or_killall_itself_rejects_kills_nothing() {
         assert_eq!(ci_refusal(command), None, "{command:?} should run");
     }
     for command in [
+        // In a bracket expression a backslash is itself, and out of one `\\a` is an `a`.
+        "pkill 'ca[\\r]go'",
+        "pkill '^(c)\\1*a[\\r]go'",
+        "pkill 'c\\argo'",
         // peekabus-runne, the CI runner, holds a doubled 'n'.
         "pkill '(n)\\1'",
         "killall -r 'r(u)n\\1*'",

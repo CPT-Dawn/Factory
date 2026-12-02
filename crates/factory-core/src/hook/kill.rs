@@ -126,7 +126,7 @@ enum Target {
 /// A pattern pkill or killall reads as an extended regex (glibc's), as the hook reads it.
 enum Ere {
     Regex(regex::Regex),
-    /// One glibc reads and the regex crate can't, even as `as_readable` rewrites it: it may match
+    /// One glibc reads and the regex crate can't, even as `translate` rewrites it: it may match
     /// anything.
     Unreadable,
 }
@@ -137,12 +137,15 @@ impl Ere {
         let build = |pattern: &str| {
             regex::RegexBuilder::new(pattern)
                 .case_insensitive(ignore_case)
+                // As glibc's `.`, without REG_NEWLINE.
+                .dot_matches_new_line(true)
                 .build()
+                .map_or(Ere::Unreadable, Ere::Regex)
         };
-        match build(pattern) {
-            Ok(regex) => Some(Ere::Regex(regex)),
-            Err(_) if glibc_rejects(pattern) => None,
-            Err(_) => Some(build(&as_readable(pattern)).map_or(Ere::Unreadable, Ere::Regex)),
+        match translate(pattern) {
+            Reading::Rejected => None,
+            Reading::Rust(pattern) => Some(build(&pattern)),
+            Reading::Unreadable => Some(Ere::Unreadable),
         }
     }
 
@@ -154,99 +157,113 @@ impl Ere {
     }
 }
 
-/// A pattern glibc reads, rewritten for the regex crate to match all it matches, and maybe more:
-/// a backreference, `\1` to `\9`, matches anything, and a `)` that closes no group is itself.
-fn as_readable(pattern: &str) -> String {
-    let mut readable = String::with_capacity(pattern.len());
+/// How the hook reads a glibc extended regex.
+enum Reading {
+    /// glibc surely refuses it: a bracket expression or group left open, a range that runs
+    /// backwards, or a trailing backslash.
+    Rejected,
+    /// The pattern in the regex crate's syntax, matching all that glibc's matches, and maybe more:
+    /// a backreference, `\1` to `\9`, matches anything.
+    Rust(String),
+    /// One that holds what the regex crate has no match for, such as `[=e=]`.
+    Unreadable,
+}
+
+/// Reads a glibc extended regex, as the regex crate's syntax. Out of a bracket expression, a
+/// backslash before any but GNU's word and anchor escapes makes the next character itself, and a
+/// `)` that closes no group is itself.
+fn translate(pattern: &str) -> Reading {
+    let mut rust = String::with_capacity(pattern.len());
+    let mut readable = true;
     let mut chars = pattern.chars();
     let mut open = 0usize;
     while let Some(c) = chars.next() {
         match c {
             '\\' => match chars.next() {
-                Some('1'..='9') => readable.push_str("(?s:.*)"),
-                Some(escaped) => {
-                    readable.push('\\');
-                    readable.push(escaped);
+                None => return Reading::Rejected,
+                Some('1'..='9') => rust.push_str("(?s:.*)"),
+                Some(escape @ ('w' | 'W' | 's' | 'S' | 'b' | 'B' | '<' | '>')) => {
+                    rust.push('\\');
+                    rust.push(escape);
                 }
-                None => readable.push('\\'),
+                Some('`') => rust.push_str("\\A"),
+                Some('\'') => rust.push_str("\\z"),
+                Some(literal) => rust.push_str(&regex::escape(literal.encode_utf8(&mut [0; 4]))),
             },
-            // A bracket expression, copied whole: a backslash or `)` in it is a member.
-            '[' => {
-                let rest = chars.as_str();
-                let mut past = chars.clone();
-                bracket_closes(&mut past);
-                readable.push('[');
-                readable.push_str(&rest[..rest.len() - past.as_str().len()]);
-                chars = past;
-            }
+            '[' => match bracket(&mut chars) {
+                Reading::Rejected => return Reading::Rejected,
+                Reading::Rust(class) => rust.push_str(&class),
+                Reading::Unreadable => readable = false,
+            },
             '(' => {
                 open += 1;
-                readable.push('(');
+                rust.push('(');
             }
-            ')' if open == 0 => readable.push_str("\\)"),
+            ')' if open == 0 => rust.push_str("\\)"),
             ')' => {
                 open -= 1;
-                readable.push(')');
+                rust.push(')');
             }
-            _ => readable.push(c),
+            _ => rust.push(c),
         }
     }
-    readable
-}
-
-/// Whether glibc's extended regcomp refuses the pattern, by the faults it surely refuses: a
-/// bracket expression or group left open, or a trailing backslash. A lone `)` it reads as itself.
-fn glibc_rejects(pattern: &str) -> bool {
-    let mut chars = pattern.chars();
-    let mut open = 0usize;
-    while let Some(c) = chars.next() {
-        match c {
-            // The escaped character is skipped, whatever it is.
-            '\\' => {
-                if chars.next().is_none() {
-                    return true;
-                }
-            }
-            '[' => {
-                if !bracket_closes(&mut chars) {
-                    return true;
-                }
-            }
-            '(' => open += 1,
-            ')' => open = open.saturating_sub(1),
-            _ => {}
-        }
+    match (open, readable) {
+        (1.., _) => Reading::Rejected,
+        (0, true) => Reading::Rust(rust),
+        (0, false) => Reading::Unreadable,
     }
-    open > 0
 }
 
-/// Reads a bracket expression past its `[`, and whether glibc reads it: its `]` came, and no range
-/// in it runs backwards. A `]` first (after any `^`) is a member, as are `[:class:]`, `[=x=]` and
-/// `[.x.]`, and a backslash is itself.
-fn bracket_closes(chars: &mut std::str::Chars<'_>) -> bool {
+/// Reads a bracket expression past its `[`, as a class in the regex crate's syntax. A `]` first
+/// (after any `^`) is a member, as is a backslash; `[:class:]` is read as itself, while
+/// `[=x=]` and `[.x.]`, which hang on the locale, leave it unreadable.
+fn bracket(chars: &mut std::str::Chars<'_>) -> Reading {
+    let mut class = String::from("[");
     let rest = chars.as_str();
-    let rest = rest.strip_prefix('^').unwrap_or(rest);
+    let negated = rest.strip_prefix('^');
+    if negated.is_some() {
+        class.push('^');
+    }
+    let rest = negated.unwrap_or(rest);
     let leading = rest.strip_prefix(']');
     *chars = leading.unwrap_or(rest).chars();
     // The member before, which a `-` makes the start of a range.
     let mut start = leading.map(|_| ']');
+    if leading.is_some() {
+        push_member(&mut class, ']');
+    }
+    let mut readable = true;
     while let Some(c) = chars.next() {
         match c {
-            ']' => return true,
+            ']' => {
+                class.push(']');
+                return if readable {
+                    Reading::Rust(class)
+                } else {
+                    Reading::Unreadable
+                };
+            }
             '[' => {
                 start = None;
                 let rest = chars.as_str();
                 let Some(delimiter) = rest.chars().next().filter(|d| matches!(d, ':' | '=' | '.'))
                 else {
+                    push_member(&mut class, '[');
                     start = Some('[');
                     continue;
                 };
                 // Past the delimiter, to the same delimiter and a `]`.
                 let close: String = [delimiter, ']'].iter().collect();
-                match rest[delimiter.len_utf8()..].split_once(close.as_str()) {
-                    Some((_, after)) => *chars = after.chars(),
-                    None => return false,
+                let Some((name, after)) = rest[delimiter.len_utf8()..].split_once(close.as_str())
+                else {
+                    return Reading::Rejected;
+                };
+                if delimiter == ':' {
+                    class.push_str(&format!("[:{name}:]"));
+                } else {
+                    readable = false;
                 }
+                *chars = after.chars();
             }
             '-' => {
                 let end = chars.clone().next().filter(|end| !matches!(end, ']' | '['));
@@ -254,16 +271,32 @@ fn bracket_closes(chars: &mut std::str::Chars<'_>) -> bool {
                     (Some(from), Some(to)) => {
                         chars.next();
                         if runs_backwards(from, to) {
-                            return false;
+                            return Reading::Rejected;
                         }
+                        class.push('-');
+                        push_member(&mut class, to);
                     }
-                    _ => start = Some('-'),
+                    _ => {
+                        push_member(&mut class, '-');
+                        start = Some('-');
+                    }
                 }
             }
-            _ => start = Some(c),
+            _ => {
+                push_member(&mut class, c);
+                start = Some(c);
+            }
         }
     }
-    false
+    Reading::Rejected
+}
+
+/// A character as a member of a class in the regex crate's syntax, escaped where it means more.
+fn push_member(class: &mut String, member: char) {
+    if "\\[]^-&~".contains(member) {
+        class.push('\\');
+    }
+    class.push(member);
 }
 
 /// Whether a range runs backwards in every locale's order: both ends digits, lowercase letters or

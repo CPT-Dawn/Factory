@@ -53,12 +53,18 @@ mod installed {
     }
 
     fn kill_the_fake_job(sandbox: &Sandbox, factory: &Path) -> Run {
+        kill_the_fake_job_as(sandbox, factory, factory)
+    }
+
+    /// The same, the binary told it was started as `arg0`.
+    fn kill_the_fake_job_as(sandbox: &Sandbox, factory: &Path, arg0: &Path) -> Run {
         let call = json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Bash",
             "tool_input": {"command": format!("kill -9 {FAKE_PID}")},
         });
         let mut cmd = sandbox.command(factory, &["hook", "pre-tool"]);
+        std::os::unix::process::CommandExt::arg0(&mut cmd, arg0);
         cmd.stdin(Stdio::piped());
         let mut child = spawn(cmd);
         child
@@ -102,7 +108,8 @@ mod installed {
         let sandbox = sandbox.env("FACTORY_PROC_DIR", &proc);
 
         for hook in [linked, linked_dir.join("factory")] {
-            let out = kill_the_fake_job(&sandbox, &hook);
+            // Even told it was started by the path cargo built it at.
+            let out = kill_the_fake_job_as(&sandbox, &hook, target);
             assert_eq!(
                 (out.code, out.stdout.as_str(), out.stderr.as_str()),
                 (0, "", ""),

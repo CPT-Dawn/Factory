@@ -65,8 +65,8 @@ pub fn proc_dir() -> PathBuf {
 /// found on PATH, with the feature or not, reads /proc.
 #[cfg(feature = "fake-proc")]
 fn fake_proc_dir() -> Option<PathBuf> {
-    // current_exe resolves symlinks, the path the binary was started by does not: when the two
-    // differ, a link (to the binary or to a dir above it) started it.
+    // current_exe resolves symlinks, the path execve was given does not: when the two differ, a
+    // link (to the binary or to a dir above it) started it.
     let exe = env::current_exe().ok()?;
     if started_by()? != exe {
         return None;
@@ -81,17 +81,18 @@ fn fake_proc_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The path the binary was started by, `argv[0]` made absolute; None for a bare name, which the
-/// shell found on PATH (where a hook is installed, never where the tests start the binary).
+/// The path execve was given to start the binary, made absolute: the kernel's `AT_EXECFN`, which
+/// unlike `argv[0]` the caller can't set apart from the file it runs.
 #[cfg(feature = "fake-proc")]
 fn started_by() -> Option<PathBuf> {
-    let arg0 = PathBuf::from(env::args_os().next()?);
-    if arg0.is_absolute() {
-        Some(arg0)
-    } else if arg0.components().count() > 1 {
-        Some(env::current_dir().ok()?.join(arg0))
+    use std::os::unix::ffi::OsStrExt;
+    let execfn = Path::new(std::ffi::OsStr::from_bytes(
+        rustix::param::linux_execfn().to_bytes(),
+    ));
+    if execfn.is_absolute() {
+        Some(execfn.to_path_buf())
     } else {
-        None
+        Some(env::current_dir().ok()?.join(execfn))
     }
 }
 
