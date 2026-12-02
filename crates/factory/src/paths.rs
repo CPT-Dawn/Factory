@@ -54,15 +54,22 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// The process table the hook's kill guard reads: /proc. Only the test build (the `fake-proc`
-/// feature) reads `$FACTORY_PROC_DIR` instead when it is set, so nothing in an installed hook's
-/// environment can hide a CI job's process from the guard.
+/// feature), run from cargo's target dir, reads `$FACTORY_PROC_DIR` instead when it is set, so
+/// nothing in an installed hook's environment can hide a CI job's process from the guard.
 pub fn proc_dir() -> PathBuf {
     fake_proc_dir().unwrap_or_else(|| PathBuf::from("/proc"))
 }
 
-/// The tests' fake /proc, `$FACTORY_PROC_DIR`.
+/// The tests' fake /proc, `$FACTORY_PROC_DIR`, read only by the test build running where cargo
+/// built it: a copy installed anywhere else, with the feature or not, reads /proc.
 #[cfg(feature = "fake-proc")]
 fn fake_proc_dir() -> Option<PathBuf> {
+    // Cargo keeps the build's OUT_DIR under build/ beside the binary it built.
+    let exe = env::current_exe().ok()?;
+    let in_place = std::path::Path::new(env!("OUT_DIR")).starts_with(exe.parent()?.join("build"));
+    if !in_place {
+        return None;
+    }
     env::var_os("FACTORY_PROC_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)

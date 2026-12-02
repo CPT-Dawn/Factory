@@ -16,29 +16,30 @@ mod installed {
     use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::time::Duration;
 
     use serde_json::json;
 
-    use crate::support::{Run, Sandbox, finish, spawn};
+    use crate::support::{Run, Sandbox, finish, finish_within, spawn};
 
     /// A PID past the kernel's limit (2^22), which no real process has.
     const FAKE_PID: u32 = 4_194_305;
 
+    /// A cold build of the binary and its dependencies, on a CI runner, takes minutes.
+    const BUILD_DEADLINE: Duration = Duration::from_secs(20 * 60);
+
     /// The factory binary built as `cargo install` builds it: without the test build's features.
     fn featureless_build() -> PathBuf {
         let target = Path::new(env!("CARGO_TARGET_TMPDIR")).join("featureless");
-        let out = Command::new(env!("CARGO"))
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo
             .args(["build", "--quiet", "--offline", "--locked", "-p", "factory"])
             .arg("--target-dir")
             .arg(&target)
             .current_dir(env!("CARGO_MANIFEST_DIR"))
-            .output()
-            .unwrap();
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+            .stdin(Stdio::null());
+        let built = finish_within(spawn(cargo), BUILD_DEADLINE);
+        assert_eq!(built.code, 0, "{}", built.stderr);
         target.join("debug/factory")
     }
 
@@ -78,6 +79,24 @@ mod installed {
             .write_all(call.to_string().as_bytes())
             .unwrap();
         finish(child)
+    }
+
+    #[test]
+    fn the_test_build_copied_out_of_its_target_dir_reads_only_the_real_proc() {
+        let sandbox = Sandbox::new();
+        let proc = fake_proc(&sandbox);
+        // Installed as `cargo install` installs it: the binary copied to a bin dir of its own.
+        let installed = sandbox.path("installed/factory");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::copy(env!("CARGO_BIN_EXE_factory"), &installed).unwrap();
+        let sandbox = sandbox.env("FACTORY_PROC_DIR", &proc);
+
+        let out = kill_the_fake_job(&sandbox, &installed);
+
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (0, "", "")
+        );
     }
 
     #[test]
