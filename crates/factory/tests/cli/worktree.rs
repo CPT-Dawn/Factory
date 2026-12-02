@@ -1,0 +1,170 @@
+//! `factory worktree setup`: a ticket's new worktree readied as a lead's is, against a real git
+//! repo and a fake bun.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use crate::support::Sandbox;
+
+/// The sandbox's repo with a `bun.lock` on `work`, and a ticket worktree `t12` cut from it.
+fn ticket_worktree(sandbox: &Sandbox, bun_lock: bool) -> PathBuf {
+    let repo = sandbox.repo();
+    if bun_lock {
+        fs::write(repo.join("bun.lock"), "{}\n").expect("write bun.lock");
+        sandbox.git(&repo, &["add", "bun.lock"]);
+        sandbox.git(&repo, &["commit", "-q", "-m", "chore: lock"]);
+    }
+    let worktree = sandbox.path("worktrees/repo-t12");
+    let path = worktree.to_str().expect("a UTF-8 path");
+    sandbox.git(&repo, &["worktree", "add", "-q", "-b", "t12", path]);
+    worktree
+}
+
+#[test]
+fn a_worktree_with_a_bun_lock_gets_its_deps_installed() {
+    let sandbox = Sandbox::new();
+    let worktree = ticket_worktree(&sandbox, true);
+    let seen = sandbox.path("bun-saw");
+    sandbox.fake(
+        "bun",
+        &format!(
+            "pwd > '{seen}'; echo installed 3 packages",
+            seen = seen.display()
+        ),
+    );
+    let path = worktree.to_str().expect("a UTF-8 path");
+
+    let out = sandbox.factory(&["worktree", "setup", path, "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(sandbox.calls("bun"), [["install", "--frozen-lockfile"]]);
+    assert_eq!(fs::read_to_string(&seen).expect("bun ran").trim(), path);
+    let log = sandbox.path("state/factory/worktrees/repo/repo-t12.setup.log");
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(
+        said,
+        json!({
+            "worktree": path,
+            "repo": "repo",
+            "setup": {
+                "command": "bun install --frozen-lockfile",
+                "outcome": "ok",
+                "log": log.display().to_string(),
+            },
+        })
+    );
+    assert!(
+        fs::read_to_string(&log)
+            .expect("the setup log")
+            .contains("installed 3 packages")
+    );
+}
+
+/// Writes the factory config, `$XDG_CONFIG_HOME/factory/config.toml`.
+fn configure(sandbox: &Sandbox, toml: &str) {
+    let dir = sandbox.path("config/factory");
+    fs::create_dir_all(&dir).expect("create the factory config dir");
+    fs::write(dir.join("config.toml"), toml).expect("write the factory config");
+}
+
+#[test]
+fn a_failed_setup_exits_10_naming_its_log() {
+    let sandbox = Sandbox::new();
+    let worktree = ticket_worktree(&sandbox, true);
+    sandbox.fake("bun", "echo 'lockfile had changes' >&2; exit 1");
+    let path = worktree.to_str().expect("a UTF-8 path");
+
+    let out = sandbox.factory(&["worktree", "setup", path]);
+
+    assert_eq!(out.code, 10, "{out:?}");
+    let log = sandbox.path("state/factory/worktrees/repo/repo-t12.setup.log");
+    assert_eq!(out.stdout.lines().count(), 1, "{out:?}");
+    assert!(out.stdout.contains("failed (exit 1)"), "{out:?}");
+    assert!(out.stdout.contains(&log.display().to_string()), "{out:?}");
+    assert!(
+        fs::read_to_string(&log)
+            .expect("the setup log")
+            .contains("lockfile had changes")
+    );
+
+    let out = sandbox.factory(&["worktree", "setup", path, "--json"]);
+
+    assert_eq!(out.code, 10, "{out:?}");
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(said["setup"]["outcome"], "failed");
+    assert_eq!(said["setup"]["reason"], "exit 1");
+    assert_eq!(said["setup"]["log"], log.display().to_string());
+}
+
+#[test]
+fn the_repos_configured_setup_runs_in_place_of_bun_from_any_dir_in_the_worktree() {
+    let sandbox = Sandbox::new();
+    let worktree = ticket_worktree(&sandbox, true);
+    sandbox.fake("bun", "exit 0");
+    configure(&sandbox, "[lead.setup]\nrepo = \"touch readied\"\n");
+    let inside = worktree.join("src");
+    fs::create_dir(&inside).expect("create a dir in the worktree");
+
+    let out = sandbox.factory(&["worktree", "setup", inside.to_str().expect("UTF-8")]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(
+        worktree.join("readied").is_file(),
+        "ran at the worktree's top"
+    );
+    assert!(sandbox.calls("bun").is_empty());
+}
+
+#[test]
+fn a_worktree_with_no_setup_to_run_is_left_alone() {
+    let sandbox = Sandbox::new();
+    let worktree = ticket_worktree(&sandbox, false);
+    sandbox.fake("bun", "exit 0");
+
+    let out = sandbox.factory(&[
+        "worktree",
+        "setup",
+        worktree.to_str().expect("UTF-8"),
+        "--json",
+    ]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(sandbox.calls("bun").is_empty());
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(said["setup"], Value::Null, "{said}");
+    assert!(
+        !sandbox
+            .path("state/factory/worktrees/repo/repo-t12.setup.log")
+            .exists()
+    );
+}
+
+#[test]
+fn an_empty_configured_setup_leaves_even_a_bun_worktree_alone() {
+    let sandbox = Sandbox::new();
+    let worktree = ticket_worktree(&sandbox, true);
+    sandbox.fake("bun", "exit 0");
+    configure(&sandbox, "[lead.setup]\nrepo = \"\"\n");
+
+    let out = sandbox.factory(&["worktree", "setup", worktree.to_str().expect("UTF-8")]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains("nothing to set up"), "{out:?}");
+    assert!(sandbox.calls("bun").is_empty());
+}
+
+#[test]
+fn a_path_outside_any_repo_is_refused() {
+    let sandbox = Sandbox::new();
+    let plain = sandbox.path("home");
+    let missing = sandbox.path("nowhere");
+
+    for dir in [plain, missing] {
+        let out = sandbox.factory(&["worktree", "setup", dir.to_str().expect("UTF-8")]);
+
+        assert_eq!(out.code, 3, "{out:?}");
+        assert!(out.stderr.contains("is not a git worktree"), "{out:?}");
+    }
+}

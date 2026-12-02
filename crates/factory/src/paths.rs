@@ -201,6 +201,14 @@ impl Paths {
             .join(format!("{slug}.md"))
     }
 
+    /// The output of `factory worktree setup` in the worktree `name` of `repo`.
+    pub fn worktree_setup_log(&self, repo: &str, name: &str) -> PathBuf {
+        self.state
+            .join("worktrees")
+            .join(repo)
+            .join(format!("{name}.setup.log"))
+    }
+
     pub fn socket(&self) -> PathBuf {
         self.runtime.join(SOCKET)
     }

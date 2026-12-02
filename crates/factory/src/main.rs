@@ -51,7 +51,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use cli::{Cli, Command, LeadCommand, MonitorCommand, QuotaCommand, WaitCommand};
+use cli::{Cli, Command, LeadCommand, MonitorCommand, QuotaCommand, WaitCommand, WorktreeCommand};
 use output::{Done, Failure};
 
 /// How long a `factory wait` blocks without `--timeout`.
@@ -222,6 +222,9 @@ fn run(command: Command, json: bool) -> ExitCode {
             rollback: true,
             force,
         } => cutover::rollback(force),
+        Command::Worktree {
+            command: WorktreeCommand::Setup { path },
+        } => worktree_setup::setup(&path),
         // main hands every `factory lab` to the lab; this arm is never reached.
         Command::Lab { .. } => Err(Failure::usage("run factory lab help")),
     };

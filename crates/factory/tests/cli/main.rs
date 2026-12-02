@@ -77,6 +77,9 @@ mod wait_review;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod status;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod worktree;
 // Marked cfg(test) so clippy treats these as test code and lets their helpers unwrap.
 #[cfg(test)]
 mod hook;

@@ -119,6 +119,11 @@ pub enum Command {
         #[arg(long, requires = "rollback")]
         force: bool,
     },
+    /// Ready a worktree before work starts in it
+    Worktree {
+        #[command(subcommand)]
+        command: WorktreeCommand,
+    },
     /// Lease this PC's local stack slots, in devlab's words: factory lab help (or run it as devlab)
     #[command(disable_help_flag = true)]
     Lab {
@@ -190,6 +195,16 @@ pub enum LeadCommand {
     Status {
         /// The lead's slug, or lead-<slug>
         lead: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum WorktreeCommand {
+    /// Install a worktree's deps as lead spawn does: the repo's [lead.setup] command, else
+    /// bun install --frozen-lockfile when it has a bun.lock (exit 10 naming the log when it fails)
+    Setup {
+        /// The worktree: its top or any directory in it
+        path: PathBuf,
     },
 }
 
