@@ -422,12 +422,16 @@ fn short_options<'a>(
     first: bool,
     takes_value: &str,
     words: &mut impl Iterator<Item = (usize, &'a str)>,
-) -> (&'a str, Option<(&'a str, Option<&'a str>)>) {
+) -> ShortOptions<'a> {
+    let flags_only = |flags| ShortOptions {
+        flags,
+        valued: None,
+    };
     if first && is_signal(group) {
-        return ("", None);
+        return flags_only("");
     }
     let Some(at) = group.find(|flag| takes_value.contains(flag)) else {
-        return (group, None);
+        return flags_only(group);
     };
     let end = at + group[at..].chars().next().map_or(1, char::len_utf8);
     let rest = &group[end..];
@@ -436,7 +440,27 @@ fn short_options<'a>(
     } else {
         Some(rest)
     };
-    (&group[..at], Some((&group[at..end], value)))
+    ShortOptions {
+        flags: &group[..at],
+        valued: Some(Valued {
+            option: &group[at..end],
+            value,
+        }),
+    }
+}
+
+/// What a cluster of short options sets.
+struct ShortOptions<'a> {
+    /// The flags before the first option that takes a value, such as `fx` of `-fxu1000`.
+    flags: &'a str,
+    /// That option, if any, with its value.
+    valued: Option<Valued<'a>>,
+}
+
+/// A short option that takes a value, such as `u`, and the value it took, if one came.
+struct Valued<'a> {
+    option: &'a str,
+    value: Option<&'a str>,
 }
 
 /// The value of a long option given as `--name=value`, or whether the next word is its value.
@@ -532,12 +556,12 @@ fn pkill_target(args: &[String]) -> Option<Target> {
             continue;
         }
         if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
-            let (flags, valued) =
+            let ShortOptions { flags, valued } =
                 short_options(group, at == 0, super::PKILL_VALUE_SHORT, &mut words);
             full |= flags.contains('f');
             exact |= flags.contains('x');
             ignore_case |= flags.contains('i');
-            if let Some((option, value)) = valued {
+            if let Some(Valued { option, value }) = valued {
                 filters.extend(value.and_then(|value| Filter::of(option, value)));
             }
             continue;
@@ -594,7 +618,8 @@ fn killall_targets(args: &[String]) -> Vec<Target> {
                 words.next();
             }
         } else if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
-            let (flags, _) = short_options(group, at == 0, KILLALL_VALUE_SHORT, &mut words);
+            let ShortOptions { flags, .. } =
+                short_options(group, at == 0, KILLALL_VALUE_SHORT, &mut words);
             regexes |= flags.contains('r');
             ignore_case |= flags.contains('I');
         } else {
