@@ -158,8 +158,17 @@ fn glibc_rejects(pattern: &str) -> bool {
     let mut open = 0usize;
     while let Some(c) = chars.next() {
         match c {
-            '\\' if chars.next().is_none() => return true,
-            '[' if !bracket_closes(&mut chars) => return true,
+            // The escaped character is skipped, whatever it is.
+            '\\' => {
+                if chars.next().is_none() {
+                    return true;
+                }
+            }
+            '[' => {
+                if !bracket_closes(&mut chars) {
+                    return true;
+                }
+            }
             '(' => open += 1,
             ')' => open = open.saturating_sub(1),
             _ => {}
@@ -173,24 +182,25 @@ fn glibc_rejects(pattern: &str) -> bool {
 fn bracket_closes(chars: &mut std::str::Chars<'_>) -> bool {
     let rest = chars.as_str();
     let rest = rest.strip_prefix('^').unwrap_or(rest);
-    let rest = rest.strip_prefix(']').unwrap_or(rest);
-    let mut at = 0;
-    while let Some(c) = rest[at..].chars().next() {
-        if c == ']' {
-            *chars = rest[at + 1..].chars();
-            return true;
-        }
-        let inner = rest[at + 1..].chars().next().filter(|d| ":=.".contains(*d));
-        at += match (c, inner) {
-            ('[', Some(delimiter)) => {
-                let body = &rest[at + 2..];
-                match body.find(&format!("{delimiter}]")) {
-                    Some(end) => 2 + end + 2,
+    *chars = rest.strip_prefix(']').unwrap_or(rest).chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ']' => return true,
+            '[' => {
+                let rest = chars.as_str();
+                let Some(delimiter) = rest.chars().next().filter(|d| matches!(d, ':' | '=' | '.'))
+                else {
+                    continue;
+                };
+                // Past the delimiter, to the same delimiter and a `]`.
+                let close: String = [delimiter, ']'].iter().collect();
+                match rest[delimiter.len_utf8()..].split_once(close.as_str()) {
+                    Some((_, after)) => *chars = after.chars(),
                     None => return false,
                 }
             }
-            _ => c.len_utf8(),
-        };
+            _ => {}
+        }
     }
     false
 }

@@ -1362,6 +1362,8 @@ fn a_pattern_pkill_or_killall_itself_rejects_kills_nothing() {
         "pkill -9 -- '[a'",
         "pkill '[[:alpha:]'",
         "pkill '(c)\\1[]'",
+        "pkill '[é'",
+        "pkill '[[:alpha:]é'",
         "killall -r '[c'",
     ] {
         assert_eq!(ci_refusal(command), None, "{command:?} should run");
@@ -1372,12 +1374,28 @@ fn a_pattern_pkill_or_killall_itself_rejects_kills_nothing() {
         "pkill '^worker([0-9])\\1$'",
         "pkill ')'",
         "pkill '(c)\\1[]x][[:alpha:]]'",
+        "pkill '(c)\\1[é]'",
         "killall -r '(c)\\1'",
     ] {
         assert!(
             ci_refusal(command).is_some_and(|reason| reason.contains("CI")),
             "{command:?} should be refused"
         );
+    }
+}
+
+proptest::proptest! {
+    /// Whatever pattern pkill or killall -r is given, bracket and group marks and multibyte
+    /// characters in any order, the guard answers rather than panics.
+    #[test]
+    fn any_pkill_or_killall_pattern_gets_an_answer(pattern in "[\\[\\]()\\\\:=.^éa]{0,12}") {
+        for command in [
+            format!("pkill '{pattern}'"),
+            format!("pkill -x '{pattern}'"),
+            format!("killall -r '{pattern}'"),
+        ] {
+            let _ = ci_refusal(&command);
+        }
     }
 }
 

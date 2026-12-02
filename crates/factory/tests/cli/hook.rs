@@ -90,7 +90,12 @@ fn fake_proc(sandbox: &Sandbox) -> std::path::PathBuf {
         "0::/user.slice/user@1000.service/peekabus-ci.slice/job-710.scope\n",
     );
     // Real, effective, saved and filesystem UIDs: the real one is not the directory's owner.
-    std::fs::write(job.join("status"), "Name:\tx\nUid:\t4242\t0\t0\t0\n").unwrap();
+    // Its name, first, holds a byte that is not UTF-8.
+    std::fs::write(
+        job.join("status"),
+        b"Name:\tjob \xff\nUid:\t4242\t0\t0\t0\n",
+    )
+    .unwrap();
     root
 }
 
