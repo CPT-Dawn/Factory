@@ -10,7 +10,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use factory_adapters::herdr::{HerdrApi, HerdrError};
+use factory_adapters::herdr::{HerdrApi, HerdrError, NewWorktree};
 use factory_core::lead::{
     BUSY_PAUSE, BUSY_PAUSE_MAX, KEY_PAUSE, PROMPT_TIMEOUT, START_TIMEOUT, SUBMIT_TIMEOUT, TRIES,
     TRUST_TIMEOUT,
@@ -77,8 +77,8 @@ impl Failed {
     }
 }
 
-/// Opens the workspace, starts Claude in it and gets the prompt submitted.
-pub async fn start<H: HerdrApi>(herdr: &H, plan: &Plan<'_>) -> Result<Started, Failed> {
+/// Opens the workspace on its worktree, cut or opened as `plan` says, with nothing started in it.
+pub async fn open<H: HerdrApi>(herdr: &H, plan: &Plan<'_>) -> Result<NewWorktree, Failed> {
     let made = match plan.worktree {
         Some(path) => herdr.open_worktree(plan.repo, path, plan.label).await,
         None => {
@@ -87,7 +87,7 @@ pub async fn start<H: HerdrApi>(herdr: &H, plan: &Plan<'_>) -> Result<Started, F
                 .await
         }
     };
-    let made = made.map_err(|e| {
+    made.map_err(|e| {
         Failed::at(
             format!(
                 "herdr could not open a worktree for {}: {e}; check herdr, then retry",
@@ -96,7 +96,15 @@ pub async fn start<H: HerdrApi>(herdr: &H, plan: &Plan<'_>) -> Result<Started, F
             0,
             0,
         )
-    })?;
+    })
+}
+
+/// Starts Claude in the workspace [`open`] made and gets the prompt submitted.
+pub async fn launch<H: HerdrApi>(
+    herdr: &H,
+    plan: &Plan<'_>,
+    made: NewWorktree,
+) -> Result<Started, Failed> {
     let launched = started(herdr, &made.pane_id, plan).await;
     let at = Spot {
         name: plan.name,

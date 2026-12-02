@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use factory_core::exit::Exit;
 use factory_core::lead::{
-    AgentStatus, LeadFacts, LeadState, branch, claude_args, lead_name, prompt, slug, spawn_longest,
-    spec_ref,
+    AgentStatus, LeadFacts, LeadState, branch, claude_args, lead_name, prompt, setup_command,
+    setup_note, slug, spawn_longest, spec_ref,
 };
 use factory_core::wait::{Wait, WaitOn, Waits};
 
@@ -221,7 +221,7 @@ fn claude_gets_no_settings_when_no_plugin_is_disabled() {
 fn a_spawns_longest_run_is_every_herdr_call_at_its_limit() {
     assert_eq!(
         spawn_longest(Duration::from_secs(2)),
-        Duration::from_millis(740_300)
+        Duration::from_millis(1_340_300)
     );
 }
 
@@ -248,4 +248,41 @@ fn a_bare_issue_number_is_the_same_spec_as_its_hash_ref() {
     ] {
         assert_eq!(spec_ref(given), spec, "{given}");
     }
+}
+
+#[test]
+fn a_worktree_with_a_bun_lock_installs_frozen_when_its_repo_names_no_setup() {
+    assert_eq!(
+        setup_command(None, true).as_deref(),
+        Some("bun install --frozen-lockfile")
+    );
+}
+
+#[test]
+fn a_worktree_without_a_bun_lock_or_a_configured_setup_has_none() {
+    assert_eq!(setup_command(None, false), None);
+}
+
+#[test]
+fn a_repos_configured_setup_wins_over_bun() {
+    for bun_lock in [true, false] {
+        assert_eq!(
+            setup_command(Some("make deps"), bun_lock).as_deref(),
+            Some("make deps")
+        );
+    }
+}
+
+#[test]
+fn an_empty_configured_setup_turns_setup_off() {
+    assert_eq!(setup_command(Some(""), true), None);
+    assert_eq!(setup_command(Some("  "), true), None);
+}
+
+#[test]
+fn a_failed_setups_note_names_its_command_and_log() {
+    let note = setup_note("bun install --frozen-lockfile", "/state/cart.setup.log");
+    assert!(note.contains("`bun install --frozen-lockfile`"), "{note}");
+    assert!(note.contains("/state/cart.setup.log"), "{note}");
+    assert!(!note.contains('\n'), "one line: {note}");
 }

@@ -1845,3 +1845,231 @@ fn a_missing_spec_names_the_bare_number_form() {
     assert_eq!(out.stderr.lines().count(), 1, "{out:?}");
     assert_eq!(herdr.count("worktree.create"), 0);
 }
+
+/// Commits a `bun.lock` to `main` of `repo`, which leads cut their worktrees from.
+// cfg(test), as the harness is, so clippy lets it unwrap.
+#[cfg(test)]
+fn lock_with_bun(sandbox: &Sandbox, repo: &std::path::Path) {
+    sandbox.git(repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("bun.lock"), "{}\n").expect("write bun.lock");
+    sandbox.git(repo, &["add", "bun.lock"]);
+    sandbox.git(repo, &["commit", "-q", "-m", "chore: lock"]);
+    sandbox.git(repo, &["checkout", "-q", "work"]);
+}
+
+#[test]
+fn a_new_worktree_with_a_bun_lock_gets_its_deps_installed_before_the_lead_starts() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    lock_with_bun(&sandbox, &repo);
+    let worktree = sandbox.path("worktrees/repo/cart");
+    // Where bun ran.
+    let seen = sandbox.path("bun-saw");
+    sandbox.fake(
+        "bun",
+        &format!(
+            "pwd > '{seen}'; echo installed 3 packages",
+            seen = seen.display()
+        ),
+    );
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        sandbox.calls("bun"),
+        [["install", "--frozen-lockfile"]],
+        "bun runs once, frozen"
+    );
+    assert_eq!(
+        fs::read_to_string(&seen).expect("bun ran").trim(),
+        worktree.display().to_string()
+    );
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    let log = sandbox.path("state/factory/leads/repo/cart.setup.log");
+    assert_eq!(
+        said["setup"],
+        json!({
+            "command": "bun install --frozen-lockfile",
+            "outcome": "ok",
+            "log": log.display().to_string(),
+        })
+    );
+    assert!(
+        fs::read_to_string(&log)
+            .expect("the setup log")
+            .contains("installed 3 packages")
+    );
+    assert_eq!(events(&sandbox, "lead-start")[0]["setup"], "ok");
+    assert_eq!(
+        herdr.requests("agent.prompt")[0]["text"],
+        cart_prompt(&sandbox)
+    );
+}
+
+#[test]
+fn a_failed_setup_is_reported_and_the_lead_starts_told_of_it() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    lock_with_bun(&sandbox, &repo);
+    sandbox.fake("bun", "echo 'lockfile had changes' >&2; exit 1");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12", "--json"]);
+
+    assert_eq!(
+        out.code, 0,
+        "a failed setup does not stop the spawn: {out:?}"
+    );
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    let log = sandbox.path("state/factory/leads/repo/cart.setup.log");
+    assert_eq!(
+        said["setup"],
+        json!({
+            "command": "bun install --frozen-lockfile",
+            "outcome": "failed",
+            "reason": "exit 1",
+            "log": log.display().to_string(),
+        })
+    );
+    assert!(
+        fs::read_to_string(&log)
+            .expect("the setup log")
+            .contains("lockfile had changes")
+    );
+    assert_eq!(events(&sandbox, "lead-start")[0]["setup"], "failed");
+    assert_eq!(herdr.requests("agent.start").len(), 1);
+    let prompt = herdr.requests("agent.prompt")[0]["text"]
+        .as_str()
+        .expect("the prompt")
+        .to_owned();
+    assert!(prompt.starts_with(&cart_prompt(&sandbox)), "{prompt}");
+    assert!(
+        prompt.contains("setup (`bun install --frozen-lockfile`) failed"),
+        "{prompt}"
+    );
+    assert!(prompt.contains(&log.display().to_string()), "{prompt}");
+}
+
+#[test]
+fn a_failed_setup_shows_on_the_spawn_line() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    lock_with_bun(&sandbox, &repo);
+    sandbox.fake("bun", "exit 1");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains("setup failed"), "{out:?}");
+    let named = out.stdout.trim_end().rsplit(' ').next().expect("a file");
+    let details = fs::read_to_string(named).unwrap_or_else(|_| out.stdout.clone());
+    assert!(details.contains("cart.setup.log"), "{details}");
+}
+
+#[test]
+fn the_repos_configured_setup_runs_in_place_of_bun() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    lock_with_bun(&sandbox, &repo);
+    sandbox.fake("bun", "exit 0");
+    configure(&sandbox, "[lead.setup]\nrepo = \"touch readied\"\n");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let worktree = sandbox.path("worktrees/repo/cart");
+    assert_eq!(
+        sandbox.git(&worktree, &["status", "--porcelain", "--", "readied"]),
+        "?? readied\n"
+    );
+    assert!(sandbox.calls("bun").is_empty());
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(said["setup"]["command"], "touch readied");
+    assert_eq!(said["setup"]["outcome"], "ok");
+}
+
+#[test]
+fn an_empty_configured_setup_leaves_even_a_bun_repo_alone() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    lock_with_bun(&sandbox, &repo);
+    sandbox.fake("bun", "exit 0");
+    configure(&sandbox, "[lead.setup]\nrepo = \"\"\n");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(sandbox.calls("bun").is_empty());
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(said.get("setup"), None, "{said}");
+    assert_eq!(events(&sandbox, "lead-start")[0]["setup"], "none");
+}
+
+#[test]
+fn a_repo_without_a_bun_lock_spawns_with_no_setup() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    sandbox.fake("bun", "exit 0");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(sandbox.calls("bun").is_empty());
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(said.get("setup"), None, "{said}");
+    assert!(
+        !sandbox
+            .path("state/factory/leads/repo/cart.setup.log")
+            .exists()
+    );
+    assert_eq!(events(&sandbox, "lead-start")[0]["setup"], "none");
+}
+
+#[test]
+fn what_a_setup_leaves_running_is_killed_once_it_exits() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    let pid = sandbox.path("straggler.pid");
+    configure(
+        &sandbox,
+        &format!(
+            "[lead.setup]\nrepo = \"sleep 300 & echo $! > '{}'\"\n",
+            pid.display()
+        ),
+    );
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(said["setup"]["outcome"], "ok", "{said}");
+    let pid = fs::read_to_string(&pid).expect("the setup wrote its straggler's pid");
+    // As ps tells it: a state, or none for a process gone; Z is one gone but not yet reaped.
+    let runs = |pid: &str| {
+        let said = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .expect("run ps");
+        let state = String::from_utf8_lossy(&said.stdout).trim().to_owned();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    assert!(
+        poll_until(|| !runs(pid.trim())),
+        "the setup's backgrounded sleep {} still runs",
+        pid.trim()
+    );
+}
