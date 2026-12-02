@@ -1432,6 +1432,20 @@ fn a_posix_class_reaches_past_ascii_as_glibcs_does_in_a_utf8_locale() {
             "{command:?} should be refused"
         );
     }
+    // Negated, a class read wider than glibc's would pick fewer: `_` is in no POSIX letter class.
+    let underscore = Table(vec![Process {
+        name: "_".to_owned(),
+        ..cafe.0[0].clone()
+    }]);
+    for command in [
+        "killall -r '^[^[:alpha:]]$'",
+        "pkill '^[^[:alnum:][:space:]]$'",
+    ] {
+        assert!(
+            ci_job_kill(&bash(command), &underscore).is_some(),
+            "{command:?} should be refused"
+        );
+    }
     for command in ["pkill '^caf[[:digit:]]$'", "pkill '^caf[[:punct:]]$'"] {
         assert_eq!(
             ci_job_kill(&bash(command), &cafe),

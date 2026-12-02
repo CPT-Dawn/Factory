@@ -233,11 +233,13 @@ fn bracket(chars: &mut std::str::Chars<'_>) -> Reading {
         push_member(&mut class, ']');
     }
     let mut readable = true;
+    // A class read wider than glibc's, which negated would pick fewer than glibc does.
+    let mut widened = false;
     while let Some(c) = chars.next() {
         match c {
             ']' => {
                 class.push(']');
-                return if readable {
+                return if readable && !(widened && negated.is_some()) {
                     Reading::Rust(class)
                 } else {
                     Reading::Unreadable
@@ -259,7 +261,10 @@ fn bracket(chars: &mut std::str::Chars<'_>) -> Reading {
                     return Reading::Rejected;
                 };
                 match (delimiter, unicode_class(name)) {
-                    (':', Some(members)) => class.push_str(members),
+                    (':', Some(members)) => {
+                        class.push_str(members);
+                        widened |= !matches!(name, "digit" | "xdigit");
+                    }
                     _ => readable = false,
                 }
                 *chars = after.chars();
