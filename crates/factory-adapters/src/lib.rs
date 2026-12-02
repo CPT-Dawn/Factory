@@ -24,6 +24,7 @@ pub mod guard;
 pub mod herdr;
 pub mod inbox;
 pub mod process;
+pub mod procfs;
 pub mod reviewer;
 pub mod supabase;
 pub mod systemd;

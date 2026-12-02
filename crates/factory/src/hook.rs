@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use factory_adapters::git::{GitRepo, Repo};
+use factory_adapters::procfs::ProcFs;
 use factory_core::exit::Exit;
 use factory_core::hook::{self, GitAction, PreTool};
 use serde_json::{Value, json};
@@ -45,6 +46,12 @@ pub fn run(command: &HookCommand, json: bool) -> ExitCode {
 /// The JSON line the hook prints, or none to let the call through.
 fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
     let input = read_input()?;
+    // A kill that would end a CI job is refused before the other rules, so the refusal says why.
+    if matches!(command, HookCommand::PreTool)
+        && let Some(reason) = hook::ci_job_kill(&input, &ProcFs::at(paths::proc_dir()))
+    {
+        return Ok(Some(deny(&reason)));
+    }
     Ok(match command {
         HookCommand::PreTool => match hook::pre_tool(&input, escape_set(), || {
             config::push_timeout_ms(&paths::config_dir())

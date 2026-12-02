@@ -1,0 +1,544 @@
+//! The kill guard: a `kill`, `pkill` or `killall` that would reach a PeekaBus CI job's
+//! process is refused before it runs. The rootless CI daemon runs as the owner, so every agent may
+//! signal a job's processes; a kill of PIDs read from `ps` once ended two of main's CI jobs.
+//!
+//! The rule reads the command line; what each PID is comes from a [`Processes`] table the caller
+//! fills from /proc. A target the line cannot say before it runs, such as `$pid` or
+//! `$(pgrep x)`, is let through: it cannot be looked up.
+
+use serde_json::Value;
+
+use super::js;
+use super::shell;
+
+/// The first sub-UID: a process owned by this uid or above runs in a rootless container.
+pub const SUB_UID_FLOOR: u32 = 100_000;
+
+/// The systemd slice the PeekaBus CI daemon runs its jobs under.
+pub const CI_SLICE: &str = "peekabus-ci.slice";
+
+/// One process, as /proc tells it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    /// Its parent.
+    pub ppid: u32,
+    /// Its process group.
+    pub pgid: u32,
+    /// The owner of `/proc/<pid>`, as `stat -c %u` gives it: its effective UID.
+    pub uid: u32,
+    /// Its real UID, the first of `/proc/<pid>/status`'s `Uid:` line: what `pkill -U` picks by.
+    pub real_uid: u32,
+    /// Its name, `/proc/<pid>/comm`: what pkill and killall match.
+    pub name: String,
+    /// Its command line, the arguments joined by spaces: what `pkill -f` matches.
+    pub cmdline: String,
+    /// `/proc/<pid>/cgroup`, as read.
+    pub cgroup: String,
+}
+
+impl Process {
+    /// Why it is a CI job's process: a sub-UID, or a cgroup under the CI slice. None for one that
+    /// is not.
+    pub fn ci_job(&self) -> Option<String> {
+        if self.uid >= SUB_UID_FLOOR {
+            return Some(format!("sub-UID {}", self.uid));
+        }
+        self.cgroup
+            .lines()
+            .filter_map(|line| line.splitn(3, ':').nth(2))
+            .any(|path| path.split('/').any(|dir| dir == CI_SLICE))
+            .then(|| format!("in {CI_SLICE}"))
+    }
+}
+
+/// The processes on the machine, read when asked.
+pub trait Processes {
+    /// The process with this PID, if there is one.
+    fn get(&self, pid: u32) -> Option<Process>;
+    /// Every process.
+    fn all(&self) -> Vec<Process>;
+}
+
+/// The refusal for a Bash command or REPL script whose `kill`, `pkill` or `killall` reaches a CI
+/// job's process. Other tools, and lines that kill nothing, are let through without a look at
+/// `processes`.
+pub fn ci_job_kill(input: &Value, processes: &impl Processes) -> Option<String> {
+    let params = input.get("tool_input");
+    let text = |key: &str| params?.get(key)?.as_str();
+    let lines: Vec<String> = match input.get("tool_name").and_then(Value::as_str) {
+        Some("Bash") => vec![text("command")?.to_owned()],
+        Some("REPL") => js::shell_calls(text("code")?)
+            .into_iter()
+            .map(|call| call.text)
+            .collect(),
+        _ => return None,
+    };
+    let kills: Vec<(&'static str, Target)> = lines
+        .iter()
+        .flat_map(|line| super::commands(line))
+        .flat_map(|words| targets(&words))
+        .collect();
+    if kills.is_empty() {
+        return None;
+    }
+    let mut table: Option<Vec<Process>> = None;
+    kills.into_iter().find_map(|(program, target)| {
+        let hit = match &target {
+            Target::Pid(pid) => processes.get(*pid).filter(|p| p.ci_job().is_some()),
+            other => table
+                .get_or_insert_with(|| processes.all())
+                .iter()
+                .find(|p| p.ci_job().is_some() && other.reaches(p))
+                .cloned(),
+        }?;
+        let why = hit.ci_job()?;
+        let name: String = hit.name.chars().take(16).collect();
+        Some(format!(
+            "{program} reaches PID {} ({name}), a PeekaBus CI job's process ({why}): it would end a CI run. Kill only processes you started; note $! when you start one.",
+            hit.pid
+        ))
+    })
+}
+
+/// What one kill command aims at.
+enum Target {
+    Pid(u32),
+    /// A process group: `kill -- -<pgid>`.
+    Group(u32),
+    /// Every process the caller may signal: `kill -- -1`.
+    Every,
+    /// pkill's pattern, over the name or (`-f`) the command line, and the filters it was given
+    /// that the hook can check (a filter it can't, such as a user by name, narrows nothing).
+    Pattern {
+        regex: Ere,
+        full: bool,
+        filters: Vec<Filter>,
+    },
+    /// One of killall's names: the process name or its program's, or (`-r`) a pattern.
+    Name {
+        name: String,
+        ignore_case: bool,
+        regex: Option<Ere>,
+    },
+}
+
+/// A pattern pkill or killall reads as an extended regex (glibc's), as the hook reads it.
+enum Ere {
+    Regex(regex::Regex),
+    /// One glibc reads and the regex crate can't, such as a backreference: it may match anything.
+    Unreadable,
+}
+
+impl Ere {
+    /// None for a pattern glibc rejects too, such as `[`: the tool refuses it and kills nothing.
+    fn new(pattern: &str, ignore_case: bool) -> Option<Ere> {
+        match regex::RegexBuilder::new(pattern)
+            .case_insensitive(ignore_case)
+            .build()
+        {
+            Ok(regex) => Some(Ere::Regex(regex)),
+            Err(_) if glibc_rejects(pattern) => None,
+            Err(_) => Some(Ere::Unreadable),
+        }
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Ere::Regex(regex) => regex.is_match(text),
+            Ere::Unreadable => true,
+        }
+    }
+}
+
+/// Whether glibc's extended regcomp refuses the pattern, by the faults it surely refuses: a
+/// bracket expression or group left open, or a trailing backslash. A lone `)` it reads as itself.
+fn glibc_rejects(pattern: &str) -> bool {
+    let mut chars = pattern.chars();
+    let mut open = 0usize;
+    while let Some(c) = chars.next() {
+        match c {
+            // The escaped character is skipped, whatever it is.
+            '\\' => {
+                if chars.next().is_none() {
+                    return true;
+                }
+            }
+            '[' => {
+                if !bracket_closes(&mut chars) {
+                    return true;
+                }
+            }
+            '(' => open += 1,
+            ')' => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    open > 0
+}
+
+/// Reads a bracket expression past its `[`, and whether its `]` came: a `]` first (after any
+/// `^`) is a member, as are `[:class:]`, `[=x=]` and `[.x.]`, and a backslash is itself.
+fn bracket_closes(chars: &mut std::str::Chars<'_>) -> bool {
+    let rest = chars.as_str();
+    let rest = rest.strip_prefix('^').unwrap_or(rest);
+    *chars = rest.strip_prefix(']').unwrap_or(rest).chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ']' => return true,
+            '[' => {
+                let rest = chars.as_str();
+                let Some(delimiter) = rest.chars().next().filter(|d| matches!(d, ':' | '=' | '.'))
+                else {
+                    continue;
+                };
+                // Past the delimiter, to the same delimiter and a `]`.
+                let close: String = [delimiter, ']'].iter().collect();
+                match rest[delimiter.len_utf8()..].split_once(close.as_str()) {
+                    Some((_, after)) => *chars = after.chars(),
+                    None => return false,
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+impl Target {
+    fn reaches(&self, process: &Process) -> bool {
+        match self {
+            Target::Pid(pid) => process.pid == *pid,
+            Target::Group(pgid) => process.pgid == *pgid,
+            Target::Every => true,
+            Target::Pattern {
+                regex,
+                full,
+                filters,
+            } => {
+                let text = if *full {
+                    &process.cmdline
+                } else {
+                    &process.name
+                };
+                regex.is_match(text) && filters.iter().all(|filter| filter.admits(process))
+            }
+            Target::Name {
+                name,
+                ignore_case,
+                regex,
+            } => {
+                if let Some(regex) = regex {
+                    return regex.is_match(&process.name);
+                }
+                let program = process
+                    .cmdline
+                    .split(' ')
+                    .next()
+                    .unwrap_or_default()
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default();
+                let wanted = name.rsplit('/').next().unwrap_or_default();
+                [process.name.as_str(), program].iter().any(|have| {
+                    if *ignore_case {
+                        have.eq_ignore_ascii_case(wanted)
+                    } else {
+                        *have == wanted
+                    }
+                })
+            }
+        }
+    }
+}
+
+/// The kill commands in one simple command, with what each aims at.
+fn targets(words: &[String]) -> Vec<(&'static str, Target)> {
+    let Some(call) = shell::invocation(words) else {
+        return Vec::new();
+    };
+    let (program, found): (&'static str, Vec<Target>) = match call.program {
+        "kill" => ("kill", kill_targets(call.args)),
+        "pkill" => ("pkill", pkill_target(call.args).into_iter().collect()),
+        "killall" => ("killall", killall_targets(call.args)),
+        _ => return Vec::new(),
+    };
+    found.into_iter().map(|target| (program, target)).collect()
+}
+
+/// `kill`'s targets: PIDs, and process groups as negative numbers. The first `-N` before any
+/// signal is the signal; `0` is the caller's own group. `-l` and `-p` signal nothing.
+fn kill_targets(args: &[String]) -> Vec<Target> {
+    let mut signal = false;
+    let mut operands = false;
+    let mut found = Vec::new();
+    let mut words = args.iter();
+    while let Some(arg) = words.next() {
+        if !operands {
+            match arg.as_str() {
+                "--" => {
+                    operands = true;
+                    continue;
+                }
+                "-l" | "-L" | "--list" | "--table" | "-p" | "--pid" => return Vec::new(),
+                "-s" | "-n" | "--signal" => {
+                    words.next();
+                    signal = true;
+                    continue;
+                }
+                "-q" | "--queue" => {
+                    words.next();
+                    continue;
+                }
+                "--timeout" => {
+                    words.next();
+                    words.next();
+                    continue;
+                }
+                long if long.starts_with("--") => {
+                    signal |= long.starts_with("--signal=");
+                    continue;
+                }
+                short if short.len() > 1 && short.starts_with('-') => {
+                    let digits = short[1..].bytes().all(|b| b.is_ascii_digit());
+                    if !(digits && signal) {
+                        signal = true;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match arg.strip_prefix('-') {
+            Some(group) => match group.parse::<u32>() {
+                Ok(1) => found.push(Target::Every),
+                Ok(0) | Err(_) => {}
+                Ok(pgid) => found.push(Target::Group(pgid)),
+            },
+            None => match arg.parse::<u32>() {
+                Ok(0) | Err(_) => {}
+                Ok(pid) => found.push(Target::Pid(pid)),
+            },
+        }
+    }
+    found
+}
+
+/// The signal names `pkill` and `killall` take as `-NAME` in front of their options.
+const SIGNALS: &[&str] = &[
+    "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "IOT", "BUS", "FPE", "KILL", "USR1", "SEGV",
+    "USR2", "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU",
+    "URG", "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "POLL", "PWR", "SYS", "RTMIN", "RTMAX",
+];
+
+/// Whether `-<word>` names a signal: a number, or a name with or without `SIG`.
+fn is_signal(word: &str) -> bool {
+    let name = word.strip_prefix("SIG").unwrap_or(word);
+    let name = name.split(['+', '-']).next().unwrap_or_default();
+    (!word.is_empty() && word.bytes().all(|b| b.is_ascii_digit())) || SIGNALS.contains(&name)
+}
+
+/// A cluster of short options after its `-`, such as `fx` or `u1000`, as pkill's and killall's
+/// getopt read it: its flags up to the first option that takes a value, and that option with its
+/// value (the rest of the cluster, or else the next word). As the first word, a signal such as
+/// `9` or `KILL` is no cluster: it sets nothing.
+fn short_options<'a>(
+    group: &'a str,
+    first: bool,
+    takes_value: &str,
+    words: &mut impl Iterator<Item = (usize, &'a str)>,
+) -> (&'a str, Option<(&'a str, Option<&'a str>)>) {
+    if first && is_signal(group) {
+        return ("", None);
+    }
+    let Some(at) = group.find(|flag| takes_value.contains(flag)) else {
+        return (group, None);
+    };
+    let end = at + group[at..].chars().next().map_or(1, char::len_utf8);
+    let rest = &group[end..];
+    let value = if rest.is_empty() {
+        words.next().map(|(_, word)| word)
+    } else {
+        Some(rest)
+    };
+    (&group[..at], Some((&group[at..end], value)))
+}
+
+/// The value of a long option given as `--name=value`, or whether the next word is its value.
+fn long_option<'a>(long: &'a str, takes_value: &[&str]) -> (&'a str, bool) {
+    match long.split_once('=') {
+        Some((name, _)) => (name, false),
+        None => (
+            long,
+            !long.is_empty() && takes_value.iter().any(|option| option.starts_with(long)),
+        ),
+    }
+}
+
+/// A pkill option that narrows the processes it picks: `-P`, `-g`, `-u` or `-U` with numbers.
+#[derive(Debug)]
+enum Filter {
+    Parent(Vec<u32>),
+    Group(Vec<u32>),
+    EffectiveUid(Vec<u32>),
+    RealUid(Vec<u32>),
+}
+
+impl Filter {
+    /// The filter an option and its value make, when the hook can check it: numbers only (a
+    /// user's name needs the passwd file), and no group 0 (the caller's own, unknown here).
+    fn of(option: &str, value: &str) -> Option<Filter> {
+        let numbers: Vec<u32> = value
+            .split(',')
+            .map(|n| n.parse().ok())
+            .collect::<Option<_>>()?;
+        match option {
+            "P" | "parent" => Some(Filter::Parent(numbers)),
+            "g" | "pgroup" if !numbers.contains(&0) => Some(Filter::Group(numbers)),
+            "u" | "euid" => Some(Filter::EffectiveUid(numbers)),
+            "U" | "uid" => Some(Filter::RealUid(numbers)),
+            _ => None,
+        }
+    }
+
+    fn admits(&self, process: &Process) -> bool {
+        match self {
+            Filter::Parent(pids) => pids.contains(&process.ppid),
+            Filter::Group(pgids) => pgids.contains(&process.pgid),
+            Filter::EffectiveUid(uids) => uids.contains(&process.uid),
+            Filter::RealUid(uids) => uids.contains(&process.real_uid),
+        }
+    }
+}
+
+/// The full name of the pkill long option a prefix names, as getopt matches it.
+fn pkill_long(prefix: &str) -> Option<&'static str> {
+    const FLAGS: &[&str] = &["full", "exact", "ignore-case"];
+    if prefix.is_empty() {
+        return None;
+    }
+    FLAGS
+        .iter()
+        .chain(super::PKILL_VALUE_LONG)
+        .find(|option| option.starts_with(prefix))
+        .copied()
+}
+
+/// `pkill`'s pattern, an extended regex over the process name, or the command line with `-f`;
+/// none named matches every process its other options pick.
+fn pkill_target(args: &[String]) -> Option<Target> {
+    if args.is_empty() {
+        return None;
+    }
+    let (mut full, mut exact, mut ignore_case) = (false, false, false);
+    let mut filters = Vec::new();
+    let mut pattern: Option<&str> = None;
+    let mut words = args.iter().map(String::as_str).enumerate();
+    while let Some((at, arg)) = words.next() {
+        if arg == "--" {
+            pattern = words.next().map(|(_, word)| word);
+            break;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            let (prefix, given) = match long.split_once('=') {
+                Some((prefix, value)) => (prefix, Some(value)),
+                None => (long, None),
+            };
+            match pkill_long(prefix) {
+                Some("full") => full = true,
+                Some("exact") => exact = true,
+                Some("ignore-case") => ignore_case = true,
+                Some(option) => {
+                    let value = given.or_else(|| words.next().map(|(_, word)| word));
+                    filters.extend(value.and_then(|value| Filter::of(option, value)));
+                }
+                None => {}
+            }
+            continue;
+        }
+        if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
+            let (flags, valued) =
+                short_options(group, at == 0, super::PKILL_VALUE_SHORT, &mut words);
+            full |= flags.contains('f');
+            exact |= flags.contains('x');
+            ignore_case |= flags.contains('i');
+            if let Some((option, value)) = valued {
+                filters.extend(value.and_then(|value| Filter::of(option, value)));
+            }
+            continue;
+        }
+        pattern = Some(arg);
+        break;
+    }
+    let pattern = pattern.unwrap_or("");
+    // What pkill compiles for -x.
+    let pattern = if exact {
+        format!("^({pattern})$")
+    } else {
+        pattern.to_owned()
+    };
+    let regex = Ere::new(&pattern, ignore_case)?;
+    Some(Target::Pattern {
+        regex,
+        full,
+        filters,
+    })
+}
+
+/// killall's options that take the next word as their value.
+const KILLALL_VALUE_SHORT: &str = "osuyZn";
+const KILLALL_VALUE_LONG: &[&str] = &[
+    "older-than",
+    "younger-than",
+    "signal",
+    "user",
+    "context",
+    "ns",
+];
+
+/// `killall`'s names, matched whole against the process name or its program's (`-I` ignoring
+/// case), or as regexes over the name with `-r`.
+fn killall_targets(args: &[String]) -> Vec<Target> {
+    let (mut regexes, mut ignore_case) = (false, false);
+    let mut names: Vec<&str> = Vec::new();
+    let mut operands = false;
+    let mut words = args.iter().map(String::as_str).enumerate();
+    while let Some((at, arg)) = words.next() {
+        if operands {
+            names.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            operands = true;
+        } else if let Some(long) = arg.strip_prefix("--") {
+            let (name, value_next) = long_option(long, KILLALL_VALUE_LONG);
+            let is = |option: &str| !name.is_empty() && option.starts_with(name);
+            regexes |= is("regexp");
+            ignore_case |= is("ignore-case");
+            if value_next {
+                words.next();
+            }
+        } else if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
+            let (flags, _) = short_options(group, at == 0, KILLALL_VALUE_SHORT, &mut words);
+            regexes |= flags.contains('r');
+            ignore_case |= flags.contains('I');
+        } else {
+            names.push(arg);
+        }
+    }
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let regex = if regexes {
+                Some(Ere::new(name, ignore_case)?)
+            } else {
+                None
+            };
+            Some(Target::Name {
+                name: name.to_owned(),
+                ignore_case,
+                regex,
+            })
+        })
+        .collect()
+}
