@@ -5,7 +5,7 @@ use std::fs;
 use serde_json::{Value, json};
 
 use crate::support::herdr::FakeHerdr;
-use crate::support::world::{poll_until, process_runs};
+use crate::support::world::poll_until;
 use crate::support::{Sandbox, seed};
 
 /// Writes the factory config, `$XDG_CONFIG_HOME/factory/config.toml`.
@@ -2058,8 +2058,17 @@ fn what_a_setup_leaves_running_is_killed_once_it_exits() {
     let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
     assert_eq!(said["setup"]["outcome"], "ok", "{said}");
     let pid = fs::read_to_string(&pid).expect("the setup wrote its straggler's pid");
+    // As ps tells it: a state, or none for a process gone; Z is one gone but not yet reaped.
+    let runs = |pid: &str| {
+        let said = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", pid])
+            .output()
+            .expect("run ps");
+        let state = String::from_utf8_lossy(&said.stdout).trim().to_owned();
+        !state.is_empty() && !state.starts_with('Z')
+    };
     assert!(
-        poll_until(|| !process_runs(pid.trim())),
+        poll_until(|| !runs(pid.trim())),
         "the setup's backgrounded sleep {} still runs",
         pid.trim()
     );
