@@ -5,7 +5,7 @@ use std::fs;
 use serde_json::{Value, json};
 
 use crate::support::herdr::FakeHerdr;
-use crate::support::world::poll_until;
+use crate::support::world::{poll_until, process_runs};
 use crate::support::{Sandbox, seed};
 
 /// Writes the factory config, `$XDG_CONFIG_HOME/factory/config.toml`.
@@ -2035,4 +2035,32 @@ fn a_repo_without_a_bun_lock_spawns_with_no_setup() {
             .exists()
     );
     assert_eq!(events(&sandbox, "lead-start")[0]["setup"], "none");
+}
+
+#[test]
+fn what_a_setup_leaves_running_is_killed_once_it_exits() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    herdr.real_worktrees(&sandbox);
+    let repo = sandbox.repo();
+    let pid = sandbox.path("straggler.pid");
+    configure(
+        &sandbox,
+        &format!(
+            "[lead.setup]\nrepo = \"sleep 300 & echo $! > '{}'\"\n",
+            pid.display()
+        ),
+    );
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(said["setup"]["outcome"], "ok", "{said}");
+    let pid = fs::read_to_string(&pid).expect("the setup wrote its straggler's pid");
+    assert!(
+        poll_until(|| !process_runs(pid.trim())),
+        "the setup's backgrounded sleep {} still runs",
+        pid.trim()
+    );
 }

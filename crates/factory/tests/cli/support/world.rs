@@ -451,7 +451,7 @@ fn spawn_quiet(mut cmd: std::process::Command) -> Child {
 }
 
 /// Whether process `pid` runs and is not a zombie.
-fn process_runs(pid: &str) -> bool {
+pub fn process_runs(pid: &str) -> bool {
     fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
         !stat
             .rsplit(')')
