@@ -4,6 +4,7 @@
 
 use serde_json::{Value, json};
 
+use crate::support::proc::{AGENT_CGROUP, CI_JOB_CGROUP, FakeProc};
 use crate::support::{Run, Sandbox};
 
 fn pre_tool(sandbox: &Sandbox, call: &Value) -> Run {
@@ -69,26 +70,9 @@ fn pre_tool_lets_a_kill_of_one_pid_through() {
 /// A fake /proc with one process of the agent's and one of a CI job's, whose name holds a byte
 /// that is not UTF-8.
 fn fake_proc(sandbox: &Sandbox) -> std::path::PathBuf {
-    let root = sandbox.path("proc");
-    let process = |pid: u32, stat: &[u8], cgroup: &str| {
-        let dir = root.join(pid.to_string());
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("stat"), stat).unwrap();
-        std::fs::write(dir.join("comm"), b"x\n").unwrap();
-        std::fs::write(dir.join("cmdline"), b"x\0").unwrap();
-        std::fs::write(dir.join("cgroup"), cgroup).unwrap();
-        dir
-    };
-    process(
-        1001,
-        b"1001 (sleep) S 999 1000 1000",
-        "0::/user.slice/user@1000.service/app.slice/agent.scope\n",
-    );
-    let job = process(
-        2001,
-        b"2001 (job \xff) x) S 1999 2000 2000",
-        "0::/user.slice/user@1000.service/peekabus-ci.slice/job-710.scope\n",
-    );
+    let proc = FakeProc::new(sandbox);
+    proc.process(1001, b"1001 (sleep) S 999 1000 1000", AGENT_CGROUP);
+    let job = proc.process(2001, b"2001 (job \xff) x) S 1999 2000 2000", CI_JOB_CGROUP);
     // Real, effective, saved and filesystem UIDs: the real one is not the directory's owner.
     // Its name, first, holds a byte that is not UTF-8.
     std::fs::write(
@@ -96,7 +80,7 @@ fn fake_proc(sandbox: &Sandbox) -> std::path::PathBuf {
         b"Name:\tjob \xff\nUid:\t4242\t0\t0\t0\n",
     )
     .unwrap();
-    root
+    proc.root().to_path_buf()
 }
 
 #[test]
