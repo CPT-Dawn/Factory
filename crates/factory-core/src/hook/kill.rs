@@ -107,10 +107,9 @@ enum Target {
     /// Every process the caller may signal: `kill -- -1`.
     Every,
     /// pkill's pattern, over the name or (`-f`) the command line, and the filters it was given
-    /// that the hook can check (a filter it can't, such as a user by name, narrows nothing). A
-    /// pattern the regex engine can't read, such as one with a backreference, matches every name.
+    /// that the hook can check (a filter it can't, such as a user by name, narrows nothing).
     Pattern {
-        regex: Option<regex::Regex>,
+        regex: Ere,
         full: bool,
         filters: Vec<Filter>,
     },
@@ -118,8 +117,80 @@ enum Target {
     Name {
         name: String,
         ignore_case: bool,
-        regex: Option<regex::Regex>,
+        regex: Option<Ere>,
     },
+}
+
+/// A pattern pkill or killall reads as an extended regex (glibc's), as the hook reads it.
+enum Ere {
+    Regex(regex::Regex),
+    /// One glibc reads and the regex crate can't, such as a backreference: it may match anything.
+    Unreadable,
+}
+
+impl Ere {
+    /// None for a pattern glibc rejects too, such as `[`: the tool refuses it and kills nothing.
+    fn new(pattern: &str, ignore_case: bool) -> Option<Ere> {
+        match regex::RegexBuilder::new(pattern)
+            .case_insensitive(ignore_case)
+            .build()
+        {
+            Ok(regex) => Some(Ere::Regex(regex)),
+            Err(_) if glibc_rejects(pattern) => None,
+            Err(_) => Some(Ere::Unreadable),
+        }
+    }
+
+    fn is_match(&self, text: &str) -> bool {
+        match self {
+            Ere::Regex(regex) => regex.is_match(text),
+            Ere::Unreadable => true,
+        }
+    }
+}
+
+/// Whether glibc's extended regcomp refuses the pattern, by the faults it surely refuses: a
+/// bracket expression or group left open, or a trailing backslash. A lone `)` it reads as itself.
+fn glibc_rejects(pattern: &str) -> bool {
+    let mut chars = pattern.chars();
+    let mut open = 0usize;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.next().is_none() => return true,
+            '[' if !bracket_closes(&mut chars) => return true,
+            '(' => open += 1,
+            ')' => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    open > 0
+}
+
+/// Reads a bracket expression past its `[`, and whether its `]` came: a `]` first (after any
+/// `^`) is a member, as are `[:class:]`, `[=x=]` and `[.x.]`, and a backslash is itself.
+fn bracket_closes(chars: &mut std::str::Chars<'_>) -> bool {
+    let rest = chars.as_str();
+    let rest = rest.strip_prefix('^').unwrap_or(rest);
+    let rest = rest.strip_prefix(']').unwrap_or(rest);
+    let mut at = 0;
+    while let Some(c) = rest[at..].chars().next() {
+        if c == ']' {
+            *chars = rest[at + 1..].chars();
+            return true;
+        }
+        let inner = rest[at + 1..].chars().next().filter(|d| ":=.".contains(*d));
+        at += match (c, inner) {
+            ('[', Some(delimiter)) => {
+                let body = &rest[at + 2..];
+                match body.find(&format!("{delimiter}]")) {
+                    Some(end) => 2 + end + 2,
+                    None => return false,
+                }
+            }
+            _ => c.len_utf8(),
+        };
+    }
+    false
 }
 
 impl Target {
@@ -138,8 +209,7 @@ impl Target {
                 } else {
                     &process.name
                 };
-                regex.as_ref().is_none_or(|regex| regex.is_match(text))
-                    && filters.iter().all(|filter| filter.admits(process))
+                regex.is_match(text) && filters.iter().all(|filter| filter.admits(process))
             }
             Target::Name {
                 name,
@@ -374,15 +444,13 @@ fn pkill_target(args: &[String]) -> Option<Target> {
         break;
     }
     let pattern = pattern.unwrap_or("");
+    // What pkill compiles for -x.
     let pattern = if exact {
-        format!("^(?:{pattern})$")
+        format!("^({pattern})$")
     } else {
         pattern.to_owned()
     };
-    let regex = regex::RegexBuilder::new(&pattern)
-        .case_insensitive(ignore_case)
-        .build()
-        .ok();
+    let regex = Ere::new(&pattern, ignore_case)?;
     Some(Target::Pattern {
         regex,
         full,
@@ -448,12 +516,7 @@ fn killall_targets(args: &[String]) -> Vec<Target> {
         .into_iter()
         .filter_map(|name| {
             let regex = if regexes {
-                Some(
-                    regex::RegexBuilder::new(name)
-                        .case_insensitive(ignore_case)
-                        .build()
-                        .ok()?,
-                )
+                Some(Ere::new(name, ignore_case)?)
             } else {
                 None
             };

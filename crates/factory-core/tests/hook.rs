@@ -1298,9 +1298,6 @@ fn a_pkill_or_killall_whose_pattern_matches_a_ci_jobs_process_is_refused() {
         "pkill -U101000 cargo",
         "pkill -u me cargo",
         "pkill -g 0 cargo",
-        // A pattern the regex engine can't read may match anything.
-        "pkill '^worker([0-9])\\1$'",
-        "pkill '['",
         // killall matches whole names, or regexes with -r.
         "killall cargo",
         "killall -9 bun",
@@ -1313,6 +1310,35 @@ fn a_pkill_or_killall_whose_pattern_matches_a_ci_jobs_process_is_refused() {
         let reason = ci_refusal(command).unwrap_or_else(|| panic!("{command:?} should be refused"));
         assert!(reason.contains("CI"), "{reason}");
         assert!(reason.chars().count() <= 200, "{reason}");
+    }
+}
+
+#[test]
+fn a_pattern_pkill_or_killall_itself_rejects_kills_nothing() {
+    for command in [
+        "pkill '['",
+        "pkill -f '(cargo'",
+        "pkill 'bun\\'",
+        "pkill -x '('",
+        "pkill -9 -- '[a'",
+        "pkill '[[:alpha:]'",
+        "pkill '(c)\\1[]'",
+        "killall -r '[c'",
+    ] {
+        assert_eq!(ci_refusal(command), None, "{command:?} should run");
+    }
+    // One that glibc reads and the regex crate can't, a backreference or a lone ')', may match
+    // anything.
+    for command in [
+        "pkill '^worker([0-9])\\1$'",
+        "pkill ')'",
+        "pkill '(c)\\1[]x][[:alpha:]]'",
+        "killall -r '(c)\\1'",
+    ] {
+        assert!(
+            ci_refusal(command).is_some_and(|reason| reason.contains("CI")),
+            "{command:?} should be refused"
+        );
     }
 }
 
