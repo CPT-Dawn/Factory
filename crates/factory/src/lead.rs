@@ -130,6 +130,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         }
         None
     };
+    let worktree_setup = setup.setup.get(&repo_name).cloned();
     let params = SpawnParams {
         lead: name,
         repo_path: top.to_string_lossy().into_owned(),
@@ -145,6 +146,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
         session: env::var("CLAUDE_CODE_SESSION_ID")
             .ok()
             .filter(|id| !id.is_empty()),
+        setup: worktree_setup,
         spec_lead,
     };
     // As long as the slowest spawn takes, so the line always comes back.
@@ -408,9 +410,19 @@ pub fn line(report: &LeadReport) -> String {
 /// whole: a cut path is no path.
 fn spawned(lead: &SpawnResult) -> Done {
     let json = serde_json::to_value(lead).unwrap_or(Value::Null);
+    let failed = lead.setup.as_ref().filter(|setup| setup.failed());
     let full = format!(
-        "{}: workspace {}, branch {}, worktree {}, report {}",
-        lead.lead, lead.workspace, lead.branch, lead.worktree, lead.report
+        "{}: workspace {}, branch {}, worktree {}, report {}{}",
+        lead.lead,
+        lead.workspace,
+        lead.branch,
+        lead.worktree,
+        lead.report,
+        failed.map_or_else(String::new, |setup| format!(
+            "; setup failed ({}), log {}",
+            setup.reason.as_deref().unwrap_or("no reason given"),
+            setup.log
+        ))
     );
     let mut done = Done::new(full, json);
     if done.line.chars().count() <= LINE_LIMIT {
@@ -419,13 +431,22 @@ fn spawned(lead: &SpawnResult) -> Done {
     let details = Path::new(&lead.report).with_extension("spawn.json");
     // A details file that can't be written leaves the full line, shown whole.
     if fs::write(&details, format!("{}\n", done.json)).is_ok() {
-        done.line = format!(
-            "{}: workspace {}, branch {}; worktree and report in {}",
-            lead.lead,
-            lead.workspace,
-            lead.branch,
-            details.display()
-        );
+        done.line = match failed {
+            None => format!(
+                "{}: workspace {}, branch {}; worktree and report in {}",
+                lead.lead,
+                lead.workspace,
+                lead.branch,
+                details.display()
+            ),
+            Some(_) => format!(
+                "{}: workspace {}, branch {}, setup failed; worktree, report and setup log in {}",
+                lead.lead,
+                lead.workspace,
+                lead.branch,
+                details.display()
+            ),
+        };
     }
     done.whole = true;
     done
