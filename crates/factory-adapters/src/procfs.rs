@@ -47,7 +47,7 @@ impl Processes for ProcFs {
 }
 
 /// One process from its directory; none once it has gone. A file it may not read, such as
-/// another user's `cmdline`, reads as empty.
+/// another user's `cmdline`, reads as empty; a `status` without a real UID gives the owner's.
 fn read(dir: &Path, pid: u32) -> Option<Process> {
     let uid = fs::metadata(dir).ok()?.uid();
     // The name in parentheses may hold any byte, ')' too: the fields follow the last one.
@@ -66,11 +66,19 @@ fn read(dir: &Path, pid: u32) -> Option<Process> {
         .filter(|arg| !arg.is_empty())
         .map(|arg| String::from_utf8_lossy(arg).into_owned())
         .collect();
+    let real_uid = fs::read_to_string(dir.join("status"))
+        .ok()
+        .and_then(|status| {
+            let line = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
+            line.split_whitespace().next()?.parse().ok()
+        })
+        .unwrap_or(uid);
     Some(Process {
         pid,
         ppid,
         pgid,
         uid,
+        real_uid,
         name: name.trim_end_matches('\n').to_owned(),
         cmdline: cmdline.join(" "),
         cgroup: String::from_utf8_lossy(&fs::read(dir.join("cgroup")).unwrap_or_default())

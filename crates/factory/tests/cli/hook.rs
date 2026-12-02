@@ -77,17 +77,20 @@ fn fake_proc(sandbox: &Sandbox) -> std::path::PathBuf {
         std::fs::write(dir.join("comm"), b"x\n").unwrap();
         std::fs::write(dir.join("cmdline"), b"x\0").unwrap();
         std::fs::write(dir.join("cgroup"), cgroup).unwrap();
+        dir
     };
     process(
         1001,
         b"1001 (sleep) S 999 1000 1000",
         "0::/user.slice/user@1000.service/app.slice/agent.scope\n",
     );
-    process(
+    let job = process(
         2001,
         b"2001 (job \xff) x) S 1999 2000 2000",
         "0::/user.slice/user@1000.service/peekabus-ci.slice/job-710.scope\n",
     );
+    // Real, effective, saved and filesystem UIDs: the real one is not the directory's owner.
+    std::fs::write(job.join("status"), "Name:\tx\nUid:\t4242\t0\t0\t0\n").unwrap();
     root
 }
 
@@ -108,6 +111,21 @@ fn pre_tool_denies_a_kill_of_a_ci_jobs_process_saying_why() {
         reason.contains("2001") && reason.contains("peekabus-ci.slice"),
         "{reason}"
     );
+}
+
+#[test]
+fn pre_tool_reads_a_processs_real_uid_from_its_status_for_pkill_capital_u() {
+    let sandbox = Sandbox::new();
+    let proc = fake_proc(&sandbox);
+    let sandbox = sandbox.env("FACTORY_PROC_DIR", &proc);
+
+    let out = pre_tool(&sandbox, &bash("pkill -U 4242 x"));
+
+    let said = answer(&out);
+    let reason = said["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(reason.contains("PID 2001"), "{reason}");
 }
 
 /// The fake /proc is the test build's alone: the installed hook reads /proc whatever its

@@ -1209,6 +1209,7 @@ fn machine() -> Table {
         ppid: 999,
         pgid: 1000,
         uid: 1000,
+        real_uid: 1000,
         name: name.to_owned(),
         cmdline: cmdline.to_owned(),
         cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/agent.scope".to_owned(),
@@ -1218,6 +1219,7 @@ fn machine() -> Table {
         ppid: 1999,
         pgid: 2000,
         uid,
+        real_uid: uid,
         name: name.to_owned(),
         cmdline: cmdline.to_owned(),
         cgroup: "0::/user.slice/user-1000.slice/user@1000.service/peekabus-ci.slice/job-710.scope"
@@ -1310,6 +1312,43 @@ fn a_pkill_or_killall_whose_pattern_matches_a_ci_jobs_process_is_refused() {
         let reason = ci_refusal(command).unwrap_or_else(|| panic!("{command:?} should be refused"));
         assert!(reason.contains("CI"), "{reason}");
         assert!(reason.chars().count() <= 200, "{reason}");
+    }
+}
+
+#[test]
+fn pkill_picks_by_effective_uid_with_u_and_by_real_uid_with_capital_u() {
+    // A CI job's process the owner started, running as a sub-UID.
+    let job = Table(vec![Process {
+        pid: 2002,
+        ppid: 1999,
+        pgid: 2000,
+        uid: 101_000,
+        real_uid: 1000,
+        name: "cargo".to_owned(),
+        cmdline: "cargo test".to_owned(),
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope".to_owned(),
+    }]);
+    for command in [
+        "pkill -U 1000 cargo",
+        "pkill --uid=1000 cargo",
+        "pkill -u 101000 cargo",
+        "pkill --euid 101000 cargo",
+    ] {
+        assert!(
+            ci_job_kill(&bash(command), &job).is_some(),
+            "{command:?} should be refused"
+        );
+    }
+    for command in [
+        "pkill -U 101000 cargo",
+        "pkill --uid 101000 cargo",
+        "pkill -u 1000 cargo",
+    ] {
+        assert_eq!(
+            ci_job_kill(&bash(command), &job),
+            None,
+            "{command:?} should run"
+        );
     }
 }
 
@@ -1412,6 +1451,7 @@ fn a_ci_job_is_a_sub_uid_or_a_cgroup_under_the_ci_slice() {
         ppid: 0,
         pgid: 1,
         uid,
+        real_uid: uid,
         name: "x".to_owned(),
         cmdline: "x".to_owned(),
         cgroup: cgroup.to_owned(),

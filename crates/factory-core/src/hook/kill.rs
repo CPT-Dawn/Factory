@@ -25,8 +25,10 @@ pub struct Process {
     pub ppid: u32,
     /// Its process group.
     pub pgid: u32,
-    /// The owner of `/proc/<pid>`, as `stat -c %u` gives it.
+    /// The owner of `/proc/<pid>`, as `stat -c %u` gives it: its effective UID.
     pub uid: u32,
+    /// Its real UID, the first of `/proc/<pid>/status`'s `Uid:` line: what `pkill -U` picks by.
+    pub real_uid: u32,
     /// Its name, `/proc/<pid>/comm`: what pkill and killall match.
     pub name: String,
     /// Its command line, the arguments joined by spaces: what `pkill -f` matches.
@@ -342,7 +344,8 @@ fn long_option<'a>(long: &'a str, takes_value: &[&str]) -> (&'a str, bool) {
 enum Filter {
     Parent(Vec<u32>),
     Group(Vec<u32>),
-    Uid(Vec<u32>),
+    EffectiveUid(Vec<u32>),
+    RealUid(Vec<u32>),
 }
 
 impl Filter {
@@ -356,7 +359,8 @@ impl Filter {
         match option {
             "P" | "parent" => Some(Filter::Parent(numbers)),
             "g" | "pgroup" if !numbers.contains(&0) => Some(Filter::Group(numbers)),
-            "u" | "euid" | "U" | "uid" => Some(Filter::Uid(numbers)),
+            "u" | "euid" => Some(Filter::EffectiveUid(numbers)),
+            "U" | "uid" => Some(Filter::RealUid(numbers)),
             _ => None,
         }
     }
@@ -365,7 +369,8 @@ impl Filter {
         match self {
             Filter::Parent(pids) => pids.contains(&process.ppid),
             Filter::Group(pgids) => pgids.contains(&process.pgid),
-            Filter::Uid(uids) => uids.contains(&process.uid),
+            Filter::EffectiveUid(uids) => uids.contains(&process.uid),
+            Filter::RealUid(uids) => uids.contains(&process.real_uid),
         }
     }
 }
