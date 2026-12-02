@@ -22,6 +22,11 @@ fn ticket_worktree(sandbox: &Sandbox, bun_lock: bool) -> PathBuf {
     worktree
 }
 
+/// Where `factory worktree setup` logs the setup of `ticket_worktree`'s worktree: in its own git dir.
+fn setup_log(sandbox: &Sandbox) -> PathBuf {
+    sandbox.path("repo/.git/worktrees/repo-t12/factory-setup.log")
+}
+
 #[test]
 fn a_worktree_with_a_bun_lock_gets_its_deps_installed() {
     let sandbox = Sandbox::new();
@@ -41,7 +46,7 @@ fn a_worktree_with_a_bun_lock_gets_its_deps_installed() {
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(sandbox.calls("bun"), [["install", "--frozen-lockfile"]]);
     assert_eq!(fs::read_to_string(&seen).expect("bun ran").trim(), path);
-    let log = sandbox.path("state/factory/worktrees/repo/repo-t12.setup.log");
+    let log = setup_log(&sandbox);
     let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
     assert_eq!(
         said,
@@ -79,7 +84,7 @@ fn a_failed_setup_exits_10_naming_its_log() {
     let out = sandbox.factory(&["worktree", "setup", path]);
 
     assert_eq!(out.code, 10, "{out:?}");
-    let log = sandbox.path("state/factory/worktrees/repo/repo-t12.setup.log");
+    let log = setup_log(&sandbox);
     assert_eq!(out.stdout.lines().count(), 1, "{out:?}");
     assert!(out.stdout.contains("failed (exit 1)"), "{out:?}");
     assert!(out.stdout.contains(&log.display().to_string()), "{out:?}");
@@ -110,8 +115,9 @@ fn the_repos_configured_setup_runs_in_place_of_bun_from_any_dir_in_the_worktree(
     let out = sandbox.factory(&["worktree", "setup", inside.to_str().expect("UTF-8")]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert!(
-        worktree.join("readied").is_file(),
+    assert_eq!(
+        sandbox.git(&worktree, &["status", "--porcelain", "--", "readied"]),
+        "?? readied\n",
         "ran at the worktree's top"
     );
     assert!(sandbox.calls("bun").is_empty());
@@ -134,11 +140,7 @@ fn a_worktree_with_no_setup_to_run_is_left_alone() {
     assert!(sandbox.calls("bun").is_empty());
     let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
     assert_eq!(said["setup"], Value::Null, "{said}");
-    assert!(
-        !sandbox
-            .path("state/factory/worktrees/repo/repo-t12.setup.log")
-            .exists()
-    );
+    assert!(!setup_log(&sandbox).exists());
 }
 
 #[test]

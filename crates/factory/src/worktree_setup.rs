@@ -18,7 +18,8 @@ use crate::paths::Paths;
 use crate::protocol::SetupReport;
 
 /// `factory worktree setup PATH`: readies the worktree at `path` as a lead's spawn readies its
-/// own, with its output in the state dir's `worktrees/<repo>/<worktree>.setup.log`.
+/// own, with its output in `factory-setup.log` in the worktree's own git dir, which no other
+/// worktree shares and which goes when the worktree does.
 pub fn setup(path: &Path) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let not_worktree = |why: &dyn std::fmt::Display| {
@@ -34,19 +35,8 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
     let git = GitRepo::at(path).found_from_dir();
     let worktree = git.toplevel().map_err(|e| not_worktree(&e))?;
     let repo = git.name().map_err(|e| not_worktree(&e))?;
-    let name = worktree
-        .file_name()
-        .map_or_else(|| repo.clone(), |name| name.to_string_lossy().into_owned());
+    let log = git.git_dir().map_err(|e| not_worktree(&e))?.join(SETUP_LOG);
     let configured = config::lead_setup(&paths)?.setup.get(&repo).cloned();
-    let log = paths.worktree_setup_log(&repo, &name);
-    if let Some(dir) = log.parent() {
-        fs::create_dir_all(dir).map_err(|e| {
-            Failure::precondition(format!(
-                "cannot create {}: {e}; check the state dir",
-                dir.display()
-            ))
-        })?;
-    }
     let report = ready(&Sh, &worktree, configured.as_deref(), &log);
     let shown = worktree.display();
     let body = json!({"worktree": shown.to_string(), "repo": repo, "setup": report});
@@ -77,6 +67,9 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
     done.whole = true;
     Ok(done)
 }
+
+/// What `factory worktree setup` names its log in the worktree's git dir.
+const SETUP_LOG: &str = "factory-setup.log";
 
 /// Runs the setup `worktree` needs, if any, with `sh`, its output in `log`.
 pub async fn run(
