@@ -1,9 +1,9 @@
 //! The hook rules, as tables: each row is one tool call and what the hook says to it.
 
 use factory_core::hook::{
-    DEFAULT_PUSH_TIMEOUT_MS, GitAction, Patch, PreTool, Push, PushRef, RESULT_LIMIT, Template,
-    Templates, mentions_private, post_tool, pre_tool, private_address, pushed_address,
-    subagent_stop,
+    DEFAULT_PUSH_TIMEOUT_MS, GitAction, Patch, PreTool, Process, Processes, Push, PushRef,
+    RESULT_LIMIT, Template, Templates, ci_job_kill, mentions_private, post_tool, pre_tool,
+    private_address, pushed_address, subagent_stop,
 };
 use serde_json::{Value, json};
 
@@ -1187,4 +1187,208 @@ fn a_line_mentions_a_private_address_as_a_diff_would_add_it() {
         assert_eq!(mentions_private(text, &list), mentions, "{text:?}");
     }
     assert!(!mentions_private("anything", &addresses(&[" "])));
+}
+
+/// A process table the kill rule reads instead of /proc.
+struct Table(Vec<Process>);
+
+impl Processes for Table {
+    fn get(&self, pid: u32) -> Option<Process> {
+        self.0.iter().find(|p| p.pid == pid).cloned()
+    }
+    fn all(&self) -> Vec<Process> {
+        self.0.clone()
+    }
+}
+
+/// The agent's own processes, in its own group, and a CI job's: 2001 and 2002 run as sub-UIDs
+/// in a container, 2003 is the owner's runner in the CI slice.
+fn machine() -> Table {
+    let mine = |pid, name: &str, cmdline: &str| Process {
+        pid,
+        pgid: 1000,
+        uid: 1000,
+        name: name.to_owned(),
+        cmdline: cmdline.to_owned(),
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/agent.scope".to_owned(),
+    };
+    let ci = |pid, uid, name: &str, cmdline: &str| Process {
+        pid,
+        pgid: 2000,
+        uid,
+        name: name.to_owned(),
+        cmdline: cmdline.to_owned(),
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/peekabus-ci.slice/job-710.scope"
+            .to_owned(),
+    };
+    Table(vec![
+        mine(1001, "bun", "bun run dev"),
+        mine(1002, "sleep", "sleep 30"),
+        Process {
+            cgroup: "0::/user.slice/user-1000.slice/user@1000.service/app.slice/podman.scope"
+                .to_owned(),
+            ..ci(2001, 100_999, "bun", "bun test --ci")
+        },
+        ci(2002, 101_000, "cargo", "cargo test --workspace"),
+        Process {
+            uid: 1000,
+            ..ci(2003, 1000, "peekabus-runne", "peekabus-runner --job 710")
+        },
+    ])
+}
+
+fn ci_refusal(command: &str) -> Option<String> {
+    ci_job_kill(&bash(command), &machine())
+}
+
+#[test]
+fn a_kill_aimed_at_a_ci_jobs_process_is_refused_saying_why() {
+    for command in [
+        // A sub-UID, by its uid alone (its cgroup is not the CI slice).
+        "kill 2001",
+        // The owner's own uid, in the CI slice.
+        "kill 2003",
+        "kill -9 2002",
+        "kill -KILL 2002",
+        "kill -SIGTERM 2002",
+        "kill -s TERM 2002",
+        "kill --signal=KILL 2002",
+        "kill -n 9 2002",
+        "kill 1002 2002",
+        "kill -- 2002",
+        "/usr/bin/kill 2002",
+        "sudo kill 2002",
+        "cd x && kill 2002",
+        "true; kill -9 1001 2001 1002",
+        "ps aux | grep bun && kill 2001",
+        "bash -c 'kill 2001'",
+        "echo $(kill 2001)",
+        // Its process group, and every process the caller may signal.
+        "kill -9 -2000",
+        "kill -- -2000",
+        "kill -9 -1",
+    ] {
+        let reason = ci_refusal(command).unwrap_or_else(|| panic!("{command:?} should be refused"));
+        assert!(!reason.contains('\n'), "{reason}");
+        assert!(reason.chars().count() <= 200, "{reason}");
+        assert!(reason.contains("CI"), "{reason}");
+    }
+}
+
+#[test]
+fn a_pkill_or_killall_whose_pattern_matches_a_ci_jobs_process_is_refused() {
+    for command in [
+        // pkill matches the name, as a regex, unless -f matches the command line.
+        "pkill bun",
+        "pkill -9 car",
+        "pkill -KILL 'carg.'",
+        "pkill -x cargo",
+        "pkill -i BUN",
+        "pkill peekabus",
+        "pkill -f 'cargo test'",
+        "pkill -f -- '--workspace'",
+        "pkill -u me bun",
+        "pkill .",
+        // killall matches whole names, or regexes with -r.
+        "killall cargo",
+        "killall -9 bun",
+        "killall -I CARGO",
+        "killall -r '^car'",
+        "killall sleep cargo",
+        "/usr/bin/killall bun",
+        "cd x && pkill bun",
+    ] {
+        let reason = ci_refusal(command).unwrap_or_else(|| panic!("{command:?} should be refused"));
+        assert!(reason.contains("CI"), "{reason}");
+        assert!(reason.chars().count() <= 200, "{reason}");
+    }
+}
+
+#[test]
+fn a_kill_of_the_agents_own_processes_still_runs() {
+    for command in [
+        "kill 1001",
+        "kill -9 1001 1002",
+        "kill -- -1000",
+        "kill 0",
+        "kill -1",
+        "kill -l 9",
+        "kill -l",
+        "kill 4242",
+        "kill $!",
+        "kill $pid",
+        "kill %1",
+        "kill $(pgrep sleep)",
+        "pgrep bun | xargs kill",
+        "pkill sleep",
+        "pkill -x car",
+        "pkill -f 'sleep 30'",
+        "pkill '['",
+        "killall sleep",
+        "killall car",
+        "killall -r '^sle'",
+        "echo kill 2001",
+        "ps -o uid,cgroup -p 2001",
+        "pgrep -af cargo",
+        "",
+    ] {
+        assert_eq!(ci_refusal(command), None, "{command:?} should run");
+    }
+    // Only Bash and the REPL run commands.
+    let other = json!({"tool_name": "Read", "tool_input": {"command": "kill 2001"}});
+    assert_eq!(ci_job_kill(&other, &machine()), None);
+}
+
+#[test]
+fn a_repl_scripts_kill_of_a_ci_jobs_process_is_refused_too() {
+    let repl = |code: &str| json!({"tool_name": "REPL", "tool_input": {"code": code}});
+    for code in [
+        "await $`kill -9 2001`",
+        "await $('pkill cargo')",
+        "const a = 1;\nawait Promise.all([$`ls`, $`kill 2003`])",
+    ] {
+        let reason = ci_job_kill(&repl(code), &machine());
+        assert!(
+            reason.is_some_and(|r| r.contains("CI")),
+            "{code:?} should be refused"
+        );
+    }
+    for code in ["await $`kill ${pid}`", "await $`kill 1001`", "'kill 2001'"] {
+        assert_eq!(
+            ci_job_kill(&repl(code), &machine()),
+            None,
+            "{code:?} should run"
+        );
+    }
+}
+
+#[test]
+fn a_ci_job_is_a_sub_uid_or_a_cgroup_under_the_ci_slice() {
+    let process = |uid, cgroup: &str| Process {
+        pid: 1,
+        pgid: 1,
+        uid,
+        name: "x".to_owned(),
+        cmdline: "x".to_owned(),
+        cgroup: cgroup.to_owned(),
+    };
+    let user = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope";
+    assert!(process(100_000, user).ci_job().is_some());
+    assert!(process(99_999, user).ci_job().is_none());
+    assert!(
+        process(0, "0::/system.slice/peekabus-ci.slice/job.scope")
+            .ci_job()
+            .is_some()
+    );
+    assert!(
+        process(1000, "0::/user.slice/not-peekabus-ci.slice/x.scope")
+            .ci_job()
+            .is_none()
+    );
+    // A v1 hierarchy line names the slice after its controllers.
+    assert!(
+        process(1000, "12:cpu,cpuacct:/peekabus-ci.slice/x\n0::/")
+            .ci_job()
+            .is_some()
+    );
 }

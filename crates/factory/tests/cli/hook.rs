@@ -67,6 +67,24 @@ fn pre_tool_lets_a_kill_of_one_pid_through() {
 }
 
 #[test]
+fn pre_tool_lets_a_kill_of_a_live_process_of_its_own_through() {
+    let sandbox = Sandbox::new();
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+
+    let out = pre_tool(&sandbox, &bash(&format!("kill -9 {}", child.id())));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "", "")
+    );
+}
+
+#[test]
 fn pre_tool_says_nothing_to_a_call_it_allows() {
     let sandbox = Sandbox::new();
 
