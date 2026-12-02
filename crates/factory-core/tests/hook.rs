@@ -1365,17 +1365,34 @@ fn a_pattern_pkill_or_killall_itself_rejects_kills_nothing() {
         "pkill '[é'",
         "pkill '[[:alpha:]é'",
         "killall -r '[c'",
+        // A reversed range: glibc refuses it, as `pkill: Invalid range end`.
+        "pkill '[z-a]'",
+        "pkill -f 'x[9-0]'",
+        "killall -r '^[Z-A]'",
     ] {
         assert_eq!(ci_refusal(command), None, "{command:?} should run");
     }
-    // One that glibc reads and the regex crate can't, a backreference or a lone ')', may match
-    // anything.
+    // One that glibc reads and the regex crate can't, with a backreference or a lone ')', is read
+    // as if each backreference matched anything and the ')' were itself.
     for command in [
         "pkill '^worker([0-9])\\1$'",
         "pkill ')'",
+        "pkill -f 'worker)'",
         "pkill '(c)\\1[]x][[:alpha:]]'",
         "pkill '(c)\\1[é]'",
+        "killall -r '^(s)\\1'",
+        "killall -r '(c)\\1[)]'",
+    ] {
+        assert_eq!(ci_refusal(command), None, "{command:?} should run");
+    }
+    for command in [
+        // peekabus-runne, the CI runner, holds a doubled 'n'.
+        "pkill '(n)\\1'",
+        "killall -r 'r(u)n\\1*'",
+        // Read as matching more than glibc would: the c of cargo, and anything after.
         "killall -r '(c)\\1'",
+        // A range across case, whose order hangs on the locale's collation, may match anything.
+        "pkill '[a-Z]'",
     ] {
         assert!(
             ci_refusal(command).is_some_and(|reason| reason.contains("CI")),
