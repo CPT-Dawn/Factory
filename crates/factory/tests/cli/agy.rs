@@ -8,6 +8,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use factory_core::timestamp::Timestamp;
 use serde_json::{Value, json};
 
+use crate::router::{herdr_seen_by, in_a_herdr_pane, notes_herdr};
 use crate::support::{BWRAP_PASSES, PROXY_LISTENS, Run, Sandbox, finish, spawn};
 
 const CLEAN_REPORT: &str = r#"## Standards
@@ -1082,6 +1083,22 @@ fn the_subscription_login_keeps_any_api_key_away_from_agy() {
     );
     let settings = settings_of(&reviews_run(&sandbox)[0]);
     assert!(settings.get("modelProvider").is_none(), "{settings}");
+}
+
+#[test]
+fn an_agy_review_does_not_see_the_callers_herdr_pane() {
+    let sandbox = in_a_herdr_pane(sandboxed());
+    let repo = sandbox.repo();
+    configure(&sandbox, "[[review.backend]]\ncli = \"agy\"\n");
+    sandbox.fake(
+        "agy",
+        &agy(&usage_left(), &notes_herdr(&agy_writes(CLEAN_REPORT))),
+    );
+
+    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(herdr_seen_by(&sandbox, "agy"), "unset unset unset");
 }
 
 #[test]
