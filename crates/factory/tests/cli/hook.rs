@@ -110,6 +110,29 @@ fn pre_tool_denies_a_kill_of_a_ci_jobs_process_saying_why() {
     );
 }
 
+/// The fake /proc is the test build's alone: the installed hook reads /proc whatever its
+/// environment says, so an inherited `FACTORY_PROC_DIR` cannot hide a CI job's process.
+#[test]
+fn only_the_test_build_reads_a_fake_proc() {
+    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"))
+        .unwrap()
+        .parse::<toml::Table>()
+        .unwrap();
+    let features = manifest["features"].as_table().unwrap();
+    assert_eq!(features["fake-proc"], toml::Value::Array(Vec::new()));
+    let default = features.get("default").and_then(toml::Value::as_array);
+    assert!(
+        default.is_none_or(|on| !on.contains(&"fake-proc".into())),
+        "{default:?}"
+    );
+    // Only the dev-dependency on the crate itself, which `cargo test` builds and
+    // `cargo install` does not, turns it on.
+    assert_eq!(
+        manifest["dev-dependencies"]["factory"]["features"],
+        toml::Value::Array(vec!["fake-proc".into()])
+    );
+}
+
 #[test]
 fn pre_tool_lets_a_kill_of_the_agents_own_process_through() {
     let sandbox = Sandbox::new();
