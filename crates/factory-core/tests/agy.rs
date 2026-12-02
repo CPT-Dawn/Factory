@@ -52,3 +52,26 @@ fn a_log_with_no_sign_of_the_sandbox_is_unknown() {
         assert_eq!(agy::sandbox(log), Sandbox::Unknown, "{log:?}");
     }
 }
+
+#[test]
+fn a_gemini_flash_model_takes_no_effort_as_its_level_is_in_its_name() {
+    for model in [
+        "gemini-3.8-flash-high",
+        "gemini-3.8-flash-low",
+        "Gemini 3.8 Flash (High)",
+    ] {
+        assert!(!agy::takes_effort(model), "{model}");
+    }
+}
+
+#[test]
+fn neon_argon_and_agys_claude_take_an_effort() {
+    for model in [
+        "gemini-4-neon-high",
+        "gemini-4-argon",
+        "claude-opus-5-5-high",
+        "Claude Sonnet 5.5 (Thinking)",
+    ] {
+        assert!(agy::takes_effort(model), "{model}");
+    }
+}

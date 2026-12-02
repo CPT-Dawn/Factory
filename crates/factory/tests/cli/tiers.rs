@@ -130,8 +130,8 @@ impl Lab {
             &format!(
                 "if [ \"$2\" = /usage ]; then cat '{usage}'; exit 0; fi\n\
                  printf '%s' \"$2\" > \"$0.prompt\"\n\
-                 model=; log=; prev=; for a in \"$@\"; do [ \"$prev\" = --model ] && model=$a; [ \"$prev\" = --log-file ] && log=$a; prev=$a; done\n\
-                 echo \"agy $model\" >> '{runs}'\n\
+                 model=; effort=; log=; prev=; for a in \"$@\"; do [ \"$prev\" = --model ] && model=$a; [ \"$prev\" = --effort ] && effort=$a; [ \"$prev\" = --log-file ] && log=$a; prev=$a; done\n\
+                 echo \"agy $model${{effort:+ --effort $effort}}\" >> '{runs}'\n\
                  [ -n \"$log\" ] && echo '{SANDBOX_STARTED}' >> \"$log\"\n\
                  {pop}\n\
                  case $step in\n\
@@ -191,7 +191,7 @@ impl Lab {
         self.runs()
             .iter()
             .map(|run| match run.strip_prefix("agy ") {
-                Some(model) => format!("agy {model}"),
+                Some(model) => format!("agy {}", model.split(' ').next().unwrap_or_default()),
                 None => run.split(' ').next().unwrap_or_default().to_owned(),
             })
             .collect()
@@ -746,6 +746,39 @@ fn a_5_line_diff_is_trivial_flash_high() {
 
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(lab.who(), ["agy gemini-3.8-flash-high"]);
+}
+
+#[test]
+fn the_trivial_chain_gives_flash_no_effort_as_agy_refuses_one() {
+    let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
+
+    let out = lab.review(&["base", "t148-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(lab.runs(), ["agy gemini-3.8-flash-high"]);
+    let logged = lab.last_event();
+    assert!(logged.get("effort").is_none(), "no effort logged: {logged}");
+}
+
+#[test]
+fn a_chain_entry_giving_flash_an_effort_runs_it_without_one() {
+    let lab = Lab::new("tiny", 0.9, 1.0, &["quota", "ok"]);
+    lab.configure(
+        "[review.chains]\ntrivial = [\"agy-gemini:gemini-3.8-flash-high:high\", \"agy-gemini:gemini-4-neon-medium:medium\"]\n",
+    );
+
+    let out = lab.review(&["base", "t148b-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+
+    assert_eq!(
+        lab.runs(),
+        [
+            "agy gemini-3.8-flash-high",
+            "agy gemini-4-neon-medium --effort medium"
+        ],
+        "a model that takes an effort keeps its own"
+    );
 }
 
 #[test]
