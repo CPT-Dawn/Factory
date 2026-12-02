@@ -328,6 +328,32 @@ fn is_signal(word: &str) -> bool {
     (!word.is_empty() && word.bytes().all(|b| b.is_ascii_digit())) || SIGNALS.contains(&name)
 }
 
+/// A cluster of short options after its `-`, such as `fx` or `u1000`, as pkill's and killall's
+/// getopt read it: its flags up to the first option that takes a value, and that option with its
+/// value (the rest of the cluster, or else the next word). As the first word, a signal such as
+/// `9` or `KILL` is no cluster: it sets nothing.
+fn short_options<'a>(
+    group: &'a str,
+    first: bool,
+    takes_value: &str,
+    words: &mut impl Iterator<Item = (usize, &'a str)>,
+) -> (&'a str, Option<(&'a str, Option<&'a str>)>) {
+    if first && is_signal(group) {
+        return ("", None);
+    }
+    let Some(at) = group.find(|flag| takes_value.contains(flag)) else {
+        return (group, None);
+    };
+    let end = at + group[at..].chars().next().map_or(1, char::len_utf8);
+    let rest = &group[end..];
+    let value = if rest.is_empty() {
+        words.next().map(|(_, word)| word)
+    } else {
+        Some(rest)
+    };
+    (&group[..at], Some((&group[at..end], value)))
+}
+
 /// The value of a long option given as `--name=value`, or whether the next word is its value.
 fn long_option<'a>(long: &'a str, takes_value: &[&str]) -> (&'a str, bool) {
     match long.split_once('=') {
@@ -397,10 +423,10 @@ fn pkill_target(args: &[String]) -> Option<Target> {
     let (mut full, mut exact, mut ignore_case) = (false, false, false);
     let mut filters = Vec::new();
     let mut pattern: Option<&str> = None;
-    let mut words = args.iter().enumerate();
+    let mut words = args.iter().map(String::as_str).enumerate();
     while let Some((at, arg)) = words.next() {
         if arg == "--" {
-            pattern = words.next().map(|(_, word)| word.as_str());
+            pattern = words.next().map(|(_, word)| word);
             break;
         }
         if let Some(long) = arg.strip_prefix("--") {
@@ -413,7 +439,7 @@ fn pkill_target(args: &[String]) -> Option<Target> {
                 Some("exact") => exact = true,
                 Some("ignore-case") => ignore_case = true,
                 Some(option) => {
-                    let value = given.or_else(|| words.next().map(|(_, word)| word.as_str()));
+                    let value = given.or_else(|| words.next().map(|(_, word)| word));
                     filters.extend(value.and_then(|value| Filter::of(option, value)));
                 }
                 None => {}
@@ -421,27 +447,13 @@ fn pkill_target(args: &[String]) -> Option<Target> {
             continue;
         }
         if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
-            if at == 0 && is_signal(group) {
-                continue;
-            }
-            for (at, flag) in group.char_indices() {
-                match flag {
-                    'f' => full = true,
-                    'x' => exact = true,
-                    'i' => ignore_case = true,
-                    _ if super::PKILL_VALUE_SHORT.contains(flag) => {
-                        let rest = &group[at + flag.len_utf8()..];
-                        let value = if rest.is_empty() {
-                            words.next().map(|(_, word)| word.as_str())
-                        } else {
-                            Some(rest)
-                        };
-                        let option = &group[at..at + flag.len_utf8()];
-                        filters.extend(value.and_then(|value| Filter::of(option, value)));
-                        break;
-                    }
-                    _ => {}
-                }
+            let (flags, valued) =
+                short_options(group, at == 0, super::PKILL_VALUE_SHORT, &mut words);
+            full |= flags.contains('f');
+            exact |= flags.contains('x');
+            ignore_case |= flags.contains('i');
+            if let Some((option, value)) = valued {
+                filters.extend(value.and_then(|value| Filter::of(option, value)));
             }
             continue;
         }
@@ -480,7 +492,7 @@ fn killall_targets(args: &[String]) -> Vec<Target> {
     let (mut regexes, mut ignore_case) = (false, false);
     let mut names: Vec<&str> = Vec::new();
     let mut operands = false;
-    let mut words = args.iter().enumerate();
+    let mut words = args.iter().map(String::as_str).enumerate();
     while let Some((at, arg)) = words.next() {
         if operands {
             names.push(arg);
@@ -497,22 +509,9 @@ fn killall_targets(args: &[String]) -> Vec<Target> {
                 words.next();
             }
         } else if let Some(group) = arg.strip_prefix('-').filter(|group| !group.is_empty()) {
-            if at == 0 && is_signal(group) {
-                continue;
-            }
-            for (at, flag) in group.char_indices() {
-                match flag {
-                    'r' => regexes = true,
-                    'I' => ignore_case = true,
-                    _ if KILLALL_VALUE_SHORT.contains(flag) => {
-                        if at + flag.len_utf8() == group.len() {
-                            words.next();
-                        }
-                        break;
-                    }
-                    _ => {}
-                }
-            }
+            let (flags, _) = short_options(group, at == 0, KILLALL_VALUE_SHORT, &mut words);
+            regexes |= flags.contains('r');
+            ignore_case |= flags.contains('I');
         } else {
             names.push(arg);
         }
