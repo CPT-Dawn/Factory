@@ -1405,6 +1405,42 @@ fn a_pattern_pkill_or_killall_itself_rejects_kills_nothing() {
     }
 }
 
+#[test]
+fn a_posix_class_reaches_past_ascii_as_glibcs_does_in_a_utf8_locale() {
+    let cafe = Table(vec![Process {
+        pid: 2004,
+        ppid: 1999,
+        pgid: 2000,
+        uid: 1000,
+        real_uid: 1000,
+        name: "café".to_owned(),
+        cmdline: "café --serve".to_owned(),
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/peekabus-ci.slice/job-710.scope"
+            .to_owned(),
+    }]);
+    for command in [
+        "pkill '^caf[[:alpha:]]$'",
+        "pkill '^caf[[:alnum:]]$'",
+        "pkill '^caf[[:lower:]]$'",
+        "pkill -i '^CAF[[:upper:]]$'",
+        "pkill '^caf[[:graph:]]$'",
+        "pkill '^caf[[:print:]]$'",
+        "killall -r '^caf[^[:digit:]]$'",
+    ] {
+        assert!(
+            ci_job_kill(&bash(command), &cafe).is_some(),
+            "{command:?} should be refused"
+        );
+    }
+    for command in ["pkill '^caf[[:digit:]]$'", "pkill '^caf[[:punct:]]$'"] {
+        assert_eq!(
+            ci_job_kill(&bash(command), &cafe),
+            None,
+            "{command:?} should run"
+        );
+    }
+}
+
 proptest::proptest! {
     /// Whatever pattern pkill or killall -r is given, bracket and group marks and multibyte
     /// characters in any order, the guard answers rather than panics.

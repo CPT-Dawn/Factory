@@ -215,7 +215,7 @@ fn translate(pattern: &str) -> Reading {
 }
 
 /// Reads a bracket expression past its `[`, as a class in the regex crate's syntax. A `]` first
-/// (after any `^`) is a member, as is a backslash; `[:class:]` is read as itself, while
+/// (after any `^`) is a member, as is a backslash; `[:class:]` is read as `unicode_class`, while
 /// `[=x=]` and `[.x.]`, which hang on the locale, leave it unreadable.
 fn bracket(chars: &mut std::str::Chars<'_>) -> Reading {
     let mut class = String::from("[");
@@ -258,10 +258,9 @@ fn bracket(chars: &mut std::str::Chars<'_>) -> Reading {
                 else {
                     return Reading::Rejected;
                 };
-                if delimiter == ':' {
-                    class.push_str(&format!("[:{name}:]"));
-                } else {
-                    readable = false;
+                match (delimiter, unicode_class(name)) {
+                    (':', Some(members)) => class.push_str(members),
+                    _ => readable = false,
                 }
                 *chars = after.chars();
             }
@@ -289,6 +288,25 @@ fn bracket(chars: &mut std::str::Chars<'_>) -> Reading {
         }
     }
     Reading::Rejected
+}
+
+/// The members of a POSIX class in the regex crate's syntax, as many as glibc's in any UTF-8
+/// locale or more (the crate's own `[:alpha:]` is ASCII); None for a name glibc doesn't know.
+fn unicode_class(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "alpha" | "alnum" => r"\w",
+        "lower" => r"\p{Lowercase}\p{Lt}",
+        "upper" => r"\p{Uppercase}\p{Lt}",
+        "digit" => "0-9",
+        "xdigit" => "0-9A-Fa-f",
+        "space" => r"\s",
+        "blank" => r"\t\p{Zs}",
+        "punct" => r"\p{P}\p{S}",
+        "cntrl" => r"\p{C}\p{Zl}\p{Zp}",
+        "graph" => r"[^\s\p{Cc}]",
+        "print" => r"[^\p{Cc}]",
+        _ => return None,
+    })
 }
 
 /// A character as a member of a class in the regex crate's syntax, escaped where it means more.
