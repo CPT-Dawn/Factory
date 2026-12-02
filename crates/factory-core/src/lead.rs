@@ -32,14 +32,19 @@ pub const SUBMIT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const KEY_PAUSE: Duration = Duration::from_millis(300);
 /// How many times a stalled prompt is pressed or typed again.
 pub const TRIES: u32 = 5;
+/// What readies a new worktree of a repo with a `bun.lock` when its config names no setup.
+pub const BUN_SETUP: &str = "bun install --frozen-lockfile";
+/// How long a new worktree's setup may run before it is killed and the lead starts without it.
+pub const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
 /// What herdr's adapter adds to each call's own wait: 5 s to connect and 5 s to answer.
 const CALL_SLACK: Duration = Duration::from_secs(10);
 
 /// The longest a spawn can take with `pause` between its tries at a stalled prompt: every
-/// herdr call at its limit, down the slowest path (the trust dialog, then every try typed
-/// again), so a caller that waits this long always hears how the spawn ended.
+/// herdr call at its limit and the worktree's setup at its timeout, down the slowest path (the
+/// trust dialog, then every try typed again), so a caller that waits this long always hears how
+/// the spawn ended.
 pub fn spawn_longest(pause: Duration) -> Duration {
-    let worktree = CALL_SLACK;
+    let worktree = CALL_SLACK + SETUP_TIMEOUT;
     // A busy pane is asked again until BUSY_TIMEOUT has gone by on the clock, so the longest is
     // that, plus one last attempt that can start just past it.
     let start = START_TIMEOUT + CALL_SLACK + BUSY_TIMEOUT + CALL_SLACK;
@@ -274,6 +279,24 @@ pub fn prompt(
          Name each ticket's branch {tickets}t<its issue number>, such as {tickets}t12. \
          {unattended}When everything is finished, run devlab release (a finished lead must not \
          hold a stack slot or a phone), then write your final report to {report}."
+    )
+}
+
+/// The command that readies a lead's new worktree: the one its repo's config names (an empty
+/// one turns setup off), else [`BUN_SETUP`] when the worktree has a `bun.lock`; none otherwise.
+pub fn setup_command(configured: Option<&str>, bun_lock: bool) -> Option<String> {
+    match configured {
+        Some(command) => (!command.trim().is_empty()).then(|| command.to_owned()),
+        None => bun_lock.then(|| BUN_SETUP.to_owned()),
+    }
+}
+
+/// What a lead's prompt adds when its worktree's setup failed, so the lead mends it before its
+/// first push rather than meet it there.
+pub fn setup_note(command: &str, log: &str) -> String {
+    format!(
+        "This worktree's setup (`{command}`) failed, so its dependencies may be missing: read \
+         {log}, then run it again before your first push."
     )
 }
 

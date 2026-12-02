@@ -56,6 +56,7 @@ use crate::paths::Paths;
 use crate::protocol::{LeadList, LeadReport, SpawnParams, SpawnResult, WaitLeadResult};
 use crate::spawn;
 use crate::store::{LeadRow, MonitorChief, PendingRow, Store, WaitRow};
+use crate::worktree_setup;
 
 /// Marks the lead `name` of `repo` ended in the database, and pending when its end, as the ledger
 /// holds it, left its branch so.
@@ -568,7 +569,39 @@ impl<H: HerdrApi> Leads<H> {
             .ok()
             .and_then(|commit| commit.ok().flatten())
         };
-        let started = spawn::start(&self.herdr, &plan).await;
+        let mut setup = None;
+        let started = match spawn::open(&self.herdr, &plan).await {
+            Err(failed) => Err(failed),
+            Ok(made) => {
+                // Only a worktree cut for this lead is readied: one opened is someone's already.
+                if worktree.is_none() {
+                    setup = worktree_setup::run(
+                        PathBuf::from(&made.path),
+                        params.setup.clone(),
+                        report.with_extension("setup.log"),
+                    )
+                    .await;
+                }
+                let noted;
+                let plan = match setup.as_ref().filter(|setup| setup.failed()) {
+                    Some(failed) => {
+                        noted = format!(
+                            "{prompt} {}",
+                            lead::setup_note(&failed.command, &failed.log)
+                        );
+                        spawn::Plan {
+                            prompt: &noted,
+                            ..plan
+                        }
+                    }
+                    None => plan,
+                };
+                spawn::launch(&self.herdr, &plan, made).await
+            }
+        };
+        let setup_outcome = setup
+            .as_ref()
+            .map_or("none", |setup| setup.outcome.as_str());
         let (outcome, reason, stalls, busy_retries) = match &started {
             Ok(started) => ("ok", "", started.stalls, started.busy_retries),
             Err(failed) => (
@@ -592,6 +625,7 @@ impl<H: HerdrApi> Leads<H> {
             ("model", params.model.as_str()),
             ("effort", params.effort.as_str()),
             ("attended", &params.attended.to_string()),
+            ("setup", setup_outcome),
             ("build", buildinfo::BUILD),
         ]
         .map(|(key, value)| format!("{key}={value}"));
@@ -654,6 +688,7 @@ impl<H: HerdrApi> Leads<H> {
             branch,
             worktree: started.worktree,
             report: report.to_string_lossy().into_owned(),
+            setup,
         })
     }
 

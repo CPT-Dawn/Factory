@@ -412,6 +412,10 @@ pub struct SpawnParams {
     pub retry_pause_ms: u64,
     /// The Claude Code session that asked, for the ledger.
     pub session: Option<String>,
+    /// The setup command the repo's config names for a new worktree (empty: none); none when
+    /// it names nothing, so a worktree with a `bun.lock` gets `bun install`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<String>,
     /// The spec branch an implement-spec lead works on; none for a lead on `factory/<slug>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_lead: Option<SpecLead>,
@@ -447,6 +451,28 @@ pub struct SpawnResult {
     pub branch: String,
     pub worktree: String,
     pub report: String,
+    /// How the new worktree's setup went; none when it had none to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<SetupReport>,
+}
+
+/// A new worktree's setup, as a spawn reports it: a failed one leaves the lead started.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SetupReport {
+    pub command: String,
+    /// `ok` or `failed`.
+    pub outcome: String,
+    /// Why it failed, in one line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Where its output is.
+    pub log: String,
+}
+
+impl SetupReport {
+    pub fn failed(&self) -> bool {
+        self.outcome != "ok"
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

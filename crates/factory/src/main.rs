@@ -44,6 +44,7 @@ mod status;
 mod steward;
 mod store;
 mod whole;
+mod worktree_setup;
 
 use std::ffi::OsString;
 use std::path::Path;

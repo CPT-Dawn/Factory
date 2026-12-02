@@ -461,6 +461,7 @@ struct LeadSection {
     retry_pause: Option<u64>,
     close_merged: Option<bool>,
     settle_every: Option<String>,
+    setup: Option<BTreeMap<String, String>>,
 }
 
 /// How a lead's Claude is started, as configured.
@@ -473,6 +474,9 @@ pub struct LeadSetup {
     pub disable_plugins: Vec<String>,
     /// How long to wait between tries to get the lead's prompt submitted.
     pub retry_pause: Duration,
+    /// `[lead.setup]`: the command that readies a new worktree, by repo name; an empty one
+    /// turns setup off. A repo it doesn't name gets `bun install` when it has a `bun.lock`.
+    pub setup: BTreeMap<String, String>,
 }
 
 const DEFAULT_LEAD_MODEL: &str = "opus";
@@ -858,6 +862,7 @@ pub fn lead_setup(paths: &Paths) -> Result<LeadSetup, Failure> {
                 .collect()
         }),
         retry_pause: Duration::from_secs(pause),
+        setup: lead.setup.unwrap_or_default(),
     })
 }
 
