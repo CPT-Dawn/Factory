@@ -60,12 +60,18 @@ pub fn proc_dir() -> PathBuf {
     fake_proc_dir().unwrap_or_else(|| PathBuf::from("/proc"))
 }
 
-/// The tests' fake /proc, `$FACTORY_PROC_DIR`, read only by the test build running where cargo
-/// built it: a copy installed anywhere else, with the feature or not, reads /proc.
+/// The tests' fake /proc, `$FACTORY_PROC_DIR`, read only by the test build started by its own
+/// path where cargo built it: a copy installed anywhere else, a symlink to it, or a bare name
+/// found on PATH, with the feature or not, reads /proc.
 #[cfg(feature = "fake-proc")]
 fn fake_proc_dir() -> Option<PathBuf> {
-    // Cargo keeps the build's OUT_DIR under build/ beside the binary it built.
+    // current_exe resolves symlinks, the path the binary was started by does not: when the two
+    // differ, a link (to the binary or to a dir above it) started it.
     let exe = env::current_exe().ok()?;
+    if started_by()? != exe {
+        return None;
+    }
+    // Cargo keeps the build's OUT_DIR under build/ beside the binary it built.
     let in_place = std::path::Path::new(env!("OUT_DIR")).starts_with(exe.parent()?.join("build"));
     if !in_place {
         return None;
@@ -73,6 +79,20 @@ fn fake_proc_dir() -> Option<PathBuf> {
     env::var_os("FACTORY_PROC_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+/// The path the binary was started by, `argv[0]` made absolute; None for a bare name, which the
+/// shell found on PATH (where a hook is installed, never where the tests start the binary).
+#[cfg(feature = "fake-proc")]
+fn started_by() -> Option<PathBuf> {
+    let arg0 = PathBuf::from(env::args_os().next()?);
+    if arg0.is_absolute() {
+        Some(arg0)
+    } else if arg0.components().count() > 1 {
+        Some(env::current_dir().ok()?.join(arg0))
+    } else {
+        None
+    }
 }
 
 /// None: a build without the `fake-proc` feature reads only /proc.

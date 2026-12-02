@@ -100,6 +100,30 @@ mod installed {
     }
 
     #[test]
+    fn a_symlink_to_the_test_build_reads_only_the_real_proc() {
+        let sandbox = Sandbox::new();
+        let proc = fake_proc(&sandbox);
+        // A hook installed as a link to the test build, or run from a linked bin dir.
+        let target = Path::new(env!("CARGO_BIN_EXE_factory"));
+        let linked = sandbox.path("bin/factory");
+        let linked_dir = sandbox.path("linked-bin");
+        std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, &linked).unwrap();
+        std::os::unix::fs::symlink(target.parent().unwrap(), &linked_dir).unwrap();
+        let sandbox = sandbox.env("FACTORY_PROC_DIR", &proc);
+
+        for hook in [linked, linked_dir.join("factory")] {
+            let out = kill_the_fake_job(&sandbox, &hook);
+            assert_eq!(
+                (out.code, out.stdout.as_str(), out.stderr.as_str()),
+                (0, "", ""),
+                "{}",
+                hook.display()
+            );
+        }
+    }
+
+    #[test]
     fn a_build_without_the_test_feature_reads_only_the_real_proc() {
         let sandbox = Sandbox::new();
         let proc = fake_proc(&sandbox);
