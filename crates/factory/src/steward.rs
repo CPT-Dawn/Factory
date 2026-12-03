@@ -256,13 +256,14 @@ impl<H: HerdrApi> Steward<H> {
     /// Brings the watched leads in line with herdr's picture: a lead that started a session
     /// starts afresh, one that went is dropped. A finished lead is dropped too, unless it was
     /// sent back to work after its report: then it is watched while it works, and once idle
-    /// again only as long as its context still calls for an ask or a compaction.
+    /// again only as long as its context still calls for an ask or a compaction. Past that it
+    /// rests: kept with its log read so far, so a return to work reads on from there, but
+    /// neither shown nor acted on.
     fn follow(&self, state: &mut State, inotify: &Inotify, seen: &[Seen], now: Instant) {
         let live: Vec<&Seen> = seen
             .iter()
             .filter(|lead| lead.agent.is_some() && (!lead.reported || lead.back))
             .collect();
-        let mut done = Vec::new();
         state
             .leads
             .retain(|name, _| live.iter().any(|lead| lead.name == *name));
@@ -292,16 +293,11 @@ impl<H: HerdrApi> Steward<H> {
             if watched.tail.is_none() {
                 self.open_lead(&lead.name, watched, now);
             }
-            if lead.reported && idle {
+            watched.finished_idle = lead.reported && idle;
+            if watched.finished_idle {
                 // Decided on the log as it is now, not on what inotify has yet to tell.
                 self.read_lead(&lead.name, watched);
-                if !watched.pending(&state.policy) {
-                    done.push(lead.name.clone());
-                }
             }
-        }
-        for name in done {
-            state.leads.remove(&name);
         }
         self.watch_dirs(state, inotify);
     }
@@ -549,6 +545,9 @@ impl<H: HerdrApi> Steward<H> {
         let mut at = |instant: Instant| wake = Some(wake.map_or(instant, |w| w.min(instant)));
         let policy = state.policy;
         for (name, lead) in &mut state.leads {
+            if lead.resting(&policy) {
+                continue;
+            }
             for (agent, sub) in &mut lead.subagents {
                 let Some(tokens) = sub.tokens else { continue };
                 if !policy.tells(tokens, sub.told) {
@@ -664,6 +663,7 @@ impl<H: HerdrApi> Steward<H> {
         let table = state
             .leads
             .iter()
+            .filter(|(_, lead)| !lead.resting(&state.policy))
             .map(|(name, lead)| LeadContext {
                 lead: name.clone(),
                 chief: lead.chief,
@@ -852,6 +852,8 @@ struct Watched {
     subagents: BTreeMap<String, Sub>,
     /// Subagents that finished, which the steward no longer reads.
     finished: std::collections::BTreeSet<String>,
+    /// Whether it has written its report and is idle, as herdr last said.
+    finished_idle: bool,
 }
 
 impl Watched {
@@ -870,12 +872,18 @@ impl Watched {
             retry_at: None,
             subagents: BTreeMap::new(),
             finished: BTreeSet::new(),
+            finished_idle: false,
         }
     }
 
     /// Whether its context still calls for an ask or a compaction, or one is under way.
     fn pending(&self, policy: &Policy) -> bool {
         self.compacting || self.tokens.is_some_and(|tokens| tokens >= policy.ask_at)
+    }
+
+    /// Whether it is a finished lead, sent back to work once, idle again with nothing pending.
+    fn resting(&self, policy: &Policy) -> bool {
+        self.finished_idle && !self.pending(policy)
     }
 }
 

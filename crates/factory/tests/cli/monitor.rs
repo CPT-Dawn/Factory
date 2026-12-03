@@ -549,6 +549,47 @@ fn a_finished_lead_back_at_work_between_two_looks_is_still_asked_once_idle() {
 }
 
 #[test]
+fn a_finished_lead_compacted_after_its_return_is_not_asked_again_once_idle() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\nask = 300000\ngrace = \"1s\"\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let log = lead(&sandbox, &herdr, 1, "cart", "idle");
+    append(&log, &[usage(250_000, false)]);
+    report(&sandbox, "cart");
+    let other = lead(&sandbox, &herdr, 2, "shoe", "working");
+    append(&other, &[usage(305_000, false)]);
+    start(&sandbox);
+    herdr.await_watch("w1:p1");
+    herdr.works_when_prompted("w1:p1");
+    herdr.prompt("lead-cart", "Merge main and open a PR.");
+    append(&log, &[usage(312_000, false)]);
+    herdr.status("w1:p1", "idle");
+    herdr.await_prompts(2);
+    herdr.status("w1:p1", "idle");
+    let prompts = herdr.await_prompts(4);
+    assert_eq!(prompts[3].1, "Compacted. Continue where you left off.");
+    await_status(&sandbox, "the compacted lead at work", |s| {
+        s["leads"][0]["lead"] == "lead-cart"
+            && s["leads"][0]["compacting"] == false
+            && s["leads"][0]["tokens"].is_null()
+    });
+
+    // Idle again before its log says anything new, then the steward looks again.
+    herdr.status("w1:p1", "idle");
+    await_status(&sandbox, "the finished lead let go", |s| {
+        s["leads"].as_array().is_some_and(|leads| leads.len() == 1)
+    });
+    // Herdr's events come in order: once the other lead is asked, the steward looked again.
+    herdr.status("w2:p1", "idle");
+
+    let prompts = herdr.await_prompts(5);
+    assert_eq!(prompts[4].0, "lead-shoe", "{prompts:?}");
+    let shown = status(&sandbox);
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["leads"][0]["lead"], "lead-shoe", "{shown}");
+}
+
+#[test]
 fn a_lead_that_writes_its_report_while_working_is_not_asked_once_idle() {
     let sandbox = Sandbox::new();
     configure(&sandbox, "[monitor]\nask = 300000\ngrace = \"1s\"\n");
