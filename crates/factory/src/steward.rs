@@ -254,12 +254,15 @@ impl<H: HerdrApi> Steward<H> {
     }
 
     /// Brings the watched leads in line with herdr's picture: a lead that started a session
-    /// starts afresh, one that finished or went is dropped.
+    /// starts afresh, one that went is dropped. A finished lead is dropped too, unless it was
+    /// sent back to work after its report: then it is watched while it works, and once idle
+    /// again only as long as its context still calls for an ask or a compaction.
     fn follow(&self, state: &mut State, inotify: &Inotify, seen: &[Seen], now: Instant) {
         let live: Vec<&Seen> = seen
             .iter()
-            .filter(|lead| lead.agent.is_some() && !lead.reported)
+            .filter(|lead| lead.agent.is_some() && (!lead.reported || lead.back))
             .collect();
+        let mut done = Vec::new();
         state
             .leads
             .retain(|name, _| live.iter().any(|lead| lead.name == *name));
@@ -289,6 +292,16 @@ impl<H: HerdrApi> Steward<H> {
             if watched.tail.is_none() {
                 self.open_lead(&lead.name, watched, now);
             }
+            if lead.reported && idle {
+                // Decided on the log as it is now, not on what inotify has yet to tell.
+                self.read_lead(&lead.name, watched);
+                if !watched.pending(&state.policy) {
+                    done.push(lead.name.clone());
+                }
+            }
+        }
+        for name in done {
+            state.leads.remove(&name);
         }
         self.watch_dirs(state, inotify);
     }
@@ -858,6 +871,11 @@ impl Watched {
             subagents: BTreeMap::new(),
             finished: BTreeSet::new(),
         }
+    }
+
+    /// Whether its context still calls for an ask or a compaction, or one is under way.
+    fn pending(&self, policy: &Policy) -> bool {
+        self.compacting || self.tokens.is_some_and(|tokens| tokens >= policy.ask_at)
     }
 }
 

@@ -5,14 +5,14 @@
 //! shape it meets in production. Tests script the agents, workspaces and screens it reports,
 //! change an agent's status (which it tells its subscribers), and read back every request it got.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::Instant;
 
@@ -42,6 +42,8 @@ struct State {
     /// The number of the last workspace `worktree.create` or `.open` made: never given twice.
     last_workspace: usize,
     screens: HashMap<String, String>,
+    /// The panes whose agents answer a prompt by working, which herdr tells their subscribers.
+    working_when_prompted: HashSet<String>,
     requests: Vec<Value>,
     /// Refusals scripted by method, each given to the next request of that method.
     refusals: HashMap<String, VecDeque<(String, String)>>,
@@ -121,21 +123,7 @@ impl FakeHerdr {
     /// The workspaces herdr lists, each with the worktree folder it sits on, if any, asked as
     /// any client of its socket asks.
     pub fn listed_workspaces(&self) -> Vec<(String, Option<String>)> {
-        let mut stream = UnixStream::connect(&self.socket).expect("connect to the fake herdr");
-        stream
-            .set_read_timeout(Some(DEADLINE))
-            .expect("set a deadline on the fake herdr's answer");
-        writeln!(
-            stream,
-            "{}",
-            json!({"id": "test", "method": "workspace.list", "params": {}})
-        )
-        .expect("ask the fake herdr for its workspaces");
-        let mut answer = String::new();
-        BufReader::new(&stream)
-            .read_line(&mut answer)
-            .expect("read the fake herdr's answer");
-        let answer: Value = serde_json::from_str(&answer).expect("an answer in JSON");
+        let answer = self.ask("workspace.list", &json!({}));
         let workspaces = answer["result"]["workspaces"]
             .as_array()
             .unwrap_or_else(|| panic!("no workspace list in {answer}"));
@@ -149,6 +137,30 @@ impl FakeHerdr {
                 Some((id, checkout))
             })
             .collect()
+    }
+
+    /// Sends one request on the socket as any client of it does, and returns the answer,
+    /// failing the test when it takes longer than [`DEADLINE`] to send or answer.
+    fn ask(&self, method: &str, params: &Value) -> Value {
+        // A Unix socket's connect has no timeout of its own: it waits in a thread of its own.
+        let (connected, connection) = mpsc::channel();
+        let socket = self.socket.clone();
+        thread::spawn(move || connected.send(UnixStream::connect(socket)));
+        let mut stream = connection
+            .recv_timeout(DEADLINE)
+            .unwrap_or_else(|_| panic!("no connection to the fake herdr within {DEADLINE:?}"))
+            .expect("connect to the fake herdr");
+        stream
+            .set_read_timeout(Some(DEADLINE))
+            .and_then(|()| stream.set_write_timeout(Some(DEADLINE)))
+            .expect("set a deadline on the fake herdr's answer");
+        let request = json!({"id": "test", "method": method, "params": params});
+        writeln!(stream, "{request}").unwrap_or_else(|e| panic!("send {method}: {e}"));
+        let mut answer = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut answer)
+            .unwrap_or_else(|e| panic!("no answer to {method} within {DEADLINE:?}: {e}"));
+        serde_json::from_str(&answer).unwrap_or_else(|e| panic!("{method}: {e}: {answer:?}"))
     }
 
     /// The socket the fake listens on.
@@ -252,6 +264,26 @@ impl FakeHerdr {
     /// Changes the status of the agent in `pane` and tells every subscriber watching it.
     pub fn status(&self, pane: &str, status: &str) {
         set_status(&mut self.shared.lock(), pane, status, true);
+    }
+
+    /// Makes the agent in `pane` answer each prompt by working, as a real agent does, which
+    /// herdr tells the subscribers watching the pane. Other agents take a prompt unheard.
+    pub fn works_when_prompted(&self, pane: &str) {
+        self.shared
+            .lock()
+            .working_when_prompted
+            .insert(pane.to_owned());
+    }
+
+    /// Prompts the agent named `target` with `text` as another herdr client does, such as the
+    /// chief of staff's `herdr agent prompt`: an `agent.prompt` request on the socket, answered
+    /// before this returns. It is one of [`FakeHerdr::prompts`] from then on.
+    pub fn prompt(&self, target: &str, text: &str) {
+        let answer = self.ask("agent.prompt", &json!({"target": target, "text": text}));
+        assert!(
+            answer["error"].is_null(),
+            "herdr refused the prompt: {answer}"
+        );
     }
 
     /// Changes the status of the agent in `pane` when the next subscription arrives, before it
@@ -761,17 +793,22 @@ fn agent_read(state: &State, params: &Value) -> Value {
     read(state, &json!({"pane_id": pane, "source": params["source"]}))
 }
 
-/// `agent.prompt`: the named agent starts working.
+/// `agent.prompt`: the named agent starts working, heard by the subscribers watching its pane
+/// if it is one of [`FakeHerdr::works_when_prompted`].
 fn agent_prompted(state: &mut State, params: &Value) -> Value {
-    let agent = state
+    let pane = state
         .agents
-        .iter_mut()
-        .find(|agent| agent["name"] == params["target"]);
-    let Some(agent) = agent else {
+        .iter()
+        .find(|agent| agent["name"] == params["target"])
+        .and_then(|agent| agent["pane_id"].as_str())
+        .map(ToOwned::to_owned);
+    let Some(pane) = pane else {
         return json!({"type": "agent_prompted", "agent": Value::Null});
     };
-    agent["agent_status"] = json!("working");
-    json!({"type": "agent_prompted", "agent": agent.clone()})
+    let heard = state.working_when_prompted.contains(&pane);
+    set_status(state, &pane, "working", heard);
+    let agent = state.agents.iter().find(|agent| agent["pane_id"] == pane);
+    json!({"type": "agent_prompted", "agent": agent.cloned()})
 }
 
 /// Whether the agent `target` names is still coming up.
