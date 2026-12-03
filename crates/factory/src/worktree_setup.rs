@@ -51,14 +51,28 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
             body,
         ));
     };
-    let line = |command: &str| match &report.reason {
-        None => format!("{shown}: `{command}` ok; log {}", report.log),
-        Some(reason) => format!(
-            "{shown}: setup `{command}` failed ({reason}); read {}, mend it, rerun",
-            report.log
-        ),
+    let log = &report.log;
+    // The line, from its worktree and command, if it has them, and its advice on a failure.
+    let say = |at: Option<&str>, command: Option<&str>, advise: bool| {
+        let at = at.map(|at| format!("{at}: ")).unwrap_or_default();
+        let command = command.map(|c| format!(" `{c}`")).unwrap_or_default();
+        match &report.reason {
+            None => format!("{at}setup{command} ok; log {log}"),
+            Some(reason) if advise => {
+                format!("{at}setup{command} failed ({reason}); read {log}, mend it, rerun")
+            }
+            Some(reason) => format!("{at}setup{command} failed ({reason}); read {log}"),
+        }
     };
-    let mut done = Done::new(fitted(&report.command, line), body);
+    let worktree = shown.to_string();
+    let least = say(None, None, false);
+    // What gives way to the limit, in turn: the command, the worktree, the advice. The log
+    // stays, as the contract's file named when there is more.
+    let line = fitted(&report.command, |c| say(Some(&worktree), Some(c), true))
+        .or_else(|| fitted(&report.command, |c| say(None, Some(c), true)))
+        .or_else(|| Some(say(None, None, true)).filter(|l| l.chars().count() <= LINE_LIMIT))
+        .unwrap_or(least);
+    let mut done = Done::new(line, body);
     if report.reason.is_some() {
         done.exit = Exit::NeedsAttention;
     }
@@ -67,18 +81,20 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
     Ok(done)
 }
 
-/// The line `line` makes of `command`, the command cut short (ending in `…`) so the line fits
-/// [`LINE_LIMIT`]: the line is kept whole for the log it names, so the command gives way, down
-/// to `…` alone when the paths leave it no room.
-fn fitted(command: &str, line: impl Fn(&str) -> String) -> String {
+/// The line `line` makes of `command` within [`LINE_LIMIT`], the command cut short (ending in
+/// `…`) to fit; none when the rest of the line leaves no room for a character of it.
+fn fitted(command: &str, line: impl Fn(&str) -> String) -> Option<String> {
     let command = command.trim().replace('\n', " ");
-    let room = LINE_LIMIT.saturating_sub(line("").chars().count());
+    let room = LINE_LIMIT.checked_sub(line("").chars().count())?;
     if command.chars().count() <= room {
-        return line(&command);
+        return Some(line(&command));
     }
-    let mut cut: String = command.chars().take(room.saturating_sub(1)).collect();
+    if room < 2 {
+        return None;
+    }
+    let mut cut: String = command.chars().take(room - 1).collect();
     cut.push('…');
-    line(&cut)
+    Some(line(&cut))
 }
 
 /// What `factory worktree setup` names its log in the worktree's git dir.

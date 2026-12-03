@@ -207,8 +207,8 @@ fn a_long_configured_setup_gives_way_to_long_paths_however_little_room_they_leav
     let command = format!("true # {}", "x".repeat(300));
     let failing = format!("false # {}", "x".repeat(300));
     // Each name's length shows twice on the line, in the worktree and in its log's path: from
-    // plenty of room for the command, down to none.
-    for name_len in [20, 40, 50, 55, 60, 70] {
+    // plenty of room for the command, down to none, and on to a log path that alone fills it.
+    for name_len in [20, 40, 50, 55, 60, 70, 100, 150, 180] {
         for (command, code) in [(&command, 0), (&failing, 10)] {
             let sandbox = Sandbox::new();
             let repo = sandbox.repo();
@@ -224,12 +224,14 @@ fn a_long_configured_setup_gives_way_to_long_paths_however_little_room_they_leav
             let line = out.stdout.trim_end();
             let log = sandbox.path(format!("repo/.git/worktrees/{name}/factory-setup.log"));
             assert!(line.contains(&log.display().to_string()), "{line}");
-            let shown = line.split('`').nth(1).expect("the command in backticks");
-            let rest = line.chars().count() - shown.chars().count();
-            if rest < LINE_LIMIT {
-                assert!(line.chars().count() <= LINE_LIMIT, "{line}");
-            } else {
-                assert_eq!(shown, "…", "no room for any of the command: {line}");
+            if line.chars().count() > LINE_LIMIT {
+                // Past the limit only for the file it names: the log, and the outcome.
+                let least = match code {
+                    0 => format!("setup ok; log {}", log.display()),
+                    _ => format!("setup failed (exit 1); read {}", log.display()),
+                };
+                assert_eq!(line, least, "over the limit with more than its log");
+                assert!(least.chars().count() > LINE_LIMIT, "{line}");
             }
         }
     }
