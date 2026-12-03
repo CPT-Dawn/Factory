@@ -258,7 +258,7 @@ impl<H: HerdrApi> Steward<H> {
     fn follow(&self, state: &mut State, inotify: &Inotify, seen: &[Seen], now: Instant) {
         let live: Vec<&Seen> = seen
             .iter()
-            .filter(|lead| lead.agent.is_some() && !lead.reported)
+            .filter(|lead| lead.agent.is_some() && watches(state, lead))
             .collect();
         state
             .leads
@@ -277,7 +277,8 @@ impl<H: HerdrApi> Steward<H> {
             watched.session = lead.session.as_ref().map(|session| session.value.clone());
             watched.target.clone_from(&lead.target);
             watched.chief = lead.chief;
-            let idle = matches!(lead.agent, Some(AgentStatus::Idle | AgentStatus::Done));
+            watched.returned = lead.reported;
+            let idle = idle(lead);
             watched.waiting = lead.waiting;
             // A lead that worked since it went idle, even unseen between two looks, is idle anew.
             let moved = lead.since.into_std();
@@ -773,6 +774,32 @@ fn tell(agent: &str, description: Option<&str>, tokens: u64, threshold: u64) -> 
     )
 }
 
+fn idle(lead: &Seen) -> bool {
+    matches!(lead.agent, Some(AgentStatus::Idle | AgentStatus::Done))
+}
+
+/// Whether the steward watches the lead: always before its report. A finished lead is watched
+/// once it works again after its report, and while idle after that only as long as its context
+/// still calls for an ask or a compaction; one finished and idle is left alone.
+fn watches(state: &State, lead: &Seen) -> bool {
+    if !lead.reported {
+        return true;
+    }
+    let returned = state
+        .leads
+        .get(&lead.name)
+        .filter(|watched| watched.returned);
+    if !idle(lead) {
+        return returned.is_some() || lead.reported_before;
+    }
+    returned.is_some_and(|watched| {
+        watched.compacting
+            || watched
+                .tokens
+                .is_some_and(|tokens| tokens >= state.policy.ask_at)
+    })
+}
+
 async fn sleep_until(wake: Option<Instant>) {
     match wake {
         Some(at) => tokio::time::sleep_until(tokio::time::Instant::from_std(at)).await,
@@ -824,6 +851,8 @@ struct Watched {
     /// What a prompt to it names: a lead's name, or the chief of staff's pane.
     target: String,
     chief: bool,
+    /// Whether it went back to work after its final report.
+    returned: bool,
     /// The session herdr reports.
     session: Option<String>,
     log: Option<PathBuf>,
@@ -846,6 +875,7 @@ impl Watched {
         Watched {
             target: String::new(),
             chief: false,
+            returned: false,
             session: None,
             log,
             tail: None,

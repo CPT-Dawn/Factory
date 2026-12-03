@@ -256,6 +256,9 @@ pub struct Seen {
     pub waiting: bool,
     /// Whether its final report is written.
     pub reported: bool,
+    /// Whether its report was written before its agent's status last changed: a busy lead
+    /// with one was sent back to work after it finished.
+    pub reported_before: bool,
     pub cwd: Option<String>,
     pub session: Option<AgentSession>,
     /// When its agent's status last changed, as the daemon heard it.
@@ -436,6 +439,7 @@ impl<H: HerdrApi> Leads<H> {
                 agent: lead.agent,
                 waiting: inner.waits.waiting_on(&chief.registered.pane).is_some(),
                 reported: false,
+                reported_before: false,
                 cwd: lead.cwd.clone(),
                 session: lead.session.clone(),
                 since: lead.since,
@@ -451,6 +455,10 @@ impl<H: HerdrApi> Leads<H> {
                 agent: lead.agent,
                 waiting: inner.waits.waiting_on(&lead.pane).is_some(),
                 reported: lead.report.as_ref().is_some_and(|path| path.is_file()),
+                reported_before: lead
+                    .report
+                    .as_deref()
+                    .is_some_and(|path| written_before(path, lead.since)),
                 cwd: lead.cwd.clone(),
                 session: lead.session.clone(),
                 since: lead.since,
@@ -1769,6 +1777,19 @@ fn no_lead(name: &str) -> Failure {
     Failure::precondition(format!(
         "herdr has no lead named {name}; see factory lead list"
     ))
+}
+
+/// Whether the file at `path` was last written before `since`; false when it can't be read.
+fn written_before(path: &Path, since: Instant) -> bool {
+    let Ok(modified) = std::fs::metadata(path).and_then(|meta| meta.modified()) else {
+        return false;
+    };
+    let age = std::time::SystemTime::now()
+        .duration_since(modified)
+        .unwrap_or_default();
+    Instant::now()
+        .checked_sub(age)
+        .is_some_and(|written| written < since)
 }
 
 fn state_of(inner: &Inner, lead: &Lead) -> LeadState {
