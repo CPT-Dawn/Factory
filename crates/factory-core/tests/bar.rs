@@ -143,6 +143,7 @@ fn busy_lab() -> Lab {
         max_emulators: 2,
         mem_available_mb: 8192,
         mem_after_ci_mb: None,
+        room: None,
         error: None,
         usb_error: None,
     }

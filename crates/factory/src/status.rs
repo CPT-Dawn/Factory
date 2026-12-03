@@ -35,6 +35,7 @@ pub fn run() -> Result<Done, Failure> {
         .collect();
     let claude_hold_at = config::claude_hold_at(&paths)?;
     let codex = config::codex_params(&paths)?;
+    let kvm_floor_mb = config::kvm_floor_mb(&paths)?;
     let status: Status = client::call(
         &paths,
         STATUS,
@@ -42,6 +43,7 @@ pub fn run() -> Result<Done, Failure> {
             backends,
             claude_hold_at,
             codex,
+            kvm_floor_mb,
         },
     )?;
     let mut rows = status::screen(&status).into_iter();
@@ -64,10 +66,14 @@ pub async fn gather(
     fleet: &Fleet,
 ) -> Result<Status, Failure> {
     let now = crate::clock::now();
-    let lab = lab
+    let mut lab = lab
         .overview()
         .await
         .map_err(|e| Failure::precondition(e.message))?;
+    let ci = fleet.snapshot();
+    lab.room = lab
+        .room
+        .map(|room| room.with_kvm(params.kvm_floor_mb, ci.kvm_jobs()));
     // Both looks wait at once, so their patience together stays under the client's.
     let (codex, agy) = tokio::join!(quotas.codex(&params.codex), quotas.agy(AGY_GLANCE));
     Ok(Status {
@@ -79,7 +85,7 @@ pub async fn gather(
         agy,
         waits: leads.registered(),
         leads: leads_seen(leads, steward),
-        ci: fleet.snapshot(),
+        ci,
     })
 }
 

@@ -2,6 +2,8 @@
 //! ticket names (three slots, three backends, five leads) fits one terminal screen.
 
 use factory_core::fleet::Ci;
+use factory_core::lab::memory::Memory;
+use factory_core::lab::room::Room;
 use factory_core::status::{
     Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Lab, Lead, Leads, Lease, Queued, QuotaState,
     ROWS, Reservation, Slot, Status, Subagent, Wait, screen,
@@ -163,6 +165,38 @@ fn the_lab_says_what_is_free_after_ci_and_which_free_stack_devlab_owns() {
             "  demo/0 free",
             "  demo/1 free, last demo-c, stack devlab's",
         ]
+    );
+}
+
+#[test]
+fn the_lab_says_what_a_lead_may_use_once_the_daemon_counts_the_room() {
+    let mut status = idle();
+    let room = Room::new(
+        Memory {
+            available_mb: 20 * 1024,
+            ci_headroom_mb: Some(2 * 1024),
+        },
+        1024,
+        2,
+    );
+    status.lab = Lab {
+        mem_after_ci_mb: Some(18 * 1024),
+        room: Some(room),
+        ..Lab::default()
+    };
+    assert_eq!(rows(&status)[1], "lab: idle, 16.0 GB free for a lead");
+
+    // 2026-12-02: a kvm job queued with the kvm runners' floor out of reach.
+    status.lab.room = Some(room.with_kvm(9728, 1));
+    status.lab.slots = vec![slot(0, Some(1), None)];
+    assert_eq!(
+        rows(&status)[1],
+        "lab: 0 leased, 0 free, 0 queued, 6.5 GB free for a lead"
+    );
+    status.lab.room = Some(room.with_kvm(20 * 1024, 1));
+    assert_eq!(
+        rows(&status)[1],
+        "lab: 0 leased, 0 free, 0 queued, -4.0 GB free for a lead"
     );
 }
 

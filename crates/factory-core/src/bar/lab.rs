@@ -93,6 +93,10 @@ pub struct Lab {
     /// daemon from before it was counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_after_ci_mb: Option<i64>,
+    /// What one more lead may use, part by part (#166); none from a daemon from before it was
+    /// counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::lab::room::Room>,
     /// Why the lab couldn't be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
@@ -344,10 +348,12 @@ pub fn section(lab: &Lab) -> Section {
         } else {
             text("queue", format!("{} waiting", lab.queue), Tone::Busy)
         });
-        let free = lab.mem_after_ci_mb.map_or_else(
-            || format!("{} GB free", crate::lab::memory::gb(lab.mem_available_mb)),
-            |mb| format!("{} GB free after CI", crate::lab::memory::gb(mb)),
-        );
+        let gb = crate::lab::memory::gb;
+        let free = match (lab.room, lab.mem_after_ci_mb) {
+            (Some(room), _) => format!("{} GB free for a lead", gb(room.free_mb)),
+            (None, Some(mb)) => format!("{} GB free after CI", gb(mb)),
+            (None, None) => format!("{} GB free", gb(lab.mem_available_mb)),
+        };
         rows.push(text(
             "room",
             format!(

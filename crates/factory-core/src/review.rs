@@ -99,6 +99,12 @@ impl<'a> Place<'a> {
     }
 }
 
+/// Whether a label is a spec's own review (`spec-*`), which runs on a spec branch holding
+/// every ticket's reviewed work.
+pub fn is_spec(label: &str) -> bool {
+    label.starts_with("spec-")
+}
+
 /// What the caller asked of a review besides its label.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Asked<'a> {
@@ -211,7 +217,8 @@ impl History<'_> {
 /// Holds a review to what the ledger says: past round `CAP` only for a prefix escalated, by
 /// the lead's `escalation` event or by this review's `--escalation`, and a new round 1 or a
 /// standalone review never on work a prefix reviewed to its cap, unless it is a follow-up
-/// issue's. `same` says whether a past review's head is this review's work; when it cannot
+/// issue's. A spec review's round (`is_spec`) is held only by its own prefix's cap: its branch
+/// holds every ticket's reviewed work by design; a standalone review named `spec-*` is not. `same` says whether a past review's head is this review's work; when it cannot
 /// tell (git failed), the fresh review is refused, never let through.
 ///
 /// `Ok(Some(prefix))` is an `--escalation` round past `CAP` of a prefix the ledger has no
@@ -252,7 +259,10 @@ pub fn hold<'l>(
         let Some(prefix) = Place::of(past.label).prefix() else {
             continue;
         };
-        if !history.capped(prefix) {
+        // A spec's round runs on every ticket's reviewed work; a standalone review is no
+        // spec's round, whatever its label.
+        let other_spec = is_spec(label) && place.prefix().is_some_and(|own| own != prefix);
+        if !history.capped(prefix) || other_spec {
             continue;
         }
         let spent = same(past).map_err(|e| {
@@ -1489,6 +1499,54 @@ mod tests {
             ..Asked::default()
         };
         assert_eq!(hold("t9-r1", &follow_up, &history, same("bbbb")), Ok(None));
+    }
+
+    #[test]
+    fn a_spec_review_is_held_only_by_its_own_rounds_cap() {
+        let history = History {
+            repo: "repo",
+            reviews: vec![
+                past("t1-r1", "aaaa"),
+                past("t1-r2", "bbbb"),
+                past("spec-x-r1", "cccc"),
+                past("spec-x-r2", "dddd"),
+            ],
+            escalated: vec![],
+        };
+        let same = |head: &'static str| move |past: &Past<'_>| Ok(past.head == head);
+        // A spec branch holds every ticket's reviewed work: t1's cap does not hold it.
+        assert_eq!(
+            hold("spec-y-r1", &Asked::default(), &history, same("bbbb")),
+            Ok(None)
+        );
+        assert_eq!(
+            hold("spec-y-r2", &Asked::default(), &history, same("bbbb")),
+            Ok(None)
+        );
+        // Nor does another spec's.
+        assert_eq!(
+            hold("spec-y-r1", &Asked::default(), &history, same("dddd")),
+            Ok(None)
+        );
+        // Its own rounds do.
+        assert_eq!(
+            hold("spec-x-r1", &Asked::default(), &history, same("dddd")),
+            Err("spec-x-r1: dddd was reviewed as spec-x-r2, and spec-x has used its review cap: file a follow-up issue for what is still open and review its work with --follow-up #<issue>".to_owned())
+        );
+        // A ticket's prefix keeps today's rule, on a spec's capped work too.
+        assert!(hold("t2-r1", &Asked::default(), &history, same("bbbb")).is_err());
+        assert!(hold("t2-r1", &Asked::default(), &history, same("dddd")).is_err());
+        // A standalone review named spec-* is no spec's round: every capped prefix holds it.
+        let standalone = Asked {
+            standalone: true,
+            ..Asked::default()
+        };
+        for head in ["bbbb", "dddd"] {
+            assert!(
+                hold("spec-check", &standalone, &history, same(head)).is_err(),
+                "spec-check on {head}"
+            );
+        }
     }
 
     #[test]

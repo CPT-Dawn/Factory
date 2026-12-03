@@ -169,6 +169,7 @@ impl Store {
                  queued_ms INTEGER,
                  started_ms INTEGER,
                  finished_ms INTEGER,
+                 labels TEXT,
                  PRIMARY KEY (repo, id)
              );
              CREATE TABLE IF NOT EXISTS ci_pull (
@@ -207,6 +208,7 @@ impl Store {
             .map_err(cannot)?;
         add_codex_asked_column(&migration).map_err(cannot)?;
         add_main_unfinished_column(&migration).map_err(cannot)?;
+        add_job_labels_column(&migration).map_err(cannot)?;
         add_lead_column(&migration, "checkout", "TEXT").map_err(cannot)?;
         add_lead_column(&migration, "closing", "TEXT").map_err(cannot)?;
         add_monitor_chief_column(&migration).map_err(cannot)?;
@@ -606,12 +608,12 @@ impl Store {
         for job in read {
             tx.execute(
                 "INSERT INTO ci_job (repo, id, run_id, name, status, conclusion, runner,
-                     queued_ms, started_ms, finished_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                     queued_ms, started_ms, finished_ms, labels)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                  ON CONFLICT (repo, id) DO UPDATE SET run_id = ?3, name = ?4, status = ?5,
                      conclusion = ?6, runner = COALESCE(?7, runner),
                      queued_ms = COALESCE(?8, queued_ms), started_ms = COALESCE(?9, started_ms),
-                     finished_ms = COALESCE(?10, finished_ms)",
+                     finished_ms = COALESCE(?10, finished_ms), labels = ?11",
                 params![
                     ci.repo,
                     sql(job.id),
@@ -623,6 +625,7 @@ impl Store {
                     job.queued,
                     job.started,
                     job.finished,
+                    serde_json::to_string(&job.labels).ok(),
                 ],
             )?;
         }
@@ -733,7 +736,7 @@ impl Store {
     fn ci_jobs(&self, repo: &str, filter: &str, limit: u32) -> rusqlite::Result<Vec<Job>> {
         let mut jobs = self.db.prepare(&format!(
             "SELECT id, run_id, name, status, conclusion, runner, queued_ms, started_ms,
-                 finished_ms
+                 finished_ms, labels
              FROM ci_job WHERE repo = ?1 AND {filter} LIMIT ?2"
         ))?;
         jobs.query_map(params![repo, limit], |row| {
@@ -747,6 +750,10 @@ impl Store {
                 queued: row.get(6)?,
                 started: row.get(7)?,
                 finished: row.get(8)?,
+                labels: row
+                    .get::<_, Option<String>>(9)?
+                    .and_then(|labels| serde_json::from_str(&labels).ok())
+                    .unwrap_or_default(),
             })
         })?
         .collect()
@@ -848,6 +855,20 @@ fn add_main_unfinished_column(db: &Connection) -> rusqlite::Result<()> {
     )?;
     if !present {
         db.execute_batch("ALTER TABLE ci_main ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    Ok(())
+}
+
+/// `ci_job.labels`, on a table an earlier build made without it (at this same schema): a job
+/// kept without them asks for no label until the next read of it (#166).
+fn add_job_labels_column(db: &Connection) -> rusqlite::Result<()> {
+    let present: bool = db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info('ci_job') WHERE name = 'labels'",
+        [],
+        |row| row.get(0),
+    )?;
+    if !present {
+        db.execute_batch("ALTER TABLE ci_job ADD COLUMN labels TEXT;")?;
     }
     Ok(())
 }

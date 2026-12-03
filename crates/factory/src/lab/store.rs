@@ -69,7 +69,9 @@ CREATE TABLE IF NOT EXISTS waiters (
   client_pid INTEGER,
   client_start TEXT,
   granted INTEGER,
-  previous TEXT
+  previous TEXT,
+  reservation INTEGER,
+  reserve_slots INTEGER
 );
 CREATE TABLE IF NOT EXISTS lease_devices (
   serial TEXT PRIMARY KEY,
@@ -153,6 +155,12 @@ impl Store {
         conn.execute_batch(events::SCHEMA)?;
         if version < 3 && !has_column(&conn, "slots", "stack_id")? {
             conn.execute_batch("ALTER TABLE slots ADD COLUMN stack_id TEXT")?;
+        }
+        // A waiter queued before these were kept names no reservation, and asks for one slot.
+        for column in ["reservation", "reserve_slots"] {
+            if !has_column(&conn, "waiters", column)? {
+                conn.execute_batch(&format!("ALTER TABLE waiters ADD COLUMN {column} INTEGER"))?;
+            }
         }
         if version < VERSION {
             conn.pragma_update(None, "user_version", VERSION)?;
@@ -459,6 +467,8 @@ fn waiter_row(row: &Row<'_>) -> rusqlite::Result<Waiter> {
         deadline_ms: row.get("deadline_ms")?,
         client_pid: row.get("client_pid")?,
         client_start: row.get("client_start")?,
+        reservation: row.get("reservation")?,
+        reserve_slots: row.get("reserve_slots")?,
     })
 }
 
@@ -494,7 +504,7 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
             .optional()?,
         (None, None) => None,
     };
-    let Some((waiter, granted, previous)) =
+    let Some((mut waiter, granted, previous)) =
         found.filter(|(w, _, _)| w.owner == p.owner.key() && w.worktree == p.worktree)
     else {
         return Ok(None);
@@ -519,6 +529,15 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
         },
         None => None,
     };
+    // A request queued before the store kept its reservation (#166) names it again as it comes
+    // back: the room then counts the slot it takes as the reservation's, not as a new one.
+    if waiter.reservation.is_none() && p.reservation.is_some() {
+        c.execute(
+            "UPDATE waiters SET reservation = ?2 WHERE id = ?1",
+            params![waiter.id, p.reservation],
+        )?;
+        waiter.reservation = p.reservation;
+    }
     Ok(Some(Place { waiter, granted }))
 }
 
@@ -704,8 +723,8 @@ pub fn touch(c: &Connection, id: i64, now: i64) -> rusqlite::Result<()> {
 pub fn insert_waiter(c: &Connection, w: &Waiter) -> rusqlite::Result<i64> {
     c.execute(
         "INSERT INTO waiters (created, label, owner, owner_label, worktree, lease, project, slot_cap,
-           max_slots, deadline_ms, client_pid, client_start)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+           max_slots, deadline_ms, client_pid, client_start, reservation, reserve_slots)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             w.created,
             w.label,
@@ -718,7 +737,9 @@ pub fn insert_waiter(c: &Connection, w: &Waiter) -> rusqlite::Result<i64> {
             w.max_slots,
             w.deadline_ms,
             w.client_pid,
-            w.client_start
+            w.client_start,
+            w.reservation,
+            w.reserve_slots
         ],
     )?;
     Ok(c.last_insert_rowid())

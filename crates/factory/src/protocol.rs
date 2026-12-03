@@ -162,6 +162,9 @@ pub struct StatusParams {
     /// The config's say on Codex: its hold mark, and how long its app-server may take.
     #[serde(default)]
     pub codex: CodexParams,
+    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB.
+    #[serde(default)]
+    pub kvm_floor_mb: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -187,6 +190,9 @@ pub struct BarParams {
     /// The config's mark for holding a quota group of agy's, in percent of either window.
     #[serde(default = "agy_hold_at_default")]
     pub agy_hold_at: f64,
+    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB.
+    #[serde(default)]
+    pub kvm_floor_mb: i64,
 }
 
 fn hold_at_default() -> f64 {

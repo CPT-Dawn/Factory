@@ -25,6 +25,7 @@ pub mod memory;
 pub mod queue;
 pub mod ready;
 pub mod reserve;
+pub mod room;
 pub mod run;
 pub mod slots;
 pub mod sweep;

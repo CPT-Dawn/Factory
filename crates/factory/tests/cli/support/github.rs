@@ -55,6 +55,8 @@ pub struct Job<'a> {
     pub started: Option<&'a str>,
     pub completed: Option<&'a str>,
     pub runner: Option<&'a str>,
+    /// The labels its `runs-on` asks a runner for.
+    pub labels: &'a [&'a str],
 }
 
 /// A check run: `(id, name, status, conclusion, app)`.
@@ -182,6 +184,7 @@ impl FakeGitHub {
                     "started_at": job.started,
                     "completed_at": job.completed,
                     "runner_name": job.runner,
+                    "labels": job.labels,
                     "html_url": format!("https://github.com/acme/shop/actions/runs/{run}/job/{}", job.id),
                 })
             })

@@ -1374,6 +1374,21 @@ fn a_new_round_1_on_work_a_prefix_reviewed_to_its_cap_needs_a_follow_up_issue() 
 }
 
 #[test]
+fn a_spec_review_runs_on_work_a_ticket_reviewed_to_its_cap() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    rounds(&sandbox, &repo, FINDINGS_REPORT, &[&["t1-r1"], &["t1-r2"]]);
+
+    let spec = sandbox.factory_in(&repo, &["review", "main", "spec-x-r1", "none"]);
+
+    assert_eq!(spec.code, 10, "{spec:?}");
+    assert!(sandbox.reviews().join("spec-x-r1.bundle.md").exists());
+    // A ticket's new round 1 on the same work is still held to t1's cap.
+    let ticket = sandbox.factory_in(&repo, &["review", "main", "t1fix-r1", "none"]);
+    assert_eq!(ticket.code, 2, "{ticket:?}");
+}
+
+#[test]
 fn a_standalone_review_of_a_capped_prefixs_fix_is_refused_naming_its_escalation() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
