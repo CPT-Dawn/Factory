@@ -154,7 +154,52 @@ fn an_empty_configured_setup_leaves_even_a_bun_worktree_alone() {
 
     assert_eq!(out.code, 0, "{out:?}");
     assert!(out.stdout.contains("nothing to set up"), "{out:?}");
+    assert!(
+        out.stdout.contains("[lead.setup] disables setup for repo"),
+        "{out:?}"
+    );
+    assert!(!out.stdout.contains("no bun.lock"), "{out:?}");
     assert!(sandbox.calls("bun").is_empty());
+}
+
+/// The output contract's longest default line, as factory's `output::LINE_LIMIT` sets it.
+const LINE_LIMIT: usize = 200;
+
+#[test]
+fn a_long_configured_setup_keeps_the_line_short_and_its_log_whole() {
+    let long = format!("# {}", "x".repeat(300));
+    for (command, code) in [(format!("true {long}"), 0), (format!("false {long}"), 10)] {
+        let sandbox = Sandbox::new();
+        let worktree = ticket_worktree(&sandbox, false);
+        configure(&sandbox, &format!("[lead.setup]\nrepo = \"{command}\"\n"));
+
+        let out = sandbox.factory(&["worktree", "setup", worktree.to_str().expect("UTF-8")]);
+
+        assert_eq!(out.code, code, "{out:?}");
+        let line = out.stdout.trim_end();
+        assert_eq!(out.stdout.lines().count(), 1, "{out:?}");
+        assert!(line.chars().count() <= LINE_LIMIT, "{line}");
+        let log = setup_log(&sandbox).display().to_string();
+        assert!(line.contains(&log), "the log is named whole: {line}");
+        let head: String = command.chars().take(20).collect();
+        assert!(
+            line.contains(&format!("`{head}")),
+            "the command's start shows: {line}"
+        );
+
+        let out = sandbox.factory(&[
+            "worktree",
+            "setup",
+            worktree.to_str().expect("UTF-8"),
+            "--json",
+        ]);
+        let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+        assert_eq!(
+            said["setup"]["command"],
+            command.as_str(),
+            "the JSON keeps it whole"
+        );
+    }
 }
 
 #[test]

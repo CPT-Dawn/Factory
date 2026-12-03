@@ -13,7 +13,7 @@ use factory_core::lead::{self, SETUP_TIMEOUT};
 use serde_json::json;
 
 use crate::config;
-use crate::output::{Done, Failure};
+use crate::output::{Done, Failure, LINE_LIMIT};
 use crate::paths::Paths;
 use crate::protocol::SetupReport;
 
@@ -41,31 +41,52 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
     let shown = worktree.display();
     let body = json!({"worktree": shown.to_string(), "repo": repo, "setup": report});
     let Some(report) = report else {
+        let why = if configured.is_some() {
+            format!("[lead.setup] disables setup for {repo}")
+        } else {
+            format!("no [lead.setup] for {repo}, no bun.lock")
+        };
         return Ok(Done::new(
-            format!("{shown}: nothing to set up (no [lead.setup] for {repo}, no bun.lock)"),
+            format!("{shown}: nothing to set up ({why})"),
             body,
         ));
     };
-    let mut done = match &report.reason {
-        None => Done::new(
-            format!("{shown}: `{}` ok; log {}", report.command, report.log),
-            body,
+    let line = |command: &str| match &report.reason {
+        None => format!("{shown}: `{command}` ok; log {}", report.log),
+        Some(reason) => format!(
+            "{shown}: setup `{command}` failed ({reason}); read {}, mend it, rerun",
+            report.log
         ),
-        Some(reason) => Done {
-            exit: Exit::NeedsAttention,
-            ..Done::new(
-                format!(
-                    "{shown}: setup `{}` failed ({reason}); read {}, mend it and run factory \
-                     worktree setup again",
-                    report.command, report.log
-                ),
-                body,
-            )
-        },
     };
+    let mut done = Done::new(fitted(&report.command, line), body);
+    if report.reason.is_some() {
+        done.exit = Exit::NeedsAttention;
+    }
     // The line's point is the log it names; a cut would lose it.
     done.whole = true;
     Ok(done)
+}
+
+/// The fewest characters of a setup command a line shows, however long the rest of it runs.
+const COMMAND_FLOOR: usize = 24;
+
+/// The line `line` makes of `command`, the command cut short (ending in `…`) so the line fits
+/// [`LINE_LIMIT`]: the line is kept whole for the log it names, so the command gives way.
+fn fitted(command: &str, line: impl Fn(&str) -> String) -> String {
+    let command = command.trim().replace('\n', " ");
+    let whole = line(&command);
+    let over = whole.chars().count().saturating_sub(LINE_LIMIT);
+    if over == 0 {
+        return whole;
+    }
+    let length = command.chars().count();
+    let room = length.saturating_sub(over + 1).max(COMMAND_FLOOR);
+    if room >= length {
+        return whole;
+    }
+    let mut cut: String = command.chars().take(room).collect();
+    cut.push('…');
+    line(&cut)
 }
 
 /// What `factory worktree setup` names its log in the worktree's git dir.
