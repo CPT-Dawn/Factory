@@ -12,7 +12,7 @@ use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::Instant;
 
@@ -142,7 +142,14 @@ impl FakeHerdr {
     /// Sends one request on the socket as any client of it does, and returns the answer,
     /// failing the test when it takes longer than [`DEADLINE`] to send or answer.
     fn ask(&self, method: &str, params: &Value) -> Value {
-        let mut stream = UnixStream::connect(&self.socket).expect("connect to the fake herdr");
+        // A Unix socket's connect has no timeout of its own: it waits in a thread of its own.
+        let (connected, connection) = mpsc::channel();
+        let socket = self.socket.clone();
+        thread::spawn(move || connected.send(UnixStream::connect(socket)));
+        let mut stream = connection
+            .recv_timeout(DEADLINE)
+            .unwrap_or_else(|_| panic!("no connection to the fake herdr within {DEADLINE:?}"))
+            .expect("connect to the fake herdr");
         stream
             .set_read_timeout(Some(DEADLINE))
             .and_then(|()| stream.set_write_timeout(Some(DEADLINE)))
