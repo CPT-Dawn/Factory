@@ -145,6 +145,7 @@ fn a_dollar_inside_a_quoted_grep_pattern_is_denied() {
     assert_denied_with(&calls, ANCHOR_FIX);
     let reason = denied(&bash("rg 'foo$'")).unwrap();
     assert!(reason.contains("rg -e"), "{reason}");
+    assert!(reason.contains("grep -vxF ${path}"), "{reason}");
 }
 
 #[test]

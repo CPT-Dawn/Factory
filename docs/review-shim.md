@@ -39,7 +39,7 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   review with no event and no `--escalation`, are refused.
 - A new round 1, or a standalone review, of work a prefix has reviewed to its cap (its round 2 with no
   escalation, its round 4, or its light review) is refused, with a line saying to file a follow-up issue for
-  what is still open. The same work is the same head, or the same tree reviewed from the same base commit,
+  what is still open; a spec review (`spec-*`) is held only by its own prefix's cap. The same work is the same head, or the same tree reviewed from the same base commit,
   however spelled (an empty commit on top), or the same patch rebased onto another base. A git lookup that fails
   refuses the review with exit 3. `--follow-up <issue>` names that new issue, which gh must be able
   to view and whose URL must not be the spec's, nor the issue the capped prefix reviewed (its `spec_issue` or

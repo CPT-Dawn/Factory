@@ -183,7 +183,7 @@ fn rm_targets(args: &[String]) -> impl Iterator<Item = usize> + '_ {
 const OBJECT: &str = "A JS object was interpolated into the command; pass a string or array.";
 
 /// The refusal for a grep pattern whose `$` sits inside shell quotes.
-const QUOTED_ANCHOR: &str = "A $ inside a quoted grep or rg pattern stops on an approval dialog nobody answers: use rg -F 'text' for a fixed string, or rg -e foo$ with the anchor outside shell quoting.";
+const QUOTED_ANCHOR: &str = "A $ in a quoted grep/rg pattern stops on an approval dialog: use rg -F 'text' or rg -e foo$ unquoted. A ${} value is always quoted: use fixed text, whole line -x (grep -vxF ${path}).";
 
 /// How a grep reads its options' values.
 struct Grammar {
