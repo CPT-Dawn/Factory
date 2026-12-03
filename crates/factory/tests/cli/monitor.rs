@@ -492,28 +492,52 @@ fn a_finished_lead_sent_back_to_work_is_watched_asked_and_compacted() {
     configure(&sandbox, "[monitor]\nask = 300000\ngrace = \"1s\"\n");
     let herdr = FakeHerdr::start(&sandbox);
     let log = lead(&sandbox, &herdr, 1, "cart", "idle");
-    append(&log, &[usage(312_000, false)]);
+    append(&log, &[usage(250_000, false)]);
     report(&sandbox, "cart");
     let other = lead(&sandbox, &herdr, 2, "shoe", "working");
     append(&other, &[usage(90_000, false)]);
     start(&sandbox);
     herdr.await_watch("w1:p1");
-
     let shown = await_status(&sandbox, "the working lead", |s| {
         s["leads"][0]["tokens"] == 90_000
     });
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-shoe", "{shown}");
-    assert!(herdr.prompts().is_empty(), "{:?}", herdr.prompts());
 
+    // The chief of staff prompts it through herdr, which reports it working.
     herdr.status("w1:p1", "working");
-    let shown = await_status(&sandbox, "the finished lead back at work", |s| {
-        s["leads"][0]["lead"] == "lead-cart"
+    await_status(&sandbox, "the finished lead back at work", |s| {
+        s["leads"][0]["lead"] == "lead-cart" && s["leads"][0]["tokens"] == 250_000
     });
-    assert_eq!(shown["leads"][0]["tokens"], 312_000, "{shown}");
+    append(&log, &[usage(312_000, false)]);
+    await_status(&sandbox, "the lead over the threshold", |s| {
+        s["leads"][0]["tokens"] == 312_000
+    });
     assert!(herdr.prompts().is_empty(), "{:?}", herdr.prompts());
 
     herdr.status("w1:p1", "idle");
+    let prompts = herdr.await_prompts(3);
+    let targets: Vec<&str> = prompts.iter().map(|(target, _)| target.as_str()).collect();
+    assert_eq!(targets, ["lead-cart"; 3], "{prompts:?}");
+    assert!(prompts[0].1.contains("312k"), "{prompts:?}");
+    assert!(prompts[1].1.starts_with("/compact Keep: "), "{prompts:?}");
+}
+
+#[test]
+fn a_finished_lead_back_at_work_between_two_looks_is_still_asked_once_idle() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\nask = 300000\ngrace = \"1s\"\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let log = lead(&sandbox, &herdr, 1, "cart", "idle");
+    append(&log, &[usage(250_000, false)]);
+    report(&sandbox, "cart");
+    start(&sandbox);
+    herdr.await_watch("w1:p1");
+
+    herdr.status("w1:p1", "working");
+    append(&log, &[usage(312_000, false)]);
+    herdr.status("w1:p1", "idle");
+
     let prompts = herdr.await_prompts(3);
     let targets: Vec<&str> = prompts.iter().map(|(target, _)| target.as_str()).collect();
     assert_eq!(targets, ["lead-cart"; 3], "{prompts:?}");
@@ -529,7 +553,7 @@ fn a_lead_that_writes_its_report_while_working_is_not_asked_once_idle() {
     let log = lead(&sandbox, &herdr, 1, "cart", "working");
     append(&log, &[usage(312_000, false)]);
     let other = lead(&sandbox, &herdr, 2, "shoe", "working");
-    append(&other, &[usage(90_000, false)]);
+    append(&other, &[usage(305_000, false)]);
     start(&sandbox);
     herdr.await_watch("w1:p1");
     await_status(&sandbox, "both leads", |s| {
@@ -537,18 +561,26 @@ fn a_lead_that_writes_its_report_while_working_is_not_asked_once_idle() {
     });
 
     report(&sandbox, "cart");
-    herdr.status("w2:p1", "idle");
+    herdr.status("w2:p1", "blocked");
     await_status(&sandbox, "the finished lead dropped", |s| {
         s["leads"].as_array().is_some_and(|leads| leads.len() == 1)
     });
     herdr.status("w1:p1", "idle");
-    herdr.status("w2:p1", "working");
-    let shown = await_status(&sandbox, "the other lead at work again", |s| {
-        s["leads"].as_array().is_some_and(|leads| leads.len() == 1)
-    });
-    assert_eq!(shown["leads"][0]["lead"], "lead-shoe", "{shown}");
-    std::thread::sleep(Duration::from_millis(1500));
-    assert!(herdr.prompts().is_empty(), "{:?}", herdr.prompts());
+    // Herdr's events come in order: once the other lead is asked, the finished one was idle.
+    herdr.status("w2:p1", "idle");
+
+    let prompts = herdr.await_prompts(1);
+    assert_eq!(prompts[0].0, "lead-shoe", "{prompts:?}");
+    let shown = status(&sandbox);
+    assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
+    assert!(
+        herdr
+            .prompts()
+            .iter()
+            .all(|(target, _)| target == "lead-shoe"),
+        "{:?}",
+        herdr.prompts()
+    );
 }
 
 /// A herdr with the chief of staff, an unnamed agent, in pane `w9:p1`, its session `c1` run in

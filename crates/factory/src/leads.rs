@@ -240,6 +240,8 @@ struct Lead {
     session: Option<AgentSession>,
     /// When its agent's status last changed, as the daemon heard it.
     since: Instant,
+    /// When its agent last turned busy, as the daemon heard it; none before it has.
+    busy_at: Option<Instant>,
 }
 
 /// A lead as the context steward sees it.
@@ -256,9 +258,9 @@ pub struct Seen {
     pub waiting: bool,
     /// Whether its final report is written.
     pub reported: bool,
-    /// Whether its report was written before its agent's status last changed: a busy lead
-    /// with one was sent back to work after it finished.
-    pub reported_before: bool,
+    /// Whether it turned busy after its final report was written: a finished lead sent back
+    /// to work, even if it went idle again since.
+    pub back: bool,
     pub cwd: Option<String>,
     pub session: Option<AgentSession>,
     /// When its agent's status last changed, as the daemon heard it.
@@ -439,7 +441,7 @@ impl<H: HerdrApi> Leads<H> {
                 agent: lead.agent,
                 waiting: inner.waits.waiting_on(&chief.registered.pane).is_some(),
                 reported: false,
-                reported_before: false,
+                back: false,
                 cwd: lead.cwd.clone(),
                 session: lead.session.clone(),
                 since: lead.since,
@@ -455,10 +457,11 @@ impl<H: HerdrApi> Leads<H> {
                 agent: lead.agent,
                 waiting: inner.waits.waiting_on(&lead.pane).is_some(),
                 reported: lead.report.as_ref().is_some_and(|path| path.is_file()),
-                reported_before: lead
+                back: lead
                     .report
                     .as_deref()
-                    .is_some_and(|path| written_before(path, lead.since)),
+                    .zip(lead.busy_at)
+                    .is_some_and(|(path, busy_at)| written_before(path, busy_at)),
                 cwd: lead.cwd.clone(),
                 session: lead.session.clone(),
                 since: lead.since,
@@ -1431,7 +1434,8 @@ impl<H: HerdrApi> Leads<H> {
             let report = repos
                 .get(&agent.workspace_id)
                 .map(|repo| self.paths.lead_report(repo, lead::slug(&name)));
-            let (status, since) = reconcile(inner.leads.get(&name), &agent, &inner.watched);
+            let (status, since, busy_at) =
+                reconcile(inner.leads.get(&name), &agent, &inner.watched);
             seen.insert(name.clone());
             inner.leads.insert(
                 name,
@@ -1442,6 +1446,7 @@ impl<H: HerdrApi> Leads<H> {
                     cwd: agent.cwd,
                     session: agent.agent_session,
                     since,
+                    busy_at,
                 },
             );
         }
@@ -1501,8 +1506,10 @@ impl<H: HerdrApi> Leads<H> {
             let leads = inner.leads.values_mut().chain(chief);
             for lead in leads.filter(|lead| lead.pane == pane) {
                 if lead.agent != agent {
+                    let now = Instant::now();
+                    lead.busy_at = turned_busy(lead.agent, agent, now, lead.busy_at);
                     lead.agent = agent;
-                    lead.since = Instant::now();
+                    lead.since = now;
                 }
             }
         }
@@ -1722,7 +1729,7 @@ fn take_in_chief(inner: &mut Inner, agent: Agent) {
     let Some(chief) = inner.chief.as_mut() else {
         return;
     };
-    let (status, since) = reconcile(chief.lead.as_ref(), &agent, &inner.watched);
+    let (status, since, busy_at) = reconcile(chief.lead.as_ref(), &agent, &inner.watched);
     chief.lead = Some(Lead {
         pane: agent.pane_id,
         report: None,
@@ -1730,16 +1737,18 @@ fn take_in_chief(inner: &mut Inner, agent: Agent) {
         cwd: agent.cwd,
         session: agent.agent_session,
         since,
+        busy_at,
     });
 }
 
-/// The status and its start for a listed agent that was `old`: a pane the live subscription
-/// watches keeps the status its events gave it, and a status unchanged keeps its start.
+/// The status, its start and when the agent last turned busy for a listed agent that was
+/// `old`: a pane the live subscription watches keeps the status its events gave it, and a
+/// status unchanged keeps its start.
 fn reconcile(
     old: Option<&Lead>,
     agent: &Agent,
     watched: &BTreeSet<String>,
-) -> (Option<AgentStatus>, Instant) {
+) -> (Option<AgentStatus>, Instant, Option<Instant>) {
     let listed = agent
         .agent
         .as_ref()
@@ -1751,7 +1760,31 @@ fn reconcile(
     let since = old
         .filter(|old| old.agent == status)
         .map_or_else(Instant::now, |old| old.since);
-    (status, since)
+    let busy_at = turned_busy(
+        old.and_then(|old| old.agent),
+        status,
+        since,
+        old.and_then(|old| old.busy_at),
+    );
+    (status, since, busy_at)
+}
+
+/// When an agent whose status went from `from` to `to` at `at` last turned busy, given it
+/// last did at `was`: a gone, idle or done agent is not busy.
+fn turned_busy(
+    from: Option<AgentStatus>,
+    to: Option<AgentStatus>,
+    at: Instant,
+    was: Option<Instant>,
+) -> Option<Instant> {
+    let busy = |status: Option<AgentStatus>| {
+        status.is_some_and(|status| !matches!(status, AgentStatus::Idle | AgentStatus::Done))
+    };
+    if busy(to) && !busy(from) {
+        Some(at)
+    } else {
+        was
+    }
 }
 
 /// The last [`SCREEN_LINES`] lines of a pane's text, after dropping the blank rows at its end.
