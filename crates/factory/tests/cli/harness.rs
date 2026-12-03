@@ -8,7 +8,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::world::{World, poll_until};
-use crate::support::{DEADLINE, Sandbox, SetOnDrop, finish, run, spawn, write_executable};
+use rustix::process::Signal;
+
+use crate::support::{
+    DEADLINE, Sandbox, SetOnDrop, finish, kill_group, run, spawn, write_executable,
+};
 
 #[test]
 fn an_unscripted_fake_refuses_and_records_its_call() {
@@ -338,6 +342,55 @@ fn a_stop_is_not_answered_by_a_stream_that_never_showed_the_serial_gone() {
         ),
         "{killed:?}"
     );
+}
+
+/// A stream that showed the serial gone answers the stop, even when the serial is back before
+/// the stop looks again: the removal's frame went out, and a later frame takes nothing back.
+#[test]
+fn a_stop_is_answered_by_a_stream_that_showed_the_serial_gone_and_back_between_two_looks() {
+    let sandbox = Sandbox::new();
+    let world = World::install(&sandbox);
+    let started = run(sandbox.command(
+        "systemd-run",
+        &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
+    ));
+    assert_eq!(started.code, 0, "{started:?}");
+    let stream = world.track_devices_long(&sandbox);
+    assert!(
+        poll_until(|| stream.last_frame().contains("emulator-5580")),
+        "the stream never showed the emulator"
+    );
+    // The stream holds before counting a look that saw the emulator: its next look begins
+    // after the kill's wait does.
+    world
+        .apply("break track-devices poll")
+        .expect("pause the stream before it counts a look");
+    assert!(poll_until(|| stream.paused()), "the stream never paused");
+    let devices = sandbox.path("world/devices");
+    let listed = fs::read_to_string(&devices).expect("read the devices");
+
+    let kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
+    assert!(
+        poll_until(|| world.stop_looks() >= 2),
+        "the kill never waited for the paused stream"
+    );
+    // The kill holds still between two looks while the stream shows the serial gone and back.
+    kill_group(kill.id(), Signal::STOP);
+    world
+        .apply("mend track-devices poll")
+        .expect("let the stream run");
+    stream.thaw();
+    let gone = poll_until(|| !stream.last_frame().contains("emulator-5580"));
+    let staged = sandbox.path("world/devices.back");
+    fs::write(&staged, &listed).expect("stage the old devices");
+    fs::rename(&staged, &devices).expect("put the serial back");
+    let back = poll_until(|| stream.last_frame().contains("emulator-5580"));
+    kill_group(kill.id(), Signal::CONT);
+    let killed = finish(kill);
+
+    assert!(gone, "the stream never showed the serial gone");
+    assert!(back, "the stream never showed the serial back");
+    assert_eq!(killed.code, 0, "{killed:?}");
 }
 
 /// A stop whose wait for the streams runs out fails and leaves the unit running: it never ends
