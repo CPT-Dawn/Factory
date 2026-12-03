@@ -504,7 +504,7 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
             .optional()?,
         (None, None) => None,
     };
-    let Some((waiter, granted, previous)) =
+    let Some((mut waiter, granted, previous)) =
         found.filter(|(w, _, _)| w.owner == p.owner.key() && w.worktree == p.worktree)
     else {
         return Ok(None);
@@ -529,6 +529,15 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
         },
         None => None,
     };
+    // A request queued before the store kept its reservation (#166) names it again as it comes
+    // back: the room then counts the slot it takes as the reservation's, not as a new one.
+    if waiter.reservation.is_none() && p.reservation.is_some() {
+        c.execute(
+            "UPDATE waiters SET reservation = ?2 WHERE id = ?1",
+            params![waiter.id, p.reservation],
+        )?;
+        waiter.reservation = p.reservation;
+    }
     Ok(Some(Place { waiter, granted }))
 }
 

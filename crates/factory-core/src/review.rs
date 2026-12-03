@@ -217,8 +217,8 @@ impl History<'_> {
 /// Holds a review to what the ledger says: past round `CAP` only for a prefix escalated, by
 /// the lead's `escalation` event or by this review's `--escalation`, and a new round 1 or a
 /// standalone review never on work a prefix reviewed to its cap, unless it is a follow-up
-/// issue's. A spec review (`is_spec`) is held only by its own prefix's cap: its branch holds
-/// every ticket's reviewed work by design. `same` says whether a past review's head is this review's work; when it cannot
+/// issue's. A spec review's round (`is_spec`) is held only by its own prefix's cap: its branch
+/// holds every ticket's reviewed work by design; a standalone review named `spec-*` is not. `same` says whether a past review's head is this review's work; when it cannot
 /// tell (git failed), the fresh review is refused, never let through.
 ///
 /// `Ok(Some(prefix))` is an `--escalation` round past `CAP` of a prefix the ledger has no
@@ -259,7 +259,10 @@ pub fn hold<'l>(
         let Some(prefix) = Place::of(past.label).prefix() else {
             continue;
         };
-        if !history.capped(prefix) || (is_spec(label) && place.prefix() != Some(prefix)) {
+        // A spec's round runs on every ticket's reviewed work; a standalone review is no
+        // spec's round, whatever its label.
+        let other_spec = is_spec(label) && place.prefix().is_some_and(|own| own != prefix);
+        if !history.capped(prefix) || other_spec {
             continue;
         }
         let spent = same(past).map_err(|e| {
@@ -1533,6 +1536,17 @@ mod tests {
         // A ticket's prefix keeps today's rule, on a spec's capped work too.
         assert!(hold("t2-r1", &Asked::default(), &history, same("bbbb")).is_err());
         assert!(hold("t2-r1", &Asked::default(), &history, same("dddd")).is_err());
+        // A standalone review named spec-* is no spec's round: every capped prefix holds it.
+        let standalone = Asked {
+            standalone: true,
+            ..Asked::default()
+        };
+        for head in ["bbbb", "dddd"] {
+            assert!(
+                hold("spec-check", &standalone, &history, same(head)).is_err(),
+                "spec-check on {head}"
+            );
+        }
     }
 
     #[test]

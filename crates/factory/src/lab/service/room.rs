@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use factory_core::lab::config::MachineConfig;
 use factory_core::lab::memory::Memory;
+use factory_core::lab::queue::held_by;
 use factory_core::lab::room::{Room, stacks_to_start};
 use rusqlite::Connection;
 
@@ -18,7 +19,7 @@ pub(super) struct Claims {
     /// Each slot leased or reserved, by project and slot, with the worktree that holds it.
     held: BTreeMap<(String, u32), String>,
     /// Each request queued for a project's slots: the worktree that asks, and the slots its grant
-    /// takes beyond those its caller holds or has reserved.
+    /// takes beyond those its caller holds or has reserved, as far as its owner's cap leaves room.
     queued: Vec<(String, u32)>,
 }
 
@@ -36,12 +37,29 @@ pub(super) fn claims(c: &Connection) -> rusqlite::Result<Claims> {
         held.entry((r.project.clone(), r.slot))
             .or_insert_with(|| r.worktree.clone());
     }
+    let holdings: Vec<_> = leases
+        .iter()
+        .map(Lease::holding)
+        .chain(reserved.iter().map(Reservation::holding))
+        .collect();
+    let held_by = held_by(&holdings);
+    // The slots each owner holds in each project, and then those its requests take, oldest first:
+    // the planner grants an owner no more than its cap leaves it (`reserve::plan`), whichever of
+    // its requests it serves.
+    let mut taken: BTreeMap<(String, String), u32> = BTreeMap::new();
     let queued = store::waiters(c)?
         .into_iter()
-        .filter(|w| w.project.is_some())
-        .map(|w| {
-            let slots = new_slots(&w, &leases, &reserved);
-            (w.worktree, slots)
+        .filter_map(|w| {
+            let project = w.project.clone()?;
+            let mut slots = new_slots(&w, &leases, &reserved);
+            if let Some(cap) = w.slot_cap {
+                let had = taken
+                    .entry((w.owner.clone(), project.clone()))
+                    .or_insert_with(|| held_by(&w.owner, &project));
+                slots = slots.min(cap.saturating_sub(*had));
+                *had = had.saturating_add(slots);
+            }
+            Some((w.worktree, slots))
         })
         .collect();
     Ok(Claims { held, queued })
