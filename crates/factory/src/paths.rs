@@ -61,8 +61,10 @@ pub fn proc_dir() -> PathBuf {
 }
 
 /// The tests' fake /proc, `$FACTORY_PROC_DIR`, read only by the test build started by its own
-/// path where cargo built it: a copy installed anywhere else, a symlink to it, or a bare name
-/// found on PATH, with the feature or not, reads /proc.
+/// path where cargo built it: a copy installed anywhere else, a symlink to it, or a build without
+/// the feature, reads /proc. A bare name found on PATH counts as started by its path when PATH
+/// finds the binary in its own cargo target dir: execve gets that very path, so the build honours
+/// the variable, as it does when the tests start it.
 #[cfg(feature = "fake-proc")]
 fn fake_proc_dir() -> Option<PathBuf> {
     // current_exe resolves symlinks, the path execve was given does not: when the two differ, a
