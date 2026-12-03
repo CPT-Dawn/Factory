@@ -67,24 +67,16 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
     Ok(done)
 }
 
-/// The fewest characters of a setup command a line shows, however long the rest of it runs.
-const COMMAND_FLOOR: usize = 24;
-
 /// The line `line` makes of `command`, the command cut short (ending in `…`) so the line fits
-/// [`LINE_LIMIT`]: the line is kept whole for the log it names, so the command gives way.
+/// [`LINE_LIMIT`]: the line is kept whole for the log it names, so the command gives way, down
+/// to `…` alone when the paths leave it no room.
 fn fitted(command: &str, line: impl Fn(&str) -> String) -> String {
     let command = command.trim().replace('\n', " ");
-    let whole = line(&command);
-    let over = whole.chars().count().saturating_sub(LINE_LIMIT);
-    if over == 0 {
-        return whole;
+    let room = LINE_LIMIT.saturating_sub(line("").chars().count());
+    if command.chars().count() <= room {
+        return line(&command);
     }
-    let length = command.chars().count();
-    let room = length.saturating_sub(over + 1).max(COMMAND_FLOOR);
-    if room >= length {
-        return whole;
-    }
-    let mut cut: String = command.chars().take(room).collect();
+    let mut cut: String = command.chars().take(room.saturating_sub(1)).collect();
     cut.push('…');
     line(&cut)
 }

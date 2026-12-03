@@ -203,6 +203,39 @@ fn a_long_configured_setup_keeps_the_line_short_and_its_log_whole() {
 }
 
 #[test]
+fn a_long_configured_setup_gives_way_to_long_paths_however_little_room_they_leave() {
+    let command = format!("true # {}", "x".repeat(300));
+    let failing = format!("false # {}", "x".repeat(300));
+    // Each name's length shows twice on the line, in the worktree and in its log's path: from
+    // plenty of room for the command, down to none.
+    for name_len in [20, 40, 50, 55, 60, 70] {
+        for (command, code) in [(&command, 0), (&failing, 10)] {
+            let sandbox = Sandbox::new();
+            let repo = sandbox.repo();
+            let name = "w".repeat(name_len);
+            let worktree = sandbox.path(&name);
+            let path = worktree.to_str().expect("a UTF-8 path");
+            sandbox.git(&repo, &["worktree", "add", "-q", "-b", "t12", path]);
+            configure(&sandbox, &format!("[lead.setup]\nrepo = \"{command}\"\n"));
+
+            let out = sandbox.factory(&["worktree", "setup", path]);
+
+            assert_eq!(out.code, code, "{out:?}");
+            let line = out.stdout.trim_end();
+            let log = sandbox.path(format!("repo/.git/worktrees/{name}/factory-setup.log"));
+            assert!(line.contains(&log.display().to_string()), "{line}");
+            let shown = line.split('`').nth(1).expect("the command in backticks");
+            let rest = line.chars().count() - shown.chars().count();
+            if rest < LINE_LIMIT {
+                assert!(line.chars().count() <= LINE_LIMIT, "{line}");
+            } else {
+                assert_eq!(shown, "…", "no room for any of the command: {line}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_path_outside_any_repo_is_refused() {
     let sandbox = Sandbox::new();
     let plain = sandbox.path("home");
