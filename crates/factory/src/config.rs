@@ -38,8 +38,9 @@
 //! poll = "30s"             # a duration: 90s, 9m, 2h
 //! repos = ["owner/name"]   # on github.com; read once at start, then every 60s while something needs watching
 //! expected = 7             # self-hosted runners the owner runs across those repos
-//! kvm_floor_mb = 9728      # host MB a kvm runner needs free to take a job: while a job asking
-//!                          # for the `kvm` label waits or runs, a lead may not count on it
+//! kvm_floor_mb = 9728      # host MB a kvm runner needs free to take a job (default 9728; 0 keeps
+//!                          # none): while a job asking for the `kvm` label waits or runs, a lead
+//!                          # may not count on it
 //!
 //! [monitor]
 //! ask = 300000             # context at which an idle lead is asked to stop, then compacted
@@ -129,6 +130,7 @@ use std::time::Duration;
 
 use factory_adapters::reviewer::AgyAuth;
 use factory_core::hook::{Template, Templates};
+use factory_core::lab::room::DEFAULT_KVM_FLOOR_MB;
 use factory_core::quota::WhenBusy;
 use factory_core::steward::Policy;
 use factory_core::tier::Tier;
@@ -320,8 +322,8 @@ struct CiSection {
 }
 
 /// The host memory, in MB, the owner's kvm runners need free before they take a job
-/// (`[ci] kvm_floor_mb`): the room for a lead keeps it while a kvm job waits or runs (#166). 0,
-/// keeping none, without the file or the key.
+/// (`[ci] kvm_floor_mb`): the room for a lead keeps it while a kvm job waits or runs (#166).
+/// [`DEFAULT_KVM_FLOOR_MB`] without the file or the key; 0 keeps none.
 pub fn kvm_floor_mb(paths: &Paths) -> Result<i64, Failure> {
     let (path, file) = load_config(paths)?;
     match file.ci.kvm_floor_mb {
@@ -329,7 +331,7 @@ pub fn kvm_floor_mb(paths: &Paths) -> Result<i64, Failure> {
             "{}: ci.kvm_floor_mb: {mb} is below 0; fix the config",
             path.display()
         ))),
-        mb => Ok(mb.unwrap_or(0)),
+        mb => Ok(mb.unwrap_or(DEFAULT_KVM_FLOOR_MB)),
     }
 }
 

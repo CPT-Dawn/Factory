@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS waiters (
   client_pid INTEGER,
   client_start TEXT,
   granted INTEGER,
-  previous TEXT
+  previous TEXT,
+  new_slots INTEGER
 );
 CREATE TABLE IF NOT EXISTS lease_devices (
   serial TEXT PRIMARY KEY,
@@ -153,6 +154,10 @@ impl Store {
         conn.execute_batch(events::SCHEMA)?;
         if version < 3 && !has_column(&conn, "slots", "stack_id")? {
             conn.execute_batch("ALTER TABLE slots ADD COLUMN stack_id TEXT")?;
+        }
+        // A waiter queued before it was kept counts as wanting a slot when it names a project.
+        if !has_column(&conn, "waiters", "new_slots")? {
+            conn.execute_batch("ALTER TABLE waiters ADD COLUMN new_slots INTEGER")?;
         }
         if version < VERSION {
             conn.pragma_update(None, "user_version", VERSION)?;
@@ -459,6 +464,7 @@ fn waiter_row(row: &Row<'_>) -> rusqlite::Result<Waiter> {
         deadline_ms: row.get("deadline_ms")?,
         client_pid: row.get("client_pid")?,
         client_start: row.get("client_start")?,
+        new_slots: row.get("new_slots")?,
     })
 }
 
@@ -704,8 +710,8 @@ pub fn touch(c: &Connection, id: i64, now: i64) -> rusqlite::Result<()> {
 pub fn insert_waiter(c: &Connection, w: &Waiter) -> rusqlite::Result<i64> {
     c.execute(
         "INSERT INTO waiters (created, label, owner, owner_label, worktree, lease, project, slot_cap,
-           max_slots, deadline_ms, client_pid, client_start)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+           max_slots, deadline_ms, client_pid, client_start, new_slots)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             w.created,
             w.label,
@@ -718,7 +724,8 @@ pub fn insert_waiter(c: &Connection, w: &Waiter) -> rusqlite::Result<i64> {
             w.max_slots,
             w.deadline_ms,
             w.client_pid,
-            w.client_start
+            w.client_start,
+            w.new_slots
         ],
     )?;
     Ok(c.last_insert_rowid())

@@ -37,7 +37,7 @@ What the CI runners' systemd slice may still grow by: its `memory.max` less its 
 _Avoid_: CI reserve, runner memory
 
 **Room for a lead**:
-What `factory status` and the bar say one more lead may use: `MemAvailable` less the CI headroom, the kvm runners' host floor while a kvm job waits or runs, and `stackRamMB` for each stack granted or queued that doesn't run yet. Below 0 when more is promised than there is.
+What `factory status` and the bar say one more lead may use: `MemAvailable` less the CI headroom, the kvm runners' host floor while a kvm job waits or runs, and `stackRamMB` for each stack a project's lease, reservation or queued request will start that doesn't run yet. Below 0 when more is promised than there is.
 _Avoid_: free memory, n
 
 ### Display

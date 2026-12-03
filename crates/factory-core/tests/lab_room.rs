@@ -81,6 +81,16 @@ fn a_lead_may_be_left_less_than_nothing() {
 }
 
 #[test]
+fn parts_past_the_range_leave_the_least_room_not_a_wrapped_one() {
+    let room = Room::new(memory(1_024, Some(i64::MAX)), i64::MAX, u32::MAX).with_kvm(i64::MAX, 1);
+
+    assert_eq!(room.stacks_mb, i64::MAX);
+    assert_eq!(room.free_mb, i64::MIN);
+    let room = Room::new(memory(1_024, None), 2_048, 1).with_kvm(i64::MAX, 1);
+    assert_eq!(room.free_mb, i64::MIN);
+}
+
+#[test]
 fn kvm_jobs_are_the_queued_and_running_jobs_that_ask_for_kvm() {
     let ci = ci(vec![
         job(1, "queued", &["self-hosted", "kvm"]),

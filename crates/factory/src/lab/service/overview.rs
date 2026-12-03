@@ -1,5 +1,6 @@
-//! The lab as `factory status` shows it: leases, slots and queue from the lease store alone.
-//! Unlike the lab's own status table it never asks adb, so a call runs no command.
+//! The lab as `factory status` shows it: leases, slots and queue from the lease store, and the
+//! room for a lead from the host's memory, the stack sweep's last look and each project's
+//! `devlab.json`. Unlike the lab's own status table it never asks adb, so a call runs no command.
 
 use factory_core::status::{self, Queued};
 
@@ -20,8 +21,8 @@ impl Lab {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
         let memory = crate::lab::host::memory(&cfg.ci_slice);
         let seen = super::lock_ignoring_poison(&self.stacks).clone();
-        self.write(|c, _| {
-            let room = super::room::room(c, memory, &cfg, &seen)?;
+        let (mut lab, claims) = self.write(|c, _| {
+            let claims = super::room::claims(c)?;
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let slots = store::slots(c)?
@@ -80,15 +81,18 @@ impl Lab {
                     created: r.created,
                 })
                 .collect();
-            Ok(status::Lab {
+            let lab = status::Lab {
                 leases,
                 slots,
                 reservations,
                 queue,
                 mem_after_ci_mb: Some(memory.free_mb()),
-                room: Some(room),
+                room: None,
                 stacks_checking: self.stacks_checking(),
-            })
-        })
+            };
+            Ok((lab, claims))
+        })?;
+        lab.room = Some(claims.room(memory, &cfg, &seen));
+        Ok(lab)
     }
 }

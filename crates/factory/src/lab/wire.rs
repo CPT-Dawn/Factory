@@ -487,6 +487,10 @@ pub struct Waiter {
     /// The devlab call that waits, by pid and start time.
     pub client_pid: Option<i64>,
     pub client_start: Option<String>,
+    /// The stack slots its grant takes beyond those its caller holds or has reserved (#166);
+    /// none for a request queued before it was kept.
+    #[serde(default)]
+    pub new_slots: Option<u32>,
 }
 
 impl Waiter {

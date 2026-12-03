@@ -373,7 +373,7 @@ fn room(sandbox: &Sandbox) -> Value {
 
 #[test]
 fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_a_lead() {
-    let sandbox = watching_kvm(9728);
+    let sandbox = watching_kvm(8192);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     let mobile = Job {
@@ -405,7 +405,7 @@ fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_
     );
     let queued = room(&sandbox);
     assert_eq!(queued["kvm_jobs"], 1, "{queued}");
-    assert_eq!(queued["kvm_floor_mb"], 9728, "{queued}");
+    assert_eq!(queued["kvm_floor_mb"], 8192, "{queued}");
 
     // Running, it still holds the kvm runners' floor.
     github.workflow_runs("queued", &[]);
@@ -421,7 +421,7 @@ fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_
     let busy = room(&sandbox);
     assert_eq!(
         (&busy["kvm_jobs"], &busy["kvm_floor_mb"]),
-        (&json!(1), &json!(9728)),
+        (&json!(1), &json!(8192)),
         "{busy}"
     );
 
@@ -443,6 +443,38 @@ fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_
         (&quiet["kvm_jobs"], &quiet["kvm_floor_mb"]),
         (&json!(0), &json!(0)),
         "{quiet}"
+    );
+}
+
+#[test]
+fn a_config_that_names_no_kvm_floor_keeps_the_kvm_runners_own() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.workflow_runs("queued", &[7]);
+    github.jobs(
+        7,
+        &[Job {
+            id: 71,
+            name: "e2e-mobile",
+            status: "queued",
+            conclusion: None,
+            created: "2026-01-01T10:00:00Z",
+            started: None,
+            completed: None,
+            runner: None,
+            labels: &["self-hosted", "kvm"],
+        }],
+    );
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+    let queued = room(&sandbox);
+
+    assert_eq!(
+        (&queued["kvm_jobs"], &queued["kvm_floor_mb"]),
+        (&json!(1), &json!(9728)),
+        "{queued}"
     );
 }
 

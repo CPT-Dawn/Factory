@@ -8,6 +8,10 @@ use serde::{Deserialize, Serialize};
 
 use super::memory::Memory;
 
+/// The host memory, in MB, a kvm runner needs free before it takes a job when the config names
+/// none: what the owner's emulator runners ask (9.5 GB, the 2026-12-02 night's "under 9728 MB").
+pub const DEFAULT_KVM_FLOOR_MB: i64 = 9728;
+
 /// The room for a lead, part by part, in MB.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Room {
@@ -39,7 +43,7 @@ impl Room {
             ci_headroom_mb: memory.headroom_mb(),
             kvm_floor_mb: 0,
             kvm_jobs: 0,
-            stacks_mb: stack_ram_mb.max(0) * i64::from(stacks),
+            stacks_mb: stack_ram_mb.max(0).saturating_mul(i64::from(stacks)),
             stacks,
             free_mb: 0,
         }
@@ -58,9 +62,15 @@ impl Room {
         .counted()
     }
 
+    /// The free part, from the others. Each part is 0 or more, so a sum past `i64`'s range
+    /// stops at its least: the room is never wrapped round to a large one.
     fn counted(self) -> Room {
         Room {
-            free_mb: self.available_mb - self.ci_headroom_mb - self.kvm_floor_mb - self.stacks_mb,
+            free_mb: self
+                .available_mb
+                .saturating_sub(self.ci_headroom_mb)
+                .saturating_sub(self.kvm_floor_mb)
+                .saturating_sub(self.stacks_mb),
             ..self
         }
     }

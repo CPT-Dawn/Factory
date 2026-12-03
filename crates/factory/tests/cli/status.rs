@@ -459,6 +459,109 @@ fn the_room_for_a_lead_sets_aside_each_stack_granted_or_queued_that_does_not_run
     assert_eq!(finish(queued).code, 0);
 }
 
+#[test]
+fn a_queued_reserve_sets_aside_a_stack_for_each_slot_it_asks_for() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024, "maxSlotsPerOwner": 2"#);
+    let (a, b, lead) = (Agent::start(), Agent::start(), Agent::start());
+    let [wa, wb, wl] = ["demo-a", "demo-b", "demo-lead"].map(|n| world.worktree(n));
+    for (agent, wt) in [(&a, &wa), (&b, &wb)] {
+        let held = run(for_owner(
+            &sandbox,
+            wt,
+            agent.pid(),
+            &["acquire", "--no-device"],
+        ));
+        assert_eq!(held.code, 0, "{held:?}");
+    }
+    let queued = spawn(for_owner(
+        &sandbox,
+        &wl,
+        lead.pid(),
+        &["reserve", "--slots", "2", "--wait", "30"],
+    ));
+    assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-lead"]));
+
+    // Both slots held, and two more asked for.
+    let room = room_when(&sandbox, |room| room["stacks"] == 4);
+    assert_eq!(room["stacks_mb"], 4 * 1024, "{room}");
+
+    for (agent, wt) in [(&a, &wa), (&b, &wb)] {
+        assert_eq!(
+            run(for_owner(&sandbox, wt, agent.pid(), &["release"])).code,
+            0
+        );
+    }
+    assert_eq!(finish(queued).code, 0);
+}
+
+#[test]
+fn a_queued_request_that_will_use_a_slot_already_set_aside_takes_no_second_stack() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024"#);
+    let (owner, lead, child) = (Agent::start(), Agent::start(), Agent::start());
+    let [wo, wl, wc] = ["demo-owner", "demo-lead", "demo-child"].map(|n| world.worktree(n));
+    let held = run(for_owner(
+        &sandbox,
+        &wo,
+        owner.pid(),
+        &["acquire", "--no-device"],
+    ));
+    assert_eq!(held.code, 0, "{held:?}");
+    let reserved = run(for_owner(&sandbox, &wl, lead.pid(), &["reserve"]));
+    assert_eq!(reserved.code, 0, "{reserved:?}");
+    // No phone is plugged in: the lease's owner asks for one for its lease, and an implementer
+    // asks for one with the lead's reservation; both wait.
+    let ask = ["acquire", "--phone", "--quiet", "--wait", "8"];
+    let for_lease = spawn(for_owner(&sandbox, &wo, owner.pid(), &ask));
+    let mut with_reservation = for_owner(&sandbox, &wc, child.pid(), &ask);
+    with_reservation.env("DEVLAB_RESERVATION", "1");
+    let for_reservation = spawn(with_reservation);
+    assert!(poll_until(|| waiting(&sandbox, &wo).len() == 2));
+
+    let room = record(&sandbox)["lab"]["room"].clone();
+
+    assert_eq!(room["stacks"], 2, "{room}");
+    assert_eq!(finish(for_lease).code, 75);
+    assert_eq!(finish(for_reservation).code, 75);
+}
+
+#[test]
+fn a_project_with_no_stack_sets_none_aside() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024"#);
+    let (a, b) = (Agent::start(), Agent::start());
+    let [wa, wb] = ["solo-a", "solo-b"].map(|n| {
+        let wt = world.worktree(n);
+        std::fs::write(wt.join("devlab.json"), r#"{"name": "solo", "maxSlots": 1}"#).unwrap();
+        wt
+    });
+    let held = run(for_owner(
+        &sandbox,
+        &wa,
+        a.pid(),
+        &["acquire", "--no-device"],
+    ));
+    assert_eq!(held.code, 0, "{held:?}");
+    let queued = spawn(for_owner(
+        &sandbox,
+        &wb,
+        b.pid(),
+        &["acquire", "--no-device", "--wait", "30"],
+    ));
+    assert!(poll_until(|| waiting(&sandbox, &wa) == ["solo-b"]));
+
+    let room = record(&sandbox)["lab"]["room"].clone();
+
+    assert_eq!(
+        (&room["stacks"], &room["stacks_mb"]),
+        (&json!(0), &json!(0)),
+        "{room}"
+    );
+    assert_eq!(run(for_owner(&sandbox, &wa, a.pid(), &["release"])).code, 0);
+    assert_eq!(finish(queued).code, 0);
+}
+
 /// `factory status --json`'s room for a lead once `done` accepts it, checked to be the
 /// available memory less its parts.
 fn room_when(sandbox: &Sandbox, done: impl Fn(&Value) -> bool) -> Value {
