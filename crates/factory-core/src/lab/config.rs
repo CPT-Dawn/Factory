@@ -89,9 +89,10 @@ impl Default for MachineConfig {
     }
 }
 
-/// The longest wait between two looks the config can ask for: a day. A longer one (`1e19`)
-/// would put the next look past what a clock can say, and the thread that keeps it would die.
-pub const LONGEST_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
+/// The longest wait between two looks the config can ask for: a year, far beyond any period
+/// meant, so a wait of days is kept as asked. A longer one (`1e19`) would put the next look
+/// past what a clock can say, and the thread that keeps it would die.
+pub const LONGEST_CHECK: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 impl MachineConfig {
     /// The time between two looks of the phone probes and the stack sweep: `readinessCheckSec`,
@@ -696,12 +697,19 @@ mod tests {
     }
 
     #[test]
-    fn a_check_too_far_off_for_a_clock_waits_a_day() {
+    fn a_check_too_far_off_for_a_clock_waits_a_year() {
+        let year = Duration::from_secs(365 * 24 * 60 * 60);
         let cfg = machine_config("m", r#"{"readinessCheckSec":1e19}"#).unwrap();
-        assert_eq!(cfg.readiness_every(), LONGEST_CHECK);
+        assert_eq!(cfg.readiness_every(), year);
         let cfg = machine_config("m", r#"{"readinessCheckSec":1e300}"#).unwrap();
-        assert_eq!(cfg.readiness_every(), LONGEST_CHECK);
+        assert_eq!(cfg.readiness_every(), year);
         let cfg = machine_config("m", r#"{"readinessCheckSec":0.5}"#).unwrap();
         assert_eq!(cfg.readiness_every(), Duration::from_millis(500));
+    }
+
+    #[test]
+    fn a_check_asked_for_every_few_days_waits_that_long() {
+        let cfg = machine_config("m", r#"{"readinessCheckSec":259200}"#).unwrap();
+        assert_eq!(cfg.readiness_every(), Duration::from_secs(3 * 24 * 60 * 60));
     }
 }

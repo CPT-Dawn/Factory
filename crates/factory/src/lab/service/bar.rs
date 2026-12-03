@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use factory_core::bar::lab::{Emulator, Lab as BarLab, Phone, Stack};
 use factory_core::lab::base_name;
@@ -167,14 +167,8 @@ impl Lab {
                         *lock_ignoring_poison(&lab.stacks) = running;
                         true
                     });
-                    // A look the store failed saw no change: they are all still to look at,
-                    // soon, since the wakes that asked for them are spent.
-                    let every = if looked {
-                        lock_ignoring_poison(&lab.sweeps).end(seen);
-                        cfg.readiness_every()
-                    } else {
-                        cfg.readiness_every().min(RETRY_AFTER_FAILED_READ)
-                    };
+                    let every =
+                        lock_ignoring_poison(&lab.sweeps).over(seen, looked, cfg.readiness_every());
                     let next = Instant::now() + every;
                     loop {
                         match woken.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -194,9 +188,6 @@ impl Lab {
             });
     }
 }
-
-/// How soon the stack sweep looks again after the store failed it.
-const RETRY_AFTER_FAILED_READ: Duration = Duration::from_secs(1);
 
 /// Every slot the sweep looks at: each one the store knows or a reservation holds, and every
 /// other slot of each project the lab has seen, by the `devlab.json` of a worktree that held or
