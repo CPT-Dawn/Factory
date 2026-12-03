@@ -68,3 +68,12 @@ Rejected: `--escalation <reason>`, as review.sh passes the bare flag right befor
 swallow; the reason stays in the lead's event. This drops the "lead's word"
 check from the 2026-11-29 amendment: the flag is now the word, and the event records who passed it, through its
 `label` and the session it was logged from.
+
+## Amendment, 2026-12-03: a spec review answers only to its own cap (Factory#165)
+
+A spec branch holds every ticket's reviewed commits by design, so the "fresh review of capped work" rule refused
+spec-wide reviews whenever any ticket had used its cap: across 2026-12-01..03, 3 of 6 specs landed with no
+spec-wide review. A spec review (a label `spec-*`, the labels that run at the spec tier) is now held only by its
+own prefix's cap: `spec-x-r1` runs on work `t1-r2` reviewed, and is refused on work `spec-x-r2` reviewed. A
+ticket's prefix keeps the rule as it was, a spec's capped work included. Rejected: exempting only round 1, as a
+spec's round 2 runs on the same tickets' work.

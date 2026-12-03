@@ -99,7 +99,7 @@ pub fn numstat(text: &str) -> Vec<Change> {
 /// caller's `hard` or `trivial` stands; a trivial diff is trivial; else the caller's tier, or standard.
 pub fn tier(label: &str, caller: Option<Tier>, diff: &[Change]) -> (Tier, Source) {
     match caller {
-        _ if label.starts_with("spec-") => (Tier::Spec, Source::Spec),
+        _ if crate::review::is_spec(label) => (Tier::Spec, Source::Spec),
         Some(tier @ (Tier::Hard | Tier::Trivial)) => (tier, Source::Caller),
         _ if is_trivial(diff) => (Tier::Trivial, Source::Detected),
         Some(tier) => (tier, Source::Caller),
