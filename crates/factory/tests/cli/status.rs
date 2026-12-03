@@ -496,6 +496,76 @@ fn a_queued_reserve_sets_aside_a_stack_for_each_slot_it_asks_for() {
 }
 
 #[test]
+fn a_queued_reserve_sets_aside_only_the_slots_its_owners_cap_leaves_it() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024, "maxSlotsPerOwner": 2"#);
+    let (a, lead) = (Agent::start(), Agent::start());
+    let [wa, wl] = ["demo-a", "demo-lead"].map(|n| world.worktree(n));
+    let reserved = run(for_owner(&sandbox, &wl, lead.pid(), &["reserve"]));
+    assert_eq!(reserved.code, 0, "{reserved:?}");
+    let held = run(for_owner(
+        &sandbox,
+        &wa,
+        a.pid(),
+        &["acquire", "--no-device"],
+    ));
+    assert_eq!(held.code, 0, "{held:?}");
+    let queued = spawn(for_owner(
+        &sandbox,
+        &wl,
+        lead.pid(),
+        &["reserve", "--slots", "2", "--wait", "30"],
+    ));
+    assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-lead"]));
+
+    let room = record(&sandbox)["lab"]["room"].clone();
+
+    // Both slots held, and the one more a cap of two leaves the lead.
+    assert_eq!(room["stacks"], 3, "{room}");
+    assert_eq!(run(for_owner(&sandbox, &wa, a.pid(), &["release"])).code, 0);
+    assert_eq!(finish(queued).code, 0);
+}
+
+#[test]
+fn an_owners_queued_requests_together_set_aside_no_more_than_its_cap() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024, "maxSlotsPerOwner": 2"#);
+    let (a, b, lead) = (Agent::start(), Agent::start(), Agent::start());
+    let [wa, wb, wl, wm] =
+        ["demo-a", "demo-b", "demo-lead", "demo-more"].map(|n| world.worktree(n));
+    for (agent, wt) in [(&a, &wa), (&b, &wb)] {
+        let held = run(for_owner(
+            &sandbox,
+            wt,
+            agent.pid(),
+            &["acquire", "--no-device"],
+        ));
+        assert_eq!(held.code, 0, "{held:?}");
+    }
+    let reserve = spawn(for_owner(
+        &sandbox,
+        &wl,
+        lead.pid(),
+        &["reserve", "--slots", "2", "--wait", "8"],
+    ));
+    assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-lead"]));
+    let acquire = spawn(for_owner(
+        &sandbox,
+        &wm,
+        lead.pid(),
+        &["acquire", "--no-device", "--quiet", "--wait", "8"],
+    ));
+    assert!(poll_until(|| waiting(&sandbox, &wa).len() == 2));
+
+    let room = record(&sandbox)["lab"]["room"].clone();
+
+    // Both slots held, and the two a cap of two lets the lead take, whichever request takes them.
+    assert_eq!(room["stacks"], 4, "{room}");
+    assert_eq!(finish(reserve).code, 75);
+    assert_eq!(finish(acquire).code, 75);
+}
+
+#[test]
 fn a_queued_request_that_will_use_a_slot_already_set_aside_takes_no_second_stack() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""stackRamMB": 1024"#);
