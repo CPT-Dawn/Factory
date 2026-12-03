@@ -504,7 +504,8 @@ fn a_finished_lead_sent_back_to_work_is_watched_asked_and_compacted() {
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-shoe", "{shown}");
 
-    herdr.prompt_from_outside("lead-cart");
+    herdr.works_when_prompted("w1:p1");
+    herdr.prompt("lead-cart", "Merge main and open a PR.");
     await_status(&sandbox, "the finished lead back at work", |s| {
         s["leads"][0]["lead"] == "lead-cart" && s["leads"][0]["tokens"] == 250_000
     });
@@ -512,14 +513,18 @@ fn a_finished_lead_sent_back_to_work_is_watched_asked_and_compacted() {
     await_status(&sandbox, "the lead over the threshold", |s| {
         s["leads"][0]["tokens"] == 312_000
     });
-    assert!(herdr.prompts().is_empty(), "{:?}", herdr.prompts());
+    assert_eq!(herdr.prompts().len(), 1, "{:?}", herdr.prompts());
 
     herdr.status("w1:p1", "idle");
-    let prompts = herdr.await_prompts(3);
+    let asked = herdr.await_prompts(2);
+    assert_eq!(asked[1].0, "lead-cart", "{asked:?}");
+    assert!(asked[1].1.contains("312k"), "{asked:?}");
+    // It answers the ask, then is idle again.
+    herdr.status("w1:p1", "idle");
+    let prompts = herdr.await_prompts(4);
     let targets: Vec<&str> = prompts.iter().map(|(target, _)| target.as_str()).collect();
-    assert_eq!(targets, ["lead-cart"; 3], "{prompts:?}");
-    assert!(prompts[0].1.contains("312k"), "{prompts:?}");
-    assert!(prompts[1].1.starts_with("/compact Keep: "), "{prompts:?}");
+    assert_eq!(targets, ["lead-cart"; 4], "{prompts:?}");
+    assert!(prompts[2].1.starts_with("/compact Keep: "), "{prompts:?}");
 }
 
 #[test]
@@ -533,15 +538,14 @@ fn a_finished_lead_back_at_work_between_two_looks_is_still_asked_once_idle() {
     start(&sandbox);
     herdr.await_watch("w1:p1");
 
-    herdr.prompt_from_outside("lead-cart");
+    herdr.works_when_prompted("w1:p1");
+    herdr.prompt("lead-cart", "Merge main and open a PR.");
     append(&log, &[usage(312_000, false)]);
     herdr.status("w1:p1", "idle");
 
-    let prompts = herdr.await_prompts(3);
-    let targets: Vec<&str> = prompts.iter().map(|(target, _)| target.as_str()).collect();
-    assert_eq!(targets, ["lead-cart"; 3], "{prompts:?}");
-    assert!(prompts[0].1.contains("312k"), "{prompts:?}");
-    assert!(prompts[1].1.starts_with("/compact Keep: "), "{prompts:?}");
+    let asked = herdr.await_prompts(2);
+    assert_eq!(asked[1].0, "lead-cart", "{asked:?}");
+    assert!(asked[1].1.contains("312k"), "{asked:?}");
 }
 
 #[test]
