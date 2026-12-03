@@ -123,21 +123,7 @@ impl FakeHerdr {
     /// The workspaces herdr lists, each with the worktree folder it sits on, if any, asked as
     /// any client of its socket asks.
     pub fn listed_workspaces(&self) -> Vec<(String, Option<String>)> {
-        let mut stream = UnixStream::connect(&self.socket).expect("connect to the fake herdr");
-        stream
-            .set_read_timeout(Some(DEADLINE))
-            .expect("set a deadline on the fake herdr's answer");
-        writeln!(
-            stream,
-            "{}",
-            json!({"id": "test", "method": "workspace.list", "params": {}})
-        )
-        .expect("ask the fake herdr for its workspaces");
-        let mut answer = String::new();
-        BufReader::new(&stream)
-            .read_line(&mut answer)
-            .expect("read the fake herdr's answer");
-        let answer: Value = serde_json::from_str(&answer).expect("an answer in JSON");
+        let answer = self.ask("workspace.list", &json!({}));
         let workspaces = answer["result"]["workspaces"]
             .as_array()
             .unwrap_or_else(|| panic!("no workspace list in {answer}"));
@@ -151,6 +137,23 @@ impl FakeHerdr {
                 Some((id, checkout))
             })
             .collect()
+    }
+
+    /// Sends one request on the socket as any client of it does, and returns the answer,
+    /// failing the test when it takes longer than [`DEADLINE`] to send or answer.
+    fn ask(&self, method: &str, params: &Value) -> Value {
+        let mut stream = UnixStream::connect(&self.socket).expect("connect to the fake herdr");
+        stream
+            .set_read_timeout(Some(DEADLINE))
+            .and_then(|()| stream.set_write_timeout(Some(DEADLINE)))
+            .expect("set a deadline on the fake herdr's answer");
+        let request = json!({"id": "test", "method": method, "params": params});
+        writeln!(stream, "{request}").unwrap_or_else(|e| panic!("send {method}: {e}"));
+        let mut answer = String::new();
+        BufReader::new(&stream)
+            .read_line(&mut answer)
+            .unwrap_or_else(|e| panic!("no answer to {method} within {DEADLINE:?}: {e}"));
+        serde_json::from_str(&answer).unwrap_or_else(|e| panic!("{method}: {e}: {answer:?}"))
     }
 
     /// The socket the fake listens on.
@@ -269,18 +272,7 @@ impl FakeHerdr {
     /// chief of staff's `herdr agent prompt`: an `agent.prompt` request on the socket, answered
     /// before this returns. It is one of [`FakeHerdr::prompts`] from then on.
     pub fn prompt(&self, target: &str, text: &str) {
-        let mut stream = UnixStream::connect(&self.socket).expect("connect to the fake herdr");
-        let request = json!({
-            "id": "test:prompt",
-            "method": "agent.prompt",
-            "params": {"target": target, "text": text},
-        });
-        writeln!(stream, "{request}").expect("send the prompt");
-        let mut answer = String::new();
-        BufReader::new(&stream)
-            .read_line(&mut answer)
-            .expect("read the answer");
-        let answer: Value = serde_json::from_str(&answer).expect("a JSON answer");
+        let answer = self.ask("agent.prompt", &json!({"target": target, "text": text}));
         assert!(
             answer["error"].is_null(),
             "herdr refused the prompt: {answer}"
