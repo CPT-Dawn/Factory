@@ -1,6 +1,7 @@
 //! `factory status`: leases, the queue, reviewer quotas, waits, leads and session contexts on one
 //! screen, read from the daemon's own state.
 
+use rustix::process::Signal;
 use serde_json::{Value, json};
 
 use crate::bar::{slot_checked, sweep_over};
@@ -11,7 +12,7 @@ use crate::router::{
 };
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
-use crate::support::{Run, Sandbox, finish, run, spawn};
+use crate::support::{Run, Sandbox, finish, kill_group, run, seed, spawn, stop_daemon};
 
 /// `factory status`, which must succeed.
 fn status(sandbox: &Sandbox) -> Run {
@@ -609,6 +610,45 @@ fn a_queued_request_that_will_use_a_slot_already_set_aside_takes_no_second_stack
     );
     assert_eq!(finish(for_lease).code, 75);
     assert_eq!(finish(for_reservation).code, 75);
+}
+
+#[test]
+fn an_acquire_queued_on_a_reservation_before_the_upgrade_takes_no_second_stack_once_resumed() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024"#);
+    let (lead, child) = (Agent::start(), Agent::start());
+    let [wl, wc] = ["demo-lead", "demo-child"].map(|n| world.worktree(n));
+    let reserved = run(for_owner(&sandbox, &wl, lead.pid(), &["reserve"]));
+    assert_eq!(reserved.code, 0, "{reserved:?}");
+    // No phone is plugged in: an implementer asks for one with the lead's reservation, and waits.
+    let mut ask = for_owner(
+        &sandbox,
+        &wc,
+        child.pid(),
+        &["acquire", "--phone", "--quiet", "--wait", "120"],
+    );
+    ask.env("DEVLAB_RESERVATION", "1");
+    let queued = spawn(ask);
+    assert!(poll_until(|| waiting(&sandbox, &wl) == ["demo-child"]));
+
+    // The caller sleeps through an upgrade: the store the new daemon opens has the request as a
+    // build before #166 kept it, naming no reservation (the column it adds starts empty).
+    kill_group(queued.id(), Signal::STOP);
+    stop_daemon(&sandbox);
+    seed::write(
+        &sandbox.path("state/factory/lab.db"),
+        "UPDATE waiters SET reservation = NULL",
+    );
+    kill_group(queued.id(), Signal::CONT);
+
+    // Resumed, the request still waits to turn the reservation into its lease: one stack, the
+    // reservation's.
+    let room = room_when(&sandbox, |room| {
+        room["stacks"] == 1 && waiting(&sandbox, &wl) == ["demo-child"]
+    });
+    assert_eq!(room["stacks_mb"], 1024, "{room}");
+    kill_group(queued.id(), Signal::TERM);
+    let _ = finish(queued);
 }
 
 #[test]
