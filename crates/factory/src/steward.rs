@@ -292,8 +292,12 @@ impl<H: HerdrApi> Steward<H> {
             if watched.tail.is_none() {
                 self.open_lead(&lead.name, watched, now);
             }
-            if lead.reported && idle && !watched.pending(&state.policy) {
-                done.push(lead.name.clone());
+            if lead.reported && idle {
+                // Decided on the log as it is now, not on what inotify has yet to tell.
+                self.read_lead(&lead.name, watched);
+                if !watched.pending(&state.policy) {
+                    done.push(lead.name.clone());
+                }
             }
         }
         for name in done {
