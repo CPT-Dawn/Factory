@@ -29,11 +29,12 @@ track-devices)
   # list: "serial<TAB>state" lines, or with -l whole "serial state props..." lines. With -l it
   # also writes how many times it has polled to world/polled.<pid>, 0 before its first frame, and
   # the list it streamed last to world/tracked.<pid> once the frame is out, each renamed whole
-  # into place, so the harness and the fakes can wait until a stream has shown a change. It
-  # ends with the process that started it.
+  # into place, and appends to world/shown.<pid> a line for each frame: the poll it went out on
+  # (counted from 0) and the serials it listed. So the harness and the fakes can wait until a
+  # stream has shown a change. It ends with the process that started it.
   long=
   [ "$2" = -l ] && long=1
-  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$" "$w/polled.$$" "$w/.polled.$$"' EXIT
+  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$" "$w/polled.$$" "$w/.polled.$$" "$w/shown.$$"' EXIT
   last=x polls=0
   [ -n "$long" ] && printf 0 > "$w/.polled.$$" && mv -f "$w/.polled.$$" "$w/polled.$$"
   while kill -0 "$PPID" 2>/dev/null; do
@@ -47,10 +48,15 @@ track-devices)
       if [ -n "$long" ] && [ "$last" = x ] && grep -sqxF "track-devices first-frame" "$w/broken"; then
         kill -STOP $$
       fi
-      [ -n "$long" ] && printf '%s' "$now" > "$w/.tracked.$$" && mv -f "$w/.tracked.$$" "$w/tracked.$$"
+      if [ -n "$long" ]; then
+        printf '%s' "$now" > "$w/.tracked.$$" && mv -f "$w/.tracked.$$" "$w/tracked.$$"
+        printf '%s\n' "$now" | awk -v p="$polls" 'NF { l = l " " $1 } END { print p l }' >> "$w/shown.$$"
+      fi
       last=$now
     fi
     if [ -n "$long" ]; then
+      # While world/broken says so, a stream stops itself between a look and counting it.
+      grep -sqxF "track-devices poll" "$w/broken" && kill -STOP $$
       polls=$((polls + 1))
       printf '%s' "$polls" > "$w/.polled.$$" && mv -f "$w/.polled.$$" "$w/polled.$$"
     fi

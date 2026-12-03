@@ -13,7 +13,7 @@ use factory_core::lead::{self, SETUP_TIMEOUT};
 use serde_json::json;
 
 use crate::config;
-use crate::output::{Done, Failure};
+use crate::output::{Done, Failure, LINE_LIMIT};
 use crate::paths::Paths;
 use crate::protocol::SetupReport;
 
@@ -41,31 +41,60 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
     let shown = worktree.display();
     let body = json!({"worktree": shown.to_string(), "repo": repo, "setup": report});
     let Some(report) = report else {
+        let why = if configured.is_some() {
+            format!("[lead.setup] disables setup for {repo}")
+        } else {
+            format!("no [lead.setup] for {repo}, no bun.lock")
+        };
         return Ok(Done::new(
-            format!("{shown}: nothing to set up (no [lead.setup] for {repo}, no bun.lock)"),
+            format!("{shown}: nothing to set up ({why})"),
             body,
         ));
     };
-    let mut done = match &report.reason {
-        None => Done::new(
-            format!("{shown}: `{}` ok; log {}", report.command, report.log),
-            body,
-        ),
-        Some(reason) => Done {
-            exit: Exit::NeedsAttention,
-            ..Done::new(
-                format!(
-                    "{shown}: setup `{}` failed ({reason}); read {}, mend it and run factory \
-                     worktree setup again",
-                    report.command, report.log
-                ),
-                body,
-            )
-        },
+    let log = &report.log;
+    // The line, from its worktree and command, if it has them, and its advice on a failure.
+    let say = |at: Option<&str>, command: Option<&str>, advise: bool| {
+        let at = at.map(|at| format!("{at}: ")).unwrap_or_default();
+        let command = command.map(|c| format!(" `{c}`")).unwrap_or_default();
+        match &report.reason {
+            None => format!("{at}setup{command} ok; log {log}"),
+            Some(reason) if advise => {
+                format!("{at}setup{command} failed ({reason}); read {log}, mend it, rerun")
+            }
+            Some(reason) => format!("{at}setup{command} failed ({reason}); read {log}"),
+        }
     };
+    let worktree = shown.to_string();
+    let least = say(None, None, false);
+    // What gives way to the limit, in turn: the command, the worktree, the advice. The log
+    // stays, as the contract's file named when there is more.
+    let line = fitted(&report.command, |c| say(Some(&worktree), Some(c), true))
+        .or_else(|| fitted(&report.command, |c| say(None, Some(c), true)))
+        .or_else(|| Some(say(None, None, true)).filter(|l| l.chars().count() <= LINE_LIMIT))
+        .unwrap_or(least);
+    let mut done = Done::new(line, body);
+    if report.reason.is_some() {
+        done.exit = Exit::NeedsAttention;
+    }
     // The line's point is the log it names; a cut would lose it.
     done.whole = true;
     Ok(done)
+}
+
+/// The line `line` makes of `command` within [`LINE_LIMIT`], the command cut short (ending in
+/// `…`) to fit; none when the rest of the line leaves no room for a character of it.
+fn fitted(command: &str, line: impl Fn(&str) -> String) -> Option<String> {
+    let command = command.trim().replace('\n', " ");
+    let room = LINE_LIMIT.checked_sub(line("").chars().count())?;
+    if command.chars().count() <= room {
+        return Some(line(&command));
+    }
+    if room < 2 {
+        return None;
+    }
+    let mut cut: String = command.chars().take(room - 1).collect();
+    cut.push('…');
+    Some(line(&cut))
 }
 
 /// What `factory worktree setup` names its log in the worktree's git dir.
