@@ -1339,21 +1339,6 @@ fn insert(c: &Connection, p: &AcquireParams, now: i64) -> rusqlite::Result<(i64,
         .ok()
         .and_then(|wait| now_ms().checked_add(wait));
     let name = base_name(&p.worktree);
-    // A slot the caller's lease holds, or a reservation it turns into its lease, is no new one.
-    let new_slots = match &p.project {
-        None => 0,
-        Some(project) => {
-            let holds = store::find_lease(c, &p.worktree, &p.owner, p.lease)?
-                .is_some_and(|lease| lease.slot.is_some());
-            let reserved = match p.reservation {
-                Some(id) => reservations::all(c)?
-                    .iter()
-                    .any(|r| r.id == id && r.project == project.name),
-                None => false,
-            };
-            u32::from(!holds && !reserved)
-        }
-    };
     let id = store::insert_waiter(
         c,
         &Waiter {
@@ -1370,7 +1355,8 @@ fn insert(c: &Connection, p: &AcquireParams, now: i64) -> rusqlite::Result<(i64,
             deadline_ms,
             client_pid: p.client.as_ref().map(|client| client.pid),
             client_start: p.client.as_ref().map(|client| client.start.clone()),
-            new_slots: Some(new_slots),
+            reservation: p.reservation,
+            reserve_slots: None,
         },
     )?;
     activity::forget_waiter(c, id)?;

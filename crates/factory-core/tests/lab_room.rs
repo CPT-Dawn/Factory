@@ -106,10 +106,20 @@ fn kvm_jobs_are_the_queued_and_running_jobs_that_ask_for_kvm() {
 
 #[test]
 fn a_stack_is_to_start_for_each_held_slot_not_seen_running_and_each_request_for_a_slot() {
-    // Held slots: one running, one stopped, one the sweep has yet to look at.
-    assert_eq!(stacks_to_start([Some(true), Some(false), None], 2), 4);
-    assert_eq!(stacks_to_start([Some(true)], 0), 0);
-    assert_eq!(stacks_to_start([], 0), 0);
+    // Held slots: one running, one stopped, one the sweep has yet to look at; a request for one
+    // slot, one for two, and one that takes none.
+    assert_eq!(
+        stacks_to_start([Some(true), Some(false), None], [1, 2, 0]),
+        5
+    );
+    assert_eq!(stacks_to_start([Some(true)], []), 0);
+    assert_eq!(stacks_to_start([], []), 0);
+}
+
+#[test]
+fn a_count_of_stacks_past_the_range_stops_at_its_most() {
+    assert_eq!(stacks_to_start([None], [u32::MAX, 1]), u32::MAX);
+    assert_eq!(stacks_to_start([], [u32::MAX - 1, 1]), u32::MAX);
 }
 
 #[test]

@@ -77,9 +77,14 @@ impl Room {
 }
 
 /// The stacks to start: one for each slot leased or reserved whose stack the sweep hasn't seen
-/// running (`held`: what it saw of each, none before its first look), and one for each of
-/// `requests` queued for a slot.
-pub fn stacks_to_start(held: impl IntoIterator<Item = Option<bool>>, requests: usize) -> u32 {
+/// running (`held`: what it saw of each, none before its first look), and one for each slot each
+/// queued request takes (`requests`). A count past `u32` stops at its most.
+pub fn stacks_to_start(
+    held: impl IntoIterator<Item = Option<bool>>,
+    requests: impl IntoIterator<Item = u32>,
+) -> u32 {
     let held = held.into_iter().filter(|up| *up != Some(true)).count();
-    u32::try_from(held + requests).unwrap_or(u32::MAX)
+    requests
+        .into_iter()
+        .fold(u32::try_from(held).unwrap_or(u32::MAX), u32::saturating_add)
 }

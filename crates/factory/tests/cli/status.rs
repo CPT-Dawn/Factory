@@ -522,8 +522,56 @@ fn a_queued_request_that_will_use_a_slot_already_set_aside_takes_no_second_stack
     let room = record(&sandbox)["lab"]["room"].clone();
 
     assert_eq!(room["stacks"], 2, "{room}");
+    // With the reservation given back, the implementer's request asks for a slot of its own.
+    let released = run(for_owner(
+        &sandbox,
+        &wl,
+        lead.pid(),
+        &["reserve", "--release"],
+    ));
+    assert_eq!(released.code, 0, "{released:?}");
+    let room = record(&sandbox)["lab"]["room"].clone();
+    assert_eq!(room["stacks"], 2, "{room}");
+    assert!(
+        record(&sandbox)["lab"]["reservations"]
+            .as_array()
+            .is_some_and(Vec::is_empty)
+    );
     assert_eq!(finish(for_lease).code, 75);
     assert_eq!(finish(for_reservation).code, 75);
+}
+
+#[test]
+fn a_worktree_whose_config_names_no_stack_sets_none_aside_beside_one_that_does() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024"#);
+    let (a, b, c) = (Agent::start(), Agent::start(), Agent::start());
+    let [wa, wb] = ["demo-a", "demo-b"].map(|n| world.worktree(n));
+    // The same project, checked out where its devlab.json names no stack.
+    let wc = world.worktree("bare-c");
+    std::fs::write(wc.join("devlab.json"), r#"{"name": "demo", "maxSlots": 2}"#).unwrap();
+    for (agent, wt) in [(&a, &wa), (&b, &wb)] {
+        let held = run(for_owner(
+            &sandbox,
+            wt,
+            agent.pid(),
+            &["acquire", "--no-device"],
+        ));
+        assert_eq!(held.code, 0, "{held:?}");
+    }
+    let queued = spawn(for_owner(
+        &sandbox,
+        &wc,
+        c.pid(),
+        &["acquire", "--no-device", "--wait", "30"],
+    ));
+    assert!(poll_until(|| waiting(&sandbox, &wa) == ["bare-c"]));
+
+    let room = record(&sandbox)["lab"]["room"].clone();
+
+    assert_eq!(room["stacks"], 2, "{room}");
+    assert_eq!(run(for_owner(&sandbox, &wa, a.pid(), &["release"])).code, 0);
+    assert_eq!(finish(queued).code, 0);
 }
 
 #[test]
