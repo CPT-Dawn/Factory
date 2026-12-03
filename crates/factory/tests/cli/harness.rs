@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::support::world::{World, poll_until};
+use crate::support::world::{Tracking, World, poll_until};
 use rustix::process::Signal;
 
 use crate::support::{
@@ -261,28 +261,35 @@ fn a_stop_waits_for_a_stream_that_has_not_read_the_world_since() {
     assert!(!stream.last_frame().contains("emulator-5580"));
 }
 
+/// An emulator on port 5580, and a new `adb track-devices -l` stopped between its first frame,
+/// which shows the emulator, and noting it.
+fn paused_after_its_first_frame(sandbox: &Sandbox, world: &World) -> Tracking {
+    let started = run(sandbox.command(
+        "systemd-run",
+        &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
+    ));
+    assert_eq!(started.code, 0, "{started:?}");
+    if let Err(e) = world.apply("break track-devices first-frame") {
+        panic!("pause new streams after their first frame: {e}");
+    }
+    let stream = world.track_devices_long(sandbox);
+    assert!(
+        poll_until(|| stream.last_frame().contains("emulator-5580")),
+        "the stream never showed the emulator"
+    );
+    // The frame is out before the stream stops itself: a thaw sent before that stop would be
+    // lost, and the stream would stay stopped past a stop's wait.
+    assert!(poll_until(|| stream.paused()), "the stream never paused");
+    stream
+}
+
 /// A stream counts from before its first frame: one paused between writing that frame and
 /// noting the list it showed holds a stop up as any other does.
 #[test]
 fn a_stop_waits_for_a_stream_whose_first_frame_is_out_before_its_list_is_noted() {
     let sandbox = Sandbox::new();
     let world = World::install(&sandbox);
-    let started = run(sandbox.command(
-        "systemd-run",
-        &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
-    ));
-    assert_eq!(started.code, 0, "{started:?}");
-    world
-        .apply("break track-devices first-frame")
-        .expect("pause new streams after their first frame");
-    let stream = world.track_devices_long(&sandbox);
-    assert!(
-        poll_until(|| stream.last_frame().contains("emulator-5580")),
-        "the stream never showed the emulator"
-    );
-    // The frame is out before the stream stops itself: a thaw sent before that stop would be
-    // lost, and the stream would stay stopped past the kill's wait.
-    assert!(poll_until(|| stream.paused()), "the stream never paused");
+    let stream = paused_after_its_first_frame(&sandbox, &world);
 
     let mut kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
     let waited = poll_until(|| world.stop_looks() >= 2);
@@ -305,20 +312,7 @@ fn a_stop_waits_for_a_stream_whose_first_frame_is_out_before_its_list_is_noted()
 fn a_stop_is_not_answered_by_a_stream_that_never_showed_the_serial_gone() {
     let sandbox = Sandbox::new();
     let world = World::install(&sandbox);
-    let started = run(sandbox.command(
-        "systemd-run",
-        &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
-    ));
-    assert_eq!(started.code, 0, "{started:?}");
-    world
-        .apply("break track-devices first-frame")
-        .expect("pause new streams after their first frame");
-    let stream = world.track_devices_long(&sandbox);
-    assert!(
-        poll_until(|| stream.last_frame().contains("emulator-5580")),
-        "the stream never showed the emulator"
-    );
-    assert!(poll_until(|| stream.paused()), "the stream never paused");
+    let stream = paused_after_its_first_frame(&sandbox, &world);
     let devices = sandbox.path("world/devices");
     let listed = fs::read_to_string(&devices).expect("read the devices");
 
