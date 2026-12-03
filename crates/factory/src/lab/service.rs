@@ -190,6 +190,7 @@ fn lock_ignoring_poison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 mod bar;
 mod overview;
+mod room;
 
 type Answer<T> = Result<T, ErrorBody>;
 
@@ -1354,6 +1355,8 @@ fn insert(c: &Connection, p: &AcquireParams, now: i64) -> rusqlite::Result<(i64,
             deadline_ms,
             client_pid: p.client.as_ref().map(|client| client.pid),
             client_start: p.client.as_ref().map(|client| client.start.clone()),
+            reservation: p.reservation,
+            reserve_slots: None,
         },
     )?;
     activity::forget_waiter(c, id)?;

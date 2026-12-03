@@ -61,12 +61,14 @@ fn request() -> Result<(Paths, BarParams), Failure> {
     let claude_hold_at = config::claude_hold_at(&paths)?;
     let codex = config::codex_params(&paths)?;
     let agy_hold_at = config::agy_hold_at(&paths)?;
+    let kvm_floor_mb = config::kvm_floor_mb(&paths)?;
     Ok((
         paths,
         BarParams {
             claude_hold_at,
             codex,
             agy_hold_at,
+            kvm_floor_mb,
         },
     ))
 }
@@ -80,8 +82,12 @@ pub async fn snapshot(
     steward: &Steward,
     quotas: &Arc<QuotaKeeper>,
     fleet: &Fleet,
-    lab: bar::lab::Lab,
+    mut lab: bar::lab::Lab,
 ) -> Snapshot {
+    let ci = fleet.snapshot();
+    lab.room = lab
+        .room
+        .map(|room| room.with_kvm(params.kvm_floor_mb, ci.kvm_jobs()));
     Snapshot {
         now: clock::now().unix_millis(),
         claude: quotas.claude(params.claude_hold_at),
@@ -90,7 +96,7 @@ pub async fn snapshot(
         agy_hold_at: params.agy_hold_at,
         waits: leads.registered(),
         leads: status::leads_seen(leads, steward),
-        ci: fleet.snapshot(),
+        ci,
         lab,
     }
 }

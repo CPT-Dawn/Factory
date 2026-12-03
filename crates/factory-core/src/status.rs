@@ -50,6 +50,10 @@ pub struct Lab {
     /// daemon from before it was counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_after_ci_mb: Option<i64>,
+    /// What one more lead may use, part by part (#166); none from a daemon from before it was
+    /// counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<crate::lab::room::Room>,
     /// Whether the stack sweep has a change to the lab still to look at: what the bar says of
     /// the stacks may be about to change. False from a daemon from before it was said.
     #[serde(default)]
@@ -361,9 +365,14 @@ fn ci(status: &Status, rows: &mut Vec<String>) {
 
 fn lab(status: &Status, rows: &mut Vec<String>) {
     let lab = &status.lab;
-    let after_ci = lab.mem_after_ci_mb.map_or_else(String::new, |mb| {
-        format!(", {} GB free after CI", crate::lab::memory::gb(mb))
-    });
+    let after_ci = match (lab.room, lab.mem_after_ci_mb) {
+        (Some(room), _) => format!(
+            ", {} GB free for a lead",
+            crate::lab::memory::gb(room.free_mb)
+        ),
+        (None, Some(mb)) => format!(", {} GB free after CI", crate::lab::memory::gb(mb)),
+        (None, None) => String::new(),
+    };
     if lab.leases.is_empty()
         && lab.slots.is_empty()
         && lab.reservations.is_empty()

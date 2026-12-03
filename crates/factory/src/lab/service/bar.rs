@@ -36,7 +36,8 @@ impl Lab {
         let stacks_seen = lock_ignoring_poison(&self.stacks).clone();
         let hidden = self.hidden_phones(shown.as_deref().unwrap_or_default());
         let (swept, usb_error) = (hidden.at, hidden.error);
-        self.read(|c| {
+        let (mut lab, claims) = self.read(|c| {
+            let claims = super::room::claims(c)?;
             let leases = store::leases(c)?;
             let holder = |serial: &str| {
                 leases
@@ -124,7 +125,7 @@ impl Lab {
                     }
                 })
                 .collect();
-            Ok(BarLab {
+            let lab = BarLab {
                 now: now_ms(),
                 phones,
                 emulators,
@@ -133,10 +134,14 @@ impl Lab {
                 max_emulators: cfg.max_emulators,
                 mem_available_mb: memory.available_mb,
                 mem_after_ci_mb: Some(memory.free_mb()),
+                room: None,
                 error: None,
                 usb_error,
-            })
-        })
+            };
+            Ok((lab, claims))
+        })?;
+        lab.room = Some(claims.room(memory, &cfg, &stacks_seen));
+        Ok(lab)
     }
 
     /// Starts the stack sweep: whether each slot's stack runs, kept for the bar, looked at again

@@ -487,6 +487,12 @@ pub struct Waiter {
     /// The devlab call that waits, by pid and start time.
     pub client_pid: Option<i64>,
     pub client_start: Option<String>,
+    /// `DEVLAB_RESERVATION`: the reservation an acquire turns into its lease (#166).
+    #[serde(default)]
+    pub reservation: Option<i64>,
+    /// The slots a reserve asks for, up to its owner's cap (#166); none for an acquire.
+    #[serde(default)]
+    pub reserve_slots: Option<u32>,
 }
 
 impl Waiter {
