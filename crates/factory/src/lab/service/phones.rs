@@ -216,20 +216,16 @@ fn config() -> MachineConfig {
     context::machine_config().unwrap_or_default()
 }
 
-fn every(cfg: &MachineConfig) -> Duration {
-    cfg.readiness_every()
-}
-
 impl Watcher {
     fn run(&mut self, jobs: &mpsc::Receiver<Job>) {
-        let mut next = Instant::now() + every(&config());
+        let mut next = Instant::now() + config().readiness_every();
         loop {
             // What is due goes first, however many jobs wait: a stream of them that never lets
             // up holds back no re-check and no offline.
             self.say_held();
             if Instant::now() >= next {
                 self.recheck();
-                next = Instant::now() + every(&config());
+                next = Instant::now() + config().readiness_every();
             }
             let until = self
                 .held

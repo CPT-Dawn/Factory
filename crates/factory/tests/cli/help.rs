@@ -1,10 +1,6 @@
 //! `factory --help` stays short, and the command line refuses in one line.
 
-use std::path::Path;
-
-use factory_adapters::git::{Build, GitRepo};
-
-use crate::support::Sandbox;
+use crate::support::{Sandbox, run};
 
 #[test]
 fn help_fits_in_about_thirty_lines_and_names_the_exit_codes() {
@@ -54,25 +50,37 @@ fn a_bad_command_line_with_json_is_one_object() {
     assert_eq!(shown["exit"], 2);
 }
 
-/// This crate's checkout, as the build script asks it: found from the crate's directory, with
-/// no `GIT_DIR` or kin from a hook the tests may run in.
-fn checkout() -> GitRepo {
-    GitRepo::at(Path::new(env!("CARGO_MANIFEST_DIR"))).found_from_dir()
+/// git asked about the checkout the tests were built in, as a command with the sandbox's
+/// environment: none of a hook's `GIT_DIR` and kin reaches it. Its stdout, or none when it
+/// fails.
+fn git_on_checkout(sandbox: &Sandbox, args: &[&str]) -> Option<String> {
+    let mut cmd = sandbox.command("git", args);
+    cmd.current_dir(env!("CARGO_MANIFEST_DIR"));
+    let out = run(cmd);
+    (out.code == 0).then_some(out.stdout)
 }
 
-/// The build's commit, from the checkout the tests were built in: its short sha, or `unknown`
-/// when there is no git to ask, as in a source tarball.
-fn checkout_sha() -> String {
-    checkout()
-        .short_head()
-        .unwrap_or_else(|_| "unknown".to_owned())
+/// The build's commit: its short sha, or `unknown` when there is no git to ask, as in a source
+/// tarball.
+fn checkout_sha(sandbox: &Sandbox) -> String {
+    git_on_checkout(sandbox, &["rev-parse", "--short=7", "HEAD"])
+        .map_or_else(|| "unknown".to_owned(), |sha| sha.trim().to_owned())
 }
 
 /// Whether anything tracked or new under the workspace's source differs from its commit.
-fn edited_since_commit() -> bool {
-    checkout()
-        .edited(&["../../crates", "../../Cargo.toml", "../../Cargo.lock"])
-        .unwrap_or(true)
+fn edited_since_commit(sandbox: &Sandbox) -> bool {
+    git_on_checkout(
+        sandbox,
+        &[
+            "status",
+            "--porcelain",
+            "--",
+            "../../crates",
+            "../../Cargo.toml",
+            "../../Cargo.lock",
+        ],
+    )
+    .is_none_or(|out| !out.trim().is_empty())
 }
 
 #[test]
@@ -83,7 +91,7 @@ fn version_names_the_build_by_its_commit() {
 
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(out.stderr, "");
-    let sha = checkout_sha();
+    let sha = checkout_sha(&sandbox);
     let prefix = format!("factory {} (", env!("CARGO_PKG_VERSION"));
     let build = out
         .stdout
@@ -93,7 +101,7 @@ fn version_names_the_build_by_its_commit() {
         .unwrap_or_default()
         .to_owned();
     // A tree with edits since its commit may say so; a tree without any must not.
-    let accepted = if edited_since_commit() {
+    let accepted = if edited_since_commit(&sandbox) {
         vec![sha.clone(), format!("{sha}-dirty")]
     } else {
         vec![sha.clone()]

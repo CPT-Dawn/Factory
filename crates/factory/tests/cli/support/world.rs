@@ -108,7 +108,10 @@ impl World {
     /// - `container <name>`: docker runs it, as a stack started outside devlab is run,
     /// - `break <operation>` / `mend <operation>`: `supabase start`, `supabase stop` or `systemd-run` fails,
     ///   or works again; a broken `systemctl is-active` dies by SIGTERM before it answers, and with
-    ///   a broken `systemctl bus` it fails to reach the user's bus (exit 1).
+    ///   a broken `systemctl bus` it fails to reach the user's bus (exit 1). A broken
+    ///   `track-devices first-frame` stops each new `adb track-devices -l` between its first
+    ///   frame and noting it, and a broken `track-devices poll` stops each one between a look
+    ///   and counting it.
     pub fn apply(&self, step: &str) -> Result<(), String> {
         let words: Vec<&str> = step.split_whitespace().collect();
         match words.as_slice() {

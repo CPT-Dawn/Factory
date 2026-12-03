@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
-use crate::support::Sandbox;
+use crate::support::{Sandbox, run};
 
 /// The sandbox's repo with a `bun.lock` on `work`, and a ticket worktree `t12` cut from it.
 fn ticket_worktree(sandbox: &Sandbox, bun_lock: bool) -> PathBuf {
@@ -160,6 +160,45 @@ fn an_empty_configured_setup_leaves_even_a_bun_worktree_alone() {
     );
     assert!(!out.stdout.contains("no bun.lock"), "{out:?}");
     assert!(sandbox.calls("bun").is_empty());
+}
+
+/// A git hook (the pre-push verify) hands `GIT_DIR` and its kin to every process it starts:
+/// none of them stands in for the worktree named, which git finds from its directory alone.
+#[test]
+fn a_hooks_git_variables_never_stand_in_for_the_worktree_named() {
+    let sandbox = Sandbox::new();
+    let worktree = ticket_worktree(&sandbox, true);
+    sandbox.fake("bun", "exit 0");
+    let path = worktree.to_str().expect("a UTF-8 path");
+    let repo = sandbox.path("repo");
+    let git_dir = repo.join(".git");
+    let nowhere = sandbox.path("nowhere");
+    let mut cmd = sandbox.factory_command(&["worktree", "setup", path, "--json"]);
+    cmd.env("GIT_DIR", &git_dir)
+        .env("GIT_WORK_TREE", &repo)
+        .env("GIT_IMPLICIT_WORK_TREE", "0")
+        .env("GIT_INDEX_FILE", nowhere.join("index"))
+        .env("GIT_COMMON_DIR", &git_dir)
+        .env("GIT_OBJECT_DIRECTORY", nowhere.join("objects"))
+        .env(
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            nowhere.join("alternates"),
+        )
+        .env("GIT_GRAFT_FILE", nowhere.join("grafts"))
+        .env("GIT_SHALLOW_FILE", nowhere.join("shallow"))
+        .env("GIT_PREFIX", "src/");
+
+    let out = run(cmd);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let said: Value = serde_json::from_str(out.stdout.trim()).expect("one JSON line");
+    assert_eq!(said["worktree"], path, "{said}");
+    assert_eq!(said["repo"], "repo", "{said}");
+    assert_eq!(
+        said["setup"]["log"],
+        setup_log(&sandbox).display().to_string(),
+        "{said}"
+    );
 }
 
 /// The output contract's longest default line, as factory's `output::LINE_LIMIT` sets it.
