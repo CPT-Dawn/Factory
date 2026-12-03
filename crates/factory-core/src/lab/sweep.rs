@@ -3,6 +3,11 @@
 //! its stacks while a change is left that no finished look has seen, and a wake for a change
 //! the last look saw asks for no look of its own.
 
+use std::time::Duration;
+
+/// How soon the sweep looks again after the store failed a look.
+pub const RETRY_AFTER_FAILED_READ: Duration = Duration::from_secs(1);
+
 /// How many changes the sweep was asked to look at, and how many of them its last finished
 /// look had seen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -28,6 +33,20 @@ impl Sweeps {
         self.done = self.done.max(seen);
     }
 
+    /// The look that began at `seen` is over, having read the store (`looked`) or not: how long
+    /// until the next, given the period `every`. A look the store failed saw no change, so the
+    /// changes asked for by then are all still to look at, and soon, since the wakes that asked
+    /// for them are spent (or, still queued, ask for a look at once).
+    #[must_use]
+    pub fn over(&mut self, seen: u64, looked: bool, every: Duration) -> Duration {
+        if looked {
+            self.end(seen);
+            every
+        } else {
+            every.min(RETRY_AFTER_FAILED_READ)
+        }
+    }
+
     /// Whether a change is left that no finished look has seen: one more look is due, and what
     /// it finds of the stacks may differ from the last.
     #[must_use]
@@ -38,6 +57,8 @@ impl Sweeps {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]
@@ -60,6 +81,35 @@ mod tests {
         assert!(sweeps.checking());
         let seen = sweeps.begin();
         sweeps.end(seen);
+        assert!(!sweeps.checking());
+    }
+
+    #[test]
+    fn a_look_the_store_failed_leaves_its_changes_for_a_look_within_a_second() {
+        let mut sweeps = Sweeps::default();
+        sweeps.ask();
+        let seen = sweeps.begin();
+        let wait = sweeps.over(seen, false, Duration::from_secs(120));
+        assert_eq!(wait, Duration::from_secs(1));
+        // The change's wake, still queued, asks for a look at once.
+        assert!(sweeps.checking());
+    }
+
+    #[test]
+    fn a_failed_look_never_waits_longer_than_a_good_one() {
+        let mut sweeps = Sweeps::default();
+        let seen = sweeps.begin();
+        let wait = sweeps.over(seen, false, Duration::from_millis(100));
+        assert_eq!(wait, Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_look_that_read_the_store_waits_the_whole_period() {
+        let mut sweeps = Sweeps::default();
+        sweeps.ask();
+        let seen = sweeps.begin();
+        let wait = sweeps.over(seen, true, Duration::from_secs(120));
+        assert_eq!(wait, Duration::from_secs(120));
         assert!(!sweeps.checking());
     }
 
