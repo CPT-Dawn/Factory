@@ -254,6 +254,21 @@ impl FakeHerdr {
         set_status(&mut self.shared.lock(), pane, status, true);
     }
 
+    /// Prompts the agent named `target` as another herdr client does, such as the chief of
+    /// staff: herdr runs it, and tells the subscribers watching its pane that it works. Not one
+    /// of [`FakeHerdr::prompts`], which are the daemon's.
+    pub fn prompt_from_outside(&self, target: &str) {
+        let mut state = self.shared.lock();
+        let pane = state
+            .agents
+            .iter()
+            .find(|agent| agent["name"] == target)
+            .and_then(|agent| agent["pane_id"].as_str())
+            .map(ToOwned::to_owned)
+            .expect("an agent of that name");
+        set_status(&mut state, &pane, "working", true);
+    }
+
     /// Changes the status of the agent in `pane` when the next subscription arrives, before it
     /// is answered, telling no one: a change that falls between a listing and a subscription.
     pub fn change_before_subscribing(&self, pane: &str, status: &str) {

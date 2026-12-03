@@ -504,8 +504,7 @@ fn a_finished_lead_sent_back_to_work_is_watched_asked_and_compacted() {
     assert_eq!(shown["leads"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["leads"][0]["lead"], "lead-shoe", "{shown}");
 
-    // The chief of staff prompts it through herdr, which reports it working.
-    herdr.status("w1:p1", "working");
+    herdr.prompt_from_outside("lead-cart");
     await_status(&sandbox, "the finished lead back at work", |s| {
         s["leads"][0]["lead"] == "lead-cart" && s["leads"][0]["tokens"] == 250_000
     });
@@ -534,7 +533,7 @@ fn a_finished_lead_back_at_work_between_two_looks_is_still_asked_once_idle() {
     start(&sandbox);
     herdr.await_watch("w1:p1");
 
-    herdr.status("w1:p1", "working");
+    herdr.prompt_from_outside("lead-cart");
     append(&log, &[usage(312_000, false)]);
     herdr.status("w1:p1", "idle");
 
