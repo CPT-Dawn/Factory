@@ -345,6 +345,107 @@ fn every_page_of_a_long_list_is_asked_again_with_its_own_etag() {
     assert_eq!(shop(&sandbox)["pulls"][0]["state"], "passing");
 }
 
+/// A sandbox watching acme/shop whose kvm runners need `floor` MB of the host free before they
+/// take a job.
+fn watching_kvm(floor: i64) -> Sandbox {
+    let sandbox = watching(2);
+    let config = sandbox.path("config/factory/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}kvm_floor_mb = {floor}\n")).unwrap();
+    sandbox
+}
+
+/// `factory status --json`'s room for a lead, checked to be the available memory less its parts.
+fn room(sandbox: &Sandbox) -> Value {
+    let room = status(sandbox)["lab"]["room"].clone();
+    let part = |key: &str| {
+        room[key]
+            .as_i64()
+            .unwrap_or_else(|| panic!("no {key}: {room}"))
+    };
+    assert_eq!(
+        part("free_mb"),
+        part("available_mb") - part("ci_headroom_mb") - part("kvm_floor_mb") - part("stacks_mb"),
+        "{room}"
+    );
+    room
+}
+
+#[test]
+fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_a_lead() {
+    let sandbox = watching_kvm(9728);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let mobile = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    let check = Job {
+        id: 72,
+        name: "check",
+        labels: &["self-hosted", "small"],
+        ..mobile
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[mobile, check]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    let shop = shop(&sandbox);
+    assert_eq!(
+        shop["jobs"][0]["labels"],
+        json!(["self-hosted", "kvm"]),
+        "{shop}"
+    );
+    let queued = room(&sandbox);
+    assert_eq!(queued["kvm_jobs"], 1, "{queued}");
+    assert_eq!(queued["kvm_floor_mb"], 9728, "{queued}");
+
+    // Running, it still holds the kvm runners' floor.
+    github.workflow_runs("queued", &[]);
+    github.workflow_runs("in_progress", &[7]);
+    let running = Job {
+        status: "in_progress",
+        started: Some("2026-01-01T10:02:00Z"),
+        runner: Some("ci-1"),
+        ..mobile
+    };
+    github.jobs(7, &[running, check]);
+    reads_again_after(&github, &sandbox, 61, 2);
+    let busy = room(&sandbox);
+    assert_eq!(
+        (&busy["kvm_jobs"], &busy["kvm_floor_mb"]),
+        (&json!(1), &json!(9728)),
+        "{busy}"
+    );
+
+    // Once every kvm job is over, the floor is no longer kept from a lead.
+    github.workflow_runs("in_progress", &[]);
+    let done = |job: Job<'static>| Job {
+        status: "completed",
+        conclusion: Some("success"),
+        started: Some("2026-01-01T10:02:00Z"),
+        completed: Some("2026-01-01T10:07:00Z"),
+        runner: Some("ci-1"),
+        ..job
+    };
+    github.jobs(7, &[done(mobile), done(check)]);
+    move_clock(&sandbox, 122);
+    shop_when(&sandbox, |shop| shop["jobs"] == json!([]));
+    let quiet = room(&sandbox);
+    assert_eq!(
+        (&quiet["kvm_jobs"], &quiet["kvm_floor_mb"]),
+        (&json!(0), &json!(0)),
+        "{quiet}"
+    );
+}
+
 #[test]
 fn each_jobs_queued_started_and_finished_times_are_stored() {
     let sandbox = watching(2);
@@ -360,6 +461,7 @@ fn each_jobs_queued_started_and_finished_times_are_stored() {
         started: Some("2026-01-01T10:00:00Z"),
         completed: None,
         runner: None,
+        labels: &[],
     };
     github.workflow_runs("queued", &[7]);
     github.jobs(7, &[queued]);
@@ -443,6 +545,7 @@ fn a_run_that_queued_and_completed_between_two_reads_keeps_its_jobs_times() {
         started: Some("2026-01-01T10:00:30Z"),
         completed: Some("2026-01-01T10:01:00Z"),
         runner: Some("ci-2"),
+        labels: &[],
     };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -509,6 +612,7 @@ fn a_run_past_the_first_page_of_runs_updated_since_the_last_read_keeps_its_jobs_
             started: Some("2026-01-01T10:00:30Z"),
             completed: Some("2026-01-01T10:01:00Z"),
             runner: Some("ci-2"),
+            labels: &[],
         }],
     );
     move_clock(&sandbox, 61);
@@ -662,6 +766,7 @@ fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
             started: Some("2026-01-01T10:01:00Z"),
             completed: None,
             runner: Some("ci-1"),
+            labels: &[],
         }],
     );
 

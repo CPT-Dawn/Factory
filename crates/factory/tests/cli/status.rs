@@ -1,10 +1,10 @@
 //! `factory status`: leases, the queue, reviewer quotas, waits, leads and session contexts on one
 //! screen, read from the daemon's own state.
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::bar::{slot_checked, sweep_over};
-use crate::lab::{Agent, for_owner, lab, waiting};
+use crate::lab::{Agent, for_owner, lab, waiting, write_machine_config};
 use crate::monitor::{self, append, subagent_log, usage};
 use crate::router::{
     CLEAN_REPORT, claude_writes, codex_out_of_quota, configure, reset_in_two_hours,
@@ -60,11 +60,11 @@ fn an_idle_factory_says_so_in_every_section() {
         ],
         "{out:?}"
     );
-    // The lab counts what is free after CI's headroom, all of it with no CI slice (#84).
+    // The lab counts what a lead may use, all of it with no CI slice, stack or kvm job (#166).
     assert!(
         lines
             .iter()
-            .any(|line| line.starts_with("lab: idle, ") && line.ends_with(" GB free after CI")),
+            .any(|line| line.starts_with("lab: idle, ") && line.ends_with(" GB free for a lead")),
         "{out:?}"
     );
     assert!(lines.contains(&"waits: none"), "{out:?}");
@@ -115,8 +115,21 @@ fn json_gives_every_field_of_every_section() {
             "mem_after_ci_mb",
             "queue",
             "reservations",
+            "room",
             "slots",
             "stacks_checking"
+        ]
+    );
+    assert_eq!(
+        keys(&shown["lab"]["room"]),
+        [
+            "available_mb",
+            "ci_headroom_mb",
+            "free_mb",
+            "kvm_floor_mb",
+            "kvm_jobs",
+            "stacks",
+            "stacks_mb"
         ]
     );
     assert_eq!(keys(&shown["leads"]), ["error", "leads", "monitor"]);
@@ -396,6 +409,79 @@ fn leases_slots_and_the_queue_come_from_the_lab() {
 }
 
 #[test]
+fn the_room_for_a_lead_sets_aside_each_stack_granted_or_queued_that_does_not_run_yet() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024, "readinessCheckSec": 0.1"#);
+    let (a, b, c) = (Agent::start(), Agent::start(), Agent::start());
+    let [wa, wb, wc] = ["demo-a", "demo-b", "demo-c"].map(|n| world.worktree(n));
+    for (agent, wt) in [(&a, &wa), (&b, &wb)] {
+        let held = run(for_owner(
+            &sandbox,
+            wt,
+            agent.pid(),
+            &["acquire", "--no-device"],
+        ));
+        assert_eq!(held.code, 0, "{held:?}");
+    }
+    let queued = spawn(for_owner(
+        &sandbox,
+        &wc,
+        c.pid(),
+        &["acquire", "--no-device", "--wait", "30"],
+    ));
+    assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-c"]));
+
+    // Two slots leased with no stack up, and one request queued for a slot.
+    let room = room_when(&sandbox, |room| room["stacks"] == 3);
+    assert_eq!(room["stacks_mb"], 3 * 1024, "{room}");
+    assert_eq!(
+        (&room["kvm_jobs"], &room["kvm_floor_mb"]),
+        (&json!(0), &json!(0))
+    );
+    let out = status(&sandbox);
+    assert!(
+        out.stdout_lines()
+            .iter()
+            .any(|line| line.starts_with("lab: 2 leased, 0 free, 1 queued, ")
+                && line.ends_with(" GB free for a lead")),
+        "{out:?}"
+    );
+    let feed = sandbox.factory(&["bar", "--json"]);
+    assert!(feed.stdout.contains(" GB free for a lead\""), "{feed:?}");
+
+    // A stack that runs is in the host's available memory already.
+    world.apply("container supabase_db_demo").unwrap();
+    let room = room_when(&sandbox, |room| room["stacks"] == 2);
+    assert_eq!(room["stacks_mb"], 2 * 1024, "{room}");
+
+    let freed = run(for_owner(&sandbox, &wa, a.pid(), &["release"]));
+    assert_eq!(freed.code, 0, "{freed:?}");
+    assert_eq!(finish(queued).code, 0);
+}
+
+/// `factory status --json`'s room for a lead once `done` accepts it, checked to be the
+/// available memory less its parts.
+fn room_when(sandbox: &Sandbox, done: impl Fn(&Value) -> bool) -> Value {
+    let mut room = Value::Null;
+    let seen = poll_until(|| {
+        room = record(sandbox)["lab"]["room"].clone();
+        done(&room)
+    });
+    assert!(seen, "never saw the room wanted; last {room}");
+    let part = |key: &str| {
+        room[key]
+            .as_i64()
+            .unwrap_or_else(|| panic!("no {key}: {room}"))
+    };
+    assert_eq!(
+        part("free_mb"),
+        part("available_mb") - part("ci_headroom_mb") - part("kvm_floor_mb") - part("stacks_mb"),
+        "{room}"
+    );
+    room
+}
+
+#[test]
 fn a_freed_slot_shows_as_free_with_the_worktree_that_had_it() {
     let (sandbox, world) = lab();
     let a = Agent::start();
@@ -624,11 +710,29 @@ fn a_reserved_slot_is_the_leads_and_not_free() {
     );
 }
 
-/// Whether `lines` hold the lab's line with `counts`, which ends on the memory left after CI.
+#[test]
+fn a_reserved_slot_sets_its_stack_aside_from_the_room_for_a_lead() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 512"#);
+    let lead = Agent::start();
+    let reserved = run(for_owner(
+        &sandbox,
+        &world.worktree("demo-lead"),
+        lead.pid(),
+        &["reserve"],
+    ));
+    assert_eq!(reserved.code, 0, "{reserved:?}");
+
+    let room = room_when(&sandbox, |room| room["stacks"] == 1);
+
+    assert_eq!(room["stacks_mb"], 512, "{room}");
+}
+
+/// Whether `lines` hold the lab's line with `counts`, which ends on the memory left for a lead.
 fn shows_lab(lines: &[&str], counts: &str) -> bool {
     lines.iter().any(|line| {
         line.strip_prefix("lab: ")
             .and_then(|rest| rest.strip_prefix(counts))
-            .is_some_and(|rest| rest.starts_with(", ") && rest.ends_with(" GB free after CI"))
+            .is_some_and(|rest| rest.starts_with(", ") && rest.ends_with(" GB free for a lead"))
     })
 }

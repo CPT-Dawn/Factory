@@ -190,6 +190,7 @@ fn lock_ignoring_poison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 mod bar;
 mod overview;
+mod room;
 
 type Answer<T> = Result<T, ErrorBody>;
 

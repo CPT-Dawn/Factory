@@ -15,6 +15,10 @@ use crate::exit::Exit;
 /// The branches whose pull requests the factory opened.
 pub const BRANCH_PREFIX: &str = "factory/";
 
+/// The runner label of a job that runs an emulator: the kvm runners take it only with their host
+/// floor of memory free (#166).
+pub const KVM_LABEL: &str = "kvm";
+
 /// What the daemon knows of the configured repos' CI.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ci {
@@ -150,9 +154,17 @@ pub struct Job {
     pub started: Option<i64>,
     /// When it completed.
     pub finished: Option<i64>,
+    /// The labels its `runs-on` asks a runner for; none from a daemon from before they were read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 impl Job {
+    /// Whether its `runs-on` names `label`; GitHub matches labels in any case.
+    pub fn asks_for(&self, label: &str) -> bool {
+        self.labels.iter().any(|l| l.eq_ignore_ascii_case(label))
+    }
+
     pub fn completed(&self) -> bool {
         self.status == "completed"
     }
@@ -342,6 +354,18 @@ impl Tally {
 }
 
 impl Ci {
+    /// The jobs waiting or running, across the repos, that ask for a kvm runner
+    /// ([`KVM_LABEL`]), as the last answers showed them.
+    pub fn kvm_jobs(&self) -> u32 {
+        let jobs = self
+            .repos
+            .iter()
+            .flat_map(|repo| &repo.jobs)
+            .filter(|job| !job.completed() && job.asks_for(KVM_LABEL))
+            .count();
+        u32::try_from(jobs).unwrap_or(u32::MAX)
+    }
+
     /// Whether any repo has answered.
     pub fn answered(&self) -> bool {
         self.repos.iter().any(|repo| repo.seen.is_some())

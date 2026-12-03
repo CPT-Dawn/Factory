@@ -51,6 +51,7 @@ fn job(id: u64, status: &str, queued: i64) -> Job {
         queued: Some(queued),
         started: None,
         finished: None,
+        labels: Vec::new(),
     }
 }
 

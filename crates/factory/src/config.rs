@@ -38,6 +38,8 @@
 //! poll = "30s"             # a duration: 90s, 9m, 2h
 //! repos = ["owner/name"]   # on github.com; read once at start, then every 60s while something needs watching
 //! expected = 7             # self-hosted runners the owner runs across those repos
+//! kvm_floor_mb = 9728      # host MB a kvm runner needs free to take a job: while a job asking
+//!                          # for the `kvm` label waits or runs, a lead may not count on it
 //!
 //! [monitor]
 //! ask = 300000             # context at which an idle lead is asked to stop, then compacted
@@ -314,6 +316,21 @@ struct CiSection {
     #[serde(default)]
     repos: Vec<String>,
     expected: Option<u32>,
+    kvm_floor_mb: Option<i64>,
+}
+
+/// The host memory, in MB, the owner's kvm runners need free before they take a job
+/// (`[ci] kvm_floor_mb`): the room for a lead keeps it while a kvm job waits or runs (#166). 0,
+/// keeping none, without the file or the key.
+pub fn kvm_floor_mb(paths: &Paths) -> Result<i64, Failure> {
+    let (path, file) = load_config(paths)?;
+    match file.ci.kvm_floor_mb {
+        Some(mb) if mb < 0 => Err(Failure::precondition(format!(
+            "{}: ci.kvm_floor_mb: {mb} is below 0; fix the config",
+            path.display()
+        ))),
+        mb => Ok(mb.unwrap_or(0)),
+    }
 }
 
 /// The repos whose CI the daemon watches, and the runners the owner expects across them.

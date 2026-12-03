@@ -17,7 +17,11 @@ impl Lab {
     }
 
     fn overview_now(&self) -> Answer<status::Lab> {
+        let cfg = crate::lab::context::machine_config().unwrap_or_default();
+        let memory = crate::lab::host::memory(&cfg.ci_slice);
+        let seen = super::lock_ignoring_poison(&self.stacks).clone();
         self.write(|c, _| {
+            let room = super::room::room(c, memory, &cfg, &seen)?;
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let slots = store::slots(c)?
@@ -81,11 +85,8 @@ impl Lab {
                 slots,
                 reservations,
                 queue,
-                mem_after_ci_mb: {
-                    let cfg = crate::lab::context::machine_config().unwrap_or_default();
-                    let memory = crate::lab::host::memory(&cfg.ci_slice);
-                    Some(memory.free_mb())
-                },
+                mem_after_ci_mb: Some(memory.free_mb()),
+                room: Some(room),
                 stacks_checking: self.stacks_checking(),
             })
         })

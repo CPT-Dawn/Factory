@@ -133,6 +133,7 @@ impl Lab {
                 max_emulators: cfg.max_emulators,
                 mem_available_mb: memory.available_mb,
                 mem_after_ci_mb: Some(memory.free_mb()),
+                room: Some(super::room::room(c, memory, &cfg, &stacks_seen)?),
                 error: None,
                 usb_error,
             })

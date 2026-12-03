@@ -5,7 +5,9 @@ use factory_core::bar::Tone;
 use factory_core::bar::lab::{
     Emulator, Lab, Phone, STALE_MS, Shown, Stack, WORDS, chip, line, phone_words, section,
 };
+use factory_core::lab::memory::Memory;
 use factory_core::lab::ready::Readiness;
+use factory_core::lab::room::Room;
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -293,6 +295,29 @@ fn the_room_row_says_what_is_free_after_ci_when_the_daemon_counts_it() {
         .find(|r| r["label"] == "room")
         .unwrap_or(Value::Null);
     assert_eq!(room["text"], "emulators 0 of 2 · 9.5 GB free after CI");
+}
+
+#[test]
+fn the_room_row_says_what_a_lead_may_use_once_the_daemon_counts_it() {
+    let room = Room::new(
+        Memory {
+            available_mb: 20 * 1024,
+            ci_headroom_mb: Some(1024),
+        },
+        2048,
+        1,
+    )
+    .with_kvm(9728, 2);
+    let card = Lab {
+        mem_after_ci_mb: Some(19 * 1024),
+        room: Some(room),
+        ..lab(vec![])
+    };
+    let room = rows(&card)
+        .into_iter()
+        .find(|r| r["label"] == "room")
+        .unwrap_or(Value::Null);
+    assert_eq!(room["text"], "emulators 0 of 2 · 7.5 GB free for a lead");
 }
 
 #[test]

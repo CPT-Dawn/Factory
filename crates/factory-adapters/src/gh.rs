@@ -1014,6 +1014,12 @@ fn job(value: &Value, run: u64) -> Option<Job> {
         queued: time("created_at"),
         started: time("started_at"),
         finished: time("completed_at"),
+        labels: value["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|label| label.as_str().map(str::to_owned))
+            .collect(),
     };
     if job.waiting() {
         job.started = None;
