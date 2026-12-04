@@ -37,8 +37,10 @@ impl Lab {
         let hidden = self.hidden_phones(shown.as_deref().unwrap_or_default());
         let (swept, usb_error) = (hidden.at, hidden.error);
         let (mut lab, claims) = self.read(|c| {
-            let claims = super::room::claims(c)?;
             let leases = store::leases(c)?;
+            let held = reservations::all(c)?;
+            let waiters = store::waiters(c)?;
+            let claims = super::room::claims(&leases, &held, &waiters);
             let holder = |serial: &str| {
                 leases
                     .iter()
@@ -92,7 +94,6 @@ impl Lab {
                     serial: e.serial,
                 })
                 .collect();
-            let held = reservations::all(c)?;
             // The slots the store knows, and those only the sweep found a stack on.
             let mut rows = slot_inventory(&store::slots(c)?, &held);
             for (project, slot) in stacks_seen.keys() {
@@ -130,7 +131,7 @@ impl Lab {
                 phones,
                 emulators,
                 stacks,
-                queue: store::waiters(c)?.len(),
+                queue: waiters.len(),
                 max_emulators: cfg.max_emulators,
                 mem_available_mb: memory.available_mb,
                 mem_after_ci_mb: Some(memory.free_mb()),

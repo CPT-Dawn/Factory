@@ -156,7 +156,8 @@ impl Store {
         if version < 3 && !has_column(&conn, "slots", "stack_id")? {
             conn.execute_batch("ALTER TABLE slots ADD COLUMN stack_id TEXT")?;
         }
-        // A waiter queued before these were kept names no reservation, and asks for one slot.
+        // A waiter queued before these were kept is an acquire's (a reserve's lives only with its
+        // connection), and names no reservation until its caller comes back to it (`place`).
         for column in ["reservation", "reserve_slots"] {
             if !has_column(&conn, "waiters", column)? {
                 conn.execute_batch(&format!("ALTER TABLE waiters ADD COLUMN {column} INTEGER"))?;
@@ -556,24 +557,27 @@ pub fn mark_granted(
     Ok(())
 }
 
-/// The lease `forced` names when set; else this worktree's for this owner.
+/// The lease `forced` names when set; else this worktree's for this owner ([`finds`]).
 pub fn find_lease(
     c: &Connection,
     worktree: &str,
     owner: &Owner,
     forced: Option<i64>,
 ) -> rusqlite::Result<Option<Lease>> {
-    if let Some(id) = forced.filter(|id| *id != 0) {
-        return lease(c, id);
+    let owner = owner.key();
+    Ok(leases(c)?
+        .into_iter()
+        .find(|lease| finds(lease, worktree, &owner, forced)))
+}
+
+/// Whether `lease` is the one a call from `worktree` by the owner keyed `owner`
+/// ([`Owner::key`]) finds: the lease `forced` (`DEVLAB_LEASE`) names, 0 naming none, else
+/// that owner's in that worktree.
+pub fn finds(lease: &Lease, worktree: &str, owner: &str, forced: Option<i64>) -> bool {
+    match forced.filter(|id| *id != 0) {
+        Some(id) => lease.id == id,
+        None => lease.worktree == worktree && lease.owner_key() == owner,
     }
-    c.query_row(
-        "SELECT * FROM leases WHERE worktree = ?1 AND owner_pid = ?2 AND owner_start = ?3",
-        params![worktree, owner.pid, owner.start],
-        lease_row,
-    )
-    .optional()?
-    .map(|l| with_devices(c, l))
-    .transpose()
 }
 
 /// Forgets a lease; its slot and its emulators start idling, its phones are free. A lease whose

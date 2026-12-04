@@ -652,6 +652,53 @@ fn an_acquire_queued_on_a_reservation_before_the_upgrade_takes_no_second_stack_o
 }
 
 #[test]
+fn a_phone_acquire_queued_on_a_lease_with_no_slot_sets_no_stack_aside() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""stackRamMB": 1024, "maxDevicesPerOwner": 3"#);
+    world
+        .apply("plug FAKEPHONE01 device usb:1-1 model:Pixel_8")
+        .unwrap();
+    let lead = Agent::start();
+    let [wp, wd] = ["plain-lead", "demo-child"].map(|n| world.worktree(n));
+    let held = run(for_owner(
+        &sandbox,
+        &wp,
+        lead.pid(),
+        &["acquire", "--phone", "--quiet"],
+    ));
+    assert_eq!(held.code, 0, "{held:?}");
+    // From a project's worktree, the lead asks for a second phone for that lease, which holds no
+    // slot; no other phone is plugged in, so it waits.
+    let mut ask = for_owner(
+        &sandbox,
+        &wd,
+        lead.pid(),
+        &[
+            "acquire",
+            "--phone",
+            "--devices",
+            "2",
+            "--quiet",
+            "--wait",
+            "8",
+        ],
+    );
+    ask.env("DEVLAB_LEASE", "1");
+    let queued = spawn(ask);
+    assert!(poll_until(|| waiting(&sandbox, &wp) == ["demo-child"]));
+
+    let room = record(&sandbox)["lab"]["room"].clone();
+
+    // The grant adds the phone to the lease as it is: no slot, so no stack to start.
+    assert_eq!(
+        (&room["stacks"], &room["stacks_mb"]),
+        (&json!(0), &json!(0)),
+        "{room}"
+    );
+    assert_eq!(finish(queued).code, 75);
+}
+
+#[test]
 fn a_worktree_whose_config_names_no_stack_sets_none_aside_beside_one_that_does() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""stackRamMB": 1024"#);

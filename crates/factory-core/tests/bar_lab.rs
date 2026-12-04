@@ -307,7 +307,7 @@ fn the_room_row_says_what_a_lead_may_use_once_the_daemon_counts_it() {
         2048,
         1,
     )
-    .with_kvm(9728, 2);
+    .with_kvm(Some(9728), 2);
     let card = Lab {
         mem_after_ci_mb: Some(19 * 1024),
         room: Some(room),
