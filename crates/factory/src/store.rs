@@ -206,12 +206,7 @@ impl Store {
              ",
             )
             .map_err(cannot)?;
-        add_codex_asked_column(&migration).map_err(cannot)?;
-        add_main_unfinished_column(&migration).map_err(cannot)?;
-        add_job_labels_column(&migration).map_err(cannot)?;
-        add_lead_column(&migration, "checkout", "TEXT").map_err(cannot)?;
-        add_lead_column(&migration, "closing", "TEXT").map_err(cannot)?;
-        add_monitor_chief_column(&migration).map_err(cannot)?;
+        add_late_columns(&migration).map_err(cannot)?;
         move_pending_runs(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
@@ -775,16 +770,8 @@ fn unsql(id: i64) -> u64 {
 
 /// Schema 6's weekly columns, on a `claude_quota` table an older schema made without them.
 fn add_weekly_columns(db: &Connection) -> rusqlite::Result<()> {
-    let mut columns = db.prepare("SELECT name FROM pragma_table_info('claude_quota')")?;
-    let present: Vec<String> = columns
-        .query_map([], |row| row.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
     for (name, kind) in WEEKLY_COLUMNS {
-        if !present.iter().any(|column| column == name) {
-            db.execute_batch(&format!(
-                "ALTER TABLE claude_quota ADD COLUMN {name} {kind};"
-            ))?;
-        }
+        add_column(db, "claude_quota", name, kind)?;
     }
     Ok(())
 }
@@ -792,12 +779,7 @@ fn add_weekly_columns(db: &Connection) -> rusqlite::Result<()> {
 /// Moves the pending runs an earlier build kept in `lead.pending_run` (at this same schema) to
 /// `lead_pending`, where a respawn of the name leaves them be; that column is then left empty.
 fn move_pending_runs(db: &Connection) -> rusqlite::Result<()> {
-    let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = 'pending_run'",
-        [],
-        |row| row.get(0),
-    )?;
-    if present {
+    if has_column(db, "lead", "pending_run")? {
         db.execute_batch(
             "INSERT OR IGNORE INTO lead_pending (name, repo, run, checkout)
                  SELECT name, repo, pending_run, checkout FROM lead
@@ -808,85 +790,50 @@ fn move_pending_runs(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// A column of `lead` of type `kind`, on a table an earlier build made without it (at this same
-/// schema): `checkout`, which a lead spawned before then lacks and is never closed for, and
-/// `closing`, which nothing was being closed before.
-fn add_lead_column(db: &Connection, column: &str, kind: &str) -> rusqlite::Result<()> {
-    let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('lead') WHERE name = ?1",
-        [column],
+/// Whether `table` has the column `column`.
+fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",
+        [table, column],
         |row| row.get(0),
-    )?;
-    if !present {
-        db.execute_batch(&format!("ALTER TABLE lead ADD COLUMN {column} {kind};"))?;
-    }
-    Ok(())
+    )
 }
 
-/// `monitor.chief` and `monitor.chief_session`, on a table an earlier build made without them (at
-/// this same schema): no chief of staff watched until a `monitor start` names one.
-fn add_monitor_chief_column(db: &Connection) -> rusqlite::Result<()> {
-    let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('monitor') WHERE name = 'chief'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !present {
-        db.execute_batch("ALTER TABLE monitor ADD COLUMN chief TEXT;")?;
+/// Column `column` of `table`, declared `decl` (its type and any default), on a table an earlier
+/// build made without it; whether it was added.
+fn add_column(db: &Connection, table: &str, column: &str, decl: &str) -> rusqlite::Result<bool> {
+    if has_column(db, table, column)? {
+        return Ok(false);
     }
-    let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('monitor') WHERE name = 'chief_session'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !present {
-        db.execute_batch("ALTER TABLE monitor ADD COLUMN chief_session TEXT;")?;
-    }
-    Ok(())
+    db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
+    Ok(true)
 }
 
-/// `ci_main.unfinished`, on a table an earlier build made without it (at this same schema): 0
-/// until the next read of main says otherwise.
-fn add_main_unfinished_column(db: &Connection) -> rusqlite::Result<()> {
-    let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('ci_main') WHERE name = 'unfinished'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !present {
-        db.execute_batch("ALTER TABLE ci_main ADD COLUMN unfinished INTEGER NOT NULL DEFAULT 0;")?;
-    }
-    Ok(())
-}
-
-/// `ci_job.labels`, on a table an earlier build made without it (at this same schema): a job
-/// kept without them asks for no label until the next read of it (#166).
-fn add_job_labels_column(db: &Connection) -> rusqlite::Result<()> {
-    let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('ci_job') WHERE name = 'labels'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !present {
-        db.execute_batch("ALTER TABLE ci_job ADD COLUMN labels TEXT;")?;
-    }
-    Ok(())
-}
-
-/// `codex_quota.asked_ms`, on a table an earlier build made without it (at this same schema):
-/// the last ask is taken to be the last window it saw, so a restart soon after it asks nothing.
-fn add_codex_asked_column(db: &Connection) -> rusqlite::Result<()> {
-    let present: bool = db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info('codex_quota') WHERE name = 'asked_ms'",
-        [],
-        |row| row.get(0),
-    )?;
-    if !present {
+/// The columns an earlier build made its tables without, at this same schema:
+/// - `codex_quota.asked_ms`: the last ask is taken to be the last window it saw, so a restart soon
+///   after it asks nothing.
+/// - `ci_main.unfinished`: 0 until the next read of main says otherwise.
+/// - `ci_job.labels`: a job kept without them asks for no label until the next read of it (#166).
+/// - `lead.checkout`, which a lead spawned before then lacks and is never closed for, and
+///   `lead.closing`, which nothing was being closed before.
+/// - `monitor.chief` and `monitor.chief_session`: no chief of staff watched until a
+///   `monitor start` names one.
+fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
+    if add_column(db, "codex_quota", "asked_ms", "INTEGER")? {
         db.execute_batch(
-            "ALTER TABLE codex_quota ADD COLUMN asked_ms INTEGER;
-             UPDATE codex_quota
+            "UPDATE codex_quota
                  SET asked_ms = NULLIF(MAX(COALESCE(seen_ms, 0), COALESCE(weekly_seen_ms, 0)), 0);",
         )?;
+    }
+    for (table, column, decl) in [
+        ("ci_main", "unfinished", "INTEGER NOT NULL DEFAULT 0"),
+        ("ci_job", "labels", "TEXT"),
+        ("lead", "checkout", "TEXT"),
+        ("lead", "closing", "TEXT"),
+        ("monitor", "chief", "TEXT"),
+        ("monitor", "chief_session", "TEXT"),
+    ] {
+        add_column(db, table, column, decl)?;
     }
     Ok(())
 }
