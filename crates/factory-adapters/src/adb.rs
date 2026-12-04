@@ -2,9 +2,10 @@
 //! lists `adb track-devices -l` writes each time one changes.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -45,6 +46,33 @@ pub fn android_home() -> PathBuf {
             },
             PathBuf::from,
         )
+}
+
+/// Becomes the first `adb` on PATH that isn't this binary, with `args`: a lease's command's own
+/// adb call, which the factory's `adb` on its PATH hands on (#180). It keeps this process,
+/// its pid, its process group and the command's lifetime, so no timeout of the factory's
+/// applies: an `adb logcat` runs as long as the command wants it. Returns only on failure, with
+/// `NotFound` when no other adb is on PATH.
+pub fn hand_over(args: &[OsString]) -> std::io::Error {
+    let me = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.canonicalize().ok());
+    let found = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("adb"))
+            .filter(|candidate| executable(candidate))
+            .find(|candidate| candidate.canonicalize().ok() != me)
+    });
+    match found {
+        Some(real) => Command::new(real).arg0("adb").args(args).exec(),
+        None => std::io::ErrorKind::NotFound.into(),
+    }
+}
+
+fn executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 pub trait Adb: Send + Sync {

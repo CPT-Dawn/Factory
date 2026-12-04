@@ -207,16 +207,23 @@ fn a_devlab_run_that_never_touches_adb_loses_its_phone_to_a_waiter_and_keeps_its
     let (sandbox, world, _server) = one_phone_on_an_adb_server();
     let (a, b, c) = (Owner::new(), Owner::new(), Owner::new());
     let [wt_a, wt_b, wt_c] = ["demo-a", "plain-b", "demo-c"].map(|n| world.worktree(n));
+    let go = sandbox.path("go");
+    let until_go = format!("while [ ! -e '{}' ]; do sleep 0.1; done", go.display());
     let run = spawned_by(
         &wt_a,
         &a,
-        devlab(&sandbox, &wt_a, &["run", "--phone", "--", "sleep", "6"]),
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--", "sh", "-c", &until_go],
+        ),
     );
-    until_running(&sandbox, &wt_a, &a, "sleep 6");
+    until_running(&sandbox, &wt_a, &a, "sh -c");
 
     let taken = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "20"]);
     // The run still holds slot 0 of demo: the next lease of demo gets slot 1.
     let next = owned_by(&sandbox, &wt_c, &c, &["acquire", "--no-device", "--quiet"]);
+    fs::write(&go, "").expect("let the run end");
     let ran = finish(run);
 
     assert!(

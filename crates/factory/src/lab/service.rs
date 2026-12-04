@@ -639,7 +639,7 @@ pub async fn wait_lease(
 
 /// Answers a lab method that doesn't wait; none for a method that isn't the lab's.
 pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outcome> {
-    let work: fn(&Lab, Value, &[Attached]) -> Answer<Value> = match method {
+    let work: fn(&Arc<Lab>, Value, &[Attached]) -> Answer<Value> = match method {
         LEASE => |lab, p, seen| reply(lab_lease(lab, parse(p)?, seen)),
         EXEC => |lab, p, seen| reply(lab_exec(lab, parse(p)?, seen)),
         EXEC_END => |lab, p, _| reply(exec_end(lab, &parse::<ExecEnd>(p)?.client)),
@@ -726,10 +726,15 @@ fn lab_exec(lab: &Lab, p: ExecParams, seen: &[Attached]) -> Answer<Option<Lease>
 }
 
 /// An adb call of lease `p.lease` for device `p.serial` (#180): why it may not use the device,
-/// when a waiter took it from the lease; else none, and the lease used it now. A lease that is
-/// gone, or a device it never held, is not the lab's to refuse.
-fn adb_call(lab: &Lab, p: &AdbParams) -> Answer<Option<String>> {
-    lab.write(|c, now| {
+/// when a waiter took it from the lease; else none, and the lease uses it until the calling
+/// process exits. A lease that is gone, or a device it never held, is not the lab's to refuse.
+fn adb_call(lab: &Arc<Lab>, p: &AdbParams) -> Answer<Option<String>> {
+    let client = Process {
+        pid: p.pid,
+        start: p.start.clone(),
+    };
+    let mut began = false;
+    let answer = lab.write(|c, now| {
         let Some(lease) = store::lease(c, p.lease)? else {
             return Ok(None);
         };
@@ -742,10 +747,15 @@ fn adb_call(lab: &Lab, p: &AdbParams) -> Answer<Option<String>> {
             return Ok(taken.lost());
         }
         if lease.devices.iter().any(|d| d.serial == p.serial) {
-            activity::adb_used(c, lease.id, &p.serial, now)?;
+            activity::begin_adb_session(c, &client, lease.id, &p.serial, now)?;
+            began = true;
         }
         Ok(None)
-    })
+    })?;
+    if began {
+        lab.watch_adb(client);
+    }
+    Ok(answer)
 }
 
 /// The exec of `client` ended: its lease is touched, and runs it no longer. The keeper looks

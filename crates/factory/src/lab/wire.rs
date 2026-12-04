@@ -41,11 +41,12 @@ pub const RUN_END_ID: u64 = u64::MAX;
 pub const LEASE: &str = "lab.lease";
 /// The caller's lease for `devlab exec`, touched: [`ExecParams`] in, `Option<Lease>` out. A lease
 /// none of whose devices is lost counts the exec as its running command until [`EXEC_END`], or
-/// until the exec's process exits, so no waiter takes its devices meanwhile.
+/// until the exec's process exits. A waiter may still take a device the exec leaves unused
+/// through adb for `deviceIdleMin` (#180).
 pub const EXEC: &str = "lab.exec";
 /// An adb call in a lease's command, through the adb devlab puts on its PATH (#180):
 /// [`AdbParams`] in, out why the device it names is no longer the lease's when a waiter took
-/// it, else null, and the lease used the device now.
+/// it, else null, and the lease uses the device until the calling process exits.
 pub const ADB: &str = "lab.adb";
 /// The exec [`EXEC`] counted has ended: [`ExecEnd`] in, null out. Its lease is touched.
 pub const EXEC_END: &str = "lab.exec-end";
@@ -282,6 +283,9 @@ pub struct ExecParams {
 pub struct AdbParams {
     pub lease: i64,
     pub serial: String,
+    /// The calling process, which becomes adb: the lease uses the device until it exits.
+    pub pid: i64,
+    pub start: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,17 +1,20 @@
 //! The adb a lease's command finds first on its PATH (#180): the factory binary, invoked as
-//! `adb`. It tells the daemon the lease used the device the call is for, so a command that
-//! talks to its device keeps it, and refuses a call for a device a waiter took from the lease
-//! with devlab's exit 76 and why. Else, and whenever the daemon can't answer, it becomes the
-//! real adb, the next one on the PATH.
+//! `adb`. A call for a device tells the daemon the lease uses the device until this process
+//! (adb, once handed over) exits, so a command that talks to its device keeps it; a call for a
+//! device a waiter took from the lease is refused with devlab's exit 76 and why. Else, and
+//! whenever the daemon can't answer, it hands over to the real adb, the next one on the PATH.
+//! An adb the command runs by its full path doesn't pass here: the keeper then sees it only by
+//! its connection to the adb server.
 
 use std::ffi::OsString;
-use std::os::unix::process::CommandExt;
-use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
+use factory_adapters::adb::hand_over;
 use factory_core::exit::Exit;
 
 use super::cli::note;
+use super::host;
 use super::wire::{ADB, AdbParams};
 
 /// The directory, under the runtime dir, whose `adb` is this binary.
@@ -20,68 +23,81 @@ const SHIM_DIR: &str = "lab-bin";
 /// Exit code of a shell for a command it can't find.
 const NOT_FOUND: u8 = 127;
 
+/// adb's commands that talk to the adb server alone, using no device.
+const HOST_ONLY: [&str; 13] = [
+    "devices",
+    "start-server",
+    "kill-server",
+    "reconnect",
+    "version",
+    "help",
+    "connect",
+    "disconnect",
+    "pair",
+    "mdns",
+    "keygen",
+    "track-devices",
+    "host-features",
+];
+
 /// Runs as `adb` with `args` (the arguments after the program name).
 pub fn main(args: &[OsString]) -> ExitCode {
     if let Some(why) = taken(args) {
         note(&why);
         return ExitCode::from(Exit::DeviceLost.code());
     }
-    let Some(real) = real_adb() else {
-        eprintln!("adb: not found on PATH");
-        return ExitCode::from(NOT_FOUND);
-    };
-    let failed = Command::new(&real).arg0("adb").args(args).exec();
-    eprintln!("adb: cannot run {}: {failed}", real.display());
+    let failed = hand_over(args);
+    if failed.kind() == std::io::ErrorKind::NotFound {
+        eprintln!(
+            "adb: no adb on PATH besides devlab's: install Android platform-tools and put their adb on PATH"
+        );
+    } else {
+        eprintln!("adb: cannot run the real adb: {failed}; check the adb on PATH");
+    }
     ExitCode::from(NOT_FOUND)
 }
 
 /// Why the device this call is for is no longer the lease's, as the daemon says; none outside
-/// a lease, for no device, or when the daemon can't say.
+/// a lease, for a call that uses no device, or when the daemon can't say.
 fn taken(args: &[OsString]) -> Option<String> {
+    let words: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let (named, command) = target(&words);
+    if command.is_some_and(|c| HOST_ONLY.contains(&c)) {
+        return None;
+    }
     let lease: i64 = std::env::var("DEVLAB_LEASE").ok()?.parse().ok()?;
-    let serial = target(args).or_else(|| std::env::var("ANDROID_SERIAL").ok())?;
+    let serial = named.or_else(|| std::env::var("ANDROID_SERIAL").ok())?;
+    let me = host::proc(i64::from(std::process::id()))?;
     let paths = crate::paths::Paths::from_env().ok()?;
-    crate::client::call::<_, Option<String>>(&paths, ADB, &AdbParams { lease, serial })
+    let params = AdbParams {
+        lease,
+        serial,
+        pid: me.pid,
+        start: me.start,
+    };
+    crate::client::call::<_, Option<String>>(&paths, ADB, &params)
         .ok()
         .flatten()
 }
 
-/// The serial `-s <serial>` names, as adb reads its global options before the command.
-fn target(args: &[OsString]) -> Option<String> {
-    let args: Vec<String> = args
-        .iter()
-        .map(|a| a.to_string_lossy().into_owned())
-        .collect();
-    let mut words = args.iter();
+/// The serial `-s <serial>` names and the command, as adb reads its global options before it.
+fn target(words: &[String]) -> (Option<String>, Option<&str>) {
+    let mut serial = None;
+    let mut words = words.iter();
     while let Some(word) = words.next() {
         match word.as_str() {
-            "-s" => return words.next().cloned(),
+            "-s" => serial = words.next().cloned(),
             "-t" | "-H" | "-P" | "-L" => {
                 words.next();
             }
             w if w.starts_with('-') => {}
-            _ => return None,
+            command => return (serial, Some(command)),
         }
     }
-    None
-}
-
-/// The first `adb` on the PATH that isn't this binary.
-fn real_adb() -> Option<PathBuf> {
-    let me = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.canonicalize().ok());
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("adb"))
-        .filter(|candidate| is_executable(candidate))
-        .find(|candidate| candidate.canonicalize().ok() != me)
-}
-
-fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    path.metadata()
-        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    (serial, None)
 }
 
 /// `env` with the directory whose `adb` is this binary first on its PATH, for a command run
