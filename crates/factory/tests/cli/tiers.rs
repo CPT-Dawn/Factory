@@ -1045,15 +1045,20 @@ fn a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up() {
     assert!(world::poll_until(|| lab.runs().len() == 2), "t2 started");
 
     let started = Instant::now();
-    let out = finish(review("t3-r1"));
+    let codex = review("t3-r1");
+    let ran = world::poll_until(|| lab.runs().len() == 3);
     let waited = started.elapsed();
     fs::write(lab.file("release"), "").unwrap();
 
-    assert_eq!(out.code, 0, "{out:?}");
+    assert!(ran, "t3 never ran: {:?}", lab.runs());
+    // The holds keep both agy pools until they are released, or a minute on, so a run this soon
+    // is the step-over's, not a freed slot's.
     assert!(
-        waited >= Duration::from_secs(1),
+        (Duration::from_secs(1)..Duration::from_secs(5)).contains(&waited),
         "stepped over after {waited:?}"
     );
+    let out = finish(codex);
+    assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
         lab.who(),
         [
