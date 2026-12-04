@@ -475,8 +475,10 @@ fn no_phone_is_reclaimed_while_adbs_stream_is_down() {
     assert_eq!(held.code, 0, "{held:?}");
     // The lease runs a command that talks to adb, so its phone stays while b waits for one.
     let done = adb.join("done");
+    let connected = adb.join("connected");
     let until_done = format!(
-        "exec 3<>/dev/tcp/127.0.0.1/{port}; while [ ! -e '{}' ]; do sleep 0.05; done",
+        "exec 3<>/dev/tcp/127.0.0.1/{port}; touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done",
+        connected.display(),
         done.display()
     );
     let exec = spawn(for_owner(

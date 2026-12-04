@@ -54,6 +54,13 @@ fn until_running(sandbox: &Sandbox, dir: &Path, owner: &Owner, command: &str) {
     assert!(shown, "status never showed {command} running");
 }
 
+/// Waits until `adb-session` holds its connection: a command shows as running before it has
+/// connected, and with a device timer of 0 a waiter could take the phone in between.
+fn until_connected(sandbox: &Sandbox) {
+    let connected = poll_until(|| sandbox.path("adb-session.connected").exists());
+    assert!(connected, "adb-session never connected to the adb server");
+}
+
 /// The lab with one phone and a device timer of 0: a lease that uses no adb is idle at once,
 /// so only a command talking to adb or nobody waiting keeps its phone.
 fn one_phone() -> (Sandbox, World) {
@@ -121,7 +128,8 @@ fn a_reclaimed_phone_keeps_its_battery_for_the_lease_it_goes_to_and_a_release_re
 
 /// `one_phone` with an adb server the sandbox's commands find on `ANDROID_ADB_SERVER_PORT`, as
 /// adb does: it takes connections and answers nothing. The fake `adb-session <sec>` holds a
-/// connection to it for `sec` seconds, as an adb shell or a test runner holds the real one.
+/// connection to it for `sec` seconds, as an adb shell or a test runner holds the real one, and
+/// marks the sandbox once it is connected ([`until_connected`]).
 fn one_phone_on_an_adb_server() -> (Sandbox, World, TcpListener) {
     let (sandbox, world) = one_phone();
     let server = TcpListener::bind("127.0.0.1:0").expect("bind the adb server");
@@ -130,7 +138,10 @@ fn one_phone_on_an_adb_server() -> (Sandbox, World, TcpListener) {
     let script = sandbox.path("bin/adb-session");
     fs::write(
         &script,
-        "#!/bin/bash\nexec 3<>\"/dev/tcp/127.0.0.1/$ANDROID_ADB_SERVER_PORT\" || exit 9\nsleep \"$1\"\n",
+        format!(
+            "#!/bin/bash\nexec 3<>\"/dev/tcp/127.0.0.1/$ANDROID_ADB_SERVER_PORT\" || exit 9\ntouch '{}'\nsleep \"$1\"\n",
+            sandbox.path("adb-session.connected").display()
+        ),
     )
     .expect("write adb-session");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod adb-session");
@@ -150,6 +161,7 @@ fn a_phone_whose_lease_runs_an_exec_on_adb_is_not_taken_however_long_it_runs() {
         devlab(&sandbox, &wt_a, &["exec", "--", "adb-session", "6"]),
     );
     until_running(&sandbox, &wt_a, &a, "adb-session 6");
+    until_connected(&sandbox);
 
     let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
     let ran = finish(exec);
@@ -175,6 +187,7 @@ fn a_phone_whose_lease_runs_a_devlab_run_on_adb_is_not_taken_and_status_shows_th
         ),
     );
     until_running(&sandbox, &wt_a, &a, "adb-session 6");
+    until_connected(&sandbox);
 
     let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
     let ran = finish(run);
@@ -194,6 +207,7 @@ fn a_phone_whose_lease_runs_a_factory_lab_run_on_adb_is_not_taken() {
         sandbox.factory_command(&["lab", "run", "--phone", "--", "adb-session", "6"]),
     );
     until_running(&sandbox, &wt_a, &a, "adb-session 6");
+    until_connected(&sandbox);
 
     let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
     let ran = finish(run);
@@ -385,6 +399,7 @@ fn factory_lab_exec_on_adb_counts_as_using_the_phone_too() {
         sandbox.factory_command(&["lab", "exec", "--", "adb-session", "6"]),
     );
     until_running(&sandbox, &wt_a, &a, "adb-session 6");
+    until_connected(&sandbox);
 
     let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
     let ran = finish(exec);
@@ -406,6 +421,7 @@ fn the_agent_waiting_gets_the_phone_as_soon_as_the_exec_holding_it_ends() {
         devlab(&sandbox, &wt_a, &["exec", "--", "adb-session", "2"]),
     );
     until_running(&sandbox, &wt_a, &a, "adb-session 2");
+    until_connected(&sandbox);
 
     // Well within the keeper's minute between unprompted looks: the exec's end prompts one.
     let taken = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "30"]);
