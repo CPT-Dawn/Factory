@@ -51,11 +51,11 @@ use tokio::time::Instant;
 use super::check::{CHECK, CheckParams};
 use super::store::{self, RunRow, Store};
 use super::wire::{
-    AcquireParams, Board, CI_BOOKED, DeviceAsk, DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams,
-    FindParams, GC, Granted, LEASE, Lease, LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk,
-    RECEIVED, RELEASE, RUN_END, RUN_END_ID, RUN_START, RUN_STOPPING, ReleaseParams, Released,
-    Reservation, RunAsk, RunEnd, RunResume, SLOT, STATUS, STOPPING, SlotParams, StopParams,
-    Stopping, UNRESERVE, Waiter,
+    ADB, AcquireParams, AdbParams, Board, CI_BOOKED, DeviceAsk, DeviceLine, EXEC, EXEC_END,
+    ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease, LeaseDevice, LeaseRunning, Owner,
+    Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID, RUN_START, RUN_STOPPING,
+    ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT, STATUS, STOPPING,
+    SlotParams, StopParams, Stopping, UNRESERVE, Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
@@ -643,6 +643,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         LEASE => |lab, p, seen| reply(lab_lease(lab, parse(p)?, seen)),
         EXEC => |lab, p, seen| reply(lab_exec(lab, parse(p)?, seen)),
         EXEC_END => |lab, p, _| reply(exec_end(lab, &parse::<ExecEnd>(p)?.client)),
+        ADB => |lab, p, _| reply(adb_call(lab, &parse(p)?)),
         RELEASE => |lab, p, _| reply(release(lab, parse(p)?)),
         STOPPING => |lab, p, _| reply(stopping(lab, parse(p)?)),
         GC => |lab, _, _| reply(lab.write_telling(|_, _| Ok(())).map(|((), freed)| freed)),
@@ -721,6 +722,29 @@ fn lab_exec(lab: &Lab, p: ExecParams, seen: &[Attached]) -> Answer<Option<Lease>
             )?;
         }
         Ok(Some(lease))
+    })
+}
+
+/// An adb call of lease `p.lease` for device `p.serial` (#180): why it may not use the device,
+/// when a waiter took it from the lease; else none, and the lease used it now. A lease that is
+/// gone, or a device it never held, is not the lab's to refuse.
+fn adb_call(lab: &Lab, p: &AdbParams) -> Answer<Option<String>> {
+    lab.write(|c, now| {
+        let Some(lease) = store::lease(c, p.lease)? else {
+            return Ok(None);
+        };
+        if let Some(gone) = lease.reclaimed.iter().find(|d| d.serial == p.serial) {
+            let taken = Lease {
+                reclaimed: vec![gone.clone()],
+                devices: Vec::new(),
+                ..lease.clone()
+            };
+            return Ok(taken.lost());
+        }
+        if lease.devices.iter().any(|d| d.serial == p.serial) {
+            activity::adb_used(c, lease.id, &p.serial, now)?;
+        }
+        Ok(None)
     })
 }
 

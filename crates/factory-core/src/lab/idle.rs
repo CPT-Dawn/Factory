@@ -1,6 +1,6 @@
 //! What the daemon stops because nothing used it for long enough, as devlab's watcher did
 //! (#18): a ready emulator no lease holds, after the emulator timer, and a stack devlab owns on
-//! a slot no lease holds, after the stack timer. A stack that isn't devlab's is never stopped. And what it takes back (#57): a device whose lease ran nothing for the device timer,
+//! a slot no lease holds, after the stack timer. A stack that isn't devlab's is never stopped. And what it takes back (#57): a device its lease left unused for the device timer,
 //! only while a waiter needs that kind of device.
 
 use super::devices::Mode;
@@ -57,9 +57,11 @@ pub struct IdleDevice {
     pub serial: String,
     /// A phone; else an emulator.
     pub phone: bool,
-    /// Its lease is in use: a run or an exec of it runs, or a request of it waits.
+    /// Its lease waits in the queue. A command its lease runs keeps it only by using it through
+    /// adb (#180), which `touched` counts.
     pub busy: bool,
-    /// When its lease was last used, in seconds since the epoch.
+    /// When its lease, or the lease's use of it through adb, was last seen, in seconds since the
+    /// epoch.
     pub touched: i64,
 }
 
