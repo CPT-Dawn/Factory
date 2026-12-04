@@ -739,6 +739,10 @@ impl<H: HerdrApi> Steward<H> {
                 continue;
             }
             for (agent, sub) in &mut lead.subagents {
+                // A compaction by hand may claim the lead while a notice before this one went out.
+                if matches!(lock(&self.claims).get(name), Some(Claim::ByHand(_))) {
+                    break;
+                }
                 let Some(tokens) = sub.tokens else { continue };
                 if !policy.tells(tokens, sub.told) {
                     continue;

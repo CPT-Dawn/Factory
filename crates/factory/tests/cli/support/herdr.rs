@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -492,12 +492,13 @@ fn tell(state: &mut State, event: &Value, wanted: impl Fn(&Value) -> bool) {
 }
 
 /// Holds a prompt's answer while its agent's status is none its wait names, if its pane is one
-/// of [`FakeHerdr::holds_prompt_waits`].
+/// of [`FakeHerdr::holds_prompt_waits`]; false when the status isn't reached by [`DEADLINE`].
 fn held<'a>(
     shared: &'a Shared,
     mut state: MutexGuard<'a, State>,
     params: &Value,
-) -> MutexGuard<'a, State> {
+) -> (MutexGuard<'a, State>, bool) {
+    let deadline = Instant::now() + DEADLINE;
     let until = params["wait"]["until"]
         .as_array()
         .cloned()
@@ -518,13 +519,18 @@ fn held<'a>(
         && !until.is_empty()
         && !until.contains(&now)
     {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return (state, false);
+        }
+        // A status a test sets notifies no one: look again every 50ms.
         state = shared
             .changed
-            .wait_timeout(state, std::time::Duration::from_millis(50))
+            .wait_timeout(state, left.min(Duration::from_millis(50)))
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .0;
     }
-    state
+    (state, true)
 }
 
 /// Answers the one request a connection carries; a subscription keeps its connection.
@@ -621,7 +627,16 @@ fn serve(shared: &Shared, stream: UnixStream) {
     }
     if method == "agent.prompt" {
         shared.changed.notify_all();
-        state = held(shared, state, &request["params"]);
+        let reached;
+        (state, reached) = held(shared, state, &request["params"]);
+        if !reached {
+            let error = json!({"id": id, "error": {
+                "code": "timeout",
+                "message": "the fake herdr held a prompt past the test's deadline",
+            }});
+            let _ = writeln!(&stream, "{error}");
+            return;
+        }
     }
     let _ = writeln!(&stream, "{}", json!({"id": id, "result": result}));
     shared.changed.notify_all();

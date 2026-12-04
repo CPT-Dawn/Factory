@@ -184,8 +184,8 @@ fn a_lead_pausing_by_hand_hears_no_subagent_notice_until_it_continues() {
     await_status(&sandbox, "the subagent at 240k", |s| {
         s["leads"][0]["subagents"][0]["tokens"] == 240_000
     });
-    // The monitor has had its turn at the subagent; the pause still holds.
-    std::thread::sleep(std::time::Duration::from_millis(500));
+    // The monitor publishes its table after its turn: at 240k it has had its turn at the
+    // subagent, while the pause still holds.
     herdr.status("w1:p1", "done");
     herdr.await_prompts(2);
     herdr.status("w1:p1", "idle");
