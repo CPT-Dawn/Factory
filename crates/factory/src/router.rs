@@ -118,13 +118,25 @@ impl Router {
             Ok(params) => params,
             Err(e) => return refuse(Exit::Usage, format!("bad acquire params: {e}; {MISMATCH}")),
         };
+        // An agy pool that queues holds the review only for its step-over, from now: then a
+        // later pool with room takes it.
+        let asked = clock::now();
         let wanted: Vec<Wanted> = params
             .backends
             .iter()
             .map(|backend| Wanted {
                 name: backend.name.as_str(),
                 concurrency: backend.concurrency,
-                when_busy: backend.when_busy.into(),
+                when_busy: match (WhenBusy::from(backend.when_busy), backend.step_over_ms) {
+                    (WhenBusy::Queue, Some(ms)) => {
+                        WhenBusy::QueueUntil(Timestamp::from_unix_millis(
+                            asked
+                                .unix_millis()
+                                .saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)),
+                        ))
+                    }
+                    (when_busy, _) => when_busy,
+                },
                 codex: backend.cli.as_deref() == Some(CODEX),
             })
             .collect();
@@ -192,13 +204,7 @@ impl Router {
                     Pick::OutOfQuota { until } => {
                         return out_of_quota(&wanted, &candidates, until, hold.as_ref());
                     }
-                    Pick::Wait => candidates
-                        .iter()
-                        .filter_map(|candidate| match candidate.quota.at(now) {
-                            Quota::CoolingDown { until } => Some(until),
-                            _ => None,
-                        })
-                        .min(),
+                    Pick::Wait => quota::next_look(&candidates, now),
                 };
                 (next_reset, hold)
             };
@@ -267,7 +273,7 @@ impl Router {
                     },
                     concurrency: backend.concurrency,
                     when_busy: match WhenBusy::from(backend.when_busy) {
-                        WhenBusy::Queue => "queue",
+                        WhenBusy::Queue | WhenBusy::QueueUntil(_) => "queue",
                         WhenBusy::Next => "next",
                     }
                     .to_owned(),

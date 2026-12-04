@@ -333,6 +333,10 @@ pub struct BackendSlots {
     pub cli: Option<String>,
     pub concurrency: u32,
     pub when_busy: WhenBusyParam,
+    /// For an agy pool that queues: how long, in milliseconds, the review waits on it before a
+    /// later pool with room takes it. None waits for a slot on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_over_ms: Option<u64>,
 }
 
 /// [`WhenBusy`] on the wire: `queue` or `next`.
@@ -346,7 +350,7 @@ pub enum WhenBusyParam {
 impl From<WhenBusy> for WhenBusyParam {
     fn from(when_busy: WhenBusy) -> WhenBusyParam {
         match when_busy {
-            WhenBusy::Queue => WhenBusyParam::Queue,
+            WhenBusy::Queue | WhenBusy::QueueUntil(_) => WhenBusyParam::Queue,
             WhenBusy::Next => WhenBusyParam::Next,
         }
     }

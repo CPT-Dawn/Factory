@@ -47,6 +47,9 @@ impl Quota {
 pub enum WhenBusy {
     /// Wait for a slot on it.
     Queue,
+    /// Wait for a slot on it until then, and from then try the next backend: an agy pool's
+    /// step-over.
+    QueueUntil(Timestamp),
     /// Try the next backend.
     Next,
 }
@@ -87,7 +90,8 @@ pub fn pick(candidates: &[Candidate], now: Timestamp) -> Pick {
         }
         match candidate.when_busy {
             WhenBusy::Queue => return Pick::Wait,
-            WhenBusy::Next => busy = true,
+            WhenBusy::QueueUntil(until) if now < until => return Pick::Wait,
+            WhenBusy::QueueUntil(_) | WhenBusy::Next => busy = true,
         }
     }
     if busy {
@@ -101,6 +105,21 @@ pub fn pick(candidates: &[Candidate], now: Timestamp) -> Pick {
         })
         .min();
     Pick::OutOfQuota { until }
+}
+
+/// When a review that [`pick`] told to wait asks again, at the latest: the first cooldown to end,
+/// or the first step-over still to come. None: only when a slot frees.
+pub fn next_look(candidates: &[Candidate], now: Timestamp) -> Option<Timestamp> {
+    candidates
+        .iter()
+        .filter_map(
+            |candidate| match (candidate.quota.at(now), candidate.when_busy) {
+                (Quota::CoolingDown { until }, _) => Some(until),
+                (_, WhenBusy::QueueUntil(until)) if until > now => Some(until),
+                _ => None,
+            },
+        )
+        .min()
 }
 
 /// When a backend that ran out of quota gets it back, as its message says.

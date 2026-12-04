@@ -27,6 +27,7 @@ pub fn run() -> Result<Done, Failure> {
     let backends = config::review_backends(&paths)?
         .into_iter()
         .map(|backend| BackendSlots {
+            step_over_ms: None,
             cli: Some(config::cli_name(backend.cli).to_owned()),
             name: backend.name,
             concurrency: backend.concurrency,
