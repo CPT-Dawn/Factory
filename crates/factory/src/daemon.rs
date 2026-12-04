@@ -49,12 +49,12 @@ use crate::pollers::Pollers;
 use crate::protocol::{
     AGY_QUOTA, BAR, BarParams, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, CODEX_QUOTA,
     ClaudeLimitParams, ClaudeQuotaParams, ClaudeWindowParams, CodexQuotaParams, ErrorBody,
-    HistoryParams, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LOG, LeadParams, LogParams, LogResult,
-    MISMATCH, MONITOR_START, MONITOR_STATUS, MONITOR_STOP, MonitorStartParams, NotifyParams,
-    Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_QUOTA, Request, Response, ReviewRef, STATUS,
-    SpawnParams, StatusParams, WAIT_CI, WAIT_CLAUDE, WAIT_LEAD, WAIT_LEASE, WAIT_NOTIFY,
-    WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams, WaitLeadParams, WaitLeaseParams,
-    WaitReviewParams,
+    HistoryParams, LEAD_COMPACT, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LOG, LeadCompactParams,
+    LeadParams, LogParams, LogResult, MISMATCH, MONITOR_START, MONITOR_STATUS, MONITOR_STOP,
+    MonitorStartParams, NotifyParams, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_QUOTA,
+    Request, Response, ReviewRef, STATUS, SpawnParams, StatusParams, WAIT_CI, WAIT_CLAUDE,
+    WAIT_LEAD, WAIT_LEASE, WAIT_NOTIFY, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams,
+    WaitLeadParams, WaitLeaseParams, WaitReviewParams,
 };
 use crate::quotas::QuotaKeeper;
 use crate::reviews::Reviews;
@@ -462,6 +462,15 @@ async fn respond(
         LEAD_LIST => answered(daemon.leads.list().await),
         LEAD_STATUS => match params::<LeadParams>(LEAD_STATUS, request.params) {
             Ok(params) => answered(daemon.leads.status(&params.lead).await),
+            Err(refused) => refused,
+        },
+        LEAD_COMPACT => match params::<LeadCompactParams>(LEAD_COMPACT, request.params) {
+            Ok(params) => answered(
+                daemon
+                    .steward
+                    .compact_lead(&params.lead, Duration::from_secs(params.timeout_secs))
+                    .await,
+            ),
             Err(refused) => refused,
         },
         LEAD_SPAWN => match params::<SpawnParams>(LEAD_SPAWN, request.params) {

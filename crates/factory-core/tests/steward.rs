@@ -11,6 +11,26 @@ const POLICY: Policy = Policy {
     subagent_at: Some(250_000),
 };
 
+/// Factory#179: lead-s6-calendar's statusline showed 680K at 16:20Z on 2026-12-04 while the
+/// steward read 272k. The fixture is its session log's last 40 assistant lines before then, cut
+/// down to their usage. Claude Code gave the statusline the same input, as `used_percentage` 68
+/// of the session's 400k effective window beside a `context_window_size` of 1M; the statusline
+/// multiplied the two. The steward's figure is the request's real input.
+#[test]
+fn lead_s6_calendars_log_reads_as_the_context_its_last_request_carried() {
+    let log = include_str!("fixtures/s6-calendar-usage.jsonl");
+
+    let latest = log.lines().filter_map(reading).next_back();
+
+    assert_eq!(
+        latest,
+        Some(Reading {
+            tokens: 272_477,
+            sidechain: false
+        })
+    );
+}
+
 #[test]
 fn a_session_log_line_gives_the_context_its_request_carried() {
     let main = r#"{"type":"assistant","isSidechain":false,"message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":509,"cache_read_input_tokens":18163,"output_tokens":141}}}"#;
