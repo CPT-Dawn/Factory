@@ -447,7 +447,12 @@ fn a_quiet_stream_whose_adb_answers_at_length_is_left_alone() {
 
 #[test]
 fn no_phone_is_reclaimed_while_adbs_stream_is_down() {
-    let sandbox = Sandbox::new().env("FACTORY_ADB_BACKOFF_MS", "50");
+    // An adb server the lease's command talks to, as adb finds it.
+    let server = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the adb server");
+    let port = server.local_addr().expect("the adb server's port").port();
+    let sandbox = Sandbox::new()
+        .env("FACTORY_ADB_BACKOFF_MS", "50")
+        .env("ANDROID_ADB_SERVER_PORT", port.to_string());
     let (sandbox, wt_a) = setup(sandbox);
     super::lab::write_machine_config(&sandbox, r#""deviceIdleMin": 0"#);
     let adb = adb_playing(
@@ -468,16 +473,21 @@ fn no_phone_is_reclaimed_while_adbs_stream_is_down() {
         &["acquire", "--phone", "--quiet"],
     ));
     assert_eq!(held.code, 0, "{held:?}");
-    // The lease runs a command, so its phone stays while b waits for one.
+    // The lease runs a command that talks to adb, so its phone stays while b waits for one.
     let done = adb.join("done");
-    let until_done = format!("while [ ! -e '{}' ]; do sleep 0.05; done", done.display());
+    let until_done = format!(
+        "exec 3<>/dev/tcp/127.0.0.1/{port}; while [ ! -e '{}' ]; do sleep 0.05; done",
+        done.display()
+    );
     let exec = spawn(for_owner(
         &sandbox,
         &wt_a,
         a.pid(),
-        &["exec", "--", "sh", "-c", &until_done],
+        &["exec", "--", "bash", "-c", &until_done],
     ));
-    assert!(poll_until(|| status(&sandbox, &wt_a).contains("running sh")));
+    assert!(poll_until(
+        || status(&sandbox, &wt_a).contains("running bash")
+    ));
     let waiter = spawn(for_owner(
         &sandbox,
         &wt_b,

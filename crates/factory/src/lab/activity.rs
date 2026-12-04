@@ -1,6 +1,6 @@
 //! What each lease does, for the idle reclaim (#57): the device asks of the waiters short of
-//! devices, the `devlab exec` calls running on a lease, and the devices waiters took from leases
-//! that ran nothing. And what each waiter asks of devices as its last look found it, for the
+//! devices, the `devlab exec` calls running on a lease, when each lease last used each of its
+//! devices through adb (#180), and the devices waiters took from leases that left them idle. And what each waiter asks of devices as its last look found it, for the
 //! queue (#58). Written by the daemon alone, in the lab's short transactions.
 
 use std::collections::BTreeMap;
@@ -31,6 +31,19 @@ CREATE TABLE IF NOT EXISTS execs (
   start TEXT NOT NULL,
   lease INTEGER NOT NULL,
   command TEXT NOT NULL,
+  PRIMARY KEY (pid, start)
+);
+CREATE TABLE IF NOT EXISTS adb_used (
+  lease INTEGER NOT NULL,
+  serial TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (lease, serial)
+);
+CREATE TABLE IF NOT EXISTS adb_sessions (
+  pid INTEGER NOT NULL,
+  start TEXT NOT NULL,
+  lease INTEGER NOT NULL,
+  serial TEXT NOT NULL,
   PRIMARY KEY (pid, start)
 );
 CREATE TABLE IF NOT EXISTS reclaimed (
@@ -206,6 +219,101 @@ pub fn running(
     Ok(running)
 }
 
+/// The processes each lease's running commands descend from, as `(lease, pid)`: its open
+/// `devlab run`'s and its execs' callers, whose children the commands are.
+pub fn running_callers(
+    c: &Connection,
+    alive: &dyn Fn(i64, &str) -> bool,
+) -> rusqlite::Result<Vec<(i64, i64)>> {
+    let mut q = c.prepare("SELECT lease, client_pid FROM runs WHERE lease IS NOT NULL")?;
+    let mut callers: Vec<(i64, i64)> = q
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    callers.extend(execs(c, alive)?.iter().map(|e| (e.lease, e.client.pid)));
+    Ok(callers)
+}
+
+/// Lease `lease` used its device `serial` through adb at `now` (#180): a call through the
+/// adb on a run's PATH, or a connection to the adb server the keeper saw its command hold.
+pub fn adb_used(c: &Connection, lease: i64, serial: &str, now: i64) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT INTO adb_used (lease, serial, at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (lease, serial) DO UPDATE SET at = max(at, excluded.at)",
+        params![lease, serial, now],
+    )?;
+    Ok(())
+}
+
+/// An adb call of lease `lease` for its device `serial` began in process `client`: the lease uses
+/// the device until it ends ([`end_adb_session`]).
+pub fn begin_adb_session(
+    c: &Connection,
+    client: &Process,
+    lease: i64,
+    serial: &str,
+    now: i64,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO adb_sessions (pid, start, lease, serial) VALUES (?1, ?2, ?3, ?4)",
+        params![client.pid, client.start, lease, serial],
+    )?;
+    adb_used(c, lease, serial, now)
+}
+
+/// The adb call in process `client` ended at `now`: its lease used its device until then.
+pub fn end_adb_session(c: &Connection, client: &Process, now: i64) -> rusqlite::Result<()> {
+    let mut q = c.prepare(
+        "DELETE FROM adb_sessions WHERE pid = ?1 AND start = ?2 RETURNING lease, serial",
+    )?;
+    let ended: Vec<(i64, String)> = q
+        .query_map(params![client.pid, client.start], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    for (lease, serial) in ended {
+        adb_used(c, lease, &serial, now)?;
+    }
+    Ok(())
+}
+
+/// The devices an adb call uses now, as `(lease, serial)`; a call whose process is gone, missed
+/// by a daemon that wasn't running as it ended, ends at `now`.
+pub fn adb_sessions(
+    c: &Connection,
+    alive: &dyn Fn(i64, &str) -> bool,
+    now: i64,
+) -> rusqlite::Result<Vec<(i64, String)>> {
+    let mut q = c.prepare("SELECT pid, start, lease, serial FROM adb_sessions")?;
+    let all: Vec<(Process, i64, String)> = q
+        .query_map([], |row| {
+            Ok((
+                Process {
+                    pid: row.get(0)?,
+                    start: row.get(1)?,
+                },
+                row.get(2)?,
+                row.get(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut live = Vec::new();
+    for (client, lease, serial) in all {
+        if alive(client.pid, &client.start) {
+            live.push((lease, serial));
+        } else {
+            end_adb_session(c, &client, now)?;
+        }
+    }
+    Ok(live)
+}
+
+/// When each lease last used each of its devices through adb, as `(lease, serial) -> at`.
+pub fn adb_uses(c: &Connection) -> rusqlite::Result<BTreeMap<(i64, String), i64>> {
+    let mut q = c.prepare("SELECT lease, serial, at FROM adb_used")?;
+    q.query_map([], |row| Ok(((row.get(0)?, row.get(1)?), row.get(2)?)))?
+        .collect()
+}
+
 /// Takes `serial` from lease `lease`, which ran nothing for `idle_min` minutes, and keeps why;
 /// the device's kind, or none when the lease no longer held it.
 pub fn reclaim(
@@ -232,6 +340,12 @@ pub fn reclaim(
         "DELETE FROM lease_devices WHERE lease_id = ?1 AND serial = ?2",
         params![lease, serial],
     )?;
+    for table in ["adb_used", "adb_sessions"] {
+        c.execute(
+            &format!("DELETE FROM {table} WHERE lease = ?1 AND serial = ?2"),
+            params![lease, serial],
+        )?;
+    }
     Ok(Some(kind))
 }
 
@@ -260,5 +374,7 @@ pub fn clear_reclaimed(c: &Connection, lease: i64) -> rusqlite::Result<()> {
 /// Lease `lease` ended: its execs and what was taken from it go with it.
 pub fn forget_lease(c: &Connection, lease: i64) -> rusqlite::Result<()> {
     c.execute("DELETE FROM execs WHERE lease = ?1", [lease])?;
+    c.execute("DELETE FROM adb_used WHERE lease = ?1", [lease])?;
+    c.execute("DELETE FROM adb_sessions WHERE lease = ?1", [lease])?;
     clear_reclaimed(c, lease)
 }

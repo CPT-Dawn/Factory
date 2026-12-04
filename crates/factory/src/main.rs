@@ -65,6 +65,10 @@ fn main() -> ExitCode {
     if name.is_some_and(|name| name == "devlab") {
         return lab::main(args.get(1..).unwrap_or_default());
     }
+    // The adb on the PATH of a lease's command (#180).
+    if name.is_some_and(|name| name == "adb") {
+        return lab::adb::main(args.get(1..).unwrap_or_default());
+    }
     if args.get(1).is_some_and(|arg| arg == "lab") {
         return lab::native(args.get(2..).unwrap_or_default(), false);
     }
