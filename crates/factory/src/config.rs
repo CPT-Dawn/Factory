@@ -13,13 +13,15 @@
 //!   Opus high;
 //! - standard: Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet
 //!   high;
-//! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, at
-//!   its highest level), Neon low, Codex low, Claude Sonnet medium.
+//! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, else
+//!   the first Gemini family it lists, at its highest level), Neon low, Codex low, Claude Sonnet
+//!   medium.
 //!
 //! A review checks the models the config names for agy against `agy models` when it loads the
 //! config, and refuses one agy doesn't list before any review runs (#174).
 //!
-//! Argon is in no default chain, but a chain may name it (`agy-gemini:gemini-4-argon-high:high`).
+//! Argon is in no default chain's fixed steps (trivial's light model is whatever agy lists), but
+//! a chain may name it (`agy-gemini:gemini-4-argon-high:high`).
 //! An old config's `agy-argon` pool still works: configured, it is a pool of its own that reads
 //! the shared Gemini group; named in a chain over the default pools, it is `agy-gemini`.
 //!
