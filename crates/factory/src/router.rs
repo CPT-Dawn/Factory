@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use factory_core::exit::Exit;
-use factory_core::quota::{self, Candidate, Pick, Quota, StepOver, WhenBusy};
+use factory_core::quota::{self, Candidate, Pick, Quota, WhenBusy};
 use factory_core::status::{self, ClaudeState, QuotaState};
 use factory_core::timestamp::Timestamp;
 use serde_json::Value;
@@ -118,26 +118,29 @@ impl Router {
             Ok(params) => params,
             Err(e) => return refuse(Exit::Usage, format!("bad acquire params: {e}; {MISMATCH}")),
         };
+        // An agy pool that queues holds the review only for its step-over, from now: then a
+        // later pool with room takes it.
+        let asked = clock::now();
         let wanted: Vec<Wanted> = params
             .backends
             .iter()
             .map(|backend| Wanted {
                 name: backend.name.as_str(),
                 concurrency: backend.concurrency,
-                when_busy: backend.when_busy.into(),
+                when_busy: match (WhenBusy::from(backend.when_busy), backend.step_over_ms) {
+                    (WhenBusy::Queue, Some(ms)) => {
+                        WhenBusy::QueueUntil(Timestamp::from_unix_millis(
+                            asked
+                                .unix_millis()
+                                .saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)),
+                        ))
+                    }
+                    (when_busy, _) => when_busy,
+                },
                 codex: backend.cli.as_deref() == Some(CODEX),
             })
             .collect();
         let has_codex = wanted.iter().any(|backend| backend.codex);
-        // A pool that queues holds the review only for its wait, from now: then a later pool
-        // with room takes it.
-        let step_over = params
-            .step_over_ms
-            .map(|ms| StepOver::new(clock::now(), Duration::from_millis(ms)));
-        let choose = |candidates: &[Candidate], now| match step_over {
-            Some(step_over) => step_over.pick(candidates, now),
-            None => quota::pick(candidates, now),
-        };
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
@@ -154,7 +157,7 @@ impl Router {
                 let standing = Hold::of(&keeper.codex_standing(&params.codex));
                 let now = clock::now();
                 let candidates = candidates(&state, &wanted, standing.as_ref(), now);
-                let pick = choose(&candidates, now);
+                let pick = quota::pick(&candidates, now);
                 let takes_codex = matches!(pick, Pick::Take(index) if wanted[index].codex);
                 let held_off = has_codex && standing.is_some() && !matches!(pick, Pick::Take(_));
                 (
@@ -172,7 +175,7 @@ impl Router {
                 // landed since the first look, whoever asked for it, is the one this pick obeys.
                 let hold = Hold::of(&keeper.codex_standing(&params.codex));
                 let candidates = candidates(&state, &wanted, hold.as_ref(), now);
-                let next_reset = match choose(&candidates, now) {
+                let next_reset = match quota::pick(&candidates, now) {
                     Pick::Take(index) => {
                         if wanted[index].codex && !takes_codex {
                             // The slot the first look counted on went to another review, so the
@@ -201,15 +204,7 @@ impl Router {
                     Pick::OutOfQuota { until } => {
                         return out_of_quota(&wanted, &candidates, until, hold.as_ref());
                     }
-                    // Woken at the next reset, or when the review's wait on a pool that queues is up.
-                    Pick::Wait => candidates
-                        .iter()
-                        .filter_map(|candidate| match candidate.quota.at(now) {
-                            Quota::CoolingDown { until } => Some(until),
-                            _ => None,
-                        })
-                        .chain(step_over.map(StepOver::due).filter(|due| *due > now))
-                        .min(),
+                    Pick::Wait => quota::next_look(&candidates, now),
                 };
                 (next_reset, hold)
             };
@@ -278,7 +273,7 @@ impl Router {
                     },
                     concurrency: backend.concurrency,
                     when_busy: match WhenBusy::from(backend.when_busy) {
-                        WhenBusy::Queue => "queue",
+                        WhenBusy::Queue | WhenBusy::QueueUntil(_) => "queue",
                         WhenBusy::Next => "next",
                     }
                     .to_owned(),

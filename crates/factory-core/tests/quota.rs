@@ -1,9 +1,7 @@
 //! The quota state machine, the router's pick and the out-of-quota readers (spec #1,
 //! "Reviewer router").
 
-use std::time::Duration;
-
-use factory_core::quota::{self, AgyUsage, Candidate, Pick, Quota, Reset, StepOver, WhenBusy};
+use factory_core::quota::{self, AgyUsage, Candidate, Pick, Quota, Reset, WhenBusy};
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{GroupWindow, QuotaGroup, WindowKind, WindowState};
 
@@ -123,26 +121,42 @@ fn the_router_takes_the_first_backend_with_quota_and_a_free_slot_or_says_why_not
 }
 
 #[test]
-fn a_review_queued_on_a_busy_pool_steps_over_to_a_later_one_with_room_once_its_wait_is_up() {
-    let over = StepOver::new(at(T10_00), Duration::from_secs(180));
-    let queued = [full(WhenBusy::Queue), idle(Quota::Unknown)];
+fn a_review_queued_on_a_busy_agy_pool_steps_over_to_a_later_one_with_room_once_its_wait_is_up() {
+    let step_over = WhenBusy::QueueUntil(at(T10_00 + 180));
+    let queued = [full(step_over), idle(Quota::Unknown)];
 
-    assert_eq!(over.due(), at(T10_00 + 180));
-    assert_eq!(over.pick(&queued, at(T10_00 + 179)), Pick::Wait);
-    assert_eq!(over.pick(&queued, at(T10_00 + 180)), Pick::Take(1));
+    assert_eq!(quota::pick(&queued, at(T10_00 + 179)), Pick::Wait);
     assert_eq!(
-        over.pick(
-            &[full(WhenBusy::Queue), full(WhenBusy::Queue)],
-            at(T10_00 + 600)
-        ),
+        quota::next_look(&queued, at(T10_00 + 179)),
+        Some(at(T10_00 + 180))
+    );
+    assert_eq!(quota::pick(&queued, at(T10_00 + 180)), Pick::Take(1));
+    assert_eq!(
+        quota::pick(&[full(step_over), full(WhenBusy::Queue)], at(T10_00 + 600)),
         Pick::Wait,
         "with every pool busy it still queues"
     );
     assert_eq!(
-        over.pick(&[full(WhenBusy::Next), idle(Quota::Unknown)], at(T10_00)),
-        Pick::Take(1),
-        "a pool that passes a busy review on does so at once"
+        quota::pick(&[full(WhenBusy::Queue), idle(Quota::Unknown)], at(T13_00)),
+        Pick::Wait,
+        "a pool that queues with no step-over holds the review"
     );
+}
+
+#[test]
+fn a_waiting_review_looks_again_at_the_first_reset_or_step_over_to_come() {
+    let cooling = idle(Quota::CoolingDown { until: at(T13_00) });
+    let stepping = full(WhenBusy::QueueUntil(at(T11_00)));
+
+    assert_eq!(
+        quota::next_look(&[cooling, stepping], at(T10_00)),
+        Some(at(T11_00))
+    );
+    assert_eq!(
+        quota::next_look(&[cooling, stepping], at(T11_00)),
+        Some(at(T13_00))
+    );
+    assert_eq!(quota::next_look(&[full(WhenBusy::Queue)], at(T10_00)), None);
 }
 
 #[test]

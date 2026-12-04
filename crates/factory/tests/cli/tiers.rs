@@ -5,11 +5,11 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
+use crate::router::connections_taken;
 use crate::support::{Run, Sandbox, finish, spawn, world};
 
 /// The report every fake reviewer writes: review.sh's test report, which has the FINDINGS and
@@ -1085,8 +1085,9 @@ fn a_step_over_that_is_no_duration_is_refused_at_config_load() {
 #[test]
 fn with_every_pool_full_a_review_still_queues_past_its_wait() {
     let lab = Lab::new("code", 0.9, 1.0, &["hold", "hold", "ok"]);
+    // A step-over of no time: a review that asks is past it at once.
     lab.configure(
-        "[review]\nstep_over = \"1s\"\n\n\
+        "[review]\nstep_over = \"0s\"\n\n\
          [[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"gemini-4-neon-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
          [[review.backend]]\ncli = \"agy\"\nname = \"agy-claude\"\nmodel = \"claude-opus-5-5-high\"\nconcurrency = 1\n",
     );
@@ -1101,15 +1102,25 @@ fn with_every_pool_full_a_review_still_queues_past_its_wait() {
     assert!(world::poll_until(|| lab.runs().len() == 1), "t1 started");
     let claude = review("t2-r1");
     assert!(world::poll_until(|| lab.runs().len() == 2), "t2 started");
+    let pid: u32 = fs::read_to_string(lab.file("run/factory/daemon.pid"))
+        .unwrap_or_default()
+        .trim()
+        .parse()
+        .unwrap_or(0);
+    let socket = lab.file("run/factory/factory.sock");
 
-    let mut queued = review("t3-r1");
-    thread::sleep(Duration::from_secs(3));
-    let waiting = queued.try_wait().map(|status| status.is_none());
+    let queued = review("t3-r1");
+    // t1 and t2 hold their slots; once the daemon holds a third connection, t3 has asked.
+    let asked = world::poll_until(|| connections_taken(pid, &socket) == 3);
     let ran = lab.runs();
     fs::write(lab.file("release"), "").unwrap();
 
-    assert!(matches!(waiting, Ok(true)), "t3 queued: {waiting:?}");
-    assert_eq!(ran.len(), 2, "t3 ran nothing while it queued: {ran:?}");
+    assert!(asked, "t3 never asked for a slot");
+    assert_eq!(
+        ran.len(),
+        2,
+        "t3 ran nothing while every pool was full: {ran:?}"
+    );
     assert_eq!(finish(queued).code, 0);
     assert_eq!(lab.runs().len(), 3, "{:?}", lab.runs());
     assert_eq!(finish(gemini).code, 0);

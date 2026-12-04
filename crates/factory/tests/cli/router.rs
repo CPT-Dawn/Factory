@@ -368,7 +368,7 @@ fn holds_a_socket(pid: u32) -> bool {
 }
 
 /// How many connections on `socket` the daemon `pid` has accepted and still holds.
-fn connections_taken(pid: u32, socket: &Path) -> usize {
+pub(crate) fn connections_taken(pid: u32, socket: &Path) -> usize {
     let held: Vec<String> = fs::read_dir(format!("/proc/{pid}/fd"))
         .map(|fds| {
             fds.flatten()
@@ -427,7 +427,12 @@ fn a_review_finding_its_backend_full_takes_the_next_one_when_configured_to() {
 fn a_review_finding_its_backend_full_queues_for_it_when_configured_to() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
+    // The step-over is agy's alone: Codex set to queue holds the review past it.
+    let config = ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue");
+    configure(
+        &sandbox,
+        &format!("[review]\nstep_over = \"0s\"\n\n{config}"),
+    );
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
