@@ -2,6 +2,8 @@
 //! and running jobs and its open `factory/*` pull requests' checks, against a fake GitHub behind
 //! the fake `gh`, once as the daemon starts and then only while something needs watching.
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -476,6 +478,60 @@ fn a_config_that_names_no_kvm_floor_keeps_the_kvm_runners_own() {
         (&json!(1), &json!(9728)),
         "{queued}"
     );
+}
+
+#[test]
+fn a_daemon_caller_that_names_no_kvm_floor_gets_the_kvm_runners_own() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.workflow_runs("queued", &[7]);
+    github.jobs(
+        7,
+        &[Job {
+            id: 71,
+            name: "e2e-mobile",
+            status: "queued",
+            conclusion: None,
+            created: "2026-01-01T10:00:00Z",
+            started: None,
+            completed: None,
+            runner: None,
+            labels: &["self-hosted", "kvm"],
+        }],
+    );
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+
+    // A client of the daemon's own that sends no kvm_floor_mb, as one older than #166 does.
+    let status = ask_daemon(&sandbox, "status", &json!({"backends": []}));
+    let bar = ask_daemon(&sandbox, "bar", &json!({}));
+
+    for (method, answer) in [("status", status), ("bar", bar)] {
+        let room = &answer["result"]["lab"]["room"];
+        assert_eq!(
+            (&room["kvm_jobs"], &room["kvm_floor_mb"]),
+            (&json!(1), &json!(9728)),
+            "{method}: {answer}"
+        );
+    }
+}
+
+/// The daemon's answer to `method` with `params`, asked over its socket as any client does.
+fn ask_daemon(sandbox: &Sandbox, method: &str, params: &Value) -> Value {
+    let mut stream = UnixStream::connect(sandbox.path("run/factory/factory.sock")).unwrap();
+    writeln!(
+        stream,
+        "{}",
+        json!({"id": 1, "method": method, "params": params})
+    )
+    .unwrap();
+    BufReader::new(&stream)
+        .lines()
+        .map(Result::unwrap)
+        .map(|line| serde_json::from_str::<Value>(&line).unwrap())
+        .find(|answer| answer.get("note").is_none())
+        .unwrap()
 }
 
 #[test]
