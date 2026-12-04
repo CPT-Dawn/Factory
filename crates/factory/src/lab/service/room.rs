@@ -4,15 +4,13 @@
 
 use std::collections::BTreeMap;
 
+use super::store;
+use crate::lab::context;
+use crate::lab::wire::{Lease, Reservation, Waiter};
 use factory_core::lab::config::MachineConfig;
 use factory_core::lab::memory::Memory;
 use factory_core::lab::queue::held_by;
 use factory_core::lab::room::{Room, stacks_to_start};
-use rusqlite::Connection;
-
-use super::{reservations, store};
-use crate::lab::context;
-use crate::lab::wire::{Lease, Reservation, Waiter};
 
 /// The stack slots the lab has granted or queued, as the store holds them now.
 pub(super) struct Claims {
@@ -23,17 +21,16 @@ pub(super) struct Claims {
     queued: Vec<(String, u32)>,
 }
 
-/// What the store holds now of the slots granted or queued.
-pub(super) fn claims(c: &Connection) -> rusqlite::Result<Claims> {
-    let leases = store::leases(c)?;
-    let reserved = reservations::all(c)?;
+/// The slots granted or queued, from the store's `leases`, its reservations (`reserved`) and its
+/// `waiters`, oldest first, as one read of it holds them.
+pub(super) fn claims(leases: &[Lease], reserved: &[Reservation], waiters: &[Waiter]) -> Claims {
     let mut held: BTreeMap<(String, u32), String> = BTreeMap::new();
-    for lease in &leases {
+    for lease in leases {
         if let (Some(project), Some(slot)) = (&lease.project, lease.slot) {
             held.insert((project.clone(), slot), lease.worktree.clone());
         }
     }
-    for r in &reserved {
+    for r in reserved {
         held.entry((r.project.clone(), r.slot))
             .or_insert_with(|| r.worktree.clone());
     }
@@ -47,11 +44,11 @@ pub(super) fn claims(c: &Connection) -> rusqlite::Result<Claims> {
     // the planner grants an owner no more than its cap leaves it (`reserve::plan`), whichever of
     // its requests it serves.
     let mut taken: BTreeMap<(String, String), u32> = BTreeMap::new();
-    let queued = store::waiters(c)?
-        .into_iter()
+    let queued = waiters
+        .iter()
         .filter_map(|w| {
             let project = w.project.clone()?;
-            let mut slots = new_slots(&w, &leases, &reserved);
+            let mut slots = new_slots(w, leases, reserved);
             if let Some(cap) = w.slot_cap {
                 let had = taken
                     .entry((w.owner.clone(), project.clone()))
@@ -59,10 +56,10 @@ pub(super) fn claims(c: &Connection) -> rusqlite::Result<Claims> {
                 slots = slots.min(cap.saturating_sub(*had));
                 *had = had.saturating_add(slots);
             }
-            Some((w.worktree, slots))
+            Some((w.worktree.clone(), slots))
         })
         .collect();
-    Ok(Claims { held, queued })
+    Claims { held, queued }
 }
 
 /// The slots waiter `w` takes when granted, by what the store holds now: a reserve the slots it
@@ -73,11 +70,9 @@ fn new_slots(w: &Waiter, leases: &[Lease], reserved: &[Reservation]) -> u32 {
     if let Some(slots) = w.reserve_slots {
         return slots;
     }
-    let its_lease = |lease: &&Lease| match w.lease.filter(|id| *id != 0) {
-        Some(id) => lease.id == id,
-        None => lease.worktree == w.worktree && lease.owner_key() == w.owner,
-    };
-    let holds = leases.iter().any(|lease| its_lease(&lease));
+    let holds = leases
+        .iter()
+        .any(|lease| store::finds(lease, &w.worktree, &w.owner, w.lease));
     let turns = w.reservation.is_some_and(|id| {
         reserved
             .iter()
