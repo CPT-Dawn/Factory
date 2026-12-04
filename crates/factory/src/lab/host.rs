@@ -1,7 +1,7 @@
-//! What the lab reads from `/proc`: processes, free memory and listening ports. No command
-//! runs for any of it.
+//! What the lab reads from `/proc`: processes, free memory, listening ports and who talks to the
+//! adb server. No command runs for any of it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -126,4 +126,84 @@ pub fn listening_ports() -> BTreeSet<u32> {
         }
     }
     ports
+}
+
+/// The adb server's port, as adb itself finds it: `ANDROID_ADB_SERVER_PORT`, else 5037.
+pub fn adb_server_port() -> u16 {
+    std::env::var("ANDROID_ADB_SERVER_PORT")
+        .ok()
+        .and_then(|port| port.trim().parse().ok())
+        .unwrap_or(5037)
+}
+
+/// Whether `roots`, or a process descending from one, holds a connection to the adb server
+/// on `port` (#180): an adb client, or a test runner that talks to the server itself, is
+/// using a device.
+pub fn adb_session(roots: &[i64], port: u16) -> bool {
+    let sockets = adb_sockets(port);
+    if sockets.is_empty() || roots.is_empty() {
+        return false;
+    }
+    descendants(roots).iter().any(|pid| {
+        let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+            return false;
+        };
+        fds.flatten().any(|fd| {
+            fs::read_link(fd.path()).is_ok_and(|link| {
+                link.to_str()
+                    .and_then(|l| l.strip_prefix("socket:["))
+                    .and_then(|l| l.strip_suffix(']'))
+                    .and_then(|inode| inode.parse::<u64>().ok())
+                    .is_some_and(|inode| sockets.contains(&inode))
+            })
+        })
+    })
+}
+
+/// The inodes of the established TCP connections to `port`, IPv4 and IPv6.
+fn adb_sockets(port: u16) -> BTreeSet<u64> {
+    let mut inodes = BTreeSet::new();
+    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let Ok(text) = fs::read_to_string(file) else {
+            continue;
+        };
+        for line in text.lines().skip(1) {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            let to_port = cols
+                .get(2)
+                .and_then(|remote| remote.rsplit(':').next())
+                .and_then(|hex| u16::from_str_radix(hex, 16).ok());
+            if cols.get(3) != Some(&"01") || to_port != Some(port) {
+                continue;
+            }
+            if let Some(inode) = cols.get(9).and_then(|i| i.parse().ok()) {
+                inodes.insert(inode);
+            }
+        }
+    }
+    inodes
+}
+
+/// `roots` and every process that descends from one of them.
+fn descendants(roots: &[i64]) -> Vec<i64> {
+    let mut children: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
+    for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        if let Some(p) = proc(pid) {
+            children.entry(p.ppid).or_default().push(pid);
+        }
+    }
+    let mut found: Vec<i64> = roots.to_vec();
+    let mut next = 0;
+    while let Some(&pid) = found.get(next) {
+        next += 1;
+        for &child in children.get(&pid).into_iter().flatten() {
+            if !found.contains(&child) {
+                found.push(child);
+            }
+        }
+    }
+    found
 }

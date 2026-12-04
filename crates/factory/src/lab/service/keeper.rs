@@ -3,11 +3,12 @@
 //! is stopped after `emulatorIdleMin`, and a stack devlab owns on a slot no lease holds after
 //! `stackIdleMin`. A stack is devlab's once a lease starts it or finds it running, with or
 //! without `--stack`, or once a new daemon finds it running on a slot nothing holds (#84); one
-//! no lease or daemon has seen run is never stopped. A device whose lease ran
-//! nothing for `deviceIdleMin` is taken from it while a waiter needs that kind of device (#57).
+//! no lease or daemon has seen run is never stopped. A device its lease left unused for
+//! `deviceIdleMin` is taken from it while a waiter needs that kind of device (#57): one inside a
+//! running command too, unless the command talks to adb (#180).
 //! The machine config is read again on each look, so a changed timer counts from the next one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,7 +25,7 @@ use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 use super::super::{activity, context, events, host, lease, stack};
 use super::{Lab, Lease, grantable, lock_ignoring_poison, now_ms, reservations, store};
-use crate::lab::wire::SlotRow;
+use crate::lab::wire::{Process, SlotRow};
 
 /// The longest the keeper goes without a look: a changed config is read by then.
 const LOOK: Duration = Duration::from_secs(60);
@@ -113,6 +114,18 @@ impl Lab {
         });
     }
 
+    /// Watches the adb call in `client` (#180): when it exits, its lease used its device until
+    /// then, and the keeper looks again.
+    pub(super) fn watch_adb(self: &Arc<Self>, client: Process) {
+        let lab = Arc::clone(self);
+        on_thread("lab-adb", move || {
+            if owner_exit(client.pid, &client.start) {
+                let _ = lab.write(|c, now| activity::end_adb_session(c, &client, now));
+                lab.notify();
+            }
+        });
+    }
+
     /// One look: claims and starts stopping what idled long enough, and says when the next thing
     /// falls due.
     fn look(self: &Arc<Self>) -> Result<Option<f64>, String> {
@@ -173,7 +186,12 @@ impl Lab {
                         idle_since: s.idle_since,
                     })
                     .collect();
-                let device_views = device_views(c, &leases, attached.as_deref(), &grantable)?;
+                #[allow(clippy::cast_possible_truncation)]
+                let at = now as i64;
+                // The devices adb calls through devlab's adb use now; those a command's connection
+                // to the adb server keeps join them as the sweeps below find them.
+                let mut in_use = activity::adb_sessions(c, &host::alive, at)?;
+                let shim_leases: BTreeSet<i64> = in_use.iter().map(|(lease, _)| *lease).collect();
                 let needs: Vec<Need> = activity::needs(c)?
                     .into_iter()
                     .map(|(mode, want)| Need {
@@ -207,15 +225,27 @@ impl Lab {
                         .count(),
                 );
                 let needs = idle::unmet(&needs, free_phones, free_emulators);
-                let due = idle::sweep(
-                    &emulator_views,
-                    &slot_views,
-                    &device_views,
-                    &needs,
-                    timers,
-                    now,
-                );
-                let reclaimed = reclaim(c, &leases, &due.devices, now)?;
+                // A device kept for a connection to adb leaves the sweep's choice: it sweeps again,
+                // so a waiter gets the next idle device in its place.
+                let mut kept_any = false;
+                let (device_views, mut due) = loop {
+                    let uses = activity::adb_uses(c)?;
+                    let views =
+                        device_views(c, &leases, attached.as_deref(), &grantable, &uses, &in_use)?;
+                    let mut due =
+                        idle::sweep(&emulator_views, &slot_views, &views, &needs, timers, now);
+                    let kept = keep_adb_sessions(c, &mut due, &shim_leases, at)?;
+                    if kept.is_empty() {
+                        break (views, due);
+                    }
+                    kept_any = true;
+                    in_use.extend(kept);
+                };
+                if kept_any {
+                    let soon = now + SESSION_LOOK_SEC;
+                    due.next = Some(due.next.map_or(soon, |next| next.min(soon)));
+                }
+                let reclaimed = reclaim(c, &leases, &device_views, &due.devices, now)?;
                 let emulators: Vec<store::EmulatorRow> = emulators
                     .into_iter()
                     .filter(|e| due.emulators.contains(&e.idx))
@@ -300,7 +330,9 @@ impl Lab {
 }
 
 /// Each device a lease holds that adb lists as usable, as the sweep sees it: busy while its
-/// lease runs a command or waits in the queue. One unplugged or offline is no use to a waiter,
+/// lease waits in the queue or adb uses it (`in_use`), and last used when its lease was, or
+/// when the lease last used it through adb, whichever came later. A command the lease runs keeps none of its devices by
+/// running: only by using them through adb (#180, [`keep_adb_sessions`]). One unplugged or offline is no use to a waiter,
 /// and its lease is told so, not that it was reclaimed; nor is a phone a grant could not take
 /// (`grantable`: locked, asleep, ...), which stays with its lease. None is, before adb's first
 /// list.
@@ -309,21 +341,21 @@ fn device_views(
     leases: &[Lease],
     attached: Option<&[Attached]>,
     grantable: &dyn Fn(&Attached) -> bool,
+    adb_uses: &BTreeMap<(i64, String), i64>,
+    in_use: &[(i64, String)],
 ) -> rusqlite::Result<Vec<IdleDevice>> {
     let usable = |serial: &str| {
         attached.into_iter().flatten().any(|a| {
             a.serial == serial && a.state == "device" && (a.kind != "phone" || grantable(a))
         })
     };
-    let running = activity::running(c, &host::alive)?;
     let waiters = store::waiters(c)?;
     Ok(leases
         .iter()
         .flat_map(|l| {
-            let busy = running.iter().any(|(lease, _)| *lease == l.id)
-                || waiters.iter().any(|w| {
-                    w.lease == Some(l.id) || (w.owner == l.owner_key() && w.worktree == l.worktree)
-                });
+            let busy = waiters.iter().any(|w| {
+                w.lease == Some(l.id) || (w.owner == l.owner_key() && w.worktree == l.worktree)
+            });
             l.devices
                 .iter()
                 .filter(|d| usable(&d.serial))
@@ -331,11 +363,57 @@ fn device_views(
                     lease: l.id,
                     serial: d.serial.clone(),
                     phone: d.kind == "phone",
-                    busy,
-                    touched: l.touched,
+                    busy: busy || in_use.iter().any(|(id, s)| *id == l.id && *s == d.serial),
+                    touched: adb_uses
+                        .get(&(l.id, d.serial.clone()))
+                        .map_or(l.touched, |used| l.touched.max(*used)),
                 })
         })
         .collect())
+}
+
+/// How soon the keeper looks again at a device it kept for a command's connection to adb: about
+/// the longest it may count the device idle before the connection ended.
+const SESSION_LOOK_SEC: f64 = 15.0;
+
+/// Takes out of `due` each device whose lease runs a command that holds a connection to the adb
+/// server now, the command or a process it started (#180), and returns them: their lease used
+/// them just now. Such a connection can't be told apart by device, so it keeps each due device
+/// of its lease, unless an adb call through devlab's adb runs in the lease (`shim_leases`),
+/// which is then the connection, and names its own device.
+fn keep_adb_sessions(
+    c: &rusqlite::Connection,
+    due: &mut idle::Sweep,
+    shim_leases: &BTreeSet<i64>,
+    now: i64,
+) -> rusqlite::Result<Vec<(i64, String)>> {
+    if due.devices.is_empty() {
+        return Ok(Vec::new());
+    }
+    let callers = activity::running_callers(c, &host::alive)?;
+    let port = host::adb_server_port();
+    let mut talking: BTreeMap<i64, bool> = BTreeMap::new();
+    let mut kept = Vec::new();
+    let mut idle = Vec::new();
+    for (lease, serial) in std::mem::take(&mut due.devices) {
+        let busy = !shim_leases.contains(&lease)
+            && *talking.entry(lease).or_insert_with(|| {
+                let roots: Vec<i64> = callers
+                    .iter()
+                    .filter(|(l, _)| *l == lease)
+                    .map(|(_, pid)| *pid)
+                    .collect();
+                host::adb_session(&roots, port)
+            });
+        if busy {
+            activity::adb_used(c, lease, &serial, now)?;
+            kept.push((lease, serial));
+        } else {
+            idle.push((lease, serial));
+        }
+    }
+    due.devices = idle;
+    Ok(kept)
 }
 
 /// Takes each `(lease, serial)` from its lease for the waiters; the leases with just the devices
@@ -343,6 +421,7 @@ fn device_views(
 fn reclaim(
     c: &rusqlite::Connection,
     leases: &[Lease],
+    views: &[IdleDevice],
     due: &[(i64, String)],
     now: f64,
 ) -> rusqlite::Result<Vec<Lease>> {
@@ -353,7 +432,11 @@ fn reclaim(
         let Some(lease) = leases.iter().find(|l| l.id == *id) else {
             continue;
         };
-        let idle_min = (now - lease.touched).max(0) / 60;
+        let touched = views
+            .iter()
+            .find(|v| v.lease == *id && v.serial == *serial)
+            .map_or(lease.touched, |v| v.touched);
+        let idle_min = (now - touched).max(0) / 60;
         let Some(kind) = activity::reclaim(c, *id, serial, idle_min)? else {
             continue;
         };

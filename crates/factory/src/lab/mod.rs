@@ -10,6 +10,7 @@
 //! stops idle emulators and stacks. Reservations (#17) build on these modules beside them.
 
 mod activity;
+pub mod adb;
 mod android;
 mod check;
 mod cli;
