@@ -66,9 +66,9 @@ pub(super) fn claims(c: &Connection) -> rusqlite::Result<Claims> {
 }
 
 /// The slots waiter `w` takes when granted, by what the store holds now: a reserve the slots it
-/// asks for; an acquire none when the lease it adds to holds a slot (the one `DEVLAB_LEASE`
-/// names, else its owner's in its worktree) or it turns a reservation of its project into its
-/// lease, else one.
+/// asks for; an acquire none when it adds to a lease (the one `DEVLAB_LEASE` names, else its
+/// owner's in its worktree), which keeps the slot it has or its lack of one, or when it turns a
+/// reservation of its project into its lease, else one.
 fn new_slots(w: &Waiter, leases: &[Lease], reserved: &[Reservation]) -> u32 {
     if let Some(slots) = w.reserve_slots {
         return slots;
@@ -77,10 +77,7 @@ fn new_slots(w: &Waiter, leases: &[Lease], reserved: &[Reservation]) -> u32 {
         Some(id) => lease.id == id,
         None => lease.worktree == w.worktree && lease.owner_key() == w.owner,
     };
-    let holds = leases
-        .iter()
-        .filter(its_lease)
-        .any(|lease| lease.slot.is_some());
+    let holds = leases.iter().any(|lease| its_lease(&lease));
     let turns = w.reservation.is_some_and(|id| {
         reserved
             .iter()
