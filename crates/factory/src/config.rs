@@ -14,7 +14,7 @@
 //! - standard: Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet
 //!   high;
 //! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, else
-//!   the first Gemini family it lists, at its highest level), Neon low, Codex low, Claude Sonnet
+//!   the first Gemini family it lists, at high, else medium, else low), Neon low, Codex low, Claude Sonnet
 //!   medium.
 //!
 //! A review checks the models the config names for agy against `agy models` when it loads the

@@ -72,7 +72,7 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   falls back to a static map. The default chains: hard is Codex high, Neon high, agy's Opus high, Claude Opus high; spec (`[review.chains] spec`) is Neon high, agy's Opus high, Codex high, Claude Opus high, the former built-in hard chain; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
   standard is Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet high; trivial is the light Gemini
   model agy lists (Flash while `agy models` lists it, else Hydrogen, else the first Gemini family with a level it
-  lists, whichever that is, Argon too; at its highest level), then Neon low, Codex low,
+  lists, whichever that is, Argon too; at high, else medium, else low), then Neon low, Codex low,
   Claude Sonnet medium. A default step on a model `agy models` doesn't list is left out, and a model the config names
   for agy that it doesn't list is refused when a review loads the config, before any review runs (#174); agy is asked
   once per review for each way a pool signs in, and nothing is kept. Where agy gives no listing, nothing is checked
