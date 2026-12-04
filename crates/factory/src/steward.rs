@@ -16,17 +16,18 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use factory_adapters::herdr::{Herdr, HerdrApi, PromptWait};
-use factory_core::lead::AgentStatus;
+use factory_adapters::herdr::{Herdr, HerdrApi, HerdrError, PromptWait};
+use factory_core::exit::Exit;
+use factory_core::lead::{self, AgentStatus};
 use factory_core::steward::{LeadNow, Policy, Step, kilo};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::AbortHandle;
 
 use crate::config;
 use crate::leads::{Leads, Seen};
 use crate::output::Failure;
 use crate::paths::Paths;
-use crate::protocol::{LeadContext, MonitorStatus, MonitorSwitch, SubagentContext};
+use crate::protocol::{LeadCompacted, LeadContext, MonitorStatus, MonitorSwitch, SubagentContext};
 use crate::sessions::{self, Change, Inotify, SubagentFile, Tail};
 use crate::store::{Context, MonitorChief, Store};
 
@@ -38,6 +39,23 @@ const COMPACT: &str = "/compact Keep: the task and its limits from the first pro
      path, the integration branch and PR, each ticket's status, open review findings, decisions \
      made so far, and the next step.";
 const CONTINUE: &str = "Compacted. Continue where you left off.";
+/// How long a lead `factory lead compact` asked to pause may take to reach its natural break.
+const PAUSE_TIMEOUT: Duration = Duration::from_secs(2 * 3600);
+const PAUSE: &str = "factory lead compact: at your next natural break (after the current step \
+     finishes and its result is committed or written down), stop and wait; I will compact you \
+     and then tell you to continue.";
+
+/// How a compaction by hand ends, once it has: what the steward answers every caller waiting on it.
+type ByHand = watch::Receiver<Option<Result<LeadCompacted, (Exit, String)>>>;
+
+/// Who is compacting a lead. One claim per lead, taken under one lock, so the monitor and
+/// `factory lead compact` never compact the same lead at once.
+enum Claim {
+    Monitor,
+    ByHand(ByHand),
+}
+
+type Claims = Arc<Mutex<HashMap<String, Claim>>>;
 
 pub struct Steward<H: HerdrApi = Herdr> {
     leads: Arc<Leads<H>>,
@@ -49,6 +67,10 @@ pub struct Steward<H: HerdrApi = Herdr> {
     task: Mutex<Option<(AbortHandle, Policy)>>,
     /// The context table as the task last saw it.
     table: Mutex<Vec<LeadContext>>,
+    /// The compactions under way, the monitor's and `factory lead compact`'s, by lead.
+    claims: Claims,
+    /// Where the running task hears a compaction ended; none while it is off.
+    compacted: Mutex<Option<mpsc::UnboundedSender<Compacted>>>,
 }
 
 impl<H: HerdrApi> Steward<H> {
@@ -60,6 +82,8 @@ impl<H: HerdrApi> Steward<H> {
             turn: tokio::sync::Mutex::new(()),
             task: Mutex::new(None),
             table: Mutex::new(Vec::new()),
+            claims: Arc::new(Mutex::new(HashMap::new())),
+            compacted: Mutex::new(None),
         })
     }
 
@@ -160,6 +184,7 @@ impl<H: HerdrApi> Steward<H> {
         if let Some(task) = task {
             task.abort();
             lock(&self.table).clear();
+            *lock(&self.compacted) = None;
         }
         // A task that ended on its own, or a resume still retrying, left the switch on; it goes
         // off here too.
@@ -170,6 +195,167 @@ impl<H: HerdrApi> Steward<H> {
         })?;
         self.leads.set_chief(None).await;
         Ok(switched(false, was))
+    }
+
+    /// `factory lead compact`: compacts the lead `name` as the steward does, whether the steward
+    /// runs or not, and answers once it is told to continue, or after `limit` with exit 124 while
+    /// it runs on. A working lead is asked to pause at its next natural break first; herdr's idle
+    /// and done both count as paused. A compaction by hand already under way is waited on, not
+    /// started again.
+    pub async fn compact_lead(
+        self: &Arc<Self>,
+        name: &str,
+        limit: Duration,
+    ) -> Result<LeadCompacted, Failure> {
+        let running = match lock(&self.claims).get(name) {
+            Some(Claim::ByHand(ended)) => Some(ended.clone()),
+            Some(Claim::Monitor) => return Err(monitor_compacting(name)),
+            None => None,
+        };
+        let mut ended = match running {
+            Some(ended) => ended,
+            None => self.begin_by_hand(name).await?,
+        };
+        let outcome = tokio::time::timeout(limit, async {
+            ended
+                .wait_for(Option::is_some)
+                .await
+                .map(|outcome| outcome.clone())
+        })
+        .await;
+        match outcome {
+            Ok(Ok(Some(result))) => result.map_err(|(exit, message)| Failure::new(exit, message)),
+            Ok(_) => Err(Failure::precondition(format!(
+                "the compaction of {name} ended unheard; see factory lead status {}",
+                lead::slug(name)
+            ))),
+            Err(_) => Err(Failure::new(
+                Exit::Timeout,
+                format!(
+                    "{name} is still pausing or compacting; run factory lead compact {} again to wait on it",
+                    lead::slug(name)
+                ),
+            )),
+        }
+    }
+
+    /// Starts compacting `name` by hand, unless it waits, is blocked or is compacted already.
+    async fn begin_by_hand(self: &Arc<Self>, name: &str) -> Result<ByHand, Failure> {
+        self.leads.find(name).await?;
+        if let Some(on) = self.leads.waiting_on(name) {
+            return Err(Failure::precondition(format!(
+                "{name} waits on {on}; compact it once its wait ends"
+            )));
+        }
+        let agent = self
+            .leads
+            .seen()
+            .and_then(|seen| seen.into_iter().find(|lead| lead.name == name))
+            .and_then(|lead| lead.agent);
+        let pause = match agent {
+            Some(AgentStatus::Idle | AgentStatus::Done) => false,
+            Some(AgentStatus::Working | AgentStatus::Unknown) => true,
+            Some(AgentStatus::Blocked) => {
+                return Err(Failure::precondition(format!(
+                    "{name} is blocked on a question; answer it (factory lead status {}), then retry",
+                    lead::slug(name)
+                )));
+            }
+            None => {
+                return Err(Failure::precondition(format!(
+                    "herdr shows no agent running for {name}; see factory lead status {}",
+                    lead::slug(name)
+                )));
+            }
+        };
+        let (tell, ended) = watch::channel(None);
+        {
+            let mut claims = lock(&self.claims);
+            match claims.get(name) {
+                Some(Claim::ByHand(running)) => return Ok(running.clone()),
+                Some(Claim::Monitor) => return Err(monitor_compacting(name)),
+                None => {}
+            }
+            claims.insert(name.to_owned(), Claim::ByHand(ended.clone()));
+        }
+        let steward = Arc::clone(self);
+        let name = name.to_owned();
+        tokio::spawn(async move {
+            let result = steward.by_hand(&name, pause).await;
+            if result.is_ok() {
+                steward.heard_compacted(&name);
+            }
+            lock(&steward.claims).remove(&name);
+            let _ = tell.send(Some(result));
+        });
+        Ok(ended)
+    }
+
+    /// Pauses `name` first when `pause`, then compacts it and tells it to continue.
+    async fn by_hand(&self, name: &str, pause: bool) -> Result<LeadCompacted, (Exit, String)> {
+        let failed = |step: &str, e: HerdrError| {
+            (
+                Exit::Precondition,
+                format!(
+                    "cannot {step} {name}: {e}; see factory lead status {}, then retry",
+                    lead::slug(name)
+                ),
+            )
+        };
+        let until = vec![AgentStatus::Idle, AgentStatus::Done];
+        if pause {
+            let wait = PromptWait {
+                until: until.clone(),
+                timeout: PAUSE_TIMEOUT,
+            };
+            self.leads
+                .prompt(name, PAUSE, Some(&wait))
+                .await
+                .map_err(|e| failed("pause", e))?;
+            // A lead may register a wait at its break: it is idle on purpose, as the steward
+            // leaves such a lead.
+            if let Some(on) = self.leads.waiting_on(name) {
+                return Err((
+                    Exit::Precondition,
+                    format!("{name} paused but waits on {on}; compact it once its wait ends"),
+                ));
+            }
+        }
+        let wait = PromptWait {
+            until,
+            timeout: COMPACT_TIMEOUT,
+        };
+        self.leads
+            .prompt(name, COMPACT, Some(&wait))
+            .await
+            .map_err(|e| failed("compact", e))?;
+        self.leads
+            .prompt(name, CONTINUE, None)
+            .await
+            .map_err(|e| failed("tell to continue", e))?;
+        Ok(LeadCompacted {
+            lead: name.to_owned(),
+            paused: pause,
+        })
+    }
+
+    /// Tells the running task `name` was compacted by hand, so it forgets its context and any
+    /// ask, as after its own compaction.
+    fn heard_compacted(&self, name: &str) {
+        let log = lock(&self.table)
+            .iter()
+            .find(|lead| lead.lead == name)
+            .and_then(|lead| lead.log.clone());
+        let Some(log) = log else { return };
+        if let Some(done) = lock(&self.compacted).as_ref() {
+            let _ = done.send(Compacted {
+                lead: name.to_owned(),
+                target: name.to_owned(),
+                log: Some(PathBuf::from(log)),
+                outcome: Outcome::Done,
+                by_hand: true,
+            });
+        }
     }
 
     /// Whether the steward's task runs: one that ended on its own, or panicked, does not.
@@ -203,6 +389,7 @@ impl<H: HerdrApi> Steward<H> {
     /// The steward's task: looks at every lead after each change, until it is stopped.
     async fn run(self: Arc<Self>, policy: Policy, mut inotify: Inotify) {
         let (done, mut compacted) = mpsc::unbounded_channel();
+        *lock(&self.compacted) = Some(done.clone());
         let mut changes = self.leads.changes();
         let mut state = State {
             policy,
@@ -545,10 +732,17 @@ impl<H: HerdrApi> Steward<H> {
         let mut at = |instant: Instant| wake = Some(wake.map_or(instant, |w| w.min(instant)));
         let policy = state.policy;
         for (name, lead) in &mut state.leads {
-            if lead.resting(&policy) {
+            // A lead compacted by hand hears nothing else from the monitor until it continues.
+            if lead.resting(&policy)
+                || matches!(lock(&self.claims).get(name), Some(Claim::ByHand(_)))
+            {
                 continue;
             }
             for (agent, sub) in &mut lead.subagents {
+                // A compaction by hand may claim the lead while a notice before this one went out.
+                if matches!(lock(&self.claims).get(name), Some(Claim::ByHand(_))) {
+                    break;
+                }
                 let Some(tokens) = sub.tokens else { continue };
                 if !policy.tells(tokens, sub.told) {
                     continue;
@@ -624,6 +818,13 @@ impl<H: HerdrApi> Steward<H> {
                     }
                 }
                 Step::Compact => {
+                    {
+                        let mut claims = lock(&self.claims);
+                        if claims.contains_key(name) {
+                            continue;
+                        }
+                        claims.insert(name.clone(), Claim::Monitor);
+                    }
                     lead.compacting = true;
                     let leads = Arc::clone(&self.leads);
                     let compaction = Compacted {
@@ -631,8 +832,15 @@ impl<H: HerdrApi> Steward<H> {
                         target: lead.target.clone(),
                         log: lead.log.clone(),
                         outcome: Outcome::Failed,
+                        by_hand: false,
                     };
-                    tokio::spawn(compact(leads, compaction, done.clone()));
+                    let claims = Arc::clone(&self.claims);
+                    let done = done.clone();
+                    let name = name.clone();
+                    tokio::spawn(async move {
+                        compact(leads, compaction, done).await;
+                        lock(&claims).remove(&name);
+                    });
                 }
             }
         }
@@ -647,7 +855,10 @@ impl<H: HerdrApi> Steward<H> {
         if lead.log != compaction.log {
             return;
         }
-        lead.compacting = false;
+        // A compaction by hand leaves alone the one the monitor may have begun since.
+        if !compaction.by_hand {
+            lead.compacting = false;
+        }
         match compaction.outcome {
             Outcome::Done => {
                 lead.tokens = None;
@@ -763,6 +974,13 @@ async fn compact<H: HerdrApi>(
     };
     // A stopped steward hears nothing; the compaction still happened.
     let _ = done.send(compaction);
+}
+
+/// Why `factory lead compact` leaves a lead the monitor is compacting.
+fn monitor_compacting(name: &str) -> Failure {
+    Failure::precondition(format!(
+        "the monitor is compacting {name} already; see factory monitor status"
+    ))
 }
 
 /// The message asking a lead to stop at its next natural break.
@@ -902,6 +1120,8 @@ struct Compacted {
     target: String,
     log: Option<PathBuf>,
     outcome: Outcome,
+    /// Sent by `factory lead compact`, not by the monitor's own compaction.
+    by_hand: bool,
 }
 
 /// How a compaction went.

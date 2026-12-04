@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -44,6 +44,9 @@ struct State {
     screens: HashMap<String, String>,
     /// The panes whose agents answer a prompt by working, which herdr tells their subscribers.
     working_when_prompted: HashSet<String>,
+    /// The panes whose prompts with a wait are answered once the agent's status is one the
+    /// wait names, as herdr answers them; others are answered at once.
+    holding_waits: HashSet<String>,
     requests: Vec<Value>,
     /// Refusals scripted by method, each given to the next request of that method.
     refusals: HashMap<String, VecDeque<(String, String)>>,
@@ -275,6 +278,12 @@ impl FakeHerdr {
             .insert(pane.to_owned());
     }
 
+    /// Makes herdr answer a prompt with a wait to the agent in `pane` only once its status is
+    /// one the wait names, as herdr does: the prompt is recorded at once.
+    pub fn holds_prompt_waits(&self, pane: &str) {
+        self.shared.lock().holding_waits.insert(pane.to_owned());
+    }
+
     /// Prompts the agent named `target` with `text` as another herdr client does, such as the
     /// chief of staff's `herdr agent prompt`: an `agent.prompt` request on the socket, answered
     /// before this returns. It is one of [`FakeHerdr::prompts`] from then on.
@@ -482,6 +491,48 @@ fn tell(state: &mut State, event: &Value, wanted: impl Fn(&Value) -> bool) {
     });
 }
 
+/// Holds a prompt's answer while its agent's status is none its wait names, if its pane is one
+/// of [`FakeHerdr::holds_prompt_waits`]; false when the status isn't reached by [`DEADLINE`].
+fn held<'a>(
+    shared: &'a Shared,
+    mut state: MutexGuard<'a, State>,
+    params: &Value,
+) -> (MutexGuard<'a, State>, bool) {
+    let deadline = Instant::now() + DEADLINE;
+    let until = params["wait"]["until"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let status = |state: &State| {
+        state
+            .agents
+            .iter()
+            .find(|agent| agent["name"] == params["target"])
+            .filter(|agent| {
+                agent["pane_id"]
+                    .as_str()
+                    .is_some_and(|pane| state.holding_waits.contains(pane))
+            })
+            .map(|agent| agent["agent_status"].clone())
+    };
+    while let Some(now) = status(&state)
+        && !until.is_empty()
+        && !until.contains(&now)
+    {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return (state, false);
+        }
+        // A status a test sets notifies no one: look again every 50ms.
+        state = shared
+            .changed
+            .wait_timeout(state, left.min(Duration::from_millis(50)))
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .0;
+    }
+    (state, true)
+}
+
 /// Answers the one request a connection carries; a subscription keeps its connection.
 fn serve(shared: &Shared, stream: UnixStream) {
     let mut reader = BufReader::new(&stream);
@@ -572,6 +623,19 @@ fn serve(shared: &Shared, stream: UnixStream) {
         if let Some(overtake) = state.overtake.take_if(|_| due) {
             (overtake.first)();
             set_status(&mut state, &overtake.pane, &overtake.status, true);
+        }
+    }
+    if method == "agent.prompt" {
+        shared.changed.notify_all();
+        let reached;
+        (state, reached) = held(shared, state, &request["params"]);
+        if !reached {
+            let error = json!({"id": id, "error": {
+                "code": "timeout",
+                "message": "the fake herdr held a prompt past the test's deadline",
+            }});
+            let _ = writeln!(&stream, "{error}");
+            return;
         }
     }
     let _ = writeln!(&stream, "{}", json!({"id": id, "result": result}));

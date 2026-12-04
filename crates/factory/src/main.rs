@@ -126,6 +126,9 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Lead {
             command: LeadCommand::Status { lead },
         } => lead::status(&lead),
+        Command::Lead {
+            command: LeadCommand::Compact { lead, timeout },
+        } => lead::compact(&lead, timeout),
         Command::Status => status::run(),
         Command::Quota {
             command: QuotaCommand::Claude,

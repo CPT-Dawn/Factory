@@ -27,6 +27,10 @@ pub const REVIEW_QUOTA: &str = "review.quota";
 pub const LEAD_LIST: &str = "lead.list";
 /// One lead: [`LeadParams`] in, [`LeadReport`] out.
 pub const LEAD_STATUS: &str = "lead.status";
+/// Compacts one lead as the context steward does: [`LeadCompactParams`] in, [`LeadCompacted`]
+/// out once it is told to continue; an error with exit 124 while it is still under way when the
+/// time runs out.
+pub const LEAD_COMPACT: &str = "lead.compact";
 /// Starts a lead in a new herdr workspace: [`SpawnParams`] in, [`SpawnResult`] out.
 pub const LEAD_SPAWN: &str = "lead.spawn";
 /// Answered once a lead finishes, blocks, asks or dies: [`WaitLeadParams`] in,
@@ -397,6 +401,22 @@ impl From<&QuotaParam> for Quota {
 pub struct LeadParams {
     /// The lead's herdr agent name, `lead-<slug>`.
     pub lead: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct LeadCompactParams {
+    /// The lead's herdr agent name, `lead-<slug>`.
+    pub lead: String,
+    /// How long the caller waits for the compaction to end; it runs on past that.
+    pub timeout_secs: u64,
+}
+
+/// A lead compacted and told to continue.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LeadCompacted {
+    pub lead: String,
+    /// Whether it was working, so it was asked to pause at its next natural break first.
+    pub paused: bool,
 }
 
 /// What the daemon needs to start a lead, checked by the CLI against the repo already.
