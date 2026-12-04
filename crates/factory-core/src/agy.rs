@@ -1,5 +1,5 @@
-//! What Antigravity's own log says about a run: whether its terminal sandbox started; and which
-//! of its models take an `--effort`.
+//! What Antigravity's own log says about a run: whether its terminal sandbox started; which of
+//! its models take an `--effort`; and which models `agy models` lists.
 //!
 //! agy logs, klog style, to the file its `--log-file` names. With `--sandbox` in effect it logs
 //! `Print mode: enabling terminal sandbox for this session` at startup (agy 1.5, established
@@ -59,4 +59,103 @@ pub fn takes_effort(model: &str) -> bool {
     !model
         .split(|c: char| !c.is_ascii_alphanumeric())
         .any(|word| word.eq_ignore_ascii_case("flash"))
+}
+
+/// A model `agy models` lists: its ID, which `--model` takes, and its label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub id: String,
+    pub label: String,
+}
+
+/// The models in `agy models`' answer: one tab-separated row per model, its ID and its label
+/// (agy 1.5, 2026-12-04). A line without a tab, such as its `Fetching available models...`,
+/// is no model.
+pub fn listed(text: &str) -> Vec<Listed> {
+    text.lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(id, label)| (id.trim(), label.trim()))
+        .filter(|(id, _)| !id.is_empty() && !id.contains(char::is_whitespace))
+        .map(|(id, label)| Listed {
+            id: id.to_owned(),
+            label: label.to_owned(),
+        })
+        .collect()
+}
+
+/// Whether agy, listing `listed`, knows `model`: a listed ID or label, or a family whose
+/// listed IDs carry a level after it (`gemini-4-neon` for `gemini-4-neon-high`, but not
+/// `gemini-4`). Case is not compared.
+pub fn knows(listed: &[Listed], model: &str) -> bool {
+    let model = model.trim().to_ascii_lowercase();
+    !model.is_empty()
+        && listed.iter().any(|known| {
+            let id = known.id.to_ascii_lowercase();
+            id == model
+                || known.label.eq_ignore_ascii_case(&model)
+                || split_level(&id).is_some_and(|(family, _)| family == model)
+        })
+}
+
+/// The levels agy names at the end of a model's ID, as `high` in `gemini-4-neon-high`.
+const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// A model ID's family and level, as `gemini-4-neon` and `high` for `gemini-4-neon-high`;
+/// none for an ID that names no level.
+pub fn split_level(id: &str) -> Option<(&str, &str)> {
+    id.rsplit_once('-')
+        .filter(|(_, level)| LEVELS.contains(level))
+}
+
+/// The families a trivial review leads with, lightest first: Flash while agy lists it, else
+/// Hydrogen, which took Flash's place in agy's list (#174).
+const LIGHT_FAMILIES: [&str; 2] = ["flash", "hydrogen"];
+/// The levels of a light family, in the order a trivial review takes them: high, as Flash
+/// high was (#148).
+const LIGHT_LEVELS: [&str; 3] = ["high", "medium", "low"];
+
+/// The light Gemini model a trivial review leads with, of those agy lists: the first family of
+/// `LIGHT_FAMILIES` it lists, else the first Gemini family (`gemini-*` with a level, so no
+/// orchestrator) it lists, at the
+/// first level of `LIGHT_LEVELS` it lists, else that family's first. None when agy lists no
+/// Gemini model.
+pub fn light(listed: &[Listed]) -> Option<&Listed> {
+    let gemini: Vec<&Listed> = listed
+        .iter()
+        .filter(|model| {
+            let id = model.id.to_ascii_lowercase();
+            id.starts_with("gemini-") && split_level(&id).is_some()
+        })
+        .collect();
+    let family_of = |model: &Listed| {
+        let id = model.id.to_ascii_lowercase();
+        split_level(&id).map_or(id.clone(), |(family, _)| family.to_owned())
+    };
+    let named = |word: &str| {
+        gemini.iter().find(|model| {
+            model
+                .id
+                .to_ascii_lowercase()
+                .split('-')
+                .any(|part| part == word)
+        })
+    };
+    let lead = LIGHT_FAMILIES
+        .iter()
+        .find_map(|word| named(word))
+        .or_else(|| gemini.first())?;
+    let family = family_of(lead);
+    let of_family: Vec<&Listed> = gemini
+        .iter()
+        .copied()
+        .filter(|model| family_of(model) == family)
+        .collect();
+    LIGHT_LEVELS
+        .iter()
+        .find_map(|level| {
+            of_family.iter().copied().find(|model| {
+                split_level(&model.id.to_ascii_lowercase()).is_some_and(|(_, at)| at == *level)
+            })
+        })
+        .or_else(|| of_family.first().copied())
 }

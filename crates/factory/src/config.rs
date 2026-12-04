@@ -13,9 +13,15 @@
 //!   Opus high;
 //! - standard: Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet
 //!   high;
-//! - trivial: Flash high, Neon low, Codex low, Claude Sonnet medium.
+//! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, else
+//!   the first Gemini family it lists, at high, else medium, else low), Neon low, Codex low, Claude Sonnet
+//!   medium.
 //!
-//! Argon is in no default chain, but a chain may name it (`agy-gemini:gemini-4-argon-high:high`).
+//! A review checks the models the config names for agy against `agy models` when it loads the
+//! config, and refuses one agy doesn't list before any review runs (#174).
+//!
+//! Argon is in no default chain's fixed steps (trivial's light model is whatever agy lists), but
+//! a chain may name it (`agy-gemini:gemini-4-argon-high:high`).
 //! An old config's `agy-argon` pool still works: configured, it is a pool of its own that reads
 //! the shared Gemini group; named in a chain over the default pools, it is `agy-gemini`.
 //!
@@ -122,13 +128,14 @@
 //!                                               # a branch a lead-end left pending; default: 10m
 //! ```
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use factory_adapters::reviewer::AgyAuth;
+use factory_adapters::reviewer::{AgyAuth, AgyModels};
+use factory_core::agy::{self, Listed};
 use factory_core::hook::{Template, Templates};
 use factory_core::quota::WhenBusy;
 use factory_core::steward::Policy;
@@ -675,8 +682,23 @@ pub fn codex_params(paths: &Paths) -> Result<CodexParams, Failure> {
     })
 }
 
-/// The review backends, each tier's chain over them, and the reviewer skill.
+/// The review backends, each tier's chain over them, and the reviewer skill, as the config
+/// file says, without asking agy which models it lists: what `factory status` shows.
 pub fn review_setup(paths: &Paths) -> Result<ReviewSetup, Failure> {
+    setup(paths, None)
+}
+
+/// The review backends and chains a review runs, checked against the models agy lists
+/// (`agy models`, asked once per sign-in a pool uses): a model the config
+/// names for agy that agy doesn't list is refused here, before any review runs (#174). The
+/// default chains leave out the agy models agy doesn't list, and the trivial chain leads with
+/// the light Gemini model agy lists ([`factory_core::agy::light`]). Where agy gives no listing,
+/// nothing is checked and the trivial chain starts at its next step.
+pub fn review_setup_checked(paths: &Paths, agy: &dyn AgyModels) -> Result<ReviewSetup, Failure> {
+    setup(paths, Some(agy))
+}
+
+fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Failure> {
     let (path, file) = load_config(paths)?;
     let refuse = |what: String| Failure::precondition(format!("{}: {what}", path.display()));
     let agy_hold_at = hold_at(
@@ -734,7 +756,19 @@ pub fn review_setup(paths: &Paths) -> Result<ReviewSetup, Failure> {
     } else {
         default_backends()
     };
-    let chain = |tier: Tier, given: Option<Vec<String>>| -> Result<Vec<Step>, Failure> {
+    let mut listing = agy.map(Listing::new);
+    for backend in &backends {
+        let (Cli::Agy, Some(model)) = (backend.cli, &backend.model) else {
+            continue;
+        };
+        if unlisted(&mut listing, backend.auth, model) {
+            return Err(refuse(format!(
+                "backend {}: agy lists no model {model:?}; {NAME_A_LISTED}",
+                backend.name
+            )));
+        }
+    }
+    let mut chain = |tier: Tier, given: Option<Vec<String>>| -> Result<Vec<Step>, Failure> {
         let Some(given) = given else {
             return Ok(if configured {
                 (0..backends.len())
@@ -745,7 +779,7 @@ pub fn review_setup(paths: &Paths) -> Result<ReviewSetup, Failure> {
                     })
                     .collect()
             } else {
-                default_chain(tier, &backends)
+                default_chain(tier, &backends, &mut listing)
             });
         };
         if given.is_empty() {
@@ -756,8 +790,20 @@ pub fn review_setup(paths: &Paths) -> Result<ReviewSetup, Failure> {
         given
             .iter()
             .map(|step| {
-                parse_step(step, &backends)
-                    .map_err(|why| refuse(format!("review.chains.{tier}: {why}; fix the config")))
+                let step = parse_step(step, &backends).map_err(|why| {
+                    refuse(format!("review.chains.{tier}: {why}; fix the config"))
+                })?;
+                match &step.model {
+                    Some(model)
+                        if backends[step.backend].cli == Cli::Agy
+                            && unlisted(&mut listing, backends[step.backend].auth, model) =>
+                    {
+                        Err(refuse(format!(
+                            "review.chains.{tier}: agy lists no model {model:?}; {NAME_A_LISTED}"
+                        )))
+                    }
+                    _ => Ok(step),
+                }
             })
             .collect()
     };
@@ -962,26 +1008,102 @@ const DEFAULT_STANDARD: [&str; 5] = [
     "agy-claude:claude-sonnet-5-5-high:high",
     "claude:sonnet:high",
 ];
-/// Trivial leads with Gemini Flash, which takes no effort: agy refuses one for it (#148).
-const DEFAULT_TRIVIAL: [&str; 4] = [
-    "agy-gemini:gemini-3.8-flash-high",
+/// Trivial leads with the light Gemini model agy lists ([`factory_core::agy::light`]), read
+/// from agy and put before these: `gemini-3.8-flash-high` left agy's list (#174).
+const DEFAULT_TRIVIAL: [&str; 3] = [
     "agy-gemini:gemini-4-neon-low:low",
     "codex:gpt-6.2-sol:low",
     "claude:sonnet:medium",
 ];
+/// The pool the light model runs on.
+const LIGHT_POOL: &str = "agy-gemini";
 
-fn default_chain(tier: Tier, backends: &[Backend]) -> Vec<Step> {
+fn default_chain(tier: Tier, backends: &[Backend], listing: &mut Option<Listing>) -> Vec<Step> {
     let steps: &[&str] = match tier {
         Tier::Hard => &DEFAULT_HARD,
         Tier::Spec => &DEFAULT_SPEC,
         Tier::Standard => &DEFAULT_STANDARD,
         Tier::Trivial => &DEFAULT_TRIVIAL,
     };
+    let light = match tier {
+        Tier::Trivial => backends
+            .iter()
+            .position(|backend| backend.name == LIGHT_POOL)
+            .and_then(|backend| {
+                let model = listing.as_mut()?.light(backends[backend].auth)?;
+                let effort = agy::takes_effort(&model.id)
+                    .then(|| level(&model.id))
+                    .flatten();
+                Some(Step {
+                    backend,
+                    model: Some(model.id),
+                    effort,
+                })
+            }),
+        _ => None,
+    };
     // Every step names a default pool; the acceptance tests run each chain.
-    steps
+    let steps = steps
         .iter()
         .filter_map(|step| parse_step(step, backends).ok())
-        .collect()
+        .filter(|step| match (&step.model, backends[step.backend].cli) {
+            (Some(model), Cli::Agy) => !unlisted(listing, backends[step.backend].auth, model),
+            _ => true,
+        });
+    light.into_iter().chain(steps).collect()
+}
+
+/// The effort a model's ID names as its level, as `gemini-4-hydrogen-high` names `high`.
+fn level(id: &str) -> Option<String> {
+    agy::split_level(id).map(|(_, level)| level.to_owned())
+}
+
+/// What a refusal of a model agy doesn't list asks for.
+const NAME_A_LISTED: &str = "name one `agy models` lists and fix the config";
+
+/// agy's model listings for one config load, asked of agy once per way of signing in, as
+/// each pool signs in: a subscription and an API key may list different models. Not kept
+/// between loads, so a model that leaves agy's list leaves the chains at the next review.
+struct Listing<'a> {
+    agy: &'a dyn AgyModels,
+    /// Each sign-in's listing, once asked; empty when agy gave none.
+    asked: HashMap<AgyAuth, Vec<Listed>>,
+}
+
+impl<'a> Listing<'a> {
+    fn new(agy: &'a dyn AgyModels) -> Listing<'a> {
+        Listing {
+            agy,
+            asked: HashMap::new(),
+        }
+    }
+
+    /// The models agy lists to `auth`; empty when it gives no listing.
+    fn models(&mut self, auth: AgyAuth) -> &[Listed] {
+        let agy = self.agy;
+        self.asked.entry(auth).or_insert_with(|| {
+            agy.list(auth)
+                .map_or_else(|_| Vec::new(), |text| agy::listed(&text))
+        })
+    }
+
+    /// Whether agy knows `model` for `auth`: none when agy gives no listing to tell by.
+    fn knows(&mut self, auth: AgyAuth, model: &str) -> Option<bool> {
+        let models = self.models(auth);
+        (!models.is_empty()).then(|| agy::knows(models, model))
+    }
+
+    /// The light Gemini model agy lists to `auth`, if any.
+    fn light(&mut self, auth: AgyAuth) -> Option<Listed> {
+        agy::light(self.models(auth)).cloned()
+    }
+}
+
+/// Whether agy's listing for `auth`, where there is one, lacks `model`.
+fn unlisted(listing: &mut Option<Listing>, auth: AgyAuth, model: &str) -> bool {
+    listing
+        .as_mut()
+        .is_some_and(|listing| listing.knows(auth, model) == Some(false))
 }
 
 pub fn cli_name(cli: Cli) -> &'static str {

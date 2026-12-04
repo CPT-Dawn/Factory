@@ -34,7 +34,9 @@ use std::time::{Duration, Instant};
 
 use factory_adapters::gh::{Gh, Issues};
 use factory_adapters::git::{Cleanup, GitError, GitRepo, Repo};
-use factory_adapters::reviewer::{Agy, Claude, Codex, Job, Reviewer, ReviewerError, home_of};
+use factory_adapters::reviewer::{
+    Agy, AgyModelsCli, Claude, Codex, Job, Reviewer, ReviewerError, home_of,
+};
 use factory_core::exit::Exit;
 use factory_core::quota::{Reset, WhenBusy};
 use factory_core::review::{
@@ -119,7 +121,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         .transpose()?;
     let paths = Paths::from_env()?;
     let started = Instant::now();
-    let setup = config::review_setup(&paths);
+    let setup = config::review_setup_checked(&paths, &AgyModelsCli);
     let mut run = Run::default();
     let result = match &setup {
         Ok(setup) => review(args, caller, &paths, setup, &mut run),
