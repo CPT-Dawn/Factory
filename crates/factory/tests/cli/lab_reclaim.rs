@@ -270,8 +270,11 @@ fn adb_in_a_run_reaches_the_real_adb_until_its_phone_is_reclaimed_then_exits_76_
     let (a, b) = (Owner::new(), Owner::new());
     let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
     let go = sandbox.path("go");
+    // Marks the run's first adb call as answered: status shows the run before it is made.
+    let before = sandbox.path("before");
     let script = format!(
-        "adb shell echo before; while [ ! -e '{}' ]; do sleep 0.1; done; adb shell echo after",
+        "adb shell echo before; touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done; adb shell echo after",
+        before.display(),
         go.display()
     );
     let run = spawned_by(
@@ -284,6 +287,10 @@ fn adb_in_a_run_reaches_the_real_adb_until_its_phone_is_reclaimed_then_exits_76_
         ),
     );
     until_running(&sandbox, &wt_a, &a, "sh -c");
+    assert!(
+        poll_until(|| before.exists()),
+        "the run's first adb call never returned"
+    );
 
     let taken = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "20"]);
     fs::write(&go, "").expect("let the run go on");

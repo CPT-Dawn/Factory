@@ -490,6 +490,11 @@ fn no_phone_is_reclaimed_while_adbs_stream_is_down() {
     assert!(poll_until(
         || status(&sandbox, &wt_a).contains("running bash")
     ));
+    // Status shows the command before it has connected; until then the phone looks idle.
+    assert!(
+        poll_until(|| connected.exists()),
+        "the command never connected to the adb server"
+    );
     let waiter = spawn(for_owner(
         &sandbox,
         &wt_b,
