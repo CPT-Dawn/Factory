@@ -208,7 +208,11 @@ fn a_devlab_run_that_never_touches_adb_loses_its_phone_to_a_waiter_and_keeps_its
     let (a, b, c) = (Owner::new(), Owner::new(), Owner::new());
     let [wt_a, wt_b, wt_c] = ["demo-a", "plain-b", "demo-c"].map(|n| world.worktree(n));
     let go = sandbox.path("go");
-    let until_go = format!("while [ ! -e '{}' ]; do sleep 0.1; done", go.display());
+    // The run lasts until the test lets it go, or a minute at most.
+    let until_go = format!(
+        "i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
+        go.display()
+    );
     let run = spawned_by(
         &wt_a,
         &a,

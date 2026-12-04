@@ -48,12 +48,8 @@ pub fn android_home() -> PathBuf {
         )
 }
 
-/// Becomes the first `adb` on PATH that isn't this binary, with `args`: a lease's command's own
-/// adb call, which the factory's `adb` on its PATH hands on (#180). It keeps this process,
-/// its pid, its process group and the command's lifetime, so no timeout of the factory's
-/// applies: an `adb logcat` runs as long as the command wants it. Returns only on failure, with
-/// `NotFound` when no other adb is on PATH.
-pub fn hand_over(args: &[OsString]) -> std::io::Error {
+/// Becomes the first `adb` on PATH that isn't this binary; see [`Adb::hand_over`].
+fn hand_over_on_path(args: &[OsString]) -> std::io::Error {
     let me = std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok());
@@ -86,6 +82,13 @@ pub trait Adb: Send + Sync {
     fn unreverse_all(&self, serial: &str) -> bool;
     /// `adb -s <serial> emu kill`: an emulator saves its quick-boot snapshot and exits.
     fn emu_kill(&self, serial: &str);
+    /// Becomes adb with `args`, the first on PATH that isn't this binary: a lease's command's own
+    /// adb call, which the factory's `adb` on the command's PATH hands on (#180). Not a call the
+    /// factory makes: it keeps this process, its pid and its process group, so it lives and dies
+    /// with the command that ran it, and no timeout of the factory's applies (an `adb logcat`
+    /// runs as long as the command wants). Returns only on failure, with `NotFound` when no
+    /// other adb is on PATH.
+    fn hand_over(&self, args: &[OsString]) -> std::io::Error;
 }
 
 /// The adb of the Android SDK, else of PATH.
@@ -104,6 +107,10 @@ fn adb(args: &[&str], timeout: Duration) -> Option<String> {
 }
 
 impl Adb for AdbCli {
+    fn hand_over(&self, args: &[OsString]) -> std::io::Error {
+        hand_over_on_path(args)
+    }
+
     fn shell(&self, serial: &str, cmd: &str) -> Option<String> {
         adb(&["-s", serial, "shell", cmd], TIMEOUT)
     }
@@ -534,6 +541,15 @@ impl FakeAdb {
 }
 
 impl Adb for FakeAdb {
+    fn hand_over(&self, args: &[OsString]) -> std::io::Error {
+        let args: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        self.record(format!("hand-over {}", args.join(" ")));
+        std::io::Error::other("the fake adb hands over to nothing")
+    }
+
     fn shell(&self, serial: &str, cmd: &str) -> Option<String> {
         self.record(format!("-s {serial} shell {cmd}"));
         self.answers.get(cmd).cloned()

@@ -10,7 +10,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use factory_adapters::adb::hand_over;
+use factory_adapters::adb::{Adb, AdbCli};
 use factory_core::exit::Exit;
 
 use super::cli::note;
@@ -46,7 +46,7 @@ pub fn main(args: &[OsString]) -> ExitCode {
         note(&why);
         return ExitCode::from(Exit::DeviceLost.code());
     }
-    let failed = hand_over(args);
+    let failed = AdbCli.hand_over(args);
     if failed.kind() == std::io::ErrorKind::NotFound {
         eprintln!(
             "adb: no adb on PATH besides devlab's: install Android platform-tools and put their adb on PATH"
