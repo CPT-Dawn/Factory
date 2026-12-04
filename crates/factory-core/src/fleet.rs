@@ -19,6 +19,21 @@ pub const BRANCH_PREFIX: &str = "factory/";
 /// floor of memory free (#166).
 pub const KVM_LABEL: &str = "kvm";
 
+/// The label of a job that asks for a web runner (an `e2e-web` browser).
+pub const WEB_LABEL: &str = "web";
+
+/// The label of every job that runs on the owner's own runners.
+pub const SELF_HOSTED_LABEL: &str = "self-hosted";
+
+/// What a kvm job books, in MB: ci-guard's `KVM_PEAK_MB`, about the class's measured peak.
+pub const KVM_BOOKING_MB: i64 = 8192;
+
+/// What a web job books, in MB: ci-guard's `WEB_PEAK_MB`.
+pub const WEB_BOOKING_MB: i64 = 6144;
+
+/// What any other self-hosted job books, in MB: ci-guard's `SMALL_PEAK_MB`.
+pub const SMALL_BOOKING_MB: i64 = 2560;
+
 /// What the daemon knows of the configured repos' CI.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ci {
@@ -167,6 +182,21 @@ impl Job {
 
     pub fn completed(&self) -> bool {
         self.status == "completed"
+    }
+
+    /// The memory, in MB, the job's class books on the owner's runners while it waits or runs
+    /// (#176): kvm, then web, then any other self-hosted job; nothing for a job on GitHub's own
+    /// runners, which takes nothing from this PC.
+    pub fn booking_mb(&self) -> i64 {
+        if self.asks_for(KVM_LABEL) {
+            KVM_BOOKING_MB
+        } else if self.asks_for(WEB_LABEL) {
+            WEB_BOOKING_MB
+        } else if self.asks_for(SELF_HOSTED_LABEL) {
+            SMALL_BOOKING_MB
+        } else {
+            0
+        }
     }
 
     /// Waiting for a runner: neither running nor completed.
@@ -364,6 +394,30 @@ impl Ci {
             .filter(|job| !job.completed() && job.asks_for(KVM_LABEL))
             .count();
         u32::try_from(jobs).unwrap_or(u32::MAX)
+    }
+
+    /// What CI books, in MB (#176): the class booking of each job waiting or running across
+    /// the repos, so idle CI books nothing and holds no memory against stacks and leads.
+    /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
+    /// has never answered or its latest read failed. Then the CI slice keeps its whole headroom.
+    pub fn ci_booked_mb(&self) -> Option<i64> {
+        let unknown = self.error.is_some()
+            || self.repos.is_empty()
+            || self
+                .repos
+                .iter()
+                .any(|repo| repo.seen.is_none() || repo.error.is_some());
+        if unknown {
+            return None;
+        }
+        Some(
+            self.repos
+                .iter()
+                .flat_map(|repo| &repo.jobs)
+                .filter(|job| !job.completed())
+                .map(Job::booking_mb)
+                .fold(0, i64::saturating_add),
+        )
     }
 
     /// Whether any repo has answered.

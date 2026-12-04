@@ -205,6 +205,8 @@ pub fn run(json: bool) -> Result<(), Failure> {
             Arc::new(live_work),
         ));
         let lab = Arc::new(lab);
+        let watcher = Arc::clone(&fleet);
+        lab.book_ci_from(Arc::new(move || watcher.snapshot().ci_booked_mb()));
         lab.recover();
         notifier.resume();
         lab.keep();

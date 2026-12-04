@@ -188,13 +188,16 @@ impl Up {
 }
 
 /// Starts the slot's stack unless it runs; its output goes to the slot's log. Either way its
-/// containers are kept down after a reboot; a warning about that goes to `warn`.
+/// containers are kept down after a reboot; a warning about that goes to `warn`. The host's
+/// memory counts CI's part as the CI booking `ci_booked_mb` (#176): a fresh grant's, so a CI
+/// job queued after it can't take its room back; none counts the CI slice's whole headroom.
 pub fn up(
     p: &ProjectConfig,
     worktree: &str,
     slot: u32,
     env: &Env,
     cfg: &MachineConfig,
+    ci_booked_mb: Option<i64>,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Up, Failure> {
     let Some(info) = info(p, worktree, slot)? else {
@@ -206,7 +209,7 @@ pub fn up(
         keep_down_after_reboot(&info.project_id, warn);
         return Ok(Up::Running);
     }
-    let memory = host::memory(&cfg.ci_slice);
+    let memory = host::memory(&cfg.ci_slice).with_ci_booked(ci_booked_mb);
     let free = memory.free_mb();
     if free - cfg.stack_ram_mb < cfg.host_floor_mb {
         return Err(Failure::new(

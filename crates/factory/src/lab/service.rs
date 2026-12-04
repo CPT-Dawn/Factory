@@ -51,11 +51,11 @@ use tokio::time::Instant;
 use super::check::{CHECK, CheckParams};
 use super::store::{self, RunRow, Store};
 use super::wire::{
-    AcquireParams, Board, DeviceAsk, DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams,
-    GC, Granted, LEASE, Lease, LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED,
-    RELEASE, RUN_END, RUN_END_ID, RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation,
-    RunAsk, RunEnd, RunResume, SLOT, STATUS, STOPPING, SlotParams, StopParams, Stopping, UNRESERVE,
-    Waiter,
+    AcquireParams, Board, CI_BOOKED, DeviceAsk, DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams,
+    FindParams, GC, Granted, LEASE, Lease, LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk,
+    RECEIVED, RELEASE, RUN_END, RUN_END_ID, RUN_START, RUN_STOPPING, ReleaseParams, Released,
+    Reservation, RunAsk, RunEnd, RunResume, SLOT, STATUS, STOPPING, SlotParams, StopParams,
+    Stopping, UNRESERVE, Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
@@ -130,7 +130,14 @@ pub struct Lab {
     /// Tells the ledger's thread that events are queued: it alone appends them, so no lab
     /// call waits on the ledger (#62).
     wake: mpsc::Sender<()>,
+    /// What the watched CI books now, once the daemon names its watcher
+    /// ([`Lab::book_ci_from`]).
+    ci: OnceLock<CiBooked>,
 }
+
+/// What the watched CI books now, in MB: the bookings of its jobs queued or running; none
+/// while what CI runs isn't known (#176).
+pub type CiBooked = Arc<dyn Fn() -> Option<i64> + Send + Sync>;
 
 /// What `adb track-devices` showed last, and whether its stream still follows it: one value,
 /// so that a reader never pairs a list with another moment's word on it.
@@ -243,7 +250,26 @@ impl Lab {
             hidden: Mutex::new(phones::Hidden::default()),
             callers: Mutex::new(HashSet::new()),
             wake,
+            ci: OnceLock::new(),
         })
+    }
+
+    /// Has the lab count CI's part of the host's memory as `booked` says (#176): the watched
+    /// CI's jobs queued or running, so idle CI holds nothing against stacks and leads. Until
+    /// then, and while `booked` can't say, the CI slice keeps its whole headroom.
+    pub fn book_ci_from(&self, booked: CiBooked) {
+        let _ = self.ci.set(booked);
+    }
+
+    /// What the watched CI books now, in MB; none while it isn't known.
+    fn ci_booked_mb(&self) -> Option<i64> {
+        self.ci.get().and_then(|booked| booked())
+    }
+
+    /// The host's memory for a grant: `MemAvailable`, and CI's part of the slice `ci_slice`
+    /// cut to what the watched CI books.
+    pub(crate) fn memory(&self, ci_slice: &str) -> Memory {
+        host::memory(ci_slice).with_ci_booked(self.ci_booked_mb())
     }
 
     /// Settles the emulators an earlier daemon left booting: their booter died with it, so
@@ -624,6 +650,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         SLOT => |lab, p, _| reply(slot(lab, parse(p)?)),
         UNRESERVE => |lab, p, _| reply(reserve::unreserve(lab, parse(p)?)),
         CHECK => |lab, p, _| reply(lab.check_phones(parse::<CheckParams>(p)?.serials)),
+        CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         _ => return None,
     };
     // A lease's devices and the status table are told as adb lists them now; a check waits
@@ -928,6 +955,8 @@ struct Facts {
     /// Whether each slot's stack runs, by slot.
     running: Vec<bool>,
     memory: Memory,
+    /// The CI booking `memory` was counted with; none when it wasn't read or CI isn't known.
+    ci_booked_mb: Option<i64>,
 }
 
 fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Instant) -> Facts {
@@ -938,15 +967,17 @@ fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Inst
         .project
         .as_ref()
         .is_some_and(|project| project.stack_need_mb.is_some());
-    let memory = if p.devices.is_some() || starts_stack {
+    let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack {
         let slice = context::machine_config()
             .map_or_else(|_| DEFAULT_CI_SLICE.to_owned(), |cfg| cfg.ci_slice);
-        host::memory(&slice)
+        let booked = lab.ci_booked_mb();
+        (host::memory(&slice).with_ci_booked(booked), booked)
     } else {
-        Memory::default()
+        (Memory::default(), None)
     };
     let facts = Facts {
         memory,
+        ci_booked_mb,
         ..gather_stack(p.project.as_ref())
     };
     // Last, so the probes are as young as can be when the grant reads them.
@@ -974,6 +1005,7 @@ fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
         listening: host::listening_ports(),
         running,
         memory: Memory::default(),
+        ci_booked_mb: None,
     }
 }
 
@@ -1571,6 +1603,7 @@ fn try_grant(
                     lease: lease.clone(),
                     previous,
                     schema,
+                    ci_booked_mb: facts.ci_booked_mb,
                 },
                 fresh: true,
                 boots: Vec::new(),
@@ -1775,6 +1808,7 @@ fn try_grant(
                 lease,
                 previous,
                 schema,
+                ci_booked_mb: facts.ci_booked_mb,
             },
             fresh,
             boots,
@@ -2280,10 +2314,11 @@ pub async fn acquire<W, R, S>(
             Ok(Some(Ok(taken))) => {
                 lab.notify();
                 lab.watch_owner(&taken.granted.lease);
-                let (fresh, previous, schema) = (
+                let (fresh, previous, schema, ci_booked_mb) = (
                     taken.fresh,
                     taken.granted.previous.clone(),
                     taken.granted.schema.clone(),
+                    taken.granted.ci_booked_mb,
                 );
                 let lease = taken.granted.lease.clone();
                 let from = taken.from.clone();
@@ -2294,6 +2329,7 @@ pub async fn acquire<W, R, S>(
                             lease,
                             previous,
                             schema,
+                            ci_booked_mb,
                         };
                         let place = (waiter, granted, fresh);
                         deliver(

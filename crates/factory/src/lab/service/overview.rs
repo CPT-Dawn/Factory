@@ -19,7 +19,7 @@ impl Lab {
 
     fn overview_now(&self) -> Answer<status::Lab> {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
-        let memory = crate::lab::host::memory(&cfg.ci_slice);
+        let memory = self.memory(&cfg.ci_slice);
         let seen = super::lock_ignoring_poison(&self.stacks).clone();
         let (mut lab, claims) = self.write(|c, _| {
             let leases = store::leases(c)?;

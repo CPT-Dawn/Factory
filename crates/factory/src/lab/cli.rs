@@ -450,7 +450,9 @@ pub(super) fn stack(ctx: &Ctx, sub: &str, warn: &mut dyn FnMut(&str)) -> Result<
     Ok(match sub {
         "up" => {
             let env = lease::lease_env(&held, Some(project))?;
-            let how = stack::up(project, &ctx.worktree, slot, &env, &ctx.cfg, warn)?;
+            // No grant is made here: CI's booking is what its jobs queued or running hold now.
+            let booked = super::host::ci_booked_mb();
+            let how = stack::up(project, &ctx.worktree, slot, &env, &ctx.cfg, booked, warn)?;
             lease::own_stack(&project.name, slot, &id, how)?;
             Stack::Up { id, slot, how }
         }

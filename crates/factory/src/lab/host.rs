@@ -65,6 +65,18 @@ pub fn memory(ci_slice: &str) -> Memory {
     }
 }
 
+/// The CI booking the daemon's watched CI holds now, in MB, for a devlab command to count the
+/// host's memory as the daemon's grants do; none when it can't say (CI not known, an older
+/// daemon, or none), and then the CI slice's whole headroom counts (#176).
+pub fn ci_booked_mb() -> Option<i64> {
+    crate::paths::Paths::from_env()
+        .ok()
+        .and_then(|paths| {
+            crate::client::call::<_, Option<i64>>(&paths, super::wire::CI_BOOKED, &()).ok()
+        })
+        .flatten()
+}
+
 /// The CI slice's headroom in MB, from its cgroup v2 `memory.max` and `memory.current`; none
 /// when it doesn't exist. systemd nests a slice under the slices its dashes name
 /// (`peekabus.slice/peekabus-ci.slice`); a slice found directly under the manager counts too.

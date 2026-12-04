@@ -57,6 +57,9 @@ pub const STOPPING: &str = "lab.stopping-lease";
 pub const GC: &str = "lab.gc";
 /// The whole board: no params, [`Board`] out.
 pub const STATUS: &str = "lab.status";
+/// What the daemon's watched CI books of the host's memory now (#176): no params, MB out,
+/// or null while what CI runs isn't known (the CI slice then keeps its whole headroom).
+pub const CI_BOOKED: &str = "lab.ci-booked";
 /// Records whether devlab started a slot's stack: [`SlotParams`] in, null out.
 pub const SLOT: &str = "lab.slot";
 /// Sets slots aside for the caller's implementers: [`ReserveParams`] in, one note when it starts
@@ -415,6 +418,13 @@ pub struct Granted {
     /// The schema the slot's stack last ran, when the daemon has a record of it.
     #[serde(default)]
     pub schema: Option<SlotSchema>,
+    /// The CI booking, in MB, the grant counted the host's memory with: the stack it grants
+    /// starts against it, so a CI job queued after the grant can't take its room back (#176).
+    /// None when the grant didn't read the memory, the CI wasn't known, the grant was resumed
+    /// after a restart, or the daemon is older: then the stack start counts CI's booking now,
+    /// and the CI slice's whole headroom when that isn't known either.
+    #[serde(default)]
+    pub ci_booked_mb: Option<i64>,
 }
 
 /// The schema a slot's stack last ran, whether or not it runs now.

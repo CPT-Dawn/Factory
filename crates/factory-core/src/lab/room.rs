@@ -1,6 +1,6 @@
 //! The **room for a lead** (#166): what `factory status` and the bar report as free for one more
 //! lead. It is the host's `MemAvailable` less what is already promised elsewhere: the CI slice's
-//! headroom, the host floor the kvm runners need before they take a job while one waits or runs,
+//! headroom (cut to the CI booking, #176), the host floor the kvm runners need before they take a job while one waits or runs,
 //! and the stacks devlab has granted or queued that don't run yet (a running stack's memory is in
 //! `MemAvailable` already).
 
@@ -17,7 +17,8 @@ pub const DEFAULT_KVM_FLOOR_MB: i64 = 9728;
 pub struct Room {
     /// `MemAvailable`.
     pub available_mb: i64,
-    /// What the CI slice may still grow by: 0 without a slice.
+    /// What the CI slice may still grow by, cut to what the watched CI's jobs queued or running
+    /// book (#176): 0 without a slice, and while CI is idle.
     pub ci_headroom_mb: i64,
     /// The host memory a kvm runner needs free before it takes a job (`[ci] kvm_floor_mb`),
     /// kept while a kvm job waits or runs: 0 while none does.

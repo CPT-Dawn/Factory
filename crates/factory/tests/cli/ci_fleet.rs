@@ -1210,3 +1210,68 @@ fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
     let shop = shop_when(&sandbox, |shop| shop["main"]["sha"] == MAIN_HEAD);
     assert_eq!(shop["error"], Value::Null, "{shop}");
 }
+
+#[test]
+fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
+    // The CI slice may grow by 20 GB, as on 2026-12-04 when idle CI held it all.
+    let sandbox = watching_kvm(0);
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    // A PR's kvm and small jobs queue: each claims its class booking.
+    let mobile = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    let check = Job {
+        id: 72,
+        name: "check",
+        labels: &["self-hosted", "small"],
+        ..mobile
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[mobile, check]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 8192 + 2560, "{queued}");
+
+    // Running, the kvm job still books its class; the small one is done.
+    github.workflow_runs("queued", &[]);
+    github.workflow_runs("in_progress", &[7]);
+    let done = |job: Job<'static>| Job {
+        status: "completed",
+        conclusion: Some("success"),
+        started: Some("2026-01-01T10:02:00Z"),
+        completed: Some("2026-01-01T10:07:00Z"),
+        runner: Some("ci-1"),
+        ..job
+    };
+    let running = Job {
+        status: "in_progress",
+        started: Some("2026-01-01T10:02:00Z"),
+        runner: Some("ci-1"),
+        ..mobile
+    };
+    github.jobs(7, &[running, done(check)]);
+    reads_again_after(&github, &sandbox, 61, 2);
+    let busy = room(&sandbox);
+    assert_eq!(busy["ci_headroom_mb"], 8192, "{busy}");
+
+    // Nothing queued or running: CI holds no memory against stacks and leads.
+    github.workflow_runs("in_progress", &[]);
+    github.jobs(7, &[done(mobile), done(check)]);
+    move_clock(&sandbox, 122);
+    shop_when(&sandbox, |shop| shop["jobs"] == json!([]));
+    let idle = room(&sandbox);
+    assert_eq!(idle["ci_headroom_mb"], 0, "{idle}");
+    assert_eq!(idle["free_mb"], idle["available_mb"], "{idle}");
+}

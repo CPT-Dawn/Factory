@@ -1,6 +1,8 @@
 //! The host's memory as a grant counts it (#84): what `/proc/meminfo` calls available, less
 //! the **CI headroom**, what the CI runners' systemd slice may still grow by before it reaches
 //! its `memory.max`. A grant made on memory the runners take back moments later froze the PC.
+//! While the watched CI is known, the headroom is cut to its **CI booking**, what its jobs queued
+//! or running book (#176): idle CI holds nothing against stacks and leads.
 
 /// The CI runners' slice when the machine config names none (`ciSlice`).
 pub const DEFAULT_CI_SLICE: &str = "peekabus-ci.slice";
@@ -24,7 +26,8 @@ pub fn ci_headroom_mb(max: Option<&str>, current: Option<&str>) -> Option<i64> {
 pub struct Memory {
     /// `MemAvailable`, in MB.
     pub available_mb: i64,
-    /// The CI slice's headroom, in MB; none when the slice doesn't exist.
+    /// The CI slice's headroom, in MB, cut to the CI booking once [`Memory::with_ci_booked`]
+    /// has it; none when the slice doesn't exist.
     pub ci_headroom_mb: Option<i64>,
 }
 
@@ -32,6 +35,20 @@ impl Memory {
     /// The headroom set aside for CI, in MB: 0 without a slice.
     pub fn headroom_mb(self) -> i64 {
         self.ci_headroom_mb.unwrap_or(0).max(0)
+    }
+
+    /// The memory with CI's part cut to what the watched CI books (`ci_booked_mb`, from
+    /// [`crate::fleet::Ci::ci_booked_mb`]): never more than the slice may still grow by, and
+    /// the slice's whole headroom while what CI runs isn't known (none). Without a slice it is
+    /// still none (#176).
+    #[must_use]
+    pub fn with_ci_booked(self, ci_booked_mb: Option<i64>) -> Memory {
+        Memory {
+            ci_headroom_mb: self.ci_headroom_mb.map(|headroom| {
+                ci_booked_mb.map_or(headroom, |booked| headroom.min(booked.max(0)))
+            }),
+            ..self
+        }
     }
 
     /// What a grant may use, in MB: available memory less CI's headroom.

@@ -521,6 +521,8 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
                     lease,
                     previous,
                     schema,
+                    // Granted by an earlier look whose booking isn't kept.
+                    ci_booked_mb: None,
                 })
             }
             None => {
