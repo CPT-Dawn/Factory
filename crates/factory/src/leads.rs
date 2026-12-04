@@ -382,12 +382,17 @@ impl<H: HerdrApi> Leads<H> {
     /// Whether `target`, what [`Seen::target`] names (a lead's name, or the chief of staff's
     /// pane), has a wait registered in its pane now.
     pub fn waiting(&self, target: &str) -> bool {
+        self.waiting_on(target).is_some()
+    }
+
+    /// What `target`, as [`Leads::waiting`] names it, waits on now; none without a wait.
+    pub fn waiting_on(&self, target: &str) -> Option<String> {
         let inner = self.lock();
         let pane = inner
             .leads
             .get(target)
             .map_or(target, |lead| lead.pane.as_str());
-        inner.waits.waiting_on(pane).is_some()
+        inner.waits.waiting_on(pane).map(ToString::to_string)
     }
 
     /// Follows `chief`, the chief of staff, beside the leads, or none: its status, its session and

@@ -196,6 +196,17 @@ pub enum LeadCommand {
         /// The lead's slug, or lead-<slug>
         lead: String,
     },
+    /// Compact a lead as the context steward does: a working lead is asked to pause at its next
+    /// natural break, then it is compacted and told to continue; herdr's idle and done both count
+    /// as paused
+    Compact {
+        /// The lead's slug, or lead-<slug>
+        lead: String,
+        /// Stop waiting after this long with exit 124, the compaction running on: seconds, or
+        /// 90s, 9m or 1h
+        #[arg(long, default_value = "9m", value_parser = duration)]
+        timeout: Duration,
+    },
 }
 
 #[derive(Subcommand, Debug)]
