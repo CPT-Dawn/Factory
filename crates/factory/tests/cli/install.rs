@@ -245,6 +245,26 @@ fn install_over_an_older_factory_upgrades_it() {
 }
 
 #[test]
+fn install_run_from_the_installed_binary_refuses_and_leaves_it_alone() {
+    let sandbox = installed();
+    let binary = sandbox.path("home/.local/bin/factory");
+    let before = fs::read(&binary).unwrap();
+    let units = dotfiles_units(&sandbox);
+
+    let out = run(sandbox.command(&binary, &["install", "--units", units.to_str().unwrap()]));
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(out.stdout, "");
+    assert!(out.stderr.contains("run the built binary"), "{out:?}");
+    assert!(
+        out.stderr.contains("target/release/factory install"),
+        "{out:?}"
+    );
+    assert_eq!(out.stderr.lines().count(), 1, "{out:?}");
+    assert_eq!(fs::read(&binary).unwrap(), before);
+}
+
+#[test]
 fn install_says_which_systemctl_call_failed() {
     let sandbox = Sandbox::new();
     sandbox.fake(
