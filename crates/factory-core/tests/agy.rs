@@ -120,6 +120,8 @@ fn agy_knows_a_model_it_lists_by_id_label_or_family() {
     for model in [
         "gemini-3.8-flash-high",
         "gemini-4-ne",
+        "gemini-4",
+        "gemini",
         "gemini-4-argon-high",
         "",
     ] {
@@ -128,7 +130,7 @@ fn agy_knows_a_model_it_lists_by_id_label_or_family() {
 }
 
 #[test]
-fn the_light_model_is_flash_if_listed_else_hydrogen_at_its_highest_level() {
+fn the_light_model_is_flash_if_listed_else_hydrogen_else_the_first_gemini_at_its_highest_level() {
     assert_eq!(light_of(LISTING).as_deref(), Some("gemini-4-hydrogen-high"));
 
     let with_flash = format!("{LISTING}gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n");
@@ -140,8 +142,17 @@ fn the_light_model_is_flash_if_listed_else_hydrogen_at_its_highest_level() {
     let only_low = "gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n";
     assert_eq!(light_of(only_low).as_deref(), Some("gemini-4-hydrogen-low"));
 
-    let no_light = "gemini-4-neon-high\tGemini 4 Neon (High)\n";
-    assert_eq!(light_of(no_light), None);
+    let carbon_only = "gemini-pro-orchestrator\tOrchestrator (Carbon)\n\
+        gemini-4-carbon-low\tGemini 4 Carbon (Low)\n\
+        gemini-4-carbon-high\tGemini 4 Carbon (High)\n";
+    assert_eq!(
+        light_of(carbon_only).as_deref(),
+        Some("gemini-4-carbon-high"),
+        "with no light family, the first Gemini model family agy lists"
+    );
+
+    let no_gemini = "claude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
+    assert_eq!(light_of(no_gemini), None);
 }
 
 /// The ID of the light model agy's `listing` gives a trivial review.

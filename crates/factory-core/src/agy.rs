@@ -84,8 +84,8 @@ pub fn listed(text: &str) -> Vec<Listed> {
 }
 
 /// Whether agy, listing `listed`, knows `model`: a listed ID or label, or a family whose
-/// listed IDs carry their level after it (`gemini-4-neon` for `gemini-4-neon-high`). Case
-/// is not compared.
+/// listed IDs carry a level after it (`gemini-4-neon` for `gemini-4-neon-high`, but not
+/// `gemini-4`). Case is not compared.
 pub fn knows(listed: &[Listed], model: &str) -> bool {
     let model = model.trim().to_ascii_lowercase();
     !model.is_empty()
@@ -93,10 +93,18 @@ pub fn knows(listed: &[Listed], model: &str) -> bool {
             let id = known.id.to_ascii_lowercase();
             id == model
                 || known.label.eq_ignore_ascii_case(&model)
-                || id
-                    .strip_prefix(model.as_str())
-                    .is_some_and(|rest| rest.starts_with('-'))
+                || split_level(&id).is_some_and(|(family, _)| family == model)
         })
+}
+
+/// The levels agy names at the end of a model's ID, as `high` in `gemini-4-neon-high`.
+const LEVELS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// A model ID's family and level, as `gemini-4-neon` and `high` for `gemini-4-neon-high`;
+/// none for an ID that names no level.
+pub fn split_level(id: &str) -> Option<(&str, &str)> {
+    id.rsplit_once('-')
+        .filter(|(_, level)| LEVELS.contains(level))
 }
 
 /// The families a trivial review leads with, lightest first: Flash while agy lists it, else
@@ -107,31 +115,47 @@ const LIGHT_FAMILIES: [&str; 2] = ["flash", "hydrogen"];
 const LIGHT_LEVELS: [&str; 3] = ["high", "medium", "low"];
 
 /// The light Gemini model a trivial review leads with, of those agy lists: the first family of
-/// [`LIGHT_FAMILIES`] it lists, at the first level of [`LIGHT_LEVELS`] it lists, else that
-/// family's first. None when agy lists no light family.
+/// [`LIGHT_FAMILIES`] it lists, else the first Gemini family (`gemini-*` with a level, so no
+/// orchestrator) it lists, at the
+/// first level of [`LIGHT_LEVELS`] it lists, else that family's first. None when agy lists no
+/// Gemini model.
 pub fn light(listed: &[Listed]) -> Option<&Listed> {
-    LIGHT_FAMILIES.iter().find_map(|family| {
-        let words = |model: &&Listed| {
+    let gemini: Vec<&Listed> = listed
+        .iter()
+        .filter(|model| {
+            let id = model.id.to_ascii_lowercase();
+            id.starts_with("gemini-") && split_level(&id).is_some()
+        })
+        .collect();
+    let family_of = |model: &Listed| {
+        let id = model.id.to_ascii_lowercase();
+        split_level(&id).map_or(id.clone(), |(family, _)| family.to_owned())
+    };
+    let named = |word: &str| {
+        gemini.iter().find(|model| {
             model
                 .id
                 .to_ascii_lowercase()
                 .split('-')
-                .any(|word| word == *family)
-        };
-        let of_family: Vec<&Listed> = listed.iter().filter(words).collect();
-        LIGHT_LEVELS
-            .iter()
-            .find_map(|level| {
-                of_family
-                    .iter()
-                    .find(|model| {
-                        model
-                            .id
-                            .to_ascii_lowercase()
-                            .ends_with(&format!("-{level}"))
-                    })
-                    .copied()
+                .any(|part| part == word)
+        })
+    };
+    let lead = LIGHT_FAMILIES
+        .iter()
+        .find_map(|word| named(word))
+        .or_else(|| gemini.first())?;
+    let family = family_of(lead);
+    let of_family: Vec<&Listed> = gemini
+        .iter()
+        .copied()
+        .filter(|model| family_of(model) == family)
+        .collect();
+    LIGHT_LEVELS
+        .iter()
+        .find_map(|level| {
+            of_family.iter().copied().find(|model| {
+                split_level(&model.id.to_ascii_lowercase()).is_some_and(|(_, at)| at == *level)
             })
-            .or_else(|| of_family.first().copied())
-    })
+        })
+        .or_else(|| of_family.first().copied())
 }

@@ -69,7 +69,12 @@ impl Lab {
     /// usage shows the Gemini 5-hour bucket and the Claude 5-hour bucket with these fractions
     /// left, and whose reviewers play `plan`.
     fn new(change: &str, gemini: f64, claude: f64, plan: &[&str]) -> Lab {
-        let sandbox = Sandbox::new().env("TZ", "UTC");
+        Lab::in_sandbox(Sandbox::new(), change, gemini, claude, plan)
+    }
+
+    /// A lab as [`Lab::new`], in `sandbox`.
+    fn in_sandbox(sandbox: Sandbox, change: &str, gemini: f64, claude: f64, plan: &[&str]) -> Lab {
+        let sandbox = sandbox.env("TZ", "UTC");
         let repo = sandbox.path("repo");
         must(fs::create_dir(&repo), "create the repo");
         let git = |args: &[&str]| sandbox.git(&repo, args);
@@ -153,7 +158,7 @@ impl Lab {
         self.sandbox.fake(
             "agy",
             &format!(
-                "if [ \"$1\" = models ]; then cat '{models}'; exit 0; fi\n\
+                "if [ \"$1\" = models ]; then [ -n \"$GEMINI_API_KEY\" ] && exec cat '{models}-key'; cat '{models}'; exit 0; fi\n\
                  if [ \"$2\" = /usage ]; then cat '{usage}'; exit 0; fi\n\
                  printf '%s' \"$2\" > \"$0.prompt\"\n\
                  model=; effort=; log=; prev=; for a in \"$@\"; do [ \"$prev\" = --model ] && model=$a; [ \"$prev\" = --effort ] && effort=$a; [ \"$prev\" = --log-file ] && log=$a; prev=$a; done\n\
@@ -811,23 +816,43 @@ fn a_backend_model_agy_doesnt_list_fails_at_config_load() {
 }
 
 #[test]
-fn a_kept_listing_without_a_configured_model_is_asked_again_before_refusing() {
+fn a_model_that_leaves_agys_list_leaves_the_trivial_chain_at_the_next_review() {
     let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
-    let kept = lab.file("state/factory/agy-models.txt");
+    lab.models(&format!(
+        "{AGY_MODELS}gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n"
+    ));
+    let first = lab.review(&["base", "t174-r1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    assert_eq!(lab.who(), ["agy gemini-3.8-flash-high"]);
+
+    lab.models(AGY_MODELS);
+    lab.plan(&["ok"]);
+    let next = lab.review(&["base", "t175-r1"]);
+
+    assert_eq!(next.code, 0, "{next:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-hydrogen-high"]);
+}
+
+#[test]
+fn each_agy_pool_is_checked_against_what_agy_lists_to_its_sign_in() {
+    let sandbox = Sandbox::new().env("GEMINI_API_KEY", "test-key");
+    let lab = Lab::in_sandbox(sandbox, "tiny", 0.9, 1.0, &["ok"]);
     must(
-        fs::create_dir_all(kept.parent().unwrap()),
-        "create the state dir",
+        fs::write(
+            lab.file("models-key"),
+            "gemini-4-carbon-high\tGemini 4 Carbon (High)\n",
+        ),
+        "write the API key's models",
     );
-    must(
-        fs::write(&kept, "gemini-4-neon-high\tGemini 4 Neon (High)\n"),
-        "keep a listing",
+    lab.configure(
+        "[[review.backend]]\ncli = \"agy\"\nname = \"agy-sub\"\nmodel = \"gemini-4-neon-high\"\n\n\
+         [[review.backend]]\ncli = \"agy\"\nname = \"agy-key\"\nauth = \"api-key\"\nmodel = \"gemini-4-carbon-high\"\n",
     );
-    lab.configure("[review.chains]\ntrivial = [\"agy-gemini:gemini-4-hydrogen-low:low\"]\n");
 
     let out = lab.review(&["base", "t174-r1"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who(), ["agy gemini-4-hydrogen-low"]);
+    assert_eq!(lab.who(), ["agy gemini-4-neon-high"]);
 }
 
 #[test]

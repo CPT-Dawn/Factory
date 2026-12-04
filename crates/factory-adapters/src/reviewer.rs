@@ -281,7 +281,7 @@ impl AgyModels for AgyModelsCli {
 }
 
 /// How agy signs in, as the factory's config names it: `subscription` or `api-key`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AgyAuth {
     /// The subscription login agy keeps, whose quota its usage query shows.
