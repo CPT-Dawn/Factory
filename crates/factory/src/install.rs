@@ -198,7 +198,11 @@ fn install_binary(paths: &Paths) -> Result<PathBuf, Failure> {
     };
     fs::create_dir_all(&paths.bin).map_err(cannot)?;
     if same_file(&exe, &target) {
-        return Ok(target);
+        return Err(Failure::precondition(
+            "this is the installed factory, so install would change nothing; run the built binary, \
+             e.g. target/release/factory install from the Factory checkout"
+                .to_owned(),
+        ));
     }
     let partial = paths
         .bin

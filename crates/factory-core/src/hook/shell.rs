@@ -38,16 +38,17 @@ pub struct Line {
 /// What quoting says about a word, which its text after quote removal no longer does.
 #[derive(Clone, Copy, Default)]
 struct Marks {
-    /// It holds a `$` that quotes keep from the shell, such as the anchor in `rg 'foo$'`.
+    /// It holds a `$` inside quotes, such as the anchor in `rg 'foo$'` or the `${X}` in
+    /// `rg "${X}"`.
     quoted_dollar: bool,
     /// The shell expands part of it: a variable, a command substitution or a glob outside quotes.
     expands: bool,
 }
 
 impl Line {
-    /// Whether word `word` of the command at `part` holds a `$` that quotes keep literal: any
-    /// in single quotes, and one in double quotes that starts no expansion. One escaped with a
-    /// backslash is not counted.
+    /// Whether word `word` of the command at `part` holds a `$` inside quotes: any in single
+    /// quotes, and any in double quotes, whether or not it starts an expansion. One escaped with
+    /// a backslash is not counted.
     pub fn quoted_dollar(&self, part: usize, word: usize) -> bool {
         self.marks
             .get(&(part, word))
@@ -110,10 +111,13 @@ pub fn line(text: &str) -> Line {
                     at += 1;
                     if c != '\\' {
                         match c {
-                            '$' if starts_expansion(chars.get(at)) => {
+                            '$' if well_formed_expansion(&chars, at) => {
                                 out.word_marks.expands = true;
                             }
+                            // A `$` that starts no well-formed expansion, such as the anchor
+                            // in `"foo$"` or the bad substitution `"${AARAV\|x"`.
                             '$' if !out.word.ends_with('\\') => {
+                                out.word_marks.expands |= starts_expansion(chars.get(at));
                                 out.word_marks.quoted_dollar = true;
                             }
                             '`' => out.word_marks.expands = true,
@@ -227,6 +231,47 @@ pub fn line(text: &str) -> Line {
 /// positional or a special parameter.
 fn starts_expansion(next: Option<&char>) -> bool {
     next.is_some_and(|c| c.is_alphanumeric() || "_{(?!#@*-$".contains(*c))
+}
+
+/// Whether the `$` before `chars[at]` starts a well-formed expansion: `$name`, a positional or
+/// special parameter, `$(`, or a `${…}` that names a parameter and closes before the double
+/// quote it is in.
+fn well_formed_expansion(chars: &[char], at: usize) -> bool {
+    match chars.get(at) {
+        Some('{') => braced_closes(chars, at + 1),
+        next => starts_expansion(next),
+    }
+}
+
+/// Whether a `${…}` whose body starts at `at` names a parameter and closes before the double
+/// quote it is in; a bad substitution such as `${AARAV\|x` does not.
+fn braced_closes(chars: &[char], at: usize) -> bool {
+    let is_name = |c: &char| c.is_alphanumeric() || *c == '_';
+    let mut at = at;
+    // `${#name}` and `${!name}`, but `${#}` and `${!}` are special parameters.
+    if matches!(chars.get(at), Some('#' | '!')) && chars.get(at + 1) != Some(&'}') {
+        at += 1;
+    }
+    match chars.get(at) {
+        Some(c) if c.is_alphabetic() || *c == '_' => {
+            while chars.get(at).is_some_and(is_name) {
+                at += 1;
+            }
+        }
+        Some(c) if c.is_ascii_digit() => {
+            while chars.get(at).is_some_and(char::is_ascii_digit) {
+                at += 1;
+            }
+        }
+        Some(c) if "@*#?$!-".contains(*c) => at += 1,
+        _ => return false,
+    }
+    let operator = |c: &char| "}:-=+?%/^,@[".contains(*c);
+    chars.get(at).is_some_and(operator)
+        && chars[at..]
+            .iter()
+            .find(|c| matches!(c, '}' | '"'))
+            .is_some_and(|c| *c == '}')
 }
 
 /// Where a here-document's body that starts at `from` ends: after its delimiter line.
