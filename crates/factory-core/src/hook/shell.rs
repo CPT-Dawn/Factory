@@ -38,16 +38,17 @@ pub struct Line {
 /// What quoting says about a word, which its text after quote removal no longer does.
 #[derive(Clone, Copy, Default)]
 struct Marks {
-    /// It holds a `$` that quotes keep from the shell, such as the anchor in `rg 'foo$'`.
+    /// It holds a `$` inside quotes, such as the anchor in `rg 'foo$'` or the `${X}` in
+    /// `rg "${X}"`.
     quoted_dollar: bool,
     /// The shell expands part of it: a variable, a command substitution or a glob outside quotes.
     expands: bool,
 }
 
 impl Line {
-    /// Whether word `word` of the command at `part` holds a `$` that quotes keep literal: any
-    /// in single quotes, and one in double quotes that starts no expansion. One escaped with a
-    /// backslash is not counted.
+    /// Whether word `word` of the command at `part` holds a `$` inside quotes: any in single
+    /// quotes, and any in double quotes, whether or not it starts an expansion. One escaped with
+    /// a backslash is not counted.
     pub fn quoted_dollar(&self, part: usize, word: usize) -> bool {
         self.marks
             .get(&(part, word))
@@ -110,10 +111,10 @@ pub fn line(text: &str) -> Line {
                     at += 1;
                     if c != '\\' {
                         match c {
-                            '$' if starts_expansion(chars.get(at)) => {
-                                out.word_marks.expands = true;
-                            }
-                            '$' if !out.word.ends_with('\\') => {
+                            // A `$` in a double-quoted grep pattern stops on an approval
+                            // dialog too, as `"${AARAV\|x"` did, whether or not it expands.
+                            '$' => {
+                                out.word_marks.expands |= starts_expansion(chars.get(at));
                                 out.word_marks.quoted_dollar = true;
                             }
                             '`' => out.word_marks.expands = true,
