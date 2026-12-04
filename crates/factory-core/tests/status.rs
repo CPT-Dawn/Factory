@@ -237,6 +237,14 @@ fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_ba
     }];
     status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
     assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB free for a lead");
+
+    // Running, it keeps its booking; done, CI is idle again.
+    ci.repos[0].jobs[0].status = "in_progress".to_owned();
+    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
+    assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB free for a lead");
+    ci.repos[0].jobs[0].status = "completed".to_owned();
+    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
+    assert_eq!(rows(&status)[1], "lab: idle, 11.3 GB free for a lead");
 }
 
 #[test]

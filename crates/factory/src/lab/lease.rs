@@ -142,7 +142,15 @@ pub fn take(
             // (#84).
             let how = if opts.stack {
                 let env = lease_env(&lease, Some(p))?;
-                Some(stack::up(p, &ctx.worktree, slot, &env, &ctx.cfg, warn)?)
+                Some(stack::up(
+                    p,
+                    &ctx.worktree,
+                    slot,
+                    &env,
+                    &ctx.cfg,
+                    granted.ci_booked_mb,
+                    warn,
+                )?)
             } else if stack::running(&info.project_id) {
                 stack::keep_down_after_reboot(&info.project_id, warn);
                 Some(stack::Up::Running)

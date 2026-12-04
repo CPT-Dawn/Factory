@@ -955,6 +955,8 @@ struct Facts {
     /// Whether each slot's stack runs, by slot.
     running: Vec<bool>,
     memory: Memory,
+    /// The CI booking `memory` was counted with; none when it wasn't read or CI isn't known.
+    ci_booked_mb: Option<i64>,
 }
 
 fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Instant) -> Facts {
@@ -965,15 +967,17 @@ fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Inst
         .project
         .as_ref()
         .is_some_and(|project| project.stack_need_mb.is_some());
-    let memory = if p.devices.is_some() || starts_stack {
+    let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack {
         let slice = context::machine_config()
             .map_or_else(|_| DEFAULT_CI_SLICE.to_owned(), |cfg| cfg.ci_slice);
-        lab.memory(&slice)
+        let booked = lab.ci_booked_mb();
+        (host::memory(&slice).with_ci_booked(booked), booked)
     } else {
-        Memory::default()
+        (Memory::default(), None)
     };
     let facts = Facts {
         memory,
+        ci_booked_mb,
         ..gather_stack(p.project.as_ref())
     };
     // Last, so the probes are as young as can be when the grant reads them.
@@ -1001,6 +1005,7 @@ fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
         listening: host::listening_ports(),
         running,
         memory: Memory::default(),
+        ci_booked_mb: None,
     }
 }
 
@@ -1598,6 +1603,7 @@ fn try_grant(
                     lease: lease.clone(),
                     previous,
                     schema,
+                    ci_booked_mb: facts.ci_booked_mb,
                 },
                 fresh: true,
                 boots: Vec::new(),
@@ -1802,6 +1808,7 @@ fn try_grant(
                 lease,
                 previous,
                 schema,
+                ci_booked_mb: facts.ci_booked_mb,
             },
             fresh,
             boots,
@@ -2307,10 +2314,11 @@ pub async fn acquire<W, R, S>(
             Ok(Some(Ok(taken))) => {
                 lab.notify();
                 lab.watch_owner(&taken.granted.lease);
-                let (fresh, previous, schema) = (
+                let (fresh, previous, schema, ci_booked_mb) = (
                     taken.fresh,
                     taken.granted.previous.clone(),
                     taken.granted.schema.clone(),
+                    taken.granted.ci_booked_mb,
                 );
                 let lease = taken.granted.lease.clone();
                 let from = taken.from.clone();
@@ -2321,6 +2329,7 @@ pub async fn acquire<W, R, S>(
                             lease,
                             previous,
                             schema,
+                            ci_booked_mb,
                         };
                         let place = (waiter, granted, fresh);
                         deliver(

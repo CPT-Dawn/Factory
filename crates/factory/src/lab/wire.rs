@@ -418,6 +418,12 @@ pub struct Granted {
     /// The schema the slot's stack last ran, when the daemon has a record of it.
     #[serde(default)]
     pub schema: Option<SlotSchema>,
+    /// The CI booking, in MB, the grant counted the host's memory with: the stack it grants
+    /// starts against it, so a CI job queued after the grant can't take its room back (#176).
+    /// None when the grant didn't read the memory, the CI wasn't known, or the daemon is older:
+    /// then the CI slice's whole headroom counts.
+    #[serde(default)]
+    pub ci_booked_mb: Option<i64>,
 }
 
 /// The schema a slot's stack last ran, whether or not it runs now.
