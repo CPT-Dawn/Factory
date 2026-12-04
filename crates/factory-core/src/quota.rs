@@ -2,6 +2,8 @@
 //! backend, and the readers that find a backend's out-of-quota signature and its reset time
 //! (spec #1, "Reviewer router").
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 use crate::timestamp::Timestamp;
@@ -101,6 +103,43 @@ pub fn pick(candidates: &[Candidate], now: Timestamp) -> Pick {
         })
         .min();
     Pick::OutOfQuota { until }
+}
+
+/// How long a review waits on a busy pool that queues before it steps over to a later pool of its
+/// chain with room: from the moment it asked, after its wait, a pool that queues passes the review
+/// on as one set to the next does. With every pool busy the review still waits for a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StepOver {
+    since: Timestamp,
+    after: Duration,
+}
+
+impl StepOver {
+    /// The step-over of a review that asked at `since` and waits `after` on a pool that queues.
+    pub fn new(since: Timestamp, after: Duration) -> StepOver {
+        StepOver { since, after }
+    }
+
+    /// When the review's wait is up.
+    pub fn due(self) -> Timestamp {
+        let after = i64::try_from(self.after.as_millis()).unwrap_or(i64::MAX);
+        Timestamp::from_unix_millis(self.since.unix_millis().saturating_add(after))
+    }
+
+    /// [`pick`] at `now`, a pool that queues passing the review on once its wait is up.
+    pub fn pick(self, candidates: &[Candidate], now: Timestamp) -> Pick {
+        if now < self.due() {
+            return pick(candidates, now);
+        }
+        let stepping: Vec<Candidate> = candidates
+            .iter()
+            .map(|candidate| Candidate {
+                when_busy: WhenBusy::Next,
+                ..*candidate
+            })
+            .collect();
+        pick(&stepping, now)
+    }
 }
 
 /// When a backend that ran out of quota gets it back, as its message says.

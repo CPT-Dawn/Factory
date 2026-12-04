@@ -315,6 +315,10 @@ pub struct AcquireParams {
     /// The config's say on Codex, which holds the backends that run on it.
     #[serde(default)]
     pub codex: CodexParams,
+    /// How long, in milliseconds, the review waits on a busy pool that queues before a later
+    /// pool with room takes it; none waits for a slot on that pool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_over_ms: Option<u64>,
 }
 
 /// A review by the repo it runs in and its label.

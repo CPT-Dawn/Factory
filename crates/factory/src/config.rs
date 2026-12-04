@@ -26,7 +26,9 @@
 //! the shared Gemini group; named in a chain over the default pools, it is `agy-gemini`.
 //!
 //! A pool's `when_busy` left unset passes a busy pool to the next one in the chain, and waits
-//! for a slot on the chain's last.
+//! for a slot on the chain's last. One set to `queue` holds a review only for `[review]
+//! step_over` (default 3m), after which a later pool of the chain with room takes it; with every
+//! pool busy, the review waits for a slot.
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
 //! and which repos' runner fleets, jobs and open `factory/*` pull requests the daemon watches
@@ -78,6 +80,8 @@
 //!
 //! [review]
 //! skill = "~/.agents/skills/code-review/SKILL.md"  # the reviewer skill every prompt carries
+//! step_over = "3m"         # how long a review queues on a full "queue" pool before a later
+//!                          # pool of its chain with room takes it (default 3m)
 //!
 //! [review.chains]          # per tier: "pool:model:effort", model and effort optional
 //! hard = ["agy:gemini-4-neon-high:high", "codex:gpt-6.2-sol:high"]
@@ -154,6 +158,8 @@ pub const DEFAULT_SETTLE_EVERY: Duration = Duration::from_secs(600);
 /// Today's ctx-monitor.sh threshold; Claude Code's own auto-compact near 380k is the backstop.
 const DEFAULT_ASK: u64 = 300_000;
 const DEFAULT_GRACE: Duration = Duration::from_secs(120);
+/// How long a review waits on a busy pool that queues before it steps over to a later one.
+const DEFAULT_STEP_OVER: Duration = Duration::from_secs(180);
 /// Below the spec's target for the largest subagent context, 250k.
 const DEFAULT_SUBAGENT: u64 = 200_000;
 
@@ -207,6 +213,9 @@ pub struct ReviewSetup {
     /// `[agy] hold_at_percent`: the share of either bucket of agy's model group from which its
     /// backends hold off, until that bucket resets.
     pub agy_hold_at: f64,
+    /// `[review] step_over`: how long a review waits on a busy pool that queues before a later
+    /// pool of its chain with room takes it.
+    pub step_over: Duration,
 }
 
 impl ReviewSetup {
@@ -523,6 +532,7 @@ struct Review {
     #[serde(default)]
     chains: Chains,
     skill: Option<String>,
+    step_over: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -708,6 +718,11 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         factory_core::quota::AGY_HOLD_AT_PERCENT,
     )?;
     let review = file.review;
+    let step_over = match review.step_over.as_deref() {
+        None => DEFAULT_STEP_OVER,
+        Some(step_over) => factory_core::duration::parse(step_over)
+            .map_err(|e| refuse(format!("review.step_over: {e}; fix the config")))?,
+    };
     let configured = !review.backend.is_empty();
     let backends = if configured {
         let mut names = HashSet::new();
@@ -818,6 +833,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         skill: review.skill.map(|skill| expand_home(&skill)),
         backends,
         agy_hold_at,
+        step_over,
     })
 }
 

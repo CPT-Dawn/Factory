@@ -348,6 +348,7 @@ fn review(
         let last = pools.len().saturating_sub(1);
         let slots = AcquireParams {
             codex,
+            step_over_ms: Some(u64::try_from(setup.step_over.as_millis()).unwrap_or(u64::MAX)),
             tier: Some(tier.as_str().to_owned()),
             review: Some(ReviewRef {
                 repo: run.repo.clone(),

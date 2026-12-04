@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use factory_core::exit::Exit;
-use factory_core::quota::{self, Candidate, Pick, Quota, WhenBusy};
+use factory_core::quota::{self, Candidate, Pick, Quota, StepOver, WhenBusy};
 use factory_core::status::{self, ClaudeState, QuotaState};
 use factory_core::timestamp::Timestamp;
 use serde_json::Value;
@@ -129,6 +129,15 @@ impl Router {
             })
             .collect();
         let has_codex = wanted.iter().any(|backend| backend.codex);
+        // A pool that queues holds the review only for its wait, from now: then a later pool
+        // with room takes it.
+        let step_over = params
+            .step_over_ms
+            .map(|ms| StepOver::new(clock::now(), Duration::from_millis(ms)));
+        let choose = |candidates: &[Candidate], now| match step_over {
+            Some(step_over) => step_over.pick(candidates, now),
+            None => quota::pick(candidates, now),
+        };
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
@@ -145,7 +154,7 @@ impl Router {
                 let standing = Hold::of(&keeper.codex_standing(&params.codex));
                 let now = clock::now();
                 let candidates = candidates(&state, &wanted, standing.as_ref(), now);
-                let pick = quota::pick(&candidates, now);
+                let pick = choose(&candidates, now);
                 let takes_codex = matches!(pick, Pick::Take(index) if wanted[index].codex);
                 let held_off = has_codex && standing.is_some() && !matches!(pick, Pick::Take(_));
                 (
@@ -163,7 +172,7 @@ impl Router {
                 // landed since the first look, whoever asked for it, is the one this pick obeys.
                 let hold = Hold::of(&keeper.codex_standing(&params.codex));
                 let candidates = candidates(&state, &wanted, hold.as_ref(), now);
-                let next_reset = match quota::pick(&candidates, now) {
+                let next_reset = match choose(&candidates, now) {
                     Pick::Take(index) => {
                         if wanted[index].codex && !takes_codex {
                             // The slot the first look counted on went to another review, so the
@@ -192,12 +201,14 @@ impl Router {
                     Pick::OutOfQuota { until } => {
                         return out_of_quota(&wanted, &candidates, until, hold.as_ref());
                     }
+                    // Woken at the next reset, or when the review's wait on a pool that queues is up.
                     Pick::Wait => candidates
                         .iter()
                         .filter_map(|candidate| match candidate.quota.at(now) {
                             Quota::CoolingDown { until } => Some(until),
                             _ => None,
                         })
+                        .chain(step_over.map(StepOver::due).filter(|due| *due > now))
                         .min(),
                 };
                 (next_reset, hold)

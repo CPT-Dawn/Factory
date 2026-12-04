@@ -5,6 +5,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -972,6 +974,146 @@ fn a_pool_with_both_slots_taken_passes_to_the_next() {
     assert_eq!(lab.who()[2], "agy claude-opus-5-5-high", "{:?}", lab.who());
     assert_eq!(finish(first).code, 0);
     assert_eq!(finish(second).code, 0);
+}
+
+#[test]
+fn with_both_agy_pools_full_a_spec_review_runs_on_codex_and_says_so() {
+    // The default spec chain leads with agy: Neon, agy's Opus, then Codex and Claude.
+    let lab = Lab::new("code", 0.9, 1.0, &["hold", "hold", "hold", "hold", "ok"]);
+    let holding = |label: &str| {
+        let mut cmd = lab.sandbox.factory_command(&["review", "base", label]);
+        cmd.current_dir(&lab.repo);
+        spawn(cmd)
+    };
+    let mut held = Vec::new();
+    for (at, label) in ["spec-a-r1", "spec-b-r1", "spec-c-r1", "spec-d-r1"]
+        .into_iter()
+        .enumerate()
+    {
+        held.push(holding(label));
+        assert!(
+            world::poll_until(|| lab.runs().len() == at + 1),
+            "{label} started: {:?}",
+            lab.runs()
+        );
+    }
+
+    let out = lab.review(&["base", "spec-e-r1"]);
+    fs::write(lab.file("release"), "").unwrap();
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        lab.who(),
+        [
+            "agy gemini-4-neon-high",
+            "agy gemini-4-neon-high",
+            "agy claude-opus-5-5-high",
+            "agy claude-opus-5-5-high",
+            "codex"
+        ]
+    );
+    let event = lab.last_event();
+    assert_eq!(event["label"], "spec-e-r1", "{event}");
+    assert_eq!(event["pool"], "codex", "{event}");
+    assert_eq!(event["model"], "gpt-6.2-sol", "{event}");
+    for review in held {
+        assert_eq!(finish(review).code, 0);
+    }
+}
+
+/// One-slot agy pools that queue when full, with a review's wait on them cut to a second.
+const QUEUE_ON_AGY: &str = "[review]\nstep_over = \"1s\"\n\n\
+    [[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"gemini-4-neon-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
+    [[review.backend]]\ncli = \"agy\"\nname = \"agy-claude\"\nmodel = \"claude-opus-5-5-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
+    [[review.backend]]\ncli = \"codex\"\nmodel = \"gpt-6.2-sol\"\nconcurrency = 1\n";
+
+#[test]
+fn a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up() {
+    let lab = Lab::new("code", 0.9, 1.0, &["hold", "hold", "ok"]);
+    lab.configure(QUEUE_ON_AGY);
+    let review = |label: &str| {
+        let mut cmd = lab
+            .sandbox
+            .factory_command(&["review", "--tier", "hard", "base", label]);
+        cmd.current_dir(&lab.repo);
+        spawn(cmd)
+    };
+    let gemini = review("t1-r1");
+    assert!(world::poll_until(|| lab.runs().len() == 1), "t1 started");
+    // The agy-claude pool is full too: this review waits its second on agy-gemini first.
+    let claude = review("t2-r1");
+    assert!(world::poll_until(|| lab.runs().len() == 2), "t2 started");
+
+    let started = Instant::now();
+    let out = finish(review("t3-r1"));
+    let waited = started.elapsed();
+    fs::write(lab.file("release"), "").unwrap();
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(
+        waited >= Duration::from_secs(1),
+        "stepped over after {waited:?}"
+    );
+    assert_eq!(
+        lab.who(),
+        [
+            "agy gemini-4-neon-high",
+            "agy claude-opus-5-5-high",
+            "codex"
+        ]
+    );
+    let event = lab.last_event();
+    assert_eq!(event["label"], "t3-r1", "{event}");
+    assert_eq!(event["pool"], "codex", "{event}");
+    assert_eq!(event["model"], "gpt-6.2-sol", "{event}");
+    assert_eq!(finish(gemini).code, 0);
+    assert_eq!(finish(claude).code, 0);
+}
+
+#[test]
+fn a_step_over_that_is_no_duration_is_refused_at_config_load() {
+    let lab = Lab::new("code", 0.9, 1.0, &["ok"]);
+    lab.configure("[review]\nstep_over = \"soon\"\n");
+
+    let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(out.stderr.contains("review.step_over"), "{out:?}");
+    assert!(lab.runs().is_empty(), "{:?}", lab.runs());
+}
+
+#[test]
+fn with_every_pool_full_a_review_still_queues_past_its_wait() {
+    let lab = Lab::new("code", 0.9, 1.0, &["hold", "hold", "ok"]);
+    lab.configure(
+        "[review]\nstep_over = \"1s\"\n\n\
+         [[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"gemini-4-neon-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
+         [[review.backend]]\ncli = \"agy\"\nname = \"agy-claude\"\nmodel = \"claude-opus-5-5-high\"\nconcurrency = 1\n",
+    );
+    let review = |label: &str| {
+        let mut cmd = lab
+            .sandbox
+            .factory_command(&["review", "--tier", "hard", "base", label]);
+        cmd.current_dir(&lab.repo);
+        spawn(cmd)
+    };
+    let gemini = review("t1-r1");
+    assert!(world::poll_until(|| lab.runs().len() == 1), "t1 started");
+    let claude = review("t2-r1");
+    assert!(world::poll_until(|| lab.runs().len() == 2), "t2 started");
+
+    let mut queued = review("t3-r1");
+    thread::sleep(Duration::from_secs(3));
+    let waiting = queued.try_wait().map(|status| status.is_none());
+    let ran = lab.runs();
+    fs::write(lab.file("release"), "").unwrap();
+
+    assert!(matches!(waiting, Ok(true)), "t3 queued: {waiting:?}");
+    assert_eq!(ran.len(), 2, "t3 ran nothing while it queued: {ran:?}");
+    assert_eq!(finish(queued).code, 0);
+    assert_eq!(lab.runs().len(), 3, "{:?}", lab.runs());
+    assert_eq!(finish(gemini).code, 0);
+    assert_eq!(finish(claude).code, 0);
 }
 
 #[test]
