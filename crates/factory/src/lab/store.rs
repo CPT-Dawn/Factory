@@ -156,7 +156,8 @@ impl Store {
         if version < 3 && !has_column(&conn, "slots", "stack_id")? {
             conn.execute_batch("ALTER TABLE slots ADD COLUMN stack_id TEXT")?;
         }
-        // A waiter queued before these were kept names no reservation, and asks for one slot.
+        // A waiter queued before these were kept is an acquire's (a reserve's lives only with its
+        // connection), and names no reservation until its caller comes back to it (`place`).
         for column in ["reservation", "reserve_slots"] {
             if !has_column(&conn, "waiters", column)? {
                 conn.execute_batch(&format!("ALTER TABLE waiters ADD COLUMN {column} INTEGER"))?;
