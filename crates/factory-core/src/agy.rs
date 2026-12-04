@@ -115,9 +115,9 @@ const LIGHT_FAMILIES: [&str; 2] = ["flash", "hydrogen"];
 const LIGHT_LEVELS: [&str; 3] = ["high", "medium", "low"];
 
 /// The light Gemini model a trivial review leads with, of those agy lists: the first family of
-/// [`LIGHT_FAMILIES`] it lists, else the first Gemini family (`gemini-*` with a level, so no
+/// `LIGHT_FAMILIES` it lists, else the first Gemini family (`gemini-*` with a level, so no
 /// orchestrator) it lists, at the
-/// first level of [`LIGHT_LEVELS`] it lists, else that family's first. None when agy lists no
+/// first level of `LIGHT_LEVELS` it lists, else that family's first. None when agy lists no
 /// Gemini model.
 pub fn light(listed: &[Listed]) -> Option<&Listed> {
     let gemini: Vec<&Listed> = listed
