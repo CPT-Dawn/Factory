@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use crate::monitor::{append, await_status, configure, lead, start, usage};
+use crate::monitor::{append, await_status, configure, lead, start, subagent_log, usage};
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, spawn};
@@ -133,4 +133,72 @@ fn the_monitor_forgets_its_ask_once_the_lead_is_compacted_by_hand() {
     let prompts = herdr.prompts();
     assert_eq!(prompts.len(), 3, "{prompts:?}");
     assert!(prompts[1].1.starts_with("/compact Keep: "), "{prompts:?}");
+}
+
+#[test]
+fn a_lead_the_monitor_is_compacting_is_refused() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\nask = 300000\ngrace = \"1s\"\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let log = lead(&sandbox, &herdr, 1, "cart", "idle");
+    herdr.works_when_prompted("w1:p1");
+    herdr.holds_prompt_waits("w1:p1");
+    append(&log, &[usage(312_000, false)]);
+    start(&sandbox);
+    herdr.await_prompts(1);
+    herdr.status("w1:p1", "idle");
+    let compacting = herdr.await_prompts(2);
+    assert!(
+        compacting[1].1.starts_with("/compact Keep: "),
+        "{compacting:?}"
+    );
+
+    let out = sandbox.factory(&["lead", "compact", "cart"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(
+        out.stderr,
+        "factory: the monitor is compacting lead-cart already; see factory monitor status\n"
+    );
+    assert_eq!(herdr.prompts().len(), 2, "{:?}", herdr.prompts());
+    herdr.status("w1:p1", "done");
+}
+
+#[test]
+fn a_lead_pausing_by_hand_hears_no_subagent_notice_until_it_continues() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\nsubagent = 200000\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    herdr.works_when_prompted("w1:p1");
+    herdr.holds_prompt_waits("w1:p1");
+    append(&log, &[usage(90_000, false)]);
+    start(&sandbox);
+    await_status(&sandbox, "the lead at 90k", |s| {
+        s["leads"][0]["tokens"] == 90_000
+    });
+    let compact = spawn(sandbox.factory_command(&["lead", "compact", "cart"]));
+    herdr.await_prompts(1);
+
+    append(&subagent_log(&log, "a1"), &[usage(240_000, true)]);
+    await_status(&sandbox, "the subagent at 240k", |s| {
+        s["leads"][0]["subagents"][0]["tokens"] == 240_000
+    });
+    // The monitor has had its turn at the subagent; the pause still holds.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    herdr.status("w1:p1", "done");
+    herdr.await_prompts(2);
+    herdr.status("w1:p1", "idle");
+    let out = finish(compact);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let prompts = herdr.await_prompts(4);
+    let texts: Vec<&str> = prompts.iter().map(|(_, text)| text.as_str()).collect();
+    assert!(texts[0].starts_with("factory lead compact: "), "{texts:?}");
+    assert!(texts[1].starts_with("/compact Keep: "), "{texts:?}");
+    assert_eq!(texts[2], "Compacted. Continue where you left off.");
+    assert!(
+        texts[3].starts_with("factory monitor: your subagent agent-a1"),
+        "{texts:?}"
+    );
 }
