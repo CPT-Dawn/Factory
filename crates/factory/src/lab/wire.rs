@@ -57,6 +57,9 @@ pub const STOPPING: &str = "lab.stopping-lease";
 pub const GC: &str = "lab.gc";
 /// The whole board: no params, [`Board`] out.
 pub const STATUS: &str = "lab.status";
+/// What the daemon's watched CI books of the host's memory now (#176): no params, MB out,
+/// or null while what CI runs isn't known (the CI slice then keeps its whole headroom).
+pub const CI_BOOKED: &str = "lab.ci-booked";
 /// Records whether devlab started a slot's stack: [`SlotParams`] in, null out.
 pub const SLOT: &str = "lab.slot";
 /// Sets slots aside for the caller's implementers: [`ReserveParams`] in, one note when it starts

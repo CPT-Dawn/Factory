@@ -12,7 +12,7 @@ use factory_core::lab::emulator::State;
 use factory_core::lab::ready::Readiness;
 
 use super::super::wire::{SlotRow, slot_inventory};
-use super::super::{context, host, readiness, stack};
+use super::super::{context, readiness, stack};
 use super::{Answer, Lab, lock_ignoring_poison, now_ms, reservations, store};
 
 impl Lab {
@@ -31,7 +31,7 @@ impl Lab {
 
     fn bar_now(&self) -> Answer<BarLab> {
         let cfg = context::machine_config().unwrap_or_default();
-        let memory = host::memory(&cfg.ci_slice);
+        let memory = self.memory(&cfg.ci_slice);
         let shown = self.attached.borrow().shown.clone();
         let stacks_seen = lock_ignoring_poison(&self.stacks).clone();
         let hidden = self.hidden_phones(shown.as_deref().unwrap_or_default());

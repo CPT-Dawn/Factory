@@ -2389,6 +2389,51 @@ fn a_stack_start_counts_the_memory_ci_may_still_take_and_says_so() {
 }
 
 #[test]
+fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
+    let (sandbox, world) = lab();
+    // The CI runners may still grow by more memory than any host has, but the watched CI is
+    // idle: nothing is queued or running, so none of it is set aside (#176).
+    ci_slice(&sandbox, 100_000_000, 0);
+    let config = sandbox.path("config/factory");
+    fs::create_dir_all(&config).expect("make the config folder");
+    fs::write(
+        config.join("config.toml"),
+        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
+    )
+    .expect("write the config");
+    let github = crate::support::github::FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    assert!(
+        crate::support::world::poll_until(|| {
+            let out = sandbox.factory(&["status", "--json"]);
+            serde_json::from_str::<serde_json::Value>(&out.stdout)
+                .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
+        }),
+        "the watcher never read acme/shop"
+    );
+    let wt = world.worktree("demo-ci-idle");
+
+    let out = owned(
+        &sandbox,
+        &wt,
+        &["acquire", "--no-device", "--stack", "--wait", "5"],
+    );
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let shown = status(&sandbox, &wt);
+    let line = shown.lines().last().unwrap_or_default();
+    let free = line
+        .strip_prefix("memory ")
+        .and_then(|rest| rest.split_once(" GB free, "))
+        .map(|(free, after)| (free, after.split_once(" GB free after CI").map(|(a, _)| a)));
+    assert!(
+        matches!(free, Some((free, Some(after))) if free == after),
+        "{shown}"
+    );
+    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+}
+
+#[test]
 fn an_emulator_with_no_free_phone_counts_the_memory_ci_may_still_take_and_says_so() {
     let (sandbox, world) = lab();
     // No phone is plugged in, and CI may still grow by more memory than any host has.

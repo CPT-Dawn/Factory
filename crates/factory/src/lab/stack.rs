@@ -206,7 +206,7 @@ pub fn up(
         keep_down_after_reboot(&info.project_id, warn);
         return Ok(Up::Running);
     }
-    let memory = host::memory(&cfg.ci_slice);
+    let memory = host::memory_booked(&cfg.ci_slice);
     let free = memory.free_mb();
     if free - cfg.stack_ram_mb < cfg.host_floor_mb {
         return Err(Failure::new(

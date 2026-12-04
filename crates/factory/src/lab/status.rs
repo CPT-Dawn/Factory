@@ -196,7 +196,7 @@ pub fn screen(board: &Board) -> Result<String, Failure> {
 }
 
 fn report(board: &Board, cfg: &MachineConfig) -> Report {
-    let memory = host::memory(&cfg.ci_slice);
+    let memory = host::memory_booked(&cfg.ci_slice);
     let rows = slot_inventory(&board.slots, &board.reservations);
     let slots = rows
         .iter()

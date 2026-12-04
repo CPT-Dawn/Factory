@@ -160,3 +160,89 @@ fn the_record_names_each_part() {
         ]
     );
 }
+
+/// What the watched CI books, in MB, with acme/shop's `jobs` as GitHub last answered them.
+fn answered(jobs: Vec<Job>) -> Ci {
+    let mut ci = ci(jobs);
+    ci.repos[0].seen = Some(1);
+    ci
+}
+
+#[test]
+fn idle_ci_books_nothing_so_a_stack_gets_the_real_available_memory() {
+    // 2026-12-04 07:23Z: no CI job running or queued, 11563 MB available, 19414 MB of headroom.
+    let idle = answered(vec![job(3, "completed", &["self-hosted", "kvm"])]);
+    assert_eq!(idle.ci_booked_mb(), Some(0));
+
+    let room = Room::new(
+        memory(11_563, Some(19_414)).with_ci_booked(idle.ci_booked_mb()),
+        1_024,
+        2,
+    );
+    assert_eq!(room.ci_headroom_mb, 0);
+    assert_eq!(room.free_mb, 11_563 - 2 * 1_024);
+}
+
+#[test]
+fn each_queued_or_running_job_books_its_class() {
+    // ci-guard's bookings: kvm 8 GB, web 6 GB, small 2.5 GB. A job on GitHub's own runners
+    // takes nothing from this PC.
+    for (labels, booking) in [
+        (&["self-hosted", "kvm"][..], 8_192),
+        (&["self-hosted", "KVM", "web"][..], 8_192),
+        (&["self-hosted", "web"][..], 6_144),
+        (&["self-hosted", "small"][..], 2_560),
+        (&["self-hosted", "cpu"][..], 2_560),
+        (&["ubuntu-latest"][..], 0),
+    ] {
+        for status in ["queued", "in_progress", "waiting"] {
+            let ci = answered(vec![job(1, status, labels)]);
+            assert_eq!(ci.ci_booked_mb(), Some(booking), "{status} {labels:?}");
+        }
+    }
+
+    let mix = answered(vec![
+        job(1, "queued", &["self-hosted", "kvm"]),
+        job(2, "in_progress", &["self-hosted", "kvm"]),
+        job(3, "queued", &["self-hosted", "small"]),
+        job(4, "completed", &["self-hosted", "web"]),
+    ]);
+    assert_eq!(mix.ci_booked_mb(), Some(8_192 * 2 + 2_560));
+    let room = Room::new(
+        memory(30_000, Some(20_000)).with_ci_booked(mix.ci_booked_mb()),
+        1_024,
+        0,
+    );
+    assert_eq!(room.ci_headroom_mb, 18_944);
+    assert_eq!(room.free_mb, 30_000 - 18_944);
+}
+
+#[test]
+fn ci_never_books_more_than_its_slice_may_still_grow_by() {
+    let busy = answered(vec![
+        job(1, "queued", &["self-hosted", "kvm"]),
+        job(2, "queued", &["self-hosted", "kvm"]),
+    ]);
+    let capped = memory(20_000, Some(5_000)).with_ci_booked(busy.ci_booked_mb());
+    assert_eq!(capped.headroom_mb(), 5_000);
+    // Without a slice nothing is set aside for CI, as before.
+    let unsliced = memory(20_000, None).with_ci_booked(busy.ci_booked_mb());
+    assert_eq!((unsliced.headroom_mb(), unsliced.free_mb()), (0, 20_000));
+}
+
+#[test]
+fn ci_not_known_keeps_the_slices_whole_headroom() {
+    // Not watched, never answered, or its latest read failed: what runs is not known.
+    let never = ci(vec![]);
+    let mut failing = answered(vec![]);
+    failing.repos[0].error = Some("rate limited".to_owned());
+    let broken = Ci {
+        error: Some("bad config".to_owned()),
+        ..Ci::default()
+    };
+    for unknown in [Ci::default(), never, failing, broken] {
+        assert_eq!(unknown.ci_booked_mb(), None, "{unknown:?}");
+        let m = memory(20_000, Some(19_414)).with_ci_booked(unknown.ci_booked_mb());
+        assert_eq!(m.headroom_mb(), 19_414);
+    }
+}

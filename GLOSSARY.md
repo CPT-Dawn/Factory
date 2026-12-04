@@ -33,8 +33,12 @@ Whether a plugged-in phone can run unattended: ready, locked, asleep, stay-awake
 _Avoid_: phone state, health
 
 **CI headroom**:
-What the CI runners' systemd slice may still grow by: its `memory.max` less its `memory.current`. A grant counts only the memory free after it.
+What the CI runners' systemd slice may still grow by: its `memory.max` less its `memory.current`, cut to the CI booking while the watched CI is known. A grant counts only the memory free after it, so idle CI holds none against stacks and leads.
 _Avoid_: CI reserve, runner memory
+
+**CI booking**:
+What the watched CI's jobs queued or running book, by class as ci-guard books them: a kvm job 8 GB, a web job 6 GB, any other self-hosted job 2.5 GB, a job on GitHub's runners nothing. Unknown while a watched repo has never answered or its latest read failed, and then the CI headroom stays whole.
+_Avoid_: CI reserve, CI floor
 
 **Room for a lead**:
 What `factory status` and the bar say one more lead may use: `MemAvailable` less the CI headroom, the kvm runners' host floor while a kvm job waits or runs, and `stackRamMB` for each stack a project's lease, reservation or queued request will start that doesn't run yet. Below 0 when more is promised than there is.

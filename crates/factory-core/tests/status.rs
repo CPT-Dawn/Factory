@@ -201,6 +201,45 @@ fn the_lab_says_what_a_lead_may_use_once_the_daemon_counts_the_room() {
 }
 
 #[test]
+fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_back() {
+    // 2026-12-04 07:23Z: 11563 MB available, 19414 MB of CI headroom, no CI job at all.
+    let memory = Memory {
+        available_mb: 11_563,
+        ci_headroom_mb: Some(19_414),
+    };
+    let mut status = idle();
+    status.lab.room = Some(Room::new(memory, 1024, 0));
+    assert_eq!(rows(&status)[1], "lab: idle, -7.7 GB free for a lead");
+
+    let mut ci = Ci {
+        repos: vec![factory_core::fleet::RepoCi {
+            repo: "acme/shop".to_owned(),
+            seen: Some(1),
+            ..factory_core::fleet::RepoCi::default()
+        }],
+        ..Ci::default()
+    };
+    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
+    assert_eq!(rows(&status)[1], "lab: idle, 11.3 GB free for a lead");
+
+    // A PR's kvm job queues: it claims its 8 GB booking again.
+    ci.repos[0].jobs = vec![factory_core::fleet::Job {
+        id: 1,
+        run_id: 7,
+        name: "e2e-mobile".to_owned(),
+        status: "queued".to_owned(),
+        conclusion: None,
+        runner: None,
+        queued: Some(0),
+        started: None,
+        finished: None,
+        labels: vec!["self-hosted".to_owned(), "kvm".to_owned()],
+    }];
+    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
+    assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB free for a lead");
+}
+
+#[test]
 fn a_lease_names_the_devices_it_holds() {
     let mut status = idle();
     let mut held = lease(1, Some(0), "demo-a", "claude:123", 4);
