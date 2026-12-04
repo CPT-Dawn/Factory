@@ -22,9 +22,10 @@ impl Lab {
         let memory = crate::lab::host::memory(&cfg.ci_slice);
         let seen = super::lock_ignoring_poison(&self.stacks).clone();
         let (mut lab, claims) = self.write(|c, _| {
-            let claims = super::room::claims(c)?;
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
+            let waiters = store::waiters(c)?;
+            let claims = super::room::claims(&leases, &held, &waiters);
             let slots = store::slots(c)?
                 .into_iter()
                 .map(|row| status::Slot {
@@ -47,7 +48,7 @@ impl Lab {
                     idle_since: row.idle_since,
                 })
                 .collect();
-            let queue = store::waiters(c)?
+            let queue = waiters
                 .into_iter()
                 .map(|waiter| Queued {
                     id: waiter.id,

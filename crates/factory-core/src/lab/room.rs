@@ -51,9 +51,11 @@ impl Room {
     }
 
     /// The room with `jobs` kvm jobs waiting or running: the kvm runners' `floor_mb` is kept
-    /// while there is one.
+    /// while there is one, [`DEFAULT_KVM_FLOOR_MB`] when none is named (no config key, or a
+    /// daemon client that sends none).
     #[must_use]
-    pub fn with_kvm(self, floor_mb: i64, jobs: u32) -> Room {
+    pub fn with_kvm(self, floor_mb: Option<i64>, jobs: u32) -> Room {
+        let floor_mb = floor_mb.unwrap_or(DEFAULT_KVM_FLOOR_MB);
         Room {
             kvm_floor_mb: if jobs > 0 { floor_mb.max(0) } else { 0 },
             kvm_jobs: jobs,
