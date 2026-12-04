@@ -70,7 +70,7 @@ fn usage_left() -> String {
 const SANDBOX_STARTED: &str =
     "I1123 09:37:00.811680 1 session.go:87] Print mode: enabling terminal sandbox for this session";
 
-/// A fake `agy`: `agy -p /usage` prints `usage`; any other run keeps its prompt (the
+/// A fake `agy`: `agy -p /usage` prints `usage`; `agy models` gives no listing; any other run keeps its prompt (the
 /// value of `-p`) as `bin/agy.prompt` and its working directory as `bin/agy.cwd`, logs that
 /// its sandbox started to the file its `--log-file` names, and runs `review`.
 fn agy(usage: &str, review: &str) -> String {
@@ -80,7 +80,8 @@ fn agy(usage: &str, review: &str) -> String {
 /// A fake `agy` as [`agy`], that logs `line` instead of its sandbox starting.
 fn agy_logging(usage: &str, line: &str, review: &str) -> String {
     format!(
-        "if [ \"$2\" = /usage ]; then\ncat <<'USAGE'\n{usage}\nUSAGE\nexit 0\nfi\n\
+        "[ \"$1\" = models ] && exit 1\n\
+         if [ \"$2\" = /usage ]; then\ncat <<'USAGE'\n{usage}\nUSAGE\nexit 0\nfi\n\
          printf '%s' \"$2\" > \"$0.prompt\"\npwd > \"$0.cwd\"\n\
          log=; prev=; for a in \"$@\"; do [ \"$prev\" = --log-file ] && log=$a; prev=$a; done\n\
          [ -n \"$log\" ] && cat >> \"$log\" <<'LOG'\n{line}\nLOG\n{review}"
@@ -156,17 +157,25 @@ fn after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     argv.get(at + 1).map(String::as_str)
 }
 
-/// The calls of the fake agy that ran a review, not its usage query.
-fn reviews_run(sandbox: &Sandbox) -> Vec<Vec<String>> {
+/// The calls of the fake agy but its model listing (`agy models`), which these fakes don't give.
+fn agy_calls(sandbox: &Sandbox) -> Vec<Vec<String>> {
     sandbox
         .calls("agy")
+        .into_iter()
+        .filter(|argv| argv.first().map(String::as_str) != Some("models"))
+        .collect()
+}
+
+/// The calls of the fake agy that ran a review, not its usage query.
+fn reviews_run(sandbox: &Sandbox) -> Vec<Vec<String>> {
+    agy_calls(sandbox)
         .into_iter()
         .filter(|argv| after(argv, "-p") != Some("/usage"))
         .collect()
 }
 
 fn usage_queries(sandbox: &Sandbox) -> usize {
-    sandbox.calls("agy").len() - reviews_run(sandbox).len()
+    agy_calls(sandbox).len() - reviews_run(sandbox).len()
 }
 
 fn shown(stdout: &str) -> Value {
@@ -200,7 +209,7 @@ fn agy_reviews_first_in_plan_mode_in_its_sandbox_with_writes_urls_and_mcp_denied
     assert_eq!(shown(&out.stdout)["backend"], "agy", "{out:?}");
     assert!(sandbox.calls("codex").is_empty(), "agy comes first");
     assert_eq!(
-        sandbox.calls("agy")[0],
+        agy_calls(&sandbox)[0],
         ["-p", "/usage", "--output-format", "json"],
         "the usage query comes before the review"
     );
@@ -281,7 +290,7 @@ fn an_empty_usage_bucket_skips_agy_until_it_resets() {
 
     assert_eq!(later.code, 0, "{later:?}");
     assert_eq!(
-        sandbox.calls("agy").len(),
+        agy_calls(&sandbox).len(),
         1,
         "a later review skips agy without asking"
     );
@@ -299,7 +308,7 @@ fn the_usage_query_is_cached_for_reviews_close_together() {
 
     assert_eq!((first.code, second.code), (0, 0), "{first:?} {second:?}");
     assert_eq!(reviews_run(&sandbox).len(), 2);
-    assert_eq!(usage_queries(&sandbox), 1, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 }
 
 #[test]
@@ -1149,11 +1158,7 @@ fn an_api_key_backend_without_a_key_is_skipped() {
     assert_eq!(out.code, 3, "{out:?}");
     assert_eq!(out.stderr_lines().len(), 1, "{out:?}");
     assert!(out.stderr.contains("GEMINI_API_KEY"), "{out:?}");
-    assert!(
-        sandbox.calls("agy").is_empty(),
-        "{:?}",
-        sandbox.calls("agy")
-    );
+    assert!(agy_calls(&sandbox).is_empty(), "{:?}", agy_calls(&sandbox));
 }
 
 #[test]
@@ -1241,7 +1246,7 @@ fn a_cached_usage_whose_empty_bucket_has_reset_is_asked_again() {
     assert_eq!(shown(&later.stdout)["backend"], "agy", "{later:?}");
     // Two by routing, which asks again once its own cache is stale, and one by the daemon's
     // display of agy's quota, which the polling of `factory status` set going.
-    assert_eq!(usage_queries(&sandbox), 3, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 3, "{:?}", agy_calls(&sandbox));
 }
 
 /// Whether the process `pid` has died (a zombie has), within a deadline.
@@ -1311,11 +1316,7 @@ fn a_timeout_longer_than_a_week_is_refused_before_any_backend_runs() {
         configured.stderr,
         "factory: code-review: backend agy has a timeout of 604801s, longer than a week; set at most 604800 in the factory config\n"
     );
-    assert!(
-        sandbox.calls("agy").is_empty(),
-        "{:?}",
-        sandbox.calls("agy")
-    );
+    assert!(agy_calls(&sandbox).is_empty(), "{:?}", agy_calls(&sandbox));
 }
 
 /// agy's quota as `factory status` shows it: `unknown`, `available` or `cooling`.
@@ -1646,14 +1647,14 @@ fn a_second_bar_within_five_minutes_asks_agy_nothing_and_routing_asks_again_afte
     sandbox.factory(&["status"]);
     quota_agy(&sandbox);
 
-    assert_eq!(usage_queries(&sandbox), 1, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 
     // A review asks on its own cache, which the daemon's display never fills, and keeps it for
     // 120 s: a second review close behind asks nothing, and one after them asks again.
     let first = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
     let second = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2"]);
     assert_eq!((first.code, second.code), (0, 0), "{first:?} {second:?}");
-    assert_eq!(usage_queries(&sandbox), 2, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
     let cache = sandbox.path("state/factory/agy-usage.json");
     let stale = SystemTime::now() - Duration::from_secs(121);
     fs::File::options()
@@ -1663,7 +1664,7 @@ fn a_second_bar_within_five_minutes_asks_agy_nothing_and_routing_asks_again_afte
         .expect("age the routing cache");
     let third = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t3"]);
     assert_eq!(third.code, 0, "{third:?}");
-    assert_eq!(usage_queries(&sandbox), 3, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 3, "{:?}", agy_calls(&sandbox));
 
     bar_json(&sandbox);
     assert_eq!(
@@ -1698,7 +1699,7 @@ fn a_slow_usage_query_is_asked_once_and_holds_no_bar_up() {
     assert!(waited < Duration::from_secs(8), "the bar waited {waited:?}");
     assert_eq!(agy_chip(&first)["text"], "?", "{first}");
     assert_eq!(agy_chip(&second)["text"], "?", "{second}");
-    assert_eq!(usage_queries(&sandbox), 1, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 
     // The query finishes on its own once agy answers: the next look has it, and asks nothing.
     fs::write(&gate, "").expect("let agy answer");
@@ -1706,7 +1707,7 @@ fn a_slow_usage_query_is_asked_once_and_holds_no_bar_up() {
         until_it(|| agy_chip(&bar_json(&sandbox))["text"] == "63%"),
         "the late answer never landed"
     );
-    assert_eq!(usage_queries(&sandbox), 1, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 }
 
 #[test]
@@ -1739,17 +1740,17 @@ fn a_reading_is_shown_for_five_minutes_and_asked_again_after() {
     sandbox.fake("agy", &agy_says(&two_groups()));
     start(&sandbox);
     bar_json(&sandbox);
-    assert_eq!(usage_queries(&sandbox), 1, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 
     fs::write(&clock, "299").expect("move the clock on");
     bar_json(&sandbox);
     quota_agy(&sandbox);
-    assert_eq!(usage_queries(&sandbox), 1, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 
     fs::write(&clock, "301").expect("move the clock on");
     let out = quota_agy(&sandbox);
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(usage_queries(&sandbox), 2, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
 }
 
 #[test]
@@ -1767,11 +1768,11 @@ fn a_failed_usage_query_is_not_repeated_for_five_minutes_either() {
         quota.stdout, "agy usage unreadable: exited 3\n",
         "{quota:?}"
     );
-    assert_eq!(usage_queries(&sandbox), 1, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 
     fs::write(&clock, "301").expect("move the clock on");
     quota_agy(&sandbox);
-    assert_eq!(usage_queries(&sandbox), 2, "{:?}", sandbox.calls("agy"));
+    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
 }
 
 #[test]

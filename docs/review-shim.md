@@ -70,8 +70,12 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   group is the one whose "Models within this group" list in agy's `/usage` names it, so Argon, Carbon and Hydrogen
   draw on the Gemini group with Neon and Flash, and the 20% reserve covers them all; an answer that lists no models
   falls back to a static map. The default chains: hard is Codex high, Neon high, agy's Opus high, Claude Opus high; spec (`[review.chains] spec`) is Neon high, agy's Opus high, Codex high, Claude Opus high, the former built-in hard chain; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
-  standard is Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet high; trivial is Flash high,
-  Neon low, Codex low, Claude Sonnet medium. Argon is in none of them, but a chain may name it
+  standard is Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet high; trivial is the light Gemini
+  model agy lists (Flash while `agy models` lists it, else Hydrogen, at its highest level), then Neon low, Codex low,
+  Claude Sonnet medium. A default step on a model `agy models` doesn't list is left out, and a model the config names
+  for agy that it doesn't list is refused when a review loads the config, before any review runs (#174); the listing
+  is kept in `<state>/agy-models.txt` for six hours, and asked again before a model it lacks is refused. Where agy
+  gives no listing, nothing is checked and trivial starts at Neon low. Argon is in none of them, but a chain may name it
   (`agy-gemini:gemini-4-argon-high:high`), and an old config's `agy-argon` still works: a configured pool of that
   name reads the shared group, and a chain step naming it over the default pools runs on `agy-gemini`.
 - An agy pool whose usage answer can't be read (the query fails, or the answer shows no buckets for the model's

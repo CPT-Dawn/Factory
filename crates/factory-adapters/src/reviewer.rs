@@ -248,6 +248,38 @@ fn agy_usage_query(auth: AgyAuth) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+/// agy's model listing, `agy models`: its answer as it printed it, or why there is none.
+pub trait AgyModels {
+    fn list(&self, auth: AgyAuth) -> Result<String, String>;
+}
+
+/// `agy models` from PATH.
+pub struct AgyModelsCli;
+
+impl AgyModels for AgyModelsCli {
+    fn list(&self, auth: AgyAuth) -> Result<String, String> {
+        let mut cmd = Command::new("agy");
+        if auth == AgyAuth::Subscription {
+            cmd.env_remove("GEMINI_API_KEY");
+        }
+        cmd.arg("models")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let output = process::run(cmd, AGY_CHECK_TIMEOUT).map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "exited {}",
+                output
+                    .status
+                    .code()
+                    .map_or("by a signal".to_owned(), |code| code.to_string())
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+}
+
 /// How agy signs in, as the factory's config names it: `subscription` or `api-key`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "kebab-case")]

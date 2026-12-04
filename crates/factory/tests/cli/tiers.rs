@@ -22,6 +22,25 @@ const GEMINI_MODELS: &str = "Models within this group: Gemini 4 Neon, Gemini 4 C
 const CLAUDE_MODELS: &str =
     "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5, GPT-OSS 120B";
 
+/// `agy models` as agy 1.5 answered on 2026-12-04: no Flash, and Hydrogen in its place (#174).
+const AGY_MODELS: &str = "Fetching available models...\n\
+gemini-4-neon-high\tGemini 4 Neon (High)\n\
+gemini-4-neon-medium\tGemini 4 Neon (Medium)\n\
+gemini-4-neon-low\tGemini 4 Neon (Low)\n\
+gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)\n\
+gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n\
+claude-opus-5-5-high\tClaude Opus 5.5 (High)\n\
+claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\n";
+
+/// agy's listing as it was before 2026-12-04, with Argon and Flash, for the tests of chains
+/// that name them.
+const WITH_ARGON_AND_FLASH: &str = "gemini-4-neon-high\tGemini 4 Neon (High)\n\
+gemini-4-neon-medium\tGemini 4 Neon (Medium)\n\
+gemini-4-neon-low\tGemini 4 Neon (Low)\n\
+gemini-4-argon-high\tGemini 4 Argon (High)\n\
+gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n\
+claude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
+
 /// review.sh's old hard chain, for the tests that follow an agy review through its pool.
 const AGY_FIRST_HARD: &str = "[review.chains]\nhard = [\"agy-gemini:gemini-4-neon-high:high\", \"agy-claude:claude-opus-5-5-high:high\", \"codex:gpt-6.2-sol:high\", \"claude:opus:high\"]\n";
 
@@ -80,6 +99,7 @@ impl Lab {
         must(fs::write(&skill, SKILL), "write the skill");
         let lab = Lab { sandbox, repo };
         lab.usage(gemini, claude);
+        lab.models(AGY_MODELS);
         lab.plan(plan);
         lab.fakes();
         lab
@@ -96,6 +116,11 @@ impl Lab {
             {"name": "Gemini Models", "description": GEMINI_MODELS, "buckets": [bucket("weekly", 0.8), bucket("5h", gemini)]},
             {"name": "Claude and GPT models", "description": CLAUDE_MODELS, "buckets": [bucket("5h", claude)]},
         ]}}}));
+    }
+
+    /// What `agy models` answers.
+    fn models(&self, listing: &str) {
+        must(fs::write(self.file("models"), listing), "write the models");
     }
 
     /// agy's usage answer, whole.
@@ -128,7 +153,8 @@ impl Lab {
         self.sandbox.fake(
             "agy",
             &format!(
-                "if [ \"$2\" = /usage ]; then cat '{usage}'; exit 0; fi\n\
+                "if [ \"$1\" = models ]; then cat '{models}'; exit 0; fi\n\
+                 if [ \"$2\" = /usage ]; then cat '{usage}'; exit 0; fi\n\
                  printf '%s' \"$2\" > \"$0.prompt\"\n\
                  model=; effort=; log=; prev=; for a in \"$@\"; do [ \"$prev\" = --model ] && model=$a; [ \"$prev\" = --effort ] && effort=$a; [ \"$prev\" = --log-file ] && log=$a; prev=$a; done\n\
                  echo \"agy $model${{effort:+ --effort $effort}}\" >> '{runs}'\n\
@@ -142,6 +168,7 @@ impl Lab {
                  *) exit 9;;\n\
                  esac",
                 usage = self.file("usage.json").display(),
+                models = self.file("models").display(),
             ),
         );
         let limit = json!({"type": "turn.failed", "error": {"message": "You have hit your usage limit. Upgrade or try again at 11:59 PM."}});
@@ -613,7 +640,7 @@ fn a_quota_hit_tries_the_chains_next_model_in_the_same_pool_before_cooling_the_p
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
         lab.who(),
-        ["agy gemini-3.8-flash-high", "agy gemini-4-neon-low"]
+        ["agy gemini-4-hydrogen-high", "agy gemini-4-neon-low"]
     );
     let shown: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(shown["cooled"], json!([]), "{shown}");
@@ -629,7 +656,7 @@ fn the_pools_last_model_hitting_its_quota_cools_the_pool() {
     assert_eq!(
         lab.who(),
         [
-            "agy gemini-3.8-flash-high",
+            "agy gemini-4-hydrogen-high",
             "agy gemini-4-neon-low",
             "codex"
         ]
@@ -739,18 +766,87 @@ fn codex_runs_without_web_search_or_sub_agents() {
 }
 
 #[test]
-fn a_5_line_diff_is_trivial_flash_high() {
+fn a_5_line_diff_is_trivial_and_leads_with_the_light_gemini_agy_lists() {
     let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
 
     let out = lab.review(&["base", "t6-r1"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who(), ["agy gemini-3.8-flash-high"]);
+    assert_eq!(lab.runs(), ["agy gemini-4-hydrogen-high --effort high"]);
+}
+
+#[test]
+fn a_chain_model_agy_doesnt_list_fails_at_config_load_before_any_review() {
+    let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
+    lab.configure(
+        "[review.chains]\ntrivial = [\"agy-gemini:gemini-3.8-flash-high\", \"codex::low\"]\n",
+    );
+
+    let out = lab.review(&["base", "t174-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr.contains(
+            "review.chains.trivial: agy lists no model \"gemini-3.8-flash-high\"; name one `agy models` lists"
+        ),
+        "{out:?}"
+    );
+    assert!(lab.runs().is_empty(), "no reviewer ran: {:?}", lab.runs());
+}
+
+#[test]
+fn a_backend_model_agy_doesnt_list_fails_at_config_load() {
+    let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
+    lab.configure("[[review.backend]]\ncli = \"agy\"\nmodel = \"gemini-3.8-flash\"\n");
+
+    let out = lab.review(&["base", "t174-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("backend agy: agy lists no model \"gemini-3.8-flash\""),
+        "{out:?}"
+    );
+    assert!(lab.runs().is_empty(), "no reviewer ran: {:?}", lab.runs());
+}
+
+#[test]
+fn a_kept_listing_without_a_configured_model_is_asked_again_before_refusing() {
+    let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
+    let kept = lab.file("state/factory/agy-models.txt");
+    must(
+        fs::create_dir_all(kept.parent().unwrap()),
+        "create the state dir",
+    );
+    must(
+        fs::write(&kept, "gemini-4-neon-high\tGemini 4 Neon (High)\n"),
+        "keep a listing",
+    );
+    lab.configure("[review.chains]\ntrivial = [\"agy-gemini:gemini-4-hydrogen-low:low\"]\n");
+
+    let out = lab.review(&["base", "t174-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-hydrogen-low"]);
+}
+
+#[test]
+fn without_agys_listing_the_trivial_chain_starts_past_the_light_model() {
+    let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
+    lab.models("");
+
+    let out = lab.review(&["base", "t174-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-low"]);
 }
 
 #[test]
 fn the_trivial_chain_gives_flash_no_effort_as_agy_refuses_one() {
     let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
+    lab.models(&format!(
+        "{AGY_MODELS}gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n"
+    ));
 
     let out = lab.review(&["base", "t148-r1"]);
 
@@ -763,6 +859,7 @@ fn the_trivial_chain_gives_flash_no_effort_as_agy_refuses_one() {
 #[test]
 fn a_chain_entry_giving_flash_an_effort_runs_it_without_one() {
     let lab = Lab::new("tiny", 0.9, 1.0, &["quota", "ok"]);
+    lab.models(WITH_ARGON_AND_FLASH);
     lab.configure(
         "[review.chains]\ntrivial = [\"agy-gemini:gemini-3.8-flash-high:high\", \"agy-gemini:gemini-4-neon-medium:medium\"]\n",
     );
@@ -914,7 +1011,7 @@ fn standard_runs_codex_medium_neon_medium_agys_opus_high_agys_sonnet_high_then_c
 }
 
 #[test]
-fn trivial_runs_flash_high_neon_low_codex_low_then_claude_sonnet_medium() {
+fn trivial_runs_the_light_gemini_neon_low_codex_low_then_claude_sonnet_medium() {
     let lab = Lab::new("docs", 0.9, 1.0, &["quota", "quota", "limit", "ok"]);
 
     let out = lab.review(&["base", "t12c-r1"]);
@@ -923,7 +1020,7 @@ fn trivial_runs_flash_high_neon_low_codex_low_then_claude_sonnet_medium() {
     assert_eq!(
         lab.who(),
         [
-            "agy gemini-3.8-flash-high",
+            "agy gemini-4-hydrogen-high",
             "agy gemini-4-neon-low",
             "codex",
             "claude"
@@ -943,6 +1040,7 @@ fn trivial_runs_flash_high_neon_low_codex_low_then_claude_sonnet_medium() {
 #[test]
 fn a_chain_naming_agy_argon_runs_argon_on_the_gemini_pool() {
     let lab = Lab::new("code", 0.9, 1.0, &["ok"]);
+    lab.models(WITH_ARGON_AND_FLASH);
     lab.configure(
         "[review.chains]\nhard = [\"agy-argon:gemini-4-argon-high:high\", \"codex:gpt-6.2-sol:high\"]\n",
     );
@@ -958,8 +1056,10 @@ fn a_chain_naming_agy_argon_runs_argon_on_the_gemini_pool() {
 fn a_configured_agy_argon_pool_draws_on_the_shared_gemini_quota() {
     let config = "[[review.backend]]\ncli = \"agy\"\nname = \"agy-argon\"\nmodel = \"gemini-4-argon-high\"\n\n[[review.backend]]\ncli = \"codex\"\n";
     let left = Lab::new("code", 0.9, 1.0, &["ok"]);
+    left.models(WITH_ARGON_AND_FLASH);
     left.configure(config);
     let empty = Lab::new("code", 0.0, 1.0, &["ok"]);
+    empty.models(WITH_ARGON_AND_FLASH);
     empty.configure(config);
 
     let reviewed = left.review(&["--tier", "hard", "base", "t14-r1"]);
@@ -986,6 +1086,7 @@ fn standard_and_trivial_skip_an_argon_step_under_the_20_percent_reserve_and_hard
         ("code", "hard", "agy gemini-4-argon-high"),
     ] {
         let lab = Lab::new(change, 0.15, 1.0, &["ok"]);
+        lab.models(WITH_ARGON_AND_FLASH);
         lab.configure(chains);
         let mut args = vec!["base", "t15-r1", "--json"];
         if tier == "hard" {
