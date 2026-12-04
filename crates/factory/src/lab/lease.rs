@@ -148,7 +148,8 @@ pub fn take(
                     slot,
                     &env,
                     &ctx.cfg,
-                    granted.ci_booked_mb,
+                    // A grant resumed after a daemon restart kept no booking: CI's now.
+                    granted.ci_booked_mb.or_else(super::host::ci_booked_mb),
                     warn,
                 )?)
             } else if stack::running(&info.project_id) {

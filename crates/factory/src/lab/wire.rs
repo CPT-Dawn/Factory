@@ -420,8 +420,9 @@ pub struct Granted {
     pub schema: Option<SlotSchema>,
     /// The CI booking, in MB, the grant counted the host's memory with: the stack it grants
     /// starts against it, so a CI job queued after the grant can't take its room back (#176).
-    /// None when the grant didn't read the memory, the CI wasn't known, or the daemon is older:
-    /// then the CI slice's whole headroom counts.
+    /// None when the grant didn't read the memory, the CI wasn't known, the grant was resumed
+    /// after a restart, or the daemon is older: then the stack start counts CI's booking now,
+    /// and the CI slice's whole headroom when that isn't known either.
     #[serde(default)]
     pub ci_booked_mb: Option<i64>,
 }
