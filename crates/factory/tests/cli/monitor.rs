@@ -104,7 +104,7 @@ pub(crate) fn append(path: &Path, lines: &[String]) {
     }
 }
 
-fn configure(sandbox: &Sandbox, toml: &str) {
+pub(crate) fn configure(sandbox: &Sandbox, toml: &str) {
     let dir = sandbox.path("config/factory");
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join("config.toml"), toml).unwrap();

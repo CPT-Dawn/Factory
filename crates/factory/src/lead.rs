@@ -22,8 +22,9 @@ use crate::notify;
 use crate::output::{Done, Failure, LINE_LIMIT};
 use crate::paths::Paths;
 use crate::protocol::{
-    LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LeadList, LeadParams, LeadReport, NotifyOn, Refusal,
-    SpawnParams, SpawnResult, SpecLead, WAIT_LEAD, WaitLeadParams, WaitLeadResult,
+    LEAD_COMPACT, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LeadCompactParams, LeadCompacted, LeadList,
+    LeadParams, LeadReport, NotifyOn, Refusal, SpawnParams, SpawnResult, SpecLead, WAIT_LEAD,
+    WaitLeadParams, WaitLeadResult,
 };
 use crate::whole;
 
@@ -268,6 +269,26 @@ pub fn status(lead: &str) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let report: LeadReport = client::call(&paths, LEAD_STATUS, &params)?;
     Ok(shown(&report, Exit::Ok))
+}
+
+/// `factory lead compact`: the daemon compacts the lead as the steward does, and this waits up
+/// to `timeout` for it to be told to continue.
+pub fn compact(lead: &str, timeout: Duration) -> Result<Done, Failure> {
+    let params = LeadCompactParams {
+        lead: lead_name(lead).map_err(|e| Failure::usage(e.to_string()))?,
+        timeout_secs: timeout.as_secs(),
+    };
+    let paths = Paths::from_env()?;
+    let compacted: LeadCompacted = client::wait(&paths, LEAD_COMPACT, &params, timeout)?;
+    let line = if compacted.paused {
+        format!("{} paused, compacted and told to continue", compacted.lead)
+    } else {
+        format!("{} compacted and told to continue", compacted.lead)
+    };
+    Ok(Done::new(
+        line,
+        serde_json::to_value(&compacted).unwrap_or(Value::Null),
+    ))
 }
 
 pub fn wait(lead: &str, timeout: Duration) -> Result<Done, Failure> {
