@@ -187,13 +187,13 @@ fn the_lab_says_what_a_lead_may_use_once_the_daemon_counts_the_room() {
     assert_eq!(rows(&status)[1], "lab: idle, 16.0 GB free for a lead");
 
     // 2026-12-02: a kvm job queued with the kvm runners' floor out of reach.
-    status.lab.room = Some(room.with_kvm(9728, 1));
+    status.lab.room = Some(room.with_kvm(Some(9728), 1));
     status.lab.slots = vec![slot(0, Some(1), None)];
     assert_eq!(
         rows(&status)[1],
         "lab: 0 leased, 0 free, 0 queued, 6.5 GB free for a lead"
     );
-    status.lab.room = Some(room.with_kvm(20 * 1024, 1));
+    status.lab.room = Some(room.with_kvm(Some(20 * 1024), 1));
     assert_eq!(
         rows(&status)[1],
         "lab: 0 leased, 0 free, 0 queued, -4.0 GB free for a lead"

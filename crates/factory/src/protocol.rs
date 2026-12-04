@@ -162,10 +162,10 @@ pub struct StatusParams {
     /// The config's say on Codex: its hold mark, and how long its app-server may take.
     #[serde(default)]
     pub codex: CodexParams,
-    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB: the config's
-    /// own default for a caller that sends none.
-    #[serde(default = "kvm_floor_default")]
-    pub kvm_floor_mb: i64,
+    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB; none when the
+    /// config names none or the caller sends none, which keeps the default (`Room::with_kvm`).
+    #[serde(default)]
+    pub kvm_floor_mb: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -191,10 +191,10 @@ pub struct BarParams {
     /// The config's mark for holding a quota group of agy's, in percent of either window.
     #[serde(default = "agy_hold_at_default")]
     pub agy_hold_at: f64,
-    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB: the config's
-    /// own default for a caller that sends none.
-    #[serde(default = "kvm_floor_default")]
-    pub kvm_floor_mb: i64,
+    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB; none when the
+    /// config names none or the caller sends none, which keeps the default (`Room::with_kvm`).
+    #[serde(default)]
+    pub kvm_floor_mb: Option<i64>,
 }
 
 fn hold_at_default() -> f64 {
@@ -203,10 +203,6 @@ fn hold_at_default() -> f64 {
 
 fn agy_hold_at_default() -> f64 {
     factory_core::quota::AGY_HOLD_AT_PERCENT
-}
-
-fn kvm_floor_default() -> i64 {
-    factory_core::lab::room::DEFAULT_KVM_FLOOR_MB
 }
 
 /// What the config says of Codex (`[codex]`): the daemon holds the quota, the config holds the

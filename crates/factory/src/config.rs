@@ -130,7 +130,6 @@ use std::time::Duration;
 
 use factory_adapters::reviewer::AgyAuth;
 use factory_core::hook::{Template, Templates};
-use factory_core::lab::room::DEFAULT_KVM_FLOOR_MB;
 use factory_core::quota::WhenBusy;
 use factory_core::steward::Policy;
 use factory_core::tier::Tier;
@@ -323,15 +322,16 @@ struct CiSection {
 
 /// The host memory, in MB, the owner's kvm runners need free before they take a job
 /// (`[ci] kvm_floor_mb`): the room for a lead keeps it while a kvm job waits or runs (#166).
-/// [`DEFAULT_KVM_FLOOR_MB`] without the file or the key; 0 keeps none.
-pub fn kvm_floor_mb(paths: &Paths) -> Result<i64, Failure> {
+/// None without the file or the key, which keeps the kvm runners' default
+/// ([`factory_core::lab::room::Room::with_kvm`]); 0 keeps none.
+pub fn kvm_floor_mb(paths: &Paths) -> Result<Option<i64>, Failure> {
     let (path, file) = load_config(paths)?;
     match file.ci.kvm_floor_mb {
         Some(mb) if mb < 0 => Err(Failure::precondition(format!(
             "{}: ci.kvm_floor_mb: {mb} is below 0; fix the config",
             path.display()
         ))),
-        mb => Ok(mb.unwrap_or(DEFAULT_KVM_FLOOR_MB)),
+        mb => Ok(mb),
     }
 }
 
