@@ -77,10 +77,12 @@ pub async fn gather(
         .map(|room| room.with_kvm(params.kvm_floor_mb, ci.kvm_jobs()));
     // Both looks wait at once, so their patience together stays under the client's.
     let (codex, agy) = tokio::join!(quotas.codex(&params.codex), quotas.agy(AGY_GLANCE));
+    let (review, review_queue) = router.snapshot(&params.backends, now, &codex);
     Ok(Status {
         now: now.unix_millis(),
         lab,
-        review: router.snapshot(&params.backends, now, &codex),
+        review,
+        review_queue,
         claude: quotas.claude(params.claude_hold_at),
         codex,
         agy,

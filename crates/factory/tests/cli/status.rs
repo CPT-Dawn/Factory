@@ -92,7 +92,16 @@ fn json_gives_every_field_of_every_section() {
     assert_eq!(
         keys(&shown),
         [
-            "agy", "ci", "claude", "codex", "lab", "leads", "now", "review", "waits"
+            "agy",
+            "ci",
+            "claude",
+            "codex",
+            "lab",
+            "leads",
+            "now",
+            "review",
+            "review_queue",
+            "waits"
         ]
     );
     assert_eq!(keys(&shown["agy"]), ["error", "groups", "guard", "seen"]);

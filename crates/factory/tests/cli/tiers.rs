@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::router::connections_taken;
 use crate::support::{Run, Sandbox, finish, spawn, world};
 
 /// The report every fake reviewer writes: review.sh's test report, which has the FINDINGS and
@@ -1107,20 +1106,21 @@ fn with_every_pool_full_a_review_still_queues_past_its_wait() {
     assert!(world::poll_until(|| lab.runs().len() == 1), "t1 started");
     let claude = review("t2-r1");
     assert!(world::poll_until(|| lab.runs().len() == 2), "t2 started");
-    let pid: u32 = fs::read_to_string(lab.file("run/factory/daemon.pid"))
-        .unwrap_or_default()
-        .trim()
-        .parse()
-        .unwrap_or(0);
-    let socket = lab.file("run/factory/factory.sock");
 
     let queued = review("t3-r1");
-    // t1 and t2 hold their slots; once the daemon holds a third connection, t3 has asked.
-    let asked = world::poll_until(|| connections_taken(pid, &socket) == 3);
+    // t1 and t2 hold their slots: factory status shows t3 waiting for one.
+    let mut shown = serde_json::Value::Null;
+    let waiting = world::poll_until(|| {
+        shown = serde_json::from_str(&lab.sandbox.factory(&["status", "--json"]).stdout)
+            .unwrap_or_default();
+        shown["review_queue"][0]["label"] == "t3-r1"
+    });
     let ran = lab.runs();
     fs::write(lab.file("release"), "").unwrap();
 
-    assert!(asked, "t3 never asked for a slot");
+    assert!(waiting, "t3 never showed as waiting for a slot: {shown}");
+    assert_eq!(shown["review_queue"][0]["tier"], "hard", "{shown}");
+    assert!(shown["review_queue"][0]["since"].is_i64(), "{shown}");
     assert_eq!(
         ran.len(),
         2,

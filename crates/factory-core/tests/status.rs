@@ -5,8 +5,8 @@ use factory_core::fleet::Ci;
 use factory_core::lab::memory::Memory;
 use factory_core::lab::room::Room;
 use factory_core::status::{
-    Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Lab, Lead, Leads, Lease, Queued, QuotaState,
-    ROWS, Reservation, Slot, Status, Subagent, Wait, screen,
+    Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Lab, Lead, Leads, Lease, Queued,
+    QueuedReview, QuotaState, ROWS, Reservation, Slot, Status, Subagent, Wait, screen,
 };
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{GroupWindow, QuotaGroup, UsageReading, WindowKind, WindowState};
@@ -21,6 +21,7 @@ fn idle() -> Status {
         now: now() * 1000,
         lab: Lab::default(),
         review: Vec::new(),
+        review_queue: Vec::new(),
         claude: Claude::default(),
         codex: Codex::default(),
         agy: Agy::default(),
@@ -358,6 +359,26 @@ fn a_backend_names_the_tiers_of_the_reviews_running_on_it() {
             "  codex   available, 2/2 running (hard, spec)",
             "  agy     available, 1/2 running (spec)",
             "  claude  available, 0/2 running",
+        ]
+    );
+}
+
+#[test]
+fn the_review_header_counts_the_reviews_queued_for_a_slot() {
+    let mut status = idle();
+    status.review = vec![backend("agy", QuotaState::Available, None, 1, 1)];
+    status.review_queue = vec![QueuedReview {
+        label: Some("t3-r1".to_owned()),
+        repo: Some("acme/shop".to_owned()),
+        tier: Some("hard".to_owned()),
+        since: 0,
+    }];
+
+    assert_eq!(
+        &rows(&status)[2..4],
+        [
+            "review quota, 1 queued for a slot",
+            "  agy  available, 1/1 running",
         ]
     );
 }
