@@ -1457,11 +1457,24 @@ pub(super) fn ask(
     client: u32,
     until: &str,
 ) -> (UnixStream, serde_json::Value) {
+    let project = serde_json::json!({"name": "solo", "max_slots": 1, "stride": 10, "cap": 1, "ports": [], "stack": null});
+    ask_for(sandbox, worktree, owner, client, &project, until)
+}
+
+/// [`ask`] for `project`, as the request names it.
+fn ask_for(
+    sandbox: &Sandbox,
+    worktree: &Path,
+    owner: u32,
+    client: u32,
+    project: &serde_json::Value,
+    until: &str,
+) -> (UnixStream, serde_json::Value) {
     let params = serde_json::json!({
         "worktree": worktree,
         "owner": {"pid": owner, "start": started(owner), "label": format!("sleep:{owner}"), "found": true},
         "lease": null,
-        "project": {"name": "solo", "max_slots": 1, "stride": 10, "cap": 1, "ports": [], "stack": null},
+        "project": project,
         "wait_sec": 30,
         "client": {"pid": client, "start": started(client)},
     });
@@ -1741,6 +1754,52 @@ fn a_grant_lost_in_a_restart_goes_to_its_caller_when_it_asks_again() {
         solo_leases(&sandbox, &wt),
         vec![held["result"]["lease"]["id"].as_i64().unwrap_or_default()]
     );
+}
+
+#[test]
+fn a_stack_grant_lost_in_a_restart_keeps_the_ci_booking_it_was_granted_with() {
+    let (sandbox, world) = lab();
+    // The watched CI is idle: the grant books none of the CI slice's headroom (#176).
+    ci_slice(&sandbox, 100_000_000, 0);
+    let config = sandbox.path("config/factory");
+    fs::create_dir_all(&config).expect("make the config folder");
+    fs::write(
+        config.join("config.toml"),
+        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
+    )
+    .expect("write the config");
+    let github = crate::support::github::FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    assert!(
+        crate::support::world::poll_until(|| {
+            let out = sandbox.factory(&["status", "--json"]);
+            serde_json::from_str::<serde_json::Value>(&out.stdout)
+                .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
+        }),
+        "the watcher never read acme/shop"
+    );
+    let wt = world.worktree("demo-a");
+    let (a, mut caller) = (Agent::start(), Agent::start());
+    let stack = serde_json::json!({"name": "solo", "max_slots": 1, "stride": 10, "cap": 1, "ports": [], "stack": null, "stack_need_mb": 0});
+    let (lost, held) = ask_for(&sandbox, &wt, a.pid(), caller.pid(), &stack, "result");
+    assert_eq!(held["result"]["ci_booked_mb"], 0, "{held}");
+
+    // The daemon restarts before it hears that the grant arrived, and CI is no longer known:
+    // what it books now would be the CI slice's whole headroom.
+    stop_daemon(&sandbox);
+    drop(lost);
+    fs::remove_file(config.join("config.toml")).expect("forget the CI");
+    assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
+    let (mut again, regranted) = ask_for(&sandbox, &wt, a.pid(), caller.pid(), &stack, "result");
+    assert_eq!(received(&mut again)["result"], true);
+    drop(again);
+    caller.exit();
+
+    assert_eq!(
+        regranted["result"]["lease"], held["result"]["lease"],
+        "{regranted}"
+    );
+    assert_eq!(regranted["result"]["ci_booked_mb"], 0, "{regranted}");
 }
 
 #[test]
