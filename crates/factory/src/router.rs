@@ -207,6 +207,11 @@ impl Router {
                             continue;
                         }
                         let name = wanted[index].name.to_owned();
+                        // Granted under the same lock it leaves the queue in: status never shows
+                        // it running and waiting at once.
+                        if let Some(place) = &place {
+                            state.queue.retain(|(id, _)| *id != place.id);
+                        }
                         *state.running.entry(name.clone()).or_default() += 1;
                         if let Some(tier) = &params.tier {
                             state
@@ -259,16 +264,8 @@ impl Router {
         }
     }
 
-    /// The reviews waiting for a slot, oldest first.
-    pub fn queue(&self) -> Vec<status::QueuedReview> {
-        lock(&self.state)
-            .queue
-            .iter()
-            .map(|(_, review)| review.clone())
-            .collect()
-    }
-
     /// Each of `backends` with its quota as it stands at `now` and the reviews running on it,
+    /// and the reviews waiting for a slot, oldest first,
     /// from memory alone.
     /// A backend that runs on Codex shows as cooling, with why, while `codex` holds it.
     pub fn snapshot(
@@ -276,10 +273,10 @@ impl Router {
         backends: &[BackendSlots],
         now: Timestamp,
         codex: &status::Codex,
-    ) -> Vec<status::Backend> {
+    ) -> (Vec<status::Backend>, Vec<status::QueuedReview>) {
         let hold = Hold::of(codex);
         let state = lock(&self.state);
-        backends
+        let review = backends
             .iter()
             .map(|backend| {
                 let stored = state
@@ -326,7 +323,15 @@ impl Router {
                     .to_owned(),
                 }
             })
-            .collect()
+            .collect();
+        // Under the same lock as the running counts: a review shows running or waiting, never
+        // both.
+        let queue = state
+            .queue
+            .iter()
+            .map(|(_, review)| review.clone())
+            .collect();
+        (review, queue)
     }
 
     /// Frees the slot `held` names, if any, and wakes the reviews waiting for one.
