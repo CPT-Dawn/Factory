@@ -7,8 +7,8 @@
 //! closes, so a review that dies frees its slot. Each slot is kept in the database too, with the
 //! review's process: a daemon that stops leaves it there, and the next one holds it for that
 //! process until it exits (#197). So is each review's place in the queue, with when it first
-//! asked: a review that waits as the daemon stops asks the next one for its place, and its
-//! step-over runs on from that first ask (#189).
+//! asked and its process: a review that waits as the daemon stops asks the next one again, which
+//! finds its place by its process, and its step-over runs on from that first ask (#189).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,7 +22,7 @@ use factory_core::status::{self, ClaudeState, QuotaState};
 use factory_core::timestamp::Timestamp;
 use factory_core::wait;
 use serde_json::Value;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::Notify;
 
 use crate::clock;
 use crate::lab::host;
@@ -89,22 +89,25 @@ struct State {
     slots: HashMap<i64, Running>,
     /// The reviews waiting for a slot, by their place in the database, oldest first (#189):
     /// those an earlier daemon kept too, until they ask for their place again or exit.
-    queue: Vec<(i64, status::QueuedReview)>,
+    queue: Vec<(i64, status::QueuedReview, Option<Process>)>,
 }
 
 /// A review's place in [`State::queue`], given up when its acquire ends, however it ends: a
 /// review whose connection closed while it waited is dropped with it. A stopping daemon gives
-/// it up in memory only: the database keeps it for the review to ask the next daemon for.
+/// it up in memory only: the database keeps it for the review to ask the next daemon for. So
+/// does a grant, until its answer is sent ([`Router::answered`]).
 struct Place<'a> {
     router: &'a Router,
     id: i64,
+    /// It went with a grant, whose slot gives it up.
+    granted: bool,
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         let mut state = lock(&self.router.state);
-        state.queue.retain(|(id, _)| *id != self.id);
-        if !self.router.stopping.load(Ordering::SeqCst) {
+        state.queue.retain(|(id, _, _)| *id != self.id);
+        if !self.granted && !self.router.stopping.load(Ordering::SeqCst) {
             self.router.unqueue(self.id);
         }
     }
@@ -130,10 +133,12 @@ impl State {
     }
 }
 
-/// The review slot a connection holds, by its number in the database.
+/// The review slot a connection holds, by its number in the database, and the place in the
+/// queue it was granted from, kept until the grant's answer is sent.
 #[derive(Debug)]
 pub struct Held {
     slot: i64,
+    place: Option<i64>,
 }
 
 impl Router {
@@ -176,7 +181,7 @@ impl Router {
         for QueuedRow { id, queued, review } in store.review_queue().map_err(unreadable)? {
             match review.filter(|review| !host::gone(review.pid, &review.start)) {
                 Some(review) => {
-                    queue.push((id, queued));
+                    queue.push((id, queued, Some(review.clone())));
                     waiting.push((id, review));
                 }
                 None => store.unqueue_review(id).map_err(unreadable)?,
@@ -210,7 +215,7 @@ impl Router {
     /// Takes the review at place `id` out of the queue, in memory and in the database: its
     /// process exited without asking for it again.
     fn leave_queue(&self, id: i64) {
-        lock(&self.state).queue.retain(|(place, _)| *place != id);
+        lock(&self.state).queue.retain(|(place, _, _)| *place != id);
         self.unqueue(id);
     }
 
@@ -265,22 +270,25 @@ impl Router {
         params: Value,
         review: Option<&Process>,
         held: &mut Option<Held>,
-        tell: oneshot::Sender<i64>,
     ) -> Outcome {
         self.release(held);
         let params: AcquireParams = match serde_json::from_value(params) {
             Ok(params) => params,
             Err(e) => return refuse(Exit::Usage, format!("bad acquire params: {e}; {MISMATCH}")),
         };
-        let mut tell = Some(tell);
-        // A review that waited under an earlier daemon asks for its place again, and waits on
-        // from when it first asked; a place no longer kept is asked for afresh.
-        let resumed = params.place.and_then(|id| {
+        // A process that asks for a slot holds none: one it was granted under an earlier
+        // daemon, which went before it could answer, is given back first.
+        if let Some(review) = review {
+            self.give_back_held_by(review);
+        }
+        // A review that waited under an earlier daemon asks again: its place, found by its
+        // process, has it wait on from when it first asked.
+        let resumed = review.and_then(|review| {
             lock(&self.state)
                 .queue
                 .iter()
-                .find(|(place, _)| *place == id)
-                .map(|(_, queued)| (id, queued.since))
+                .find(|(_, _, waiter)| waiter.as_ref() == Some(review))
+                .map(|(id, queued, _)| (*id, queued.since))
         });
         // An agy pool that queues holds the review only for its step-over, from its first ask:
         // then a later pool with room takes it.
@@ -308,11 +316,10 @@ impl Router {
         let has_codex = wanted.iter().any(|backend| backend.codex);
         // Taken the first time the review has to wait, so `factory status` shows it waiting; a
         // resumed review has it already.
-        let mut place: Option<Place<'_>> = resumed.map(|(id, _)| {
-            if let Some(tell) = tell.take() {
-                let _ = tell.send(id);
-            }
-            Place { router: self, id }
+        let mut place: Option<Place<'_>> = resumed.map(|(id, _)| Place {
+            router: self,
+            id,
+            granted: false,
         });
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
@@ -359,8 +366,9 @@ impl Router {
                         let name = wanted[index].name.to_owned();
                         // Granted under the same lock it leaves the queue in: status never shows
                         // it running and waiting at once.
-                        if let Some(place) = &place {
-                            state.queue.retain(|(id, _)| *id != place.id);
+                        if let Some(place) = &mut place {
+                            state.queue.retain(|(id, _, _)| *id != place.id);
+                            place.granted = true;
                         }
                         let tier = params.tier.as_deref();
                         let slot = match lock(&self.store).take_review_slot(&name, tier, review) {
@@ -388,7 +396,10 @@ impl Router {
                                 review: review.cloned(),
                             },
                         );
-                        *held = Some(Held { slot });
+                        *held = Some(Held {
+                            slot,
+                            place: place.as_ref().map(|place| place.id),
+                        });
                         let result = AcquireResult { backend: name };
                         return Outcome::Result(
                             serde_json::to_value(result).unwrap_or(Value::Null),
@@ -420,13 +431,13 @@ impl Router {
                         );
                     }
                 };
-                state.queue.push((id, queued));
+                state.queue.push((id, queued, review.cloned()));
                 drop(state);
-                place = Some(Place { router: self, id });
-                // The review asks the next daemon for it, should this one stop.
-                if let Some(tell) = tell.take() {
-                    let _ = tell.send(id);
-                }
+                place = Some(Place {
+                    router: self,
+                    id,
+                    granted: false,
+                });
             }
             match next_reset {
                 Some(reset) => {
@@ -511,7 +522,7 @@ impl Router {
         let queue = state
             .queue
             .iter()
-            .map(|(_, review)| review.clone())
+            .map(|(_, review, _)| review.clone())
             .collect();
         (review, queue)
     }
@@ -519,9 +530,42 @@ impl Router {
     /// Frees the slot `held` names, if any, and wakes the reviews waiting for one. A slot the
     /// database can't let go of stays held, in memory as on disk, until its review exits.
     pub fn release(self: &Arc<Self>, held: &mut Option<Held>) {
-        let Some(Held { slot: id }) = held.take() else {
+        let Some(Held { slot, place }) = held.take() else {
             return;
         };
+        // The place a grant came from goes with its slot, unless the daemon stops before its
+        // answer: the review asks the next daemon again, and waits on from its first ask.
+        if let Some(place) = place
+            && !self.stopping.load(Ordering::SeqCst)
+        {
+            self.unqueue(place);
+        }
+        self.give_back(slot);
+    }
+
+    /// The grant `held` names was answered: the place in the queue it came from is given up.
+    pub fn answered(&self, held: &mut Option<Held>) {
+        if let Some(place) = held.as_mut().and_then(|held| held.place.take()) {
+            self.unqueue(place);
+        }
+    }
+
+    /// Gives back every slot `review`, a review's process, holds.
+    fn give_back_held_by(self: &Arc<Self>, review: &Process) {
+        let held: Vec<i64> = lock(&self.state)
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.review.as_ref() == Some(review))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in held {
+            self.give_back(id);
+        }
+    }
+
+    /// Gives slot `id` back, and wakes the reviews waiting for one. A slot the database can't
+    /// let go of stays held, in memory as on disk, until its review exits.
+    fn give_back(self: &Arc<Self>, id: i64) {
         let mut state = lock(&self.state);
         let Some(slot) = state.slots.get(&id) else {
             return;

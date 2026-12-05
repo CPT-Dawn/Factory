@@ -670,54 +670,57 @@ fn review_queue(sandbox: &Sandbox) -> Vec<Value> {
 
 #[test]
 fn a_review_queued_when_the_daemon_stops_waits_on_under_the_next_from_its_first_ask() {
-    let sandbox = Sandbox::new();
-    let repo = sandbox.repo();
-    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
-    let gate = gate(&sandbox);
-    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
-    let review = |label: &str| {
-        let mut cmd = sandbox.factory_command(&["review", "--standalone", "main", label, "--json"]);
-        cmd.current_dir(&repo);
-        support::spawn(cmd)
-    };
-    let first = review("t1");
-    assert!(
-        world::poll_until(|| codex_log(&sandbox).len() == 1),
-        "codex never started"
-    );
-    let second = review("t2");
-    let mut queued = Vec::new();
-    assert!(
-        world::poll_until(|| {
-            queued = review_queue(&sandbox);
-            queued.len() == 1
-        }),
-        "t2 never queued"
-    );
+    // As systemd stops the daemon for a restart or an upgrade, and as a crash would.
+    for signal in [Signal::TERM, Signal::KILL] {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo();
+        configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
+        let gate = gate(&sandbox);
+        sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+        let review = |label: &str| {
+            let mut cmd =
+                sandbox.factory_command(&["review", "--standalone", "main", label, "--json"]);
+            cmd.current_dir(&repo);
+            support::spawn(cmd)
+        };
+        let first = review("t1");
+        assert!(
+            world::poll_until(|| codex_log(&sandbox).len() == 1),
+            "codex never started"
+        );
+        let second = review("t2");
+        let mut queued = Vec::new();
+        assert!(
+            world::poll_until(|| {
+                queued = review_queue(&sandbox);
+                queued.len() == 1
+            }),
+            "t2 never queued"
+        );
 
-    // As systemd stops it for a restart or an upgrade.
-    stop_daemon(&sandbox, Signal::TERM);
+        stop_daemon(&sandbox, signal);
 
-    assert!(
-        world::poll_until(|| review_queue(&sandbox) == queued),
-        "t2 no longer waits from when it first asked: {:?} then {:?}",
-        queued,
-        review_queue(&sandbox)
-    );
-    open(&gate);
-    assert!(
-        world::poll_until(|| codex_log(&sandbox).len() == 3),
-        "t2 never got codex: {:?}",
-        codex_log(&sandbox)
-    );
-    open(&gate);
-    let (first, second) = (support::finish(first), support::finish(second));
-    for run in [&first, &second] {
-        assert_eq!(run.code, 0, "{run:?}");
-        let shown: Value = serde_json::from_str(&run.stdout).unwrap();
-        assert_eq!(shown["backend"], "codex", "{shown}");
+        assert!(
+            world::poll_until(|| review_queue(&sandbox) == queued),
+            "t2 no longer waits from when it first asked: {:?} then {:?}",
+            queued,
+            review_queue(&sandbox)
+        );
+        open(&gate);
+        assert!(
+            world::poll_until(|| codex_log(&sandbox).len() == 3),
+            "t2 never got codex: {:?}",
+            codex_log(&sandbox)
+        );
+        open(&gate);
+        let (first, second) = (support::finish(first), support::finish(second));
+        for run in [&first, &second] {
+            assert_eq!(run.code, 0, "{signal:?}: {run:?}");
+            let shown: Value = serde_json::from_str(&run.stdout).unwrap();
+            assert_eq!(shown["backend"], "codex", "{shown}");
+        }
+        assert_eq!(codex_log(&sandbox), ["start", "end", "start", "end"]);
     }
-    assert_eq!(codex_log(&sandbox), ["start", "end", "start", "end"]);
 }
 
 /// A fake `claude` body that fails as `claude -p` does at its limit: the message as the

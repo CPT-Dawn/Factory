@@ -315,10 +315,6 @@ pub struct AcquireParams {
     /// The config's say on Codex, which holds the backends that run on it.
     #[serde(default)]
     pub codex: CodexParams,
-    /// The place in the queue an earlier daemon gave this review, which it asks for again once
-    /// that daemon went away: it waits on from when it first asked (#189).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub place: Option<i64>,
 }
 
 /// A review by the repo it runs in and its label.
