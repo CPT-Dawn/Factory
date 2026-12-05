@@ -11,7 +11,7 @@
 //! The context table keeps each session's latest context, and whether its lead was asked or
 //! told, so a restart asks and tells nobody twice.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -73,6 +73,9 @@ pub struct Steward<H: HerdrApi = Herdr> {
     /// send, and a compaction by hand holds it while it claims the lead, so no notice reaches a
     /// lead once a pause by hand has begun (#185).
     gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The leads `factory lead compact` has asked to compact, from when the steward takes the
+    /// request until the compaction ends: what `factory monitor status` shows as `by_hand`.
+    by_hand: Mutex<HashSet<String>>,
     /// Where the running task hears a compaction ended; none while it is off.
     compacted: Mutex<Option<mpsc::UnboundedSender<Compacted>>>,
 }
@@ -88,6 +91,7 @@ impl<H: HerdrApi> Steward<H> {
             table: Mutex::new(Vec::new()),
             claims: Arc::new(Mutex::new(HashMap::new())),
             gates: Mutex::new(HashMap::new()),
+            by_hand: Mutex::new(HashSet::new()),
             compacted: Mutex::new(None),
         })
     }
@@ -246,6 +250,16 @@ impl<H: HerdrApi> Steward<H> {
 
     /// Starts compacting `name` by hand, unless it waits, is blocked or is compacted already.
     async fn begin_by_hand(self: &Arc<Self>, name: &str) -> Result<ByHand, Failure> {
+        lock(&self.by_hand).insert(name.to_owned());
+        let begun = self.claim_by_hand(name).await;
+        if begun.is_err() {
+            lock(&self.by_hand).remove(name);
+        }
+        begun
+    }
+
+    /// [`Steward::begin_by_hand`], once the request is shown as asked.
+    async fn claim_by_hand(self: &Arc<Self>, name: &str) -> Result<ByHand, Failure> {
         // A notice on its way to the lead is answered before the lead is looked at and claimed:
         // none goes out after, and the look sees what it left (#185).
         let gate = self.gate(name);
@@ -295,6 +309,7 @@ impl<H: HerdrApi> Steward<H> {
                 steward.heard_compacted(&name);
             }
             lock(&steward.claims).remove(&name);
+            lock(&steward.by_hand).remove(&name);
             let _ = tell.send(Some(result));
         });
         Ok(ended)
@@ -392,7 +407,12 @@ impl<H: HerdrApi> Steward<H> {
         MonitorStatus {
             running,
             leads: if running {
-                lock(&self.table).clone()
+                let by_hand = lock(&self.by_hand);
+                let mut table = lock(&self.table).clone();
+                for lead in &mut table {
+                    lead.by_hand = by_hand.contains(&lead.lead);
+                }
+                table
             } else {
                 Vec::new()
             },
@@ -903,6 +923,8 @@ impl<H: HerdrApi> Steward<H> {
                 tokens: lead.tokens,
                 asked: lead.asked_at.is_some(),
                 compacting: lead.compacting,
+                // Read from `by_hand` when the status is asked for.
+                by_hand: false,
                 subagents: lead
                     .subagents
                     .iter()
