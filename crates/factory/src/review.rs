@@ -346,7 +346,8 @@ fn review(
             )));
         }
         let last = pools.len().saturating_sub(1);
-        let slots = AcquireParams {
+        let slots = |place| AcquireParams {
+            place,
             codex,
             tier: Some(tier.as_str().to_owned()),
             review: Some(ReviewRef {
@@ -377,7 +378,9 @@ fn review(
                 })
                 .collect(),
         };
-        let granted: AcquireResult = daemon.wait(REVIEW_ACQUIRE, &slots)?;
+        // A daemon that stops while the review waits is asked again, from the next one, for the
+        // review's place: it waits on from when it first asked.
+        let granted: AcquireResult = daemon.wait_resumable(REVIEW_ACQUIRE, slots)?;
         let index = setup
             .backends
             .iter()

@@ -2,7 +2,6 @@
 //! daemon, the fallback from Codex to Claude, and each backend's concurrency limit.
 
 use std::fs;
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use factory_core::timestamp::Timestamp;
@@ -368,30 +367,6 @@ fn holds_a_socket(pid: u32) -> bool {
     })
 }
 
-/// How many connections on `socket` the daemon `pid` has accepted and still holds.
-pub(crate) fn connections_taken(pid: u32, socket: &Path) -> usize {
-    let held: Vec<String> = fs::read_dir(format!("/proc/{pid}/fd"))
-        .map(|fds| {
-            fds.flatten()
-                .filter_map(|fd| fs::read_link(fd.path()).ok())
-                .filter_map(|to| {
-                    let to = to.to_string_lossy().into_owned();
-                    Some(to.strip_prefix("socket:[")?.strip_suffix(']')?.to_owned())
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    let path = socket.to_string_lossy();
-    // Lossy: another test's daemon may listen on a path that isn't UTF-8.
-    String::from_utf8_lossy(&fs::read("/proc/net/unix").unwrap_or_default())
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>())
-        // Num RefCount Protocol Flags Type St Inode Path; St 03 is connected.
-        .filter(|fields| fields.len() == 8 && fields[5] == "03" && fields[7] == path)
-        .filter(|fields| held.iter().any(|inode| inode == fields[6]))
-        .count()
-}
-
 const ONE_CODEX_THEN_CLAUDE: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\nwhen_busy = \"WHEN\"\n\n\
      [[review.backend]]\ncli = \"claude\"\n";
 
@@ -482,15 +457,15 @@ pub(crate) fn kill_daemon(sandbox: &Sandbox) {
     stop_daemon(sandbox, Signal::KILL);
 }
 
-/// Sends the daemon `signal`, and waits until its socket stops answering.
+/// Sends the daemon `signal`, and waits until it is gone: a client may start the next one at
+/// once.
 fn stop_daemon(sandbox: &Sandbox, signal: Signal) {
     let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default();
     let pid: u32 = pid.trim().parse().unwrap_or(0);
     assert!(pid > 0, "no daemon pid");
     support::kill_group(pid, signal);
-    let socket = sandbox.path("run/factory/factory.sock");
     assert!(
-        world::poll_until(|| std::os::unix::net::UnixStream::connect(&socket).is_err()),
+        world::poll_until(|| support::daemon_gone(pid)),
         "the daemon outlived {signal:?}"
     );
 }
@@ -684,15 +659,24 @@ fn codex_writes(report: &str) -> String {
     )
 }
 
+/// The reviews `factory status` says wait for a slot, oldest first.
+fn review_queue(sandbox: &Sandbox) -> Vec<Value> {
+    let status = sandbox.factory(&["status", "--json"]);
+    serde_json::from_str::<Value>(&status.stdout)
+        .ok()
+        .and_then(|status| status["review_queue"].as_array().cloned())
+        .unwrap_or_default()
+}
+
 #[test]
-fn a_review_queued_when_the_daemon_stops_says_to_run_it_again() {
+fn a_review_queued_when_the_daemon_stops_waits_on_under_the_next_from_its_first_ask() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
     configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     let review = |label: &str| {
-        let mut cmd = sandbox.factory_command(&["review", "--standalone", "main", label]);
+        let mut cmd = sandbox.factory_command(&["review", "--standalone", "main", label, "--json"]);
         cmd.current_dir(&repo);
         support::spawn(cmd)
     };
@@ -701,30 +685,39 @@ fn a_review_queued_when_the_daemon_stops_says_to_run_it_again() {
         world::poll_until(|| codex_log(&sandbox).len() == 1),
         "codex never started"
     );
-    let pid: u32 = fs::read_to_string(sandbox.path("run/factory/daemon.pid"))
-        .unwrap_or_default()
-        .trim()
-        .parse()
-        .unwrap_or(0);
-    let socket = sandbox.path("run/factory/factory.sock");
     let second = review("t2");
-    // Once the daemon has taken t2's connection, t2's acquire is this daemon's to answer.
+    let mut queued = Vec::new();
     assert!(
-        world::poll_until(|| connections_taken(pid, &socket) == 2),
-        "the daemon never took t2's connection"
+        world::poll_until(|| {
+            queued = review_queue(&sandbox);
+            queued.len() == 1
+        }),
+        "t2 never queued"
     );
 
     // As systemd stops it for a restart or an upgrade.
-    support::kill_group(pid, rustix::process::Signal::TERM);
-    let second = support::finish(second);
+    stop_daemon(&sandbox, Signal::TERM);
 
-    assert_eq!(second.code, 3, "{second:?}");
-    assert_eq!(
-        second.stderr,
-        "factory: code-review: the daemon stopped (a restart or an upgrade); run the review again\n"
+    assert!(
+        world::poll_until(|| review_queue(&sandbox) == queued),
+        "t2 no longer waits from when it first asked: {:?} then {:?}",
+        queued,
+        review_queue(&sandbox)
     );
     open(&gate);
-    support::finish(first);
+    assert!(
+        world::poll_until(|| codex_log(&sandbox).len() == 3),
+        "t2 never got codex: {:?}",
+        codex_log(&sandbox)
+    );
+    open(&gate);
+    let (first, second) = (support::finish(first), support::finish(second));
+    for run in [&first, &second] {
+        assert_eq!(run.code, 0, "{run:?}");
+        let shown: Value = serde_json::from_str(&run.stdout).unwrap();
+        assert_eq!(shown["backend"], "codex", "{shown}");
+    }
+    assert_eq!(codex_log(&sandbox), ["start", "end", "start", "end"]);
 }
 
 /// A fake `claude` body that fails as `claude -p` does at its limit: the message as the

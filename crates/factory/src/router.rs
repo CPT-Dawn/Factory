@@ -6,9 +6,12 @@
 //! ends) when it says to wait. The connection that asked holds the slot until it asks again or
 //! closes, so a review that dies frees its slot. Each slot is kept in the database too, with the
 //! review's process: a daemon that stops leaves it there, and the next one holds it for that
-//! process until it exits (#197).
+//! process until it exits (#197). So is each review's place in the queue, with when it first
+//! asked: a review that waits as the daemon stops asks the next one for its place, and its
+//! step-over runs on from that first ask (#189).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -19,7 +22,7 @@ use factory_core::status::{self, ClaudeState, QuotaState};
 use factory_core::timestamp::Timestamp;
 use factory_core::wait;
 use serde_json::Value;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot};
 
 use crate::clock;
 use crate::lab::host;
@@ -29,7 +32,7 @@ use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, MISMATCH, Outcome, QuotaParam, QuotaParams,
 };
 use crate::quotas::QuotaKeeper;
-use crate::store::{ReviewSlot, Store};
+use crate::store::{QueuedRow, ReviewSlot, Store};
 
 /// The longest a review waits on a Codex hold before it looks at the plan again: a reading is
 /// stale after 5 minutes, and a hold can last until a week's window resets.
@@ -72,6 +75,8 @@ pub struct Router {
     state: Mutex<State>,
     /// Woken when a slot frees or a quota changes, so waiting reviews ask the router again.
     changed: Notify,
+    /// The daemon stops: a review that stops waiting keeps its place for the next one.
+    stopping: AtomicBool,
 }
 
 #[derive(Default)]
@@ -82,24 +87,26 @@ struct State {
     unknown: HashMap<String, String>,
     /// The slots granted and not given back, by their number in the database.
     slots: HashMap<i64, Running>,
-    /// The reviews waiting for a slot, by a number of their own, oldest first (#189).
-    queue: Vec<(u64, status::QueuedReview)>,
-    /// The number the next review to wait is given.
-    next_queued: u64,
+    /// The reviews waiting for a slot, by their place in the database, oldest first (#189):
+    /// those an earlier daemon kept too, until they ask for their place again or exit.
+    queue: Vec<(i64, status::QueuedReview)>,
 }
 
 /// A review's place in [`State::queue`], given up when its acquire ends, however it ends: a
-/// review whose connection closed while it waited is dropped with it.
+/// review whose connection closed while it waited is dropped with it. A stopping daemon gives
+/// it up in memory only: the database keeps it for the review to ask the next daemon for.
 struct Place<'a> {
     router: &'a Router,
-    id: u64,
+    id: i64,
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        lock(&self.router.state)
-            .queue
-            .retain(|(id, _)| *id != self.id);
+        let mut state = lock(&self.router.state);
+        state.queue.retain(|(id, _)| *id != self.id);
+        if !self.router.stopping.load(Ordering::SeqCst) {
+            self.router.unqueue(self.id);
+        }
     }
 }
 
@@ -163,32 +170,72 @@ impl Router {
                 None => store.free_review_slot(id).map_err(unreadable)?,
             }
         }
+        // A review that waited as the last daemon stopped keeps its place while it runs.
+        let mut queue = Vec::new();
+        let mut waiting = Vec::new();
+        for QueuedRow { id, queued, review } in store.review_queue().map_err(unreadable)? {
+            match review.filter(|review| !host::gone(review.pid, &review.start)) {
+                Some(review) => {
+                    queue.push((id, queued));
+                    waiting.push((id, review));
+                }
+                None => store.unqueue_review(id).map_err(unreadable)?,
+            }
+        }
         let router = Arc::new(Router {
             store: Mutex::new(store),
             state: Mutex::new(State {
                 quotas: quotas.into_iter().collect(),
                 unknown: HashMap::new(),
                 slots,
-                queue: Vec::new(),
-                next_queued: 0,
+                queue,
             }),
             changed: Notify::new(),
+            stopping: AtomicBool::new(false),
         });
         for (id, review) in running {
             router.free_on_exit(id, review);
         }
+        for (id, review) in waiting {
+            router.on_exit(review, move |router| router.leave_queue(id));
+        }
         Ok(router)
     }
 
+    /// The daemon stops: the reviews still waiting keep their places in the database.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// Takes the review at place `id` out of the queue, in memory and in the database: its
+    /// process exited without asking for it again.
+    fn leave_queue(&self, id: i64) {
+        lock(&self.state).queue.retain(|(place, _)| *place != id);
+        self.unqueue(id);
+    }
+
+    /// Takes place `id` out of the database.
+    fn unqueue(&self, id: i64) {
+        if let Err(e) = lock(&self.store).unqueue_review(id) {
+            eprintln!(
+                "factory: cannot take place {id} out of the review queue in the database: {e}; the next daemon drops it once its review exits; check the disk and FACTORY_STATE"
+            );
+        }
+    }
+
     /// Gives slot `id` back once `review`, its process, exits: a slot an earlier daemon granted,
-    /// whose connection went with that daemon, or one the database could not let go of. While
-    /// the process can't be watched (out of file descriptors, say), it is looked at in `/proc`
-    /// every [`EXIT_LOOK`] instead.
+    /// whose connection went with that daemon, or one the database could not let go of.
     fn free_on_exit(self: &Arc<Self>, id: i64, review: Process) {
+        self.on_exit(review, move |router| router.forget(id));
+    }
+
+    /// Runs `then` once `review`, a review's process, exits. While the process can't be watched
+    /// (out of file descriptors, say), it is looked at in `/proc` every [`EXIT_LOOK`] instead.
+    fn on_exit(self: &Arc<Self>, review: Process, then: impl FnOnce(&Router) + Send + 'static) {
         let router = Arc::clone(self);
         let (pid, start) = (review.pid, review.start.clone());
         let watching = thread::Builder::new()
-            .name("review-slot".to_owned())
+            .name("review-exit".to_owned())
             .spawn(move || {
                 wait::until_exit(
                     || host::wait_exit(pid, &start),
@@ -197,11 +244,11 @@ impl Router {
                         host::gone(pid, &start)
                     },
                 );
-                router.forget(id);
+                then(&router);
             });
         if let Err(e) = watching {
             eprintln!(
-                "factory: cannot watch review process {}: {e}; its slot stays held until a daemon starts after it exits: restart the daemon then",
+                "factory: cannot watch review process {}: {e}; its slot or place in the queue stays until a daemon starts after it exits: restart the daemon then",
                 review.pid
             );
         }
@@ -218,15 +265,27 @@ impl Router {
         params: Value,
         review: Option<&Process>,
         held: &mut Option<Held>,
+        tell: oneshot::Sender<i64>,
     ) -> Outcome {
         self.release(held);
         let params: AcquireParams = match serde_json::from_value(params) {
             Ok(params) => params,
             Err(e) => return refuse(Exit::Usage, format!("bad acquire params: {e}; {MISMATCH}")),
         };
-        // An agy pool that queues holds the review only for its step-over, from now: then a
-        // later pool with room takes it.
-        let asked = clock::now();
+        let mut tell = Some(tell);
+        // A review that waited under an earlier daemon asks for its place again, and waits on
+        // from when it first asked; a place no longer kept is asked for afresh.
+        let resumed = params.place.and_then(|id| {
+            lock(&self.state)
+                .queue
+                .iter()
+                .find(|(place, _)| *place == id)
+                .map(|(_, queued)| (id, queued.since))
+        });
+        // An agy pool that queues holds the review only for its step-over, from its first ask:
+        // then a later pool with room takes it.
+        let asked =
+            resumed.map_or_else(clock::now, |(_, since)| Timestamp::from_unix_millis(since));
         let wanted: Vec<Wanted> = params
             .backends
             .iter()
@@ -247,8 +306,14 @@ impl Router {
             })
             .collect();
         let has_codex = wanted.iter().any(|backend| backend.codex);
-        // Taken the first time the review has to wait, so `factory status` shows it waiting.
-        let mut place: Option<Place<'_>> = None;
+        // Taken the first time the review has to wait, so `factory status` shows it waiting; a
+        // resumed review has it already.
+        let mut place: Option<Place<'_>> = resumed.map(|(id, _)| {
+            if let Some(tell) = tell.take() {
+                let _ = tell.send(id);
+            }
+            Place { router: self, id }
+        });
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
@@ -337,19 +402,31 @@ impl Router {
                 (next_reset, hold)
             };
             if place.is_none() {
+                let queued = status::QueuedReview {
+                    label: params.review.as_ref().map(|review| review.label.clone()),
+                    repo: params.review.as_ref().map(|review| review.repo.clone()),
+                    tier: params.tier.clone(),
+                    since: asked.unix_millis(),
+                };
                 let mut state = lock(&self.state);
-                let id = state.next_queued;
-                state.next_queued += 1;
-                state.queue.push((
-                    id,
-                    status::QueuedReview {
-                        label: params.review.as_ref().map(|review| review.label.clone()),
-                        repo: params.review.as_ref().map(|review| review.repo.clone()),
-                        tier: params.tier.clone(),
-                        since: asked.unix_millis(),
-                    },
-                ));
+                let id = match lock(&self.store).queue_review(&queued, review) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        return refuse(
+                            Exit::Precondition,
+                            format!(
+                                "cannot record the review's place in the queue: {e}; check the disk and FACTORY_STATE"
+                            ),
+                        );
+                    }
+                };
+                state.queue.push((id, queued));
+                drop(state);
                 place = Some(Place { router: self, id });
+                // The review asks the next daemon for it, should this one stop.
+                if let Some(tell) = tell.take() {
+                    let _ = tell.send(id);
+                }
             }
             match next_reset {
                 Some(reset) => {

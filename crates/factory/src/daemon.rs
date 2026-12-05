@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinSet;
 
 use factory_adapters::herdr::Herdr;
@@ -346,8 +346,10 @@ async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
     }
     drop(listener);
     drop(live);
-    // Before the connections hear of it: the waits they hold stay for the next daemon.
+    // Before the connections hear of it: the waits they hold stay for the next daemon, and so
+    // do the places of the reviews waiting for a slot.
     daemon.leads.stop();
+    daemon.router.stop();
     let _ = hang_up.send(true);
     let drained = async { while connections.join_next().await.is_some() {} };
     if tokio::time::timeout(DRAIN_TIMEOUT, drained).await.is_err() {
@@ -424,6 +426,14 @@ async fn converse(
                 }
                 return;
             }
+            Ok(request) if request.method == REVIEW_ACQUIRE => {
+                if review_acquire(request, daemon, stop, caller, held, &mut writer, &mut lines)
+                    .await
+                {
+                    continue;
+                }
+                return;
+            }
             Ok(request) if request.method == ACQUIRE => {
                 // Not cut short by a stop: a lease granted as it was dropped would go unanswered.
                 service::acquire(
@@ -450,7 +460,7 @@ async fn converse(
             _ => {}
         }
         let response = tokio::select! {
-            response = respond(request, daemon, stop, caller, held) => response,
+            response = respond(request, daemon, stop) => response,
             _ = lines.next_line() => return,
         };
         let Ok(mut out) = serde_json::to_string(&response) else {
@@ -463,13 +473,7 @@ async fn converse(
     }
 }
 
-async fn respond(
-    request: serde_json::Result<Request>,
-    daemon: &Daemon,
-    stop: &Stop,
-    caller: Option<&Process>,
-    held: &mut Option<Slot>,
-) -> Response {
+async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &Stop) -> Response {
     let request = match request {
         Ok(request) => request,
         Err(e) => {
@@ -603,31 +607,6 @@ async fn respond(
                 )),
             }
         }
-        REVIEW_ACQUIRE => {
-            // Under way from the moment it asks for a slot, queued or not.
-            if let Some(review) = request
-                .params
-                .get("review")
-                .and_then(|review| serde_json::from_value::<ReviewRef>(review.clone()).ok())
-            {
-                daemon.reviews.started(review);
-            }
-            let granted = tokio::select! {
-                biased;
-                () = stop.clone().stopping() => None,
-                granted = daemon.router.acquire(&daemon.quotas, request.params, caller, held) => Some(granted),
-            };
-            match granted {
-                // Checked again after the grant: a connection the stop hung up may have freed
-                // the slot while this acquire ran on another thread.
-                Some(granted) if !stop.is_stopping() => granted,
-                // A stopping daemon grants no slot; one it just granted goes back.
-                _ => {
-                    daemon.router.release(held);
-                    stopped("review")
-                }
-            }
-        }
         REVIEW_QUOTA => {
             let router = Arc::clone(&daemon.router);
             let params = request.params;
@@ -717,6 +696,67 @@ struct Held {
     limit: Duration,
     since: Option<Timestamp>,
     lead: (Option<String>, Option<String>),
+}
+
+/// Serves one `review.acquire`: the review's slot, or its refusal. Once the review waits, a
+/// `queued` line names its place in the queue, which the database keeps: a stop hangs up
+/// unanswered and leaves the place there for the review to ask the next daemon for, so it waits
+/// on from its first ask (#189). A review that hangs up leaves the queue. False once the
+/// conversation is over.
+async fn review_acquire<W, R>(
+    request: Request,
+    daemon: &Daemon,
+    stop: &Stop,
+    caller: Option<&Process>,
+    held: &mut Option<Slot>,
+    writer: &mut W,
+    lines: &mut Lines<R>,
+) -> bool
+where
+    W: AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+{
+    let id = Some(request.id);
+    // Under way from the moment it asks for a slot, queued or not.
+    if let Some(review) = request
+        .params
+        .get("review")
+        .and_then(|review| serde_json::from_value::<ReviewRef>(review.clone()).ok())
+    {
+        daemon.reviews.started(review);
+    }
+    let outcome = {
+        let (tell, mut told) = oneshot::channel();
+        let acquire = daemon
+            .router
+            .acquire(&daemon.quotas, request.params, caller, held, tell);
+        let mut acquire = std::pin::pin!(acquire);
+        let mut placed = false;
+        loop {
+            // Biased: a stopping daemon answers no acquire, even one granted as it stops.
+            tokio::select! {
+                biased;
+                () = stop.clone().stopping() => return false,
+                outcome = &mut acquire => break outcome,
+                place = &mut told, if !placed => {
+                    placed = true;
+                    if let Ok(place) = place
+                        && !send(writer, &Response { id, outcome: Outcome::Queued(place) }).await
+                    {
+                        return false;
+                    }
+                }
+                _ = lines.next_line() => return false,
+            }
+        }
+    };
+    // Checked again after the grant: a stop may have hung up while this acquire ran on another
+    // thread. A stopping daemon grants no slot; one it just granted goes back.
+    if stop.is_stopping() {
+        daemon.router.release(held);
+        return false;
+    }
+    send(writer, &Response { id, outcome }).await
 }
 
 /// Holds a blocking wait: keeps it (or picks up the one an earlier daemon kept, by its
