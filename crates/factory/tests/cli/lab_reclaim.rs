@@ -14,10 +14,10 @@ use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, finish, run, spawn};
 
 /// A process that stands in for an agent owning leases, until the test ends.
-struct Owner(Child);
+pub(super) struct Owner(Child);
 
 impl Owner {
-    fn new() -> Owner {
+    pub(super) fn new() -> Owner {
         let mut cmd = Command::new("sleep");
         cmd.arg("120").stdin(Stdio::null());
         Owner(spawn(cmd))
@@ -31,14 +31,14 @@ impl Drop for Owner {
     }
 }
 
-fn owned_by(sandbox: &Sandbox, dir: &Path, owner: &Owner, args: &[&str]) -> Run {
+pub(super) fn owned_by(sandbox: &Sandbox, dir: &Path, owner: &Owner, args: &[&str]) -> Run {
     let mut cmd = devlab(sandbox, dir, args);
     cmd.env("DEVLAB_OWNER_PID", owner.0.id().to_string());
     run(cmd)
 }
 
 /// `cmd` run in `dir` for `owner`, left running.
-fn spawned_by(dir: &Path, owner: &Owner, mut cmd: Command) -> Child {
+pub(super) fn spawned_by(dir: &Path, owner: &Owner, mut cmd: Command) -> Child {
     cmd.current_dir(dir)
         .env("DEVLAB_OWNER_PID", owner.0.id().to_string());
     spawn(cmd)
@@ -63,7 +63,7 @@ fn until_connected(sandbox: &Sandbox) {
 
 /// The lab with one phone and a device timer of 0: a lease that uses no adb is idle at once,
 /// so only a command talking to adb or nobody waiting keeps its phone.
-fn one_phone() -> (Sandbox, World) {
+pub(super) fn one_phone() -> (Sandbox, World) {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""deviceIdleMin": 0"#);
     world
@@ -320,6 +320,69 @@ fn adb_in_a_run_reaches_the_real_adb_until_its_phone_is_reclaimed_then_exits_76_
     assert!(
         !shells.iter().any(|c| c.ends_with("echo after")),
         "{shells:?}"
+    );
+}
+
+#[test]
+fn adb_in_a_run_runs_as_a_child_of_devlabs_adb_which_hands_it_signals_and_its_exit_code() {
+    let (sandbox, world, _server) = one_phone_on_an_adb_server();
+    let a = Owner::new();
+    let wt_a = world.worktree("plain-a");
+    // A real adb of the test's own, found next after devlab's on the command's PATH: it says
+    // who its parent is, and exits 5 when it is told to stop.
+    let real = sandbox.path("real-bin");
+    fs::create_dir_all(&real).expect("make real-bin");
+    let [parent, stopped, code] = ["parent", "stopped", "code"].map(|f| sandbox.path(f));
+    let adb = real.join("adb");
+    fs::write(
+        &adb,
+        format!(
+            "#!/bin/bash\ntrap 'echo TERM > \"{stopped}\"; exit 5' TERM\necho \"$PPID\" > \"{parent}.tmp\"; mv \"{parent}.tmp\" \"{parent}\"\nwhile :; do sleep 0.1; done\n",
+            stopped = stopped.display(),
+            parent = parent.display(),
+        ),
+    )
+    .expect("write the real adb");
+    fs::set_permissions(&adb, fs::Permissions::from_mode(0o755)).expect("chmod the real adb");
+    let script = format!(
+        "PATH=\"${{PATH%%:*}}:{}:${{PATH#*:}}\"; adb logcat; echo $? > '{}'",
+        real.display(),
+        code.display()
+    );
+    let run = spawned_by(
+        &wt_a,
+        &a,
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--", "bash", "-c", &script],
+        ),
+    );
+    assert!(poll_until(|| parent.exists()), "the real adb never started");
+    let shim: i32 = fs::read_to_string(&parent)
+        .expect("read the parent")
+        .trim()
+        .parse()
+        .expect("a pid");
+
+    // Only devlab's adb is told to stop, as a test runner's timeout would tell it.
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(shim).expect("a pid"),
+        rustix::process::Signal::TERM,
+    )
+    .expect("signal devlab's adb");
+    let ran = finish(run);
+
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert_eq!(
+        fs::read_to_string(&stopped).ok().as_deref(),
+        Some("TERM\n"),
+        "the real adb never heard the signal"
+    );
+    assert_eq!(
+        fs::read_to_string(&code).ok().as_deref(),
+        Some("5\n"),
+        "devlab's adb did not exit as the real adb did"
     );
 }
 

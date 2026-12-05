@@ -19,6 +19,7 @@ What review checks that tooling does not. The rules under "Enforced by tooling" 
   - A fault put where persisted state lives, such as a folder or `/dev/full` in the ledger's place, is the environment a test sets up, not seeded state.
   - A fake's own tests (`harness.rs`) run the fake script directly, as its users do; that is the seam for a fake, not a reach around the binary.
   - A failure the binary can't be made to hit on purpose, such as a thread spawn that fails, is tested at the core seam through the pure function that decides the outcome (`wait::settled_or`), not left untested.
+  - devlab's `adb` (`Adb::hand_over`) runs the real adb as its child in the lease command's process group, with no timeout, and passes the signals that stop it on to adb (#201, the owner's ruling). It is the command's own adb, as `devlab run`'s command is the caller's: an `adb logcat` runs as long as the command wants, and an `adb shell` in a process group of its own would lose its terminal.
   - A reserved `.invalid` address (RFC 6761), such as `test@example.invalid` in `support::COMMITTER`, is a fixture and not an email identity leak. A real address in a test is.
 - A test waits on observable state with a deadline. A fixed sleep in a test is a finding.
 

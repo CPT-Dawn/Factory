@@ -130,15 +130,15 @@ pub fn listening_ports() -> BTreeSet<u32> {
 
 /// The adb server's port, as adb itself finds it: `ANDROID_ADB_SERVER_PORT`, else 5037.
 pub fn adb_server_port() -> u16 {
-    std::env::var("ANDROID_ADB_SERVER_PORT")
-        .ok()
-        .and_then(|port| port.trim().parse().ok())
-        .unwrap_or(5037)
+    use factory_adapters::adb::AdbServer;
+    factory_adapters::adb::AdbSocket.port()
 }
 
 /// Whether `roots`, or a process descending from one, holds a connection to the adb server
 /// on `port` (#180): an adb client, or a test runner that talks to the server itself, is
-/// using a device.
+/// using a device. This process and what it runs are left out: a daemon a lease's command
+/// started descends from it, and its connections (its own adb, its leases' adb proxies, #187)
+/// are no command's.
 pub fn adb_session(roots: &[i64], port: u16) -> bool {
     let sockets = adb_sockets(port);
     if sockets.is_empty() || roots.is_empty() {
@@ -184,8 +184,9 @@ fn adb_sockets(port: u16) -> BTreeSet<u64> {
     inodes
 }
 
-/// `roots` and every process that descends from one of them.
+/// `roots` and every process that descends from one of them, but this process and its own.
 fn descendants(roots: &[i64]) -> Vec<i64> {
+    let me = i64::from(std::process::id());
     let mut children: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
         let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
@@ -200,7 +201,7 @@ fn descendants(roots: &[i64]) -> Vec<i64> {
     while let Some(&pid) = found.get(next) {
         next += 1;
         for &child in children.get(&pid).into_iter().flatten() {
-            if !found.contains(&child) {
+            if child != me && !found.contains(&child) {
                 found.push(child);
             }
         }
