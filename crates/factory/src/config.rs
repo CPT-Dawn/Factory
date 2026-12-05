@@ -35,7 +35,7 @@
 //! and which repos' runner fleets, jobs and open `factory/*` pull requests the daemon watches
 //! for the status screen and the bar; its `[monitor]` table the context steward's thresholds.
 //! Its `[codex]` table sets `hold_at_percent` (default 90), the share of Codex's 5-hour or weekly
-//! window from which reviews hold off Codex, and `timeout_seconds` (default 20, at most 20), how
+//! window from which reviews hold off Codex (with what the review will spend of it counted), and `timeout_seconds` (default 20, at most 20), how
 //! long its `app-server` may take to give the windows. Its `[agy]` table sets `hold_at_percent`
 //! (default 90), the share of either bucket of an agy model group from which reviews hold off
 //! that group's pools.

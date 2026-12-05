@@ -405,6 +405,80 @@ fn a_held_codex_with_no_other_backend_refuses_the_review_with_75() {
     assert!(sandbox.calls("codex").is_empty(), "Codex was not run");
 }
 
+/// Commits a change to `repo` that makes a review bundle of about 760 KB, the size of the one
+/// Codex refused on 2026-12-04 (#202).
+fn commit_big_change(sandbox: &Sandbox, repo: &std::path::Path) {
+    std::fs::write(
+        repo.join("big.txt"),
+        "a line of a big change\n".repeat(33_000),
+    )
+    .unwrap_or_default();
+    sandbox.git(repo, &["add", "."]);
+    sandbox.git(repo, &["commit", "-q", "-m", "feat: add a big change"]);
+}
+
+// #202: on 2026-12-04 Codex took a hard review of a 760 KB bundle on a reading of 91% of the
+// 5-hour window taken half a minute before, under a mark of 98, and refused it two minutes in
+// ("try again at 2:24 PM"). The review's own spend now counts toward the mark.
+#[test]
+fn a_review_too_big_for_what_is_left_of_the_window_steps_over_codex_before_it_refuses() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    commit_big_change(&sandbox, &repo);
+    configure(
+        &sandbox,
+        "[codex]\nhold_at_percent = 98\n\n[[review.backend]]\ncli = \"codex\"\n\n[[review.backend]]\ncli = \"claude\"\nmodel = \"opus\"\neffort = \"high\"\n",
+    );
+    answers(&sandbox, &reply(91.0, 35.0));
+    sandbox.fake("codex", &codex_out_of_quota("2:24 PM"));
+    sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
+
+    let out = sandbox.factory_in(&repo, &["review", "--json", "main", "t1-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let shown: Value = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
+    assert_eq!(shown["backend"], "claude", "{shown}");
+    assert_eq!(shown["cooled"], json!([]), "Codex never ran out: {shown}");
+    assert!(sandbox.calls("codex").is_empty(), "Codex was not run");
+}
+
+#[test]
+fn a_review_held_by_its_own_size_says_so_when_no_backend_is_left() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    commit_big_change(&sandbox, &repo);
+    configure(
+        &sandbox,
+        "[codex]\nhold_at_percent = 98\n\n[[review.backend]]\ncli = \"codex\"\n",
+    );
+    answers(&sandbox, &reply(91.0, 35.0));
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+
+    assert_eq!(out.code, 75, "{out:?}");
+    assert!(out.stderr.contains("held at 5h 91% + "), "{out:?}");
+    assert!(out.stderr.contains("% for this review"), "{out:?}");
+    assert!(sandbox.calls("codex").is_empty(), "Codex was not run");
+}
+
+#[test]
+fn a_small_review_still_goes_to_codex_on_what_is_left_of_the_window() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(
+        &sandbox,
+        "[codex]\nhold_at_percent = 98\n\n[[review.backend]]\ncli = \"codex\"\n",
+    );
+    answers(&sandbox, &reply(91.0, 35.0));
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(sandbox.calls("codex").len(), 1, "Codex took the review");
+}
+
 #[test]
 fn a_review_held_off_codex_by_a_stale_reading_asks_the_plan_again_first() {
     let sandbox = Sandbox::new();

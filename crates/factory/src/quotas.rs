@@ -166,12 +166,18 @@ impl QuotaKeeper {
         record
     }
 
-    /// Codex's quota as it stands, asking nothing: what a dispatch lays over each pick.
-    pub fn codex_standing(&self, params: &CodexParams) -> factory_core::status::Codex {
+    /// Codex's quota as it stands for a review whose bundle is `bundle_bytes` long, asking
+    /// nothing: what a dispatch lays over each pick. The review's own spend counts toward the
+    /// hold.
+    pub fn codex_standing(
+        &self,
+        params: &CodexParams,
+        bundle_bytes: u64,
+    ) -> factory_core::status::Codex {
         self.keep_codex();
         lock(&self.codex)
             .clone()
-            .record(clock::now(), params.hold_at)
+            .review_record(clock::now(), params.hold_at, bundle_bytes)
     }
 
     /// For a dispatch whose pick has just fallen to Codex, under the lock it picked with: starts
