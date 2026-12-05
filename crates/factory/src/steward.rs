@@ -246,6 +246,10 @@ impl<H: HerdrApi> Steward<H> {
 
     /// Starts compacting `name` by hand, unless it waits, is blocked or is compacted already.
     async fn begin_by_hand(self: &Arc<Self>, name: &str) -> Result<ByHand, Failure> {
+        // A notice on its way to the lead is answered before the lead is looked at and claimed:
+        // none goes out after, and the look sees what it left (#185).
+        let gate = self.gate(name);
+        let _turn = gate.lock().await;
         self.leads.find(name).await?;
         if let Some(on) = self.leads.waiting_on(name) {
             return Err(Failure::precondition(format!(
@@ -274,9 +278,6 @@ impl<H: HerdrApi> Steward<H> {
             }
         };
         let (tell, ended) = watch::channel(None);
-        // A notice on its way to the lead is answered before the claim: none goes out after.
-        let gate = self.gate(name);
-        let _turn = gate.lock().await;
         {
             let mut claims = lock(&self.claims);
             match claims.get(name) {

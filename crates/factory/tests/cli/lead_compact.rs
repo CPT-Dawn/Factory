@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::monitor::{append, await_status, configure, lead, start, subagent_log, usage};
+use crate::router::connections_taken;
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, spawn};
@@ -222,9 +223,20 @@ fn a_subagent_notice_in_flight_is_answered_before_a_pause_by_hand_begins() {
     append(&subagent_log(&log, "a1"), &[usage(240_000, true)]);
     herdr.await_prompts(1);
 
-    // The notice is still on its way when the pause by hand is asked for: the pause waits for
-    // it, however long it takes, rather than reach the lead beside it.
+    // The notice is still on its way when the daemon takes the pause by hand: the pause waits
+    // for it, however long it takes, rather than reach the lead beside it.
+    let daemon: u32 = std::fs::read_to_string(sandbox.path("run/factory/daemon.pid"))
+        .expect("a daemon runs")
+        .trim()
+        .parse()
+        .expect("a pid");
+    let socket = sandbox.path("run/factory/factory.sock");
+    let before = connections_taken(daemon, &socket);
     let compact = spawn(sandbox.factory_command(&["lead", "compact", "cart"]));
+    assert!(
+        poll_until(|| connections_taken(daemon, &socket) > before),
+        "the daemon never took the compaction"
+    );
     let pause_beside_the_notice = herdr.got_prompts_within(2, Duration::from_secs(2));
     herdr.release_prompts();
     herdr.await_prompts(2);
