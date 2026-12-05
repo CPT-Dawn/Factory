@@ -26,9 +26,6 @@ const FIVE_HOUR_PERCENT_PER_MB: f64 = 25.0;
 /// What a review spends of the weekly window, in percent per megabyte of its bundle: the same
 /// 3.5 MB spent 11% of the week.
 const WEEKLY_PERCENT_PER_MB: f64 = 4.0;
-/// The most a review counts for of either window: a bundle bigger than any window still goes on
-/// one that has spent little, rather than wait on a window that never has room for it.
-const MOST_A_REVIEW_SPENDS: f64 = 50.0;
 
 /// The length of the 5-hour window, in minutes.
 const FIVE_HOUR_MINUTES: i64 = 300;
@@ -208,11 +205,12 @@ impl CodexQuota {
     /// percent, so a review that would run a window out goes elsewhere before Codex refuses it
     /// halfway (#202). A bundle of no bytes is a look with no review, as [`CodexQuota::record`].
     pub fn review_record(&self, now: Timestamp, hold_at: f64, bundle_bytes: u64) -> status::Codex {
+        let share = |kind| review_spend(kind, bundle_bytes, hold_at);
         let with_review: Vec<UsageWindow> = self
             .windows()
             .into_iter()
             .map(|window| UsageWindow {
-                used_percent: window.used_percent + review_spend(window.kind, bundle_bytes),
+                used_percent: window.used_percent + share(window.kind),
                 ..window
             })
             .collect();
@@ -220,12 +218,16 @@ impl CodexQuota {
             usage::Verdict::Unknown => (ClaudeState::Unknown, None, None),
             usage::Verdict::Go => (ClaudeState::Go, None, None),
             usage::Verdict::Hold { by } => {
-                let spent = by.used_percent - review_spend(by.kind, bundle_bytes);
+                // The share as Codex gave it, never one worked back from the sum.
+                let spent = self
+                    .windows()
+                    .into_iter()
+                    .find(|window| window.kind == by.kind)
+                    .map_or(by.used_percent, |window| window.used_percent);
                 let mut hold = format!("{} {}%", by.kind.label(), usage::whole_percent(spent));
                 // A window under the mark by itself is held by the review: say how much it takes.
                 if spent < hold_at {
-                    let share = review_spend(by.kind, bundle_bytes).ceil();
-                    hold.push_str(&format!(" + {share}% for this review"));
+                    hold.push_str(&format!(" + {}% for this review", share(by.kind).ceil()));
                 }
                 (ClaudeState::Hold, Some(by.resets.unix_millis()), Some(hold))
             }
@@ -246,14 +248,16 @@ impl CodexQuota {
     }
 }
 
-/// What a review whose bundle is `bundle_bytes` long spends of a window of `kind`, in percent:
-/// at most [`MOST_A_REVIEW_SPENDS`].
-pub fn review_spend(kind: WindowKind, bundle_bytes: u64) -> f64 {
+/// What a review whose bundle is `bundle_bytes` long spends of a window of `kind`, in percent,
+/// counted toward a hold at `hold_at`: at most half the mark, so a bundle bigger than any window
+/// still goes on one that has spent little, and none holds a window that has spent nothing,
+/// rather than wait on a window that never has room for it.
+pub fn review_spend(kind: WindowKind, bundle_bytes: u64, hold_at: f64) -> f64 {
     let per_mb = match kind {
         WindowKind::FiveHour => FIVE_HOUR_PERCENT_PER_MB,
         WindowKind::Weekly => WEEKLY_PERCENT_PER_MB,
     };
     // Past 4 GB every bundle counts the most anyway.
     let bytes = f64::from(u32::try_from(bundle_bytes).unwrap_or(u32::MAX));
-    (bytes / 1_000_000.0 * per_mb).min(MOST_A_REVIEW_SPENDS)
+    (bytes / 1_000_000.0 * per_mb).min(hold_at / 2.0)
 }

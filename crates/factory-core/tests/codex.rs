@@ -294,9 +294,9 @@ fn a_review_spends_less_of_the_week_than_of_the_five_hours() {
 }
 
 #[test]
-fn a_bundle_too_big_for_any_window_counts_as_half_of_one() {
-    // 10 MB would be more than the whole window: it counts as 50%, so it still goes on a
-    // window that has spent little.
+fn a_bundle_too_big_for_any_window_counts_as_half_the_mark() {
+    // 10 MB would be more than the whole window: it counts as half the mark, so it still goes
+    // on a window that has spent little.
     assert_eq!(
         quota_of(40, 10)
             .review_record(now(), 98.0, 10_000_000)
@@ -304,7 +304,28 @@ fn a_bundle_too_big_for_any_window_counts_as_half_of_one() {
         ClaudeState::Go
     );
     let held = quota_of(50, 10).review_record(now(), 98.0, 10_000_000);
-    assert_eq!(held.hold.as_deref(), Some("5h 50% + 50% for this review"));
+    assert_eq!(held.hold.as_deref(), Some("5h 50% + 49% for this review"));
+}
+
+#[test]
+fn no_bundle_holds_a_window_that_has_spent_nothing_whatever_the_mark() {
+    for mark in [1.0, 50.0, 90.0, 100.0] {
+        assert_eq!(
+            quota_of(0, 0)
+                .review_record(now(), mark, 30_000_000)
+                .verdict,
+            ClaudeState::Go,
+            "at a mark of {mark}"
+        );
+    }
+}
+
+#[test]
+fn a_hold_shows_the_share_codex_gave_not_one_worked_back() {
+    // 99% plus a share of 1,160,002 bytes, taken off again, is 98.99999999999999 in floating
+    // point.
+    let record = quota_of(99, 10).review_record(now(), 98.0, 1_160_002);
+    assert_eq!(record.hold.as_deref(), Some("5h 99%"));
 }
 
 #[test]
