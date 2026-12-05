@@ -332,22 +332,25 @@ impl Session {
     }
 
     /// Sends a request the daemon answers when what it waits on happens, however long that is,
-    /// and whose wait it keeps across its restarts (`review.acquire`, by this process). When the
-    /// daemon goes away, the CLI connects again (starting a daemon if none runs) for up to
-    /// [`RESUME_TIMEOUT`] and asks again; the new connection is this session's from then on.
+    /// and whose wait it keeps across its restarts (`review.acquire`). The daemon says the
+    /// wait's place in a `queued` line. When the daemon goes away, the CLI connects again
+    /// (starting a daemon if none runs) for up to [`RESUME_TIMEOUT`] and asks with
+    /// `params(Some(place))`, the last place it heard, or afresh with `params(None)` when it
+    /// heard none; the new connection is this session's from then on.
     pub fn wait_resumable<P: Serialize, R: DeserializeOwned>(
         &mut self,
         method: &str,
-        params: &P,
+        params: impl Fn(Option<i64>) -> P,
     ) -> Result<R, Failure> {
+        let mut place = None;
         loop {
             let lost = match self.exchange_raw(
                 method,
-                params,
+                &params(place),
                 None,
                 Exit::Precondition,
                 &mut |_| {},
-                &mut |_| {},
+                &mut |heard| place = Some(heard),
             ) {
                 Ok(answer) => return Ok(answer),
                 Err(Ended::Refused(failure) | Ended::Silent(failure)) => return Err(failure),
