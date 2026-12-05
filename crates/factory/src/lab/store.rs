@@ -117,7 +117,39 @@ CREATE TABLE IF NOT EXISTS lease_stacks (
   lease INTEGER PRIMARY KEY,
   stack TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS adb_proxies (
+  lease INTEGER PRIMARY KEY,
+  port INTEGER NOT NULL
+);
 ";
+
+/// Keeps the port lease `lease`'s adb proxy listens on, so a daemon that starts after this one
+/// listens there again for the lease's command (#200).
+pub fn keep_adb_proxy(c: &Connection, lease: i64, port: u16) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO adb_proxies (lease, port) VALUES (?1, ?2)",
+        params![lease, port],
+    )?;
+    Ok(())
+}
+
+/// The ports the adb proxies of live leases listened on, by lease; those of ended leases are
+/// forgotten.
+pub fn adb_proxies(c: &Connection) -> rusqlite::Result<Vec<(i64, u16)>> {
+    c.execute(
+        "DELETE FROM adb_proxies WHERE lease NOT IN (SELECT id FROM leases)",
+        [],
+    )?;
+    let mut stmt = c.prepare("SELECT lease, port FROM adb_proxies ORDER BY lease")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
+/// Forgets lease `lease`'s adb proxy port: no daemon listens there for it any more.
+pub fn forget_adb_proxy(c: &Connection, lease: i64) -> rusqlite::Result<()> {
+    c.execute("DELETE FROM adb_proxies WHERE lease = ?1", [lease])?;
+    Ok(())
+}
 
 /// An emulator devlab runs: `booting` from its start until adb says it finished booting, then
 /// `ready`.
@@ -131,7 +163,7 @@ pub struct EmulatorRow {
 }
 /// The schema's version, in `PRAGMA user_version`. Version 0 kept waiters only while the
 /// daemon that queued them ran, so their table is rebuilt; `stoppers` is new. Version 2 adds
-/// `runs`. Version 3 adds `slots.stack_id`, the Supabase project id of the slot's stack (#84). `run_leases` (#53), `lease_stacks` (#63) and `phone_grants` need no new version: `SCHEMA` makes them
+/// `runs`. Version 3 adds `slots.stack_id`, the Supabase project id of the slot's stack (#84). `run_leases` (#53), `lease_stacks` (#63), `phone_grants` and `adb_proxies` (#200) need no new version: `SCHEMA` makes them
 /// on every open.
 const VERSION: i64 = 3;
 
@@ -637,6 +669,7 @@ pub fn drop_lease(
     c.execute("DELETE FROM leases WHERE id = ?1", [lease.id])?;
     c.execute("DELETE FROM run_leases WHERE lease = ?1", [lease.id])?;
     c.execute("DELETE FROM lease_stacks WHERE lease = ?1", [lease.id])?;
+    c.execute("DELETE FROM adb_proxies WHERE lease = ?1", [lease.id])?;
     activity::forget_lease(c, lease.id)?;
     if let Some(from) = &from {
         reservations::restore(c, from, now)?;

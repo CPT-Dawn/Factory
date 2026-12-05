@@ -13,7 +13,7 @@ use std::thread;
 use super::lab::{devlab, write_machine_config};
 use super::lab_reclaim::{Owner, one_phone, owned_by, spawned_by};
 use crate::support::world::{World, poll_until};
-use crate::support::{Sandbox, finish};
+use crate::support::{Sandbox, finish, stop_daemon};
 
 /// A fake adb server on 127.0.0.1: it reads each connection's first request, keeps it, answers
 /// `OKAY` and holds the connection until the client closes it.
@@ -272,4 +272,51 @@ fn killing_the_adb_server_from_a_lease_is_refused() {
         format!("FAIL{:04x}{why}", why.len())
     );
     assert!(server.requests().is_empty(), "{:?}", server.requests());
+}
+
+#[test]
+fn a_runs_adb_finds_its_proxy_on_the_same_port_after_a_daemon_restart() {
+    let server = AdbServer::start();
+    let (sandbox, world) = one_phone_on(&server);
+    let (a, b) = (Owner::new(), Owner::new());
+    let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
+    let [first, go, second] = ["first", "go", "second"].map(|f| sandbox.path(f));
+    // One connection before the restart, one after, to the port the command was given.
+    let script = format!(
+        "{ASK}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 > '{}'; exec 3>&-\n{}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 > '{}'; exec 3>&-\n",
+        first.display(),
+        until(&go),
+        second.display()
+    );
+    let run = spawned_by(
+        &wt_a,
+        &a,
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--", "bash", "-c", &script],
+        ),
+    );
+    assert!(
+        poll_until(|| fs::read_to_string(&first).is_ok_and(|r| r == "OKAY")),
+        "the run's first connection was never answered"
+    );
+
+    stop_daemon(&sandbox);
+    // The next call starts another daemon.
+    let status = owned_by(&sandbox, &wt_b, &b, &["status"]);
+    fs::write(&go, "").expect("let the run go on");
+    let ran = finish(run);
+
+    assert_eq!(status.code, 0, "{status:?}");
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert_eq!(
+        fs::read_to_string(&second).ok().as_deref(),
+        Some("OKAY"),
+        "the second connection reached no proxy"
+    );
+    assert_eq!(
+        server.requests(),
+        ["host:transport:FAKEPHONE01", "host:transport:FAKEPHONE01"]
+    );
 }
