@@ -69,6 +69,10 @@ pub struct Steward<H: HerdrApi = Herdr> {
     table: Mutex<Vec<LeadContext>>,
     /// The compactions under way, the monitor's and `factory lead compact`'s, by lead.
     claims: Claims,
+    /// Each lead's prompt gate: a subagent notice holds it from its claim check through its
+    /// send, and a compaction by hand holds it while it claims the lead, so no notice reaches a
+    /// lead once a pause by hand has begun (#185).
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Where the running task hears a compaction ended; none while it is off.
     compacted: Mutex<Option<mpsc::UnboundedSender<Compacted>>>,
 }
@@ -83,6 +87,7 @@ impl<H: HerdrApi> Steward<H> {
             task: Mutex::new(None),
             table: Mutex::new(Vec::new()),
             claims: Arc::new(Mutex::new(HashMap::new())),
+            gates: Mutex::new(HashMap::new()),
             compacted: Mutex::new(None),
         })
     }
@@ -269,6 +274,9 @@ impl<H: HerdrApi> Steward<H> {
             }
         };
         let (tell, ended) = watch::channel(None);
+        // A notice on its way to the lead is answered before the claim: none goes out after.
+        let gate = self.gate(name);
+        let _turn = gate.lock().await;
         {
             let mut claims = lock(&self.claims);
             match claims.get(name) {
@@ -337,6 +345,11 @@ impl<H: HerdrApi> Steward<H> {
             lead: name.to_owned(),
             paused: pause,
         })
+    }
+
+    /// The prompt gate of the lead `name`.
+    fn gate(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(lock(&self.gates).entry(name.to_owned()).or_default())
     }
 
     /// Tells the running task `name` was compacted by hand, so it forgets its context and any
@@ -738,8 +751,11 @@ impl<H: HerdrApi> Steward<H> {
             {
                 continue;
             }
+            let gate = self.gate(name);
             for (agent, sub) in &mut lead.subagents {
-                // A compaction by hand may claim the lead while a notice before this one went out.
+                // The check and the send are one step for a compaction by hand: it claims the
+                // lead before this notice or after it has gone out, never between (#185).
+                let _turn = gate.lock().await;
                 if matches!(lock(&self.claims).get(name), Some(Claim::ByHand(_))) {
                     break;
                 }

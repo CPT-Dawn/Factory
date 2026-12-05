@@ -1,6 +1,8 @@
 //! `factory lead compact`: the steward's compaction of one lead, on the chief of staff's word,
 //! against a fake herdr (Factory#179).
 
+use std::time::Duration;
+
 use serde_json::Value;
 
 use crate::monitor::{append, await_status, configure, lead, start, subagent_log, usage};
@@ -201,4 +203,46 @@ fn a_lead_pausing_by_hand_hears_no_subagent_notice_until_it_continues() {
         texts[3].starts_with("factory monitor: your subagent agent-a1"),
         "{texts:?}"
     );
+}
+
+#[test]
+fn a_subagent_notice_in_flight_is_answered_before_a_pause_by_hand_begins() {
+    let sandbox = Sandbox::new();
+    configure(&sandbox, "[monitor]\nsubagent = 200000\n");
+    let herdr = FakeHerdr::start(&sandbox);
+    let log = lead(&sandbox, &herdr, 1, "cart", "working");
+    herdr.works_when_prompted("w1:p1");
+    herdr.holds_prompt_waits("w1:p1");
+    herdr.holds_prompts_starting("factory monitor: your subagent");
+    append(&log, &[usage(90_000, false)]);
+    start(&sandbox);
+    await_status(&sandbox, "the lead at 90k", |s| {
+        s["leads"][0]["tokens"] == 90_000
+    });
+    append(&subagent_log(&log, "a1"), &[usage(240_000, true)]);
+    herdr.await_prompts(1);
+
+    // The notice is still on its way when the pause by hand is asked for: the pause waits for
+    // it, however long it takes, rather than reach the lead beside it.
+    let compact = spawn(sandbox.factory_command(&["lead", "compact", "cart"]));
+    let pause_beside_the_notice = herdr.got_prompts_within(2, Duration::from_secs(2));
+    herdr.release_prompts();
+    herdr.await_prompts(2);
+    herdr.status("w1:p1", "done");
+    herdr.await_prompts(3);
+    herdr.status("w1:p1", "idle");
+    let out = finish(compact);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(!pause_beside_the_notice, "{:?}", herdr.prompts());
+    assert_eq!(herdr.overlapping_prompts(), Vec::new());
+    let prompts = herdr.await_prompts(4);
+    let texts: Vec<&str> = prompts.iter().map(|(_, text)| text.as_str()).collect();
+    assert!(
+        texts[0].starts_with("factory monitor: your subagent agent-a1"),
+        "{texts:?}"
+    );
+    assert!(texts[1].starts_with("factory lead compact: "), "{texts:?}");
+    assert!(texts[2].starts_with("/compact Keep: "), "{texts:?}");
+    assert_eq!(texts[3], "Compacted. Continue where you left off.");
 }
