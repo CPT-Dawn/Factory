@@ -719,6 +719,10 @@ pub struct LeadContext {
     pub asked: bool,
     /// Whether a compaction of it is under way.
     pub compacting: bool,
+    /// Whether `factory lead compact` has asked to compact it, from when the steward takes the
+    /// request (before it waits for a notice on its way to the lead) until it ends.
+    #[serde(default)]
+    pub by_hand: bool,
     pub subagents: Vec<SubagentContext>,
 }
 
