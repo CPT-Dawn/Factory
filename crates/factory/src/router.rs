@@ -96,8 +96,8 @@ struct Waiting {
     queued: status::QueuedReview,
     review: Option<Process>,
     /// Whether an ask to this daemon holds the place. One an earlier daemon kept is held by
-    /// none until its process asks again: then the first of that process's asks takes it, and
-    /// any other ask it makes at once waits at a place of its own (#208).
+    /// none until its process asks again for the same review: that ask takes it, and any other
+    /// ask the process makes at once waits at a place of its own (#208).
     asked: bool,
 }
 
@@ -289,12 +289,20 @@ impl Router {
             self.give_back_held_by(review);
         }
         // A review that waited under an earlier daemon asks again: its place, found by its
-        // process among those no ask holds, has it wait on from when it first asked.
+        // process and the review it names among those no ask holds, has it wait on from when
+        // it first asked.
+        let label = params.review.as_ref().map(|review| &review.label);
+        let repo = params.review.as_ref().map(|review| &review.repo);
         let resumed = review.and_then(|review| {
             lock(&self.state)
                 .queue
                 .iter_mut()
-                .find(|waiting| !waiting.asked && waiting.review.as_ref() == Some(review))
+                .find(|waiting| {
+                    !waiting.asked
+                        && waiting.review.as_ref() == Some(review)
+                        && waiting.queued.label.as_ref() == label
+                        && waiting.queued.repo.as_ref() == repo
+                })
                 .map(|waiting| {
                     waiting.asked = true;
                     (waiting.id, waiting.queued.since)
@@ -746,4 +754,152 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use factory_adapters::codex::FakeCodex;
+    use factory_adapters::reviewer::FakeAgyUsage;
+    use serde_json::json;
+    use tokio::sync::oneshot;
+    use tokio::task::JoinHandle;
+
+    use super::*;
+
+    /// The router and quota keeper a daemon opens on the database at `db`.
+    fn open(db: &Path) -> (Arc<Router>, Arc<QuotaKeeper>) {
+        let router = Router::open(Store::open(db).unwrap()).unwrap();
+        let usage = FakeAgyUsage {
+            answer: Err("no agy here".to_owned()),
+            asked: 0.into(),
+        };
+        let keeper = QuotaKeeper::open(
+            Store::open(db).unwrap(),
+            Arc::new(FakeCodex::new([])),
+            Arc::new(usage),
+        )
+        .unwrap();
+        (router, Arc::new(keeper))
+    }
+
+    /// An ask for the one slot of a pool that queues, by review `label`.
+    fn ask(label: &str) -> Value {
+        json!({
+            "backends": [{"name": "pool", "concurrency": 1, "when_busy": "queue"}],
+            "review": {"repo": "repo", "label": label},
+        })
+    }
+
+    /// This test's own process, as the daemon tells a review's.
+    fn me() -> Process {
+        let proc = host::proc(i64::from(std::process::id())).unwrap();
+        Process {
+            pid: proc.pid,
+            start: proc.start,
+        }
+    }
+
+    /// The reviews waiting, as `factory status` shows them.
+    fn queued(router: &Router) -> Vec<status::QueuedReview> {
+        let backends: Vec<BackendSlots> =
+            serde_json::from_value(ask("any")["backends"].clone()).unwrap();
+        router
+            .snapshot(&backends, clock::now(), &status::Codex::default())
+            .1
+    }
+
+    /// Waits until `router` shows `count` reviews waiting, and returns them.
+    async fn until_queued(router: &Router, count: usize) -> Vec<status::QueuedReview> {
+        for _ in 0..500 {
+            let shown = queued(router);
+            if shown.len() == count {
+                return shown;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{count} never waited: {:?}", queued(router));
+    }
+
+    /// Review `label`, of `review`'s process, asking for a slot as the daemon serves it: its
+    /// acquire settles once answered, or once the sender it returns hangs up.
+    fn asking(
+        router: &Arc<Router>,
+        keeper: &Arc<QuotaKeeper>,
+        review: Option<Process>,
+        label: &str,
+    ) -> (JoinHandle<Option<Held>>, oneshot::Sender<()>) {
+        let (hang_up, hung_up) = oneshot::channel();
+        let (router, keeper, params) = (Arc::clone(router), Arc::clone(keeper), ask(label));
+        let task = tokio::spawn(async move {
+            let (mut held, mut waits_at) = (None, None);
+            tokio::select! {
+                _ = router.acquire(&keeper, params, review.as_ref(), &mut held, &mut waits_at) => {}
+                _ = hung_up => {}
+            }
+            router.settled(waits_at);
+            held
+        });
+        (task, hang_up)
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn one_process_settling_one_of_its_two_queued_asks_leaves_the_other_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        runtime().block_on(async {
+            let (router, keeper) = open(&dir.path().join("factory.db"));
+            let (holder, _keep) = asking(&router, &keeper, None, "t1");
+            let held = holder.await.unwrap();
+            assert!(held.is_some(), "t1 holds no slot");
+            // Two asks of one process at once: the review CLI never makes them, so no command
+            // can (#208).
+            let (_t2, settle_t2) = asking(&router, &keeper, Some(me()), "t2");
+            until_queued(&router, 1).await;
+            let (_t3, _keep_t3) = asking(&router, &keeper, Some(me()), "t3");
+            let waiting = until_queued(&router, 2).await;
+
+            drop(settle_t2);
+
+            let left = until_queued(&router, 1).await;
+            assert_eq!(left, waiting[1..], "t3 lost its place or its first ask");
+        });
+    }
+
+    #[test]
+    fn a_process_asking_again_after_a_restart_takes_back_its_own_reviews_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("factory.db");
+        let waiting = runtime().block_on(async {
+            let (router, keeper) = open(&db);
+            let (holder, _keep) = asking(&router, &keeper, None, "t1");
+            assert!(holder.await.unwrap().is_some(), "t1 holds no slot");
+            let (t2, _keep_t2) = asking(&router, &keeper, Some(me()), "t2");
+            until_queued(&router, 1).await;
+            let (t3, _keep_t3) = asking(&router, &keeper, Some(me()), "t3");
+            let waiting = until_queued(&router, 2).await;
+            // The daemon stops: its asks go unanswered and unsettled.
+            t2.abort();
+            t3.abort();
+            let _ = (t2.await, t3.await);
+            waiting
+        });
+
+        runtime().block_on(async {
+            let (router, keeper) = open(&db);
+            assert_eq!(queued(&router), waiting, "the restart lost a place");
+            // t3 asks the next daemon first: the slot t1 held went with it, so t3 is granted.
+            let (t3, _keep_t3) = asking(&router, &keeper, Some(me()), "t3");
+            assert!(t3.await.unwrap().is_some(), "t3 holds no slot");
+
+            assert_eq!(queued(&router), waiting[..1], "t3 settled t2's place");
+        });
+    }
 }
