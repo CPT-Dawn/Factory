@@ -4,8 +4,6 @@
 //! `factory lab` name.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,7 +12,7 @@ use rustix::process::Signal;
 
 pub(super) use crate::support::stop_daemon;
 use crate::support::world::{World, fixtures, poll_until};
-use crate::support::{Run, Sandbox, finish, freeze, kill_group, run, spawn, thaw};
+use crate::support::{Run, Sandbox, finish, freeze, kill_group, run, seed, spawn, thaw};
 
 /// The sandbox with the golden world installed and the built binary on PATH as `devlab`.
 pub(super) fn lab() -> (Sandbox, World) {
@@ -38,7 +36,7 @@ pub(super) fn owned(sandbox: &Sandbox, dir: &Path, args: &[&str]) -> Run {
     run(cmd)
 }
 
-fn lease_id(out: &Run) -> String {
+pub(super) fn lease_id(out: &Run) -> String {
     assert_eq!(out.code, 0, "{out:?}");
     out.stdout
         .lines()
@@ -1447,73 +1445,131 @@ fn started(pid: u32) -> String {
         .to_owned()
 }
 
-/// Sends the daemon a `lab.acquire` for a one-slot project straight over its socket, by
-/// `owner` from the devlab call `client`; the connection, and the first line that holds `until`
-/// (`queued` or `result`) or an error.
-pub(super) fn ask(
-    sandbox: &Sandbox,
-    worktree: &Path,
-    owner: u32,
-    client: u32,
-    until: &str,
-) -> (UnixStream, serde_json::Value) {
-    let params = serde_json::json!({
-        "worktree": worktree,
-        "owner": {"pid": owner, "start": started(owner), "label": format!("sleep:{owner}"), "found": true},
-        "lease": null,
-        "project": {"name": "solo", "max_slots": 1, "stride": 10, "cap": 1, "ports": [], "stack": null},
-        "wait_sec": 30,
-        "client": {"pid": client, "start": started(client)},
-    });
-    let mut stream =
-        UnixStream::connect(sandbox.path("run/factory/factory.sock")).expect("reach the daemon");
-    let request = serde_json::json!({"id": 1, "method": "lab.acquire", "params": params});
-    writeln!(stream, "{request}").expect("send a request");
-    let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
-    loop {
-        let mut line = String::new();
-        assert!(
-            reader.read_line(&mut line).expect("read the daemon") > 0,
-            "the daemon hung up"
-        );
-        let answer: serde_json::Value = serde_json::from_str(&line).expect("a JSON line");
-        if answer.get(until).is_some() || answer.get("error").is_some() {
-            return (stream, answer);
-        }
+/// Whether process `pid` is stopped, as field 3 of `/proc/<pid>/stat` says.
+fn stopped(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat"))
+        .ok()
+        .and_then(|stat| {
+            stat.rsplit(')')
+                .next()
+                .map(|rest| rest.trim_start().starts_with('T'))
+        })
+        .unwrap_or(false)
+}
+
+/// Both demo slots, each held by a stand-in agent of its own, so a request in demo waits for
+/// `slots` until one is freed.
+pub(super) struct FullDemo {
+    holders: Vec<(PathBuf, Agent)>,
+}
+
+impl FullDemo {
+    pub(super) fn hold(sandbox: &Sandbox, world: &World) -> FullDemo {
+        let holders = ["demo-a", "demo-b"]
+            .into_iter()
+            .map(|name| {
+                let (wt, agent) = (world.worktree(name), Agent::start());
+                let held = run(for_owner(
+                    sandbox,
+                    &wt,
+                    agent.pid(),
+                    &["acquire", "--no-device", "--quiet"],
+                ));
+                assert_eq!(held.code, 0, "{held:?}");
+                (wt, agent)
+            })
+            .collect();
+        FullDemo { holders }
     }
+
+    /// Releases the first holder's slot.
+    pub(super) fn free_one(&self, sandbox: &Sandbox) {
+        let (wt, agent) = &self.holders[0];
+        let out = run(for_owner(sandbox, wt, agent.pid(), &["release"]));
+        assert_eq!(out.code, 0, "{out:?}");
+    }
+}
+
+/// `devlab acquire` for the test process in `wt`, spawned once it waits in the queue.
+pub(super) fn queued_acquire(sandbox: &Sandbox, wt: &Path) -> std::process::Child {
+    let mut cmd = devlab(sandbox, wt, &["acquire", "--no-device", "--wait", "30"]);
+    cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
+    let child = spawn(cmd);
+    await_waiter(sandbox, wt);
+    child
+}
+
+/// The id of the lease the board shows on `wt`, once it shows one.
+pub(super) fn await_lease_on(sandbox: &Sandbox, wt: &Path) -> i64 {
+    let mut found = Vec::new();
+    let granted = poll_until(|| {
+        found = leases_in(sandbox, wt);
+        !found.is_empty()
+    });
+    assert!(granted, "{} was never granted", wt.display());
+    found[0]
+}
+
+/// The ids of the leases the board shows on `wt`.
+fn leases_in(sandbox: &Sandbox, wt: &Path) -> Vec<i64> {
+    let mine = wt.to_string_lossy();
+    leases_on(&board(sandbox, wt))
+        .into_iter()
+        .filter(|(_, _, worktree)| *worktree == mine)
+        .map(|(id, _, _)| id)
+        .collect()
 }
 
 #[test]
 fn a_request_its_caller_sends_again_keeps_the_place_it_never_heard_of() {
     let (sandbox, world) = lab();
-    let wt = world.worktree("demo-a");
-    let (a, b, caller) = (Agent::start(), Agent::start(), Agent::start());
-    let daemon = || run(devlab(&sandbox, &wt, &["status"]));
-    assert_eq!(daemon().code, 0);
-    let (mut first, held) = ask(&sandbox, &wt, a.pid(), caller.pid(), "result");
-    assert!(held["result"]["lease"]["slot"] == 0, "{held}");
-    assert_eq!(received(&mut first)["result"], true);
-    let (gone, queued) = ask(&sandbox, &wt, b.pid(), caller.pid(), "queued");
-    assert!(queued["queued"].is_i64(), "{queued}");
-
-    // The daemon restarts before the caller hears of its place: it asks again from scratch.
+    let full = FullDemo::hold(&sandbox, &world);
+    let wt = world.worktree("demo-x");
+    let first = queued_acquire(&sandbox, &wt);
+    let place = waiters_on(&board(&sandbox, &wt));
+    assert_eq!(place.len(), 1, "{place:?}");
+    // The first call goes with the daemon; its place stays in the store.
+    freeze(&first);
     stop_daemon(&sandbox);
-    drop(gone);
-    assert_eq!(daemon().code, 0);
-    let (_again, requeued) = ask(&sandbox, &wt, b.pid(), caller.pid(), "queued");
-    let board = one_json(&native(
-        &sandbox,
-        &wt,
-        std::process::id(),
-        &["lab", "status", "--json"],
-    ));
+    kill_group(first.id(), Signal::KILL);
+    finish(first);
 
-    assert_eq!(requeued["queued"], queued["queued"], "{requeued}");
-    assert_eq!(
-        board["waiters"].as_array().map(Vec::len),
-        Some(1),
-        "{board}"
+    // The devlab call that asks again, stopped before it runs, so its pid and start are known.
+    let devlab_path = sandbox.path("bin/devlab");
+    let mut cmd = sandbox.command(
+        "sh",
+        &[
+            "-c",
+            "kill -STOP $$; exec \"$0\" \"$@\"",
+            devlab_path.to_str().expect("a UTF-8 path"),
+            "acquire",
+            "--no-device",
+            "--wait",
+            "30",
+        ],
     );
+    cmd.current_dir(&wt)
+        .env("DEVLAB_OWNER_PID", std::process::id().to_string());
+    let again = spawn(cmd);
+    assert!(poll_until(|| stopped(again.id())), "the call never stopped");
+    // Stands in for a crash between the daemon's two writes for that call's ask (ADR 0004): it
+    // committed the call's place, then died before it said which. The place committed is the
+    // first call's, made the asking call's.
+    let (id, start) = (place[0].0, started(again.id()));
+    let made = seed::write_with(
+        &sandbox.path("state/factory/lab.db"),
+        "UPDATE waiters SET client_pid = ?1, client_start = ?2 WHERE id = ?3",
+        (again.id(), start, id),
+    );
+    assert_eq!(made, 1);
+    thaw(&again);
+    await_waiter(&sandbox, &wt);
+    let requeued = waiters_on(&board(&sandbox, &wt));
+    full.free_one(&sandbox);
+    let out = finish(again);
+
+    assert_eq!(requeued, place);
+    assert_eq!(out.code, 0, "{out:?}");
 }
 
 #[test]
@@ -1669,47 +1725,22 @@ fn devlab_gc_says_a_freed_reservation_once() {
     assert_eq!((again.code, again.stdout.as_str()), (0, ""), "{again:?}");
 }
 
-/// Tells the daemon the grant on `stream` reached its caller; its confirmation.
-pub(super) fn received(stream: &mut UnixStream) -> serde_json::Value {
-    let said = serde_json::json!({"id": 2, "method": "lab.received"});
-    writeln!(stream, "{said}").expect("say the grant arrived");
-    let mut line = String::new();
-    BufReader::new(stream.try_clone().expect("clone the stream"))
-        .read_line(&mut line)
-        .expect("read the daemon");
-    serde_json::from_str(&line).unwrap_or_else(|e| panic!("{e}: {line:?}"))
-}
-
-/// The ids of the leases on the one-slot project [`ask`] asks for.
-fn solo_leases(sandbox: &Sandbox, dir: &Path) -> Vec<i64> {
-    let board = one_json(&native(
-        sandbox,
-        dir,
-        std::process::id(),
-        &["lab", "status", "--json"],
-    ));
-    board["leases"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|lease| lease["project"] == "solo")
-        .filter_map(|lease| lease["id"].as_i64())
-        .collect()
-}
-
 #[test]
 fn a_grant_its_caller_never_says_it_received_is_given_back() {
     let (sandbox, world) = lab();
-    let wt = world.worktree("demo-a");
-    let (a, caller) = (Agent::start(), Agent::start());
-    assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
-    let (unread, held) = ask(&sandbox, &wt, a.pid(), caller.pid(), "result");
-    assert!(held["result"]["lease"]["id"].is_i64(), "{held}");
+    let full = FullDemo::hold(&sandbox, &world);
+    let wt = world.worktree("demo-x");
+    let child = queued_acquire(&sandbox, &wt);
 
-    drop(unread);
+    // Frozen, the caller can't say it got the grant before it is gone.
+    freeze(&child);
+    full.free_one(&sandbox);
+    await_lease_on(&sandbox, &wt);
+    kill_group(child.id(), Signal::KILL);
+    finish(child);
 
     assert!(
-        poll_until(|| solo_leases(&sandbox, &wt).is_empty()),
+        poll_until(|| leases_in(&sandbox, &wt).is_empty()),
         "the grant outlived its caller"
     );
 }
@@ -1717,30 +1748,21 @@ fn a_grant_its_caller_never_says_it_received_is_given_back() {
 #[test]
 fn a_grant_lost_in_a_restart_goes_to_its_caller_when_it_asks_again() {
     let (sandbox, world) = lab();
-    let wt = world.worktree("demo-a");
-    let (a, mut caller) = (Agent::start(), Agent::start());
-    let daemon = || run(devlab(&sandbox, &wt, &["status"]));
-    assert_eq!(daemon().code, 0);
-    let (lost, held) = ask(&sandbox, &wt, a.pid(), caller.pid(), "result");
+    let full = FullDemo::hold(&sandbox, &world);
+    let wt = world.worktree("demo-x");
+    let child = queued_acquire(&sandbox, &wt);
 
-    // The daemon restarts before it hears that the grant arrived.
+    // Frozen, the caller can't say it got the grant: the daemon restarts before it hears so.
+    freeze(&child);
+    full.free_one(&sandbox);
+    let held = await_lease_on(&sandbox, &wt);
     stop_daemon(&sandbox);
-    drop(lost);
-    assert_eq!(daemon().code, 0);
-    let (mut again, regranted) = ask(&sandbox, &wt, a.pid(), caller.pid(), "result");
-    let confirmed = received(&mut again);
-    drop(again);
-    caller.exit();
+    thaw(&child);
+    let out = finish(child);
 
-    assert_eq!(
-        regranted["result"]["lease"], held["result"]["lease"],
-        "{regranted}"
-    );
-    assert_eq!(confirmed["result"], true, "{confirmed}");
-    assert_eq!(
-        solo_leases(&sandbox, &wt),
-        vec![held["result"]["lease"]["id"].as_i64().unwrap_or_default()]
-    );
+    // It has the grant it lost, and said so: its lease outlives the devlab call.
+    assert_eq!(lease_id(&out), held.to_string(), "{out:?}");
+    assert_eq!(leases_in(&sandbox, &wt), vec![held]);
 }
 
 #[test]
@@ -1802,19 +1824,21 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
 #[test]
 fn a_grant_lost_in_a_restart_is_given_back_once_its_caller_exits() {
     let (sandbox, world) = lab();
-    let wt = world.worktree("demo-a");
-    let (a, mut caller) = (Agent::start(), Agent::start());
-    let daemon = || run(devlab(&sandbox, &wt, &["status"]));
-    assert_eq!(daemon().code, 0);
-    let (lost, held) = ask(&sandbox, &wt, a.pid(), caller.pid(), "result");
-    assert!(held["result"]["lease"]["id"].is_i64(), "{held}");
+    let full = FullDemo::hold(&sandbox, &world);
+    let wt = world.worktree("demo-x");
+    let child = queued_acquire(&sandbox, &wt);
 
+    // Frozen, the caller can't say it got the grant before the daemon stops, and it exits
+    // before the next one starts.
+    freeze(&child);
+    full.free_one(&sandbox);
+    await_lease_on(&sandbox, &wt);
     stop_daemon(&sandbox);
-    drop(lost);
-    caller.exit();
-    assert_eq!(daemon().code, 0);
+    kill_group(child.id(), Signal::KILL);
+    finish(child);
+    assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
 
-    assert_eq!(solo_leases(&sandbox, &wt), Vec::<i64>::new());
+    assert_eq!(leases_in(&sandbox, &wt), Vec::<i64>::new());
 }
 
 /// The `lab-run` events in the ledger.
