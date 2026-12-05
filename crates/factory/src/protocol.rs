@@ -111,7 +111,8 @@ pub enum Outcome {
     /// Progress before the result, `{"id", "note"}`: a request that waits may send any number.
     Note(String),
     /// `{"id", "queued": n}`: a request that waits in a queue the daemon keeps across restarts
-    /// (`lab.acquire`) holds place `n`, which it names to keep it when it asks again; a
+    /// (`lab.acquire`, `review.acquire`) holds place `n`, which it names to keep it when it
+    /// asks again; a
     /// blocking wait (`wait.lead`, `wait.ci`, `wait.review`, `wait.lease`, `wait.claude`) is
     /// kept as wait `n`, which it names as `resume` to carry on with it.
     Queued(i64),
@@ -302,7 +303,7 @@ pub struct ClaudeVerdict {
     pub hold_at: f64,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AcquireParams {
     /// The configured backends, in the order they are tried.
     pub backends: Vec<BackendSlots>,
@@ -319,6 +320,10 @@ pub struct AcquireParams {
     /// windows counts toward its hold (#202). None from a CLI that does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bundle_bytes: Option<u64>,
+    /// The place an earlier daemon kept for this review, by the id its `queued` line gave: the
+    /// review waits on there, from when it first asked (#209). None asks afresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<i64>,
 }
 
 /// A review by the repo it runs in and its label.
@@ -328,7 +333,7 @@ pub struct ReviewRef {
     pub label: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BackendSlots {
     pub name: String,
     /// The CLI it runs on (`agy`, `codex`, `claude`); a backend of the CLI Codex is held by
