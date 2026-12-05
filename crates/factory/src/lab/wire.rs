@@ -49,7 +49,7 @@ pub const EXEC: &str = "lab.exec";
 /// it, else null, and the lease uses the device until the calling process exits.
 pub const ADB: &str = "lab.adb";
 /// The adb server proxy of a lease that holds devices (#187), started if it isn't:
-/// [`AdbPortParams`] in, [`AdbPort`] out, or null when the lease is gone or holds no device. A
+/// [`AdbPortParams`] in, [`AdbPort`] out, or null when the lease is gone. A
 /// command run in the lease finds the adb server at its port, which listens on 127.0.0.1 until
 /// the lease ends.
 pub const ADB_PORT: &str = "lab.adb-port";

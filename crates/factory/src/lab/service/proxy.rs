@@ -58,12 +58,12 @@ impl Uses {
 }
 
 impl Lab {
-    /// Lease `lease`'s adb proxy, started now if it isn't running; none when the lease is gone or
-    /// holds no device.
+    /// Lease `lease`'s adb proxy, started now if it isn't running; none when the lease is gone. A
+    /// lease that holds no device by now gets one too: what a waiter took from it is refused there.
     pub(super) async fn adb_proxy(self: &Arc<Self>, lease: i64) -> Answer<Option<AdbPort>> {
         let server = AdbSocket.port();
         let held = self.lease_now(lease).await?;
-        if held.is_none_or(|l| l.devices.is_empty()) {
+        if held.is_none() {
             return Ok(None);
         }
         if let Some((port, _)) = lock_ignoring_poison(&self.proxies).listeners.get(&lease) {

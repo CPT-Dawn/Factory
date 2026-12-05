@@ -116,11 +116,10 @@ pub fn on_path(mut env: Vec<(String, String)>) -> Result<Vec<(String, String)>, 
     if !env.iter().any(|(k, _)| k == "ANDROID_SERIAL") {
         return Ok(env);
     }
-    if let Some(proxy) = proxy(&env)? {
-        env.push(("ANDROID_ADB_SERVER_PORT".to_owned(), proxy.port.to_string()));
-        // What a daemon this command starts forwards to, should the daemon go away meanwhile.
-        env.push((SERVER_PORT.to_owned(), proxy.server.to_string()));
-    }
+    let proxy = proxy(&env)?;
+    env.push(("ANDROID_ADB_SERVER_PORT".to_owned(), proxy.port.to_string()));
+    // What a daemon this command starts forwards to, should the daemon go away meanwhile.
+    env.push((SERVER_PORT.to_owned(), proxy.server.to_string()));
     let Some(dir) = shim_dir() else {
         return Ok(env);
     };
@@ -134,25 +133,31 @@ pub fn on_path(mut env: Vec<(String, String)>) -> Result<Vec<(String, String)>, 
     Ok(env)
 }
 
-/// The adb proxy of the lease `env` names, as the daemon starts it; none when the lease is gone
-/// or holds no device by now.
-fn proxy(env: &[(String, String)]) -> Result<Option<AdbPort>, Failure> {
-    let Some(lease) = env
+/// The adb proxy of the lease `env` names, as the daemon starts it. Fails when the daemon can't
+/// give it, or the lease ended meanwhile.
+fn proxy(env: &[(String, String)]) -> Result<AdbPort, Failure> {
+    let lease = env
         .iter()
         .find(|(k, _)| k == "DEVLAB_LEASE")
         .and_then(|(_, v)| v.parse::<i64>().ok())
-    else {
-        return Ok(None);
-    };
+        .ok_or_else(|| {
+            Failure::precondition("no DEVLAB_LEASE in the lease's env; report it as a factory bug")
+        })?;
     let paths = crate::paths::Paths::from_env()?;
-    crate::client::call::<_, Option<AdbPort>>(&paths, ADB_PORT, &AdbPortParams { lease }).map_err(
-        |f| {
-            Failure::new(
-                f.exit,
-                format!("no adb proxy for lease {lease}: {}", f.message),
-            )
-        },
-    )
+    let proxy =
+        crate::client::call::<_, Option<AdbPort>>(&paths, ADB_PORT, &AdbPortParams { lease })
+            .map_err(|f| {
+                Failure::new(
+                    f.exit,
+                    format!("no adb proxy for lease {lease}: {}", f.message),
+                )
+            })?;
+    proxy.ok_or_else(|| {
+        Failure::new(
+            Exit::NoLease,
+            format!("lease {lease} ended before its command ran; run devlab acquire"),
+        )
+    })
 }
 
 /// The runtime dir's `lab-bin`, its `adb` a link to this binary: made, or pointed at this
