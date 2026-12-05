@@ -3,13 +3,14 @@
 //! any lab command does.
 
 use std::fs;
-use std::io::{BufRead, BufReader};
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 
 use serde_json::Value;
 
-use super::lab::{Agent, ask, devlab, lab, owned, received, write_machine_config};
+use super::lab::{
+    FullDemo, SLOTS_HELD, await_lease_on, devlab, lab, lease_id, owned, queued_acquire,
+    write_machine_config,
+};
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, run, stop_daemon};
@@ -284,61 +285,51 @@ fn a_ledger_that_cannot_be_written_leaves_every_lab_commands_exit_code_and_outpu
     );
 }
 
-/// The next line on `stream` that holds `key`, or an error.
-fn next_with(stream: &UnixStream, key: &str) -> Value {
-    let mut reader = BufReader::new(stream.try_clone().expect("clone the stream"));
-    loop {
-        let mut line = String::new();
-        assert!(
-            reader.read_line(&mut line).expect("read the daemon") > 0,
-            "the daemon hung up"
-        );
-        let answer: Value = serde_json::from_str(&line).expect("a JSON line");
-        if answer.get(key).is_some() || answer.get("error").is_some() {
-            return answer;
-        }
-    }
-}
-
 #[test]
 fn a_grant_handed_over_after_a_restart_says_the_last_reason_its_wait_had() {
     let (sandbox, world) = lab();
-    let wt = world.worktree("demo-a");
-    let (mut a, b, caller) = (Agent::start(), Agent::start(), Agent::start());
-    assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
-    let (mut first, held) = ask(&sandbox, &wt, a.pid(), caller.pid(), "result");
-    assert!(held["result"]["lease"]["id"].is_i64(), "{held}");
-    assert_eq!(received(&mut first)["result"], true);
-    let (second, queued) = ask(&sandbox, &wt, b.pid(), caller.pid(), "queued");
-    assert!(queued["queued"].is_i64(), "{queued}");
+    let full = FullDemo::hold(&sandbox, &world);
+    let wt = world.worktree("demo-x");
+    let child = queued_acquire(&sandbox, &wt);
+    let waiter = waiting_in(&sandbox, &wt);
 
-    // It has waited for its slot, and said so, before the slot is free.
-    let note = next_with(&second, "note");
-    assert!(
-        note.to_string().contains("slots of solo are held"),
-        "{note}"
-    );
-    // The holder leaves, the place goes to b, and the daemon stops before b says it has it.
-    a.exit();
-    let granted = next_with(&second, "result");
-    assert!(granted["result"]["lease"]["id"].is_i64(), "{granted}");
+    // A holder leaves, the place goes to the frozen call, and the daemon stops before the call
+    // says it has it.
+    child.freeze();
+    full.free_one(&sandbox);
+    let granted = await_lease_on(&sandbox, &wt);
     stop_daemon(&sandbox);
-    drop((first, second));
-    assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
-    let (mut again, regranted) = ask(&sandbox, &wt, b.pid(), caller.pid(), "result");
-    assert_eq!(regranted["result"]["lease"], granted["result"]["lease"]);
-    assert_eq!(received(&mut again)["result"], true);
+    child.thaw();
+    let out = child.finish();
+    assert_eq!(lease_id(&out), granted.to_string(), "{out:?}");
+    assert!(out.stderr.contains(SLOTS_HELD), "{out:?}");
 
-    // a's grant came first; one appended just before the stop may go out twice.
-    let a_waiter =
-        await_events(&sandbox, "lab-wait", 1, |e| e["action"] == "granted")[0]["waiter"].clone();
+    // One grant appended just before the stop may go out twice.
     let grants = await_events(&sandbox, "lab-wait", 1, |e| {
-        e["action"] == "granted" && e["waiter"] != a_waiter
+        e["action"] == "granted" && e["waiter"] == waiter
     });
     assert_eq!(grants.len(), 1, "{grants:?}");
     let resumed = &grants[0];
     assert_eq!(resumed["wait"], "slots", "{resumed}");
     assert!(resumed["seconds"].is_u64(), "{resumed}");
+}
+
+/// The id of the one request waiting in `wt`, as `factory lab status --json` shows it.
+fn waiting_in(sandbox: &Sandbox, wt: &Path) -> i64 {
+    let mut cmd = sandbox.factory_command(&["lab", "status", "--json"]);
+    cmd.current_dir(wt);
+    let out = run(cmd);
+    let board: Value = serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let mine = wt.to_string_lossy();
+    let ids: Vec<i64> = board["waiters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["worktree"].as_str() == Some(&mine))
+        .filter_map(|w| w["id"].as_i64())
+        .collect();
+    assert_eq!(ids.len(), 1, "{board}");
+    ids[0]
 }
 
 #[test]
