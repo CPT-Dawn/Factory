@@ -81,6 +81,7 @@ pub async fn gather(
         now: now.unix_millis(),
         lab,
         review: router.snapshot(&params.backends, now, &codex),
+        review_queue: router.queue(),
         claude: quotas.claude(params.claude_hold_at),
         codex,
         agy,

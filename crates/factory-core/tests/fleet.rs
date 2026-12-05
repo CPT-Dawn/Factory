@@ -289,6 +289,7 @@ fn the_status_screen_sums_the_ci_in_one_line() {
         now: now(),
         lab: status::Lab::default(),
         review: Vec::new(),
+        review_queue: Vec::new(),
         claude: Claude::default(),
         codex: Default::default(),
         agy: Default::default(),
