@@ -20,6 +20,7 @@ pub mod history;
 pub mod hook;
 pub mod lab;
 pub mod lead;
+pub mod process;
 pub mod quota;
 pub mod review;
 pub mod status;

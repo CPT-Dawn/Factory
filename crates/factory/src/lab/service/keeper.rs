@@ -19,9 +19,6 @@ use factory_core::lab::emulator::{State, unit_name};
 use factory_core::lab::events as event;
 use factory_core::lab::idle::{self, IdleDevice, IdleEmulator, IdleSlot, Need, Timers};
 use factory_core::lab::js_number;
-use rustix::event::{PollFd, PollFlags, poll};
-use rustix::io::Errno;
-use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 use super::super::{activity, context, events, host, lease, stack};
 use super::{Lab, Lease, grantable, lock_ignoring_poison, now_ms, reservations, store};
@@ -106,7 +103,8 @@ impl Lab {
         let lab = Arc::clone(self);
         let (pid, start) = (lease.owner_pid, lease.owner_start.clone());
         on_thread("lab-owner", move || {
-            let exited = owner_exit(pid, &start);
+            // One that can't be watched is left to the gc of every write.
+            let exited = host::wait_exit(pid, &start);
             lock_ignoring_poison(&lab.watched).remove(&key);
             if exited {
                 let _ = lab.write(|_, _| Ok(()));
@@ -119,7 +117,7 @@ impl Lab {
     pub(super) fn watch_adb(self: &Arc<Self>, client: Process) {
         let lab = Arc::clone(self);
         on_thread("lab-adb", move || {
-            if owner_exit(client.pid, &client.start) {
+            if host::wait_exit(client.pid, &client.start) {
                 let _ = lab.write(|c, now| activity::end_adb_session(c, &client, now));
                 lab.notify();
             }
@@ -498,31 +496,6 @@ async fn idle_loop(lab: Arc<Lab>) {
         tokio::select! {
             _ = changed.changed() => {}
             () = tokio::time::sleep(wait) => {}
-        }
-    }
-}
-
-/// Waits until the process (pid, start) exits, on a pidfd: true then, false when it can't be
-/// watched, and the gc of every write is left to free its leases.
-fn owner_exit(pid: i64, start: &str) -> bool {
-    let Some(raw) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
-        return true;
-    };
-    let fd = match pidfd_open(raw, PidfdFlags::empty()) {
-        Ok(fd) => fd,
-        Err(e) => return e == Errno::SRCH,
-    };
-    // Opened after the lease was granted: by now the pid may name another process.
-    if !host::alive(pid, start) {
-        return true;
-    }
-    // A pidfd reads as ready once the process exits, before its parent reaps it.
-    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
-    loop {
-        match poll(&mut fds, None) {
-            Ok(_) => return true,
-            Err(Errno::INTR) => {}
-            Err(_) => return false,
         }
     }
 }

@@ -1,7 +1,8 @@
 //! The daemon's SQLite database, `<state>/factory.db`, in WAL mode: what a daemon restart must
 //! not lose: each review backend's quota, the Claude and Codex plans' quotas, the leads spawned whose end is not yet in the
 //! ledger, whether the context steward runs and what it has done to each session, each wait
-//! that outlives its CLI (`--notify`), each blocking `factory wait` the daemon holds, and the
+//! that outlives its CLI (`--notify`), each blocking `factory wait` the daemon holds, each
+//! review slot granted and not yet given back, and the
 //! watched repos' CI as GitHub last answered it, with every job's queued, started and finished
 //! times.
 
@@ -19,8 +20,19 @@ use factory_core::usage::{UsageWindow, WindowKind};
 use factory_core::wait::WaitOn;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::lab::wire::Process;
 use crate::output::Failure;
 use crate::protocol::{NotifyOn, SessionParam};
+
+/// A review slot the daemon granted: its backend, the tier of the review in it, and the review's
+/// process, which holds it until it exits however many daemons that outlives.
+pub struct ReviewSlot {
+    pub id: i64,
+    pub backend: String,
+    pub tier: Option<String>,
+    /// None when the daemon could not tell who asked: such a slot ends with its daemon.
+    pub review: Option<Process>,
+}
 
 /// The schema version this daemon writes, kept in `PRAGMA user_version`.
 const VERSION: i64 = 6;
@@ -192,6 +204,13 @@ impl Store {
                  repo TEXT PRIMARY KEY,
                  seen_ms INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS review_slot (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 backend TEXT NOT NULL,
+                 tier TEXT,
+                 pid INTEGER,
+                 start TEXT
+             );
              CREATE TABLE IF NOT EXISTS wait (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  kind TEXT NOT NULL,
@@ -315,6 +334,60 @@ impl Store {
             })
         })?
         .collect()
+    }
+
+    /// The review slots granted and not given back, oldest first.
+    pub fn review_slots(&self) -> rusqlite::Result<Vec<ReviewSlot>> {
+        let mut rows = self
+            .db
+            .prepare("SELECT id, backend, tier, pid, start FROM review_slot ORDER BY id")?;
+        rows.query_map([], |row| {
+            let pid: Option<i64> = row.get(3)?;
+            let start: Option<String> = row.get(4)?;
+            Ok(ReviewSlot {
+                id: row.get(0)?,
+                backend: row.get(1)?,
+                tier: row.get(2)?,
+                review: pid.zip(start).map(|(pid, start)| Process { pid, start }),
+            })
+        })?
+        .collect()
+    }
+
+    /// Records a slot on `backend` granted to a `tier` review run by `review`, and returns its
+    /// number. A review holds one slot: any other its process holds, such as one it could not
+    /// give back, goes in the same transaction.
+    pub fn take_review_slot(
+        &self,
+        backend: &str,
+        tier: Option<&str>,
+        review: Option<&Process>,
+    ) -> rusqlite::Result<i64> {
+        self.atomically(|store| {
+            if let Some(review) = review {
+                store.db.execute(
+                    "DELETE FROM review_slot WHERE pid = ?1 AND start = ?2",
+                    params![review.pid, review.start],
+                )?;
+            }
+            store.db.execute(
+                "INSERT INTO review_slot (backend, tier, pid, start) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    backend,
+                    tier,
+                    review.map(|review| review.pid),
+                    review.map(|review| review.start.as_str())
+                ],
+            )?;
+            Ok(store.db.last_insert_rowid())
+        })
+    }
+
+    /// Records that review slot `id` was given back.
+    pub fn free_review_slot(&self, id: i64) -> rusqlite::Result<()> {
+        self.db
+            .execute("DELETE FROM review_slot WHERE id = ?1", params![id])?;
+        Ok(())
     }
 
     /// Every backend's recorded quota; one never recorded is unknown.

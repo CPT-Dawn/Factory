@@ -6,6 +6,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use factory_core::lab::memory::{Memory, ci_headroom_mb, slice_path};
+use factory_core::process::{self, Read, Stat};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 /// One process, from `/proc/<pid>/stat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,18 +29,20 @@ pub fn proc(pid: i64) -> Option<Proc> {
         return None;
     }
     let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    let open = stat.find('(')?;
-    let close = stat.rfind(')')?;
-    let comm = stat.get(open + 1..close)?.to_owned();
-    // rest[0] is field 3 (state); field n is rest[n - 3].
-    let rest: Vec<&str> = stat.get(close + 2..)?.split(' ').collect();
+    let Stat {
+        comm,
+        ppid,
+        session,
+        start,
+        exited,
+    } = Stat::parse(&stat)?;
     Some(Proc {
         pid,
         comm,
-        ppid: rest.get(1)?.parse().ok()?,
-        session: rest.get(3)?.parse().ok()?,
-        start: (*rest.get(19)?).to_owned(),
-        exited: matches!(*rest.first()?, "Z" | "X"),
+        ppid,
+        session,
+        start,
+        exited,
     })
 }
 
@@ -44,6 +50,54 @@ pub fn proc(pid: i64) -> Option<Proc> {
 /// zombie its parent has yet to reap.
 pub fn alive(pid: i64, start: &str) -> bool {
     proc(pid).is_some_and(|p| p.start == start && !p.exited)
+}
+
+/// The process recorded as (pid, start) is known to have exited ([`process::gone`]): unlike
+/// [`alive`], a `/proc` entry that can't be read, as when no file descriptor is left, does not
+/// count as an exit.
+pub fn gone(pid: i64, start: &str) -> bool {
+    if pid <= 0 {
+        return true;
+    }
+    let read = fs::read_to_string(format!("/proc/{pid}/stat"));
+    process::gone(
+        match &read {
+            Ok(text) => Read::Text(text),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    || e.raw_os_error() == Some(Errno::SRCH.raw_os_error()) =>
+            {
+                Read::Missing
+            }
+            Err(_) => Read::Unreadable,
+        },
+        start,
+    )
+}
+
+/// Waits until the process (pid, start) exits, on a pidfd: true then, false when it can't be
+/// watched.
+pub fn wait_exit(pid: i64, start: &str) -> bool {
+    let Some(raw) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return true;
+    };
+    let fd = match pidfd_open(raw, PidfdFlags::empty()) {
+        Ok(fd) => fd,
+        Err(e) => return e == Errno::SRCH,
+    };
+    // Opened after (pid, start) was read: by now the pid may name another process.
+    if gone(pid, start) {
+        return true;
+    }
+    // A pidfd reads as ready once the process exits, before its parent reaps it.
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    loop {
+        match poll(&mut fds, None) {
+            Ok(_) => return true,
+            Err(Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// `MemAvailable` in MB; 0 when it can't be read.
