@@ -2075,6 +2075,16 @@ fn board(sandbox: &Sandbox, dir: &Path) -> serde_json::Value {
     ))
 }
 
+/// The command each lease on the board runs: its lease id and the command.
+fn running_on(board: &serde_json::Value) -> Vec<(i64, String)> {
+    board["running"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|run| Some((run["lease"].as_i64()?, run["command"].as_str()?.to_owned())))
+        .collect()
+}
+
 /// Each lease on the board: its id, slot and worktree.
 fn leases_on(board: &serde_json::Value) -> Vec<(i64, i64, String)> {
     board["leases"]
@@ -2240,6 +2250,42 @@ fn runs_queued_across_a_daemon_restart_keep_their_places_and_are_granted_in_turn
 }
 
 #[test]
+fn a_run_shows_as_running_once_its_command_started_not_while_its_stack_comes_up() {
+    let (sandbox, world) = lab();
+    let wt = world.worktree("demo-booting");
+    let holds = hold(&sandbox, "supabase", "start", 1);
+    let mut cmd = devlab(
+        &sandbox,
+        &wt,
+        &[
+            "run",
+            "--no-device",
+            "--stack",
+            "--quiet",
+            "--",
+            "sh",
+            "-c",
+            &until_go(0),
+        ],
+    );
+    cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
+    let child = spawn(cmd);
+    assert!(poll_until(|| holds.began(1)), "supabase start never ran");
+
+    // Granted its lease, the run's command waits for its stack: nothing runs yet.
+    let booting = board(&sandbox, &wt);
+    holds.open(1);
+    let started = poll_until(|| !running_on(&board(&sandbox, &wt)).is_empty());
+    fs::write(wt.join("go"), "").expect("write go");
+    let out = finish(child);
+
+    assert_eq!(leases_on(&booting).len(), 1, "{booting}");
+    assert_eq!(running_on(&booting), Vec::new(), "{booting}");
+    assert!(started, "the run never showed as running");
+    assert_eq!(out.code, 0, "{out:?}");
+}
+
+#[test]
 fn a_run_a_daemon_stop_cut_off_for_good_is_recorded_as_daemon_stopped_not_lost() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-cut-off");
@@ -2247,6 +2293,12 @@ fn a_run_a_daemon_stop_cut_off_for_good_is_recorded_as_daemon_stopped_not_lost()
     assert!(
         poll_until(|| wt.join("child.pid").exists()),
         "the command never started"
+    );
+    // The daemon records the start after devlab says it: stopped first, it would call the run
+    // queued.
+    assert!(
+        poll_until(|| !running_on(&board(&sandbox, &wt)).is_empty()),
+        "the daemon never saw the run start"
     );
 
     // Frozen, the run can't get back to a daemon before it is killed.

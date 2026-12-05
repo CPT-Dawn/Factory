@@ -200,12 +200,16 @@ pub fn execs(c: &Connection, alive: &dyn Fn(i64, &str) -> bool) -> rusqlite::Res
     Ok(live)
 }
 
-/// The command each lease runs: its open `devlab run`, else its oldest exec.
+/// The command each lease runs: its open `devlab run` once the command started (not while the
+/// run waits on its stack), else its oldest exec.
 pub fn running(
     c: &Connection,
     alive: &dyn Fn(i64, &str) -> bool,
 ) -> rusqlite::Result<Vec<(i64, String)>> {
-    let mut q = c.prepare("SELECT lease, command FROM runs WHERE lease IS NOT NULL ORDER BY id")?;
+    let mut q = c.prepare(
+        "SELECT lease, command FROM runs
+         WHERE lease IS NOT NULL AND started_ms IS NOT NULL ORDER BY id",
+    )?;
     let mut running: Vec<(i64, String)> = q
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
