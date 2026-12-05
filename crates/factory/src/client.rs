@@ -331,13 +331,38 @@ impl Session {
         self.reader.get_ref().try_clone()
     }
 
-    /// Sends a request the daemon answers when what it waits on happens, however long that is.
-    pub fn wait<P: Serialize, R: DeserializeOwned>(
+    /// Sends a request the daemon answers when what it waits on happens, however long that is,
+    /// and whose wait it keeps across its restarts (`review.acquire`, by this process). When the
+    /// daemon goes away, the CLI connects again (starting a daemon if none runs) for up to
+    /// [`RESUME_TIMEOUT`] and asks again; the new connection is this session's from then on.
+    pub fn wait_resumable<P: Serialize, R: DeserializeOwned>(
         &mut self,
         method: &str,
         params: &P,
     ) -> Result<R, Failure> {
-        self.exchange(method, params, None, Exit::Precondition, &mut |_| {})
+        loop {
+            let lost = match self.exchange_raw(
+                method,
+                params,
+                None,
+                Exit::Precondition,
+                &mut |_| {},
+                &mut |_| {},
+            ) {
+                Ok(answer) => return Ok(answer),
+                Err(Ended::Refused(failure) | Ended::Silent(failure)) => return Err(failure),
+                Err(Ended::Lost(failure)) => failure,
+            };
+            let give_up = Instant::now() + RESUME_TIMEOUT;
+            *self = loop {
+                thread::sleep(RESUME_PAUSE);
+                match Session::open(&self.paths) {
+                    Ok(session) => break session,
+                    Err(_) if Instant::now() < give_up => {}
+                    Err(_) => return Err(lost),
+                }
+            };
+        }
     }
 
     /// Sends a request and reads its answer, giving up with `impatient` once `patience` (if

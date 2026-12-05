@@ -6,7 +6,9 @@
 //! ends) when it says to wait. The connection that asked holds the slot until it asks again or
 //! closes, so a review that dies frees its slot. Each slot is kept in the database too, with the
 //! review's process: a daemon that stops leaves it there, and the next one holds it for that
-//! process until it exits (#197).
+//! process until it exits (#197). So is each review's place in the queue, with when it first
+//! asked and its process: a review that waits as the daemon stops asks the next one again, which
+//! finds its place by its process, and its step-over runs on from that first ask (#189).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -29,7 +31,7 @@ use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, MISMATCH, Outcome, QuotaParam, QuotaParams,
 };
 use crate::quotas::QuotaKeeper;
-use crate::store::{ReviewSlot, Store};
+use crate::store::{QueuedRow, ReviewSlot, Store};
 
 /// The longest a review waits on a Codex hold before it looks at the plan again: a reading is
 /// stale after 5 minutes, and a hold can last until a week's window resets.
@@ -82,24 +84,41 @@ struct State {
     unknown: HashMap<String, String>,
     /// The slots granted and not given back, by their number in the database.
     slots: HashMap<i64, Running>,
-    /// The reviews waiting for a slot, by a number of their own, oldest first (#189).
-    queue: Vec<(u64, status::QueuedReview)>,
-    /// The number the next review to wait is given.
-    next_queued: u64,
+    /// The reviews waiting for a slot, by their place in the database, oldest first (#189):
+    /// those an earlier daemon kept too, until they ask for their place again or exit.
+    queue: Vec<Waiting>,
 }
 
-/// A review's place in [`State::queue`], given up when its acquire ends, however it ends: a
-/// review whose connection closed while it waited is dropped with it.
+/// A review waiting for a slot at place `id` in the database, and its process, when the daemon
+/// could tell it.
+struct Waiting {
+    id: i64,
+    queued: status::QueuedReview,
+    review: Option<Process>,
+    /// Whether an ask to this daemon holds the place. One an earlier daemon kept is held by
+    /// none until its process asks again for the same review: that ask takes it, and any other
+    /// ask the process makes at once waits at a place of its own (#208).
+    asked: bool,
+}
+
+/// A review's place in [`State::queue`], given up in memory when its acquire ends, however it
+/// ends. The database keeps the place of a review whose process the daemon knows until the
+/// daemon has answered it, or it hung up ([`Router::settled`]): a stop before then leaves the
+/// place for the review to ask the next daemon for. A review of no known process can't ask
+/// for its place again, so its place goes at once.
 struct Place<'a> {
     router: &'a Router,
-    id: u64,
+    id: i64,
+    resumable: bool,
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
-        lock(&self.router.state)
-            .queue
-            .retain(|(id, _)| *id != self.id);
+        let mut state = lock(&self.router.state);
+        state.queue.retain(|waiting| waiting.id != self.id);
+        if !self.resumable {
+            self.router.unqueue(self.id);
+        }
     }
 }
 
@@ -163,32 +182,71 @@ impl Router {
                 None => store.free_review_slot(id).map_err(unreadable)?,
             }
         }
+        // A review that waited as the last daemon stopped keeps its place while it runs.
+        let mut queue = Vec::new();
+        let mut waiting = Vec::new();
+        for QueuedRow { id, queued, review } in store.review_queue().map_err(unreadable)? {
+            match review.filter(|review| !host::gone(review.pid, &review.start)) {
+                Some(review) => {
+                    queue.push(Waiting {
+                        id,
+                        queued,
+                        review: Some(review.clone()),
+                        asked: false,
+                    });
+                    waiting.push((id, review));
+                }
+                None => store.unqueue_review(id).map_err(unreadable)?,
+            }
+        }
         let router = Arc::new(Router {
             store: Mutex::new(store),
             state: Mutex::new(State {
                 quotas: quotas.into_iter().collect(),
                 unknown: HashMap::new(),
                 slots,
-                queue: Vec::new(),
-                next_queued: 0,
+                queue,
             }),
             changed: Notify::new(),
         });
         for (id, review) in running {
             router.free_on_exit(id, review);
         }
+        for (id, review) in waiting {
+            router.on_exit(review, move |router| router.leave_queue(id));
+        }
         Ok(router)
     }
 
+    /// Takes the review at place `id` out of the queue, in memory and in the database: its
+    /// acquire is over, or its process exited without asking for it again.
+    fn leave_queue(&self, id: i64) {
+        lock(&self.state).queue.retain(|waiting| waiting.id != id);
+        self.unqueue(id);
+    }
+
+    /// Takes place `id` out of the database.
+    fn unqueue(&self, id: i64) {
+        if let Err(e) = lock(&self.store).unqueue_review(id) {
+            eprintln!(
+                "factory: cannot take place {id} out of the review queue in the database: {e}; the next daemon drops it once its review exits; check the disk and FACTORY_STATE"
+            );
+        }
+    }
+
     /// Gives slot `id` back once `review`, its process, exits: a slot an earlier daemon granted,
-    /// whose connection went with that daemon, or one the database could not let go of. While
-    /// the process can't be watched (out of file descriptors, say), it is looked at in `/proc`
-    /// every [`EXIT_LOOK`] instead.
+    /// whose connection went with that daemon, or one the database could not let go of.
     fn free_on_exit(self: &Arc<Self>, id: i64, review: Process) {
+        self.on_exit(review, move |router| router.forget(id));
+    }
+
+    /// Runs `then` once `review`, a review's process, exits. While the process can't be watched
+    /// (out of file descriptors, say), it is looked at in `/proc` every [`EXIT_LOOK`] instead.
+    fn on_exit(self: &Arc<Self>, review: Process, then: impl FnOnce(&Router) + Send + 'static) {
         let router = Arc::clone(self);
         let (pid, start) = (review.pid, review.start.clone());
         let watching = thread::Builder::new()
-            .name("review-slot".to_owned())
+            .name("review-exit".to_owned())
             .spawn(move || {
                 wait::until_exit(
                     || host::wait_exit(pid, &start),
@@ -197,11 +255,11 @@ impl Router {
                         host::gone(pid, &start)
                     },
                 );
-                router.forget(id);
+                then(&router);
             });
         if let Err(e) = watching {
             eprintln!(
-                "factory: cannot watch review process {}: {e}; its slot stays held until a daemon starts after it exits: restart the daemon then",
+                "factory: cannot watch review process {}: {e}; its slot or place in the queue stays until a daemon starts after it exits: restart the daemon then",
                 review.pid
             );
         }
@@ -218,15 +276,43 @@ impl Router {
         params: Value,
         review: Option<&Process>,
         held: &mut Option<Held>,
+        waits_at: &mut Option<i64>,
     ) -> Outcome {
         self.release(held);
         let params: AcquireParams = match serde_json::from_value(params) {
             Ok(params) => params,
             Err(e) => return refuse(Exit::Usage, format!("bad acquire params: {e}; {MISMATCH}")),
         };
-        // An agy pool that queues holds the review only for its step-over, from now: then a
-        // later pool with room takes it.
-        let asked = clock::now();
+        // A process that asks for a slot holds none: one it was granted under an earlier
+        // daemon, which went before it could answer, is given back first.
+        if let Some(review) = review {
+            self.give_back_held_by(review);
+        }
+        // A review that waited under an earlier daemon asks again: its place, found by its
+        // process and the review it names among those no ask holds, has it wait on from when
+        // it first asked.
+        let label = params.review.as_ref().map(|review| &review.label);
+        let repo = params.review.as_ref().map(|review| &review.repo);
+        let resumed = review.and_then(|review| {
+            lock(&self.state)
+                .queue
+                .iter_mut()
+                .find(|waiting| {
+                    !waiting.asked
+                        && waiting.review.as_ref() == Some(review)
+                        && waiting.queued.label.as_ref() == label
+                        && waiting.queued.repo.as_ref() == repo
+                })
+                .map(|waiting| {
+                    waiting.asked = true;
+                    (waiting.id, waiting.queued.since)
+                })
+        });
+        *waits_at = resumed.map(|(id, _)| id);
+        // An agy pool that queues holds the review only for its step-over, from its first ask:
+        // then a later pool with room takes it.
+        let asked =
+            resumed.map_or_else(clock::now, |(_, since)| Timestamp::from_unix_millis(since));
         let wanted: Vec<Wanted> = params
             .backends
             .iter()
@@ -249,8 +335,13 @@ impl Router {
         let has_codex = wanted.iter().any(|backend| backend.codex);
         // What the review will spend of Codex's windows counts toward the hold (#202).
         let bundle_bytes = params.bundle_bytes.unwrap_or(0);
-        // Taken the first time the review has to wait, so `factory status` shows it waiting.
-        let mut place: Option<Place<'_>> = None;
+        // Taken the first time the review has to wait, so `factory status` shows it waiting; a
+        // resumed review has it already.
+        let mut place: Option<Place<'_>> = resumed.map(|(id, _)| Place {
+            router: self,
+            id,
+            resumable: true,
+        });
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
@@ -297,7 +388,7 @@ impl Router {
                         // Granted under the same lock it leaves the queue in: status never shows
                         // it running and waiting at once.
                         if let Some(place) = &place {
-                            state.queue.retain(|(id, _)| *id != place.id);
+                            state.queue.retain(|waiting| waiting.id != place.id);
                         }
                         let tier = params.tier.as_deref();
                         let slot = match lock(&self.store).take_review_slot(&name, tier, review) {
@@ -339,19 +430,39 @@ impl Router {
                 (next_reset, hold)
             };
             if place.is_none() {
+                let queued = status::QueuedReview {
+                    label: params.review.as_ref().map(|review| review.label.clone()),
+                    repo: params.review.as_ref().map(|review| review.repo.clone()),
+                    tier: params.tier.clone(),
+                    since: asked.unix_millis(),
+                };
                 let mut state = lock(&self.state);
-                let id = state.next_queued;
-                state.next_queued += 1;
-                state.queue.push((
+                let id = match lock(&self.store).queue_review(&queued, review) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        return refuse(
+                            Exit::Precondition,
+                            format!(
+                                "cannot record the review's place in the queue: {e}; check the disk and FACTORY_STATE"
+                            ),
+                        );
+                    }
+                };
+                state.queue.push(Waiting {
                     id,
-                    status::QueuedReview {
-                        label: params.review.as_ref().map(|review| review.label.clone()),
-                        repo: params.review.as_ref().map(|review| review.repo.clone()),
-                        tier: params.tier.clone(),
-                        since: asked.unix_millis(),
-                    },
-                ));
-                place = Some(Place { router: self, id });
+                    queued,
+                    review: review.cloned(),
+                    asked: true,
+                });
+                drop(state);
+                if review.is_some() {
+                    *waits_at = Some(id);
+                }
+                place = Some(Place {
+                    router: self,
+                    id,
+                    resumable: review.is_some(),
+                });
             }
             match next_reset {
                 Some(reset) => {
@@ -436,7 +547,7 @@ impl Router {
         let queue = state
             .queue
             .iter()
-            .map(|(_, review)| review.clone())
+            .map(|waiting| waiting.queued.clone())
             .collect();
         (review, queue)
     }
@@ -444,9 +555,36 @@ impl Router {
     /// Frees the slot `held` names, if any, and wakes the reviews waiting for one. A slot the
     /// database can't let go of stays held, in memory as on disk, until its review exits.
     pub fn release(self: &Arc<Self>, held: &mut Option<Held>) {
-        let Some(Held { slot: id }) = held.take() else {
-            return;
-        };
+        if let Some(Held { slot }) = held.take() {
+            self.give_back(slot);
+        }
+    }
+
+    /// The acquire that waited at place `waits_at`, if it waited, is over: answered, or the
+    /// review hung up. The place is given up in the database too, and no other: another ask
+    /// of the same process keeps its own (#208).
+    pub fn settled(&self, waits_at: Option<i64>) {
+        if let Some(id) = waits_at {
+            self.leave_queue(id);
+        }
+    }
+
+    /// Gives back every slot `review`, a review's process, holds.
+    fn give_back_held_by(self: &Arc<Self>, review: &Process) {
+        let held: Vec<i64> = lock(&self.state)
+            .slots
+            .iter()
+            .filter(|(_, slot)| slot.review.as_ref() == Some(review))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in held {
+            self.give_back(id);
+        }
+    }
+
+    /// Gives slot `id` back, and wakes the reviews waiting for one. A slot the database can't
+    /// let go of stays held, in memory as on disk, until its review exits.
+    fn give_back(self: &Arc<Self>, id: i64) {
         let mut state = lock(&self.state);
         let Some(slot) = state.slots.get(&id) else {
             return;
@@ -616,4 +754,165 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+// Two asks of one process at once is a race no command can make: the review CLI makes one at a
+// time, and the daemon tells a caller by its socket's process. So these drive the one type that
+// races, as CODING_STANDARDS.md's "Seams" has it, and observe as `factory status` does.
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use factory_adapters::codex::FakeCodex;
+    use factory_adapters::reviewer::FakeAgyUsage;
+    use serde_json::json;
+    use tokio::sync::oneshot;
+    use tokio::task::JoinHandle;
+
+    use super::*;
+
+    /// The router and quota keeper a daemon opens on the database at `db`.
+    fn open(db: &Path) -> (Arc<Router>, Arc<QuotaKeeper>) {
+        let router = Router::open(Store::open(db).unwrap()).unwrap();
+        let usage = FakeAgyUsage {
+            answer: Err("no agy here".to_owned()),
+            asked: 0.into(),
+        };
+        let keeper = QuotaKeeper::open(
+            Store::open(db).unwrap(),
+            Arc::new(FakeCodex::new([])),
+            Arc::new(usage),
+        )
+        .unwrap();
+        (router, Arc::new(keeper))
+    }
+
+    /// An ask for the one slot of a pool that queues, by review `label`.
+    fn ask(label: &str) -> Value {
+        json!({
+            "backends": [{"name": "pool", "concurrency": 1, "when_busy": "queue"}],
+            "review": {"repo": "repo", "label": label},
+        })
+    }
+
+    /// This test's own process, as the daemon tells a review's.
+    fn me() -> Process {
+        let proc = host::proc(i64::from(std::process::id())).unwrap();
+        Process {
+            pid: proc.pid,
+            start: proc.start,
+        }
+    }
+
+    /// The reviews waiting, as `factory status` shows them.
+    fn queued(router: &Router) -> Vec<status::QueuedReview> {
+        let backends: Vec<BackendSlots> =
+            serde_json::from_value(ask("any")["backends"].clone()).unwrap();
+        router
+            .snapshot(&backends, clock::now(), &status::Codex::default())
+            .1
+    }
+
+    /// Waits until `router` shows `count` reviews waiting, and returns them.
+    async fn until_queued(router: &Router, count: usize) -> Vec<status::QueuedReview> {
+        for _ in 0..500 {
+            let shown = queued(router);
+            if shown.len() == count {
+                return shown;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{count} never waited: {:?}", queued(router));
+    }
+
+    /// Review `label`, of `review`'s process, asking for a slot as the daemon serves it: its
+    /// acquire settles once answered, or once the sender it returns hangs up.
+    fn asking(
+        router: &Arc<Router>,
+        keeper: &Arc<QuotaKeeper>,
+        review: Option<Process>,
+        label: &str,
+    ) -> (JoinHandle<Option<Held>>, oneshot::Sender<()>) {
+        let (hang_up, hung_up) = oneshot::channel();
+        let (router, keeper, params) = (Arc::clone(router), Arc::clone(keeper), ask(label));
+        let task = tokio::spawn(async move {
+            let (mut held, mut waits_at) = (None, None);
+            tokio::select! {
+                _ = router.acquire(&keeper, params, review.as_ref(), &mut held, &mut waits_at) => {}
+                _ = hung_up => {}
+            }
+            router.settled(waits_at);
+            held
+        });
+        (task, hang_up)
+    }
+
+    /// What `task` returns, failing the test when it has not ended within 5 seconds.
+    async fn ended<T>(task: JoinHandle<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn one_process_settling_one_of_its_two_queued_asks_leaves_the_other_its_place() {
+        let dir = tempfile::tempdir().unwrap();
+        runtime().block_on(async {
+            let (router, keeper) = open(&dir.path().join("factory.db"));
+            let (holder, _keep) = asking(&router, &keeper, None, "t1");
+            assert!(ended(holder).await.is_some(), "t1 holds no slot");
+            // Two asks of one process at once: the review CLI never makes them, so no command
+            // can (#208).
+            let (_t2, settle_t2) = asking(&router, &keeper, Some(me()), "t2");
+            until_queued(&router, 1).await;
+            let (_t3, _keep_t3) = asking(&router, &keeper, Some(me()), "t3");
+            let waiting = until_queued(&router, 2).await;
+
+            drop(settle_t2);
+
+            let left = until_queued(&router, 1).await;
+            assert_eq!(left, waiting[1..], "t3 lost its place or its first ask");
+        });
+    }
+
+    #[test]
+    fn a_process_asking_again_after_a_restart_takes_back_its_own_reviews_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("factory.db");
+        let waiting = runtime().block_on(async {
+            let (router, keeper) = open(&db);
+            let (holder, _keep) = asking(&router, &keeper, None, "t1");
+            assert!(ended(holder).await.is_some(), "t1 holds no slot");
+            let (t2, _keep_t2) = asking(&router, &keeper, Some(me()), "t2");
+            until_queued(&router, 1).await;
+            let (t3, _keep_t3) = asking(&router, &keeper, Some(me()), "t3");
+            let waiting = until_queued(&router, 2).await;
+            // The daemon stops: its asks go unanswered and unsettled.
+            t2.abort();
+            t3.abort();
+            for task in [t2, t3] {
+                let stopped = tokio::time::timeout(Duration::from_secs(5), task).await;
+                assert!(stopped.is_ok(), "an ask outlived the stop");
+            }
+            waiting
+        });
+
+        runtime().block_on(async {
+            let (router, keeper) = open(&db);
+            assert_eq!(queued(&router), waiting, "the restart lost a place");
+            // t3 asks the next daemon first: the slot t1 held went with it, so t3 is granted.
+            let (t3, _keep_t3) = asking(&router, &keeper, Some(me()), "t3");
+            assert!(ended(t3).await.is_some(), "t3 holds no slot");
+
+            assert_eq!(queued(&router), waiting[..1], "t3 settled t2's place");
+        });
+    }
 }

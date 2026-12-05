@@ -378,7 +378,9 @@ fn review(
                 })
                 .collect(),
         };
-        let granted: AcquireResult = daemon.wait(REVIEW_ACQUIRE, &slots)?;
+        // A daemon that stops while the review waits is asked again from the next one, which
+        // finds the review's place by its process: it waits on from when it first asked.
+        let granted: AcquireResult = daemon.wait_resumable(REVIEW_ACQUIRE, &slots)?;
         let index = setup
             .backends
             .iter()

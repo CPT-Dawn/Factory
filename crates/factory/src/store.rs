@@ -2,7 +2,7 @@
 //! not lose: each review backend's quota, the Claude and Codex plans' quotas, the leads spawned whose end is not yet in the
 //! ledger, whether the context steward runs and what it has done to each session, each wait
 //! that outlives its CLI (`--notify`), each blocking `factory wait` the daemon holds, each
-//! review slot granted and not yet given back, and the
+//! review slot granted and not yet given back, each review waiting for one, and the
 //! watched repos' CI as GitHub last answered it, with every job's queued, started and finished
 //! times.
 
@@ -15,6 +15,7 @@ use factory_core::codex::CodexQuota;
 use factory_core::fleet::{Job, Main, Pull, PullState, RepoCi, Runner, RunnerState};
 use factory_core::history::{self, HistoryRow};
 use factory_core::quota::Quota;
+use factory_core::status::QueuedReview;
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{UsageWindow, WindowKind};
 use factory_core::wait::WaitOn;
@@ -23,6 +24,14 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::lab::wire::Process;
 use crate::output::Failure;
 use crate::protocol::{NotifyOn, SessionParam};
+
+/// A review waiting for a slot, at place `id`, and its process, which may ask again for the
+/// place under the next daemon.
+pub struct QueuedRow {
+    pub id: i64,
+    pub queued: QueuedReview,
+    pub review: Option<Process>,
+}
 
 /// A review slot the daemon granted: its backend, the tier of the review in it, and the review's
 /// process, which holds it until it exits however many daemons that outlives.
@@ -211,6 +220,15 @@ impl Store {
                  pid INTEGER,
                  start TEXT
              );
+             CREATE TABLE IF NOT EXISTS review_queue (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 label TEXT,
+                 repo TEXT,
+                 tier TEXT,
+                 since_ms INTEGER NOT NULL,
+                 pid INTEGER,
+                 start TEXT
+             );
              CREATE TABLE IF NOT EXISTS wait (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  kind TEXT NOT NULL,
@@ -387,6 +405,56 @@ impl Store {
     pub fn free_review_slot(&self, id: i64) -> rusqlite::Result<()> {
         self.db
             .execute("DELETE FROM review_slot WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// The reviews waiting for a slot, oldest first.
+    pub fn review_queue(&self) -> rusqlite::Result<Vec<QueuedRow>> {
+        let mut rows = self.db.prepare(
+            "SELECT id, label, repo, tier, since_ms, pid, start FROM review_queue ORDER BY id",
+        )?;
+        rows.query_map([], |row| {
+            let pid: Option<i64> = row.get(5)?;
+            let start: Option<String> = row.get(6)?;
+            Ok(QueuedRow {
+                id: row.get(0)?,
+                queued: QueuedReview {
+                    label: row.get(1)?,
+                    repo: row.get(2)?,
+                    tier: row.get(3)?,
+                    since: row.get(4)?,
+                },
+                review: pid.zip(start).map(|(pid, start)| Process { pid, start }),
+            })
+        })?
+        .collect()
+    }
+
+    /// Records that `queued`, run by `review`, waits for a slot, and returns its place.
+    pub fn queue_review(
+        &self,
+        queued: &QueuedReview,
+        review: Option<&Process>,
+    ) -> rusqlite::Result<i64> {
+        self.db.execute(
+            "INSERT INTO review_queue (label, repo, tier, since_ms, pid, start)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                queued.label,
+                queued.repo,
+                queued.tier,
+                queued.since,
+                review.map(|review| review.pid),
+                review.map(|review| review.start.as_str())
+            ],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Records that the review at place `id` no longer waits.
+    pub fn unqueue_review(&self, id: i64) -> rusqlite::Result<()> {
+        self.db
+            .execute("DELETE FROM review_queue WHERE id = ?1", params![id])?;
         Ok(())
     }
 

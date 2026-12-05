@@ -425,6 +425,14 @@ async fn converse(
                 }
                 return;
             }
+            Ok(request) if request.method == REVIEW_ACQUIRE => {
+                if review_acquire(request, daemon, stop, caller, held, &mut writer, &mut lines)
+                    .await
+                {
+                    continue;
+                }
+                return;
+            }
             Ok(request) if request.method == ACQUIRE => {
                 // Not cut short by a stop: a lease granted as it was dropped would go unanswered.
                 service::acquire(
@@ -451,7 +459,7 @@ async fn converse(
             _ => {}
         }
         let response = tokio::select! {
-            response = respond(request, daemon, stop, caller, held) => response,
+            response = respond(request, daemon, stop) => response,
             _ = lines.next_line() => return,
         };
         let Ok(mut out) = serde_json::to_string(&response) else {
@@ -464,13 +472,7 @@ async fn converse(
     }
 }
 
-async fn respond(
-    request: serde_json::Result<Request>,
-    daemon: &Daemon,
-    stop: &Stop,
-    caller: Option<&Process>,
-    held: &mut Option<Slot>,
-) -> Response {
+async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &Stop) -> Response {
     let request = match request {
         Ok(request) => request,
         Err(e) => {
@@ -604,31 +606,6 @@ async fn respond(
                 )),
             }
         }
-        REVIEW_ACQUIRE => {
-            // Under way from the moment it asks for a slot, queued or not.
-            if let Some(review) = request
-                .params
-                .get("review")
-                .and_then(|review| serde_json::from_value::<ReviewRef>(review.clone()).ok())
-            {
-                daemon.reviews.started(review);
-            }
-            let granted = tokio::select! {
-                biased;
-                () = stop.clone().stopping() => None,
-                granted = daemon.router.acquire(&daemon.quotas, request.params, caller, held) => Some(granted),
-            };
-            match granted {
-                // Checked again after the grant: a connection the stop hung up may have freed
-                // the slot while this acquire ran on another thread.
-                Some(granted) if !stop.is_stopping() => granted,
-                // A stopping daemon grants no slot; one it just granted goes back.
-                _ => {
-                    daemon.router.release(held);
-                    stopped("review")
-                }
-            }
-        }
         REVIEW_QUOTA => {
             let router = Arc::clone(&daemon.router);
             let params = request.params;
@@ -718,6 +695,59 @@ struct Held {
     limit: Duration,
     since: Option<Timestamp>,
     lead: (Option<String>, Option<String>),
+}
+
+/// Serves one `review.acquire`: the review's slot, or its refusal. The database keeps the
+/// review's place in the queue, by its process, until its answer is sent: a stop hangs up
+/// unanswered and leaves the place there, and the review asks the next daemon again, which
+/// finds the place and has it wait on from its first ask (#189). A review that hangs up leaves
+/// the queue. False once the conversation is over.
+async fn review_acquire<W, R>(
+    request: Request,
+    daemon: &Daemon,
+    stop: &Stop,
+    caller: Option<&Process>,
+    held: &mut Option<Slot>,
+    writer: &mut W,
+    lines: &mut Lines<R>,
+) -> bool
+where
+    W: AsyncWrite + Unpin,
+    R: AsyncBufRead + Unpin,
+{
+    let id = Some(request.id);
+    // Under way from the moment it asks for a slot, queued or not.
+    if let Some(review) = request
+        .params
+        .get("review")
+        .and_then(|review| serde_json::from_value::<ReviewRef>(review.clone()).ok())
+    {
+        daemon.reviews.started(review);
+    }
+    // The place the review waits at, once it waits: settled by its own id, so another ask of
+    // the same process keeps its place (#208).
+    let mut waits_at = None;
+    // Biased: a stopping daemon answers no acquire, even one granted as it stops.
+    let outcome = tokio::select! {
+        biased;
+        () = stop.clone().stopping() => return false,
+        outcome = daemon
+            .router
+            .acquire(&daemon.quotas, request.params, caller, held, &mut waits_at) => outcome,
+        _ = lines.next_line() => {
+            daemon.router.settled(waits_at);
+            return false;
+        }
+    };
+    // Checked again after the grant: a stop may have hung up while this acquire ran on another
+    // thread. A stopping daemon grants no slot; one it just granted goes back.
+    if stop.is_stopping() {
+        daemon.router.release(held);
+        return false;
+    }
+    let sent = send(writer, &Response { id, outcome }).await;
+    daemon.router.settled(waits_at);
+    sent
 }
 
 /// Holds a blocking wait: keeps it (or picks up the one an earlier daemon kept, by its
