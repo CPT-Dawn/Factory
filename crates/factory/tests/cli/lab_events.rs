@@ -8,11 +8,12 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::lab::{
-    FullDemo, await_lease_on, devlab, lab, lease_id, owned, queued_acquire, write_machine_config,
+    FullDemo, SLOTS_HELD, await_lease_on, devlab, lab, lease_id, owned, queued_acquire,
+    write_machine_config,
 };
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::{World, poll_until};
-use crate::support::{Run, Sandbox, finish, freeze, run, stop_daemon, thaw};
+use crate::support::{Run, Sandbox, run, stop_daemon};
 
 const PIXEL: &str = "plug FAKEPHONE01 device usb:1-1 model:Pixel_8";
 
@@ -294,18 +295,14 @@ fn a_grant_handed_over_after_a_restart_says_the_last_reason_its_wait_had() {
 
     // A holder leaves, the place goes to the frozen call, and the daemon stops before the call
     // says it has it.
-    freeze(&child);
+    child.freeze();
     full.free_one(&sandbox);
     let granted = await_lease_on(&sandbox, &wt);
     stop_daemon(&sandbox);
-    thaw(&child);
-    let out = finish(child);
+    child.thaw();
+    let out = child.finish();
     assert_eq!(lease_id(&out), granted.to_string(), "{out:?}");
-    // It waited for its slot, and said so.
-    assert!(
-        out.stderr.contains("stack slots of demo are held"),
-        "{out:?}"
-    );
+    assert!(out.stderr.contains(SLOTS_HELD), "{out:?}");
 
     // One grant appended just before the stop may go out twice.
     let grants = await_events(&sandbox, "lab-wait", 1, |e| {

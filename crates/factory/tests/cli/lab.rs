@@ -4,6 +4,7 @@
 //! `factory lab` name.
 
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1490,14 +1491,106 @@ impl FullDemo {
     }
 }
 
-/// `devlab acquire` for the test process in `wt`, spawned once it waits in the queue.
-pub(super) fn queued_acquire(sandbox: &Sandbox, wt: &Path) -> std::process::Child {
+/// A devlab call spawned in its own process group, its stderr read as it comes. A call the test
+/// doesn't finish, as when an assertion fails while it is frozen, is killed with its group.
+pub(super) struct Caller {
+    child: Option<std::process::Child>,
+    said: std::sync::Arc<std::sync::Mutex<String>>,
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Caller {
+    pub(super) fn spawn(cmd: Command) -> Caller {
+        let mut child = spawn(cmd);
+        let pipe = child.stderr.take().expect("a piped stderr");
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let heard = std::sync::Arc::clone(&said);
+        let reader = std::thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                let mut heard = heard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                heard.push_str(&line);
+                heard.push('\n');
+            }
+        });
+        Caller {
+            child: Some(child),
+            said,
+            reader: Some(reader),
+        }
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.child.as_ref().map_or(0, std::process::Child::id)
+    }
+
+    /// Waits until the call has said `text` on stderr.
+    pub(super) fn await_said(&self, text: &str) {
+        let said = || {
+            self.said
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        };
+        assert!(
+            poll_until(|| said().contains(text)),
+            "never said {text:?}: {:?}",
+            said()
+        );
+    }
+
+    pub(super) fn freeze(&self) {
+        kill_group(self.pid(), Signal::STOP);
+    }
+
+    pub(super) fn thaw(&self) {
+        kill_group(self.pid(), Signal::CONT);
+    }
+
+    /// Kills the call with its group, as a caller that dies.
+    pub(super) fn kill(self) {
+        kill_group(self.pid(), Signal::KILL);
+        self.finish();
+    }
+
+    /// Waits for the call to end: what it said, its stderr included.
+    pub(super) fn finish(mut self) -> Run {
+        let child = self.child.take().expect("a call not yet finished");
+        let mut out = finish(child);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        out.stderr = self
+            .said
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        out
+    }
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            kill_group(child.id(), Signal::KILL);
+            let _ = child.wait();
+        }
+    }
+}
+
+/// `devlab acquire` for the test process in `wt`, spawned, once it says it waits for a demo
+/// slot.
+pub(super) fn queued_acquire(sandbox: &Sandbox, wt: &Path) -> Caller {
     let mut cmd = devlab(sandbox, wt, &["acquire", "--no-device", "--wait", "30"]);
     cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
-    let child = spawn(cmd);
-    await_waiter(sandbox, wt);
-    child
+    let caller = Caller::spawn(cmd);
+    caller.await_said(SLOTS_HELD);
+    caller
 }
+
+/// What a request in demo says while [`FullDemo`] holds every slot.
+pub(super) const SLOTS_HELD: &str = "stack slots of demo are held";
 
 /// The id of the lease the board shows on `wt`, once it shows one.
 pub(super) fn await_lease_on(sandbox: &Sandbox, wt: &Path) -> i64 {
@@ -1529,10 +1622,9 @@ fn a_request_its_caller_sends_again_keeps_the_place_it_never_heard_of() {
     let place = waiters_on(&board(&sandbox, &wt));
     assert_eq!(place.len(), 1, "{place:?}");
     // The first call goes with the daemon; its place stays in the store.
-    freeze(&first);
+    first.freeze();
     stop_daemon(&sandbox);
-    kill_group(first.id(), Signal::KILL);
-    finish(first);
+    first.kill();
 
     // The devlab call that asks again, stopped before it runs, so its pid and start are known.
     let devlab_path = sandbox.path("bin/devlab");
@@ -1550,23 +1642,27 @@ fn a_request_its_caller_sends_again_keeps_the_place_it_never_heard_of() {
     );
     cmd.current_dir(&wt)
         .env("DEVLAB_OWNER_PID", std::process::id().to_string());
-    let again = spawn(cmd);
-    assert!(poll_until(|| stopped(again.id())), "the call never stopped");
+    let again = Caller::spawn(cmd);
+    assert!(
+        poll_until(|| stopped(again.pid())),
+        "the call never stopped"
+    );
     // Stands in for a crash between the daemon's two writes for that call's ask (ADR 0004): it
     // committed the call's place, then died before it said which. The place committed is the
     // first call's, made the asking call's.
-    let (id, start) = (place[0].0, started(again.id()));
+    let (id, start) = (place[0].0, started(again.pid()));
     let made = seed::write_with(
         &sandbox.path("state/factory/lab.db"),
         "UPDATE waiters SET client_pid = ?1, client_start = ?2 WHERE id = ?3",
-        (again.id(), start, id),
+        (again.pid(), start, id),
     );
     assert_eq!(made, 1);
-    thaw(&again);
-    await_waiter(&sandbox, &wt);
+    // It says why it waits once it has asked again.
+    again.thaw();
+    again.await_said(SLOTS_HELD);
     let requeued = waiters_on(&board(&sandbox, &wt));
     full.free_one(&sandbox);
-    let out = finish(again);
+    let out = again.finish();
 
     assert_eq!(requeued, place);
     assert_eq!(out.code, 0, "{out:?}");
@@ -1733,11 +1829,10 @@ fn a_grant_its_caller_never_says_it_received_is_given_back() {
     let child = queued_acquire(&sandbox, &wt);
 
     // Frozen, the caller can't say it got the grant before it is gone.
-    freeze(&child);
+    child.freeze();
     full.free_one(&sandbox);
     await_lease_on(&sandbox, &wt);
-    kill_group(child.id(), Signal::KILL);
-    finish(child);
+    child.kill();
 
     assert!(
         poll_until(|| leases_in(&sandbox, &wt).is_empty()),
@@ -1753,12 +1848,12 @@ fn a_grant_lost_in_a_restart_goes_to_its_caller_when_it_asks_again() {
     let child = queued_acquire(&sandbox, &wt);
 
     // Frozen, the caller can't say it got the grant: the daemon restarts before it hears so.
-    freeze(&child);
+    child.freeze();
     full.free_one(&sandbox);
     let held = await_lease_on(&sandbox, &wt);
     stop_daemon(&sandbox);
-    thaw(&child);
-    let out = finish(child);
+    child.thaw();
+    let out = child.finish();
 
     // It has the grant it lost, and said so: its lease outlives the devlab call.
     assert_eq!(lease_id(&out), held.to_string(), "{out:?}");
@@ -1830,12 +1925,11 @@ fn a_grant_lost_in_a_restart_is_given_back_once_its_caller_exits() {
 
     // Frozen, the caller can't say it got the grant before the daemon stops, and it exits
     // before the next one starts.
-    freeze(&child);
+    child.freeze();
     full.free_one(&sandbox);
     await_lease_on(&sandbox, &wt);
     stop_daemon(&sandbox);
-    kill_group(child.id(), Signal::KILL);
-    finish(child);
+    child.kill();
     assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
 
     assert_eq!(leases_in(&sandbox, &wt), Vec::<i64>::new());
