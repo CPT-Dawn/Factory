@@ -723,6 +723,74 @@ fn a_review_queued_when_the_daemon_stops_waits_on_under_the_next_from_its_first_
     }
 }
 
+/// Asks the daemon for a slot on one Codex pool that queues, as review `label` of this test's
+/// own process, on a connection of its own that stays open while the ask is under way.
+fn ask_for_codex(sandbox: &Sandbox, label: &str) -> std::os::unix::net::UnixStream {
+    use std::io::Write;
+    let socket = sandbox.path("run/factory/factory.sock");
+    let connected = std::os::unix::net::UnixStream::connect(&socket);
+    assert!(connected.is_ok(), "cannot reach {socket:?}: {connected:?}");
+    let Ok(mut stream) = connected else {
+        unreachable!()
+    };
+    let request = json!({
+        "id": 1,
+        "method": "review.acquire",
+        "params": {
+            "backends": [{"name": "codex", "cli": "codex", "concurrency": 1, "when_busy": "queue"}],
+            "review": {"repo": "repo", "label": label},
+        },
+    });
+    let written = writeln!(stream, "{request}");
+    assert!(written.is_ok(), "{label} never asked: {written:?}");
+    stream
+}
+
+#[test]
+fn one_process_settling_one_of_its_two_queued_asks_leaves_the_other_its_place() {
+    // The review CLI asks once at a time; a process that asks twice at once still gets two
+    // places, and gives up only the one it settles (#208).
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
+    let gate = gate(&sandbox);
+    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+    let mut holder = sandbox.factory_command(&["review", "--standalone", "main", "t1", "--json"]);
+    holder.current_dir(&repo);
+    let holder = support::spawn(holder);
+    assert!(
+        world::poll_until(|| codex_log(&sandbox).len() == 1),
+        "codex never started"
+    );
+    let first = ask_for_codex(&sandbox, "t2");
+    assert!(
+        world::poll_until(|| review_queue(&sandbox).len() == 1),
+        "t2 never queued"
+    );
+    let second = ask_for_codex(&sandbox, "t3");
+    let mut queued = Vec::new();
+    assert!(
+        world::poll_until(|| {
+            queued = review_queue(&sandbox);
+            queued.len() == 2
+        }),
+        "t3 has no place of its own: {queued:?}"
+    );
+
+    drop(first);
+
+    assert!(
+        world::poll_until(|| review_queue(&sandbox) == queued[1..]),
+        "t3 lost its place or its first ask: {:?} then {:?}",
+        queued,
+        review_queue(&sandbox)
+    );
+    drop(second);
+    open(&gate);
+    let holder = support::finish(holder);
+    assert_eq!(holder.code, 0, "{holder:?}");
+}
+
 /// A fake `claude` body that fails as `claude -p` does at its limit: the message as the
 /// `result` of its JSON on stdout, or on stderr, and exit 1.
 fn claude_fails(message: &str, on_stderr: bool) -> String {

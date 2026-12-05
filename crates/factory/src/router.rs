@@ -86,7 +86,19 @@ struct State {
     slots: HashMap<i64, Running>,
     /// The reviews waiting for a slot, by their place in the database, oldest first (#189):
     /// those an earlier daemon kept too, until they ask for their place again or exit.
-    queue: Vec<(i64, status::QueuedReview, Option<Process>)>,
+    queue: Vec<Waiting>,
+}
+
+/// A review waiting for a slot at place `id` in the database, and its process, when the daemon
+/// could tell it.
+struct Waiting {
+    id: i64,
+    queued: status::QueuedReview,
+    review: Option<Process>,
+    /// Whether an ask to this daemon holds the place. One an earlier daemon kept is held by
+    /// none until its process asks again: then the first of that process's asks takes it, and
+    /// any other ask it makes at once waits at a place of its own (#208).
+    asked: bool,
 }
 
 /// A review's place in [`State::queue`], given up in memory when its acquire ends, however it
@@ -103,7 +115,7 @@ struct Place<'a> {
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         let mut state = lock(&self.router.state);
-        state.queue.retain(|(id, _, _)| *id != self.id);
+        state.queue.retain(|waiting| waiting.id != self.id);
         if !self.resumable {
             self.router.unqueue(self.id);
         }
@@ -176,7 +188,12 @@ impl Router {
         for QueuedRow { id, queued, review } in store.review_queue().map_err(unreadable)? {
             match review.filter(|review| !host::gone(review.pid, &review.start)) {
                 Some(review) => {
-                    queue.push((id, queued, Some(review.clone())));
+                    queue.push(Waiting {
+                        id,
+                        queued,
+                        review: Some(review.clone()),
+                        asked: false,
+                    });
                     waiting.push((id, review));
                 }
                 None => store.unqueue_review(id).map_err(unreadable)?,
@@ -202,9 +219,9 @@ impl Router {
     }
 
     /// Takes the review at place `id` out of the queue, in memory and in the database: its
-    /// process exited without asking for it again.
+    /// acquire is over, or its process exited without asking for it again.
     fn leave_queue(&self, id: i64) {
-        lock(&self.state).queue.retain(|(place, _, _)| *place != id);
+        lock(&self.state).queue.retain(|waiting| waiting.id != id);
         self.unqueue(id);
     }
 
@@ -259,6 +276,7 @@ impl Router {
         params: Value,
         review: Option<&Process>,
         held: &mut Option<Held>,
+        waits_at: &mut Option<i64>,
     ) -> Outcome {
         self.release(held);
         let params: AcquireParams = match serde_json::from_value(params) {
@@ -271,14 +289,18 @@ impl Router {
             self.give_back_held_by(review);
         }
         // A review that waited under an earlier daemon asks again: its place, found by its
-        // process, has it wait on from when it first asked.
+        // process among those no ask holds, has it wait on from when it first asked.
         let resumed = review.and_then(|review| {
             lock(&self.state)
                 .queue
-                .iter()
-                .find(|(_, _, waiter)| waiter.as_ref() == Some(review))
-                .map(|(id, queued, _)| (*id, queued.since))
+                .iter_mut()
+                .find(|waiting| !waiting.asked && waiting.review.as_ref() == Some(review))
+                .map(|waiting| {
+                    waiting.asked = true;
+                    (waiting.id, waiting.queued.since)
+                })
         });
+        *waits_at = resumed.map(|(id, _)| id);
         // An agy pool that queues holds the review only for its step-over, from its first ask:
         // then a later pool with room takes it.
         let asked =
@@ -358,7 +380,7 @@ impl Router {
                         // Granted under the same lock it leaves the queue in: status never shows
                         // it running and waiting at once.
                         if let Some(place) = &place {
-                            state.queue.retain(|(id, _, _)| *id != place.id);
+                            state.queue.retain(|waiting| waiting.id != place.id);
                         }
                         let tier = params.tier.as_deref();
                         let slot = match lock(&self.store).take_review_slot(&name, tier, review) {
@@ -418,8 +440,16 @@ impl Router {
                         );
                     }
                 };
-                state.queue.push((id, queued, review.cloned()));
+                state.queue.push(Waiting {
+                    id,
+                    queued,
+                    review: review.cloned(),
+                    asked: true,
+                });
                 drop(state);
+                if review.is_some() {
+                    *waits_at = Some(id);
+                }
                 place = Some(Place {
                     router: self,
                     id,
@@ -509,7 +539,7 @@ impl Router {
         let queue = state
             .queue
             .iter()
-            .map(|(_, review, _)| review.clone())
+            .map(|waiting| waiting.queued.clone())
             .collect();
         (review, queue)
     }
@@ -522,21 +552,12 @@ impl Router {
         }
     }
 
-    /// The acquire of `review`, a review's process, is over: answered, or the review hung up.
-    /// Its place in the queue, if it had one, is given up in the database too.
-    pub fn settled(&self, review: Option<&Process>) {
-        let Some(review) = review else {
-            return;
-        };
-        let mut state = lock(&self.state);
-        state
-            .queue
-            .retain(|(_, _, waiter)| waiter.as_ref() != Some(review));
-        if let Err(e) = lock(&self.store).unqueue_reviews_of(review) {
-            eprintln!(
-                "factory: cannot take review process {}'s place out of the review queue in the database: {e}; the next daemon drops it once its review exits; check the disk and FACTORY_STATE",
-                review.pid
-            );
+    /// The acquire that waited at place `waits_at`, if it waited, is over: answered, or the
+    /// review hung up. The place is given up in the database too, and no other: another ask
+    /// of the same process keeps its own (#208).
+    pub fn settled(&self, waits_at: Option<i64>) {
+        if let Some(id) = waits_at {
+            self.leave_queue(id);
         }
     }
 

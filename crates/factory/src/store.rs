@@ -451,15 +451,6 @@ impl Store {
         Ok(self.db.last_insert_rowid())
     }
 
-    /// Records that the review run by `review` no longer waits.
-    pub fn unqueue_reviews_of(&self, review: &Process) -> rusqlite::Result<()> {
-        self.db.execute(
-            "DELETE FROM review_queue WHERE pid = ?1 AND start = ?2",
-            params![review.pid, review.start],
-        )?;
-        Ok(())
-    }
-
     /// Records that the review at place `id` no longer waits.
     pub fn unqueue_review(&self, id: i64) -> rusqlite::Result<()> {
         self.db

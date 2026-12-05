@@ -724,13 +724,18 @@ where
     {
         daemon.reviews.started(review);
     }
+    // The place the review waits at, once it waits: settled by its own id, so another ask of
+    // the same process keeps its place (#208).
+    let mut waits_at = None;
     // Biased: a stopping daemon answers no acquire, even one granted as it stops.
     let outcome = tokio::select! {
         biased;
         () = stop.clone().stopping() => return false,
-        outcome = daemon.router.acquire(&daemon.quotas, request.params, caller, held) => outcome,
+        outcome = daemon
+            .router
+            .acquire(&daemon.quotas, request.params, caller, held, &mut waits_at) => outcome,
         _ = lines.next_line() => {
-            daemon.router.settled(caller);
+            daemon.router.settled(waits_at);
             return false;
         }
     };
@@ -741,7 +746,7 @@ where
         return false;
     }
     let sent = send(writer, &Response { id, outcome }).await;
-    daemon.router.settled(caller);
+    daemon.router.settled(waits_at);
     sent
 }
 
