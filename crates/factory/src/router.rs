@@ -756,6 +756,9 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+// Two asks of one process at once is a race no command can make: the review CLI makes one at a
+// time, and the daemon tells a caller by its socket's process. So these drive the one type that
+// races, as CODING_STANDARDS.md's "Seams" has it, and observe as `factory status` does.
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -844,6 +847,14 @@ mod tests {
         (task, hang_up)
     }
 
+    /// What `task` returns, failing the test when it has not ended within 5 seconds.
+    async fn ended<T>(task: JoinHandle<T>) -> T {
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
     fn runtime() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -857,8 +868,7 @@ mod tests {
         runtime().block_on(async {
             let (router, keeper) = open(&dir.path().join("factory.db"));
             let (holder, _keep) = asking(&router, &keeper, None, "t1");
-            let held = holder.await.unwrap();
-            assert!(held.is_some(), "t1 holds no slot");
+            assert!(ended(holder).await.is_some(), "t1 holds no slot");
             // Two asks of one process at once: the review CLI never makes them, so no command
             // can (#208).
             let (_t2, settle_t2) = asking(&router, &keeper, Some(me()), "t2");
@@ -880,7 +890,7 @@ mod tests {
         let waiting = runtime().block_on(async {
             let (router, keeper) = open(&db);
             let (holder, _keep) = asking(&router, &keeper, None, "t1");
-            assert!(holder.await.unwrap().is_some(), "t1 holds no slot");
+            assert!(ended(holder).await.is_some(), "t1 holds no slot");
             let (t2, _keep_t2) = asking(&router, &keeper, Some(me()), "t2");
             until_queued(&router, 1).await;
             let (t3, _keep_t3) = asking(&router, &keeper, Some(me()), "t3");
@@ -888,7 +898,10 @@ mod tests {
             // The daemon stops: its asks go unanswered and unsettled.
             t2.abort();
             t3.abort();
-            let _ = (t2.await, t3.await);
+            for task in [t2, t3] {
+                let stopped = tokio::time::timeout(Duration::from_secs(5), task).await;
+                assert!(stopped.is_ok(), "an ask outlived the stop");
+            }
             waiting
         });
 
@@ -897,7 +910,7 @@ mod tests {
             assert_eq!(queued(&router), waiting, "the restart lost a place");
             // t3 asks the next daemon first: the slot t1 held went with it, so t3 is granted.
             let (t3, _keep_t3) = asking(&router, &keeper, Some(me()), "t3");
-            assert!(t3.await.unwrap().is_some(), "t3 holds no slot");
+            assert!(ended(t3).await.is_some(), "t3 holds no slot");
 
             assert_eq!(queued(&router), waiting[..1], "t3 settled t2's place");
         });
