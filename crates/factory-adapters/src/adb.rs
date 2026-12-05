@@ -11,8 +11,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use factory_core::lab::devices::{ListFraming, same_devices};
-use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
-use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
+use rustix::process::{Pid, Signal, kill_process};
+use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
 use signal_hook::iterator::Signals;
 
 use crate::process;
@@ -55,7 +55,9 @@ pub fn android_home() -> PathBuf {
 /// runner's timeout sends to stop a process, or to have it do something.
 const PASSED_ON: [i32; 6] = [SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2];
 
-/// Runs the first `adb` on PATH that isn't this binary; see [`Adb::hand_over`].
+/// Runs the first `adb` on PATH that isn't this binary; see [`Adb::hand_over`]. One thread
+/// both passes signals on and waits: adb is reaped only here, once SIGCHLD says it may have
+/// ended, so its pid stays its own for every signal passed on before.
 fn hand_over_on_path(args: &[OsString]) -> std::io::Result<ExitStatus> {
     let me = std::env::current_exe()
         .ok()
@@ -69,41 +71,24 @@ fn hand_over_on_path(args: &[OsString]) -> std::io::Result<ExitStatus> {
     let Some(real) = found else {
         return Err(std::io::ErrorKind::NotFound.into());
     };
-    // Watched before adb starts, so a signal that comes meanwhile is passed on once it has.
-    let mut signals = Signals::new(PASSED_ON)?;
-    let watching = signals.handle();
-    let mut child = match Command::new(real).arg0("adb").args(args).spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            watching.close();
-            return Err(e);
-        }
-    };
-    // A handle on adb itself, which no reused pid can stand in for while it is waited on.
-    let pidfd = i32::try_from(child.id())
+    // Watched before adb starts, so a signal that comes meanwhile is passed on once it has, and
+    // an adb that ends at once is still heard of.
+    let mut signals = Signals::new(PASSED_ON.iter().copied().chain([SIGCHLD]))?;
+    let mut child = Command::new(real).arg0("adb").args(args).spawn()?;
+    let pid = i32::try_from(child.id())
         .ok()
         .and_then(Pid::from_raw)
-        .and_then(|pid| pidfd_open(pid, PidfdFlags::empty()).ok());
-    let passing = std::thread::Builder::new()
-        .name("adb-signals".to_owned())
-        .spawn(move || {
-            for signal in signals.forever() {
-                if let (Some(pidfd), Some(sig)) = (&pidfd, Signal::from_named_raw(signal)) {
-                    let _ = pidfd_send_signal(pidfd, sig);
-                }
-            }
-        });
-    let status = loop {
-        match child.wait() {
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-            done => break done,
+        .ok_or_else(|| std::io::Error::other("adb has no pid"))?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
         }
-    };
-    watching.close();
-    if let Ok(passing) = passing {
-        let _ = passing.join();
+        for signal in signals.wait() {
+            if let Some(sig) = Signal::from_named_raw(signal).filter(|_| signal != SIGCHLD) {
+                let _ = kill_process(pid, sig);
+            }
+        }
     }
-    status
 }
 
 fn executable(path: &Path) -> bool {

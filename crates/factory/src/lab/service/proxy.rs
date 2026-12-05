@@ -64,12 +64,15 @@ impl Uses {
 impl Lab {
     /// Lease `lease`'s adb proxy, started now if it isn't running; none when the lease is gone. A
     /// lease that holds no device by now gets one too: what a waiter took from it is refused there.
+    /// One that starts listens on the port the lease's proxy had, when it can, so a command an
+    /// earlier daemon gave it reaches it; its port is in the store before any caller has it.
     pub(super) async fn adb_proxy(self: &Arc<Self>, lease: i64) -> Answer<Option<AdbPort>> {
         let server = AdbSocket.port();
         let held = self.lease_now(lease).await?;
         if held.is_none() {
             return Ok(None);
         }
+        let _starting = self.proxy_start.lock().await;
         if let Some((port, _)) = lock_ignoring_poison(&self.proxies).listeners.get(&lease) {
             return Ok(Some(AdbPort {
                 port: *port,
@@ -80,41 +83,46 @@ impl Lab {
             code: Exit::Precondition.code(),
             message: format!("cannot listen for lease {lease}'s adb on 127.0.0.1: {e}; retry"),
         };
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .map_err(cannot)?;
-        let port = listener.local_addr().map_err(cannot)?.port();
-        {
-            let mut proxies = lock_ignoring_poison(&self.proxies);
-            // Another call started it meanwhile: this listener closes as it drops.
-            if let Some((port, _)) = proxies.listeners.get(&lease) {
-                return Ok(Some(AdbPort {
-                    port: *port,
-                    server,
-                }));
-            }
-            let task = tokio::spawn(accept(Arc::clone(self), lease, port, listener));
-            proxies.listeners.insert(lease, (port, task.abort_handle()));
-        }
         let lab = Arc::clone(self);
-        let kept = tokio::task::spawn_blocking(move || {
-            lab.write(|c, _| store::keep_adb_proxy(c, lease, port))
-        })
-        .await
-        .unwrap_or_else(|e| Err(super::failed(&e)));
-        if let Err(e) = kept {
-            // The proxy serves on; only a restart would lose its port.
-            eprintln!(
-                "factory: lab: cannot keep lease {lease}'s adb proxy port {port}: {}",
-                e.message
-            );
+        let had =
+            tokio::task::spawn_blocking(move || lab.write(|c, _| store::adb_proxy_port(c, lease)))
+                .await
+                .unwrap_or_else(|e| Err(super::failed(&e)))?;
+        let listener = match had {
+            Some(port) => match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+                Ok(listener) => listener,
+                Err(_) => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                    .await
+                    .map_err(cannot)?,
+            },
+            None => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+                .await
+                .map_err(cannot)?,
+        };
+        let port = listener.local_addr().map_err(cannot)?.port();
+        if had != Some(port) {
+            let lab = Arc::clone(self);
+            tokio::task::spawn_blocking(move || {
+                lab.write(|c, _| store::keep_adb_proxy(c, lease, port))
+            })
+            .await
+            .unwrap_or_else(|e| Err(super::failed(&e)))?;
         }
+        self.listen(lease, port, listener);
         Ok(Some(AdbPort { port, server }))
     }
 
+    /// Accepts on `listener`, port `port`, as lease `lease`'s adb proxy.
+    fn listen(self: &Arc<Self>, lease: i64, port: u16, listener: TcpListener) {
+        let task = tokio::spawn(accept(Arc::clone(self), lease, port, listener));
+        lock_ignoring_poison(&self.proxies)
+            .listeners
+            .insert(lease, (port, task.abort_handle()));
+    }
+
     /// Listens again on the port each live lease's adb proxy had under an earlier daemon, before
-    /// this one answers anything (#200). A port it can't have is said on stderr and forgotten:
-    /// the lease's next command gets a new one.
+    /// this one answers anything (#200). A port it can't have now is said on stderr and kept:
+    /// the lease's next command tries it again before it takes a new one.
     pub async fn rebind_adb_proxies(self: &Arc<Self>) {
         let lab = Arc::clone(self);
         let kept = tokio::task::spawn_blocking(move || lab.write(|c, _| store::adb_proxies(c)))
@@ -132,22 +140,10 @@ impl Lab {
         };
         for (lease, port) in kept {
             match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
-                Ok(listener) => {
-                    let task = tokio::spawn(accept(Arc::clone(self), lease, port, listener));
-                    lock_ignoring_poison(&self.proxies)
-                        .listeners
-                        .insert(lease, (port, task.abort_handle()));
-                }
-                Err(e) => {
-                    eprintln!(
-                        "factory: lab: cannot listen again on 127.0.0.1:{port} for lease {lease}'s adb: {e}; its running command's adb finds no proxy there, its next command gets a new port"
-                    );
-                    let lab = Arc::clone(self);
-                    let _ = tokio::task::spawn_blocking(move || {
-                        lab.write(|c, _| store::forget_adb_proxy(c, lease))
-                    })
-                    .await;
-                }
+                Ok(listener) => self.listen(lease, port, listener),
+                Err(e) => eprintln!(
+                    "factory: lab: cannot listen again on 127.0.0.1:{port} for lease {lease}'s adb: {e}; its running command's adb finds no proxy there until a command of the lease asks again"
+                ),
             }
         }
     }

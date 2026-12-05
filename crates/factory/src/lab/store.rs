@@ -145,10 +145,14 @@ pub fn adb_proxies(c: &Connection) -> rusqlite::Result<Vec<(i64, u16)>> {
     rows.collect()
 }
 
-/// Forgets lease `lease`'s adb proxy port: no daemon listens there for it any more.
-pub fn forget_adb_proxy(c: &Connection, lease: i64) -> rusqlite::Result<()> {
-    c.execute("DELETE FROM adb_proxies WHERE lease = ?1", [lease])?;
-    Ok(())
+/// The port lease `lease`'s adb proxy listened on last; none before its first.
+pub fn adb_proxy_port(c: &Connection, lease: i64) -> rusqlite::Result<Option<u16>> {
+    c.query_row(
+        "SELECT port FROM adb_proxies WHERE lease = ?1",
+        [lease],
+        |row| row.get(0),
+    )
+    .optional()
 }
 
 /// An emulator devlab runs: `booting` from its start until adb says it finished booting, then

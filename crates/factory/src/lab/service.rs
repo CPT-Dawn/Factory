@@ -115,6 +115,9 @@ pub struct Lab {
     callers: Mutex<HashSet<i64>>,
     /// Each lease's adb server proxy and the connections open on them ([`Lab::adb_proxy`]).
     proxies: Mutex<proxy::Proxies>,
+    /// Held while a lease's adb proxy starts, from its look for a listener until its port is
+    /// kept in the store: no caller gets a port a restart would lose (#200).
+    proxy_start: tokio::sync::Mutex<()>,
     /// The owners the keeper watches, by [`Lease::owner_key`].
     watched: Mutex<HashSet<String>>,
     /// What the keeper is stopping because it idled; no grant hands it out meanwhile.
@@ -247,6 +250,7 @@ impl Lab {
             list_gate: Mutex::new(()),
             watched: Mutex::new(HashSet::new()),
             proxies: Mutex::new(proxy::Proxies::default()),
+            proxy_start: tokio::sync::Mutex::new(()),
             stopping: Mutex::new(keeper::Stopping::default()),
             stacks: Mutex::new(BTreeMap::new()),
             sweep: OnceLock::new(),

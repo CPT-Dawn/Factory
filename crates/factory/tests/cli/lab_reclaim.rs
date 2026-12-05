@@ -366,11 +366,11 @@ fn adb_in_a_run_runs_as_a_child_of_devlabs_adb_which_hands_it_signals_and_its_ex
         .expect("a pid");
 
     // Only devlab's adb is told to stop, as a test runner's timeout would tell it.
-    let killed = std::process::Command::new("kill")
-        .args(["-TERM", &shim.to_string()])
-        .status()
-        .expect("run kill");
-    assert!(killed.success());
+    rustix::process::kill_process(
+        rustix::process::Pid::from_raw(shim).expect("a pid"),
+        rustix::process::Signal::TERM,
+    )
+    .expect("signal devlab's adb");
     let ran = finish(run);
 
     assert_eq!(ran.code, 0, "{ran:?}");
