@@ -6,20 +6,22 @@
 //! real server unchanged. While a connection for a device lasts, its lease uses the device; once
 //! it closes, the lease used it until then. A connection that names no device by its serial
 //! (`transport-any`, a transport id) counts for each device of its lease, and so does one that
-//! has yet to say. The listener starts on the lease's first command and closes, cutting what is
+//! has yet to say; once a waiter took one of the lease's devices, such a connection is refused,
+//! since the server may pick that device. The listener starts on the lease's first command and closes, cutting what is
 //! open on it, when the lease ends. All of it lives in memory and dies with the daemon.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
+use factory_adapters::adb::{AdbServer, AdbSocket};
 use factory_core::exit::Exit;
 use factory_core::lab::adb_request::{self, Target};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{AbortHandle, JoinSet};
 
-use super::super::{activity, host};
+use super::super::activity;
 use super::{Answer, Lab, Lease, lock_ignoring_poison, reclaimed_why, store};
 use crate::lab::wire::AdbPort;
 use crate::protocol::ErrorBody;
@@ -59,7 +61,7 @@ impl Lab {
     /// Lease `lease`'s adb proxy, started now if it isn't running; none when the lease is gone or
     /// holds no device.
     pub(super) async fn adb_proxy(self: &Arc<Self>, lease: i64) -> Answer<Option<AdbPort>> {
-        let server = host::adb_server_port();
+        let server = AdbSocket.port();
         let held = self.lease_now(lease).await?;
         if held.is_none_or(|l| l.devices.is_empty()) {
             return Ok(None);
@@ -144,7 +146,17 @@ impl Lab {
                 forget(id);
                 Ok(None)
             }
-            Target::Any => Ok(None),
+            // The server may pick a device a waiter took from the lease.
+            Target::Any => self.write(|c, _| {
+                let taken = store::lease(c, lease)?.and_then(|held| {
+                    let first = held.reclaimed.first()?.serial.clone();
+                    reclaimed_why(&held, &first)
+                });
+                if taken.is_some() {
+                    lock_ignoring_poison(&self.proxies).sessions.remove(&id);
+                }
+                Ok(taken)
+            }),
             Target::Device(serial) => self.write(|c, _| {
                 let held = store::lease(c, lease)?;
                 let mut proxies = lock_ignoring_poison(&self.proxies);
@@ -281,8 +293,15 @@ async fn proxy(lab: Arc<Lab>, lease: i64, id: u64, mut client: TcpStream) {
         let _ = client.write_all(&adb_request::fail(&why)).await;
         return;
     }
-    let port = host::adb_server_port();
-    let mut server = match TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await {
+    let port = AdbSocket.port();
+    let connected = tokio::task::spawn_blocking(|| {
+        let server = AdbSocket.connect()?;
+        server.set_nonblocking(true)?;
+        TcpStream::from_std(server)
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+    let mut server = match connected {
         Ok(server) => server,
         Err(e) => {
             let why = format!(

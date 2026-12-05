@@ -577,6 +577,56 @@ impl Adb for FakeAdb {
     }
 }
 
+/// The adb server, reached over its socket as an adb client reaches it: where a lease's adb proxy
+/// sends each connection on to (#187).
+pub trait AdbServer: Send + Sync {
+    /// The port it listens on, on 127.0.0.1.
+    fn port(&self) -> u16;
+
+    /// A new connection to it, made within [`CONNECT_TIMEOUT`].
+    fn connect(&self) -> std::io::Result<std::net::TcpStream> {
+        let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port()));
+        std::net::TcpStream::connect_timeout(&at, CONNECT_TIMEOUT)
+    }
+}
+
+/// How long a connection to the adb server may take to open.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The adb server adb itself finds: on `ANDROID_ADB_SERVER_PORT`, else 5037.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AdbSocket;
+
+impl AdbServer for AdbSocket {
+    fn port(&self) -> u16 {
+        std::env::var("ANDROID_ADB_SERVER_PORT")
+            .ok()
+            .and_then(|port| port.trim().parse().ok())
+            .unwrap_or(5037)
+    }
+}
+
+/// An adb server that is a listener on 127.0.0.1 of the test's own: it accepts what the code
+/// under test connects, and the test reads it.
+#[derive(Debug)]
+pub struct FakeAdbServer {
+    pub listener: std::net::TcpListener,
+}
+
+impl FakeAdbServer {
+    pub fn new() -> std::io::Result<FakeAdbServer> {
+        Ok(FakeAdbServer {
+            listener: std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?,
+        })
+    }
+}
+
+impl AdbServer for FakeAdbServer {
+    fn port(&self) -> u16 {
+        self.listener.local_addr().map_or(0, |a| a.port())
+    }
+}
+
 /// A stream that plays back the bytes it was given, then ends.
 #[derive(Debug, Default, Clone)]
 pub struct FakeTrack {
@@ -586,5 +636,23 @@ pub struct FakeTrack {
 impl TrackDevices for FakeTrack {
     fn start(&self) -> std::io::Result<Box<dyn Read + Send>> {
         Ok(Box::new(std::io::Cursor::new(self.bytes.clone())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+
+    use super::*;
+
+    #[test]
+    fn a_fake_adb_server_takes_the_connection_its_user_makes() {
+        let server = FakeAdbServer::new().expect("a fake adb server");
+        let mut client = server.connect().expect("connect to it");
+        client.write_all(b"000chost:version").expect("send");
+        let (mut taken, _) = server.listener.accept().expect("accept");
+        let mut got = [0u8; 16];
+        taken.read_exact(&mut got).expect("read");
+        assert_eq!(&got, b"000chost:version");
     }
 }

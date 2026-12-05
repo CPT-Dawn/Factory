@@ -16,6 +16,7 @@ use factory_core::exit::Exit;
 use super::cli::note;
 use super::host;
 use super::wire::{ADB, ADB_PORT, AdbParams, AdbPort, AdbPortParams};
+use crate::output::Failure;
 
 /// The directory, under the runtime dir, whose `adb` is this binary.
 const SHIM_DIR: &str = "lab-bin";
@@ -107,20 +108,21 @@ fn target(words: &[String]) -> (Option<String>, Option<&str>) {
 
 /// `env` for a command run in a lease that holds a device: the directory whose `adb` is this
 /// binary first on its PATH, and `ANDROID_ADB_SERVER_PORT` at the lease's adb proxy (#187), so an
-/// adb run by its full path passes the lab too. As it was when the lease holds none; without
-/// either part the daemon can't give, or the directory can't be made (the command then reaches
-/// the real adb, or its server, directly).
-pub fn on_path(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
+/// adb run by its full path passes the lab too. As it was when the lease holds none, and without
+/// the directory when it can't be made (the command then reaches the real adb, but still through
+/// the proxy). Fails when the daemon can't give the proxy: the command's adb would reach devices
+/// the lab no longer gives it.
+pub fn on_path(mut env: Vec<(String, String)>) -> Result<Vec<(String, String)>, Failure> {
     if !env.iter().any(|(k, _)| k == "ANDROID_SERIAL") {
-        return env;
+        return Ok(env);
     }
-    if let Some(proxy) = proxy(&env) {
+    if let Some(proxy) = proxy(&env)? {
         env.push(("ANDROID_ADB_SERVER_PORT".to_owned(), proxy.port.to_string()));
         // What a daemon this command starts forwards to, should the daemon go away meanwhile.
         env.push((SERVER_PORT.to_owned(), proxy.server.to_string()));
     }
     let Some(dir) = shim_dir() else {
-        return env;
+        return Ok(env);
     };
     let rest = std::env::var("PATH").unwrap_or_default();
     let path = if rest.is_empty() {
@@ -129,19 +131,28 @@ pub fn on_path(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
         format!("{}:{rest}", dir.display())
     };
     env.push(("PATH".to_owned(), path));
-    env
+    Ok(env)
 }
 
-/// The adb proxy of the lease `env` names, as the daemon starts it; none when it can't.
-fn proxy(env: &[(String, String)]) -> Option<AdbPort> {
-    let lease: i64 = env
+/// The adb proxy of the lease `env` names, as the daemon starts it; none when the lease is gone
+/// or holds no device by now.
+fn proxy(env: &[(String, String)]) -> Result<Option<AdbPort>, Failure> {
+    let Some(lease) = env
         .iter()
         .find(|(k, _)| k == "DEVLAB_LEASE")
-        .and_then(|(_, v)| v.parse().ok())?;
-    let paths = crate::paths::Paths::from_env().ok()?;
-    crate::client::call::<_, Option<AdbPort>>(&paths, ADB_PORT, &AdbPortParams { lease })
-        .ok()
-        .flatten()
+        .and_then(|(_, v)| v.parse::<i64>().ok())
+    else {
+        return Ok(None);
+    };
+    let paths = crate::paths::Paths::from_env()?;
+    crate::client::call::<_, Option<AdbPort>>(&paths, ADB_PORT, &AdbPortParams { lease }).map_err(
+        |f| {
+            Failure::new(
+                f.exit,
+                format!("no adb proxy for lease {lease}: {}", f.message),
+            )
+        },
+    )
 }
 
 /// The runtime dir's `lab-bin`, its `adb` a link to this binary: made, or pointed at this

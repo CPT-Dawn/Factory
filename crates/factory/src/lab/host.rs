@@ -130,10 +130,8 @@ pub fn listening_ports() -> BTreeSet<u32> {
 
 /// The adb server's port, as adb itself finds it: `ANDROID_ADB_SERVER_PORT`, else 5037.
 pub fn adb_server_port() -> u16 {
-    std::env::var("ANDROID_ADB_SERVER_PORT")
-        .ok()
-        .and_then(|port| port.trim().parse().ok())
-        .unwrap_or(5037)
+    use factory_adapters::adb::AdbServer;
+    factory_adapters::adb::AdbSocket.port()
 }
 
 /// Whether `roots`, or a process descending from one, holds a connection to the adb server

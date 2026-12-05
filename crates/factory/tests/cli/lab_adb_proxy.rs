@@ -90,13 +90,15 @@ fn adb_by_full_path_keeps_its_phone_while_connected_and_is_refused_once_it_is_re
     let (sandbox, world) = one_phone_on(&server);
     let (a, b) = (Owner::new(), Owner::new());
     let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
-    let [first, close, go, second] = ["first", "close", "go", "second"].map(|f| sandbox.path(f));
+    let [first, close, go, second, any] =
+        ["first", "close", "go", "second", "any"].map(|f| sandbox.path(f));
     let script = format!(
-        "{ASK}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 > '{}'\n{}; exec 3>&-\n{}\nask \"host:transport:$ANDROID_SERIAL\"; cat <&3 > '{}'\n",
+        "{ASK}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 > '{}'\n{}; exec 3>&-\n{}\nask \"host:transport:$ANDROID_SERIAL\"; cat <&3 > '{}'\nask host:transport-any; cat <&3 > '{}'\n",
         first.display(),
         until(&close),
         until(&go),
-        second.display()
+        second.display(),
+        any.display()
     );
     let run = spawned_by(
         &wt_a,
@@ -125,8 +127,13 @@ fn adb_by_full_path_keeps_its_phone_while_connected_and_is_refused_once_it_is_re
     );
     assert_eq!(ran.code, 0, "{ran:?}");
     let reason = "phone FAKEPHONE01 (Pixel 8) was reclaimed after 0 min idle: run devlab acquire to replace it";
-    let refused = fs::read_to_string(&second).expect("the second answer");
-    assert_eq!(refused, format!("FAIL{:04x}{reason}", reason.len()));
+    let refused = format!("FAIL{:04x}{reason}", reason.len());
+    assert_eq!(
+        fs::read_to_string(&second).expect("the second answer"),
+        refused
+    );
+    // A connection the server would pick a device for may get the taken one too.
+    assert_eq!(fs::read_to_string(&any).expect("the third answer"), refused);
     assert_eq!(server.requests(), ["host:transport:FAKEPHONE01"]);
 }
 
@@ -138,10 +145,12 @@ fn a_connection_that_closed_between_looks_keeps_its_phone_for_the_idle_timer_fro
     write_machine_config(&sandbox, r#""deviceIdleMin": 0.1"#);
     let (a, b) = (Owner::new(), Owner::new());
     let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
-    let [closed, go] = ["closed", "go"].map(|f| sandbox.path(f));
-    // The connection outlasts the timer, then the command runs on without adb.
+    let [first, close, closed, go] = ["first", "close", "closed", "go"].map(|f| sandbox.path(f));
+    // The connection lasts until the test closes it, then the command runs on without adb.
     let script = format!(
-        "{ASK}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 >/dev/null; sleep 7; exec 3>&-; touch '{}'\n{}\n",
+        "{ASK}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 > '{}'\n{}; exec 3>&-; touch '{}'\n{}\n",
+        first.display(),
+        until(&close),
         closed.display(),
         until(&go)
     );
@@ -155,6 +164,13 @@ fn a_connection_that_closed_between_looks_keeps_its_phone_for_the_idle_timer_fro
         ),
     );
     assert!(
+        poll_until(|| fs::read_to_string(&first).is_ok_and(|r| r == "OKAY")),
+        "the run's connection was never answered"
+    );
+    // The connection outlasts the timer: a waiter gives up on the phone meanwhile.
+    let outlasted = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "7"]);
+    fs::write(&close, "").expect("close the connection");
+    assert!(
         poll_until(|| closed.exists()),
         "the run's connection never closed"
     );
@@ -164,6 +180,7 @@ fn a_connection_that_closed_between_looks_keeps_its_phone_for_the_idle_timer_fro
     fs::write(&go, "").expect("let the run end");
     let ran = finish(run);
 
+    assert_eq!(outlasted.code, 75, "{outlasted:?}");
     assert_eq!(kept.code, 75, "{kept:?}");
     assert!(
         taken.stdout.contains("ANDROID_SERIAL=FAKEPHONE01"),
