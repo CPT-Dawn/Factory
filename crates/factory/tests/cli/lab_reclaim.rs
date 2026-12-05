@@ -323,6 +323,69 @@ fn adb_in_a_run_reaches_the_real_adb_until_its_phone_is_reclaimed_then_exits_76_
     );
 }
 
+#[test]
+fn adb_in_a_run_runs_as_a_child_of_devlabs_adb_which_hands_it_signals_and_its_exit_code() {
+    let (sandbox, world, _server) = one_phone_on_an_adb_server();
+    let a = Owner::new();
+    let wt_a = world.worktree("plain-a");
+    // A real adb of the test's own, found next after devlab's on the command's PATH: it says
+    // who its parent is, and exits 5 when it is told to stop.
+    let real = sandbox.path("real-bin");
+    fs::create_dir_all(&real).expect("make real-bin");
+    let [parent, stopped, code] = ["parent", "stopped", "code"].map(|f| sandbox.path(f));
+    let adb = real.join("adb");
+    fs::write(
+        &adb,
+        format!(
+            "#!/bin/bash\ntrap 'echo TERM > \"{stopped}\"; exit 5' TERM\necho \"$PPID\" > \"{parent}.tmp\"; mv \"{parent}.tmp\" \"{parent}\"\nwhile :; do sleep 0.1; done\n",
+            stopped = stopped.display(),
+            parent = parent.display(),
+        ),
+    )
+    .expect("write the real adb");
+    fs::set_permissions(&adb, fs::Permissions::from_mode(0o755)).expect("chmod the real adb");
+    let script = format!(
+        "PATH=\"${{PATH%%:*}}:{}:${{PATH#*:}}\"; adb logcat; echo $? > '{}'",
+        real.display(),
+        code.display()
+    );
+    let run = spawned_by(
+        &wt_a,
+        &a,
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--", "bash", "-c", &script],
+        ),
+    );
+    assert!(poll_until(|| parent.exists()), "the real adb never started");
+    let shim: i32 = fs::read_to_string(&parent)
+        .expect("read the parent")
+        .trim()
+        .parse()
+        .expect("a pid");
+
+    // Only devlab's adb is told to stop, as a test runner's timeout would tell it.
+    let killed = std::process::Command::new("kill")
+        .args(["-TERM", &shim.to_string()])
+        .status()
+        .expect("run kill");
+    assert!(killed.success());
+    let ran = finish(run);
+
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert_eq!(
+        fs::read_to_string(&stopped).ok().as_deref(),
+        Some("TERM\n"),
+        "the real adb never heard the signal"
+    );
+    assert_eq!(
+        fs::read_to_string(&code).ok().as_deref(),
+        Some("5\n"),
+        "devlab's adb did not exit as the real adb did"
+    );
+}
+
 /// The lab with a device timer of 0 and phones probed ten times a second, so a phone locked
 /// while a lease holds it is known locked at once; FAKEPHONE01 plugged in.
 fn watched_phones() -> (Sandbox, World) {

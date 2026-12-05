@@ -2,13 +2,15 @@
 //! `adb`. A call for a device tells the daemon the lease uses the device until this process
 //! (adb, once handed over) exits, so a command that talks to its device keeps it; a call for a
 //! device a waiter took from the lease is refused with devlab's exit 76 and why. Else, and
-//! whenever the daemon can't answer, it hands over to the real adb, the next one on the PATH.
+//! whenever the daemon can't answer, it runs the real adb, the next one on the PATH, as its
+//! child: signals sent to stop it go on to adb, and it ends as adb ended (#201).
 //! An adb the command runs by its full path doesn't pass here, but reaches the adb server through
 //! its lease's adb proxy in the daemon (#187), which refuses it a taken device as this does.
 
 use std::ffi::OsString;
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{ExitCode, ExitStatus};
 
 use factory_adapters::adb::{Adb, AdbCli};
 use factory_core::exit::Exit;
@@ -52,7 +54,10 @@ pub fn main(args: &[OsString]) -> ExitCode {
         note(&why);
         return ExitCode::from(Exit::DeviceLost.code());
     }
-    let failed = AdbCli.hand_over(args);
+    let failed = match AdbCli.hand_over(args) {
+        Ok(status) => return ended(status),
+        Err(failed) => failed,
+    };
     if failed.kind() == std::io::ErrorKind::NotFound {
         eprintln!(
             "adb: no adb on PATH besides devlab's: install Android platform-tools and put their adb on PATH"
@@ -61,6 +66,20 @@ pub fn main(args: &[OsString]) -> ExitCode {
         eprintln!("adb: cannot run the real adb: {failed}; check the adb on PATH");
     }
     ExitCode::from(NOT_FOUND)
+}
+
+/// Ends as adb ended: with its exit code, or by the signal that ended it, so the command sees
+/// what it would of adb itself.
+fn ended(status: ExitStatus) -> ExitCode {
+    if let Some(code) = status.code() {
+        return ExitCode::from(u8::try_from(code & 0xff).unwrap_or(1));
+    }
+    let Some(signal) = status.signal() else {
+        return ExitCode::FAILURE;
+    };
+    let _ = signal_hook::low_level::emulate_default_handler(signal);
+    // A signal whose default leaves this process running: as a shell reports it.
+    ExitCode::from(u8::try_from((128 + signal) & 0xff).unwrap_or(1))
 }
 
 /// Why the device this call is for is no longer the lease's, as the daemon says; none outside
