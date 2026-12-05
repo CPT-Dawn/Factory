@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS waiters (
   granted INTEGER,
   previous TEXT,
   reservation INTEGER,
-  reserve_slots INTEGER
+  reserve_slots INTEGER,
+  ci_booked_mb INTEGER
 );
 CREATE TABLE IF NOT EXISTS lease_devices (
   serial TEXT PRIMARY KEY,
@@ -157,8 +158,9 @@ impl Store {
             conn.execute_batch("ALTER TABLE slots ADD COLUMN stack_id TEXT")?;
         }
         // A waiter queued before these were kept is an acquire's (a reserve's lives only with its
-        // connection), and names no reservation until its caller comes back to it (`place`).
-        for column in ["reservation", "reserve_slots"] {
+        // connection), and names no reservation until its caller comes back to it (`place`); a
+        // grant committed before `ci_booked_mb` was kept resumes with no booking (#177).
+        for column in ["reservation", "reserve_slots", "ci_booked_mb"] {
             if !has_column(&conn, "waiters", column)? {
                 conn.execute_batch(&format!("ALTER TABLE waiters ADD COLUMN {column} INTEGER"))?;
             }
@@ -489,6 +491,7 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
             waiter_row(row)?,
             row.get::<_, Option<i64>>("granted")?,
             row.get::<_, Option<String>>("previous")?,
+            row.get::<_, Option<i64>>("ci_booked_mb")?,
         ))
     };
     let found = match (p.resume, &p.client) {
@@ -505,8 +508,8 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
             .optional()?,
         (None, None) => None,
     };
-    let Some((mut waiter, granted, previous)) =
-        found.filter(|(w, _, _)| w.owner == p.owner.key() && w.worktree == p.worktree)
+    let Some((mut waiter, granted, previous, ci_booked_mb)) =
+        found.filter(|(w, _, _, _)| w.owner == p.owner.key() && w.worktree == p.worktree)
     else {
         return Ok(None);
     };
@@ -521,8 +524,9 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
                     lease,
                     previous,
                     schema,
-                    // Granted by an earlier look whose booking isn't kept.
-                    ci_booked_mb: None,
+                    // The booking it was granted with, so a CI job queued since can't refuse
+                    // its stack (#177).
+                    ci_booked_mb,
                 })
             }
             None => {
@@ -544,17 +548,18 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
     Ok(Some(Place { waiter, granted }))
 }
 
-/// Keeps the waiter, granted `lease`, until its answer is sent: a caller that never gets it
-/// still finds it, and one that is gone has it given back.
+/// Keeps the waiter, granted `lease` with the CI booking `ci_booked_mb`, until its answer is
+/// sent: a caller that never gets it still finds it, and one that is gone has it given back.
 pub fn mark_granted(
     c: &Connection,
     waiter: i64,
     lease: i64,
     previous: Option<&str>,
+    ci_booked_mb: Option<i64>,
 ) -> rusqlite::Result<()> {
     c.execute(
-        "UPDATE waiters SET granted = ?2, previous = ?3 WHERE id = ?1",
-        params![waiter, lease, previous],
+        "UPDATE waiters SET granted = ?2, previous = ?3, ci_booked_mb = ?4 WHERE id = ?1",
+        params![waiter, lease, previous, ci_booked_mb],
     )?;
     Ok(())
 }

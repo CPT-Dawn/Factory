@@ -148,7 +148,7 @@ pub fn take(
                     slot,
                     &env,
                     &ctx.cfg,
-                    // A grant resumed after a daemon restart kept no booking: CI's now.
+                    // A grant with no booking (from an older daemon): CI's now.
                     granted.ci_booked_mb.or_else(super::host::ci_booked_mb),
                     warn,
                 )?)
