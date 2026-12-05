@@ -6,6 +6,9 @@ use std::fs;
 use std::path::PathBuf;
 
 use factory_core::lab::memory::{Memory, ci_headroom_mb, slice_path};
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::Errno;
+use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 /// One process, from `/proc/<pid>/stat`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +47,31 @@ pub fn proc(pid: i64) -> Option<Proc> {
 /// zombie its parent has yet to reap.
 pub fn alive(pid: i64, start: &str) -> bool {
     proc(pid).is_some_and(|p| p.start == start && !p.exited)
+}
+
+/// Waits until the process (pid, start) exits, on a pidfd: true then, false when it can't be
+/// watched.
+pub fn wait_exit(pid: i64, start: &str) -> bool {
+    let Some(raw) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return true;
+    };
+    let fd = match pidfd_open(raw, PidfdFlags::empty()) {
+        Ok(fd) => fd,
+        Err(e) => return e == Errno::SRCH,
+    };
+    // Opened after (pid, start) was read: by now the pid may name another process.
+    if !alive(pid, start) {
+        return true;
+    }
+    // A pidfd reads as ready once the process exits, before its parent reaps it.
+    let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+    loop {
+        match poll(&mut fds, None) {
+            Ok(_) => return true,
+            Err(Errno::INTR) => {}
+            Err(_) => return false,
+        }
+    }
 }
 
 /// `MemAvailable` in MB; 0 when it can't be read.

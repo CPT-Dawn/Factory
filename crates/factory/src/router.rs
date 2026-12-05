@@ -4,10 +4,13 @@
 //! A review asks for a backend with the configured order and limits. The router answers with
 //! the first one [`quota::pick`] takes, or keeps the request until a slot frees (or a cooldown
 //! ends) when it says to wait. The connection that asked holds the slot until it asks again or
-//! closes, so a review that dies frees its slot.
+//! closes, so a review that dies frees its slot. Each slot is kept in the database too, with the
+//! review's process: a daemon that stops leaves it there, and the next one holds it for that
+//! process until it exits (#197).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::Duration;
 
 use factory_core::exit::Exit;
@@ -18,12 +21,14 @@ use serde_json::Value;
 use tokio::sync::Notify;
 
 use crate::clock;
+use crate::lab::host;
+use crate::lab::wire::Process;
 use crate::output::Failure;
 use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, MISMATCH, Outcome, QuotaParam, QuotaParams,
 };
 use crate::quotas::QuotaKeeper;
-use crate::store::Store;
+use crate::store::{ReviewSlot, Store};
 
 /// The longest a review waits on a Codex hold before it looks at the plan again: a reading is
 /// stale after 5 minutes, and a hold can last until a week's window resets.
@@ -71,9 +76,8 @@ struct State {
     /// Why a backend's quota is unknown, as the review that could not read it said. Kept in
     /// memory only: the next review that tries the backend says again.
     unknown: HashMap<String, String>,
-    running: HashMap<String, u32>,
-    /// The tier of each review running on a backend, for `factory status`.
-    tiers: HashMap<String, Vec<String>>,
+    /// The slots granted and not given back, by their number in the database.
+    slots: HashMap<i64, Running>,
     /// The reviews waiting for a slot, by a number of their own, oldest first (#189).
     queue: Vec<(u64, status::QueuedReview)>,
     /// The number the next review to wait is given.
@@ -95,32 +99,88 @@ impl Drop for Place<'_> {
     }
 }
 
-/// The review slot a connection holds: its backend, and the tier of the review in it.
-#[derive(Debug)]
-pub struct Held {
+/// A review running on a backend: the tier it reviews at, for `factory status`.
+struct Running {
     backend: String,
     tier: Option<String>,
 }
 
+impl State {
+    /// How many reviews run on `backend`.
+    fn running(&self, backend: &str) -> u32 {
+        let count = self
+            .slots
+            .values()
+            .filter(|slot| slot.backend == backend)
+            .count();
+        u32::try_from(count).unwrap_or(u32::MAX)
+    }
+}
+
+/// The review slot a connection holds, by its number in the database.
+#[derive(Debug)]
+pub struct Held {
+    slot: i64,
+}
+
 impl Router {
-    pub fn open(store: Store) -> Result<Router, Failure> {
-        let quotas = store.quotas().map_err(|e| {
+    /// The router, with the quotas and the slots the database keeps. A slot whose review ended
+    /// while no daemon ran is given back; one whose review still runs is held until it exits.
+    pub fn open(store: Store) -> Result<Arc<Router>, Failure> {
+        let unreadable = |e: rusqlite::Error| {
             Failure::precondition(format!(
-                "cannot read the reviewer quotas: {e}; move the database aside and restart"
+                "cannot read the reviewer quotas and slots: {e}; move the database aside and restart"
             ))
-        })?;
-        Ok(Router {
+        };
+        let quotas = store.quotas().map_err(unreadable)?;
+        let mut slots = HashMap::new();
+        let mut running = Vec::new();
+        for ReviewSlot {
+            id,
+            backend,
+            tier,
+            review,
+        } in store.review_slots().map_err(unreadable)?
+        {
+            match review.filter(|review| host::alive(review.pid, &review.start)) {
+                Some(review) => {
+                    slots.insert(id, Running { backend, tier });
+                    running.push((id, review));
+                }
+                None => store.free_review_slot(id).map_err(unreadable)?,
+            }
+        }
+        let router = Arc::new(Router {
             store: Mutex::new(store),
             state: Mutex::new(State {
                 quotas: quotas.into_iter().collect(),
                 unknown: HashMap::new(),
-                running: HashMap::new(),
-                tiers: HashMap::new(),
+                slots,
                 queue: Vec::new(),
                 next_queued: 0,
             }),
             changed: Notify::new(),
-        })
+        });
+        for (id, review) in running {
+            router.free_on_exit(id, review);
+        }
+        Ok(router)
+    }
+
+    /// Gives slot `id` back once `review`, the process an earlier daemon granted it to, exits:
+    /// its connection went with that daemon. One that can't be watched is given back at once,
+    /// as no exit would ever free it.
+    fn free_on_exit(self: &Arc<Self>, id: i64, review: Process) {
+        let router = Arc::clone(self);
+        let watching = thread::Builder::new()
+            .name("review-slot".to_owned())
+            .spawn(move || {
+                host::wait_exit(review.pid, &review.start);
+                router.free(id);
+            });
+        if watching.is_err() {
+            self.free(id);
+        }
     }
 
     /// Takes a slot for the connection that `held` belongs to, first freeing the one it holds.
@@ -132,6 +192,7 @@ impl Router {
         &self,
         keeper: &Arc<QuotaKeeper>,
         params: Value,
+        review: Option<&Process>,
         held: &mut Option<Held>,
     ) -> Outcome {
         self.release(held);
@@ -212,18 +273,26 @@ impl Router {
                         if let Some(place) = &place {
                             state.queue.retain(|(id, _)| *id != place.id);
                         }
-                        *state.running.entry(name.clone()).or_default() += 1;
-                        if let Some(tier) = &params.tier {
-                            state
-                                .tiers
-                                .entry(name.clone())
-                                .or_default()
-                                .push(tier.clone());
-                        }
-                        *held = Some(Held {
-                            backend: name.clone(),
-                            tier: params.tier.clone(),
-                        });
+                        let tier = params.tier.as_deref();
+                        let slot = match lock(&self.store).take_review_slot(&name, tier, review) {
+                            Ok(slot) => slot,
+                            Err(e) => {
+                                return refuse(
+                                    Exit::Precondition,
+                                    format!(
+                                        "cannot record the review slot on {name}: {e}; check the disk and FACTORY_STATE"
+                                    ),
+                                );
+                            }
+                        };
+                        state.slots.insert(
+                            slot,
+                            Running {
+                                backend: name.clone(),
+                                tier: params.tier.clone(),
+                            },
+                        );
+                        *held = Some(Held { slot });
                         let result = AcquireResult { backend: name };
                         return Outcome::Result(
                             serde_json::to_value(result).unwrap_or(Value::Null),
@@ -309,9 +378,14 @@ impl Router {
                     quota,
                     resets,
                     reason,
-                    running: state.running.get(&backend.name).copied().unwrap_or(0),
+                    running: state.running(&backend.name),
                     tiers: {
-                        let mut tiers = state.tiers.get(&backend.name).cloned().unwrap_or_default();
+                        let mut tiers: Vec<String> = state
+                            .slots
+                            .values()
+                            .filter(|slot| slot.backend == backend.name)
+                            .filter_map(|slot| slot.tier.clone())
+                            .collect();
                         tiers.sort();
                         tiers
                     },
@@ -336,17 +410,27 @@ impl Router {
 
     /// Frees the slot `held` names, if any, and wakes the reviews waiting for one.
     pub fn release(&self, held: &mut Option<Held>) {
-        let Some(Held { backend, tier }) = held.take() else {
-            return;
-        };
-        let mut state = lock(&self.state);
-        if let Some(running) = state.running.get_mut(&backend) {
-            *running = running.saturating_sub(1);
+        if let Some(Held { slot }) = held.take() {
+            self.free(slot);
         }
-        if let Some(tiers) = state.tiers.get_mut(&backend)
-            && let Some(at) = tier.and_then(|tier| tiers.iter().position(|t| *t == tier))
-        {
-            tiers.remove(at);
+    }
+
+    /// Lets go of the slot `held` names, if any, as the daemon stops: the database keeps it for
+    /// its review, whose process holds it under the next daemon until it exits.
+    pub fn leave(&self, held: &mut Option<Held>) {
+        held.take();
+    }
+
+    /// Gives slot `id` back, unless it is already, and wakes the reviews waiting for one.
+    fn free(&self, id: i64) {
+        let mut state = lock(&self.state);
+        if state.slots.remove(&id).is_none() {
+            return;
+        }
+        // Freed in memory whatever the disk says: the next daemon gives the slot back once it
+        // finds the review gone.
+        if let Err(e) = lock(&self.store).free_review_slot(id) {
+            eprintln!("factory: cannot record that review slot {id} was given back: {e}");
         }
         drop(state);
         self.changed.notify_waiters();
@@ -421,7 +505,7 @@ fn candidates(
                     Some(hold) if backend.codex => hold.over(stored, now),
                     _ => stored,
                 },
-                running: state.running.get(backend.name).copied().unwrap_or(0),
+                running: state.running(backend.name),
                 concurrency: backend.concurrency,
                 when_busy: backend.when_busy,
             }

@@ -38,8 +38,9 @@ use listenfd::ListenFd;
 
 use crate::clock;
 use crate::fleet::Fleet;
+use crate::lab::host;
 use crate::lab::service::{self, Lab};
-use crate::lab::wire::{ACQUIRE, RESERVE, RUN_RESUME};
+use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
 use crate::leads::{Leads, Registered};
 use crate::ledger::Ledger;
 use crate::notifier::Notifier;
@@ -107,7 +108,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         Store::open(&paths.database())?,
     )?;
     let pollers = Arc::new(Pollers::new(paths.clone(), Gh));
-    let router = Arc::new(Router::open(Store::open(&paths.database())?)?);
+    let router = Router::open(Store::open(&paths.database())?)?;
     // Said once, here: without the guard's programs every agy review is skipped, and each skip
     // is only a line in that review's own result.
     let guard_problem = factory_adapters::guard::problem(std::env::var_os("PATH").as_deref());
@@ -366,13 +367,35 @@ async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
 /// answer. A stopping daemon still answers the first request of a connection it took, then
 /// hangs up.
 async fn answer(stream: UnixStream, daemon: Arc<Daemon>, stop: Stop) {
+    // The process at the other end: a review slot it is granted stays its own past a stop.
+    let caller = stream
+        .peer_cred()
+        .ok()
+        .and_then(|cred| cred.pid())
+        .and_then(|pid| host::proc(i64::from(pid)))
+        .map(|proc| Process {
+            pid: proc.pid,
+            start: proc.start,
+        });
     let mut held = None;
-    converse(stream, &daemon, &stop, &mut held).await;
-    daemon.router.release(&mut held);
+    converse(stream, &daemon, &stop, caller.as_ref(), &mut held).await;
+    // Hung up by the stop, the review still runs: the next daemon holds its slot for it.
+    if stop.is_stopping() {
+        daemon.router.leave(&mut held);
+    } else {
+        daemon.router.release(&mut held);
+    }
 }
 
-/// The requests and answers of one connection; `held` names the review slot it holds.
-async fn converse(stream: UnixStream, daemon: &Daemon, stop: &Stop, held: &mut Option<Slot>) {
+/// The requests and answers of one connection, from `caller`; `held` names the review slot it
+/// holds.
+async fn converse(
+    stream: UnixStream,
+    daemon: &Daemon,
+    stop: &Stop,
+    caller: Option<&Process>,
+    held: &mut Option<Slot>,
+) {
     let (reader, mut writer) = stream.into_split();
     let mut lines = BufReader::new(reader).lines();
     let mut first = true;
@@ -427,7 +450,7 @@ async fn converse(stream: UnixStream, daemon: &Daemon, stop: &Stop, held: &mut O
             _ => {}
         }
         let response = tokio::select! {
-            response = respond(request, daemon, stop, held) => response,
+            response = respond(request, daemon, stop, caller, held) => response,
             _ = lines.next_line() => return,
         };
         let Ok(mut out) = serde_json::to_string(&response) else {
@@ -444,6 +467,7 @@ async fn respond(
     request: serde_json::Result<Request>,
     daemon: &Daemon,
     stop: &Stop,
+    caller: Option<&Process>,
     held: &mut Option<Slot>,
 ) -> Response {
     let request = match request {
@@ -591,7 +615,7 @@ async fn respond(
             let granted = tokio::select! {
                 biased;
                 () = stop.clone().stopping() => None,
-                granted = daemon.router.acquire(&daemon.quotas, request.params, held) => Some(granted),
+                granted = daemon.router.acquire(&daemon.quotas, request.params, caller, held) => Some(granted),
             };
             match granted {
                 // Checked again after the grant: a connection the stop hung up may have freed

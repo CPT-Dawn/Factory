@@ -275,7 +275,8 @@ enum Ended {
 }
 
 /// One connection to the daemon, kept open across requests: what the daemon grants on it (a
-/// review slot) is held until the session drops.
+/// review slot) is held until the session drops, or, when the daemon stops first, until this
+/// process exits.
 pub struct Session {
     reader: BufReader<UnixStream>,
     paths: Paths,

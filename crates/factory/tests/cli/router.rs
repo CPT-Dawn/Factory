@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use factory_core::timestamp::Timestamp;
+use rustix::process::Signal;
 use serde_json::{Value, json};
 
 use crate::support::{self, Sandbox, world};
@@ -478,15 +479,93 @@ fn a_review_finding_its_backend_full_queues_for_it_when_configured_to() {
 
 /// Kills the daemon the way a crash would, and waits until its socket stops answering.
 pub(crate) fn kill_daemon(sandbox: &Sandbox) {
+    stop_daemon(sandbox, Signal::KILL);
+}
+
+/// Sends the daemon `signal`, and waits until its socket stops answering.
+fn stop_daemon(sandbox: &Sandbox, signal: Signal) {
     let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default();
     let pid: u32 = pid.trim().parse().unwrap_or(0);
     assert!(pid > 0, "no daemon pid");
-    support::kill_group(pid, rustix::process::Signal::KILL);
+    support::kill_group(pid, signal);
     let socket = sandbox.path("run/factory/factory.sock");
     assert!(
         world::poll_until(|| std::os::unix::net::UnixStream::connect(&socket).is_err()),
-        "the daemon outlived SIGKILL"
+        "the daemon outlived {signal:?}"
     );
+}
+
+/// How many reviews `factory status` says run on the pool `name`.
+fn running_on(sandbox: &Sandbox, name: &str) -> Option<u64> {
+    let status = sandbox.factory(&["status", "--json"]);
+    let status: Value = serde_json::from_str(&status.stdout).ok()?;
+    status["review"]
+        .as_array()?
+        .iter()
+        .find(|pool| pool["name"] == name)?["running"]
+        .as_u64()
+}
+
+#[test]
+fn a_running_reviews_slot_outlives_a_daemon_restart_until_the_review_ends() {
+    // As systemd stops the daemon for a restart or an upgrade, and as a crash would.
+    for signal in [Signal::TERM, Signal::KILL] {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo();
+        configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+        let gate = gate(&sandbox);
+        sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+        sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
+        let mut first = sandbox.factory_command(&["review", "--standalone", "main", "t1"]);
+        first.current_dir(&repo);
+        let first = support::spawn(first);
+        assert!(
+            world::poll_until(|| codex_log(&sandbox).len() == 1),
+            "codex never started"
+        );
+
+        stop_daemon(&sandbox, signal);
+        let second = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2", "--json"]);
+
+        assert_eq!(second.code, 0, "{signal:?}: {second:?}");
+        let shown: Value = serde_json::from_str(&second.stdout).unwrap();
+        assert_eq!(
+            shown["backend"], "claude",
+            "{signal:?}: t1 still holds codex: {shown}"
+        );
+        assert_eq!(running_on(&sandbox, "codex"), Some(1), "{signal:?}");
+        open(&gate);
+        let first = support::finish(first);
+        assert_eq!(first.code, 0, "{signal:?}: {first:?}");
+        assert!(
+            world::poll_until(|| running_on(&sandbox, "codex") == Some(0)),
+            "{signal:?}: t1's slot outlived t1"
+        );
+    }
+}
+
+#[test]
+fn a_review_that_died_while_no_daemon_ran_holds_no_slot() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+    let gate = gate(&sandbox);
+    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+    let mut first = sandbox.factory_command(&["review", "--standalone", "main", "t1"]);
+    first.current_dir(&repo);
+    let first = support::spawn(first);
+    assert!(
+        world::poll_until(|| codex_log(&sandbox).len() == 1),
+        "codex never started"
+    );
+    kill_daemon(&sandbox);
+
+    support::kill_group(first.id(), Signal::KILL);
+    support::finish(first);
+
+    assert_eq!(running_on(&sandbox, "codex"), Some(0));
+    // The review's codex runs in a group of its own: let it end.
+    open(&gate);
 }
 
 #[test]
