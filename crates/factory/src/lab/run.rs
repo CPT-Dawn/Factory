@@ -164,7 +164,7 @@ pub fn run_to(
     }
     wake(&lease);
     apply_reverses(&lease, ctx.project.as_ref(), &mut |why| say.line(why))?;
-    let env = super::adb::on_path(lease_env(&lease, ctx.project.as_ref())?);
+    let env = super::adb::on_path(lease_env(&lease, ctx.project.as_ref())?)?;
     let child = {
         let mut state = watch.lock();
         if let Some(signal) = state.stopped {
@@ -247,7 +247,7 @@ pub fn exec_in(
     argv: &[String],
     output: Option<&Path>,
 ) -> Result<u8, Failure> {
-    let env = super::adb::on_path(lease_env(lease, ctx.project.as_ref())?);
+    let env = super::adb::on_path(lease_env(lease, ctx.project.as_ref())?)?;
     let Some(program) = argv.first() else {
         return Err(Failure::usage("devlab exec -- <cmd...>"));
     };
