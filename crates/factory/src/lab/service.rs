@@ -1832,7 +1832,7 @@ fn try_grant(
         // A grant that boots emulators can't be handed to a caller again after a restart: the
         // daemon that comes back stops them, so the place goes now, as it did before.
         if fresh && boots.is_empty() {
-            store::mark_granted(c, waiter, lease.id, previous.as_deref())?;
+            store::mark_granted(c, waiter, lease.id, previous.as_deref(), facts.ci_booked_mb)?;
         } else {
             store::delete_waiter(c, waiter)?;
         }

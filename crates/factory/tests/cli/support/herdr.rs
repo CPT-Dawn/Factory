@@ -47,6 +47,12 @@ struct State {
     /// The panes whose prompts with a wait are answered once the agent's status is one the
     /// wait names, as herdr answers them; others are answered at once.
     holding_waits: HashSet<String>,
+    /// Prompts whose text starts with one of these are held unanswered until released.
+    holding_texts: Vec<String>,
+    /// The prompts got and not yet answered, by target.
+    in_flight: HashMap<String, usize>,
+    /// Each prompt (target, text) that came while another to its target was unanswered.
+    overlaps: Vec<(String, String)>,
     requests: Vec<Value>,
     /// Refusals scripted by method, each given to the next request of that method.
     refusals: HashMap<String, VecDeque<(String, String)>>,
@@ -282,6 +288,45 @@ impl FakeHerdr {
     /// one the wait names, as herdr does: the prompt is recorded at once.
     pub fn holds_prompt_waits(&self, pane: &str) {
         self.shared.lock().holding_waits.insert(pane.to_owned());
+    }
+
+    /// Holds every prompt whose text starts with `prefix` unanswered, recorded at once, until
+    /// [`FakeHerdr::release_prompts`].
+    pub fn holds_prompts_starting(&self, prefix: &str) {
+        self.shared.lock().holding_texts.push(prefix.to_owned());
+    }
+
+    /// Answers the prompts [`FakeHerdr::holds_prompts_starting`] held, and holds no more.
+    pub fn release_prompts(&self) {
+        self.shared.lock().holding_texts.clear();
+        self.shared.changed.notify_all();
+    }
+
+    /// Waits up to `within` for the fake to have got `n` prompts; whether it has.
+    pub fn got_prompts_within(&self, n: usize, within: Duration) -> bool {
+        let deadline = Instant::now() + within;
+        let mut state = self.shared.lock();
+        loop {
+            if prompts_of(&state).len() >= n {
+                return true;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return false;
+            }
+            state = self
+                .shared
+                .changed
+                .wait_timeout(state, left)
+                .expect("wait on the fake herdr")
+                .0;
+        }
+    }
+
+    /// Each prompt, as (target, text), that came while an earlier one to its target was still
+    /// unanswered: a lead mid-prompt hearing another.
+    pub fn overlapping_prompts(&self) -> Vec<(String, String)> {
+        self.shared.lock().overlaps.clone()
     }
 
     /// Prompts the agent named `target` with `text` as another herdr client does, such as the
@@ -533,6 +578,32 @@ fn held<'a>(
     (state, true)
 }
 
+/// Holds a prompt whose `text` starts with one of [`FakeHerdr::holds_prompts_starting`] until
+/// they are released; false when they aren't by [`DEADLINE`].
+fn held_by_text<'a>(
+    shared: &'a Shared,
+    mut state: MutexGuard<'a, State>,
+    text: &str,
+) -> (MutexGuard<'a, State>, bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while state
+        .holding_texts
+        .iter()
+        .any(|prefix| text.starts_with(prefix.as_str()))
+    {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return (state, false);
+        }
+        state = shared
+            .changed
+            .wait_timeout(state, left)
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .0;
+    }
+    (state, true)
+}
+
 /// Answers the one request a connection carries; a subscription keeps its connection.
 fn serve(shared: &Shared, stream: UnixStream) {
     let mut reader = BufReader::new(&stream);
@@ -626,9 +697,29 @@ fn serve(shared: &Shared, stream: UnixStream) {
         }
     }
     if method == "agent.prompt" {
+        let target = request["params"]["target"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        let text = request["params"]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
+        if state.in_flight.get(&target).is_some_and(|n| *n > 0) {
+            state.overlaps.push((target.clone(), text.clone()));
+        }
+        *state.in_flight.entry(target.clone()).or_default() += 1;
         shared.changed.notify_all();
         let reached;
         (state, reached) = held(shared, state, &request["params"]);
+        let reached = reached && {
+            let released;
+            (state, released) = held_by_text(shared, state, &text);
+            released
+        };
+        if let Some(n) = state.in_flight.get_mut(&target) {
+            *n -= 1;
+        }
         if !reached {
             let error = json!({"id": id, "error": {
                 "code": "timeout",

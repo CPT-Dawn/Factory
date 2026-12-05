@@ -1744,6 +1744,62 @@ fn a_grant_lost_in_a_restart_goes_to_its_caller_when_it_asks_again() {
 }
 
 #[test]
+fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_was_granted_with() {
+    let (sandbox, world) = lab();
+    // The CI runners may still grow by more memory than any host has, but the watched CI is
+    // idle: the grant books none of it (#176).
+    ci_slice(&sandbox, 100_000_000, 0);
+    let config = sandbox.path("config/factory");
+    fs::create_dir_all(&config).expect("make the config folder");
+    fs::write(
+        config.join("config.toml"),
+        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
+    )
+    .expect("write the config");
+    let github = crate::support::github::FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    assert!(
+        poll_until(|| {
+            let out = sandbox.factory(&["status", "--json"]);
+            serde_json::from_str::<serde_json::Value>(&out.stdout)
+                .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
+        }),
+        "the watcher never read acme/shop"
+    );
+    hold_the_owners_slot(&sandbox, &world);
+    let wt = world.worktree("demo-resumed-stack");
+    let mut cmd = devlab(
+        &sandbox,
+        &wt,
+        &["acquire", "--no-device", "--stack", "--wait", "30"],
+    );
+    cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
+    let child = spawn(cmd);
+    await_waiter(&sandbox, &wt);
+
+    // Frozen, the caller can't say it got the grant before the daemon restarts; the daemon that
+    // comes back no longer knows the CI, so what it books now is the slice's whole headroom.
+    freeze(&child);
+    let holder = world.worktree("demo-holder");
+    assert_eq!(owned(&sandbox, &holder, &["release"]).code, 0);
+    let mine = wt.to_string_lossy().into_owned();
+    assert!(
+        poll_until(|| leases_on(&board(&sandbox, &holder))
+            .iter()
+            .any(|(_, _, worktree)| *worktree == mine)),
+        "the waiter was never granted"
+    );
+    stop_daemon(&sandbox);
+    fs::remove_file(config.join("config.toml")).expect("forget the CI");
+    thaw(&child);
+    let out = finish(child);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains("export DEVLAB_SLOT=0\n"), "{out:?}");
+    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+}
+
+#[test]
 fn a_grant_lost_in_a_restart_is_given_back_once_its_caller_exits() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-a");

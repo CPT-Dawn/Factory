@@ -20,6 +20,10 @@ pub struct Status {
     pub lab: Lab,
     /// The configured review backends, in the order they are tried.
     pub review: Vec<Backend>,
+    /// The reviews waiting for a slot, oldest first (#189); none from a daemon from before they
+    /// were shown.
+    #[serde(default)]
+    pub review_queue: Vec<QueuedReview>,
     /// The Claude plan's 5-hour window, and whether a lead may dispatch.
     pub claude: Claude,
     /// The Codex plan's windows, and whether a review may dispatch on it.
@@ -115,6 +119,18 @@ pub struct Queued {
     pub created: i64,
     /// When the request gives up, in milliseconds since the epoch.
     pub deadline_ms: Option<i64>,
+}
+
+/// A review waiting for a slot on a backend.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedReview {
+    /// The review's label, such as `t12-r1`; none from a review that named none.
+    pub label: Option<String>,
+    /// The repo it reviews, as the review named it.
+    pub repo: Option<String>,
+    pub tier: Option<String>,
+    /// When it began to wait, in milliseconds since the epoch.
+    pub since: i64,
 }
 
 /// One review backend's quota and load.
@@ -461,7 +477,10 @@ fn review(status: &Status, rows: &mut Vec<String>) {
         rows.push("review: no backends configured".to_owned());
         return;
     }
-    rows.push("review quota".to_owned());
+    rows.push(match status.review_queue.len() {
+        0 => "review quota".to_owned(),
+        queued => format!("review quota, {queued} queued for a slot"),
+    });
     let width = status
         .review
         .iter()
