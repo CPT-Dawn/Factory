@@ -346,10 +346,8 @@ async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
     }
     drop(listener);
     drop(live);
-    // Before the connections hear of it: the waits they hold stay for the next daemon, and so
-    // do the places of the reviews waiting for a slot.
+    // Before the connections hear of it: the waits they hold stay for the next daemon.
     daemon.leads.stop();
-    daemon.router.stop();
     let _ = hang_up.send(true);
     let drained = async { while connections.join_next().await.is_some() {} };
     if tokio::time::timeout(DRAIN_TIMEOUT, drained).await.is_err() {
@@ -730,7 +728,10 @@ where
         biased;
         () = stop.clone().stopping() => return false,
         outcome = daemon.router.acquire(&daemon.quotas, request.params, caller, held) => outcome,
-        _ = lines.next_line() => return false,
+        _ = lines.next_line() => {
+            daemon.router.settled(caller);
+            return false;
+        }
     };
     // Checked again after the grant: a stop may have hung up while this acquire ran on another
     // thread. A stopping daemon grants no slot; one it just granted goes back.
@@ -738,11 +739,9 @@ where
         daemon.router.release(held);
         return false;
     }
-    if !send(writer, &Response { id, outcome }).await {
-        return false;
-    }
-    daemon.router.answered(held);
-    true
+    let sent = send(writer, &Response { id, outcome }).await;
+    daemon.router.settled(caller);
+    sent
 }
 
 /// Holds a blocking wait: keeps it (or picks up the one an earlier daemon kept, by its

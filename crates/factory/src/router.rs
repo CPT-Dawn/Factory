@@ -11,7 +11,6 @@
 //! finds its place by its process, and its step-over runs on from that first ask (#189).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -75,8 +74,6 @@ pub struct Router {
     state: Mutex<State>,
     /// Woken when a slot frees or a quota changes, so waiting reviews ask the router again.
     changed: Notify,
-    /// The daemon stops: a review that stops waiting keeps its place for the next one.
-    stopping: AtomicBool,
 }
 
 #[derive(Default)]
@@ -92,22 +89,22 @@ struct State {
     queue: Vec<(i64, status::QueuedReview, Option<Process>)>,
 }
 
-/// A review's place in [`State::queue`], given up when its acquire ends, however it ends: a
-/// review whose connection closed while it waited is dropped with it. A stopping daemon gives
-/// it up in memory only: the database keeps it for the review to ask the next daemon for. So
-/// does a grant, until its answer is sent ([`Router::answered`]).
+/// A review's place in [`State::queue`], given up in memory when its acquire ends, however it
+/// ends. The database keeps the place of a review whose process the daemon knows until the
+/// daemon has answered it, or it hung up ([`Router::settled`]): a stop before then leaves the
+/// place for the review to ask the next daemon for. A review of no known process can't ask
+/// for its place again, so its place goes at once.
 struct Place<'a> {
     router: &'a Router,
     id: i64,
-    /// It went with a grant, whose slot gives it up.
-    granted: bool,
+    resumable: bool,
 }
 
 impl Drop for Place<'_> {
     fn drop(&mut self) {
         let mut state = lock(&self.router.state);
         state.queue.retain(|(id, _, _)| *id != self.id);
-        if !self.granted && !self.router.stopping.load(Ordering::SeqCst) {
+        if !self.resumable {
             self.router.unqueue(self.id);
         }
     }
@@ -133,12 +130,10 @@ impl State {
     }
 }
 
-/// The review slot a connection holds, by its number in the database, and the place in the
-/// queue it was granted from, kept until the grant's answer is sent.
+/// The review slot a connection holds, by its number in the database.
 #[derive(Debug)]
 pub struct Held {
     slot: i64,
-    place: Option<i64>,
 }
 
 impl Router {
@@ -196,7 +191,6 @@ impl Router {
                 queue,
             }),
             changed: Notify::new(),
-            stopping: AtomicBool::new(false),
         });
         for (id, review) in running {
             router.free_on_exit(id, review);
@@ -205,11 +199,6 @@ impl Router {
             router.on_exit(review, move |router| router.leave_queue(id));
         }
         Ok(router)
-    }
-
-    /// The daemon stops: the reviews still waiting keep their places in the database.
-    pub fn stop(&self) {
-        self.stopping.store(true, Ordering::SeqCst);
     }
 
     /// Takes the review at place `id` out of the queue, in memory and in the database: its
@@ -319,7 +308,7 @@ impl Router {
         let mut place: Option<Place<'_>> = resumed.map(|(id, _)| Place {
             router: self,
             id,
-            granted: false,
+            resumable: true,
         });
         loop {
             let mut changed = std::pin::pin!(self.changed.notified());
@@ -366,9 +355,8 @@ impl Router {
                         let name = wanted[index].name.to_owned();
                         // Granted under the same lock it leaves the queue in: status never shows
                         // it running and waiting at once.
-                        if let Some(place) = &mut place {
+                        if let Some(place) = &place {
                             state.queue.retain(|(id, _, _)| *id != place.id);
-                            place.granted = true;
                         }
                         let tier = params.tier.as_deref();
                         let slot = match lock(&self.store).take_review_slot(&name, tier, review) {
@@ -396,10 +384,7 @@ impl Router {
                                 review: review.cloned(),
                             },
                         );
-                        *held = Some(Held {
-                            slot,
-                            place: place.as_ref().map(|place| place.id),
-                        });
+                        *held = Some(Held { slot });
                         let result = AcquireResult { backend: name };
                         return Outcome::Result(
                             serde_json::to_value(result).unwrap_or(Value::Null),
@@ -436,7 +421,7 @@ impl Router {
                 place = Some(Place {
                     router: self,
                     id,
-                    granted: false,
+                    resumable: review.is_some(),
                 });
             }
             match next_reset {
@@ -530,23 +515,26 @@ impl Router {
     /// Frees the slot `held` names, if any, and wakes the reviews waiting for one. A slot the
     /// database can't let go of stays held, in memory as on disk, until its review exits.
     pub fn release(self: &Arc<Self>, held: &mut Option<Held>) {
-        let Some(Held { slot, place }) = held.take() else {
-            return;
-        };
-        // The place a grant came from goes with its slot, unless the daemon stops before its
-        // answer: the review asks the next daemon again, and waits on from its first ask.
-        if let Some(place) = place
-            && !self.stopping.load(Ordering::SeqCst)
-        {
-            self.unqueue(place);
+        if let Some(Held { slot }) = held.take() {
+            self.give_back(slot);
         }
-        self.give_back(slot);
     }
 
-    /// The grant `held` names was answered: the place in the queue it came from is given up.
-    pub fn answered(&self, held: &mut Option<Held>) {
-        if let Some(place) = held.as_mut().and_then(|held| held.place.take()) {
-            self.unqueue(place);
+    /// The acquire of `review`, a review's process, is over: answered, or the review hung up.
+    /// Its place in the queue, if it had one, is given up in the database too.
+    pub fn settled(&self, review: Option<&Process>) {
+        let Some(review) = review else {
+            return;
+        };
+        let mut state = lock(&self.state);
+        state
+            .queue
+            .retain(|(_, _, waiter)| waiter.as_ref() != Some(review));
+        if let Err(e) = lock(&self.store).unqueue_reviews_of(review) {
+            eprintln!(
+                "factory: cannot take review process {}'s place out of the review queue in the database: {e}; the next daemon drops it once its review exits; check the disk and FACTORY_STATE",
+                review.pid
+            );
         }
     }
 
