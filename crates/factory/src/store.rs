@@ -355,23 +355,32 @@ impl Store {
     }
 
     /// Records a slot on `backend` granted to a `tier` review run by `review`, and returns its
-    /// number.
+    /// number. A review holds one slot: any other its process holds, such as one it could not
+    /// give back, goes in the same transaction.
     pub fn take_review_slot(
         &self,
         backend: &str,
         tier: Option<&str>,
         review: Option<&Process>,
     ) -> rusqlite::Result<i64> {
-        self.db.execute(
-            "INSERT INTO review_slot (backend, tier, pid, start) VALUES (?1, ?2, ?3, ?4)",
-            params![
-                backend,
-                tier,
-                review.map(|review| review.pid),
-                review.map(|review| review.start.as_str())
-            ],
-        )?;
-        Ok(self.db.last_insert_rowid())
+        self.atomically(|store| {
+            if let Some(review) = review {
+                store.db.execute(
+                    "DELETE FROM review_slot WHERE pid = ?1 AND start = ?2",
+                    params![review.pid, review.start],
+                )?;
+            }
+            store.db.execute(
+                "INSERT INTO review_slot (backend, tier, pid, start) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    backend,
+                    tier,
+                    review.map(|review| review.pid),
+                    review.map(|review| review.start.as_str())
+                ],
+            )?;
+            Ok(store.db.last_insert_rowid())
+        })
     }
 
     /// Records that review slot `id` was given back.

@@ -1,4 +1,4 @@
-use factory_core::wait::{WaitOn, first_settled, settled_or};
+use factory_core::wait::{WaitOn, first_settled, settled_or, until_exit};
 
 #[test]
 fn a_wait_reads_back_from_its_kind_and_what_it_is_on() {
@@ -61,4 +61,35 @@ fn a_wait_that_cannot_start_answers_with_what_is_already_in() {
         settled_or(Vec::<Answer>::new(), timed_out, || "could not start"),
         Err("could not start")
     );
+}
+
+#[test]
+fn a_process_that_cant_be_watched_is_looked_at_until_it_is_gone_or_a_watch_takes() {
+    // The watch fails twice; the second look finds the process gone.
+    let (mut watches, mut looks) = (0, 0);
+    until_exit(
+        || {
+            watches += 1;
+            false
+        },
+        || {
+            looks += 1;
+            looks == 2
+        },
+    );
+    assert_eq!((watches, looks), (2, 2));
+
+    // The watch fails once, the look finds it running, and the next watch sees it exit.
+    let (mut watches, mut looks) = (0, 0);
+    until_exit(
+        || {
+            watches += 1;
+            watches == 2
+        },
+        || {
+            looks += 1;
+            false
+        },
+    );
+    assert_eq!((watches, looks), (2, 1));
 }

@@ -121,6 +121,13 @@ pub fn first_settled<T, E>(
         .find(|answer| !matches!(answer, Err(e) if timed_out(e)))
 }
 
+/// Waits until a process has exited: `watch` waits on it and says whether it saw it exit. While
+/// it can't watch, `gone` says, after a pause of its own, whether the process is gone, and the
+/// watch is tried again: a process is never taken for gone because it couldn't be watched.
+pub fn until_exit(mut watch: impl FnMut() -> bool, mut gone: impl FnMut() -> bool) {
+    while !watch() && !gone() {}
+}
+
 /// What a wait on several things answers when it can't wait on one of them: an answer already
 /// in hand ([`first_settled`]), else `failure`, the failure to wait.
 pub fn settled_or<T, E>(
