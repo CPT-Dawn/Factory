@@ -100,6 +100,10 @@ struct Waiting {
     /// none until its process asks again for it by its id: that ask takes it, and any other ask
     /// the process makes at once waits at a place of its own (#208, #209).
     asked: bool,
+    /// Whether the review was told the place's id. One that never was, as its daemon stopped
+    /// before it could say, can't ask for it by its id: an ask of its process for the same review
+    /// that names no place takes it instead (#209).
+    told: bool,
 }
 
 /// A review's place in [`State::queue`], given up in memory when its acquire ends, however it
@@ -186,7 +190,13 @@ impl Router {
         // A review that waited as the last daemon stopped keeps its place while it runs.
         let mut queue = Vec::new();
         let mut waiting = Vec::new();
-        for QueuedRow { id, queued, review } in store.review_queue().map_err(unreadable)? {
+        for QueuedRow {
+            id,
+            queued,
+            review,
+            told,
+        } in store.review_queue().map_err(unreadable)?
+        {
             match review.filter(|review| !host::gone(review.pid, &review.start)) {
                 Some(review) => {
                     queue.push(Waiting {
@@ -194,6 +204,7 @@ impl Router {
                         queued,
                         review: Some(review.clone()),
                         asked: false,
+                        told,
                     });
                     waiting.push((id, review));
                 }
@@ -293,14 +304,25 @@ impl Router {
         // A review that waited under an earlier daemon asks again for the place it was told:
         // kept for its process and held by no ask, it has the review wait on from when it first
         // asked (#209). A place gone since, or another's, is no place: the review asks afresh.
-        let resumed = review.zip(params.resume).and_then(|(review, resume)| {
+        // One that was never told its place names none, and takes back the untold place of its
+        // process and the review it names.
+        let label = params.review.as_ref().map(|review| &review.label);
+        let repo = params.review.as_ref().map(|review| &review.repo);
+        let resumed = review.and_then(|review| {
             lock(&self.state)
                 .queue
                 .iter_mut()
                 .find(|waiting| {
-                    waiting.id == resume
-                        && !waiting.asked
+                    !waiting.asked
                         && waiting.review.as_ref() == Some(review)
+                        && match params.resume {
+                            Some(resume) => waiting.id == resume,
+                            None => {
+                                !waiting.told
+                                    && waiting.queued.label.as_ref() == label
+                                    && waiting.queued.repo.as_ref() == repo
+                            }
+                        }
                 })
                 .map(|waiting| {
                     waiting.asked = true;
@@ -455,12 +477,13 @@ impl Router {
                     queued,
                     review: review.cloned(),
                     asked: true,
+                    told: false,
                 });
                 drop(state);
                 if review.is_some() {
                     *waits_at = Some(id);
-                    on_queued(id);
                 }
+                on_queued(id);
                 place = Some(Place {
                     router: self,
                     id,
@@ -569,6 +592,21 @@ impl Router {
     pub fn settled(&self, waits_at: Option<i64>) {
         if let Some(id) = waits_at {
             self.leave_queue(id);
+        }
+    }
+
+    /// The review waiting at place `id` was told the place's id: it asks for the place by
+    /// that id from now on, and no ask that names none takes it (#209).
+    pub fn told(&self, id: i64) {
+        let mut state = lock(&self.state);
+        let Some(waiting) = state.queue.iter_mut().find(|waiting| waiting.id == id) else {
+            return;
+        };
+        waiting.told = true;
+        if let Err(e) = lock(&self.store).told_review(id) {
+            eprintln!(
+                "factory: cannot record that the review at place {id} was told its place: {e}; after a restart, another ask of its process for the same review may take it; check the disk and FACTORY_STATE"
+            );
         }
     }
 
@@ -830,27 +868,48 @@ mod tests {
         panic!("{count} never waited: {:?}", queued(router));
     }
 
+    /// An ask's task, the sender that hangs it up, and the places the router tells it.
+    type Asking = (
+        JoinHandle<Option<Held>>,
+        oneshot::Sender<()>,
+        mpsc::UnboundedReceiver<i64>,
+    );
+
     /// Review `label`, of `review`'s process, asking for a slot as the daemon serves it, again
     /// at place `resume` when it names one: its acquire settles once answered, or once the
-    /// sender it returns hangs up. The places the router tells it come on the receiver.
+    /// sender it returns hangs up. The places the router tells it come on the receiver, and
+    /// reach the review as the daemon's `queued` line does.
     fn asking(
         router: &Arc<Router>,
         keeper: &Arc<QuotaKeeper>,
         review: Option<Process>,
         label: &str,
         resume: Option<i64>,
-    ) -> (
-        JoinHandle<Option<Held>>,
-        oneshot::Sender<()>,
-        mpsc::UnboundedReceiver<i64>,
-    ) {
+    ) -> Asking {
+        asking_as(router, keeper, review, label, resume, true)
+    }
+
+    /// [`asking`], where the review hears of its place only when `heard`: a daemon that stops
+    /// before its `queued` line is out tells it nothing.
+    fn asking_as(
+        router: &Arc<Router>,
+        keeper: &Arc<QuotaKeeper>,
+        review: Option<Process>,
+        label: &str,
+        resume: Option<i64>,
+        heard: bool,
+    ) -> Asking {
         let (hang_up, hung_up) = oneshot::channel();
         let (tell, told) = mpsc::unbounded_channel();
         let (router, keeper, params) = (Arc::clone(router), Arc::clone(keeper), ask(label, resume));
         let task = tokio::spawn(async move {
             let (mut held, mut waits_at) = (None, None);
+            let teller = Arc::clone(&router);
             let on_queued = move |id| {
                 let _ = tell.send(id);
+                if heard {
+                    teller.told(id);
+                }
             };
             tokio::select! {
                 _ = router.acquire(&keeper, params, review.as_ref(), &mut held, &mut waits_at, &on_queued) => {}
@@ -860,6 +919,48 @@ mod tests {
             held
         });
         (task, hang_up, told)
+    }
+
+    /// Another review's process, which holds a slot as long as it runs: killed when dropped,
+    /// however the test ends.
+    struct Other(std::process::Child);
+
+    impl Other {
+        fn start() -> Other {
+            Other(
+                std::process::Command::new("sleep")
+                    .arg("60")
+                    .spawn()
+                    .unwrap(),
+            )
+        }
+
+        fn process(&self) -> Process {
+            let proc = host::proc(i64::from(self.0.id())).unwrap();
+            Process {
+                pid: proc.pid,
+                start: proc.start,
+            }
+        }
+    }
+
+    impl Drop for Other {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    /// Waits until the clock is past `since`, in milliseconds since the epoch, so an ask made
+    /// next has a first-ask time of its own; fails the test after 5 seconds.
+    async fn past(since: i64) {
+        for _ in 0..500 {
+            if clock::now().unix_millis() > since {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the clock never passed {since}");
     }
 
     /// The place the router tells an ask on `told`, failing the test when it tells none
@@ -947,25 +1048,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("factory.db");
         // Another review's process holds the one slot, across the restart too.
-        let mut sleeper = std::process::Command::new("sleep")
-            .arg("60")
-            .spawn()
-            .unwrap();
-        let other = host::proc(i64::from(sleeper.id())).unwrap();
-        let other = Process {
-            pid: other.pid,
-            start: other.start,
-        };
+        let other = Other::start();
         let (waiting, places) = runtime().block_on(async {
             let (router, keeper) = open(&db);
-            let (holder, _keep, _) = asking(&router, &keeper, Some(other), "t1", None);
+            let (holder, _keep, _) = asking(&router, &keeper, Some(other.process()), "t1", None);
             assert!(ended(holder).await.is_some(), "t1 holds no slot");
             // Two asks of one process for one review: the review CLI never makes them (#209).
             let (first, _keep_first, mut told_first) =
                 asking(&router, &keeper, Some(me()), "t2", None);
             let first_at = told(&mut told_first).await;
-            // Asked a moment apart, so each has a first-ask time of its own.
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            past(until_queued(&router, 1).await[0].since).await;
             let (second, _keep_second, mut told_second) =
                 asking(&router, &keeper, Some(me()), "t2", None);
             let second_at = told(&mut told_second).await;
@@ -1009,7 +1101,61 @@ mod tests {
                 "settling the second took the first's place"
             );
         });
-        sleeper.kill().unwrap();
-        sleeper.wait().unwrap();
+    }
+
+    #[test]
+    fn an_ask_never_told_its_place_takes_it_back_without_its_id_and_leaves_a_told_one_be() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("factory.db");
+        let other = Other::start();
+        let (waiting, told_at, untold_at) = runtime().block_on(async {
+            let (router, keeper) = open(&db);
+            let (holder, _keep, _) = asking(&router, &keeper, Some(other.process()), "t1", None);
+            assert!(ended(holder).await.is_some(), "t1 holds no slot");
+            let (heard, _keep_heard, mut told_heard) =
+                asking(&router, &keeper, Some(me()), "t2", None);
+            let told_at = told(&mut told_heard).await;
+            past(until_queued(&router, 1).await[0].since).await;
+            // The daemon stops before this ask hears of its place.
+            let (deaf, _keep_deaf, mut told_deaf) =
+                asking_as(&router, &keeper, Some(me()), "t2", None, false);
+            let untold_at = told(&mut told_deaf).await;
+            let waiting = until_queued(&router, 2).await;
+            heard.abort();
+            deaf.abort();
+            for task in [heard, deaf] {
+                let stopped = tokio::time::timeout(Duration::from_secs(5), task).await;
+                assert!(stopped.is_ok(), "an ask outlived the stop");
+            }
+            (waiting, told_at, untold_at)
+        });
+
+        runtime().block_on(async {
+            let (router, keeper) = open(&db);
+            // The ask that heard nothing names no place: it takes back the one it was never told.
+            let (_deaf, settle_deaf, mut told_deaf) =
+                asking(&router, &keeper, Some(me()), "t2", None);
+            assert_eq!(
+                told(&mut told_deaf).await,
+                untold_at,
+                "it took another place"
+            );
+            let (_heard, _keep_heard, mut told_heard) =
+                asking(&router, &keeper, Some(me()), "t2", Some(told_at));
+            assert_eq!(
+                told(&mut told_heard).await,
+                told_at,
+                "the told ask lost its place"
+            );
+            assert_eq!(until_queued(&router, 2).await, waiting, "a first ask moved");
+
+            drop(settle_deaf);
+
+            assert_eq!(
+                until_queued(&router, 1).await,
+                waiting[..1],
+                "the told place went"
+            );
+        });
     }
 }

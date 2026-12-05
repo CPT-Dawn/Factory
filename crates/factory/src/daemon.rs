@@ -753,6 +753,7 @@ where
                     if !send(writer, &queued).await {
                         break None;
                     }
+                    daemon.router.told(place);
                 }
                 _ = lines.next_line() => break None,
             }
@@ -768,6 +769,17 @@ where
     if stop.is_stopping() {
         daemon.router.release(held);
         return false;
+    }
+    // A place the review was given as its acquire ended: told before the answer, as any other.
+    while let Ok(place) = told.try_recv() {
+        let queued = Response {
+            id,
+            outcome: Outcome::Queued(place),
+        };
+        if !send(writer, &queued).await {
+            daemon.router.settled(waits_at);
+            return false;
+        }
     }
     let sent = send(writer, &Response { id, outcome }).await;
     daemon.router.settled(waits_at);

@@ -31,6 +31,8 @@ pub struct QueuedRow {
     pub id: i64,
     pub queued: QueuedReview,
     pub review: Option<Process>,
+    /// Whether the review was told the place's id, so it asks for the place by its id (#209).
+    pub told: bool,
 }
 
 /// A review slot the daemon granted: its backend, the tier of the review in it, and the review's
@@ -227,7 +229,8 @@ impl Store {
                  tier TEXT,
                  since_ms INTEGER NOT NULL,
                  pid INTEGER,
-                 start TEXT
+                 start TEXT,
+                 told INTEGER NOT NULL DEFAULT 0
              );
              CREATE TABLE IF NOT EXISTS wait (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -411,7 +414,7 @@ impl Store {
     /// The reviews waiting for a slot, oldest first.
     pub fn review_queue(&self) -> rusqlite::Result<Vec<QueuedRow>> {
         let mut rows = self.db.prepare(
-            "SELECT id, label, repo, tier, since_ms, pid, start FROM review_queue ORDER BY id",
+            "SELECT id, label, repo, tier, since_ms, pid, start, told FROM review_queue ORDER BY id",
         )?;
         rows.query_map([], |row| {
             let pid: Option<i64> = row.get(5)?;
@@ -425,9 +428,19 @@ impl Store {
                     since: row.get(4)?,
                 },
                 review: pid.zip(start).map(|(pid, start)| Process { pid, start }),
+                told: row.get(7)?,
             })
         })?
         .collect()
+    }
+
+    /// Records that the review at place `id` was told the place's id.
+    pub fn told_review(&self, id: i64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE review_queue SET told = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
     }
 
     /// Records that `queued`, run by `review`, waits for a slot, and returns its place.
@@ -959,6 +972,8 @@ fn add_column(db: &Connection, table: &str, column: &str, decl: &str) -> rusqlit
 ///   `lead.closing`, which nothing was being closed before.
 /// - `monitor.chief` and `monitor.chief_session`: no chief of staff watched until a
 ///   `monitor start` names one.
+/// - `review_queue.told`: a review queued before then was never told its place's id, so it
+///   asks for the place by its process and the review it names (#209).
 fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
     if add_column(db, "codex_quota", "asked_ms", "INTEGER")? {
         db.execute_batch(
@@ -973,6 +988,7 @@ fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
         ("lead", "closing", "TEXT"),
         ("monitor", "chief", "TEXT"),
         ("monitor", "chief_session", "TEXT"),
+        ("review_queue", "told", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         add_column(db, table, column, decl)?;
     }
