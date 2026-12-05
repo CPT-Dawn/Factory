@@ -14,10 +14,10 @@ use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, finish, run, spawn};
 
 /// A process that stands in for an agent owning leases, until the test ends.
-struct Owner(Child);
+pub(super) struct Owner(Child);
 
 impl Owner {
-    fn new() -> Owner {
+    pub(super) fn new() -> Owner {
         let mut cmd = Command::new("sleep");
         cmd.arg("120").stdin(Stdio::null());
         Owner(spawn(cmd))
@@ -31,14 +31,14 @@ impl Drop for Owner {
     }
 }
 
-fn owned_by(sandbox: &Sandbox, dir: &Path, owner: &Owner, args: &[&str]) -> Run {
+pub(super) fn owned_by(sandbox: &Sandbox, dir: &Path, owner: &Owner, args: &[&str]) -> Run {
     let mut cmd = devlab(sandbox, dir, args);
     cmd.env("DEVLAB_OWNER_PID", owner.0.id().to_string());
     run(cmd)
 }
 
 /// `cmd` run in `dir` for `owner`, left running.
-fn spawned_by(dir: &Path, owner: &Owner, mut cmd: Command) -> Child {
+pub(super) fn spawned_by(dir: &Path, owner: &Owner, mut cmd: Command) -> Child {
     cmd.current_dir(dir)
         .env("DEVLAB_OWNER_PID", owner.0.id().to_string());
     spawn(cmd)
@@ -63,7 +63,7 @@ fn until_connected(sandbox: &Sandbox) {
 
 /// The lab with one phone and a device timer of 0: a lease that uses no adb is idle at once,
 /// so only a command talking to adb or nobody waiting keeps its phone.
-fn one_phone() -> (Sandbox, World) {
+pub(super) fn one_phone() -> (Sandbox, World) {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""deviceIdleMin": 0"#);
     world

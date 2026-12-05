@@ -42,6 +42,9 @@ mod install;
 mod lab;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
+mod lab_adb_proxy;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
 mod lab_guards;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]

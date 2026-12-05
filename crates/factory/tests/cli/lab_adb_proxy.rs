@@ -1,0 +1,258 @@
+//! adb by its full path (#187): a command run in a lease that holds devices finds the adb server
+//! on `ANDROID_ADB_SERVER_PORT` at the lease's own proxy in the daemon. The proxy forwards each
+//! connection to the real server, keeps the device a connection is for while it lasts, and refuses
+//! one for a device a waiter took from the lease, as devlab's `adb` does.
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use super::lab::{devlab, write_machine_config};
+use super::lab_reclaim::{Owner, one_phone, owned_by, spawned_by};
+use crate::support::world::{World, poll_until};
+use crate::support::{Sandbox, finish};
+
+/// A fake adb server on 127.0.0.1: it reads each connection's first request, keeps it, answers
+/// `OKAY` and holds the connection until the client closes it.
+struct AdbServer {
+    port: u16,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl AdbServer {
+    fn start() -> AdbServer {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the adb server");
+        let port = listener.local_addr().expect("the adb server's port").port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let kept = Arc::clone(&requests);
+        thread::spawn(move || {
+            for conn in listener.incoming().flatten() {
+                let kept = Arc::clone(&kept);
+                thread::spawn(move || serve(conn, &kept));
+            }
+        });
+        AdbServer { port, requests }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        self.requests.lock().expect("the requests").clone()
+    }
+}
+
+fn serve(mut conn: TcpStream, kept: &Mutex<Vec<String>>) {
+    let mut head = [0u8; 4];
+    if conn.read_exact(&mut head).is_err() {
+        return;
+    }
+    let Some(len) = std::str::from_utf8(&head)
+        .ok()
+        .and_then(|h| usize::from_str_radix(h, 16).ok())
+    else {
+        return;
+    };
+    let mut body = vec![0u8; len];
+    if conn.read_exact(&mut body).is_err() {
+        return;
+    }
+    kept.lock()
+        .expect("the requests")
+        .push(String::from_utf8_lossy(&body).into_owned());
+    let _ = conn.write_all(b"OKAY");
+    let mut rest = Vec::new();
+    let _ = conn.read_to_end(&mut rest);
+}
+
+/// `one_phone` with `server` as the adb server devlab and its commands find.
+fn one_phone_on(server: &AdbServer) -> (Sandbox, World) {
+    let (sandbox, world) = one_phone();
+    let sandbox = sandbox.env("ANDROID_ADB_SERVER_PORT", server.port.to_string());
+    (sandbox, world)
+}
+
+/// Bash that sends adb's request `$1` on a new connection, fd 3, to the adb server the
+/// command finds, as an adb run by its full path does.
+const ASK: &str = r#"ask() { exec 3<>"/dev/tcp/127.0.0.1/$ANDROID_ADB_SERVER_PORT" || exit 9; printf '%04x%s' "${#1}" "$1" >&3; }"#;
+
+/// Bash that waits, a minute at most, for `file` to exist.
+fn until(file: &Path) -> String {
+    format!(
+        "i=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done",
+        file.display()
+    )
+}
+
+#[test]
+fn adb_by_full_path_keeps_its_phone_while_connected_and_is_refused_once_it_is_reclaimed() {
+    let server = AdbServer::start();
+    let (sandbox, world) = one_phone_on(&server);
+    let (a, b) = (Owner::new(), Owner::new());
+    let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
+    let [first, close, go, second] = ["first", "close", "go", "second"].map(|f| sandbox.path(f));
+    let script = format!(
+        "{ASK}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 > '{}'\n{}; exec 3>&-\n{}\nask \"host:transport:$ANDROID_SERIAL\"; cat <&3 > '{}'\n",
+        first.display(),
+        until(&close),
+        until(&go),
+        second.display()
+    );
+    let run = spawned_by(
+        &wt_a,
+        &a,
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--", "bash", "-c", &script],
+        ),
+    );
+    assert!(
+        poll_until(|| fs::read_to_string(&first).is_ok_and(|r| r == "OKAY")),
+        "the run's first connection was never answered"
+    );
+
+    let kept = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
+    fs::write(&close, "").expect("close the connection");
+    let taken = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "20"]);
+    fs::write(&go, "").expect("let the run go on");
+    let ran = finish(run);
+
+    assert_eq!(kept.code, 75, "{kept:?}");
+    assert!(
+        taken.stdout.contains("ANDROID_SERIAL=FAKEPHONE01"),
+        "{taken:?}"
+    );
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let reason = "phone FAKEPHONE01 (Pixel 8) was reclaimed after 0 min idle: run devlab acquire to replace it";
+    let refused = fs::read_to_string(&second).expect("the second answer");
+    assert_eq!(refused, format!("FAIL{:04x}{reason}", reason.len()));
+    assert_eq!(server.requests(), ["host:transport:FAKEPHONE01"]);
+}
+
+#[test]
+fn a_connection_that_closed_between_looks_keeps_its_phone_for_the_idle_timer_from_its_close() {
+    let server = AdbServer::start();
+    let (sandbox, world) = one_phone_on(&server);
+    // 6 s: a phone idles only that long after its last use.
+    write_machine_config(&sandbox, r#""deviceIdleMin": 0.1"#);
+    let (a, b) = (Owner::new(), Owner::new());
+    let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
+    let [closed, go] = ["closed", "go"].map(|f| sandbox.path(f));
+    // The connection outlasts the timer, then the command runs on without adb.
+    let script = format!(
+        "{ASK}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 >/dev/null; sleep 7; exec 3>&-; touch '{}'\n{}\n",
+        closed.display(),
+        until(&go)
+    );
+    let run = spawned_by(
+        &wt_a,
+        &a,
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--", "bash", "-c", &script],
+        ),
+    );
+    assert!(
+        poll_until(|| closed.exists()),
+        "the run's connection never closed"
+    );
+
+    let kept = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "1"]);
+    let taken = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "20"]);
+    fs::write(&go, "").expect("let the run end");
+    let ran = finish(run);
+
+    assert_eq!(kept.code, 75, "{kept:?}");
+    assert!(
+        taken.stdout.contains("ANDROID_SERIAL=FAKEPHONE01"),
+        "{taken:?}"
+    );
+    assert_eq!(ran.code, 0, "{ran:?}");
+}
+
+#[test]
+fn a_connection_for_one_of_two_phones_keeps_that_one_and_a_waiter_gets_the_other() {
+    let server = AdbServer::start();
+    let (sandbox, world) = one_phone_on(&server);
+    // Both phones to one owner: over the default cap of all phones but one.
+    write_machine_config(&sandbox, r#""deviceIdleMin": 0, "maxDevicesPerOwner": 2"#);
+    world
+        .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_7")
+        .unwrap();
+    let (a, b) = (Owner::new(), Owner::new());
+    let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
+    let [used, go] = ["used", "go"].map(|f| sandbox.path(f));
+    let script = format!(
+        "{ASK}\nask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 >/dev/null; echo \"$ANDROID_SERIAL\" > '{}'\n{}\n",
+        used.display(),
+        until(&go)
+    );
+    let run = spawned_by(
+        &wt_a,
+        &a,
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--pair", "--", "bash", "-c", &script],
+        ),
+    );
+    assert!(
+        poll_until(|| fs::read_to_string(&used).is_ok_and(|s| s.ends_with('\n'))),
+        "the run's connection was never answered"
+    );
+    let used = fs::read_to_string(&used).expect("the phone used");
+    let other = if used.trim() == "FAKEPHONE01" {
+        "FAKEPHONE02"
+    } else {
+        "FAKEPHONE01"
+    };
+
+    let taken = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "20"]);
+    let status = owned_by(&sandbox, &wt_a, &a, &["status"]);
+    fs::write(&go, "").expect("let the run end");
+    let ran = finish(run);
+
+    assert!(
+        taken.stdout.contains(&format!("ANDROID_SERIAL={other}")),
+        "{taken:?}"
+    );
+    // The phone the connection is for stays with the run's lease.
+    assert!(
+        status
+            .stdout
+            .lines()
+            .any(|l| l.contains(used.trim()) && l.contains("lease 1 plain-a")),
+        "{status:?}"
+    );
+    assert_eq!(ran.code, 0, "{ran:?}");
+}
+
+#[test]
+fn killing_the_adb_server_from_a_lease_is_refused() {
+    let server = AdbServer::start();
+    let (sandbox, world) = one_phone_on(&server);
+    let a = Owner::new();
+    let wt_a = world.worktree("plain-a");
+    let answer = sandbox.path("answer");
+    let script = format!("{ASK}\nask host:kill; cat <&3 > '{}'\n", answer.display());
+
+    let ran = finish(spawned_by(
+        &wt_a,
+        &a,
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--", "bash", "-c", &script],
+        ),
+    ));
+
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let why = "adb kill-server is refused in a devlab lease: every lease shares the adb server";
+    assert_eq!(
+        fs::read_to_string(&answer).expect("the answer"),
+        format!("FAIL{:04x}{why}", why.len())
+    );
+    assert!(server.requests().is_empty(), "{:?}", server.requests());
+}

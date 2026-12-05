@@ -3,8 +3,8 @@
 //! (adb, once handed over) exits, so a command that talks to its device keeps it; a call for a
 //! device a waiter took from the lease is refused with devlab's exit 76 and why. Else, and
 //! whenever the daemon can't answer, it hands over to the real adb, the next one on the PATH.
-//! An adb the command runs by its full path doesn't pass here: the keeper then sees it only by
-//! its connection to the adb server.
+//! An adb the command runs by its full path doesn't pass here, but reaches the adb server through
+//! its lease's adb proxy in the daemon (#187), which refuses it a taken device as this does.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -15,10 +15,15 @@ use factory_core::exit::Exit;
 
 use super::cli::note;
 use super::host;
-use super::wire::{ADB, AdbParams};
+use super::wire::{ADB, ADB_PORT, AdbParams, AdbPort, AdbPortParams};
 
 /// The directory, under the runtime dir, whose `adb` is this binary.
 const SHIM_DIR: &str = "lab-bin";
+
+/// The real adb server's port, beside `ANDROID_ADB_SERVER_PORT` at a lease's adb proxy in a
+/// lease's command: a daemon started from the command talks to the real server, not to a proxy
+/// that went with the daemon before it.
+pub const SERVER_PORT: &str = "DEVLAB_ADB_SERVER_PORT";
 
 /// Exit code of a shell for a command it can't find.
 const NOT_FOUND: u8 = 127;
@@ -100,12 +105,19 @@ fn target(words: &[String]) -> (Option<String>, Option<&str>) {
     (serial, None)
 }
 
-/// `env` with the directory whose `adb` is this binary first on its PATH, for a command run
-/// in a lease that holds a device; as it was when the lease holds none, or when the directory
-/// can't be made (the command then reaches the real adb directly).
+/// `env` for a command run in a lease that holds a device: the directory whose `adb` is this
+/// binary first on its PATH, and `ANDROID_ADB_SERVER_PORT` at the lease's adb proxy (#187), so an
+/// adb run by its full path passes the lab too. As it was when the lease holds none; without
+/// either part the daemon can't give, or the directory can't be made (the command then reaches
+/// the real adb, or its server, directly).
 pub fn on_path(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     if !env.iter().any(|(k, _)| k == "ANDROID_SERIAL") {
         return env;
+    }
+    if let Some(proxy) = proxy(&env) {
+        env.push(("ANDROID_ADB_SERVER_PORT".to_owned(), proxy.port.to_string()));
+        // What a daemon this command starts forwards to, should the daemon go away meanwhile.
+        env.push((SERVER_PORT.to_owned(), proxy.server.to_string()));
     }
     let Some(dir) = shim_dir() else {
         return env;
@@ -118,6 +130,18 @@ pub fn on_path(mut env: Vec<(String, String)>) -> Vec<(String, String)> {
     };
     env.push(("PATH".to_owned(), path));
     env
+}
+
+/// The adb proxy of the lease `env` names, as the daemon starts it; none when it can't.
+fn proxy(env: &[(String, String)]) -> Option<AdbPort> {
+    let lease: i64 = env
+        .iter()
+        .find(|(k, _)| k == "DEVLAB_LEASE")
+        .and_then(|(_, v)| v.parse().ok())?;
+    let paths = crate::paths::Paths::from_env().ok()?;
+    crate::client::call::<_, Option<AdbPort>>(&paths, ADB_PORT, &AdbPortParams { lease })
+        .ok()
+        .flatten()
 }
 
 /// The runtime dir's `lab-bin`, its `adb` a link to this binary: made, or pointed at this

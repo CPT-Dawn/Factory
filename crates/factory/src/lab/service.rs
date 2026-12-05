@@ -51,11 +51,11 @@ use tokio::time::Instant;
 use super::check::{CHECK, CheckParams};
 use super::store::{self, RunRow, Store};
 use super::wire::{
-    ADB, AcquireParams, AdbParams, Board, CI_BOOKED, DeviceAsk, DeviceLine, EXEC, EXEC_END,
-    ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease, LeaseDevice, LeaseRunning, Owner,
-    Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID, RUN_START, RUN_STOPPING,
-    ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT, STATUS, STOPPING,
-    SlotParams, StopParams, Stopping, UNRESERVE, Waiter,
+    ADB, ADB_PORT, AcquireParams, AdbParams, AdbPortParams, Board, CI_BOOKED, DeviceAsk,
+    DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease,
+    LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
+    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT,
+    STATUS, STOPPING, SlotParams, StopParams, Stopping, UNRESERVE, Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
@@ -83,6 +83,7 @@ const AWAY_GRACE_MS: i64 = 30_000;
 const RECEIVED_TIMEOUT: Duration = Duration::from_secs(10);
 
 mod phones;
+mod proxy;
 mod reserve;
 pub use reserve::reserve;
 
@@ -112,6 +113,8 @@ pub struct Lab {
     /// The waiters whose callers are connected to this daemon; the rest are kept for callers
     /// that come back after a restart, until they can't.
     callers: Mutex<HashSet<i64>>,
+    /// Each lease's adb server proxy and the connections open on them ([`Lab::adb_proxy`]).
+    proxies: Mutex<proxy::Proxies>,
     /// The owners the keeper watches, by [`Lease::owner_key`].
     watched: Mutex<HashSet<String>>,
     /// What the keeper is stopping because it idled; no grant hands it out meanwhile.
@@ -243,6 +246,7 @@ impl Lab {
             untold: Mutex::new(Vec::new()),
             list_gate: Mutex::new(()),
             watched: Mutex::new(HashSet::new()),
+            proxies: Mutex::new(proxy::Proxies::default()),
             stopping: Mutex::new(keeper::Stopping::default()),
             stacks: Mutex::new(BTreeMap::new()),
             sweep: OnceLock::new(),
@@ -639,6 +643,16 @@ pub async fn wait_lease(
 
 /// Answers a lab method that doesn't wait; none for a method that isn't the lab's.
 pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outcome> {
+    if method == ADB_PORT {
+        let answer = match parse::<AdbPortParams>(params) {
+            Ok(p) => reply(lab.adb_proxy(p.lease).await),
+            Err(body) => Err(body),
+        };
+        return Some(match answer {
+            Ok(value) => Outcome::Result(value),
+            Err(body) => Outcome::Error(body),
+        });
+    }
     let work: fn(&Arc<Lab>, Value, &[Attached]) -> Answer<Value> = match method {
         LEASE => |lab, p, seen| reply(lab_lease(lab, parse(p)?, seen)),
         EXEC => |lab, p, seen| reply(lab_exec(lab, parse(p)?, seen)),
@@ -738,13 +752,8 @@ fn adb_call(lab: &Arc<Lab>, p: &AdbParams) -> Answer<Option<String>> {
         let Some(lease) = store::lease(c, p.lease)? else {
             return Ok(None);
         };
-        if let Some(gone) = lease.reclaimed.iter().find(|d| d.serial == p.serial) {
-            let taken = Lease {
-                reclaimed: vec![gone.clone()],
-                devices: Vec::new(),
-                ..lease.clone()
-            };
-            return Ok(taken.lost());
+        if let Some(why) = reclaimed_why(&lease, &p.serial) {
+            return Ok(Some(why));
         }
         if lease.devices.iter().any(|d| d.serial == p.serial) {
             activity::begin_adb_session(c, &client, lease.id, &p.serial, now)?;
@@ -756,6 +765,18 @@ fn adb_call(lab: &Arc<Lab>, p: &AdbParams) -> Answer<Option<String>> {
         lab.watch_adb(client);
     }
     Ok(answer)
+}
+
+/// Why `lease` may no longer use device `serial`, when a waiter took it from the lease: what
+/// devlab's `adb` and the lease's adb proxy refuse a call for it with.
+fn reclaimed_why(lease: &Lease, serial: &str) -> Option<String> {
+    let gone = lease.reclaimed.iter().find(|d| d.serial == serial)?;
+    Lease {
+        reclaimed: vec![gone.clone()],
+        devices: Vec::new(),
+        ..lease.clone()
+    }
+    .lost()
 }
 
 /// The exec of `client` ended: its lease is touched, and runs it no longer. The keeper looks

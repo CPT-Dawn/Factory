@@ -592,7 +592,13 @@ fn start_daemon(paths: &Paths) -> Result<(), String> {
     })?;
     let exe = env::current_exe()
         .map_err(|e| format!("cannot find the factory binary: {e}; reinstall factory"))?;
-    let mut daemon = Command::new(exe)
+    let mut daemon = Command::new(exe);
+    // Started from a lease's command, whose ANDROID_ADB_SERVER_PORT is its lease's adb proxy:
+    // the daemon talks to the real server (#187).
+    if let Ok(port) = env::var(crate::lab::adb::SERVER_PORT) {
+        daemon.env("ANDROID_ADB_SERVER_PORT", port);
+    }
+    let mut daemon = daemon
         .arg("daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
