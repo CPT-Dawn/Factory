@@ -303,6 +303,8 @@ impl Router {
             })
             .collect();
         let has_codex = wanted.iter().any(|backend| backend.codex);
+        // What the review will spend of Codex's windows counts toward the hold (#202).
+        let bundle_bytes = params.bundle_bytes.unwrap_or(0);
         // Taken the first time the review has to wait, so `factory status` shows it waiting; a
         // resumed review has it already.
         let mut place: Option<Place<'_>> = resumed.map(|(id, _)| Place {
@@ -323,7 +325,7 @@ impl Router {
             // one waits on it.
             let (takes_codex, asking) = {
                 let state = lock(&self.state);
-                let standing = Hold::of(&keeper.codex_standing(&params.codex));
+                let standing = Hold::of(&keeper.codex_standing(&params.codex, bundle_bytes));
                 let now = clock::now();
                 let candidates = candidates(&state, &wanted, standing.as_ref(), now);
                 let pick = quota::pick(&candidates, now);
@@ -342,7 +344,7 @@ impl Router {
                 let mut state = lock(&self.state);
                 // The hold as it stands under the lock the grant is made in: a reading that
                 // landed since the first look, whoever asked for it, is the one this pick obeys.
-                let hold = Hold::of(&keeper.codex_standing(&params.codex));
+                let hold = Hold::of(&keeper.codex_standing(&params.codex, bundle_bytes));
                 let candidates = candidates(&state, &wanted, hold.as_ref(), now);
                 let next_reset = match quota::pick(&candidates, now) {
                     Pick::Take(index) => {

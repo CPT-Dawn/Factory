@@ -6,11 +6,14 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use factory_core::lab::devices::{ListFraming, same_devices};
+use rustix::process::{Pid, Signal, kill_process};
+use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGUSR1, SIGUSR2};
+use signal_hook::iterator::Signals;
 
 use crate::process;
 
@@ -48,8 +51,14 @@ pub fn android_home() -> PathBuf {
         )
 }
 
-/// Becomes the first `adb` on PATH that isn't this binary; see [`Adb::hand_over`].
-fn hand_over_on_path(args: &[OsString]) -> std::io::Error {
+/// The signals [`Adb::hand_over`] passes on to the adb it runs: those a caller or a test
+/// runner's timeout sends to stop a process, or to have it do something.
+const PASSED_ON: [i32; 6] = [SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2];
+
+/// Runs the first `adb` on PATH that isn't this binary; see [`Adb::hand_over`]. One thread
+/// both passes signals on and waits: adb is reaped only here, once SIGCHLD says it may have
+/// ended, so its pid stays its own for every signal passed on before.
+fn hand_over_on_path(args: &[OsString]) -> std::io::Result<ExitStatus> {
     let me = std::env::current_exe()
         .ok()
         .and_then(|p| p.canonicalize().ok());
@@ -59,9 +68,26 @@ fn hand_over_on_path(args: &[OsString]) -> std::io::Error {
             .filter(|candidate| executable(candidate))
             .find(|candidate| candidate.canonicalize().ok() != me)
     });
-    match found {
-        Some(real) => Command::new(real).arg0("adb").args(args).exec(),
-        None => std::io::ErrorKind::NotFound.into(),
+    let Some(real) = found else {
+        return Err(std::io::ErrorKind::NotFound.into());
+    };
+    // Watched before adb starts, so a signal that comes meanwhile is passed on once it has, and
+    // an adb that ends at once is still heard of.
+    let mut signals = Signals::new(PASSED_ON.iter().copied().chain([SIGCHLD]))?;
+    let mut child = Command::new(real).arg0("adb").args(args).spawn()?;
+    let pid = i32::try_from(child.id())
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| std::io::Error::other("adb has no pid"))?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        for signal in signals.wait() {
+            if let Some(sig) = Signal::from_named_raw(signal).filter(|_| signal != SIGCHLD) {
+                let _ = kill_process(pid, sig);
+            }
+        }
     }
 }
 
@@ -82,13 +108,14 @@ pub trait Adb: Send + Sync {
     fn unreverse_all(&self, serial: &str) -> bool;
     /// `adb -s <serial> emu kill`: an emulator saves its quick-boot snapshot and exits.
     fn emu_kill(&self, serial: &str);
-    /// Becomes adb with `args`, the first on PATH that isn't this binary: a lease's command's own
-    /// adb call, which the factory's `adb` on the command's PATH hands on (#180). Not a call the
-    /// factory makes: it keeps this process, its pid and its process group, so it lives and dies
-    /// with the command that ran it, and no timeout of the factory's applies (an `adb logcat`
-    /// runs as long as the command wants). Returns only on failure, with `NotFound` when no
-    /// other adb is on PATH.
-    fn hand_over(&self, args: &[OsString]) -> std::io::Error;
+    /// Runs adb with `args`, the first on PATH that isn't this binary, to its end: a lease's
+    /// command's own adb call, which the factory's `adb` on the command's PATH hands on (#180).
+    /// adb is this process's child, in the command's process group as this process is, so that
+    /// a terminal's `adb shell` keeps its terminal and a stop of the command's group stops it
+    /// too. The signals a caller sends this process to stop it (TERM, INT, HUP, QUIT, USR1,
+    /// USR2) are passed on to adb. No timeout applies: an `adb logcat` runs as long as the
+    /// command wants (#201). How adb ended; `NotFound` when no other adb is on PATH.
+    fn hand_over(&self, args: &[OsString]) -> std::io::Result<ExitStatus>;
 }
 
 /// The adb of the Android SDK, else of PATH.
@@ -107,7 +134,7 @@ fn adb(args: &[&str], timeout: Duration) -> Option<String> {
 }
 
 impl Adb for AdbCli {
-    fn hand_over(&self, args: &[OsString]) -> std::io::Error {
+    fn hand_over(&self, args: &[OsString]) -> std::io::Result<ExitStatus> {
         hand_over_on_path(args)
     }
 
@@ -541,13 +568,13 @@ impl FakeAdb {
 }
 
 impl Adb for FakeAdb {
-    fn hand_over(&self, args: &[OsString]) -> std::io::Error {
+    fn hand_over(&self, args: &[OsString]) -> std::io::Result<ExitStatus> {
         let args: Vec<String> = args
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
         self.record(format!("hand-over {}", args.join(" ")));
-        std::io::Error::other("the fake adb hands over to nothing")
+        Err(std::io::Error::other("the fake adb hands over to nothing"))
     }
 
     fn shell(&self, serial: &str, cmd: &str) -> Option<String> {
@@ -577,6 +604,56 @@ impl Adb for FakeAdb {
     }
 }
 
+/// The adb server, reached over its socket as an adb client reaches it: where a lease's adb proxy
+/// sends each connection on to (#187).
+pub trait AdbServer: Send + Sync {
+    /// The port it listens on, on 127.0.0.1.
+    fn port(&self) -> u16;
+
+    /// A new connection to it, made within [`CONNECT_TIMEOUT`].
+    fn connect(&self) -> std::io::Result<std::net::TcpStream> {
+        let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port()));
+        std::net::TcpStream::connect_timeout(&at, CONNECT_TIMEOUT)
+    }
+}
+
+/// How long a connection to the adb server may take to open.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The adb server adb itself finds: on `ANDROID_ADB_SERVER_PORT`, else 5037.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct AdbSocket;
+
+impl AdbServer for AdbSocket {
+    fn port(&self) -> u16 {
+        std::env::var("ANDROID_ADB_SERVER_PORT")
+            .ok()
+            .and_then(|port| port.trim().parse().ok())
+            .unwrap_or(5037)
+    }
+}
+
+/// An adb server that is a listener on 127.0.0.1 of the test's own: it accepts what the code
+/// under test connects, and the test reads it.
+#[derive(Debug)]
+pub struct FakeAdbServer {
+    pub listener: std::net::TcpListener,
+}
+
+impl FakeAdbServer {
+    pub fn new() -> std::io::Result<FakeAdbServer> {
+        Ok(FakeAdbServer {
+            listener: std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?,
+        })
+    }
+}
+
+impl AdbServer for FakeAdbServer {
+    fn port(&self) -> u16 {
+        self.listener.local_addr().map_or(0, |a| a.port())
+    }
+}
+
 /// A stream that plays back the bytes it was given, then ends.
 #[derive(Debug, Default, Clone)]
 pub struct FakeTrack {
@@ -586,5 +663,23 @@ pub struct FakeTrack {
 impl TrackDevices for FakeTrack {
     fn start(&self) -> std::io::Result<Box<dyn Read + Send>> {
         Ok(Box::new(std::io::Cursor::new(self.bytes.clone())))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+
+    use super::*;
+
+    #[test]
+    fn a_fake_adb_server_takes_the_connection_its_user_makes() {
+        let server = FakeAdbServer::new().expect("a fake adb server");
+        let mut client = server.connect().expect("connect to it");
+        client.write_all(b"000chost:version").expect("send");
+        let (mut taken, _) = server.listener.accept().expect("accept");
+        let mut got = [0u8; 16];
+        taken.read_exact(&mut got).expect("read");
+        assert_eq!(&got, b"000chost:version");
     }
 }

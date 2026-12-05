@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-05: tiers::a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up
+
+- **Symptom**: CI on PR #199 (fdfe83e) failed at `tiers.rs:1070`: the last ledger event was `t1-r1`'s, where the test expected `t3-r1`'s.
+- **Cause**: the test, not the router. It releases the held agy reviews (t1, t2) before it reads the ledger's last event, so a held review can end, and log its event, after the stepped-over review it asserts on. `with_both_agy_pools_full_a_spec_review_runs_on_codex_and_says_so` releases its held reviews the same way.
+- **Fix**: both tests read the event of the label they assert on (`Lab::review_event`), not the ledger's last line.
+
 ## 2026-11-26: lab_ready::two_phones_of_one_model_are_told_apart_by_the_end_of_their_serials
 
 - **Symptom**: CI on PR #76 (2d695b8) failed at `lab_ready.rs:327`: the first phone was said "Pixel 8 won't stay awake" instead of "Pixel 8 needs unlocking", so it never came to "ready".

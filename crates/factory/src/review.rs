@@ -348,6 +348,7 @@ fn review(
         let last = pools.len().saturating_sub(1);
         let slots = AcquireParams {
             codex,
+            bundle_bytes: run.bundle_bytes,
             tier: Some(tier.as_str().to_owned()),
             review: Some(ReviewRef {
                 repo: run.repo.clone(),

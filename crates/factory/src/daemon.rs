@@ -209,6 +209,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         let watcher = Arc::clone(&fleet);
         lab.book_ci_from(Arc::new(move || watcher.snapshot().ci_booked_mb()));
         lab.recover();
+        lab.rebind_adb_proxies().await;
         notifier.resume();
         lab.keep();
         lab.watch_phones();

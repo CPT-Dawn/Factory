@@ -315,6 +315,10 @@ pub struct AcquireParams {
     /// The config's say on Codex, which holds the backends that run on it.
     #[serde(default)]
     pub codex: CodexParams,
+    /// The length of the review's bundle, in bytes: what the review will spend of Codex's
+    /// windows counts toward its hold (#202). None from a CLI that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_bytes: Option<u64>,
 }
 
 /// A review by the repo it runs in and its label.

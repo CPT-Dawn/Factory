@@ -48,6 +48,11 @@ pub const EXEC: &str = "lab.exec";
 /// [`AdbParams`] in, out why the device it names is no longer the lease's when a waiter took
 /// it, else null, and the lease uses the device until the calling process exits.
 pub const ADB: &str = "lab.adb";
+/// The adb server proxy of a lease that holds devices (#187), started if it isn't:
+/// [`AdbPortParams`] in, [`AdbPort`] out, or null when the lease is gone. A
+/// command run in the lease finds the adb server at its port, which listens on 127.0.0.1 until
+/// the lease ends.
+pub const ADB_PORT: &str = "lab.adb-port";
 /// The exec [`EXEC`] counted has ended: [`ExecEnd`] in, null out. Its lease is touched.
 pub const EXEC_END: &str = "lab.exec-end";
 /// Drops the caller's lease, or all of them: [`ReleaseParams`] in, what it dropped and what the
@@ -276,6 +281,19 @@ pub struct ExecParams {
     /// The devlab exec process.
     pub client: Process,
     pub command: String,
+}
+
+/// The lease whose adb proxy is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdbPortParams {
+    pub lease: i64,
+}
+
+/// A lease's adb proxy: its port, and the real adb server's, which it forwards to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdbPort {
+    pub port: u16,
+    pub server: u16,
 }
 
 /// The lease an adb call runs in, and the device it is for.

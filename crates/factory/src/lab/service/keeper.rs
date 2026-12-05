@@ -5,7 +5,7 @@
 //! without `--stack`, or once a new daemon finds it running on a slot nothing holds (#84); one
 //! no lease or daemon has seen run is never stopped. A device its lease left unused for
 //! `deviceIdleMin` is taken from it while a waiter needs that kind of device (#57): one inside a
-//! running command too, unless the command talks to adb (#180).
+//! running command too, unless the command talks to adb about it (#180, #187).
 //! The machine config is read again on each look, so a changed timer counts from the next one.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -186,10 +186,11 @@ impl Lab {
                     .collect();
                 #[allow(clippy::cast_possible_truncation)]
                 let at = now as i64;
-                // The devices adb calls through devlab's adb use now; those a command's connection
-                // to the adb server keeps join them as the sweeps below find them.
+                // The devices adb calls through devlab's adb and the connections open on the
+                // leases' adb proxies use now; those a command's connection straight to the adb
+                // server keeps join them as the sweeps below find them.
                 let mut in_use = activity::adb_sessions(c, &host::alive, at)?;
-                let shim_leases: BTreeSet<i64> = in_use.iter().map(|(lease, _)| *lease).collect();
+                in_use.extend(self.proxied(&leases));
                 let needs: Vec<Need> = activity::needs(c)?
                     .into_iter()
                     .map(|(mode, want)| Need {
@@ -232,7 +233,7 @@ impl Lab {
                         device_views(c, &leases, attached.as_deref(), &grantable, &uses, &in_use)?;
                     let mut due =
                         idle::sweep(&emulator_views, &slot_views, &views, &needs, timers, now);
-                    let kept = keep_adb_sessions(c, &mut due, &shim_leases, at)?;
+                    let kept = keep_adb_sessions(c, &mut due, at)?;
                     if kept.is_empty() {
                         break (views, due);
                     }
@@ -374,15 +375,14 @@ fn device_views(
 /// the longest it may count the device idle before the connection ended.
 const SESSION_LOOK_SEC: f64 = 15.0;
 
-/// Takes out of `due` each device whose lease runs a command that holds a connection to the adb
-/// server now, the command or a process it started (#180), and returns them: their lease used
-/// them just now. Such a connection can't be told apart by device, so it keeps each due device
-/// of its lease, unless an adb call through devlab's adb runs in the lease (`shim_leases`),
-/// which is then the connection, and names its own device.
+/// Takes out of `due` each device whose lease runs a command that holds a connection straight to
+/// the adb server now, the command or a process it started (#180), and returns them: their lease
+/// used them just now. A command finds its lease's adb proxy in the server's place (#187), which
+/// tells its connections apart by device; one that reaches the server anyway can't be, so it
+/// keeps each due device of its lease.
 fn keep_adb_sessions(
     c: &rusqlite::Connection,
     due: &mut idle::Sweep,
-    shim_leases: &BTreeSet<i64>,
     now: i64,
 ) -> rusqlite::Result<Vec<(i64, String)>> {
     if due.devices.is_empty() {
@@ -394,15 +394,14 @@ fn keep_adb_sessions(
     let mut kept = Vec::new();
     let mut idle = Vec::new();
     for (lease, serial) in std::mem::take(&mut due.devices) {
-        let busy = !shim_leases.contains(&lease)
-            && *talking.entry(lease).or_insert_with(|| {
-                let roots: Vec<i64> = callers
-                    .iter()
-                    .filter(|(l, _)| *l == lease)
-                    .map(|(_, pid)| *pid)
-                    .collect();
-                host::adb_session(&roots, port)
-            });
+        let busy = *talking.entry(lease).or_insert_with(|| {
+            let roots: Vec<i64> = callers
+                .iter()
+                .filter(|(l, _)| *l == lease)
+                .map(|(_, pid)| *pid)
+                .collect();
+            host::adb_session(&roots, port)
+        });
         if busy {
             activity::adb_used(c, lease, &serial, now)?;
             kept.push((lease, serial));

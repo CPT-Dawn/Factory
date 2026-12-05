@@ -230,6 +230,13 @@ impl Lab {
             .collect()
     }
 
+    /// The review event of `label`: what a test reads when other reviews may end after it.
+    fn review_event(&self, label: &str) -> Value {
+        let events = self.sandbox.events("review");
+        let found = events.into_iter().find(|e| e["label"] == label);
+        must(found.ok_or("none"), "find the review's event")
+    }
+
     fn last_event(&self) -> Value {
         let lines = self.sandbox.ledger_lines();
         let last = lines.last().map_or("", String::as_str);
@@ -1011,7 +1018,8 @@ fn with_both_agy_pools_full_a_spec_review_runs_on_codex_and_says_so() {
             "codex"
         ]
     );
-    let event = lab.last_event();
+    // The held reviews end as they are released, maybe after this one.
+    let event = lab.review_event("spec-e-r1");
     assert_eq!(event["label"], "spec-e-r1", "{event}");
     assert_eq!(event["pool"], "codex", "{event}");
     assert_eq!(event["model"], "gpt-6.2-sol", "{event}");
@@ -1066,7 +1074,8 @@ fn a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up() {
             "codex"
         ]
     );
-    let event = lab.last_event();
+    // The held reviews end as they are released, maybe after this one.
+    let event = lab.review_event("t3-r1");
     assert_eq!(event["label"], "t3-r1", "{event}");
     assert_eq!(event["pool"], "codex", "{event}");
     assert_eq!(event["model"], "gpt-6.2-sol", "{event}");
