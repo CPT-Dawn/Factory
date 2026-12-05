@@ -148,7 +148,7 @@ impl Router {
             review,
         } in store.review_slots().map_err(unreadable)?
         {
-            match review.filter(|review| host::alive(review.pid, &review.start)) {
+            match review.filter(|review| !host::gone(review.pid, &review.start)) {
                 Some(review) => {
                     slots.insert(
                         id,
@@ -194,7 +194,7 @@ impl Router {
                     || host::wait_exit(pid, &start),
                     || {
                         thread::sleep(EXIT_LOOK);
-                        !host::alive(pid, &start)
+                        host::gone(pid, &start)
                     },
                 );
                 router.forget(id);
