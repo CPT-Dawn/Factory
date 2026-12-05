@@ -749,11 +749,9 @@ where
                 () = stop.clone().stopping() => return false,
                 outcome = &mut acquiring => break Some(outcome),
                 Some(place) = told.recv() => {
-                    let queued = Response { id, outcome: Outcome::Queued(place) };
-                    if !send(writer, &queued).await {
+                    if !tell_place(daemon, writer, id, place).await {
                         break None;
                     }
-                    daemon.router.told(place);
                 }
                 _ = lines.next_line() => break None,
             }
@@ -772,11 +770,7 @@ where
     }
     // A place the review was given as its acquire ended: told before the answer, as any other.
     while let Ok(place) = told.try_recv() {
-        let queued = Response {
-            id,
-            outcome: Outcome::Queued(place),
-        };
-        if !send(writer, &queued).await {
+        if !tell_place(daemon, writer, id, place).await {
             daemon.router.settled(waits_at);
             return false;
         }
@@ -784,6 +778,26 @@ where
     let sent = send(writer, &Response { id, outcome }).await;
     daemon.router.settled(waits_at);
     sent
+}
+
+/// Tells the review asking in request `id` its place in the queue, in a `queued` line, and
+/// records that it was told: from then on it asks for the place by its id (#209). False once
+/// the conversation is over.
+async fn tell_place<W: AsyncWrite + Unpin>(
+    daemon: &Daemon,
+    writer: &mut W,
+    id: Option<u64>,
+    place: i64,
+) -> bool {
+    let queued = Response {
+        id,
+        outcome: Outcome::Queued(place),
+    };
+    if !send(writer, &queued).await {
+        return false;
+    }
+    daemon.router.told(place);
+    true
 }
 
 /// Holds a blocking wait: keeps it (or picks up the one an earlier daemon kept, by its

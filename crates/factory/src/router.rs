@@ -921,33 +921,17 @@ mod tests {
         (task, hang_up, told)
     }
 
-    /// Another review's process, which holds a slot as long as it runs: killed when dropped,
-    /// however the test ends.
-    struct Other(std::process::Child);
-
-    impl Other {
-        fn start() -> Other {
-            Other(
-                std::process::Command::new("sleep")
-                    .arg("60")
-                    .spawn()
-                    .unwrap(),
-            )
-        }
-
-        fn process(&self) -> Process {
-            let proc = host::proc(i64::from(self.0.id())).unwrap();
-            Process {
-                pid: proc.pid,
-                start: proc.start,
-            }
-        }
-    }
-
-    impl Drop for Other {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+    /// Another review's process, which holds a slot for as long as it runs: this test's parent,
+    /// the test runner, which outlives the test.
+    fn other() -> Process {
+        let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
+        // After the command's name, in parentheses, come the state and the parent's pid.
+        let after = &stat[stat.rfind(')').unwrap() + 1..];
+        let parent: i64 = after.split_whitespace().nth(1).unwrap().parse().unwrap();
+        let proc = host::proc(parent).unwrap();
+        Process {
+            pid: proc.pid,
+            start: proc.start,
         }
     }
 
@@ -1048,10 +1032,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("factory.db");
         // Another review's process holds the one slot, across the restart too.
-        let other = Other::start();
         let (waiting, places) = runtime().block_on(async {
             let (router, keeper) = open(&db);
-            let (holder, _keep, _) = asking(&router, &keeper, Some(other.process()), "t1", None);
+            let (holder, _keep, _) = asking(&router, &keeper, Some(other()), "t1", None);
             assert!(ended(holder).await.is_some(), "t1 holds no slot");
             // Two asks of one process for one review: the review CLI never makes them (#209).
             let (first, _keep_first, mut told_first) =
@@ -1107,10 +1090,9 @@ mod tests {
     fn an_ask_never_told_its_place_takes_it_back_without_its_id_and_leaves_a_told_one_be() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("factory.db");
-        let other = Other::start();
         let (waiting, told_at, untold_at) = runtime().block_on(async {
             let (router, keeper) = open(&db);
-            let (holder, _keep, _) = asking(&router, &keeper, Some(other.process()), "t1", None);
+            let (holder, _keep, _) = asking(&router, &keeper, Some(other()), "t1", None);
             assert!(ended(holder).await.is_some(), "t1 holds no slot");
             let (heard, _keep_heard, mut told_heard) =
                 asking(&router, &keeper, Some(me()), "t2", None);

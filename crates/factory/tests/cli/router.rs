@@ -42,6 +42,13 @@ pub(crate) fn claude_writes(report: &str) -> String {
     format!("cat > \"$0.stdin\"\ncat <<'RESULT'\n{result}\nRESULT")
 }
 
+fn now_millis() -> i64 {
+    let since = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis());
+    i64::try_from(since).unwrap_or(i64::MAX)
+}
+
 fn now_seconds() -> i64 {
     let since = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -721,6 +728,121 @@ fn a_review_queued_when_the_daemon_stops_waits_on_under_the_next_from_its_first_
         }
         assert_eq!(codex_log(&sandbox), ["start", "end", "start", "end"]);
     }
+}
+
+/// One connection to the daemon asking for a slot as a review does (`review.acquire`).
+struct Ask {
+    lines: std::io::BufReader<std::os::unix::net::UnixStream>,
+}
+
+impl Ask {
+    /// Asks for the one codex slot for review `label` of `repo`, again at place `resume`
+    /// when it names one, as the review CLI asks; the daemon is the one the sandbox runs.
+    fn new(sandbox: &Sandbox, repo: &str, label: &str, resume: Option<i64>) -> Ask {
+        use std::io::Write;
+        let socket = sandbox.path("run/factory/factory.sock");
+        let mut stream = std::os::unix::net::UnixStream::connect(&socket)
+            .unwrap_or_else(|e| panic!("cannot reach the daemon at {socket:?}: {e}"));
+        stream
+            .set_read_timeout(Some(support::DEADLINE))
+            .unwrap_or_default();
+        let request = json!({
+            "id": 1,
+            "method": "review.acquire",
+            "params": {
+                "backends": [{"name": "codex", "concurrency": 1, "when_busy": "queue"}],
+                "review": {"repo": repo, "label": label},
+                "resume": resume,
+            },
+        });
+        writeln!(stream, "{request}").unwrap_or_default();
+        Ask {
+            lines: std::io::BufReader::new(stream),
+        }
+    }
+
+    /// The place the daemon's `queued` line tells this ask, failing the test on any other
+    /// line or none within [`support::DEADLINE`].
+    fn place(&mut self) -> i64 {
+        use std::io::BufRead;
+        let mut line = String::new();
+        let read = self.lines.read_line(&mut line);
+        let said: Value = serde_json::from_str(&line)
+            .unwrap_or_else(|e| panic!("no queued line ({read:?}, {e}): {line:?}"));
+        said["queued"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("not a queued line: {said}"))
+    }
+}
+
+#[test]
+fn two_asks_for_one_review_back_from_a_restart_in_reverse_order_each_wait_at_their_own_place() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
+    let gate = gate(&sandbox);
+    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+    let mut cmd = sandbox.factory_command(&["review", "--standalone", "main", "t1", "--json"]);
+    cmd.current_dir(&repo);
+    let holder = support::spawn(cmd);
+    assert!(
+        world::poll_until(|| codex_log(&sandbox).len() == 1),
+        "codex never started"
+    );
+    // Two asks of this one process for one review: the review CLI never makes them (#209).
+    let repo_name = repo.display().to_string();
+    let mut first = Ask::new(&sandbox, &repo_name, "t2", None);
+    let first_at = first.place();
+    let mut queued = Vec::new();
+    assert!(
+        world::poll_until(|| {
+            queued = review_queue(&sandbox);
+            queued.len() == 1
+        }),
+        "the first ask never queued"
+    );
+    // A moment later, so each ask has a first-ask time of its own.
+    let since = queued[0]["since"].as_i64().unwrap_or_default();
+    assert!(
+        world::poll_until(|| now_millis() > since),
+        "the clock stood still"
+    );
+    let mut second = Ask::new(&sandbox, &repo_name, "t2", None);
+    let second_at = second.place();
+    assert!(
+        world::poll_until(|| {
+            queued = review_queue(&sandbox);
+            queued.len() == 2
+        }),
+        "the second ask never queued"
+    );
+    assert_ne!(queued[0]["since"], queued[1]["since"], "{queued:?}");
+
+    kill_daemon(&sandbox);
+    drop((first, second));
+
+    assert!(
+        world::poll_until(|| review_queue(&sandbox) == queued),
+        "the restart lost a place: {queued:?} then {:?}",
+        review_queue(&sandbox)
+    );
+    let mut second = Ask::new(&sandbox, &repo_name, "t2", Some(second_at));
+    assert_eq!(second.place(), second_at, "the second lost its place");
+    let mut first = Ask::new(&sandbox, &repo_name, "t2", Some(first_at));
+    assert_eq!(first.place(), first_at, "the first lost its place");
+    assert_eq!(review_queue(&sandbox), queued, "a first ask moved");
+
+    drop(second);
+
+    assert!(
+        world::poll_until(|| review_queue(&sandbox) == queued[..1]),
+        "settling the second took the first's place: {:?}",
+        review_queue(&sandbox)
+    );
+    drop(first);
+    open(&gate);
+    let holder = support::finish(holder);
+    assert_eq!(holder.code, 0, "{holder:?}");
 }
 
 /// A fake `claude` body that fails as `claude -p` does at its limit: the message as the
