@@ -96,12 +96,7 @@ fn a_reserved_device_is_neither_prepped_nor_probed() {
         "no re-check ran"
     );
 
-    let touched: Vec<Vec<String>> = sandbox
-        .calls("adb")
-        .into_iter()
-        .filter(|c| c.iter().any(|a| a.contains(TABLET)))
-        .collect();
-    assert!(touched.is_empty(), "{touched:?}");
+    assert_no_adb_call_to_the_tablet(&sandbox);
 }
 
 #[test]
@@ -171,16 +166,11 @@ fn prep_named_a_reserved_device_leaves_it_alone_and_says_so() {
         "{out:?}"
     );
     assert!(!checked.stdout.contains("ready"), "{checked:?}");
-    let touched: Vec<Vec<String>> = sandbox
-        .calls("adb")
-        .into_iter()
-        .filter(|c| c.iter().any(|a| a.contains(TABLET)))
-        .collect();
-    assert!(touched.is_empty(), "{touched:?}");
+    assert_no_adb_call_to_the_tablet(&sandbox);
 }
 
 #[test]
-fn a_lease_that_held_a_device_before_it_was_reserved_lets_it_go() {
+fn a_lease_that_held_a_device_before_it_was_reserved_lets_it_go_with_no_new_list() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""maxDevicesPerOwner": 1"#);
     let wt = world.worktree("plain-reserved");
@@ -192,18 +182,20 @@ fn a_lease_that_held_a_device_before_it_was_reserved_lets_it_go() {
     );
     assert_eq!(held.code, 0, "{held:?}");
     assert!(held.stdout.contains(TABLET), "{held:?}");
+    plugged(&world, &sandbox, &wt, &[PLUG_PIXEL]);
 
-    // Reserved while its lease still holds it; the next list adb shows lets it go.
+    // Reserved while its lease still holds it, and adb shows no list after.
     write_machine_config(
         &sandbox,
         r#""maxDevicesPerOwner": 1, "reservedDevices": ["FAKETABLET01"]"#,
     );
-    plugged(&world, &sandbox, &wt, &[PLUG_PIXEL]);
 
     let text = run(devlab(&sandbox, &wt, &["status"]));
     assert!(!text.stdout.contains(TABLET), "{text:?}");
     let json = run(devlab(&sandbox, &wt, &["status", "--json"]));
     assert!(!json.stdout.contains(TABLET), "{json:?}");
+    let bar = sandbox.factory(&["bar", "--json"]);
+    assert!(!bar.stdout.contains("Tab A"), "{bar:?}");
     let more = owned(
         &sandbox,
         &world.worktree("plain-reserved-b"),
@@ -211,4 +203,54 @@ fn a_lease_that_held_a_device_before_it_was_reserved_lets_it_go() {
     );
     assert_eq!(more.code, 0, "{more:?}");
     assert!(more.stdout.contains("FAKEPHONE01"), "{more:?}");
+}
+
+#[test]
+fn an_emulator_serial_reserved_is_one_devlab_never_boots() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""reservedDevices": ["emulator-5580"]"#);
+    let wt = world.worktree("plain-reserved");
+
+    let got = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
+
+    assert_eq!(got.code, 0, "{got:?}");
+    assert!(
+        got.stdout.contains("export ANDROID_SERIAL=emulator-5582"),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn an_error_elsewhere_in_the_machine_config_keeps_the_reservation() {
+    let (sandbox, world, _wt) = reserving();
+    write_machine_config(
+        &sandbox,
+        r#""readinessCheckSec": 0.1, "reservedDevices": ["FAKETABLET01"], "waitSec": "soon""#,
+    );
+    world.apply(PLUG_TABLET).unwrap();
+    world.apply(PLUG_PIXEL).unwrap();
+
+    // The Pixel is prepped and probed; the tablet beside it is not, though the config is broken.
+    let pixel_calls = || {
+        sandbox
+            .calls("adb")
+            .iter()
+            .filter(|c| c.iter().any(|a| a == "FAKEPHONE01"))
+            .count()
+    };
+    assert!(
+        poll_until(|| pixel_calls() > 3),
+        "the Pixel was never probed"
+    );
+    assert_no_adb_call_to_the_tablet(&sandbox);
+}
+
+/// No adb call the fake recorded names the tablet.
+fn assert_no_adb_call_to_the_tablet(sandbox: &Sandbox) {
+    let touched: Vec<Vec<String>> = sandbox
+        .calls("adb")
+        .into_iter()
+        .filter(|c| c.iter().any(|a| a.contains(TABLET)))
+        .collect();
+    assert!(touched.is_empty(), "{touched:?}");
 }

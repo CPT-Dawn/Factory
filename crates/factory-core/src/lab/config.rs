@@ -258,17 +258,6 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
                 ))
             })?;
     }
-    // An emulator devlab boots on a port of its own can't be left alone by it: devlab starts it.
-    if let Some(serial) = cfg.reserved_devices.iter().find(|s| {
-        s.strip_prefix("emulator-")
-            .and_then(|port| port.parse::<u32>().ok())
-            .and_then(|port| port.checked_sub(cfg.emulator_port_base))
-            .is_some_and(|above| above % 2 == 0)
-    }) {
-        return Err(ConfigError(format!(
-            "{file}: \"reservedDevices\" names {serial}, an emulator devlab boots: reserve only devices it doesn't start"
-        )));
-    }
     if cfg.ci_slice.contains('/') || cfg.ci_slice.starts_with('.') {
         return Err(ConfigError(format!(
             "{file}: \"ciSlice\" must be a slice's name, such as {}",
@@ -278,6 +267,25 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
     cfg.max_slots_per_owner = cap(&raw, file, "maxSlotsPerOwner")?;
     cfg.max_devices_per_owner = cap(&raw, file, "maxDevicesPerOwner")?;
     Ok(cfg)
+}
+
+/// The serials the machine config in `text` reserves, read alone: an error elsewhere in the
+/// config, or a bad entry, drops none of the others, so the lab never touches a reserved device
+/// because its config can't be used.
+pub fn reserved_devices(text: &str) -> Vec<String> {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|raw| {
+            raw.get("reservedDevices")?.as_array().map(|serials| {
+                serials
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
 }
 
 /// The project config in `text`, read from `file` (named in errors).
@@ -629,27 +637,13 @@ mod tests {
     }
 
     #[test]
-    fn an_emulator_devlab_boots_cannot_be_reserved() {
+    fn reserved_devices_are_read_alone_so_no_error_elsewhere_drops_them() {
         assert_eq!(
-            machine_config("m", r#"{"reservedDevices":["emulator-5582"]}"#),
-            Err(ConfigError(
-                "m: \"reservedDevices\" names emulator-5582, an emulator devlab boots: reserve only devices it doesn't start".to_owned()
-            ))
+            reserved_devices(r#"{"waitSec":"soon","reservedDevices":["TABLET0001",3,""]}"#),
+            vec!["TABLET0001".to_owned()]
         );
-        // Another port base, or a port devlab never gives (odd, or below the base), is free.
-        for (text, serial) in [
-            (
-                r#"{"emulatorPortBase":5600,"reservedDevices":["emulator-5582"]}"#,
-                "emulator-5582",
-            ),
-            (r#"{"reservedDevices":["emulator-5583"]}"#, "emulator-5583"),
-            (r#"{"reservedDevices":["emulator-5554"]}"#, "emulator-5554"),
-        ] {
-            assert!(
-                machine_config("m", text).unwrap().is_reserved(serial),
-                "{text}"
-            );
-        }
+        assert!(reserved_devices("{}").is_empty());
+        assert!(reserved_devices("not json").is_empty());
     }
 
     #[test]

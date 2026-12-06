@@ -269,6 +269,10 @@ impl Watcher {
     /// readies it again, as any phone is (#55). Whether one does is read right before each probe, so a lease granted during
     /// the round is seen by the next phone's.
     fn recheck(&mut self) {
+        // One reserved since adb's last list is let go first, and probed by no round (#212).
+        self.lab.let_go_of_reserved();
+        let reserved = context::reserved_devices();
+        self.shown.retain(|a| !reserved.contains(&a.serial));
         for phone in self.shown.clone() {
             if phone.state == "device" && self.free(&phone.serial) {
                 self.probe(&phone);
@@ -288,10 +292,10 @@ impl Watcher {
         let on_bus = match self.usb.devices() {
             // A reserved device is no phone of the lab's, whatever adb lists of it (#212).
             Ok(on_bus) => {
-                let cfg = config();
+                let reserved = context::reserved_devices();
                 on_bus
                     .into_iter()
-                    .filter(|d| !cfg.is_reserved(&d.serial))
+                    .filter(|d| !reserved.contains(&d.serial))
                     .collect::<Vec<_>>()
             }
             Err(why) => {

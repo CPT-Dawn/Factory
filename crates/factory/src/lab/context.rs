@@ -110,6 +110,17 @@ pub fn machine_config() -> Result<MachineConfig, Failure> {
     }
 }
 
+/// The serials the machine config reserves (#212), read alone so that a config devlab can't
+/// otherwise use still keeps them: none when there is no config or it can't be read.
+pub fn reserved_devices() -> Vec<String> {
+    let file = var("XDG_CONFIG_HOME")
+        .map_or_else(|| home().join(".config"), PathBuf::from)
+        .join("devlab/config.json");
+    std::fs::read_to_string(file)
+        .map(|text| config::reserved_devices(&text))
+        .unwrap_or_default()
+}
+
 /// The project whose `devlab.json` is at the root of `worktree`, if any.
 pub fn project_config(worktree: &str) -> Result<Option<ProjectConfig>, Failure> {
     let file = Path::new(worktree).join("devlab.json");
