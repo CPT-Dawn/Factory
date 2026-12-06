@@ -59,6 +59,10 @@ pub struct MachineConfig {
     /// The systemd user slice the CI runners run in, whose headroom no grant may count on
     /// (#84); empty counts none.
     pub ci_slice: String,
+    /// Devices the lab never touches, by adb serial (`reservedDevices`): left out of adb's list
+    /// before anything reads it, so none is listed, granted, prepped, probed, counted toward a
+    /// cap or said to be hidden. A desk display that stays plugged in is one.
+    pub reserved_devices: Vec<String>,
 }
 
 impl Default for MachineConfig {
@@ -85,6 +89,7 @@ impl Default for MachineConfig {
             notify: true,
             readiness_check_sec: 120.0,
             ci_slice: crate::lab::memory::DEFAULT_CI_SLICE.to_owned(),
+            reserved_devices: Vec::new(),
         }
     }
 }
@@ -102,6 +107,12 @@ impl MachineConfig {
         Duration::try_from_secs_f64(self.readiness_check_sec)
             .unwrap_or(LONGEST_CHECK)
             .min(LONGEST_CHECK)
+    }
+
+    /// Whether device `serial` is reserved: the lab never touches it.
+    #[must_use]
+    pub fn is_reserved(&self, serial: &str) -> bool {
+        self.reserved_devices.iter().any(|s| s == serial)
     }
 }
 
@@ -231,6 +242,21 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
                 "{file}: \"readinessCheckSec\" must be a number of seconds above 0"
             ))
         })?;
+    }
+    if let Some(v) = raw.get("reservedDevices") {
+        cfg.reserved_devices = v
+            .as_array()
+            .and_then(|serials| {
+                serials
+                    .iter()
+                    .map(|s| s.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .ok_or_else(|| {
+                ConfigError(format!(
+                    "{file}: \"reservedDevices\" must be a list of adb serials"
+                ))
+            })?;
     }
     if cfg.ci_slice.contains('/') || cfg.ci_slice.starts_with('.') {
         return Err(ConfigError(format!(
@@ -572,6 +598,23 @@ mod tests {
                 "m: \"maxSlotsPerOwner\" must be a whole number, 1 or more".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn reserved_devices_are_serials_the_lab_leaves_alone_and_none_by_default() {
+        let cfg = machine_config("m", r#"{"reservedDevices":["TABLET0001"]}"#).unwrap();
+        assert!(cfg.is_reserved("TABLET0001"));
+        assert!(!cfg.is_reserved("FAKEPHONE01"));
+        assert!(!machine_config("m", "{}").unwrap().is_reserved("TABLET0001"));
+        for bad in [r#""TABLET0001""#, r#"[1]"#, r#"[""]"#] {
+            assert_eq!(
+                machine_config("m", &format!(r#"{{"reservedDevices":{bad}}}"#)),
+                Err(ConfigError(
+                    "m: \"reservedDevices\" must be a list of adb serials".to_owned()
+                )),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

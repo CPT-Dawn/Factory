@@ -286,7 +286,14 @@ impl Watcher {
     /// they may be out of date, until a sweep reads the bus again.
     fn sweep_usb(&mut self) {
         let on_bus = match self.usb.devices() {
-            Ok(on_bus) => on_bus,
+            // A reserved device is no phone of the lab's, whatever adb lists of it (#212).
+            Ok(on_bus) => {
+                let cfg = config();
+                on_bus
+                    .into_iter()
+                    .filter(|d| !cfg.is_reserved(&d.serial))
+                    .collect::<Vec<_>>()
+            }
             Err(why) => {
                 lock_ignoring_poison(&self.lab.hidden).error = Some(why);
                 return;

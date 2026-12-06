@@ -325,6 +325,14 @@ impl Lab {
                         &tracker,
                         tracker.pace,
                         &|list| {
+                            // A reserved device is no part of the lab: gone from the list
+                            // before anyone reads it, it is never shown, granted, prepped,
+                            // probed or counted (#212).
+                            let cfg = context::machine_config().unwrap_or_default();
+                            let list: Vec<Attached> = list
+                                .into_iter()
+                                .filter(|a| !cfg.is_reserved(&a.serial))
+                                .collect();
                             let (since, lists, ends) = {
                                 let last = lab.attached.borrow();
                                 // After a gap in the stream, each device may have been

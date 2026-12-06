@@ -181,6 +181,10 @@ pub(super) fn prep(
     Ok(serials
         .into_iter()
         .map(|serial| {
+            // A reserved device is no part of the lab, even named (#212).
+            if ctx.cfg.is_reserved(&serial) {
+                return (serial, Some("reserved: devlab leaves it alone"));
+            }
             let warning = android::prep(
                 &AdbCli,
                 &serial,
