@@ -258,6 +258,17 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
                 ))
             })?;
     }
+    // An emulator devlab boots on a port of its own can't be left alone by it: devlab starts it.
+    if let Some(serial) = cfg.reserved_devices.iter().find(|s| {
+        s.strip_prefix("emulator-")
+            .and_then(|port| port.parse::<u32>().ok())
+            .and_then(|port| port.checked_sub(cfg.emulator_port_base))
+            .is_some_and(|above| above % 2 == 0)
+    }) {
+        return Err(ConfigError(format!(
+            "{file}: \"reservedDevices\" names {serial}, an emulator devlab boots: reserve only devices it doesn't start"
+        )));
+    }
     if cfg.ci_slice.contains('/') || cfg.ci_slice.starts_with('.') {
         return Err(ConfigError(format!(
             "{file}: \"ciSlice\" must be a slice's name, such as {}",
@@ -613,6 +624,30 @@ mod tests {
                     "m: \"reservedDevices\" must be a list of adb serials".to_owned()
                 )),
                 "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_emulator_devlab_boots_cannot_be_reserved() {
+        assert_eq!(
+            machine_config("m", r#"{"reservedDevices":["emulator-5582"]}"#),
+            Err(ConfigError(
+                "m: \"reservedDevices\" names emulator-5582, an emulator devlab boots: reserve only devices it doesn't start".to_owned()
+            ))
+        );
+        // Another port base, or a port devlab never gives (odd, or below the base), is free.
+        for (text, serial) in [
+            (
+                r#"{"emulatorPortBase":5600,"reservedDevices":["emulator-5582"]}"#,
+                "emulator-5582",
+            ),
+            (r#"{"reservedDevices":["emulator-5583"]}"#, "emulator-5583"),
+            (r#"{"reservedDevices":["emulator-5554"]}"#, "emulator-5554"),
+        ] {
+            assert!(
+                machine_config("m", text).unwrap().is_reserved(serial),
+                "{text}"
             );
         }
     }

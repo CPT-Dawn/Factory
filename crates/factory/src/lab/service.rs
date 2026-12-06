@@ -333,6 +333,16 @@ impl Lab {
                                 .into_iter()
                                 .filter(|a| !cfg.is_reserved(&a.serial))
                                 .collect();
+                            // A lease granted it before it was reserved lets it go, so that no
+                            // status lists it and no cap counts it.
+                            if !cfg.reserved_devices.is_empty() {
+                                let _ = lab.write(|c, _| {
+                                    for serial in &cfg.reserved_devices {
+                                        store::delete_lease_device(c, serial)?;
+                                    }
+                                    Ok(())
+                                });
+                            }
                             let (since, lists, ends) = {
                                 let last = lab.attached.borrow();
                                 // After a gap in the stream, each device may have been

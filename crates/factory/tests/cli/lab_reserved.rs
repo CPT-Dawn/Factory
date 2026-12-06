@@ -178,3 +178,37 @@ fn prep_named_a_reserved_device_leaves_it_alone_and_says_so() {
         .collect();
     assert!(touched.is_empty(), "{touched:?}");
 }
+
+#[test]
+fn a_lease_that_held_a_device_before_it_was_reserved_lets_it_go() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""maxDevicesPerOwner": 1"#);
+    let wt = world.worktree("plain-reserved");
+    world.apply(PLUG_TABLET).unwrap();
+    let held = owned(
+        &sandbox,
+        &wt,
+        &["acquire", "--phone", "--wait", "5", "--quiet"],
+    );
+    assert_eq!(held.code, 0, "{held:?}");
+    assert!(held.stdout.contains(TABLET), "{held:?}");
+
+    // Reserved while its lease still holds it; the next list adb shows lets it go.
+    write_machine_config(
+        &sandbox,
+        r#""maxDevicesPerOwner": 1, "reservedDevices": ["FAKETABLET01"]"#,
+    );
+    plugged(&world, &sandbox, &wt, &[PLUG_PIXEL]);
+
+    let text = run(devlab(&sandbox, &wt, &["status"]));
+    assert!(!text.stdout.contains(TABLET), "{text:?}");
+    let json = run(devlab(&sandbox, &wt, &["status", "--json"]));
+    assert!(!json.stdout.contains(TABLET), "{json:?}");
+    let more = owned(
+        &sandbox,
+        &world.worktree("plain-reserved-b"),
+        &["acquire", "--phone", "--wait", "5"],
+    );
+    assert_eq!(more.code, 0, "{more:?}");
+    assert!(more.stdout.contains("FAKEPHONE01"), "{more:?}");
+}
