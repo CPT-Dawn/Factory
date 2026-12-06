@@ -61,8 +61,12 @@ impl Lab {
                     .map(|r| (r.serial.clone(), r.model.clone()))
                     .collect(),
             };
+            // A reserved device is no phone of the lab's, though a list or probe from before it
+            // was reserved still names it (#212).
+            let reserved = context::reserved_devices();
             let mut phones: Vec<Phone> = serials
                 .into_iter()
+                .filter(|(serial, _)| !reserved.contains(serial))
                 .map(|(serial, model)| {
                     let row = rows.iter().find(|r| r.serial == serial);
                     Phone {

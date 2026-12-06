@@ -32,6 +32,10 @@ _Avoid_: devices, devlab (that is the command)
 Whether a plugged-in phone can run unattended: ready, locked, asleep, stay-awake off, battery faked (a test's `dumpsys battery` fake left on), unauthorized, offline, or USB debugging off.
 _Avoid_: phone state, health
 
+**Reserved device**:
+A device plugged into this PC that the lab never touches, named by its adb serial in the machine config's `reservedDevices`: it isn't listed, lent, prepped or probed, counts toward no per-owner cap and raises no USB debugging alert. The CockPit's tablet is one. Unrelated to a stack slot's reservation.
+_Avoid_: blocked device, ignored device, excluded phone
+
 **CI headroom**:
 What the CI runners' systemd slice may still grow by: its `memory.max` less its `memory.current`, cut to the CI booking while the watched CI is known. A grant counts only the memory free after it, so idle CI holds none against stacks and leads.
 _Avoid_: CI reserve, runner memory
@@ -47,5 +51,5 @@ _Avoid_: free memory, n
 ### Display
 
 **Bar feed**:
-The one document the factory gives the status bar: each harness's quota, the factory's work and the lab at a glance.
-_Avoid_: cockpit feed, cockpit
+The one document the factory gives an at-a-glance display, Zenith's cockpit or the CockPit, through `factory bar --json`: each harness's quota, the factory's work and the lab at a glance.
+_Avoid_: cockpit feed, status feed

@@ -23,7 +23,7 @@ fn watching() -> (Sandbox, World) {
 }
 
 /// A USB device on the sandbox's bus, as sysfs shows one.
-fn plug_usb(sandbox: &Sandbox, name: &str, vendor: &str, serial: &str) {
+pub(super) fn plug_usb(sandbox: &Sandbox, name: &str, vendor: &str, serial: &str) {
     let dir = sandbox.path("sysfs/bus/usb/devices").join(name);
     std::fs::create_dir_all(&dir).expect("make the device");
     std::fs::write(dir.join("idVendor"), format!("{vendor}\n")).expect("write the vendor");

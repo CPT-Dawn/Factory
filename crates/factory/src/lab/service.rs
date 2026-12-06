@@ -29,7 +29,8 @@ use factory_core::lab::devices::{
     rotate_phones, shown_since,
 };
 use factory_core::lab::emulator::{
-    Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, serial_of, unit_name,
+    Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
+    unit_name,
 };
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
@@ -313,6 +314,58 @@ impl Lab {
         self.attached.borrow().shown.clone().unwrap_or_default()
     }
 
+    /// Lets go of each device the machine config reserves now (#212), though adb shows no new
+    /// list: it leaves the list adb showed last, and the watcher is told the list without it,
+    /// and any lease that held it from before it was reserved lets it go.
+    pub(super) fn let_go_of_reserved(&self) {
+        let reserved = context::reserved_devices();
+        if reserved.is_empty() {
+            return;
+        }
+        let without = {
+            let last = self.attached.borrow();
+            last.shown
+                .as_ref()
+                .filter(|shown| shown.iter().any(|a| reserved.contains(&a.serial)))
+                .map(|shown| {
+                    let kept: Vec<Attached> = shown
+                        .iter()
+                        .filter(|a| !reserved.contains(&a.serial))
+                        .cloned()
+                        .collect();
+                    (kept, last.since.clone())
+                })
+        };
+        if let Some((kept, since)) = without {
+            self.saw_phones(&kept, &since);
+            self.attached.send_if_modified(|d| {
+                let Some(shown) = d.shown.as_mut() else {
+                    return false;
+                };
+                let before = shown.len();
+                shown.retain(|a| !reserved.contains(&a.serial));
+                shown.len() != before
+            });
+        }
+        self.let_go_of_leased(&reserved);
+    }
+
+    /// Takes each of `reserved` from the lease that holds it, if any: one granted before it was
+    /// reserved. No status lists it and no cap counts it then.
+    fn let_go_of_leased(&self, reserved: &[String]) {
+        let held = self.read(store::taken).unwrap_or_default();
+        if !held.iter().any(|s| reserved.contains(s)) {
+            return;
+        }
+        let _ = self.write(|c, _| {
+            for serial in reserved {
+                store::delete_lease_device(c, serial)?;
+            }
+            Ok(())
+        });
+        self.notify_waiters();
+    }
+
     /// Starts following `adb track-devices`, once: each list it shows is told to waiters.
     fn track(self: &Arc<Self>) {
         self.tracking.call_once(|| {
@@ -325,6 +378,15 @@ impl Lab {
                         &tracker,
                         tracker.pace,
                         &|list| {
+                            // A reserved device is no part of the lab: gone from the list
+                            // before anyone reads it, it is never shown, granted, prepped,
+                            // probed or counted (#212).
+                            let reserved = context::reserved_devices();
+                            let list: Vec<Attached> = list
+                                .into_iter()
+                                .filter(|a| !reserved.contains(&a.serial))
+                                .collect();
+                            lab.let_go_of_leased(&reserved);
                             let (since, lists, ends) = {
                                 let last = lab.attached.borrow();
                                 // After a gap in the stream, each device may have been
@@ -672,6 +734,11 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         _ => return None,
     };
+    // A device reserved since adb's last list is let go before anything looks (#212).
+    {
+        let lab = Arc::clone(lab);
+        let _ = tokio::task::spawn_blocking(move || lab.let_go_of_reserved()).await;
+    }
     // A lease's devices and the status table are told as adb lists them now; a check waits
     // for adb's first list, which reaches the phone watcher before it.
     let seen = if [LEASE, EXEC, STATUS, CHECK].contains(&method) {
@@ -1821,7 +1888,14 @@ fn try_grant(
                 store::emulator_held(c, serial)?;
                 reused.push(serial.clone());
             }
-            for idx in free_indexes(&used, plan.boot) {
+            // An emulator serial the machine config reserves is one devlab never boots (#212).
+            let mut skipped = used.clone();
+            skipped.extend(
+                context::reserved_devices()
+                    .iter()
+                    .filter_map(|serial| index_of(serial, ask.port_base)),
+            );
+            for idx in free_indexes(&skipped, plan.boot) {
                 store::insert_emulator(c, idx, &serial_of(idx, ask.port_base), lease.id)?;
                 boots.push(idx);
             }

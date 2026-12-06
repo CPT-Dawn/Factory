@@ -31,6 +31,17 @@ pub fn serial_of(idx: u32, base: u32) -> String {
     format!("emulator-{}", port_of(idx, base))
 }
 
+/// The index devlab boots the emulator of `serial` at, on console ports from `base`; none for a
+/// serial devlab never gives one of its emulators.
+pub fn index_of(serial: &str, base: u32) -> Option<u32> {
+    let above = serial
+        .strip_prefix("emulator-")?
+        .parse::<u32>()
+        .ok()?
+        .checked_sub(base)?;
+    (above % 2 == 0).then_some(above / 2)
+}
+
 /// The `n` lowest indexes not in `used`.
 pub fn free_indexes(used: &[u32], n: u32) -> Vec<u32> {
     (0..)
@@ -124,6 +135,15 @@ pub fn after_restart(state: State) -> Settle {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn a_serial_names_the_index_devlab_boots_it_at_if_any() {
+        assert_eq!(index_of("emulator-5580", 5580), Some(0));
+        assert_eq!(index_of("emulator-5584", 5580), Some(2));
+        assert_eq!(index_of("emulator-5581", 5580), None);
+        assert_eq!(index_of("emulator-5554", 5580), None);
+        assert_eq!(index_of("FAKETABLET01", 5580), None);
+    }
 
     fn look(
         unit_active: Option<bool>,
