@@ -357,6 +357,27 @@ impl<H: HerdrApi> Leads<H> {
                 }
             }
         }
+        // A scope held for a lead no row keeps (a daemon that stopped between holding it and
+        // keeping its lead) is let go: nothing will read its peak.
+        let kept: Vec<&str> = unfinished
+            .values()
+            .filter_map(|lead: &Unfinished| lead.scope.as_deref())
+            .chain(
+                unread
+                    .values()
+                    .filter_map(|lead: &Inherited| lead.scope.as_deref()),
+            )
+            .collect();
+        match scopes.held() {
+            Ok(held) => {
+                for unit in held.iter().filter(|unit| !kept.contains(&unit.as_str())) {
+                    let_go(&scopes, "no lead", Some(unit));
+                }
+            }
+            Err(e) => eprintln!(
+                "factory: cannot list the held lead scopes: {e}; check XDG_RUNTIME_DIR, those of leads no longer kept stay held"
+            ),
+        }
         // The blocking waits the last daemon held, until their CLIs come back for them.
         let kept = store.waits().map_err(|e| {
             Failure::precondition(format!(

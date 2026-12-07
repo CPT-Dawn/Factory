@@ -29,6 +29,13 @@ pub trait LeadScopes: Send + Sync + 'static {
     /// Whether the scope `unit` is up: its cgroup is there.
     fn is_up(&self, unit: &str) -> bool;
 
+    /// Whether the pane's shell is in the scope `unit`: it is up, and the holder the command
+    /// `systemd-run` ran in it started says so, so its peak stays until it is let go.
+    fn entered(&self, unit: &str) -> bool;
+
+    /// The scopes held now, by unit.
+    fn held(&self) -> io::Result<Vec<String>>;
+
     /// The most memory the scope `unit` has held, in MB; none once its cgroup is gone (the
     /// last process in it ended) or when it can't be read.
     fn peak_mb(&self, unit: &str) -> Option<u64>;
@@ -75,10 +82,34 @@ impl LeadScopes for SystemdScopes {
     }
 
     fn release(&self, unit: &str) -> io::Result<()> {
-        match fs::remove_file(self.holds.join(unit)) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            done => done,
+        // The hold first: a holder that has not said it started yet then never does.
+        for file in [unit.to_owned(), format!("{unit}.up")] {
+            match fs::remove_file(self.holds.join(file)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                done => done?,
+            }
         }
+        Ok(())
+    }
+
+    fn entered(&self, unit: &str) -> bool {
+        self.is_up(unit) && self.holds.join(format!("{unit}.up")).is_file()
+    }
+
+    fn held(&self) -> io::Result<Vec<String>> {
+        let entries = match fs::read_dir(&self.holds) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let mut held = Vec::new();
+        for entry in entries {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            let unit = name.strip_suffix(".up").unwrap_or(&name).to_owned();
+            if !held.contains(&unit) {
+                held.push(unit);
+            }
+        }
+        Ok(held)
     }
 
     fn is_up(&self, unit: &str) -> bool {
@@ -140,6 +171,14 @@ impl LeadScopes for FakeScopes {
     fn release(&self, unit: &str) -> io::Result<()> {
         self.held_lock().remove(unit);
         Ok(())
+    }
+
+    fn entered(&self, unit: &str) -> bool {
+        self.is_up(unit) && self.is_held(unit)
+    }
+
+    fn held(&self) -> io::Result<Vec<String>> {
+        Ok(self.held_lock().iter().cloned().collect())
     }
 
     fn is_up(&self, unit: &str) -> bool {

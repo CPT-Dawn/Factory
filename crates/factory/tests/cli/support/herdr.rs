@@ -98,11 +98,10 @@ struct Launch {
     blocked: bool,
 }
 
-/// systemd-run's stand-in: `--scope` makes the scope's cgroup under the sandbox's cgroup root,
-/// in its slice (nested by the dashes of the slice's name, as systemd nests it), then runs the
-/// command in its place, as systemd-run does. As systemd does, it removes the cgroup once no
-/// process is left in the scope: each process started in it carries `FACTORY_FAKE_SCOPE`.
-const SYSTEMD_RUN: &str = r#"unit=''; slice=''
+/// The start of systemd-run's stand-ins: `--scope` makes the scope's cgroup, `$cg`, under the
+/// sandbox's cgroup root, in its slice (nested by the dashes of the slice's name, as systemd
+/// nests it).
+const MAKE_SCOPE: &str = r#"unit=''; slice=''
 while [ $# -gt 0 ]; do
   case "$1" in
     --unit=*) unit=${1#--unit=} ;;
@@ -119,7 +118,12 @@ for part in ${slice%.slice}; do acc="${acc:+$acc-}$part"; dir="$dir/$acc.slice";
 unset IFS
 cg="$dir/$unit"
 mkdir -p "$cg"
-pid=$$
+"#;
+
+/// systemd-run's stand-in, once it has made the scope: it runs the command in its place, as
+/// systemd-run does, and, as systemd does, removes the cgroup once no process is left in the
+/// scope: each process started in it carries `FACTORY_FAKE_SCOPE`.
+const RUN_IN_SCOPE: &str = r#"pid=$$
 (
   # Until this script has become the scope's command, or has ended.
   while [ -e "/proc/$pid" ] && ! grep -qszxF "FACTORY_FAKE_SCOPE=$cg" "/proc/$pid/environ"; do
@@ -133,6 +137,18 @@ pid=$$
 ) </dev/null >/dev/null 2>&1 &
 export FACTORY_FAKE_SCOPE="$cg"
 exec "$@""#;
+
+/// systemd-run's stand-in when it hangs with the scope made, as one whose user manager never
+/// answers does: it sits in the scope and never runs the command. Its pid goes to
+/// `<sandbox>/systemd-run.pid`.
+const HANG_IN_SCOPE: &str = r#"echo $$ > "$DEVLAB_CGROUP_ROOT/../systemd-run.pid"
+export FACTORY_FAKE_SCOPE="$cg"
+exec sleep 30"#;
+
+/// Makes systemd-run hang once it has made the scope, as one whose user manager never answers.
+pub fn systemd_run_hangs(sandbox: &Sandbox) {
+    sandbox.fake("systemd-run", &format!("{MAKE_SCOPE}{HANG_IN_SCOPE}"));
+}
 
 /// How many `agent.get` polls a started agent takes to come up.
 const LAUNCH_POLLS: u32 = 2;
@@ -166,7 +182,7 @@ impl FakeHerdr {
         let shared = Arc::new(Shared::default());
         shared.lock().protocol = PROTOCOL;
         // A pane's shell runs what is typed into it, and finds systemd's stand-in there.
-        sandbox.fake("systemd-run", SYSTEMD_RUN);
+        sandbox.fake("systemd-run", &format!("{MAKE_SCOPE}{RUN_IN_SCOPE}"));
         shared.lock().pane_env = vec![
             (
                 "PATH".to_owned(),
@@ -763,7 +779,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
         "agent.get" => agent_got(&mut state, &request["params"]),
         "agent.send_keys" => keys_sent(&mut state, &request["params"]),
         "agent.wait" => agent_answered(&state, &request["params"]),
-        "pane.send_input" => input_sent(&state, &request["params"]),
+        "pane.send_input" => input_sent(&mut state, &request["params"]),
         "pane.process_info" => {
             let pane = request["params"]["pane_id"].as_str().unwrap_or_default();
             json!({"type": "pane_process_info", "process_info": {
@@ -1176,20 +1192,35 @@ fn agent_answered(state: &State, params: &Value) -> Value {
 
 /// Types `text` into the pane, and with an enter among the keys runs it as the pane's shell
 /// would, in the sandbox's environment.
-fn input_sent(state: &State, params: &Value) -> Value {
+fn input_sent(state: &mut State, params: &Value) -> Value {
     let entered = params["keys"]
         .as_array()
         .is_some_and(|keys| keys.iter().any(|key| key == "enter"));
     if entered {
         let text = params["text"].as_str().unwrap_or_default();
-        // A line that fails ends the pane's shell, as an exec that fails does: nothing to say.
-        Command::new("sh")
-            .args(["-c", text])
-            .env_clear()
-            .envs(state.pane_env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .output()
+        let pane = params["pane_id"].as_str().unwrap_or_default();
+        // The line runs as the pane's shell would run it: among the pane's processes, in its
+        // process group, while herdr answers. A line that fails ends the pane's shell, as an
+        // exec that fails does: nothing to say.
+        let group = shell_pid(state, pane).and_then(|pid| i32::try_from(pid).ok());
+        let line = |group: Option<i32>| {
+            let mut line = Command::new("sh");
+            line.args(["-c", text])
+                .env_clear()
+                .envs(state.pane_env.iter().map(|(k, v)| (k, v)))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Some(group) = group {
+                line.process_group(group);
+            }
+            line.spawn()
+        };
+        // A group whose leader ended takes no one: the line runs in a group of its own.
+        let mut child = line(group)
+            .or_else(|_| line(None))
             .expect("run the pane's line");
+        thread::spawn(move || child.wait());
     }
     json!({"type": "ok"})
 }

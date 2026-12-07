@@ -209,7 +209,7 @@ async fn entered<H: HerdrApi, S: LeadScopes>(
     }
     let began = Instant::now();
     loop {
-        if scopes.is_up(unit) {
+        if scopes.entered(unit) {
             return None;
         }
         if began.elapsed() >= SCOPE_TIMEOUT {

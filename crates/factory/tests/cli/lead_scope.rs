@@ -725,3 +725,77 @@ fn a_pane_process_that_ended_before_the_cleanup_has_no_group_signalled() {
     assert!(out.stderr.contains("had ended"), "{out:?}");
     assert!(alive, "a group whose leader had ended was signalled");
 }
+
+#[test]
+fn a_scope_whose_holder_never_starts_fails_the_spawn() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // The scope comes up, but its holder can't be started in it: the peak would go with the pane.
+    sandbox.fake("setsid", "exit 1");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("did not come up within 10s"), "{out:?}");
+    assert_eq!(sandbox.calls("setsid").len(), 1);
+    assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
+    assert!(
+        !herdr.listed_workspace_ids().contains(&"w1".to_owned()),
+        "{:?}",
+        herdr.listed_workspace_ids()
+    );
+}
+
+#[test]
+fn a_systemd_run_that_hangs_in_its_scope_is_killed_when_herdr_stops_answering() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // systemd-run makes the scope, then hangs in it without starting the pane's shell.
+    crate::support::herdr::systemd_run_hangs(&sandbox);
+    herdr.silent_after("pane.send_input");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("did not come up within 10s"), "{out:?}");
+    assert!(out.stderr.contains("was killed"), "{out:?}");
+    assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
+    let pid = fs::read_to_string(sandbox.path("systemd-run.pid")).expect("systemd-run's pid");
+    let hung = PathBuf::from(format!("/proc/{}", pid.trim()));
+    assert!(poll_until(|| !hung.exists()), "systemd-run still hangs");
+}
+
+#[test]
+fn a_restarted_daemon_lets_go_of_a_scope_held_for_a_spawn_the_last_one_never_kept() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    sandbox.fake("systemd-run", "exit 1");
+    let mut first = sandbox
+        .factory_command(&["lead", "spawn", "cart", "#12"])
+        .current_dir(&repo)
+        .spawn()
+        .expect("start the spawn");
+    assert!(
+        poll_until(|| herdr.count("pane.send_input") == 1),
+        "{:?}",
+        herdr.methods()
+    );
+    let unit = sandbox.calls("systemd-run")[0]
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--unit="))
+        .unwrap_or_default()
+        .to_owned();
+    let hold = sandbox.path(format!("run/factory/scope-holds/{unit}"));
+    assert!(hold.is_file(), "{} is not held", hold.display());
+    // The daemon dies while it waits for the scope: no lead was kept, the hold was.
+    crate::router::kill_daemon(&sandbox);
+    let _ = first.wait();
+
+    let listed = sandbox.factory(&["lead", "list"]);
+
+    assert_eq!(listed.code, 0, "{listed:?}");
+    assert!(poll_until(|| !hold.exists()), "the hold outlived its spawn");
+}
