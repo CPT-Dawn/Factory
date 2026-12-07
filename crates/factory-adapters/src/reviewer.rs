@@ -245,7 +245,10 @@ fn agy_usage_query(auth: AgyAuth) -> Result<String, String> {
                 .map_or("by a signal".to_owned(), |code| code.to_string())
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    // Only the Gemini groups: nothing that reads or caches the answer sees another vendor's.
+    Ok(quota::agy_gemini_only(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 /// agy's model listing, `agy models`: its answer as it printed it, or why there is none.
@@ -460,13 +463,6 @@ impl Agy {
     /// than the reserve this review must leave.
     fn quota_left(&self) -> Result<(), ReviewerError> {
         let model = self.quota_model();
-        // A model chosen in agy's own settings is not checked with the config: a Claude or GPT
-        // one there would run another vendor through agy.
-        if !agy::gemini(&model) {
-            return Err(ReviewerError::Unready(format!(
-                "its model {model:?} is not Gemini, and agy runs Gemini only (ADR 0007); choose a Gemini model in agy or name one in the config"
-            )));
-        }
         let (mut usage, cached) = self.usage(false)?;
         let mut group = quota::agy_group(&usage, &model);
         let mut said = quota::agy_usage(&usage, &group, self.hold_at);
@@ -532,6 +528,14 @@ impl Reviewer for Agy {
     }
 
     fn preflight(&self) -> Result<(), ReviewerError> {
+        // A model chosen in agy's own settings is not checked with the config: a Claude or GPT
+        // one there would run another vendor through agy, whichever way it signs in.
+        let model = self.quota_model();
+        if !agy::gemini(&model) {
+            return Err(ReviewerError::Unready(format!(
+                "its model {model:?} is not Gemini, and agy runs Gemini only (ADR 0007); choose a Gemini model in agy or name one in the config"
+            )));
+        }
         match self.auth {
             AgyAuth::Subscription => self.quota_left()?,
             AgyAuth::ApiKey => {

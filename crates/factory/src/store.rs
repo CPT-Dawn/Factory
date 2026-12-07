@@ -10,6 +10,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use factory_core::agy;
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
 use factory_core::fleet::{Job, Main, Pull, PullState, RepoCi, Runner, RunnerState};
@@ -248,6 +249,7 @@ impl Store {
             .map_err(cannot)?;
         add_late_columns(&migration).map_err(cannot)?;
         move_pending_runs(&migration).map_err(cannot)?;
+        drop_other_vendors_agy_history(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -939,6 +941,25 @@ fn move_pending_runs(db: &Connection) -> rusqlite::Result<()> {
                  SELECT name, repo, pending_run, checkout FROM lead
                  WHERE ended = 1 AND pending_run IS NOT NULL AND checkout IS NOT NULL;
              UPDATE lead SET pending_run = NULL WHERE pending_run IS NOT NULL;",
+        )?;
+    }
+    Ok(())
+}
+
+/// Drops the usage history an earlier build kept of agy's groups other than Gemini, such as
+/// `Claude and GPT models`: agy runs Gemini only (ADR 0007), and those rows are no longer kept.
+fn drop_other_vendors_agy_history(db: &Connection) -> rusqlite::Result<()> {
+    let groups = db
+        .prepare(
+            "SELECT DISTINCT quota_group FROM usage_history
+             WHERE harness = 'agy' AND quota_group IS NOT NULL",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for group in groups.iter().filter(|group| !agy::gemini(group)) {
+        db.execute(
+            "DELETE FROM usage_history WHERE harness = 'agy' AND quota_group = ?1",
+            [group],
         )?;
     }
     Ok(())

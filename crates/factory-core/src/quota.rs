@@ -292,20 +292,19 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
     let listed = usage
         .pointer("/command/data/groups")
         .and_then(Value::as_array)
-        .filter(|groups| !groups.is_empty())
         .ok_or_else(|| "its answer lists no quota groups".to_owned())?;
     let (mut placed, mut read) = (false, false);
     let mut groups = Vec::new();
     for group in listed {
-        let (Some(name), Some(buckets)) = (
-            group.get("name").and_then(Value::as_str),
-            group.get("buckets").and_then(Value::as_array),
-        ) else {
-            return Err("a quota group of its answer has no name or buckets".to_owned());
-        };
-        if !crate::agy::gemini(name) {
+        let named = group.get("name").and_then(Value::as_str);
+        // Another vendor's group is passed over whatever its shape: it is not the factory's.
+        if named.is_some_and(|name| !crate::agy::gemini(name)) {
             continue;
         }
+        let (Some(name), Some(buckets)) = (named, group.get("buckets").and_then(Value::as_array))
+        else {
+            return Err("a quota group of its answer has no name or buckets".to_owned());
+        };
         // Both windows of every group, so a bucket the answer leaves out is an unknown window
         // on the screen and not a window that is not there.
         let mut windows = [WindowKind::FiveHour, WindowKind::Weekly].map(|window| GroupWindow {
@@ -340,6 +339,37 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
         return Err("its answer has no bucket it can read".to_owned());
     }
     Ok(groups)
+}
+
+/// agy's usage `answer` with only its Gemini groups: the other groups of its `groups`, and the
+/// lines of its `response` text that name another group, are left out, so nothing that reads
+/// or keeps it sees another vendor's quota (ADR 0007). A group with no name is kept, for
+/// [`agy_groups`] to refuse. An answer that is not JSON is given back as it is.
+pub fn agy_gemini_only(answer: &str) -> String {
+    let Ok(mut usage) = serde_json::from_str::<Value>(answer) else {
+        return answer.to_owned();
+    };
+    if let Some(groups) = usage
+        .pointer_mut("/command/data/groups")
+        .and_then(Value::as_array_mut)
+    {
+        groups.retain(|group| {
+            group
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(crate::agy::gemini)
+        });
+    }
+    if let Some(response) = usage.get_mut("response")
+        && let Some(text) = response.as_str()
+    {
+        let kept: String = text
+            .split_inclusive('\n')
+            .filter(|line| crate::agy::gemini(line.split('\t').next().unwrap_or_default()))
+            .collect();
+        *response = Value::String(kept);
+    }
+    usage.to_string()
 }
 
 /// Whether a bucket with the epoch as its reset, which has no clock running, is untouched: only

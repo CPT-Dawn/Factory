@@ -9,7 +9,7 @@ use factory_core::timestamp::Timestamp;
 use serde_json::{Value, json};
 
 use crate::router::{herdr_seen_by, in_a_herdr_pane, notes_herdr};
-use crate::support::{BWRAP_PASSES, PROXY_LISTENS, Run, Sandbox, finish, spawn};
+use crate::support::{BWRAP_PASSES, PROXY_LISTENS, Run, Sandbox, finish, seed, spawn};
 
 const CLEAN_REPORT: &str = r#"## Standards
 
@@ -295,6 +295,21 @@ fn an_empty_usage_bucket_skips_agy_until_it_resets() {
         "a later review skips agy without asking"
     );
     assert_eq!(sandbox.calls("codex").len(), 2);
+}
+
+#[test]
+fn the_routing_cache_keeps_only_agys_gemini_group() {
+    let sandbox = sandboxed();
+    let repo = sandbox.repo();
+    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
+
+    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let cache = fs::read_to_string(sandbox.path("state/factory/agy-usage.json"))
+        .expect("the routing cache");
+    assert!(cache.contains("Gemini Models"), "{cache}");
+    assert!(!cache.contains("Claude"), "{cache}");
 }
 
 #[test]
@@ -1065,6 +1080,27 @@ fn a_claude_model_chosen_in_agy_is_skipped_for_agy_runs_gemini_only() {
 }
 
 #[test]
+fn a_claude_model_chosen_in_agy_is_skipped_on_an_api_key_too() {
+    let sandbox = sandboxed().env("GEMINI_API_KEY", "test-key");
+    let repo = sandbox.repo();
+    configure(
+        &sandbox,
+        "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n\n[[review.backend]]\ncli = \"codex\"\n",
+    );
+    agy_settings(&sandbox, "Claude Opus 5.5 (Thinking)");
+    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+
+    let out = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let shown = shown(&out.stdout);
+    assert_eq!(shown["backend"], "codex", "{shown}");
+    assert_eq!(shown["skipped"][0]["backend"], "agy", "{shown}");
+    assert!(reviews_run(&sandbox).is_empty(), "agy never reviews");
+}
+
+#[test]
 fn with_no_model_chosen_anywhere_the_quota_checked_is_that_of_agys_default_gemini() {
     for chosen in [None, Some("")] {
         let sandbox = sandboxed();
@@ -1545,6 +1581,43 @@ fn a_failed_usage_query_adds_nothing_to_the_history() {
     let _ = quota_agy(&sandbox);
 
     assert_eq!(agy_history(&sandbox), Vec::<String>::new());
+}
+
+#[test]
+fn an_earlier_builds_claude_and_gpt_history_is_dropped() {
+    // A database an earlier build made, when agy's Claude and GPT group joined the history.
+    let sandbox = Sandbox::new();
+    let path = sandbox.path("state/factory/factory.db");
+    seed::write(
+        &path,
+        "CREATE TABLE usage_history (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             harness TEXT NOT NULL,
+             quota_group TEXT,
+             window TEXT NOT NULL,
+             used_percent REAL,
+             resets_ms INTEGER,
+             seen_ms INTEGER NOT NULL
+         );",
+    );
+    let seen = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(0));
+    let seeded = seed::write_with(
+        &path,
+        "INSERT INTO usage_history (harness, quota_group, window, used_percent, resets_ms, seen_ms)
+         VALUES ('agy', 'Claude and GPT models', 'weekly', 63.0, ?1, ?2),
+                ('agy', 'Gemini Models', 'weekly', 7.0, ?1, ?2)",
+        [seen + 3_600_000, seen - 60_000],
+    );
+    assert_eq!(seeded, 2);
+    sandbox.fake("agy", "exit 3");
+
+    assert_eq!(
+        agy_history(&sandbox),
+        ["Gemini Models \"weekly\" 7.0"],
+        "only the Gemini row is kept"
+    );
 }
 
 #[test]

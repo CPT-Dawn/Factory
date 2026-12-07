@@ -819,6 +819,34 @@ fn an_answer_with_no_gemini_group_is_unreadable_for_agy_runs_gemini_only() {
 }
 
 #[test]
+fn a_garbled_claude_and_gpt_group_leaves_the_gemini_reading_whole() {
+    let usage = r#"{"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]},
+        {"name":"Claude and GPT models"},
+        {"name":"Claude and GPT models","buckets":"none"}]}}}"#;
+    let groups = quota::agy_groups(usage).expect("the Gemini group reads");
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| group.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Gemini Models"]
+    );
+}
+
+#[test]
+fn agys_answer_cut_to_gemini_keeps_no_other_group_or_line() {
+    let cut = quota::agy_gemini_only(AGY_USAGE);
+    assert!(!cut.contains("Claude"), "{cut}");
+    assert_eq!(
+        quota::agy_groups(&cut),
+        quota::agy_groups(AGY_USAGE),
+        "the Gemini reading is unchanged"
+    );
+    assert_eq!(quota::agy_gemini_only("not json"), "not json");
+}
+
+#[test]
 fn an_answer_whose_every_reset_is_out_of_range_is_unreadable_not_a_row_of_unknowns() {
     let before_the_epoch = r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[
         {"window":"5h","remaining_fraction":0.4,"reset_time":"1960-01-01T00:00:00Z"},
