@@ -1,3 +1,7 @@
+---
+status: superseded by ADR-0005
+---
+
 # The factory measures, the bar only displays
 
 Every measurement the user sees at a glance (each harness's quota, the lab, CI and the PeekaBus runner fleet) is taken, cached and kept as history by the factory daemon. The status bar (Zenith) only renders the bar feed that `factory bar --json` prints, and holds no data, credentials or polling of its own. The factory is the thing being measured and improved, so its data has to live where factory-stats can compare nights, leads and quota burn, and one daemon polling each source is cheaper than a bar and a feed script polling the same ones.

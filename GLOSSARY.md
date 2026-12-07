@@ -7,7 +7,7 @@ An agent software factory on one Linux workstation: it runs coding agents unatte
 ### Usage
 
 **Harness**:
-An agent CLI the factory runs work through: Claude Code, Codex or agy.
+An agent CLI the factory runs work through, each for one vendor's models: Claude Code for Claude, Codex for GPT, agy for Gemini.
 _Avoid_: model, tool, agent (for the CLI itself)
 
 **Usage window**:
@@ -17,10 +17,6 @@ _Avoid_: usage pool, limit, bucket
 **Quota**:
 A harness's standing across its usage windows: available, held, or cooling after a refusal.
 _Avoid_: usage pool, limit, credits
-
-**Quota group**:
-One agy model group (Gemini models; Claude and GPT models), which has usage windows of its own.
-_Avoid_: tier, bucket
 
 ### Lab
 
@@ -41,15 +37,27 @@ What the CI runners' systemd slice may still grow by: its `memory.max` less its 
 _Avoid_: CI reserve, runner memory
 
 **CI booking**:
-What the watched CI's jobs queued or running book, by class as ci-guard books them: a kvm job 8 GB, a web job 6 GB, any other self-hosted job 2.5 GB, a job on GitHub's runners nothing. Unknown while a watched repo has never answered or its latest read failed, and then the CI headroom stays whole.
+What the watched CI's jobs queued or running book: each self-hosted job its class's learned need, a job on GitHub's runners nothing. Unknown while a watched repo has never answered or its latest read failed, and then the CI headroom stays whole.
 _Avoid_: CI reserve, CI floor
 
-**Room for a lead**:
-What `factory status` and the bar say one more lead may use: `MemAvailable` less the CI headroom, the kvm runners' host floor while a kvm job waits or runs, and `stackRamMB` for each stack a project's lease, reservation or queued request will start that doesn't run yet. Below 0 when more is promised than there is.
-_Avoid_: free memory, n
+**Room**:
+What memory one more claim may still use: `MemAvailable` less every promise not yet in use, namely CI jobs' bookings, stacks granted but not yet up, and leads just spawned. Below 0 when more is promised than there is. A lead, a stack or an emulator is let in only while room less its need stays above the host floor.
+_Avoid_: room for a lead, free memory, n
+
+**Learned need**:
+What one more lead, stack or CI job is expected to use, learned from the peaks of recent ones of its kind in the same repo, so a claim books what such work really uses rather than a fixed guess.
+_Avoid_: lead RAM, stackRamMB, cap
+
+**Host floor**:
+The memory room never lends out, so the desktop and the daemon stay responsive however full the factory runs.
+_Avoid_: kvm floor, reserve
 
 ### Display
 
-**Bar feed**:
-The one document the factory gives an at-a-glance display, Zenith's cockpit or the CockPit, through `factory bar --json`: each harness's quota, the factory's work and the lab at a glance.
-_Avoid_: cockpit feed, status feed
+**Cockpit feed**:
+The one document the factory gives the CockPit, the owner's at-a-glance display: what is up or down, how loaded the machine is, the harnesses' quotas and the work in counts. It names no holder, slot owner or waiter.
+_Avoid_: bar feed, status feed
+
+**Agent surface**:
+What the factory tells agents and its own tuning: every lead, wait, holder, slot and measured need, in full detail.
+_Avoid_: status feed, cockpit feed
