@@ -173,6 +173,41 @@ pub fn splice(text: &str, section: &str) -> Result<String, Malformed> {
     Ok(out)
 }
 
+/// Whether `text` imports AGENTS.md: a line that is `@AGENTS.md` alone, outside any fenced code
+/// block, so Claude Code reads that file through it.
+pub fn imports_agents(text: &str) -> bool {
+    let mut fence: Option<(char, usize)> = None;
+    for line in text.lines() {
+        if let Some((mark, len)) = fence_of(line) {
+            fence = match fence {
+                None => Some((mark, len)),
+                Some((open, need))
+                    if open == mark && len >= need && line.trim().chars().all(|c| c == mark) =>
+                {
+                    None
+                }
+                open => open,
+            };
+        } else if fence.is_none() && line.trim() == "@AGENTS.md" {
+            return true;
+        }
+    }
+    false
+}
+
+/// `text` without its factory section, everything else as it was; the blank line [`splice`]
+/// puts before an appended section goes with it. Text with no section comes back unchanged.
+pub fn strip(text: &str) -> Result<String, Malformed> {
+    let Some((start, end)) = bounds(text)? else {
+        return Ok(text.to_owned());
+    };
+    let mut before = &text[..start];
+    if end == text.len() && before.ends_with("\n\n") {
+        before = &before[..before.len() - 1];
+    }
+    Ok(format!("{before}{}", &text[end..]))
+}
+
 /// The byte range of `text`'s factory section, its closing marker's line end included; none
 /// when it has no markers. A marker is a line that is exactly [`BEGIN`] or [`END`], outside any
 /// fenced code block, so an example of the markers in the owner's text is never taken for one.
@@ -228,6 +263,29 @@ mod tests {
             ..Section::default()
         }
         .render()
+    }
+
+    #[test]
+    fn an_agents_import_line_is_found_outside_fences_only() {
+        assert!(imports_agents("# Mine\n\n@AGENTS.md\n"));
+        assert!(imports_agents("@AGENTS.md\r\nmore\n"));
+        assert!(imports_agents("see\n  @AGENTS.md  \n"));
+        assert!(!imports_agents("run `@AGENTS.md` here\n"));
+        assert!(!imports_agents("```md\n@AGENTS.md\n```\n"));
+        assert!(!imports_agents("@AGENTS.md.bak\n"));
+    }
+
+    #[test]
+    fn stripping_removes_the_section_and_the_blank_line_init_put_before_it() {
+        let appended = splice("# Mine\n\nKeep.\n", &section()).expect("splice");
+        assert_eq!(strip(&appended), Ok("# Mine\n\nKeep.\n".to_owned()));
+
+        let middle = format!("a\n\n{}\nb\n", section());
+        assert_eq!(strip(&middle), Ok("a\n\n\nb\n".to_owned()));
+
+        assert_eq!(strip(&section()), Ok(String::new()));
+        assert_eq!(strip("plain\n"), Ok("plain\n".to_owned()));
+        assert!(strip(&format!("{BEGIN}\n")).is_err());
     }
 
     #[test]
