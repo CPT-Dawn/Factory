@@ -19,6 +19,8 @@ Limits of the finding: one run, on the default Gemini model, on Linux with unpri
 
 ## agy-claude, live
 
+History: agy runs Gemini only since ADR 0007, and the `agy-claude` pool is refused.
+
 `agy-claude` (agy on a Claude model) had its first live run since the port on 2026-11-24: `factory review` with one backend `cli = "agy"`, `model = "claude-sonnet-5-5-low"`, on a two-commit scratch repo. It reviewed, wrote a report with a findings ledger, and exited 10 on its one finding. Its quota group (Claude and GPT models) had room.
 
 ## Write guard (#49)

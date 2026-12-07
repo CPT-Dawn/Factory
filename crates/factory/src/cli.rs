@@ -100,6 +100,11 @@ pub enum Command {
     },
     /// The bar feed: one line of each harness's windows and the leads; --json, Zenith's cockpit v1 document
     Bar,
+    /// Measure the agent harness: sessions, reviews, the ledger, commits and CI, in the metrics store
+    Stats {
+        #[command(subcommand)]
+        command: StatsCommand,
+    },
     /// Run the daemon; other commands start it when it isn't running
     Daemon,
     /// Install or upgrade factory in ~/.local/bin and its systemd units, and start the socket
@@ -110,6 +115,21 @@ pub enum Command {
     },
     /// Stop the daemon and remove the binary and units install put in place; state stays
     Uninstall,
+    /// Ready this repo: the factory section of CLAUDE.md and AGENTS.md, its wiki, a devlab.json if asked
+    Init {
+        /// The command that says work is done
+        #[arg(long, value_name = "CMD", value_parser = NonEmptyStringValueParser::new())]
+        gate: Option<String>,
+        /// The full verify, run once before a push
+        #[arg(long, value_name = "CMD", value_parser = NonEmptyStringValueParser::new())]
+        verify: Option<String>,
+        /// Declare the repo's Supabase stack, in this directory, in a new devlab.json
+        #[arg(long, value_name = "DIR", value_parser = NonEmptyStringValueParser::new())]
+        stack: Option<String>,
+        /// Declare the devices one owner may hold, in a new devlab.json
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        devices: Option<u32>,
+    },
     /// Hand the devlab name on PATH to factory lab and retire today's devlab, while it holds no lease
     Cutover {
         /// Give the name back to today's devlab and start its watcher again
@@ -144,6 +164,16 @@ pub enum HookCommand {
     StopFailure,
     /// The status line's JSON, handed on: records Claude's 5-hour and weekly windows, prints nothing, exits 0
     Statusline,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StatsCommand {
+    /// Read new session logs, review records, ledger lines, commits and (through gh) CI runs and PRs into the metrics store
+    Collect {
+        /// Leave GitHub alone: no CI runs or PRs
+        #[arg(long)]
+        no_gh: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

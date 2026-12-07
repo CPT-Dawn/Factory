@@ -16,6 +16,9 @@ mod bar_lab;
 mod ci;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
+mod cockpit_contract;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
 mod ci_fleet;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
@@ -36,6 +39,7 @@ mod help;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod history;
+mod init;
 mod install;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
@@ -89,6 +93,9 @@ mod reserve;
 mod router;
 mod spawn;
 mod wait_review;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod stats;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod status;

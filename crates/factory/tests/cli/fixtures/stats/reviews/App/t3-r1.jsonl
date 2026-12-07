@@ -1,0 +1,8 @@
+{"type":"turn.failed","error":{"message":"stream disconnected before completion"}}
+{"type":"error","message":"Reconnecting... 1/5 (timed out)"}
+{"type":"error"}
+{"type":"item.completed","item":{"type":"mcp_tool_call","status":"failed","error":{"message":"tool gone"}}}
+{"type":"item.completed","item":{"type":"command_execution","command":"make","exit_code":2,"aggregated_output":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}}
+{"type":"item.completed","item":{"type":"reasoning","text":"hmm"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"cached_input_tokens":20}}
+{"type":"turn.completed"}

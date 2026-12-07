@@ -191,6 +191,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         tokio::spawn(Arc::clone(&leads).start());
         tokio::spawn(Arc::clone(&steward).resume());
         tokio::spawn(Arc::clone(&quotas).keep());
+        tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
         let working = Arc::clone(&leads);
         let live_work = move |repos: &[String]| {
             // The cwd of each lead whose agent herdr still shows; none while herdr is away.

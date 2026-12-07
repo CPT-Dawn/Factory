@@ -527,7 +527,7 @@ fn five_leads_three_slots_and_three_backends_fit_one_terminal_screen() {
                 used(7, "2026-11-30T02:00:00Z"),
             ),
             QuotaGroup {
-                name: "Claude and GPT models".to_owned(),
+                name: "Gemini 4 Argon".to_owned(),
                 ..gemini(
                     used(24, "2026-11-23T06:30:00Z"),
                     used(63, "2026-11-30T01:00:00Z"),
@@ -833,7 +833,7 @@ fn agys_row_names_each_quota_group_and_its_worst_window() {
                 used(7, "2026-11-30T02:00:00Z"),
             ),
             QuotaGroup {
-                name: "Claude and GPT models".to_owned(),
+                name: "Gemini 4 Argon".to_owned(),
                 ..gemini(WindowState::Unused, WindowState::Unknown)
             },
         ],
@@ -845,7 +845,7 @@ fn agys_row_names_each_quota_group_and_its_worst_window() {
     let shown = rows(&status);
 
     assert!(
-        shown.contains(&"agy: Gemini Models 30%; Claude and GPT models 0%".to_owned()),
+        shown.contains(&"agy: Gemini Models 30%; Gemini 4 Argon 0%".to_owned()),
         "{}",
         shown.join("\n")
     );
