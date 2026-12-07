@@ -70,16 +70,23 @@ pub fn wiki_dir(repo: &str) -> PathBuf {
 /// feature), run from cargo's target dir, reads `$FACTORY_PROC_DIR` instead when it is set, so
 /// nothing in an installed hook's environment can hide a CI job's process from the guard.
 pub fn proc_dir() -> PathBuf {
-    fake_proc_dir().unwrap_or_else(|| PathBuf::from("/proc"))
+    test_path("FACTORY_PROC_DIR").unwrap_or_else(|| PathBuf::from("/proc"))
 }
 
-/// The tests' fake /proc, `$FACTORY_PROC_DIR`, read only by the test build started by its own
-/// path where cargo built it: a copy installed anywhere else, a symlink to it, or a build without
-/// the feature, reads /proc. A bare name found on PATH counts as started by its path when PATH
-/// finds the binary in its own cargo target dir: execve gets that very path, so the build honours
-/// the variable, as it does when the tests start it.
+/// The host's memory figures room is read from: /proc/meminfo. As with [`proc_dir`], only the
+/// test build reads `$FACTORY_MEMINFO` instead, so nothing in the environment of an installed
+/// factory can make room look bigger than it is.
+pub fn meminfo() -> PathBuf {
+    test_path("FACTORY_MEMINFO").unwrap_or_else(|| PathBuf::from("/proc/meminfo"))
+}
+
+/// A path the tests give in `var` in place of the machine's own, read only by the test build
+/// started by its own path where cargo built it: a copy installed anywhere else, a symlink to it,
+/// or a build without the feature, reads the machine's. A bare name found on PATH counts as
+/// started by its path when PATH finds the binary in its own cargo target dir: execve gets that
+/// very path, so the build honours the variable, as it does when the tests start it.
 #[cfg(feature = "fake-proc")]
-fn fake_proc_dir() -> Option<PathBuf> {
+fn test_path(var: &str) -> Option<PathBuf> {
     // current_exe resolves symlinks, the path execve was given does not: when the two differ, a
     // link (to the binary or to a dir above it) started it.
     let exe = env::current_exe().ok()?;
@@ -91,7 +98,7 @@ fn fake_proc_dir() -> Option<PathBuf> {
     if !in_place {
         return None;
     }
-    env::var_os("FACTORY_PROC_DIR")
+    env::var_os(var)
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
 }
@@ -111,9 +118,9 @@ fn started_by() -> Option<PathBuf> {
     }
 }
 
-/// None: a build without the `fake-proc` feature reads only /proc.
+/// None: a build without the `fake-proc` feature reads only the machine's own.
 #[cfg(not(feature = "fake-proc"))]
-fn fake_proc_dir() -> Option<PathBuf> {
+fn test_path(_var: &str) -> Option<PathBuf> {
     None
 }
 

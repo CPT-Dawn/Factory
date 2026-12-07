@@ -1,5 +1,6 @@
 //! `factory`: the CLI and the daemon of the agent software factory (spec #1).
 
+mod admission;
 mod agy;
 mod bar;
 mod buildinfo;
@@ -201,6 +202,9 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Wait {
             command: WaitCommand::Lease { lease, timeout },
         } => lab::wait_lease(lease, timeout),
+        Command::Wait {
+            command: WaitCommand::Room { repo, timeout },
+        } => lead::wait_room(&repo, timeout),
         Command::Review {
             base,
             label,

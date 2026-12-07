@@ -269,6 +269,30 @@ impl Ledger {
             }))
     }
 
+    /// The peaks, in MB, the `lead-end`s of `repo` recorded, oldest first: what its leads were
+    /// measured to use (#224). An end with no peak, as one whose scope was gone, is left out.
+    pub fn lead_peaks(&self, repo: &str) -> io::Result<Vec<u64>> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(text
+            .lines()
+            // Most lines are no lead's end: only those that may be are parsed.
+            .filter(|line| line.contains("\"lead-end\"") && line.contains("\"peak_mb\""))
+            .filter_map(|line| match serde_json::from_str::<Value>(line) {
+                Ok(Value::Object(event)) => Some(event),
+                _ => None,
+            })
+            .filter(|event| {
+                event.get("type").and_then(Value::as_str) == Some("lead-end")
+                    && named(event, "repo", repo)
+            })
+            .filter_map(|event| event.get("peak_mb").and_then(Value::as_u64))
+            .collect())
+    }
+
     /// The latest `review` event of `label` (in `repo`, when one is named) as it landed.
     pub fn last_review(&self, repo: Option<&str>, label: &str) -> io::Result<Option<Fields>> {
         let text = match std::fs::read_to_string(&self.path) {

@@ -3,6 +3,7 @@
 //! Time, files and processes come in as arguments, so every rule here is a plain function
 //! that table tests can drive.
 
+pub mod admission;
 pub mod agy;
 pub mod bar;
 pub mod ci;
