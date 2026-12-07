@@ -114,10 +114,11 @@ fn machine(sandbox: &Sandbox) {
     fake_github(sandbox);
 }
 
-/// A gh whose `gh api -i` serves the pages under the sandbox's `github/<repo>/`, as
-/// `<listing>-<page>.json`, to a checkout named `<repo>`: each with an ETag of its content, a
-/// 304 (and exit 1, as gh does) when asked with that ETag, an empty page past the last file, and
-/// no GitHub remote for a repo with no folder.
+/// A gh whose `gh api -i` serves the pages under the sandbox's `github/<parent>-<checkout>/`,
+/// as `<listing>-<page>.json`, to the checkout `<parent>/<checkout>` (`Kode-App` for
+/// ~/Kode/App): each with an ETag of its content, a 304 (and exit 1, as gh does) when asked with
+/// that ETag, an empty page past the last file, and no GitHub remote for a checkout with no
+/// folder.
 fn fake_github(sandbox: &Sandbox) {
     sandbox.fake(
         "gh",
@@ -129,8 +130,9 @@ case "$path" in
   */pulls\?*) listing=pulls; empty='[]';;
   *) exit 2;;
 esac
-printf '%s\t%s\t%s\n' "$(basename "$PWD")" "$path" "$sent" >> '{asked}'
-repo="{pages}/$(basename "$PWD")"
+checkout="$(basename "$(dirname "$PWD")")-$(basename "$PWD")"
+printf '%s\t%s\t%s\n' "$checkout" "$path" "$sent" >> '{asked}'
+repo="{pages}/$checkout"
 [ -d "$repo" ] || {{ echo 'no git remotes found' >&2; exit 1; }}
 page="$repo/$listing-${{path##*page=}}.json"
 if [ -f "$page" ]; then body=$(cat "$page"); else body="$empty"; fi
@@ -147,14 +149,14 @@ printf 'HTTP/2.0 200 OK\nEtag: %s\n\n%s' "$tag" "$body""#,
     );
 }
 
-/// What the fake gh was asked for of `repo`, in order: each listing page, with the ETag sent.
-fn github_asks(sandbox: &Sandbox, repo: &str) -> Vec<(String, Option<String>)> {
+/// What the fake gh was asked for of `checkout` (`<parent>-<name>`), in order: each listing page, with the ETag sent.
+fn github_asks(sandbox: &Sandbox, checkout: &str) -> Vec<(String, Option<String>)> {
     fs::read_to_string(sandbox.path("github-asked"))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| {
             let mut fields = line.splitn(3, '\t');
-            (fields.next()? == repo).then_some(())?;
+            (fields.next()? == checkout).then_some(())?;
             let path = fields.next()?.to_owned();
             let sent = fields.next().filter(|s| !s.is_empty()).map(str::to_owned);
             Some((path, sent))
@@ -285,8 +287,8 @@ fn a_second_pass_asks_github_only_whether_its_pages_changed() {
     let pulls = "repos/{owner}/{repo}/pulls?state=all&per_page=100&page=1";
 
     let first = sandbox.factory(&["stats", "collect"]);
-    let app = github_asks(&sandbox, "App");
-    let dotfiles = github_asks(&sandbox, "DotFiles");
+    let app = github_asks(&sandbox, "Kode-App");
+    let dotfiles = github_asks(&sandbox, "Kode-DotFiles");
     let second = sandbox.factory(&["stats", "collect"]);
 
     for out in [&first, &second] {
@@ -294,7 +296,7 @@ fn a_second_pass_asks_github_only_whether_its_pages_changed() {
     }
     // App's pages once each, then each again with the ETag GitHub gave it, which GitHub (the
     // fake) answers with a 304: nothing is read again.
-    let app_again = github_asks(&sandbox, "App")[app.len()..].to_vec();
+    let app_again = github_asks(&sandbox, "Kode-App")[app.len()..].to_vec();
     assert_eq!(app, [(runs.to_owned(), None), (pulls.to_owned(), None)]);
     assert_eq!(
         app_again
@@ -312,7 +314,7 @@ fn a_second_pass_asks_github_only_whether_its_pages_changed() {
     // DotFiles has no GitHub remote: its runs are asked for, unconditionally, and its PRs never.
     assert_eq!(dotfiles, [(runs.to_owned(), None)]);
     assert_eq!(
-        github_asks(&sandbox, "DotFiles"),
+        github_asks(&sandbox, "Kode-DotFiles"),
         [(runs.to_owned(), None), (runs.to_owned(), None)]
     );
     assert_rows(&dump(&sandbox), &golden());
@@ -330,12 +332,12 @@ fn a_full_page_leads_to_the_next_and_both_are_asked_again_by_etag() {
     let page = |ids: std::ops::Range<usize>| {
         json!({"total_count": 101, "workflow_runs": ids.map(run).collect::<Vec<_>>()}).to_string()
     };
-    fs::write(sandbox.path("github/App/runs-1.json"), page(1..101)).unwrap();
-    fs::write(sandbox.path("github/App/runs-2.json"), page(101..102)).unwrap();
+    fs::write(sandbox.path("github/Kode-App/runs-1.json"), page(1..101)).unwrap();
+    fs::write(sandbox.path("github/Kode-App/runs-2.json"), page(101..102)).unwrap();
     let path =
         |page: usize| format!("repos/{{owner}}/{{repo}}/actions/runs?per_page=100&page={page}");
     let runs_asked = |from: usize| -> Vec<(String, bool)> {
-        github_asks(&sandbox, "App")[from..]
+        github_asks(&sandbox, "Kode-App")[from..]
             .iter()
             .filter(|(p, _)| p.contains("/actions/runs"))
             .map(|(p, tag)| (p.clone(), tag.is_some()))
@@ -343,7 +345,7 @@ fn a_full_page_leads_to_the_next_and_both_are_asked_again_by_etag() {
     };
 
     let first = sandbox.factory(&["stats", "collect", "--json"]);
-    let asked = github_asks(&sandbox, "App").len();
+    let asked = github_asks(&sandbox, "Kode-App").len();
     let second = sandbox.factory(&["stats", "collect", "--json"]);
 
     let app_runs = |out: &crate::support::Run| -> Value {
@@ -365,6 +367,65 @@ fn a_full_page_leads_to_the_next_and_both_are_asked_again_by_etag() {
     assert_eq!(runs_asked(0)[..2], [(path(1), false), (path(2), false)]);
     assert_eq!(runs_asked(asked), [(path(1), true), (path(2), true)]);
     assert_eq!(dump(&sandbox)["ci_runs"].as_array().unwrap().len(), 101);
+}
+
+#[test]
+fn two_checkouts_of_one_name_keep_their_own_etags() {
+    let sandbox = Sandbox::new();
+    machine(&sandbox);
+    let bundle = fixtures().join("App.bundle");
+    for parent in ["one", "two"] {
+        fs::create_dir_all(sandbox.path(format!("home/{parent}"))).unwrap();
+        sandbox.git(
+            &sandbox.path(format!("home/{parent}")),
+            &["clone", "-q", bundle.to_str().unwrap(), "App"],
+        );
+    }
+    copy_tree(
+        &sandbox.path("github/Kode-App"),
+        &sandbox.path("github/one-App"),
+        "",
+    );
+    // Another GitHub repo: its first page holds one run, so its ETag is another.
+    fs::create_dir_all(sandbox.path("github/two-App")).unwrap();
+    fs::write(
+        sandbox.path("github/two-App/runs-1.json"),
+        json!({"total_count": 1, "workflow_runs": [{"id": 7001, "name": "CI", "status": "completed",
+               "conclusion": "success", "created_at": "2026-11-20T10:00:00Z"}]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        sandbox.path("config/factory/config.toml"),
+        "[stats]\nrepos = [\"~/one/App\", \"~/two/App\"]\ngit_days = 100000\n",
+    )
+    .unwrap();
+    let runs = |out: &crate::support::Run| -> Vec<Value> {
+        let got: Value = serde_json::from_str(&out.stdout).unwrap();
+        got["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["runs"].clone())
+            .collect()
+    };
+
+    let first = sandbox.factory(&["stats", "collect", "--json"]);
+    let second = sandbox.factory(&["stats", "collect", "--json"]);
+
+    let mut got = runs(&first);
+    got.sort_by_key(Value::to_string);
+    assert_eq!(got, [json!(1), json!(2)], "{first:?}");
+    // Each asks with its own ETag the second time, and GitHub has nothing new for either.
+    assert_eq!(runs(&second), [json!(0), json!(0)], "{second:?}");
+    for checkout in ["one-App", "two-App"] {
+        let asked = github_asks(&sandbox, checkout);
+        assert_eq!(asked.len(), 4, "{checkout}: {asked:?}");
+        assert!(
+            asked[2..].iter().all(|(_, sent)| sent.is_some()),
+            "{checkout}: {asked:?}"
+        );
+    }
 }
 
 #[test]

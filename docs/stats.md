@@ -11,12 +11,13 @@ same tables and the same rows (#231):
   `Bun.hash(line)`, so a line either tool copied is never copied twice.
 - Commits of each repo's main, and through `gh api` its completed CI runs (the last 300) and
   PRs (the last 200). Each page is a conditional read: its ETag is kept in the store's `meta`
-  (`etag:<repo>:<runs|pulls>:<page>`), and GitHub answers an unchanged page with a 304 that costs
-  no rate limit, so an hourly pass on a quiet repo reads nothing.
+  under the checkout's path (`etag:<checkout>:<runs|pulls>:<page>`), and GitHub answers an
+  unchanged page with a 304 that costs no rate limit, so an hourly pass on a quiet repo reads
+  nothing.
 
 The classifier that sorts each tool error into a class and a kind (noise, red, fail) matches the
 bun tool's text byte for byte: its patterns are `classify.ts`'s JavaScript sources, read with
-JavaScript's meaning of `\d`, `\w` and `\b`.
+JavaScript's meaning of `\d`, `\w`, `\b`, `\s` and the `i` flag.
 
 ## When a pass runs
 

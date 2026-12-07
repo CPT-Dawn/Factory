@@ -676,9 +676,11 @@ fn sql(value: &Value) -> rusqlite::types::Value {
     }
 }
 
-/// The meta key that keeps the ETag of the last answer to one page of a repo's listing.
-fn etag_key(repo: &str, listing: Listing, page: usize) -> String {
-    format!("etag:{repo}:{}:{page}", listing.name())
+/// The meta key that keeps the ETag of the last answer to one page of a repo's listing. It
+/// names the checkout, not the repo's name the rows are kept under: two checkouts of one name
+/// can be two GitHub repos, each with its own ETags.
+fn etag_key(checkout: &Path, listing: Listing, page: usize) -> String {
+    format!("etag:{}:{}:{page}", checkout.display(), listing.name())
 }
 
 /// A page of a listing that changed: its number, the ETag GitHub gave it, and what it holds.
@@ -690,7 +692,6 @@ type Page = (usize, Option<String>, Value);
 fn changed_pages(
     db: &Connection,
     listings: &dyn Listings,
-    repo: &str,
     path: &Path,
     listing: Listing,
     pages: usize,
@@ -698,7 +699,7 @@ fn changed_pages(
     let etag = |page: usize| -> rusqlite::Result<Option<String>> {
         db.query_row(
             "SELECT value FROM meta WHERE key = ?1",
-            [etag_key(repo, listing, page)],
+            [etag_key(path, listing, page)],
             |r| r.get(0),
         )
         .optional()
@@ -743,7 +744,6 @@ fn ingest_github(
     let Some(runs) = changed_pages(
         &metrics.db,
         listings,
-        repo,
         path,
         Listing::Runs,
         stats_git::RUN_PAGES,
@@ -754,7 +754,6 @@ fn ingest_github(
     let pulls = changed_pages(
         &metrics.db,
         listings,
-        repo,
         path,
         Listing::Pulls,
         stats_git::PR_PAGES,
@@ -784,7 +783,7 @@ fn ingest_github(
     }
     for (listing, pages) in [(Listing::Runs, &runs), (Listing::Pulls, &pulls)] {
         for (page, etag, _) in pages {
-            let key = etag_key(repo, listing, *page);
+            let key = etag_key(path, listing, *page);
             match etag {
                 Some(etag) => tx.execute(
                     "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
