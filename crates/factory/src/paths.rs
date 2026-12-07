@@ -56,6 +56,19 @@ pub fn config_dir() -> PathBuf {
         .join("factory")
 }
 
+/// The wiki of the repo named `repo`: `${XDG_DATA_HOME:-$HOME/.local/share}/factory/wiki/<repo>`,
+/// where the chief of staff keeps its notes.
+pub fn wiki_dir(repo: &str) -> PathBuf {
+    let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
+    var("XDG_DATA_HOME")
+        .map_or_else(
+            || Path::new(&var("HOME").unwrap_or_else(|| OsString::from("/"))).join(".local/share"),
+            PathBuf::from,
+        )
+        .join("factory/wiki")
+        .join(repo)
+}
+
 /// The process table the hook's kill guard reads: /proc. Only the test build (the `fake-proc`
 /// feature), run from cargo's target dir, reads `$FACTORY_PROC_DIR` instead when it is set, so
 /// nothing in an installed hook's environment can hide a CI job's process from the guard.

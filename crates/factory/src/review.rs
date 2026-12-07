@@ -16,6 +16,9 @@
 //! is skipped for this run. A pool skipped for its usage answer says so: a line on stderr, and
 //! `factory status` shows its quota unknown with the reason. A step that runs out of quota partway hands the review to the chain's next step: the
 //! same pool's next model when that is next, else the next pool, once this one is cooled down.
+//! A run that fails or times out (or leaves no report, or one with no verdict) hands it to the
+//! next pool too, without a cooldown; one with findings is the verdict and never moves on. A
+//! review Claude ran is same-vendor: its event and report say so (spec #215, ADR 0007).
 //!
 //! Every file of a review is kept in `<state>/reviews/<repo>/`, named by its label: the
 //! bundle (`.bundle.md`), the prompt (`.prompt`), the report (`.md`), the reviewer's run record
@@ -77,6 +80,9 @@ const MAX_TIMEOUT_S: u64 = 7 * 24 * 60 * 60;
 const DOC_BYTES: u64 = 12 * 1024;
 /// The reviewer skill a prompt carries when neither the caller nor the config names one.
 const DEFAULT_SKILL: &str = ".agents/skills/code-review/SKILL.md";
+/// The line a report Claude reviewed opens with: Claude's agents write the work, so its
+/// review is no second vendor's (spec #215).
+const SAME_VENDOR: &str = "> Same-vendor review: Claude reviewed this, not a second vendor.";
 
 pub struct Args {
     pub base: String,
@@ -141,6 +147,8 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
     let fallback_from = fallback_from.join(",");
     let skipped: Vec<&str> = run.skipped.iter().map(|(name, _)| name.as_str()).collect();
     let skipped = skipped.join(",");
+    let failed_pools: Vec<&str> = run.failed.iter().map(|(name, _)| name.as_str()).collect();
+    let failed_pools = failed_pools.join(",");
     let record = Record {
         repo: &run.repo,
         label: &args.label,
@@ -166,6 +174,8 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         duration_s: started.elapsed().as_secs(),
         fallback_from: &fallback_from,
         skipped: &skipped,
+        failed: &failed_pools,
+        same_vendor: chosen.is_some_and(|chosen| chosen.cli == Cli::Claude) && failed.is_none(),
         report: &run.report,
         stream: &run.stream,
         findings: &run.findings,
@@ -261,6 +271,11 @@ struct Run {
     cooled: Vec<(String, Timestamp)>,
     /// The pools passed over for this run, with why.
     skipped: Vec<(String, String)>,
+    /// The pools whose run failed or timed out, with why; the review went on to the next.
+    failed: Vec<(String, String)>,
+    /// The last of those failures, with the note that told it: the run's own when no pool is
+    /// left to take the review.
+    failure: Option<(String, Failure)>,
     /// What the run reports besides its result: a backend whose sandbox is not active.
     notes: Vec<String>,
     report: String,
@@ -332,8 +347,22 @@ fn review(
     // The daemon holds the backend's slot for as long as this session lives.
     let mut daemon = client::Session::open(paths)?;
     let codex = config::codex_params(paths)?;
-    let text = loop {
+    let (text, reading) = loop {
         let pools = candidates(&setup.backends, chain, &spent, run);
+        // A failed run ends the review when no harness after it is left: none at all, or only
+        // pools cooled earlier in the chain, which are not walked back to.
+        let only_cooled = pools.iter().all(|&index| {
+            run.cooled
+                .iter()
+                .any(|(name, _)| *name == setup.backends[index].name)
+        });
+        if only_cooled && let Some((note, failure)) = run.failure.take() {
+            // The failure's line says it: its own note goes, every other stays.
+            if let Some(at) = run.notes.iter().rposition(|said| *said == note) {
+                run.notes.remove(at);
+            }
+            return Err(failure);
+        }
         if pools.is_empty() && !run.skipped.is_empty() {
             let why: Vec<String> = run
                 .skipped
@@ -458,7 +487,11 @@ fn review(
                 run.skipped.push((backend.name.clone(), why));
                 continue;
             }
-            Err(e) => return Err(reviewer_failed(reviewer.as_ref(), &e, &files.prompt)),
+            Err(e) => {
+                let failure = reviewer_failed(reviewer.as_ref(), &e, &files.prompt);
+                failed(run, &backend.name, failure);
+                continue;
+            }
         }
         let fix_round = inputs.open.is_some();
         let prompt = review::prompt(
@@ -509,17 +542,39 @@ fn review(
                 run.skipped.push((backend.name.clone(), why));
                 continue;
             }
-            Err(e) => return Err(reviewer_failed(reviewer.as_ref(), &e, &stream)),
+            Err(e) => {
+                failed(
+                    run,
+                    &backend.name,
+                    reviewer_failed(reviewer.as_ref(), &e, &stream),
+                );
+                continue;
+            }
         }
         let text = fs::read_to_string(&files.report).unwrap_or_default();
         if text.trim().is_empty() {
-            return Err(Failure::precondition(format!(
+            let failure = Failure::precondition(format!(
                 "{} finished without a report ({}); see {}",
                 reviewer.name(),
                 files.report.display(),
                 stream.display()
-            )));
+            ));
+            failed(run, &backend.name, failure);
+            continue;
         }
+        // A report with no verdict is a failed run too; one with findings is the review's
+        // verdict, which no other harness is asked to better.
+        let reading = match Reading::of(&text) {
+            Ok(reading) => reading,
+            Err(e) => {
+                let failure = Failure::precondition(format!(
+                    "{e}: {}; read it there",
+                    files.report.display()
+                ));
+                failed(run, &backend.name, failure);
+                continue;
+            }
+        };
         let available = QuotaParams {
             backend: backend.name.clone(),
             quota: QuotaParam::Available,
@@ -527,7 +582,7 @@ fn review(
         // The review is done whether or not this lands; the next run that cools it down
         // records its quota again. The daemon keeps a cooldown another review hit meanwhile.
         let _: Result<QuotaParams, _> = daemon.call(REVIEW_QUOTA, &available);
-        break text;
+        break (text, reading);
     };
     let Some(chosen) = run.chosen.as_ref() else {
         return Err(Failure::precondition(
@@ -535,9 +590,10 @@ fn review(
         ));
     };
     let pool = chosen.pool.clone();
-    let reading = Reading::of(&text).map_err(|e| {
-        Failure::precondition(format!("{e}: {}; read it there", files.report.display()))
-    })?;
+    let same_vendor = chosen.cli == Cli::Claude;
+    if same_vendor {
+        write(&files.report, &format!("{SAME_VENDOR}\n\n{text}"))?;
+    }
     // A fix round is held to its rules: old findings marked, new ones only on the fix's lines.
     let reading = match inputs.open.as_deref() {
         Some(open) => reading.within(open, &Fix::of_diff(&inputs.diff)),
@@ -596,6 +652,11 @@ fn review(
         .iter()
         .map(|(name, why)| json!({"backend": name, "reason": why}))
         .collect();
+    let failed: Vec<Value> = run
+        .failed
+        .iter()
+        .map(|(name, why)| json!({"backend": name, "reason": why}))
+        .collect();
     let mut done = Done::new(
         reading.summary(&args.label, &run.report),
         json!({
@@ -608,6 +669,8 @@ fn review(
             "tier_source": run.tier_source,
             "cooled": cooled,
             "skipped": skipped,
+            "failed": failed,
+            "same_vendor": same_vendor,
             "verdict": reading.verdict.to_string(),
             "blocking": reading.counts.blocking,
             "advisory": reading.counts.advisory,
@@ -654,6 +717,7 @@ fn candidates(backends: &[Backend], chain: &[Step], spent: &[bool], run: &Run) -
     let skipped = |index: usize| {
         run.skipped
             .iter()
+            .chain(&run.failed)
             .any(|(name, _)| *name == backends[index].name)
     };
     let cooled = |index: usize| {
@@ -691,6 +755,16 @@ fn bounded(timeout: Option<Duration>, backends: &[Backend]) -> Result<(), Failur
         ))),
         _ => Ok(()),
     }
+}
+
+/// Records a harness's failed or timed-out run: the review goes on to the next harness, and
+/// says on stderr why this one was left; the failure is the review's own if none is left.
+fn failed(run: &mut Run, backend: &str, failure: Failure) {
+    let note = format!("{backend} failed: {}", failure.message);
+    run.notes.push(note.clone());
+    run.failed
+        .push((backend.to_owned(), failure.message.clone()));
+    run.failure = Some((note, failure));
 }
 
 /// Cools `backend` down until its `reset`, in the daemon and in the run's record.
