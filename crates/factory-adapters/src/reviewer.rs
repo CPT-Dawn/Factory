@@ -245,7 +245,10 @@ fn agy_usage_query(auth: AgyAuth) -> Result<String, String> {
                 .map_or("by a signal".to_owned(), |code| code.to_string())
         ));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    // Only the Gemini groups: nothing that reads or caches the answer sees another vendor's.
+    Ok(quota::agy_gemini_only(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
 }
 
 /// agy's model listing, `agy models`: its answer as it printed it, or why there is none.
@@ -438,11 +441,14 @@ impl Agy {
             .ok()
             .and_then(|modified| SystemTime::now().duration_since(modified).ok())
             .is_some_and(|age| age < AGY_USAGE_FRESH);
-        if fresh
-            && !ask
-            && let Ok(usage) = fs::read_to_string(&self.usage_cache)
-        {
-            return Ok((usage, true));
+        if let Ok(usage) = fs::read_to_string(&self.usage_cache) {
+            if quota::agy_gemini_only(&usage) != usage {
+                // An earlier build cached agy's whole answer, another vendor's groups with it
+                // (ADR 0007): it goes unused, and the query below replaces it.
+                let _ = fs::remove_file(&self.usage_cache);
+            } else if fresh && !ask {
+                return Ok((usage, true));
+            }
         }
         let usage = agy_usage_query(self.auth)
             .map_err(|why| ReviewerError::NoUsage(format!("its usage query {why}")))?;
@@ -456,17 +462,16 @@ impl Agy {
         Ok((usage, false))
     }
 
-    /// Whether the quota of its model's group has some left, by its usage query, and more
-    /// than the reserve this review must leave.
+    /// Whether agy's one quota group, the one the bar shows, has some left by its usage query,
+    /// whichever model this review runs, and more than the reserve this review must leave.
     fn quota_left(&self) -> Result<(), ReviewerError> {
-        let model = self.quota_model();
         let (mut usage, cached) = self.usage(false)?;
-        let mut group = quota::agy_group(&usage, &model);
+        let mut group = quota::agy_group(&usage);
         let mut said = quota::agy_usage(&usage, &group, self.hold_at);
         // A cached answer may name an empty bucket whose reset has come since: ask again.
         if cached && matches!(said, quota::AgyUsage::Empty { until } if until <= now()) {
             usage = self.usage(true)?.0;
-            group = quota::agy_group(&usage, &model);
+            group = quota::agy_group(&usage);
             said = quota::agy_usage(&usage, &group, self.hold_at);
         }
         if let Some(reserve) = self.reserve
@@ -525,6 +530,14 @@ impl Reviewer for Agy {
     }
 
     fn preflight(&self) -> Result<(), ReviewerError> {
+        // A model chosen in agy's own settings is not checked with the config: a Claude or GPT
+        // one there would run another vendor through agy, whichever way it signs in.
+        let model = self.quota_model();
+        if !agy::gemini(&model) {
+            return Err(ReviewerError::Unready(format!(
+                "its model {model:?} is not Gemini, and agy runs Gemini only (ADR 0007); choose a Gemini model in agy or name one in the config"
+            )));
+        }
         match self.auth {
             AgyAuth::Subscription => self.quota_left()?,
             AgyAuth::ApiKey => {

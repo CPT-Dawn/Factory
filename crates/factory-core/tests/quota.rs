@@ -378,7 +378,7 @@ fn agys_usage_that_names_no_buckets_for_the_group_is_unreadable() {
         ("an error", failed),
         (
             "no reset",
-            r#"{"command":{"data":{"groups":[{"name":"G","buckets":[{"remaining_fraction":0}]}]}}}"#,
+            r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[{"remaining_fraction":0}]}]}}}"#,
         ),
     ] {
         let group = if case == "no reset" {
@@ -397,72 +397,37 @@ fn agys_usage_that_names_no_buckets_for_the_group_is_unreadable() {
 }
 
 #[test]
-fn an_agy_model_draws_on_the_group_whose_model_list_names_it() {
-    let cases = [
-        ("gemini-4-neon", "Gemini Models"),
-        ("gemini-4-neon-high", "Gemini Models"),
-        ("gemini-4-argon-high", "Gemini Models"),
-        ("gemini-4-argon-low", "Gemini Models"),
-        ("gemini-4-carbon-medium", "Gemini Models"),
-        ("gemini-4-hydrogen-high", "Gemini Models"),
-        ("gemini-3.8-flash-low", "Gemini Models"),
-        ("claude-opus-5-5-high", "Claude and GPT models"),
-        ("claude-sonnet-5-5-thinking", "Claude and GPT models"),
-        ("gpt-oss-120b-medium", "Claude and GPT models"),
-        // Labels, as agy's `/model` saves them in its settings.
-        ("Gemini 4 Neon (High)", "Gemini Models"),
-        ("Gemini 4 Argon (Low)", "Gemini Models"),
-        ("Claude Opus 5.5 (Thinking)", "Claude and GPT models"),
-        ("GPT-OSS 120B (Medium)", "Claude and GPT models"),
-    ];
-    for (model, group) in cases {
-        assert_eq!(quota::agy_group(AGY_USAGE, model), group, "{model}");
-    }
-}
-
-#[test]
-fn in_the_old_answer_argon_draws_on_the_group_named_for_it() {
-    let cases = [
-        ("gemini-4-argon-high", "Gemini 4 Argon"),
-        ("Gemini 4 Argon (Low)", "Gemini 4 Argon"),
-        ("gemini-4-neon-high", "Gemini Models"),
-        ("gemini-3.8-flash-high", "Gemini Models"),
-        ("claude-opus-5-5-high", "Claude and GPT models"),
-    ];
-    for (model, group) in cases {
-        assert_eq!(quota::agy_group(AGY_USAGE_OLD, model), group, "{model}");
-    }
-}
-
-#[test]
-fn an_answer_that_lists_no_models_leaves_the_group_to_the_static_map() {
+fn agy_has_one_quota_group_and_it_is_the_one_shown() {
     let unlisted = r#"{"command": {"data": {"groups": [
-        {"name": "Gemini Models", "buckets": []},
-        {"name": "Claude and GPT models", "buckets": []}]}}}"#;
+        {"name": "Claude and GPT models", "buckets": []},
+        {"name": "Gemini Models", "buckets": []}]}}}"#;
+    let argon_alone = r#"{"command": {"data": {"groups": [
+        {"name": "Claude and GPT models", "buckets": []},
+        {"name": "Gemini 4 Argon", "buckets": []},
+        {"name": "Gemini 4 Neon", "buckets": []}]}}}"#;
     let cases = [
-        ("gemini-4-neon-high", "Gemini Models"),
-        ("gemini-4-argon-high", "Gemini Models"),
-        ("Gemini 4 Argon (High)", "Gemini Models"),
-        ("claude-opus-5-5-high", "Claude and GPT models"),
-        ("GPT-OSS 120B (Medium)", "Claude and GPT models"),
+        (AGY_USAGE, "Gemini Models"),
+        // The older answer listed Argon's quota apart: it is still `Gemini Models` that counts.
+        (AGY_USAGE_OLD, "Gemini Models"),
+        (unlisted, "Gemini Models"),
+        (argon_alone, "Gemini 4 Argon"),
+        ("not json", "Gemini Models"),
+        ("{}", "Gemini Models"),
     ];
-    for usage in [unlisted, "not json", "{}"] {
-        for (model, group) in cases {
-            assert_eq!(quota::agy_group(usage, model), group, "{model} in {usage}");
-        }
+    for (usage, group) in cases {
+        assert_eq!(quota::agy_group(usage), group, "{usage}");
     }
-}
-
-#[test]
-fn a_model_no_list_names_falls_back_to_the_static_map() {
-    assert_eq!(
-        quota::agy_group(AGY_USAGE, "gemini-5-zinc-high"),
-        "Gemini Models"
-    );
-    assert_eq!(
-        quota::agy_group(AGY_USAGE, "claude-haiku-5-low"),
-        "Claude and GPT models"
-    );
+    for usage in [AGY_USAGE, AGY_USAGE_OLD] {
+        let shown = quota::agy_groups(usage).expect("a readable answer");
+        assert_eq!(
+            shown
+                .iter()
+                .map(|group| group.name.as_str())
+                .collect::<Vec<_>>(),
+            [quota::agy_group(usage)],
+            "{usage}"
+        );
+    }
 }
 
 #[test]
@@ -485,10 +450,6 @@ fn with_no_model_configured_agy_draws_on_the_model_its_settings_chose_else_its_d
     for (settings, model) in cases {
         assert_eq!(quota::agy_chosen_model(settings), model, "{settings:?}");
     }
-    assert_eq!(
-        quota::agy_group(AGY_USAGE, quota::AGY_DEFAULT_MODEL),
-        "Gemini Models"
-    );
 }
 
 #[test]
@@ -594,27 +555,24 @@ fn agy_usage_with(id: &str, left: f64, reset: &str) -> String {
 }
 
 const EPOCH: &str = "1970-01-01T00:00:00Z";
-const CLAUDE_GPT: &str = "Claude and GPT models";
+const GEMINI: &str = "Gemini Models";
 
 #[test]
 fn an_epoch_reset_leaves_the_group_available_only_when_the_whole_quota_is_left() {
-    // agy 1.5.17 reports the untouched Claude and GPT group's windows with the epoch's reset.
-    let untouched = agy_usage_with("3p-5h", 1.0, EPOCH);
-    assert_eq!(
-        quota::agy_usage(&untouched, CLAUDE_GPT, HOLD),
-        AgyUsage::Left
-    );
+    // agy 1.5.17 reports an untouched group's windows with the epoch's reset.
+    let untouched = agy_usage_with("gemini-5h", 1.0, EPOCH);
+    assert_eq!(quota::agy_usage(&untouched, GEMINI, HOLD), AgyUsage::Left);
 
     // Any less is a reading it cannot place: never "the reset has passed, so quota is back".
     for left in [0.0, 0.4, 0.999, 0.999_999_9] {
-        let usage = agy_usage_with("3p-5h", left, EPOCH);
+        let usage = agy_usage_with("gemini-5h", left, EPOCH);
         assert!(
             matches!(
-                quota::agy_usage(&usage, CLAUDE_GPT, HOLD),
+                quota::agy_usage(&usage, GEMINI, HOLD),
                 AgyUsage::Unreadable(_)
             ),
             "{left} left with the epoch's reset: {:?}",
-            quota::agy_usage(&usage, CLAUDE_GPT, HOLD)
+            quota::agy_usage(&usage, GEMINI, HOLD)
         );
     }
 }
@@ -634,27 +592,18 @@ fn used(percent: u32, resets: &str) -> WindowState {
 }
 
 #[test]
-fn agys_usage_reads_each_quota_groups_five_hour_and_weekly_windows() {
+fn agys_usage_reads_only_the_gemini_groups_five_hour_and_weekly_windows() {
     let groups = quota::agy_groups(AGY_USAGE).expect("the real answer reads");
 
     assert_eq!(
         groups,
-        vec![
-            QuotaGroup {
-                name: "Gemini Models".to_owned(),
-                windows: vec![
-                    window(WindowKind::FiveHour, used(30, "2026-11-24T03:32:03Z")),
-                    window(WindowKind::Weekly, used(7, "2026-11-30T22:32:03Z")),
-                ],
-            },
-            QuotaGroup {
-                name: CLAUDE_GPT.to_owned(),
-                windows: vec![
-                    window(WindowKind::FiveHour, used(24, "2026-11-24T03:33:56Z")),
-                    window(WindowKind::Weekly, used(63, "2026-11-30T01:54:01Z")),
-                ],
-            },
-        ]
+        vec![QuotaGroup {
+            name: "Gemini Models".to_owned(),
+            windows: vec![
+                window(WindowKind::FiveHour, used(30, "2026-11-24T03:32:03Z")),
+                window(WindowKind::Weekly, used(7, "2026-11-30T22:32:03Z")),
+            ],
+        },]
     );
 }
 
@@ -671,25 +620,25 @@ fn a_whole_percent_is_not_lost_to_float_noise() {
 
 #[test]
 fn an_epoch_reset_is_an_unused_window_at_a_full_fraction_and_an_unknown_one_otherwise() {
-    let usage = agy_usage_with("3p-5h", 1.0, EPOCH);
+    let usage = agy_usage_with("gemini-5h", 1.0, EPOCH);
     let groups = quota::agy_groups(&usage).expect("it reads");
     assert_eq!(
-        groups[1].windows[0],
+        groups[0].windows[0],
         window(WindowKind::FiveHour, WindowState::Unused)
     );
 
     for left in [0.0, 0.4, 0.999] {
-        let usage = agy_usage_with("3p-5h", left, EPOCH);
+        let usage = agy_usage_with("gemini-5h", left, EPOCH);
         let groups = quota::agy_groups(&usage).expect("it reads");
         assert_eq!(
-            groups[1].windows[0],
+            groups[0].windows[0],
             window(WindowKind::FiveHour, WindowState::Unknown),
             "{left} left"
         );
         // The group's other window is read as it is.
         assert_eq!(
-            groups[1].windows[1],
-            window(WindowKind::Weekly, used(63, "2026-11-30T01:54:01Z"))
+            groups[0].windows[1],
+            window(WindowKind::Weekly, used(7, "2026-11-30T22:32:03Z"))
         );
     }
 }
@@ -697,7 +646,7 @@ fn an_epoch_reset_is_an_unused_window_at_a_full_fraction_and_an_unknown_one_othe
 /// An answer of one group `G` whose 5-hour bucket is `bucket`, beside a weekly one that reads.
 fn with_5h_bucket(bucket: &str) -> String {
     format!(
-        r#"{{"command":{{"data":{{"groups":[{{"name":"G","buckets":[{bucket},
+        r#"{{"command":{{"data":{{"groups":[{{"name":"Gemini G","buckets":[{bucket},
         {{"window":"weekly","remaining_fraction":0.5,"reset_time":"2026-11-30T01:54:01Z"}}]}}]}}}}}}"#
     )
 }
@@ -727,7 +676,7 @@ fn a_bucket_with_no_fraction_or_no_reset_it_can_read_is_an_unknown_window() {
         assert_eq!(
             groups,
             vec![QuotaGroup {
-                name: "G".to_owned(),
+                name: "Gemini G".to_owned(),
                 windows: vec![
                     window(WindowKind::FiveHour, WindowState::Unknown),
                     window(WindowKind::Weekly, used(50, "2026-11-30T01:54:01Z")),
@@ -740,7 +689,7 @@ fn a_bucket_with_no_fraction_or_no_reset_it_can_read_is_an_unknown_window() {
 
 #[test]
 fn an_answer_whose_every_bucket_is_garbled_is_unreadable_not_a_row_of_unknowns() {
-    let garbled = r#"{"command":{"data":{"groups":[{"name":"G","buckets":[
+    let garbled = r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[
         {"window":"5h","remaining_fraction":"most","reset_time":"2026-11-24T03:32:03Z"},
         {"window":"weekly","remaining_fraction":0.5,"reset_time":"soon"}]}]}}}"#;
     assert_eq!(
@@ -751,7 +700,7 @@ fn an_answer_whose_every_bucket_is_garbled_is_unreadable_not_a_row_of_unknowns()
 
 #[test]
 fn a_lower_fraction_at_the_epoch_is_a_reading_that_is_placed_as_unknown_not_a_garbled_answer() {
-    let epoch = r#"{"command":{"data":{"groups":[{"name":"G","buckets":[
+    let epoch = r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[
         {"window":"5h","remaining_fraction":0.4,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
     let groups = quota::agy_groups(epoch).expect("it reads");
     assert_eq!(
@@ -763,50 +712,87 @@ fn a_lower_fraction_at_the_epoch_is_a_reading_that_is_placed_as_unknown_not_a_ga
 #[test]
 fn a_group_always_has_both_windows_and_a_missing_one_is_unknown() {
     let only_5h = r#"{"command":{"data":{"groups":[
-        {"name":"A","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]},
-        {"name":"B","buckets":[]}]}}}"#;
+        {"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]}]}}}"#;
     let groups = quota::agy_groups(only_5h).expect("it reads");
     assert_eq!(
         groups,
-        vec![
-            QuotaGroup {
-                name: "A".to_owned(),
-                windows: vec![
-                    window(WindowKind::FiveHour, used(50, "2026-11-24T03:32:03Z")),
-                    window(WindowKind::Weekly, WindowState::Unknown),
-                ],
-            },
-            QuotaGroup {
-                name: "B".to_owned(),
-                windows: vec![
-                    window(WindowKind::FiveHour, WindowState::Unknown),
-                    window(WindowKind::Weekly, WindowState::Unknown),
-                ],
-            },
-        ]
+        vec![QuotaGroup {
+            name: "Gemini Models".to_owned(),
+            windows: vec![
+                window(WindowKind::FiveHour, used(50, "2026-11-24T03:32:03Z")),
+                window(WindowKind::Weekly, WindowState::Unknown),
+            ],
+        }]
     );
 }
 
 #[test]
-fn a_group_with_no_name_or_no_buckets_list_makes_the_answer_unreadable() {
+fn agys_one_quota_is_its_gemini_models_group_else_its_first_gemini_group() {
+    let names = |usage: &str| -> Vec<String> {
+        quota::agy_groups(usage)
+            .expect("it reads")
+            .into_iter()
+            .map(|group| group.name)
+            .collect()
+    };
+    // The older answer lists Argon's quota apart, after the Gemini group.
+    assert_eq!(names(AGY_USAGE_OLD), ["Gemini Models"]);
+    let unnamed = r#"{"command":{"data":{"groups":[
+        {"name":"Gemini A","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]},
+        {"name":"Gemini B","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]}]}}}"#;
+    assert_eq!(names(unnamed), ["Gemini A"]);
+}
+
+#[test]
+fn the_one_quota_group_with_no_buckets_list_makes_the_answer_unreadable() {
+    assert_eq!(
+        quota::agy_groups(r#"{"command":{"data":{"groups":[{"name":"Gemini G"}]}}}"#),
+        Err("its Gemini G quota group has no buckets".to_owned())
+    );
+    // A group with no name is no Gemini group: there is none to read.
     for usage in [
         r#"{"command":{"data":{"groups":[{"buckets":[]}]}}}"#,
-        r#"{"command":{"data":{"groups":[{"name":"G"}]}}}"#,
         r#"{"command":{"data":{"groups":["G"]}}}"#,
     ] {
         assert_eq!(
             quota::agy_groups(usage),
-            Err("a quota group of its answer has no name or buckets".to_owned()),
+            Err("its answer lists no Gemini quota group".to_owned()),
             "{usage}"
         );
     }
 }
 
 #[test]
+fn a_group_other_than_the_one_quota_is_passed_over_whatever_its_shape() {
+    let gemini = r#"{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2099-01-01T00:00:00Z"}]}"#;
+    for other in [
+        r#"{"name":"Gemini 4 Argon"}"#,
+        r#"{"name":"Gemini 4 Argon","buckets":"none"}"#,
+        r#"{"buckets":[]}"#,
+        r#""G""#,
+        r#"{"name":"Claude and GPT models"}"#,
+    ] {
+        for usage in [
+            format!(r#"{{"command":{{"data":{{"groups":[{other},{gemini}]}}}}}}"#),
+            format!(r#"{{"command":{{"data":{{"groups":[{gemini},{other}]}}}}}}"#),
+        ] {
+            let shown = quota::agy_groups(&usage).map(|groups| {
+                groups
+                    .into_iter()
+                    .map(|group| group.name)
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(shown, Ok(vec!["Gemini Models".to_owned()]), "{usage}");
+            assert_eq!(quota::agy_group(&usage), "Gemini Models", "{usage}");
+        }
+    }
+}
+
+#[test]
 fn an_epoch_reset_with_a_fraction_above_one_is_not_an_unused_window_to_routing_either() {
-    let usage = agy_usage_with("3p-5h", 1.5, EPOCH);
+    let usage = agy_usage_with("gemini-5h", 1.5, EPOCH);
     assert!(matches!(
-        quota::agy_usage(&usage, CLAUDE_GPT, HOLD),
+        quota::agy_usage(&usage, GEMINI, HOLD),
         AgyUsage::Unreadable(_)
     ));
 }
@@ -824,7 +810,7 @@ fn an_answer_with_no_quota_group_to_read_says_why_it_is_unreadable() {
         ("empty", "", "its answer is not JSON"),
         (
             "groups with no window",
-            r#"{"command":{"data":{"groups":[{"name":"G","buckets":[{"window":"monthly"}]}]}}}"#,
+            r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[{"window":"monthly"}]}]}}}"#,
             "its answer lists no 5-hour or weekly window",
         ),
     ] {
@@ -833,8 +819,46 @@ fn an_answer_with_no_quota_group_to_read_says_why_it_is_unreadable() {
 }
 
 #[test]
+fn an_answer_with_no_gemini_group_is_unreadable_for_agy_runs_gemini_only() {
+    let claude_only = r#"{"command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[
+        {"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:33:56Z"}]}]}}}"#;
+    assert_eq!(
+        quota::agy_groups(claude_only),
+        Err("its answer lists no Gemini quota group".to_owned())
+    );
+}
+
+#[test]
+fn a_garbled_claude_and_gpt_group_leaves_the_gemini_reading_whole() {
+    let usage = r#"{"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]},
+        {"name":"Claude and GPT models"},
+        {"name":"Claude and GPT models","buckets":"none"}]}}}"#;
+    let groups = quota::agy_groups(usage).expect("the Gemini group reads");
+    assert_eq!(
+        groups
+            .iter()
+            .map(|group| group.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Gemini Models"]
+    );
+}
+
+#[test]
+fn agys_answer_cut_to_gemini_keeps_no_other_group_or_line() {
+    let cut = quota::agy_gemini_only(AGY_USAGE);
+    assert!(!cut.contains("Claude"), "{cut}");
+    assert_eq!(
+        quota::agy_groups(&cut),
+        quota::agy_groups(AGY_USAGE),
+        "the Gemini reading is unchanged"
+    );
+    assert_eq!(quota::agy_gemini_only("not json"), "not json");
+}
+
+#[test]
 fn an_answer_whose_every_reset_is_out_of_range_is_unreadable_not_a_row_of_unknowns() {
-    let before_the_epoch = r#"{"command":{"data":{"groups":[{"name":"G","buckets":[
+    let before_the_epoch = r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[
         {"window":"5h","remaining_fraction":0.4,"reset_time":"1960-01-01T00:00:00Z"},
         {"window":"weekly","remaining_fraction":0.4,"reset_time":"1960-01-02T00:00:00Z"}]}]}}}"#;
     assert_eq!(
@@ -845,7 +869,7 @@ fn an_answer_whose_every_reset_is_out_of_range_is_unreadable_not_a_row_of_unknow
 
 #[test]
 fn a_fraction_just_below_one_at_the_epoch_is_no_untouched_window() {
-    let almost = r#"{"command":{"data":{"groups":[{"name":"G","buckets":[
+    let almost = r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[
         {"window":"5h","remaining_fraction":0.9999999,"reset_time":"1970-01-01T00:00:00Z"}]}]}}}"#;
     let groups = quota::agy_groups(almost).expect("it reads");
     assert_eq!(

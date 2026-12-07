@@ -170,7 +170,8 @@ fn agy_used(percent: u32, resets: &str) -> WindowState {
     }
 }
 
-/// agy's two quota groups: Gemini at 30% and 7%, Claude and GPT at 24% and 63%.
+/// Two Gemini quota groups, as agy has listed Argon's apart: Gemini at 30% and 7%, Argon at
+/// 24% and 63%.
 fn agy_read() -> Agy {
     Agy {
         groups: vec![
@@ -182,7 +183,7 @@ fn agy_read() -> Agy {
                 ],
             },
             QuotaGroup {
-                name: "Claude and GPT models".to_owned(),
+                name: "Gemini 4 Argon".to_owned(),
                 windows: vec![
                     agy_window(WindowKind::FiveHour, agy_used(24, "2026-11-23T06:30:00Z")),
                     agy_window(WindowKind::Weekly, agy_used(63, "2026-11-30T01:00:00Z")),
@@ -655,7 +656,7 @@ fn the_agy_chip_shows_the_worst_window_across_its_quota_groups() {
     assert_eq!(chip["label"], glyph::AGY.char.to_string());
     assert_eq!(
         chip["tooltip"],
-        "agy: Gemini Models 5h 30%, weekly 7%; Claude and GPT models 5h 24%, weekly 63%"
+        "agy: Gemini Models 5h 30%, weekly 7%; Gemini 4 Argon 5h 24%, weekly 63%"
     );
 
     let mut hot = agy_read();
@@ -666,7 +667,7 @@ fn the_agy_chip_shows_the_worst_window_across_its_quota_groups() {
 
 #[test]
 fn an_agy_pool_held_at_a_mark_below_ninety_is_a_critical_chip_that_says_so() {
-    // [agy] hold_at_percent = 40: the Claude and GPT pool's weekly 63% is held.
+    // [agy] hold_at_percent = 40: the Argon group's weekly 63% is held.
     let held = Snapshot {
         agy_hold_at: 40.0,
         ..with_agy(agy_read())
@@ -677,7 +678,7 @@ fn an_agy_pool_held_at_a_mark_below_ninety_is_a_critical_chip_that_says_so() {
     assert_eq!(chip["tone"], "critical", "{chip}");
     assert_eq!(
         chip["tooltip"],
-        "agy: Gemini Models 5h 30%, weekly 7%; Claude and GPT models 5h 24%, weekly 63% \
+        "agy: Gemini Models 5h 30%, weekly 7%; Gemini 4 Argon 5h 24%, weekly 63% \
          · held from 40%"
     );
 
@@ -806,7 +807,7 @@ fn the_agy_card_has_a_block_per_quota_group_with_a_meter_per_window() {
              "until": "2026-11-23T07:00:00.000Z"},
             {"kind": "meter", "label": "weekly", "value": 0.07, "text": "7%", "tone": "ok",
              "until": "2026-11-30T02:00:00.000Z"},
-            {"kind": "text", "label": "Claude and GPT models", "text": "5h 24% · weekly 63%", "tone": "muted"},
+            {"kind": "text", "label": "Gemini 4 Argon", "text": "5h 24% · weekly 63%", "tone": "muted"},
             {"kind": "meter", "label": "5h", "value": 0.24, "text": "24%", "tone": "ok",
              "until": "2026-11-23T06:30:00.000Z"},
             {"kind": "meter", "label": "weekly", "value": 0.63, "text": "63%", "tone": "ok",
