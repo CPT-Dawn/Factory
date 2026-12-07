@@ -160,24 +160,46 @@ pub fn running(project_id: &str) -> bool {
     Docker.running(&format!("supabase_db_{project_id}"))
 }
 
-/// The most memory the running containers of the stack `project_id` have held, in MB: the sum
-/// of each one's cgroup `memory.peak` (#226), at or above the peak of them together. None
-/// unless every container's can be read: docker lists none, or puts a cgroup where none is
-/// looked for, and a part of the stack would pass for all of it.
-pub fn peak_mb(project_id: &str) -> Option<u64> {
+/// What the running containers of a stack hold, in MB, each the sum over its containers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackMemory {
+    /// The most they have held: the sum of each one's cgroup `memory.peak` (#226), at or above
+    /// the peak of them together.
+    pub peak_mb: u64,
+    /// What they hold now: the sum of each one's `memory.current`; none unless every one's
+    /// can be read.
+    pub current_mb: Option<u64>,
+}
+
+/// What the running containers of the stack `project_id` hold. None unless every container's
+/// cgroup can be read: docker lists none, or puts a cgroup where none is looked for, and a part
+/// of the stack would pass for all of it.
+pub fn memory(project_id: &str) -> Option<StackMemory> {
     let root = factory_adapters::scope::cgroup_root();
     let ids = Docker.running_ids(project_id);
     if ids.is_empty() {
         return None;
     }
-    ids.iter()
-        .map(|id| {
-            container_cgroups(id)
-                .iter()
-                .find_map(|dir| fs::read_to_string(root.join(dir).join("memory.peak")).ok())
-                .and_then(|text| factory_core::lead::peak_mb(&text))
-        })
-        .try_fold(0u64, |sum, peak| Some(sum.saturating_add(peak?)))
+    let read = |id: &str, file: &str| {
+        container_cgroups(id)
+            .iter()
+            .find_map(|dir| fs::read_to_string(root.join(dir).join(file)).ok())
+            .and_then(|text| factory_core::lead::peak_mb(&text))
+    };
+    let sum = |file: &str| {
+        ids.iter()
+            .map(|id| read(id, file))
+            .try_fold(0u64, |sum, mb| Some(sum.saturating_add(mb?)))
+    };
+    Some(StackMemory {
+        peak_mb: sum("memory.peak")?,
+        current_mb: sum("memory.current"),
+    })
+}
+
+/// Whether docker answers at all: its daemon, not a container.
+pub fn docker_answers() -> bool {
+    Docker.answers()
 }
 
 /// Sets the stack's containers to restart never: docker's `unless-stopped` would bring a stack

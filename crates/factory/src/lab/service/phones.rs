@@ -49,13 +49,6 @@ pub(super) struct Hidden {
     pub error: Option<String>,
 }
 
-/// What the bar is told of the phones with USB debugging off: [`Hidden`] as of a call.
-pub(super) struct HiddenNow {
-    pub at: i64,
-    pub phones: Vec<HiddenPhone>,
-    pub error: Option<String>,
-}
-
 /// What the watcher thread is asked to do.
 pub enum Job {
     /// adb's stream showed this list, and which attachment of each device it shows
@@ -103,23 +96,24 @@ impl Lab {
         }
     }
 
-    /// The phones adb doesn't list that the USB bus shows (#73), as the watcher last found them,
-    /// and when; those `listed`, the list the caller shows beside them, are left out, so that
-    /// no phone is said to be missing from a list that has it. Reads what is kept: it spawns
-    /// nothing and reads no sysfs.
-    pub(super) fn hidden_phones(&self, listed: &[Attached]) -> HiddenNow {
-        let hidden = lock_ignoring_poison(&self.hidden);
-        let phones = hidden
+    /// The phones adb doesn't list that the USB bus shows (#73), as the watcher last found them;
+    /// those `listed`, the list the caller shows beside them, are left out, so that no phone is
+    /// said to be missing from a list that has it. Reads what is kept: it spawns nothing and
+    /// reads no sysfs.
+    pub(super) fn hidden_phones(&self, listed: &[Attached]) -> Vec<HiddenPhone> {
+        lock_ignoring_poison(&self.hidden)
             .phones
             .iter()
             .filter(|h| !listed.iter().any(|a| a.serial == h.serial))
             .cloned()
-            .collect();
-        HiddenNow {
-            at: hidden.at,
-            phones,
-            error: hidden.error.clone(),
-        }
+            .collect()
+    }
+
+    /// While the USB bus can't be read, when the watcher last read it: the phones said hidden
+    /// are the ones found then. None while it reads.
+    pub(super) fn usb_unread_since(&self) -> Option<i64> {
+        let hidden = lock_ignoring_poison(&self.hidden);
+        hidden.error.as_ref().map(|_| hidden.at)
     }
 
     /// Tells the watcher what adb's stream showed; called before the list is told to anyone

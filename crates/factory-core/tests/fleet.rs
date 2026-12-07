@@ -1,8 +1,9 @@
-//! The watched CI as the bar and the status screen show it: the chip's mark, the card's rows,
-//! how a failed read shows, and the rules that sort runners, jobs and pull requests.
+//! The watched CI as the cockpit feed and the status screen show it: the CI section's rows and
+//! chip, the runners and GitHub in Systems, how a failed read shows, and the rules that sort
+//! runners, jobs and pull requests.
 
-use factory_core::bar::{self, Snapshot};
 use factory_core::ci::{CheckRun, WorkflowRun};
+use factory_core::cockpit::{self, Snapshot};
 use factory_core::fleet::{
     Ci, Job, Main, Mark, Pull, PullState, RepoCi, Runner, RunnerState, github_repo,
     is_factory_branch, is_repo,
@@ -106,15 +107,30 @@ fn snapshot(ci: Ci) -> Snapshot {
         codex: Default::default(),
         agy: Default::default(),
         agy_hold_at: factory_core::quota::AGY_HOLD_AT_PERCENT,
-        waits: Vec::new(),
         leads: no_leads(),
         ci,
+        vps_runners: Vec::new(),
         lab: Default::default(),
+        host: Default::default(),
     }
 }
 
 fn feed(ci: Ci) -> Value {
-    serde_json::to_value(bar::feed(&snapshot(ci))).unwrap_or(Value::Null)
+    serde_json::to_value(cockpit::feed(&snapshot(ci))).unwrap_or(Value::Null)
+}
+
+/// The rows of section `id`.
+fn rows(feed: &Value, id: &str) -> Value {
+    find(feed, "sections", id)["rows"].clone()
+}
+
+/// The Systems row labelled `label`.
+fn system(feed: &Value, label: &str) -> Value {
+    rows(feed, "systems")
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["label"] == label))
+        .cloned()
+        .unwrap_or(Value::Null)
 }
 
 fn find<'a>(feed: &'a Value, list: &str, id: &str) -> &'a Value {
@@ -183,90 +199,95 @@ fn only_factory_branches_and_owner_name_repos_count() {
 }
 
 #[test]
-fn the_card_counts_busy_runners_against_the_expected_ones_and_the_queue_by_its_oldest_wait() {
-    let mut repo = shop();
-    repo.jobs = vec![
-        job(70, "queued", minutes_ago(12)),
-        job(71, "queued", minutes_ago(3)),
-        job(72, "in_progress", minutes_ago(20)),
+fn each_watched_repo_is_one_row_main_green_red_or_unknown() {
+    let repos = vec![
+        RepoCi {
+            repo: "acme/web".to_owned(),
+            ..shop_main(PullState::Passing)
+        },
+        shop_main(PullState::Failing),
+        RepoCi {
+            repo: "acme/api".to_owned(),
+            ..shop_main(PullState::Pending)
+        },
+        RepoCi {
+            repo: "acme/docs".to_owned(),
+            ..shop()
+        },
     ];
-    repo.pulls = vec![pull(12, PullState::Pending)];
-    let feed = feed(ci(repo));
+    let feed = feed(Ci {
+        repos,
+        ..ci(shop())
+    });
 
-    let card = find(&feed, "sections", "ci");
     assert_eq!(
-        card["rows"],
+        rows(&feed, "ci"),
         json!([
-            {"kind": "meter", "label": "runners", "value": 0.5,
-             "text": "2/4 busy, 1 offline, 1 missing", "tone": "warn"},
-            {"kind": "text", "label": "queue", "text": "2 queued, oldest 12m", "tone": "busy"},
-            {"kind": "text", "label": "shop#12", "text": "pending", "tone": "busy",
-             "url": "https://github.com/acme/shop/pull/12"},
+            {"kind": "text", "label": "acme/web", "text": "green", "tone": "ok"},
+            {"kind": "text", "label": "acme/shop", "text": "red", "tone": "critical"},
+            {"kind": "text", "label": "acme/api", "text": "unknown", "tone": "busy"},
+            {"kind": "text", "label": "acme/docs", "text": "unknown", "tone": "muted"},
         ]),
-        "{card}"
+        "{feed}"
     );
-    assert_eq!(card["stale_since"], Value::Null);
     let chip = find(&feed, "glance", "ci");
     assert_eq!(
         (&chip["text"], &chip["tone"]),
-        (&json!("busy"), &json!("busy"))
+        (&json!("1 red"), &json!("critical"))
     );
+    assert_eq!(chip["label"], cockpit::glyph::CI.to_string());
 }
 
 #[test]
-fn the_chip_is_a_cross_while_any_factory_pr_fails_and_a_tick_once_all_pass() {
-    let mut failing = shop();
-    failing.pulls = vec![pull(12, PullState::Passing), pull(13, PullState::Failing)];
-    let chip = find(&feed(ci(failing.clone())), "glance", "ci").clone();
-    assert_eq!(chip["text"], "✗");
-    assert_eq!(chip["tone"], "critical");
-    assert_eq!(chip["label"], bar::glyph::CI_FAILING.char.to_string());
-    assert_eq!(ci(failing).mark(), Mark::Failing);
-
-    let mut passing = shop();
-    passing.pulls = vec![pull(12, PullState::Passing)];
-    let snapshot = snapshot(ci(passing));
-    let chip = find(
-        &serde_json::to_value(bar::feed(&snapshot)).unwrap_or(Value::Null),
-        "glance",
-        "ci",
-    )
-    .clone();
-    assert_eq!((&chip["text"], &chip["tone"]), (&json!("✓"), &json!("ok")));
-    assert_eq!(
-        bar::line(&snapshot),
-        "claude ?/? · codex ?/? · agy ?/? · 0 leads · lab 0/0 · CI ✓"
+fn the_chip_is_all_green_once_every_main_is() {
+    let snapshot = snapshot(ci(shop_main(PullState::Passing)));
+    let feed = cockpit::feed(&snapshot);
+    let chip = feed.glance.iter().find(|chip| chip.id == "ci");
+    assert_eq!(chip.map(|chip| chip.text.as_str()), Some("all green"));
+    assert!(
+        cockpit::line(&feed).ends_with(" · ci all green"),
+        "{feed:?}"
     );
+    // A pull request failing is the pull request's, not main's.
+    let mut failing = shop_main(PullState::Passing);
+    failing.pulls = vec![pull(13, PullState::Failing)];
+    assert_eq!(find(&feed_of(failing), "glance", "ci")["text"], "all green");
+}
+
+fn feed_of(repo: RepoCi) -> Value {
+    feed(ci(repo))
 }
 
 #[test]
-fn without_watched_repos_the_bar_has_no_ci_chip_card_or_line_mark() {
+fn without_watched_repos_the_ci_section_is_empty_and_has_no_chip() {
     let snapshot = snapshot(Ci::default());
-    let feed = bar::feed(&snapshot);
+    let feed = cockpit::feed(&snapshot);
     assert!(feed.glance.iter().all(|chip| chip.id != "ci"));
-    assert!(feed.sections.iter().all(|section| section.id != "ci"));
-    assert_eq!(
-        bar::line(&snapshot),
-        "claude ?/? · codex ?/? · agy ?/? · 0 leads · lab 0/0"
-    );
+    let ci = feed.sections.iter().find(|section| section.id == "ci");
+    assert_eq!(ci.map(|ci| ci.rows.len()), Some(0));
+    assert!(!cockpit::line(&feed).contains(" ci "), "{feed:?}");
 }
 
 #[test]
-fn a_failed_read_keeps_the_numbers_stale_since_the_last_good_answer() {
-    let mut repo = shop();
+fn a_failed_read_keeps_the_rows_stale_since_the_last_good_answer_and_github_unreachable() {
+    let mut repo = shop_main(PullState::Passing);
     repo.error = Some("gh: API rate limit exceeded (HTTP 403)".to_owned());
     let feed = feed(ci(repo));
     let card = find(&feed, "sections", "ci");
+    assert_eq!(card["error"], "github unreachable");
     assert_eq!(
         card["stale_since"],
         Timestamp::from_unix_millis(minutes_ago(1)).to_string()
     );
-    assert_eq!(card["error"], Value::Null, "the numbers still stand");
-    assert_eq!(card["rows"][0]["text"], "2/4 busy, 1 offline, 1 missing");
+    assert_eq!(card["rows"][0]["text"], "unknown");
+    assert_eq!(
+        system(&feed, "github"),
+        json!({"kind": "text", "label": "github", "text": "down", "tone": "critical"})
+    );
 }
 
 #[test]
-fn a_repo_that_never_answered_shows_why_rather_than_no_runners() {
+fn a_repo_that_never_answered_has_no_rows_to_be_stale() {
     let repo = RepoCi {
         repo: "acme/shop".to_owned(),
         error: Some("gh: Bad credentials (HTTP 401)".to_owned()),
@@ -274,9 +295,77 @@ fn a_repo_that_never_answered_shows_why_rather_than_no_runners() {
     };
     let feed = feed(ci(repo));
     let card = find(&feed, "sections", "ci");
-    assert_eq!(card["error"], "acme/shop: gh: Bad credentials (HTTP 401)");
+    assert_eq!(card["error"], "github unreachable");
     assert_eq!(card["rows"], json!([]));
-    assert_eq!(find(&feed, "glance", "ci")["text"], "?");
+    assert!(card.get("stale_since").is_none(), "{card}");
+    assert_eq!(find(&feed, "glance", "ci")["text"], "unknown");
+}
+
+#[test]
+fn a_config_the_watcher_cannot_read_is_a_read_failed() {
+    let feed = feed(Ci {
+        error: Some("config.toml: bad".to_owned()),
+        ..Ci::default()
+    });
+    assert_eq!(find(&feed, "sections", "ci")["error"], "read failed");
+}
+
+#[test]
+fn runners_online_on_a_host_have_no_row_and_none_online_is_down() {
+    // Two of three online: the PC's runners are up.
+    let up = feed(ci(shop()));
+    assert!(system(&up, "pc runners").is_null(), "{up}");
+    assert!(
+        system(&up, "vps runners").is_null(),
+        "none expected there: {up}"
+    );
+    assert!(system(&up, "github").is_null(), "{up}");
+
+    let mut offline = shop();
+    offline.runners = vec![runner(1, RunnerState::Offline)];
+    let down = feed(ci(offline));
+    assert_eq!(system(&down, "pc runners")["text"], "down", "{down}");
+    assert_eq!(find(&down, "glance", "systems")["text"], "1 down", "{down}");
+
+    // Before GitHub has answered, they are unknown, and the chip says so by its tone.
+    let unread = feed(ci(RepoCi {
+        repo: "acme/shop".to_owned(),
+        ..RepoCi::default()
+    }));
+    assert_eq!(system(&unread, "pc runners")["text"], "unknown", "{unread}");
+    assert_eq!(system(&unread, "github")["text"], "unknown", "{unread}");
+    let chip = find(&unread, "glance", "systems");
+    assert_eq!(
+        (&chip["text"], &chip["tone"]),
+        (&json!("all up"), &json!("muted"))
+    );
+}
+
+#[test]
+fn the_vps_runners_are_told_from_the_pcs_by_their_name_prefix() {
+    let mut repo = shop();
+    repo.runners = vec![
+        runner(1, RunnerState::Busy),
+        Runner {
+            id: 9,
+            name: "ci-v1-20261123".to_owned(),
+            state: RunnerState::Offline,
+        },
+    ];
+    let mut snapshot = snapshot(ci(repo));
+    snapshot.vps_runners = vec!["ci-v".to_owned()];
+    let feed = serde_json::to_value(cockpit::feed(&snapshot)).unwrap_or(Value::Null);
+
+    assert!(system(&feed, "pc runners").is_null(), "{feed}");
+    assert_eq!(
+        system(&feed, "vps runners"),
+        json!({"kind": "text", "label": "vps runners", "text": "down", "tone": "critical"})
+    );
+
+    // A VPS that lists no runner at all is down too, once one is expected there.
+    snapshot.ci = ci(shop());
+    let feed = serde_json::to_value(cockpit::feed(&snapshot)).unwrap_or(Value::Null);
+    assert_eq!(system(&feed, "vps runners")["text"], "down", "{feed}");
 }
 
 #[test]
@@ -350,46 +439,24 @@ fn shop_main(state: PullState) -> RepoCi {
 }
 
 #[test]
-fn a_red_main_is_loud_on_the_chip_the_card_the_line_and_the_status_screen() {
+fn a_red_main_is_loud_on_the_chip_the_row_the_line_and_the_status_screen() {
     let mut repo = shop_main(PullState::Failing);
     repo.pulls = vec![pull(12, PullState::Passing)];
     let snapshot = snapshot(ci(repo.clone()));
-    let feed = serde_json::to_value(bar::feed(&snapshot)).unwrap_or(Value::Null);
+    let built = cockpit::feed(&snapshot);
+    let feed = serde_json::to_value(&built).unwrap_or(Value::Null);
 
     let chip = find(&feed, "glance", "ci");
     assert_eq!(
         (&chip["text"], &chip["tone"]),
-        (&json!("main ✗"), &json!("critical"))
+        (&json!("1 red"), &json!("critical"))
     );
     assert_eq!(ci(repo.clone()).mark(), Mark::MainFailing);
-    assert!(
-        chip["tooltip"]
-            .as_str()
-            .unwrap_or("")
-            .starts_with("CI: main red shop@42fdcd8 · PRs 1 passing"),
-        "a red main leads: {chip}"
-    );
-    let card = find(&feed, "sections", "ci");
-    let row = card["rows"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["label"] == "shop main"))
-        .cloned()
-        .unwrap_or(Value::Null);
     assert_eq!(
-        row,
-        json!({
-            "kind": "text",
-            "label": "shop main",
-            "text": "red 42fdcd8",
-            "tone": "critical",
-            "url": "https://github.com/acme/shop/commit/42fdcd84aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d",
-        }),
-        "{card}"
+        rows(&feed, "ci"),
+        json!([{"kind": "text", "label": "acme/shop", "text": "red", "tone": "critical"}])
     );
-    assert_eq!(
-        bar::line(&snapshot),
-        "claude ?/? · codex ?/? · agy ?/? · 0 leads · lab 0/0 · CI main ✗"
-    );
+    assert!(cockpit::line(&built).ends_with(" · ci 1 red"), "{feed}");
 }
 
 #[test]

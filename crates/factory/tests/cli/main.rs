@@ -9,11 +9,11 @@ mod adb_stream;
 mod agy;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
-mod bar;
+mod cockpit;
 // cfg(test) for the same reason as support: its helpers unwrap.
-#[cfg(test)]
-mod bar_lab;
 mod ci;
+#[cfg(test)]
+mod cockpit_lab;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod cockpit_contract;

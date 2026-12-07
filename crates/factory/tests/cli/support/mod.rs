@@ -102,6 +102,8 @@ impl Sandbox {
         // A host with 64 GB available, so a lead is admitted unless a test says otherwise: the
         // machine's own memory is never read.
         sandbox.mem_available_mb(64 * 1024);
+        // An idle CPU: the machine's own load is never read.
+        sandbox.load_average(0.0);
         // An empty USB bus, as a machine with nothing plugged in shows it.
         fs::create_dir_all(sandbox.path("sysfs/bus/usb/devices")).expect("create the USB bus");
         fs::DirBuilder::new()
@@ -130,6 +132,14 @@ impl Sandbox {
         )
         .expect("write the meminfo");
         fs::rename(&fresh, self.path("meminfo")).expect("put the meminfo in place");
+    }
+
+    /// Gives the sandbox's host a 1-minute load average of `load`, in the loadavg
+    /// `FACTORY_LOADAVG` names.
+    pub fn load_average(&self, load: f64) {
+        let fresh = self.path("loadavg.new");
+        fs::write(&fresh, format!("{load:.2} 0.00 0.00 1/100 1\n")).expect("write the loadavg");
+        fs::rename(&fresh, self.path("loadavg")).expect("put the loadavg in place");
     }
 
     /// A path inside the sandbox.
@@ -218,6 +228,8 @@ impl Sandbox {
             .env("FACTORY_SYSFS_ROOT", self.path("sysfs"))
             // The host's memory as the sandbox's meminfo says it, read by the test build only.
             .env("FACTORY_MEMINFO", self.path("meminfo"))
+            // The CPU load as the sandbox's loadavg says it, read by the test build only.
+            .env("FACTORY_LOADAVG", self.path("loadavg"))
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.dir.path())
             .stdin(Stdio::null());

@@ -154,6 +154,12 @@ pub struct Lab {
     /// The most memory each running stack's containers were seen to hold, in MB, by project
     /// and slot: what lands in its `stack-end` when the sweep sees it stop.
     stack_peaks: Mutex<BTreeMap<(String, u32), u64>>,
+    /// What the running stacks' containers held at the stack sweep's last look, in MB; none
+    /// before its first.
+    stacks_mb: Mutex<Option<u64>>,
+    /// Whether docker answered the stack sweep's last look; none while it had no slot to look
+    /// at.
+    docker: Mutex<Option<bool>>,
 }
 
 /// What the watched CI books now, in MB: the bookings of its jobs queued or running; none
@@ -216,7 +222,7 @@ fn lock_ignoring_poison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-mod bar;
+mod cockpit;
 mod overview;
 mod room;
 
@@ -278,6 +284,8 @@ impl Lab {
             needs,
             admission: OnceLock::new(),
             stack_peaks: Mutex::new(BTreeMap::new()),
+            stacks_mb: Mutex::new(None),
+            docker: Mutex::new(None),
         })
     }
 
@@ -1075,7 +1083,7 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
                 idle_since: e.idle_since,
             })
             .collect();
-        let hidden = lab.hidden_phones(seen).phones;
+        let hidden = lab.hidden_phones(seen);
         let usb_off = Readiness::UsbDebuggingOff.word();
         let mut devices: Vec<DeviceLine> = device_rows(seen, &held, &emulators, now)
             .into_iter()

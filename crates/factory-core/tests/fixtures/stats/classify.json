@@ -214,14 +214,14 @@
   {
    "text": "Exit code 124",
    "input": {
-    "command": "timeout 20 zenith-bar 2>&1 | head"
+    "command": "timeout 20 status-bar 2>&1 | head"
    },
    "stopped": false,
    "cls": "own-timeout",
    "kind": "noise"
   },
   {
-   "text": "Exit code 124\n[INFO zenith_bar] adding bar",
+   "text": "Exit code 124\n[INFO status_bar] adding bar",
    "input": {
     "command": "cd /x && timeout -k 5 30s cargo run"
    },

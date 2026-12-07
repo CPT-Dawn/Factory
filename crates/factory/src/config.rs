@@ -52,6 +52,7 @@
 //! repos = ["owner/name"]   # on github.com, left unwatched; the rest are read once when found, then
 //!                          # every 60s while something needs watching
 //! expected = 7             # self-hosted runners the owner runs across the watched repos
+//! vps_runners = ["ci-v"]   # name prefixes of the self-hosted runners on the VPS, for the cockpit
 //!
 //! [monitor]
 //! ask = 300000             # context at which an idle lead is asked to stop, then compacted
@@ -412,6 +413,10 @@ struct CiSection {
     #[serde(default)]
     repos: Vec<String>,
     expected: Option<u32>,
+    /// The name prefixes of the self-hosted runners on the VPS; the cockpit feed counts every
+    /// other self-hosted runner as the PC's.
+    #[serde(default)]
+    vps_runners: Vec<String>,
     /// The kvm runners' host floor, which room no longer keeps (#226): a kvm job counts once, in
     /// the CI booking. Still read, and ignored, so a config that names it keeps working.
     #[serde(default, rename = "kvm_floor_mb")]
@@ -713,6 +718,12 @@ pub fn claude_hold_at(paths: &Paths) -> Result<f64, Failure> {
 }
 
 /// The config's mark for holding a quota group of agy's: `[agy] hold_at_percent`.
+/// `[ci] vps_runners`: the name prefixes of the self-hosted runners on the VPS.
+pub fn vps_runners(paths: &Paths) -> Result<Vec<String>, Failure> {
+    let (_, file) = load_config(paths)?;
+    Ok(file.ci.vps_runners)
+}
+
 pub fn agy_hold_at(paths: &Paths) -> Result<f64, Failure> {
     let (path, file) = load_config(paths)?;
     hold_at(

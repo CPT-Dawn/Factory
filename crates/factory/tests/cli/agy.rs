@@ -1487,25 +1487,37 @@ fn start(sandbox: &Sandbox) {
 }
 
 fn bar_json(sandbox: &Sandbox) -> Value {
-    let out = sandbox.factory(&["bar", "--json"]);
-    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-    serde_json::from_str(&out.stdout).unwrap_or(Value::Null)
+    crate::cockpit::feed(sandbox)
 }
 
+/// The cockpit's agy meters, as label and text.
+fn agy_meters(feed: &Value) -> Vec<(String, String)> {
+    crate::cockpit::rows(feed, "harnesses")
+        .into_iter()
+        .filter(|(label, _)| label.starts_with("agy "))
+        .collect()
+}
+
+/// agy's worst window as the cockpit's Harnesses section shows it: its share and tone, or `?`
+/// and muted while no window of agy's has a share.
 fn agy_chip(feed: &Value) -> Value {
-    feed["glance"]
+    crate::cockpit::section(feed, "harnesses")["rows"]
         .as_array()
-        .and_then(|chips| chips.iter().find(|chip| chip["id"] == "agy"))
-        .cloned()
-        .unwrap_or(Value::Null)
-}
-
-fn agy_card(feed: &Value) -> Value {
-    feed["sections"]
-        .as_array()
-        .and_then(|cards| cards.iter().find(|card| card["id"] == "agy"))
-        .cloned()
-        .unwrap_or(Value::Null)
+        .into_iter()
+        .flatten()
+        .filter(|row| row["label"].as_str().is_some_and(|l| l.starts_with("agy ")))
+        .max_by_key(|row| {
+            (
+                row["tone"] == "critical",
+                row["text"]
+                    .as_str()
+                    .and_then(|t| t.trim_end_matches('%').parse::<u32>().ok()),
+            )
+        })
+        .map_or_else(
+            || json!({"text": "?", "tone": "muted"}),
+            |row| json!({"text": row["text"], "tone": row["tone"]}),
+        )
 }
 
 #[test]
@@ -1617,7 +1629,7 @@ fn an_earlier_builds_claude_and_gpt_history_is_dropped() {
 }
 
 #[test]
-fn the_bar_shows_the_worst_window_and_a_block_per_quota_group() {
+fn the_cockpit_shows_agys_one_quota_as_a_meter_per_window() {
     let sandbox = Sandbox::new();
     sandbox.fake("agy", &agy_says(&two_groups()));
     start(&sandbox);
@@ -1630,30 +1642,20 @@ fn the_bar_shows_the_worst_window_and_a_block_per_quota_group() {
         (&json!("30%"), &json!("ok")),
         "{feed}"
     );
-    let rows = agy_card(&feed)["rows"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let meters: Vec<(&str, &str)> = rows
-        .iter()
-        .filter(|row| row["kind"] == "meter")
-        .map(|row| {
-            (
-                row["label"].as_str().unwrap_or(""),
-                row["text"].as_str().unwrap_or(""),
-            )
-        })
-        .collect();
-    assert_eq!(meters, [("5h", "30%"), ("weekly", "7%")]);
-    let groups: Vec<&str> = rows
-        .iter()
-        .filter(|row| row["kind"] == "text")
-        .map(|row| row["label"].as_str().unwrap_or(""))
-        .collect();
-    assert_eq!(groups, ["Gemini Models"]);
     assert_eq!(
-        sandbox.factory(&["bar"]).stdout,
-        "claude ?/? · codex ?/? · agy 30/7 · ? leads · lab 0/0\n"
+        agy_meters(&feed),
+        [
+            ("agy 5h".to_owned(), "30%".to_owned()),
+            ("agy weekly".to_owned(), "7%".to_owned())
+        ],
+        "{feed}"
+    );
+    assert!(
+        sandbox
+            .factory(&["cockpit"])
+            .stdout
+            .contains(" · harnesses 30% · "),
+        "the one quota's worst window"
     );
 }
 
@@ -1669,11 +1671,14 @@ fn assert_unreadable(sandbox: &Sandbox, why: &str) {
         (&json!("?"), &json!("muted")),
         "{feed}"
     );
-    assert_eq!(agy_card(&feed)["error"], said, "{feed}");
-    assert!(!agy_card(&feed).to_string().contains('%'), "{feed}");
     assert_eq!(
-        sandbox.factory(&["bar"]).stdout,
-        "claude ?/? · codex ?/? · agy unreadable · ? leads · lab 0/0\n"
+        agy_meters(&feed),
+        [],
+        "no share stands in for a reading: {feed}"
+    );
+    assert!(
+        !sandbox.factory(&["cockpit"]).stdout.contains("harnesses"),
+        "no harness has a share"
     );
 
     let status = sandbox.factory(&["status"]);
@@ -1805,7 +1810,7 @@ fn a_slow_usage_query_is_asked_once_and_holds_no_bar_up() {
 }
 
 #[test]
-fn a_pool_held_at_the_configs_mark_is_a_critical_bar_chip() {
+fn a_pool_held_at_the_configs_mark_is_a_critical_meter() {
     let sandbox = Sandbox::new();
     sandbox.fake("agy", &agy_says(&two_groups()));
     configure(&sandbox, "[agy]\nhold_at_percent = 25\n");
@@ -1818,12 +1823,6 @@ fn a_pool_held_at_the_configs_mark_is_a_critical_bar_chip() {
     );
     let chip = agy_chip(&bar_json(&sandbox));
     assert_eq!(chip["tone"], "critical", "{chip}");
-    assert!(
-        chip["tooltip"]
-            .as_str()
-            .is_some_and(|tip| tip.ends_with(" · held from 25%")),
-        "{chip}"
-    );
 }
 
 #[test]
@@ -2074,7 +2073,7 @@ fn without(missing: &str) -> Sandbox {
 }
 
 #[test]
-fn a_daemon_without_xdg_dbus_proxy_says_agy_reviews_are_skipped_in_log_status_and_bar() {
+fn a_daemon_without_xdg_dbus_proxy_says_agy_reviews_are_skipped_in_log_and_status() {
     let sandbox = without("xdg-dbus-proxy");
 
     let status = sandbox.factory(&["status"]);
@@ -2090,15 +2089,6 @@ fn a_daemon_without_xdg_dbus_proxy_says_agy_reviews_are_skipped_in_log_status_an
         1,
         "said once, at start"
     );
-    let bar = sandbox.factory(&["bar", "--json"]);
-    let feed: Value = serde_json::from_str(&bar.stdout).expect("the bar feed is JSON");
-    let chip = feed["glance"]
-        .as_array()
-        .and_then(|chips| chips.iter().find(|chip| chip["id"] == "agy"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    assert_eq!(chip["tone"], "critical", "{chip}");
-    assert_eq!(chip["tooltip"], why, "{chip}");
 }
 
 #[test]

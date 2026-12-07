@@ -185,25 +185,22 @@ fn reads_again_after(github: &FakeGitHub, sandbox: &Sandbox, secs: u64, count: u
     );
 }
 
+/// The cockpit feed's CI chip and section, the feed checked against the pinned schema.
 fn bar_ci(sandbox: &Sandbox) -> (Value, Value) {
-    let out = sandbox.factory(&["bar", "--json"]);
-    assert_eq!(out.code, 0, "{out:?}");
-    let feed: Value = serde_json::from_str(&out.stdout).unwrap();
-    let chip = feed["glance"]
+    let feed = crate::cockpit::feed(sandbox);
+    (
+        crate::cockpit::chip(&feed, "ci").clone(),
+        crate::cockpit::section(&feed, "ci").clone(),
+    )
+}
+
+/// The cockpit's CI row of CPT-Dawn/shop: `green`, `red` or `unknown`.
+fn shop_row(card: &Value) -> Value {
+    card["rows"]
         .as_array()
-        .unwrap()
-        .iter()
-        .find(|chip| chip["id"] == "ci")
+        .and_then(|rows| rows.iter().find(|row| row["label"] == "CPT-Dawn/shop"))
         .cloned()
-        .unwrap_or(Value::Null);
-    let card = feed["sections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|section| section["id"] == "ci")
-        .cloned()
-        .unwrap_or(Value::Null);
-    (chip, card)
+        .unwrap_or(Value::Null)
 }
 
 #[test]
@@ -220,7 +217,7 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
         "{first}"
     );
     let (_, card) = bar_ci(&sandbox);
-    assert_eq!(card["rows"][0]["text"], "0/2 busy", "{card}");
+    assert_eq!(card["rows"][0]["label"], "CPT-Dawn/shop", "{card}");
     let at_start = github.watcher_reads(&sandbox);
     assert!(!at_start.is_empty());
     assert!(
@@ -550,17 +547,6 @@ fn each_jobs_queued_started_and_finished_times_are_stored() {
         }]),
         "{shop}"
     );
-    let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "busy", "{chip}");
-    let row = &card["rows"][1];
-    assert_eq!(row["label"], "queue", "{card}");
-    assert!(
-        row["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("1 queued, oldest "),
-        "{card}"
-    );
 
     github.workflow_runs("queued", &[]);
     github.workflow_runs("in_progress", &[7]);
@@ -701,7 +687,7 @@ fn a_run_past_the_first_page_of_runs_updated_since_the_last_read_keeps_its_jobs_
 }
 
 #[test]
-fn the_card_counts_busy_runners_against_the_expected_and_links_each_factory_pr() {
+fn the_ci_section_has_a_row_per_watched_repo_and_runners_online_have_no_system_row() {
     let sandbox = watching(4);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
@@ -711,23 +697,20 @@ fn the_card_counts_busy_runners_against_the_expected_and_links_each_factory_pr()
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     shop(&sandbox);
 
-    let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "✓", "{chip}");
-    assert_eq!(chip["tone"], "ok", "{chip}");
+    let feed = crate::cockpit::feed(&sandbox);
+    let card = crate::cockpit::section(&feed, "ci");
     assert_eq!(card["title"], "CI");
-    assert_eq!(card["rows"][0]["kind"], "meter", "{card}");
-    assert_eq!(card["rows"][0]["text"], "1/4 busy, 2 missing", "{card}");
-    assert_eq!(card["rows"][1]["text"], "none queued", "{card}");
-    assert_eq!(
-        card["rows"][2],
-        json!({
-            "kind": "text", "label": "shop#12", "text": "passing", "tone": "ok",
-            "url": "https://github.com/CPT-Dawn/shop/pull/12",
-        }),
-        "{card}"
-    );
-    let line = sandbox.factory(&["bar"]);
-    assert!(line.stdout.ends_with(" · CI ✓\n"), "{line:?}");
+    assert_eq!(card["rows"].as_array().map(Vec::len), Some(1), "{card}");
+    assert_eq!(shop_row(card)["kind"], "text", "{card}");
+    // One runner busy and one idle are online: the PC's runners are up, and GitHub answers.
+    for system in ["pc runners", "github"] {
+        assert!(
+            crate::cockpit::row(&feed, "systems", system).is_null(),
+            "{feed}"
+        );
+    }
+    let line = sandbox.factory(&["cockpit"]);
+    assert!(line.stdout.contains(" · ci "), "{line:?}");
 }
 
 /// After a good read, a read that fails as `body` does keeps the good numbers, stale since
@@ -761,12 +744,12 @@ fn stale_after(body: &str, why: &str) {
     assert_eq!(seen["runners"], good["runners"], "never no runners");
     assert_eq!(seen["pulls"], good["pulls"]);
 
-    let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "✗", "the last good answer: {chip}");
+    let (_, card) = bar_ci(&sandbox);
+    assert_eq!(card["error"], "github unreachable", "{card}");
     let since =
         factory_core::timestamp::Timestamp::from_unix_millis(good["seen"].as_i64().unwrap());
     assert_eq!(card["stale_since"], since.to_string(), "{card}");
-    assert_eq!(card["rows"][0]["text"], "1/2 busy", "{card}");
+    assert_eq!(shop_row(&card)["text"], "unknown", "{card}");
 
     github.heal_actions();
     move_clock(&sandbox, 122);
@@ -774,7 +757,9 @@ fn stale_after(body: &str, why: &str) {
         poll_until(|| status(&sandbox)["ci"]["repos"][0]["error"].is_null()),
         "the good read never cleared it"
     );
-    assert!(bar_ci(&sandbox).1["stale_since"].is_null());
+    let (_, card) = bar_ci(&sandbox);
+    assert!(card["stale_since"].is_null(), "{card}");
+    assert!(card["error"].is_null(), "{card}");
 }
 
 #[test]
@@ -808,19 +793,13 @@ fn a_repo_that_never_answered_shows_why_and_no_numbers() {
         }),
         "{card}"
     );
-    assert!(
-        card["error"]
-            .as_str()
-            .unwrap()
-            .starts_with("CPT-Dawn/shop: "),
-        "{card}"
-    );
+    assert_eq!(card["error"], "github unreachable", "{card}");
     assert_eq!(
         card["rows"],
         json!([]),
-        "no numbers rather than none: {card}"
+        "no rows rather than stale ones it never had: {card}"
     );
-    assert_eq!(bar_ci(&sandbox).0["text"], "?");
+    assert_eq!(bar_ci(&sandbox).0["text"], "unknown");
 }
 
 #[test]
@@ -857,7 +836,11 @@ fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
     assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
     assert_eq!(shop["jobs"][0]["id"], 70, "{shop}");
     let (_, card) = bar_ci(&sandbox);
-    assert_eq!(card["rows"][0]["text"], "1/2 busy", "{card}");
+    assert_eq!(
+        shop_row(&card)["text"],
+        "unknown",
+        "no main is no colour: {card}"
+    );
     assert!(card["stale_since"].is_null(), "{card}");
 }
 
@@ -1122,7 +1105,7 @@ fn a_lead_on_another_repo_or_off_the_factory_branches_wakes_no_read_past_the_one
 }
 
 #[test]
-fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_bar() {
+fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_cockpit() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
     github.main_checks(&[
@@ -1151,13 +1134,12 @@ fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_
     let (chip, card) = bar_ci(&sandbox);
     assert_eq!(
         (&chip["text"], &chip["tone"]),
-        (&json!("main ✗"), &json!("critical")),
+        (&json!("1 red"), &json!("critical")),
         "{chip}"
     );
-    assert!(
-        card["rows"].as_array().is_some_and(|rows| rows
-            .iter()
-            .any(|row| row["label"] == "shop main" && row["text"] == "red 42fdcd8")),
+    assert_eq!(
+        shop_row(&card),
+        json!({"kind": "text", "label": "CPT-Dawn/shop", "text": "red", "tone": "critical"}),
         "{card}"
     );
 
@@ -1196,12 +1178,11 @@ fn a_green_main_with_a_workflow_run_still_queued_shows_pending() {
         "{line:?}"
     );
     let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "busy", "{chip}");
-    assert!(
-        card["rows"].as_array().is_some_and(|rows| rows
-            .iter()
-            .any(|row| row["label"] == "shop main" && row["text"] == "pending 42fdcd8")),
-        "{card}"
+    assert_eq!(chip["text"], "unknown", "{chip}");
+    assert_eq!(
+        (&shop_row(&card)["text"], &shop_row(&card)["tone"]),
+        (&json!("unknown"), &json!("busy")),
+        "a main still checked is no green yet: {card}"
     );
 }
 
@@ -1219,13 +1200,6 @@ fn a_green_pull_request_head_with_a_workflow_run_still_queued_shows_pending() {
     let shop = shop(&sandbox);
 
     assert_eq!(shop["pulls"][0]["state"], "pending", "{shop}");
-    let (_, card) = bar_ci(&sandbox);
-    assert!(
-        card["rows"].as_array().is_some_and(|rows| rows
-            .iter()
-            .any(|row| row["label"] == "shop#12" && row["text"] == "pending")),
-        "{card}"
-    );
 }
 
 #[test]

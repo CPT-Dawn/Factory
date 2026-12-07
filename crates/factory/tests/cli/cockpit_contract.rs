@@ -1,8 +1,6 @@
-//! The cockpit feed's contract at the binary seam: what `factory` prints for the CockPit,
-//! checked against the pinned copy of the CockPit repo's v2 schema
-//! (`contract/cockpit-feed.v2.schema.json`, ADR 0005). No command prints a v2 feed yet:
-//! `factory bar --json` still prints version 1, which the copy refuses. `factory cockpit --json`
-//! (#229) turns this into the check that its feed passes.
+//! The cockpit feed's contract at the binary seam: what `factory cockpit --json` prints for the
+//! CockPit, checked against the pinned copy of the CockPit repo's v2 schema
+//! (`contract/cockpit-feed.v2.schema.json`, ADR 0005). Every feed test checks its feed here.
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -32,21 +30,23 @@ fn pinned_schema() -> jsonschema::Validator {
         .unwrap()
 }
 
+/// Fails unless `feed` is a document the pinned v2 schema takes.
+pub(crate) fn assert_valid(feed: &Value) {
+    let errors: Vec<String> = pinned_schema()
+        .iter_errors(feed)
+        .map(|e| format!("{e} at {}", e.instance_path()))
+        .collect();
+    assert!(errors.is_empty(), "{errors:#?}\n{feed}");
+}
+
 #[test]
-fn the_pinned_v2_schema_refuses_the_bar_feed_for_its_version_1() {
+fn the_cockpit_feed_passes_the_pinned_v2_schema() {
     let sandbox = Sandbox::new();
 
-    let out = sandbox.factory(&["bar", "--json"]);
+    let out = sandbox.factory(&["cockpit", "--json"]);
 
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
     let feed: Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(feed["version"], 1, "{feed}");
-    let errors: Vec<String> = pinned_schema()
-        .iter_errors(&feed)
-        .map(|e| format!("{e} at {}", e.instance_path()))
-        .collect();
-    assert!(
-        errors.iter().any(|e| e.ends_with(" at /version")),
-        "{errors:?}"
-    );
+    assert_eq!(feed["version"], 2, "{feed}");
+    assert_valid(&feed);
 }
