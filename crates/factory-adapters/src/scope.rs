@@ -20,54 +20,80 @@ use crate::process;
 const ASK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How a lead's scope ended, as systemd tells it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScopeEnd {
-    /// It is still ending: systemd has not yet seen its last process go, so its result is not
-    /// in yet.
+    /// systemd could not be asked, or its answer did not read: ask again.
+    Unknown,
+    /// It is still ending: systemd has not yet seen its last process go, so how it ended is
+    /// not in yet.
     Ending,
-    /// It ended with systemd's `Result` for it: `success`, `oom-kill` once systemd-oomd (or the
-    /// kernel, when the machine ran out) killed it, another failure, or empty when systemd
-    /// knows no such unit or can't be asked.
-    Ended(String),
+    /// It has ended, or still runs.
+    Ended {
+        /// Whether it failed, so systemd keeps its unit loaded until it is forgotten.
+        failed: bool,
+        /// Whether systemd-oomd killed it (#227): its `ManagedOOMKills`, not the kernel's
+        /// `OOMKills`, which give it the same `oom-kill` result.
+        oomd_killed: bool,
+    },
 }
 
+/// A scope systemd has nothing to say of: there is no systemd to ask, so no oomd to kill it.
+pub const UNJUDGED: ScopeEnd = ScopeEnd::Ended {
+    failed: false,
+    oomd_killed: false,
+};
+
 impl ScopeEnd {
-    /// Whether it was killed for memory: systemd-oomd under sustained pressure (#227).
-    pub fn oom_killed(&self) -> bool {
-        matches!(self, ScopeEnd::Ended(result) if result == "oom-kill")
+    /// Whether systemd-oomd killed it.
+    pub fn oomd_killed(self) -> bool {
+        matches!(
+            self,
+            ScopeEnd::Ended {
+                oomd_killed: true,
+                ..
+            }
+        )
     }
 
     /// Whether it failed, so systemd keeps its unit loaded until it is forgotten.
-    pub fn failed(&self) -> bool {
-        matches!(self, ScopeEnd::Ended(result) if !result.is_empty() && result != "success")
+    pub fn failed(self) -> bool {
+        matches!(self, ScopeEnd::Ended { failed: true, .. })
     }
 }
 
-/// How systemd's `show --property=ActiveState,Result` answer and whether the scope still has a
-/// process (`populated`) say it ended. A scope that is still active with no process left is ending:
-/// systemd has yet to see it empty.
+/// How systemd's `show --property=ActiveState,Result,ManagedOOMKills` answer and whether the
+/// scope still has a process (`populated`) say it ended. A scope that is still active with no
+/// process left is ending: systemd has yet to see it empty. An answer with no `ActiveState` is
+/// none.
 pub fn scope_end(shown: &str, populated: bool) -> ScopeEnd {
     let value = |key: &str| {
         shown
             .lines()
             .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))
-            .unwrap_or_default()
-            .to_owned()
     };
-    let active = value("ActiveState");
-    let result = value("Result");
-    if result == "oom-kill" {
-        return ScopeEnd::Ended(result);
-    }
+    let Some(active) = value("ActiveState") else {
+        return ScopeEnd::Unknown;
+    };
+    let result = value("Result").unwrap_or_default();
+    let oomd_killed = value("ManagedOOMKills")
+        .and_then(|kills| kills.parse::<u64>().ok())
+        .is_some_and(|kills| kills > 0);
     let live = matches!(
-        active.as_str(),
+        active,
         "active" | "activating" | "deactivating" | "reloading" | "refreshing"
     );
-    if live && !populated {
-        ScopeEnd::Ending
-    } else {
-        ScopeEnd::Ended(result)
+    if live && !populated && !oomd_killed {
+        return ScopeEnd::Ending;
     }
+    ScopeEnd::Ended {
+        failed: !result.is_empty() && result != "success",
+        oomd_killed,
+    }
+}
+
+/// `text` on one line: its words, each run of whitespace one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// What the factory asks of a lead's scope. [`SystemdScopes`] reads the cgroup tree;
@@ -188,15 +214,24 @@ impl LeadScopes for SystemdScopes {
 
     fn ended(&self, unit: &str) -> ScopeEnd {
         let mut cmd = Command::new("systemctl");
-        cmd.args(["--user", "show", "--property=ActiveState,Result", unit])
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let shown = process::run(cmd, ASK_TIMEOUT)
-            .ok()
-            .filter(|out| out.status.success())
-            .map(|out| String::from_utf8_lossy(&out.stdout).into_owned())
-            .unwrap_or_default();
+        cmd.args([
+            "--user",
+            "show",
+            "--property=ActiveState,Result,ManagedOOMKills",
+            unit,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+        let shown = match process::run(cmd, ASK_TIMEOUT) {
+            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).into_owned(),
+            // No systemctl (127 is the shell's command-not-found): no systemd, no oomd.
+            Ok(out) if out.status.code() == Some(127) => return UNJUDGED,
+            Err(process::RunError::Spawn(e)) if e.kind() == io::ErrorKind::NotFound => {
+                return UNJUDGED;
+            }
+            _ => return ScopeEnd::Unknown,
+        };
         // A cgroup with no `cgroup.events` to read is taken as still holding a process.
         let populated = match fs::read_to_string(self.slice.join(unit).join("cgroup.events")) {
             Ok(events) => events.lines().any(|line| line.trim() == "populated 1"),
@@ -217,7 +252,7 @@ impl LeadScopes for SystemdScopes {
         }
         Err(io::Error::other(format!(
             "systemctl --user reset-failed {unit} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            one_line(&String::from_utf8_lossy(&out.stderr))
         )))
     }
 }
@@ -303,10 +338,7 @@ impl LeadScopes for FakeScopes {
     }
 
     fn ended(&self, unit: &str) -> ScopeEnd {
-        self.ends_lock()
-            .get(unit)
-            .cloned()
-            .unwrap_or_else(|| ScopeEnd::Ended(String::new()))
+        self.ends_lock().get(unit).copied().unwrap_or(UNJUDGED)
     }
 
     fn forget(&self, unit: &str) -> io::Result<()> {

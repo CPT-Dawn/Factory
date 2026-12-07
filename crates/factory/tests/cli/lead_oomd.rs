@@ -32,15 +32,16 @@ fn scope_of(sandbox: &Sandbox, slug: &str) -> String {
     start["scope"].as_str().unwrap_or_default().to_owned()
 }
 
-/// systemd as it shows a lead's scope that ended with `result`: `oom-kill` once systemd-oomd
-/// killed it.
+/// systemd as it shows a lead's scope that ended with `result`, systemd-oomd having killed
+/// `managed` of its processes: `oom-kill` with some when oomd killed it, with none when the
+/// kernel's OOM killer did.
 // cfg(test), as the harness is, so clippy lets it unwrap.
 #[cfg(test)]
-fn scopes_end_with(sandbox: &Sandbox, result: &str) {
+fn scopes_end_with(sandbox: &Sandbox, result: &str, managed: u32) {
     sandbox.fake(
         "systemctl",
         &format!(
-            "case \"$2\" in\n  show) printf 'ActiveState=failed\\nResult={result}\\n' ;;\nesac\nexit 0"
+            "case \"$2\" in\n  show) printf 'ActiveState=failed\\nResult={result}\\nOOMKills=1\\nManagedOOMKills={managed}\\n' ;;\nesac\nexit 0"
         ),
     );
 }
@@ -87,7 +88,7 @@ fn end_of(sandbox: &Sandbox, slug: &str) -> Value {
 fn a_lead_oomd_killed_is_logged_as_such_and_the_owner_is_told_once() {
     let sandbox = Sandbox::new();
     sandbox.fake("notify-send", "exit 0");
-    scopes_end_with(&sandbox, "oom-kill");
+    scopes_end_with(&sandbox, "oom-kill", 3);
     let herdr = FakeHerdr::start(&sandbox);
     let repo = sandbox.repo();
     spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
@@ -117,6 +118,7 @@ fn a_lead_oomd_killed_is_logged_as_such_and_the_owner_is_told_once() {
     );
 
     // The daemon settles again when the next lead ends: still one notification.
+    scopes_end_with(&sandbox, "success", 0);
     spawned(&sandbox, &herdr, &repo, "pay", "#13", "w2:p1");
     fs::write(sandbox.path("state/factory/leads/repo/pay.md"), "done\n").expect("write the report");
     herdr.status("w2:p1", "idle");
@@ -140,7 +142,7 @@ fn a_lead_oomd_killed_is_logged_as_such_and_the_owner_is_told_once() {
 fn a_lead_that_dies_otherwise_is_not_called_oomd_killed() {
     let sandbox = Sandbox::new();
     sandbox.fake("notify-send", "exit 0");
-    scopes_end_with(&sandbox, "success");
+    scopes_end_with(&sandbox, "success", 0);
     let herdr = FakeHerdr::start(&sandbox);
     let repo = sandbox.repo();
     spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
@@ -167,7 +169,7 @@ fn a_lead_whose_scope_systemd_has_not_yet_seen_end_is_judged_once_it_has() {
     sandbox.fake(
         "systemctl",
         &format!(
-            "case \"$2\" in\n  show)\n    echo >> '{}'\n    if [ $(wc -l < '{}') -lt 3 ]; then\n      printf 'ActiveState=active\\nResult=success\\n'\n    else\n      printf 'ActiveState=failed\\nResult=oom-kill\\n'\n    fi ;;\nesac\nexit 0",
+            "case \"$2\" in\n  show)\n    echo >> '{}'\n    if [ $(wc -l < '{}') -lt 3 ]; then\n      printf 'ActiveState=active\\nResult=success\\n'\n    else\n      printf 'ActiveState=failed\\nResult=oom-kill\\nManagedOOMKills=2\\n'\n    fi ;;\nesac\nexit 0",
             asks.display(),
             asks.display()
         ),
@@ -185,4 +187,117 @@ fn a_lead_whose_scope_systemd_has_not_yet_seen_end_is_judged_once_it_has() {
         "{:?}",
         sandbox.calls("notify-send")
     );
+}
+
+#[test]
+fn a_lead_the_kernels_oom_killer_took_is_not_called_oomd_killed() {
+    let sandbox = Sandbox::new();
+    sandbox.fake("notify-send", "exit 0");
+    // The same result, but no process of it was killed by systemd-oomd.
+    scopes_end_with(&sandbox, "oom-kill", 0);
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+
+    killed(&sandbox, &herdr, "cart", "w1:p1");
+
+    let end = end_of(&sandbox, "cart");
+    assert_eq!(end["outcome"], "dead", "{end}");
+    assert!(end.get("killed").is_none(), "{end}");
+    assert!(
+        sandbox.calls("notify-send").is_empty(),
+        "{:?}",
+        sandbox.calls("notify-send")
+    );
+}
+
+#[test]
+fn a_lead_oomd_killed_after_its_report_is_still_logged_as_such() {
+    let sandbox = Sandbox::new();
+    sandbox.fake("notify-send", "exit 0");
+    scopes_end_with(&sandbox, "oom-kill", 1);
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+    fs::write(sandbox.path("state/factory/leads/repo/cart.md"), "done\n")
+        .expect("write the report");
+
+    killed(&sandbox, &herdr, "cart", "w1:p1");
+
+    let end = end_of(&sandbox, "cart");
+    assert_eq!(end["killed"], "oomd", "{end}");
+    assert!(
+        poll_until(|| sandbox.calls("notify-send").len() == 1),
+        "{:?}",
+        sandbox.calls("notify-send")
+    );
+}
+
+#[test]
+fn a_lead_whose_scope_systemd_cannot_say_at_first_is_asked_again() {
+    let sandbox = Sandbox::new();
+    sandbox.fake("notify-send", "exit 0");
+    // The user's manager is busy: the first asks fail.
+    let asks = sandbox.path("show-asks");
+    sandbox.fake(
+        "systemctl",
+        &format!(
+            "case \"$2\" in\n  show)\n    echo >> '{}'\n    if [ $(wc -l < '{}') -lt 3 ]; then\n      echo 'Failed to connect to bus' >&2; exit 1\n    fi\n    printf 'ActiveState=failed\\nResult=oom-kill\\nManagedOOMKills=1\\n' ;;\nesac\nexit 0",
+            asks.display(),
+            asks.display()
+        ),
+    );
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+
+    killed(&sandbox, &herdr, "cart", "w1:p1");
+
+    let end = end_of(&sandbox, "cart");
+    assert_eq!(end["killed"], "oomd", "{end}");
+}
+
+#[test]
+fn what_fails_after_an_oomd_kill_is_logged_on_one_line_with_what_to_do() {
+    let sandbox = Sandbox::new();
+    sandbox.fake(
+        "notify-send",
+        "echo 'cannot reach the bus' >&2\necho 'is a session running?' >&2\nexit 1",
+    );
+    sandbox.fake(
+        "systemctl",
+        "case \"$2\" in\n  show) printf 'ActiveState=failed\\nResult=oom-kill\\nManagedOOMKills=1\\n' ;;\n  reset-failed) echo 'Failed to reset' >&2; echo 'access denied' >&2; exit 1 ;;\nesac\nexit 0",
+    );
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+    let unit = scope_of(&sandbox, "cart");
+
+    killed(&sandbox, &herdr, "cart", "w1:p1");
+
+    let log = || fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+    assert!(
+        poll_until(|| log().contains("cannot forget") && log().contains("cannot tell")),
+        "{}",
+        log()
+    );
+    let text = log();
+    let forget = text
+        .lines()
+        .find(|line| line.contains("cannot forget"))
+        .unwrap_or_default();
+    assert!(forget.contains("Failed to reset access denied"), "{text}");
+    assert!(
+        forget.ends_with(&format!("run `systemctl --user reset-failed {unit}`")),
+        "{text}"
+    );
+    let tell = text
+        .lines()
+        .find(|line| line.contains("cannot tell"))
+        .unwrap_or_default();
+    assert!(
+        tell.contains("cannot reach the bus is a session running?"),
+        "{text}"
+    );
+    assert!(tell.contains("killed=oomd"), "{text}");
 }

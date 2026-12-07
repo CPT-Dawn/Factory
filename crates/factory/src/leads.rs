@@ -32,7 +32,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use factory_adapters::desktop::{Desktop, NotifySend};
+use factory_adapters::desktop::{Desktop, NotifySend, PostError};
 use factory_adapters::git::{GitRepo, Repo};
 use factory_adapters::herdr::{
     Agent, AgentSession, Event, Events, Herdr, HerdrApi, HerdrError, PROTOCOL, PromptWait, Watch,
@@ -77,11 +77,11 @@ fn let_go(scopes: &impl LeadScopes, name: &str, unit: Option<&str>) {
 
 /// Tells the owner, on the desktop, that systemd-oomd killed the lead `name` of `repo` under
 /// sustained memory pressure, having seen it hold `peak_mb`.
-fn tell_oom_killed(desktop: &dyn Desktop, name: &str, repo: &str, peak_mb: Option<u64>) {
+fn tell_oomd_killed(desktop: &dyn Desktop, name: &str, repo: &str, peak_mb: Option<u64>) {
     let held = peak_mb.map_or_else(String::new, |peak| format!(" after it held {peak} MB"));
     let body = format!(
         "Memory pressure stayed high, so systemd-oomd killed {name} of {repo}{held}. \
-         Its worktree and branch are kept: respawn it once there is room."
+         Its lead-end in the ledger says killed=oomd."
     );
     if let Err(e) = desktop.post(
         "factory",
@@ -89,8 +89,19 @@ fn tell_oom_killed(desktop: &dyn Desktop, name: &str, repo: &str, peak_mb: Optio
         &format!("systemd-oomd killed {name}"),
         &body,
     ) {
-        eprintln!("factory: cannot tell the owner systemd-oomd killed {name}: {e:?}");
+        let why = match e {
+            PostError::Missing => "notify-send is not installed".to_owned(),
+            PostError::Failed(why) => one_line(&why),
+        };
+        eprintln!(
+            "factory: cannot tell the owner systemd-oomd killed {name}: {why}; its lead-end in the ledger says killed=oomd"
+        );
     }
+}
+
+/// `text` on one line: its words, each run of whitespace one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Marks the lead `name` of `repo` ended in the database, and pending when its end, as the ledger
@@ -108,11 +119,16 @@ fn mark_ended(store: &Store, name: &str, repo: &str, standing: &Standing) {
     }
 }
 
-/// How long a dead lead's scope may take to finish ending before its end is written: systemd
-/// learns its last process went a moment after herdr does.
+/// How long a lead's scope may take to finish ending before its end is written: systemd learns
+/// its last process went a moment after herdr does.
 const SCOPE_END_PATIENCE: Duration = Duration::from_secs(10);
 /// How often systemd is asked again meanwhile.
 const SCOPE_END_EVERY: Duration = Duration::from_millis(250);
+/// How long a systemd that can't be asked is asked again before the end is written without
+/// knowing whether systemd-oomd killed it; a daemon that stops meanwhile leaves it for the next.
+const SCOPE_ASK_PATIENCE: Duration = Duration::from_secs(120);
+/// How often it is asked again meanwhile.
+const SCOPE_ASK_EVERY: Duration = Duration::from_secs(2);
 
 /// How often the running leads' peaks are read.
 const PEAK_EVERY: Duration = Duration::from_secs(10);
@@ -1289,13 +1305,13 @@ impl<H: HerdrApi> Leads<H> {
                 Some(checkout) if to_close => {
                     tokio::spawn(Arc::clone(self).close_then_end(name, lead, checkout, how));
                 }
-                // A dead lead may have been killed for memory: systemd says so once its scope
-                // has ended, which takes it a moment.
-                _ if how == "dead" && lead.scope.is_some() => {
+                // Any lead may have been killed for memory: systemd says so once its scope has
+                // ended, which takes it a moment.
+                _ if lead.scope.is_some() => {
                     tokio::spawn(Arc::clone(self).judge_then_end(name, lead, how));
                 }
                 _ => {
-                    self.end(name, lead, how, &ScopeEnd::Ended(String::new()));
+                    self.end(name, lead, how, false);
                 }
             }
         }
@@ -1330,43 +1346,57 @@ impl<H: HerdrApi> Leads<H> {
                     close::close(&self.herdr, &name, &checkout, remove, lead.closing, keep).await;
             }
         }
-        self.end(name, lead, how, &ScopeEnd::Ended(String::new()));
+        self.judge_then_end(name, lead, how).await;
     }
 
-    /// Asks systemd how the scope of the dead lead `name` ended, giving it
-    /// [`SCOPE_END_PATIENCE`] to finish ending, then writes its `lead-end`: one systemd-oomd
-    /// killed says so (#227), and the owner is told once, when that end is the one written.
+    /// Asks systemd how the scope of the lead `name` ended, giving it [`SCOPE_END_PATIENCE`] to
+    /// finish ending, and a systemd that can't be asked [`SCOPE_ASK_PATIENCE`], then writes its
+    /// `lead-end`: one systemd-oomd killed says so (#227), and the owner is told once, when that
+    /// end is the one written. A failed scope is forgotten once its end is in.
     async fn judge_then_end(self: Arc<Self>, name: String, lead: Unfinished, how: &'static str) {
         let Some(unit) = lead.scope.clone() else {
-            self.end(name, lead, how, &ScopeEnd::Ended(String::new()));
+            self.end(name, lead, how, false);
             return;
         };
-        let deadline = Instant::now() + SCOPE_END_PATIENCE;
+        let began = Instant::now();
         let ended = loop {
             let leads = Arc::clone(&self);
             let asked = unit.clone();
             let ended = tokio::task::spawn_blocking(move || leads.scopes.ended(&asked))
                 .await
-                .unwrap_or_else(|_| ScopeEnd::Ended(String::new()));
-            if ended != ScopeEnd::Ending || Instant::now() >= deadline {
+                .unwrap_or(ScopeEnd::Unknown);
+            let (patience, every) = match ended {
+                ScopeEnd::Ending => (SCOPE_END_PATIENCE, SCOPE_END_EVERY),
+                ScopeEnd::Unknown => (SCOPE_ASK_PATIENCE, SCOPE_ASK_EVERY),
+                ScopeEnd::Ended { .. } => break ended,
+            };
+            if began.elapsed() >= patience {
+                if ended == ScopeEnd::Unknown {
+                    eprintln!(
+                        "factory: systemd never said how the scope {unit} of {name} ended; its lead-end says nothing of systemd-oomd: check `systemctl --user show {unit}`"
+                    );
+                }
                 break ended;
             }
-            tokio::time::sleep(SCOPE_END_EVERY).await;
+            tokio::time::sleep(every).await;
         };
         let repo = lead.repo.clone();
         let peak = lead.peak_mb;
-        let Some(written) = self.end(name.clone(), lead, how, &ended) else {
+        let Some(written) = self.end(name.clone(), lead, how, ended.oomd_killed()) else {
             return;
         };
         let leads = Arc::clone(&self);
         let told = tokio::task::spawn_blocking(move || {
+            if written && ended.oomd_killed() {
+                tell_oomd_killed(&NotifySend, &name, &repo, peak);
+            }
             if ended.failed()
                 && let Err(e) = leads.scopes.forget(&unit)
             {
-                eprintln!("factory: cannot forget the failed scope {unit} of {name}: {e}");
-            }
-            if written && ended.oom_killed() {
-                tell_oom_killed(&NotifySend, &name, &repo, peak);
+                eprintln!(
+                    "factory: cannot forget the failed scope {unit} of {name}: {}; run `systemctl --user reset-failed {unit}`",
+                    one_line(&e.to_string())
+                );
             }
         });
         let _ = told.await;
@@ -1395,10 +1425,16 @@ impl<H: HerdrApi> Leads<H> {
         })
     }
 
-    /// Writes the `lead-end` of the lead `name`, whose scope ended as `ended` says: with
-    /// `killed=oomd` when systemd-oomd killed it. Says, once the run has its end, whether this
-    /// call wrote it; none when it could not be written and is tried again later.
-    fn end(&self, name: String, mut lead: Unfinished, how: &str, ended: &ScopeEnd) -> Option<bool> {
+    /// Writes the `lead-end` of the lead `name`: with `killed=oomd` when systemd-oomd killed its
+    /// scope. Says, once the run has its end, whether this call wrote it; none when it could not
+    /// be written and is tried again later.
+    fn end(
+        &self,
+        name: String,
+        mut lead: Unfinished,
+        how: &str,
+        oomd_killed: bool,
+    ) -> Option<bool> {
         // The last read: its scope is held until its end is written, so the peak is all it ran.
         if let Some(peak) = lead
             .scope
@@ -1427,7 +1463,7 @@ impl<H: HerdrApi> Leads<H> {
             pairs.push(format!("tickets={}", lead.ended.tickets.join(",")));
         }
         pairs.extend(lead.peak_mb.map(|peak| format!("peak_mb={peak}")));
-        pairs.extend(ended.oom_killed().then(|| "killed=oomd".to_owned()));
+        pairs.extend(oomd_killed.then(|| "killed=oomd".to_owned()));
         // A lead-end the ledger already holds, whoever logged it, is not written again. The row
         // is marked under the ledger's lock: a respawn keeps its own row under it too.
         let mark = |standing: Standing| mark_ended(&self.store(), &name, &lead.repo, &standing);
