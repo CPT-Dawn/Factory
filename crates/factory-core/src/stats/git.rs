@@ -1,5 +1,5 @@
 //! Outcomes outside the agent, as factory-stats' `git.ts` and `harness.ts` read them: commits
-//! (rework, reverts) from `git log`, CI runs and PRs from gh's JSON, and the harness version in
+//! (rework, reverts) from `git log`, CI runs and PRs from GitHub's REST pages, and the harness version in
 //! force at a moment from the DotFiles log.
 
 use std::sync::LazyLock;
@@ -16,11 +16,10 @@ pub const COMMIT_FORMAT: &str = "--format=%x1e%H%x09%ct%x09%s";
 pub const HARNESS_FORMAT: &str = "--format=%h%x09%ct%x09%s";
 /// DotFiles paths whose commits count as a harness change.
 pub const HARNESS_PATHS: [&str; 5] = ["agent-skills", "claude", "codex", "devlab", "factory-stats"];
-/// What `gh run list --json` is asked for.
-pub const RUN_FIELDS: &str =
-    "databaseId,headBranch,headSha,workflowName,event,conclusion,attempt,createdAt,status";
-/// What `gh pr list --json` is asked for.
-pub const PR_FIELDS: &str = "number,headRefName,state,createdAt,mergedAt,closedAt";
+/// How many pages of 100 workflow runs a pass reads at most: the bun tool's `--limit 300`.
+pub const RUN_PAGES: usize = 3;
+/// How many pages of 100 pull requests a pass reads at most: the bun tool's `--limit 200`.
+pub const PR_PAGES: usize = 2;
 
 static REVERT: LazyLock<Regex> = LazyLock::new(|| js_regex(r"^Revert\b", ""));
 static CONVENTIONAL: LazyLock<Regex> = LazyLock::new(|| js_regex(r"^(\w+)(\([^)]*\))?!?:", ""));
@@ -57,7 +56,7 @@ pub fn commits(log: &str) -> Vec<CommitRow> {
         };
         let mut fields = head.split('\t');
         let sha = fields.next().unwrap_or("").to_owned();
-        let ts = fields.next().map_or(0, |t| t.trim().parse().unwrap_or(0));
+        let ts = fields.next().map_or(0, timestamp);
         let subject = fields.collect::<Vec<_>>().join("\t");
         let files: Vec<&str> = lines.filter(|f| !f.is_empty()).collect();
         rows.push(CommitRow {
@@ -69,6 +68,12 @@ pub fn commits(log: &str) -> Vec<CommitRow> {
         });
     }
     rows
+}
+
+/// `Number(text)` of a commit time, as the store keeps it; 0 for one that is no number.
+fn timestamp(text: &str) -> i64 {
+    let n = js::string_number(text);
+    if n.is_finite() { n as i64 } else { 0 }
 }
 
 /// A harness version: a DotFiles commit touching the harness paths.
@@ -87,7 +92,7 @@ pub fn harness_commits(log: &str) -> Vec<HarnessCommit> {
         .map(|line| {
             let mut fields = line.split('\t');
             let sha = fields.next().unwrap_or("").to_owned();
-            let ts = fields.next().map_or(0, |t| t.trim().parse().unwrap_or(0));
+            let ts = fields.next().map_or(0, timestamp);
             HarnessCommit {
                 sha,
                 ts,
@@ -136,40 +141,55 @@ fn string(value: &Value, key: &str) -> Option<String> {
     js::text(value, key).map(str::to_owned)
 }
 
-/// The completed runs of `gh run list --json RUN_FIELDS`; None for output that is no JSON
-/// list. `now` stands in for a run with no readable creation time.
-pub fn ci_runs(json: &str, now: i64) -> Option<Vec<RunRow>> {
-    let json = if json.is_empty() { "[]" } else { json };
-    let runs: Vec<Value> = serde_json::from_str(json).ok()?;
-    Some(
-        runs.iter()
-            .filter(|r| js::text(r, "status") == Some("completed"))
-            .map(|r| RunRow {
-                id: r.get("databaseId").cloned().unwrap_or(Value::Null),
-                branch: string(r, "headBranch"),
-                sha: string(r, "headSha"),
-                workflow: string(r, "workflowName"),
-                event: string(r, "event"),
-                conclusion: string(r, "conclusion"),
-                attempt: r.get("attempt").cloned().unwrap_or(Value::Null),
-                ts: iso(r.get("createdAt")).unwrap_or(now),
-            })
-            .collect(),
-    )
+/// The completed runs on one page of `repos/{owner}/{repo}/actions/runs`, as `gh run list
+/// --json` named their fields for the bun tool: `now` stands in for a run with no readable
+/// creation time. Also how many runs the page held, completed or not.
+pub fn run_rows(page: &Value, now: i64) -> (Vec<RunRow>, usize) {
+    let runs = page
+        .get("workflow_runs")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let rows = runs
+        .iter()
+        .filter(|r| js::text(r, "status") == Some("completed"))
+        .map(|r| RunRow {
+            id: r.get("id").cloned().unwrap_or(Value::Null),
+            branch: string(r, "head_branch"),
+            sha: string(r, "head_sha"),
+            workflow: string(r, "name"),
+            event: string(r, "event"),
+            conclusion: string(r, "conclusion"),
+            attempt: r.get("run_attempt").cloned().unwrap_or(Value::Null),
+            ts: iso(r.get("created_at")).unwrap_or(now),
+        })
+        .collect();
+    (rows, runs.len())
 }
 
-/// The PRs of `gh pr list --json PR_FIELDS`; none for output that is no JSON list.
-pub fn prs(json: &str, now: i64) -> Vec<PrRow> {
-    let json = if json.is_empty() { "[]" } else { json };
-    let prs: Vec<Value> = serde_json::from_str(json).unwrap_or_default();
-    prs.iter()
-        .map(|p| PrRow {
-            number: p.get("number").cloned().unwrap_or(Value::Null),
-            branch: string(p, "headRefName"),
-            state: string(p, "state"),
-            created: iso(p.get("createdAt")).unwrap_or(now),
-            merged: iso(p.get("mergedAt")),
-            closed: iso(p.get("closedAt")),
+/// The pull requests on one page of `repos/{owner}/{repo}/pulls?state=all`, as `gh pr list
+/// --json` gave them to the bun tool: a merged one's state is MERGED, the others' OPEN or
+/// CLOSED.
+pub fn pr_rows(page: &Value, now: i64) -> Vec<PrRow> {
+    let pulls = page.as_array().map_or(&[][..], Vec::as_slice);
+    pulls
+        .iter()
+        .map(|p| {
+            let merged = iso(p.get("merged_at"));
+            let state = match (merged, js::text(p, "state")) {
+                (Some(_), _) => Some("MERGED".to_owned()),
+                (None, state) => state.map(str::to_uppercase),
+            };
+            PrRow {
+                number: p.get("number").cloned().unwrap_or(Value::Null),
+                branch: p
+                    .get("head")
+                    .and_then(|h| js::text(h, "ref"))
+                    .map(str::to_owned),
+                state,
+                created: iso(p.get("created_at")).unwrap_or(now),
+                merged,
+                closed: iso(p.get("closed_at")),
+            }
         })
         .collect()
 }

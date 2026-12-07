@@ -10,10 +10,11 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use factory_adapters::gh::Fetched;
+use factory_adapters::stats::{GhListings, GitHistory, History, Listing, Listings, PER_PAGE};
 use factory_core::stats::git::{self as stats_git, HarnessCommit};
 use factory_core::stats::ledger::event_row;
 use factory_core::stats::review::{ReviewMeta, Reviewer};
@@ -84,10 +85,6 @@ const SESSION_COLUMNS: [&str; 29] = [
     "reviews",
 ];
 
-/// How long git or gh may take over one call of a pass.
-const TOOL_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long `git rev-parse` may take to name a session's repo.
-const REPO_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the daemon runs a pass.
 pub const PERIOD_SECS: i64 = 3600;
 /// How often the daemon looks whether a pass is due.
@@ -210,7 +207,23 @@ impl Pass {
 /// `factory stats collect`: one pass, here and now.
 pub fn run(github: bool) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    collect(&paths, github).map(|pass| pass.done())
+    collect(&paths, github, &Tools::real()).map(|pass| pass.done())
+}
+
+/// The tools a pass reads git and GitHub through.
+pub struct Tools<'a> {
+    pub history: &'a dyn History,
+    pub listings: &'a dyn Listings,
+}
+
+impl Tools<'static> {
+    /// git and gh themselves.
+    pub fn real() -> Tools<'static> {
+        Tools {
+            history: &GitHistory,
+            listings: &GhListings,
+        }
+    }
 }
 
 fn cannot(paths: &Paths) -> impl Fn(rusqlite::Error) -> Failure + '_ {
@@ -223,7 +236,7 @@ fn cannot(paths: &Paths) -> impl Fn(rusqlite::Error) -> Failure + '_ {
 }
 
 /// One pass over every source into the metrics store.
-pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
+pub fn collect(paths: &Paths, github: bool, tools: &Tools) -> Result<Pass, Failure> {
     let sources = config::stats_sources(paths)?;
     fs::create_dir_all(&paths.state).map_err(|e| {
         Failure::precondition(format!(
@@ -232,10 +245,19 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
         ))
     })?;
     let mut metrics = Metrics::open(&paths.metrics()).map_err(cannot(paths))?;
-    let harness = harness_commits(&sources.dotfiles);
+    let harness = tools
+        .history
+        .harness_log(&sources.dotfiles)
+        .map(|log| stats_git::harness_commits(&log))
+        .unwrap_or_default();
     let mut pass = Pass {
-        sessions: ingest_sessions(&mut metrics, &paths.claude_projects(), &harness)
-            .map_err(cannot(paths))?,
+        sessions: ingest_sessions(
+            &mut metrics,
+            tools.history,
+            &paths.claude_projects(),
+            &harness,
+        )
+        .map_err(cannot(paths))?,
         codex: ingest_reviews(&mut metrics, Reviewer::Codex, &paths.reviews(), &harness)
             .map_err(cannot(paths))?,
         agy: ingest_reviews(&mut metrics, Reviewer::Agy, &paths.reviews(), &harness)
@@ -245,10 +267,10 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
     };
     let now = clock::now().unix_millis().div_euclid(1000);
     for (name, path) in repos(&sources) {
-        let commits =
-            ingest_commits(&mut metrics, &name, &path, sources.git_days).map_err(cannot(paths))?;
+        let commits = ingest_commits(&mut metrics, tools.history, &name, &path, sources.git_days)
+            .map_err(cannot(paths))?;
         let github = if github {
-            ingest_github(&mut metrics, &name, &path, now).map_err(cannot(paths))?
+            ingest_github(&mut metrics, tools.listings, &name, &path, now).map_err(cannot(paths))?
         } else {
             None
         };
@@ -282,11 +304,11 @@ pub async fn keep(paths: Arc<Paths>) {
         };
         if due {
             let run = Arc::clone(&paths);
-            let passed = tokio::task::spawn_blocking(move || collect(&run, true).map(|_| ()))
-                .await
-                .unwrap_or_else(|e| {
-                    Err(Failure::precondition(format!("a stats pass stopped: {e}")))
-                });
+            let passed = tokio::task::spawn_blocking(move || {
+                collect(&run, true, &Tools::real()).map(|_| ())
+            })
+            .await
+            .unwrap_or_else(|e| Err(Failure::precondition(format!("a stats pass stopped: {e}"))));
             if let (Err(failure), false) = (&passed, failing) {
                 eprintln!("factory: stats: {}", failure.message);
             }
@@ -308,35 +330,6 @@ fn due(paths: &Paths) -> bool {
         .ok()
         .flatten()
         .is_none_or(|last| now - last >= PERIOD_SECS)
-}
-
-/// Runs a tool: its exit code and stdout, or None when it could not run or outlived its time.
-fn tool(mut cmd: Command, timeout: Duration) -> Option<(i32, String)> {
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let out = factory_adapters::process::run(cmd, timeout).ok()?;
-    Some((
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).into_owned(),
-    ))
-}
-
-fn git(dir: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(dir);
-    cmd
-}
-
-/// The harness versions: the DotFiles commits touching the harness paths, newest first.
-fn harness_commits(dotfiles: &Path) -> Vec<HarnessCommit> {
-    let mut cmd = git(dotfiles);
-    cmd.args(["log", stats_git::HARNESS_FORMAT, "--"])
-        .args(stats_git::HARNESS_PATHS);
-    match tool(cmd, TOOL_TIMEOUT) {
-        Some((0, out)) => stats_git::harness_commits(&out),
-        _ => Vec::new(),
-    }
 }
 
 /// `[stats] repos`, else every git repo directly under `kode_dir`.
@@ -423,7 +416,7 @@ fn agent_type(file: &Path) -> Option<String> {
 
 /// The repo a directory belongs to (a worktree names its main repo); the folder's name when
 /// git can't say.
-fn repo_of(cwd: &str, cache: &mut HashMap<String, String>) -> String {
+fn repo_of(history: &dyn History, cwd: &str, cache: &mut HashMap<String, String>) -> String {
     if let Some(repo) = cache.get(cwd) {
         return repo.clone();
     }
@@ -431,13 +424,9 @@ fn repo_of(cwd: &str, cache: &mut HashMap<String, String>) -> String {
         p.file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     };
-    let mut cmd = git(Path::new(cwd));
-    cmd.args(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    let repo = match tool(cmd, REPO_TIMEOUT) {
-        Some((0, out)) => Path::new(out.trim())
-            .parent()
-            .map_or_else(String::new, base),
-        _ => base(Path::new(cwd)),
+    let repo = match history.common_dir(Path::new(cwd)) {
+        Some(common) => common.parent().map_or_else(String::new, base),
+        None => base(Path::new(cwd)),
     };
     cache.insert(cwd.to_owned(), repo.clone());
     repo
@@ -446,6 +435,7 @@ fn repo_of(cwd: &str, cache: &mut HashMap<String, String>) -> String {
 /// Reads every session log whose size or mtime changed since the pass that read it.
 fn ingest_sessions(
     metrics: &mut Metrics,
+    history: &dyn History,
     dir: &Path,
     harness: &[HarnessCommit],
 ) -> rusqlite::Result<usize> {
@@ -473,7 +463,11 @@ fn ingest_sessions(
         if meta.parent.is_some() {
             parsed.row.agent = agent_type(&file);
         }
-        parsed.row.repo = parsed.row.cwd.clone().map(|cwd| repo_of(&cwd, &mut repos));
+        parsed.row.repo = parsed
+            .row
+            .cwd
+            .clone()
+            .map(|cwd| repo_of(history, &cwd, &mut repos));
         parsed.row.harness = parsed
             .row
             .started
@@ -647,34 +641,14 @@ fn ingest_events(metrics: &mut Metrics, ledger: &Path) -> rusqlite::Result<usize
     Ok(n)
 }
 
-/// The ref a repo's history is read from: main, else master, else origin's HEAD, else HEAD.
-fn main_ref(path: &Path) -> &'static str {
-    for candidate in ["main", "master", "origin/HEAD"] {
-        let mut cmd = git(path);
-        cmd.args(["rev-parse", "-q", "--verify", candidate]);
-        if matches!(tool(cmd, TOOL_TIMEOUT), Some((0, _))) {
-            return candidate;
-        }
-    }
-    "HEAD"
-}
-
 fn ingest_commits(
     metrics: &mut Metrics,
+    history: &dyn History,
     repo: &str,
     path: &Path,
     days: u32,
 ) -> rusqlite::Result<usize> {
-    let mut cmd = git(path);
-    cmd.args([
-        "log",
-        main_ref(path),
-        "--no-merges",
-        &format!("--since={days}.days"),
-        stats_git::COMMIT_FORMAT,
-        "--name-only",
-    ]);
-    let Some((0, out)) = tool(cmd, TOOL_TIMEOUT) else {
+    let Some(out) = history.commit_log(path, days) else {
         return Ok(0);
     };
     let commits = stats_git::commits(&out);
@@ -702,57 +676,124 @@ fn sql(value: &Value) -> rusqlite::types::Value {
     }
 }
 
-/// CI runs and PRs from GitHub; None when the repo has no GitHub remote or gh fails.
+/// The meta key that keeps the ETag of the last answer to one page of a repo's listing.
+fn etag_key(repo: &str, listing: Listing, page: usize) -> String {
+    format!("etag:{repo}:{}:{page}", listing.name())
+}
+
+/// A page of a listing that changed: its number, the ETag GitHub gave it, and what it holds.
+type Page = (usize, Option<String>, Value);
+
+/// The pages of a listing that changed since the last pass read them, each with its ETag:
+/// page 1 always asked, each page after it while the one before was full, or unchanged with a
+/// next page on record. None when page 1 can't be read (no GitHub remote, gh failing).
+fn changed_pages(
+    db: &Connection,
+    listings: &dyn Listings,
+    repo: &str,
+    path: &Path,
+    listing: Listing,
+    pages: usize,
+) -> rusqlite::Result<Option<Vec<Page>>> {
+    let etag = |page: usize| -> rusqlite::Result<Option<String>> {
+        db.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [etag_key(repo, listing, page)],
+            |r| r.get(0),
+        )
+        .optional()
+    };
+    let mut changed = Vec::new();
+    for page in 1..=pages {
+        let sent = etag(page)?;
+        match listings.page(path, listing, page, sent.as_deref()) {
+            Err(_) if page == 1 => return Ok(None),
+            Err(_) => break,
+            Ok(Fetched::NotModified) => {
+                if etag(page + 1)?.is_none() {
+                    break;
+                }
+            }
+            Ok(Fetched::Fresh { etag, value }) => {
+                let entries = match listing {
+                    Listing::Runs => value["workflow_runs"].as_array().map_or(0, Vec::len),
+                    Listing::Pulls => value.as_array().map_or(0, Vec::len),
+                };
+                changed.push((page, etag, value));
+                if entries < PER_PAGE {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(Some(changed))
+}
+
+/// CI runs and PRs from GitHub, each page read only when it changed since the last pass read
+/// it: its ETag is kept in the store's meta, and GitHub answers an unchanged page with a 304
+/// that costs no rate limit. The counts are of the rows the changed pages held; None when the
+/// repo has no GitHub remote or gh fails.
 fn ingest_github(
     metrics: &mut Metrics,
+    listings: &dyn Listings,
     repo: &str,
     path: &Path,
     now: i64,
 ) -> rusqlite::Result<Option<(usize, usize)>> {
-    let gh = |args: &[&str]| {
-        let mut cmd = Command::new("gh");
-        cmd.args(args).current_dir(path);
-        tool(cmd, TOOL_TIMEOUT)
-    };
-    let Some((0, runs)) = gh(&[
-        "run",
-        "list",
-        "--limit",
-        "300",
-        "--json",
-        stats_git::RUN_FIELDS,
-    ]) else {
+    let Some(runs) = changed_pages(
+        &metrics.db,
+        listings,
+        repo,
+        path,
+        Listing::Runs,
+        stats_git::RUN_PAGES,
+    )?
+    else {
         return Ok(None);
     };
-    let Some(runs) = stats_git::ci_runs(&runs, now) else {
-        return Ok(None);
-    };
-    let prs = match gh(&[
-        "pr",
-        "list",
-        "--state",
-        "all",
-        "--limit",
-        "200",
-        "--json",
-        stats_git::PR_FIELDS,
-    ]) {
-        Some((0, prs)) => stats_git::prs(&prs, now),
-        _ => Vec::new(),
-    };
+    let pulls = changed_pages(
+        &metrics.db,
+        listings,
+        repo,
+        path,
+        Listing::Pulls,
+        stats_git::PR_PAGES,
+    )?
+    .unwrap_or_default();
     let tx = metrics.db.transaction()?;
-    for r in &runs {
-        tx.execute(
-            "INSERT OR REPLACE INTO ci_runs (repo, id, branch, sha, workflow, event, conclusion, attempt, ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![repo, sql(&r.id), r.branch, r.sha, r.workflow, r.event, r.conclusion, sql(&r.attempt), r.ts],
-        )?;
+    let (mut run_count, mut pr_count) = (0, 0);
+    for (_, _, value) in &runs {
+        let (rows, _) = stats_git::run_rows(value, now);
+        for r in &rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO ci_runs (repo, id, branch, sha, workflow, event, conclusion, attempt, ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![repo, sql(&r.id), r.branch, r.sha, r.workflow, r.event, r.conclusion, sql(&r.attempt), r.ts],
+            )?;
+        }
+        run_count += rows.len();
     }
-    for p in &prs {
-        tx.execute(
-            "INSERT OR REPLACE INTO prs (repo, number, branch, state, created, merged, closed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![repo, sql(&p.number), p.branch, p.state, p.created, p.merged, p.closed],
-        )?;
+    for (_, _, value) in &pulls {
+        let rows = stats_git::pr_rows(value, now);
+        for p in &rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO prs (repo, number, branch, state, created, merged, closed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![repo, sql(&p.number), p.branch, p.state, p.created, p.merged, p.closed],
+            )?;
+        }
+        pr_count += rows.len();
+    }
+    for (listing, pages) in [(Listing::Runs, &runs), (Listing::Pulls, &pulls)] {
+        for (page, etag, _) in pages {
+            let key = etag_key(repo, listing, *page);
+            match etag {
+                Some(etag) => tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![key, etag],
+                )?,
+                None => tx.execute("DELETE FROM meta WHERE key = ?1", [key])?,
+            };
+        }
     }
     tx.commit()?;
-    Ok(Some((runs.len(), prs.len())))
+    Ok(Some((run_count, pr_count)))
 }

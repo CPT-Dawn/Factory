@@ -2031,6 +2031,22 @@
   [
    "env bash -lc 'x'",
    "env bash -lc 'x'"
+  ],
+  [
+   "bash -lc 'x'",
+   "x"
+  ],
+  [
+   "﻿bash -lc 'x'",
+   "x"
+  ],
+  [
+   "bash -lc 'x'",
+   "bash -lc 'x'"
+  ],
+  [
+   "/usr/bin/bash -lc 'x'﻿",
+   "x"
   ]
  ],
  "searches": [
@@ -2088,6 +2104,26 @@
   ],
   [
    "x &; rg",
+   true
+  ],
+  [
+   "﻿rg x",
+   true
+  ],
+  [
+   "rg x",
+   false
+  ],
+  [
+   "rg﻿x",
+   true
+  ],
+  [
+   "rgx",
+   false
+  ],
+  [
+   "a; 　grep y",
    true
   ]
  ],
@@ -2220,6 +2256,96 @@
     "compactions": 0,
     "tool_calls": 0,
     "turn_ms": 2001,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {},
+   "errors": []
+  },
+  {
+   "name": "counts JavaScript reads as numbers",
+   "text": "{\"conversation_id\":\"c3\",\"num_turns\":\" 2 \",\"usage\":{\"input_tokens\":\"0x10\",\"cache_read_tokens\":\"1e3\",\"output_tokens\":\"0b11\"}}",
+   "meta": {
+    "id": "agy/DotFiles/agy-review-r1@10",
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "repo": "DotFiles",
+    "started": 10
+   },
+   "row": {
+    "id": "agy/c3",
+    "parent": null,
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "kind": "agy",
+    "repo": "DotFiles",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 500,
+    "requests": 2,
+    "input": 16,
+    "cache_read": 1000,
+    "cache_write": 0,
+    "output": 3,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 0,
+    "turn_ms": 0,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {},
+   "errors": []
+  },
+  {
+   "name": "counts JavaScript can't read",
+   "text": "{\"conversation_id\":\"c4\",\"num_turns\":\"inf\",\"usage\":{\"input_tokens\":\"NaN\",\"cache_read_tokens\":\"1_000\",\"output_tokens\":\"+0x10\"}}",
+   "meta": {
+    "id": "agy/DotFiles/agy-review-r1@10",
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "repo": "DotFiles",
+    "started": 10
+   },
+   "row": {
+    "id": "agy/c4",
+    "parent": null,
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "kind": "agy",
+    "repo": "DotFiles",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 500,
+    "requests": 1,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 0,
+    "turn_ms": 0,
     "skills": "[\"code-review\"]",
     "agent": null,
     "reviews": "[]"

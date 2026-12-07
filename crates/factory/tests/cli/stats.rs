@@ -2,8 +2,9 @@
 //!
 //! `fixtures/stats` holds one machine's worth of inputs: Claude session logs (the bun tool's
 //! digest fixtures and the logs of its `sessions.test.ts`), Codex and agy review records (its
-//! `codex.test.ts` stream and `agy.test.ts` result), a ledger, two repos as git bundles and gh's
-//! listings. `collect.json` is what the bun tool's `factory-stats collect` wrote into the
+//! `codex.test.ts` stream and `agy.test.ts` result), a ledger, two repos as git bundles and,
+//! under `github`, App's runs and pull requests as GitHub's REST pages hold the ones the bun
+//! tool's `gh run list` and `gh pr list` gave it. `collect.json` is what the bun tool's `factory-stats collect` wrote into the
 //! metrics store for those inputs, table by table, the sandbox's path shown as `@ROOT@`.
 
 use std::fs;
@@ -15,6 +16,7 @@ use rusqlite::types::ValueRef;
 use serde_json::{Map, Value, json};
 
 use crate::support::Sandbox;
+use crate::support::seed;
 use crate::support::world::poll_until;
 
 /// The moment every input file was last changed; a review's prompt, 100 s before.
@@ -74,7 +76,7 @@ fn metrics(sandbox: &Sandbox) -> PathBuf {
 
 /// A sandbox laid out as the bun tool's run saw its machine: the logs under
 /// ~/.claude/projects, the reviews and the ledger in the state dir, App and DotFiles under
-/// ~/Kode, and a gh that knows App's runs and PRs and finds no GitHub remote for DotFiles.
+/// ~/Kode, and a gh that serves App's runs and PRs and finds no GitHub remote for DotFiles.
 fn machine(sandbox: &Sandbox) {
     let fx = fixtures();
     let root = root(sandbox);
@@ -88,11 +90,9 @@ fn machine(sandbox: &Sandbox) {
         &sandbox.path("state/factory/reviews"),
         &root,
     );
-    fs::copy(
-        fx.join("events.jsonl"),
-        sandbox.path("state/factory/events.jsonl"),
-    )
-    .unwrap();
+    // Stands in for review.sh and the factory builds before this one, which wrote the ledger.
+    let ledger = fs::read_to_string(fx.join("events.jsonl")).unwrap();
+    seed::rewrite_ledger(&sandbox.path("state/factory/events.jsonl"), |_| ledger);
     touch_tree(&sandbox.path("home/.claude/projects"));
     touch_tree(&sandbox.path("state/factory/reviews"));
     touch_tree(&sandbox.path("state/factory/events.jsonl"));
@@ -110,18 +110,56 @@ fn machine(sandbox: &Sandbox) {
         "[stats]\ngit_days = 100000\n",
     )
     .unwrap();
+    copy_tree(&fx.join("github"), &sandbox.path("github"), &root);
+    fake_github(sandbox);
+}
+
+/// A gh whose `gh api -i` serves the pages under the sandbox's `github/<repo>/`, as
+/// `<listing>-<page>.json`, to a checkout named `<repo>`: each with an ETag of its content, a
+/// 304 (and exit 1, as gh does) when asked with that ETag, an empty page past the last file, and
+/// no GitHub remote for a repo with no folder.
+fn fake_github(sandbox: &Sandbox) {
     sandbox.fake(
         "gh",
         &format!(
-            "case \"$(basename \"$PWD\") $1 $2\" in\n\
-             \"App run list\") cat '{runs}';;\n\
-             \"App pr list\") cat '{prs}';;\n\
-             *) echo 'no GitHub remote' >&2; exit 1;;\n\
-             esac",
-            runs = fx.join("gh-runs.json").display(),
-            prs = fx.join("gh-prs.json").display(),
+            r#"[ "$1 $2" = "api -i" ] || exit 2
+if [ "$3" = -H ]; then sent="${{4#If-None-Match: }}"; path="$5"; else sent=; path="$3"; fi
+case "$path" in
+  */actions/runs\?*) listing=runs; empty='{{"total_count":0,"workflow_runs":[]}}';;
+  */pulls\?*) listing=pulls; empty='[]';;
+  *) exit 2;;
+esac
+printf '%s\t%s\t%s\n' "$(basename "$PWD")" "$path" "$sent" >> '{asked}'
+repo="{pages}/$(basename "$PWD")"
+[ -d "$repo" ] || {{ echo 'no git remotes found' >&2; exit 1; }}
+page="$repo/$listing-${{path##*page=}}.json"
+if [ -f "$page" ]; then body=$(cat "$page"); else body="$empty"; fi
+tag="\"$(printf %s "$body" | cksum | cut -d' ' -f1)\""
+if [ "$sent" = "$tag" ]; then
+  printf 'HTTP/2.0 304 Not Modified\nEtag: %s\n\n' "$tag"
+  echo 'gh: HTTP 304' >&2
+  exit 1
+fi
+printf 'HTTP/2.0 200 OK\nEtag: %s\n\n%s' "$tag" "$body""#,
+            pages = sandbox.path("github").display(),
+            asked = sandbox.path("github-asked").display(),
         ),
     );
+}
+
+/// What the fake gh was asked for of `repo`, in order: each listing page, with the ETag sent.
+fn github_asks(sandbox: &Sandbox, repo: &str) -> Vec<(String, Option<String>)> {
+    fs::read_to_string(sandbox.path("github-asked"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            (fields.next()? == repo).then_some(())?;
+            let path = fields.next()?.to_owned();
+            let sent = fields.next().filter(|s| !s.is_empty()).map(str::to_owned);
+            Some((path, sent))
+        })
+        .collect()
 }
 
 /// Every table of the metrics store, as the bun tool's dump shows it.
@@ -156,7 +194,8 @@ fn dump(sandbox: &Sandbox) -> Value {
         "commits": query("SELECT * FROM commits ORDER BY repo, sha"),
         "ci_runs": query("SELECT * FROM ci_runs ORDER BY repo, id"),
         "prs": query("SELECT * FROM prs ORDER BY repo, number"),
-        "meta": query("SELECT * FROM meta WHERE key != 'last_collect' ORDER BY key"),
+        // The pass's own bookkeeping: the end of the last pass and the ETags of GitHub's pages.
+        "meta": query("SELECT * FROM meta WHERE key != 'last_collect' AND key NOT LIKE 'etag:%' ORDER BY key"),
     });
     let mut tables: Value =
         serde_json::from_str(&tables.to_string().replace(&root(sandbox), "@ROOT@")).unwrap();
@@ -212,12 +251,18 @@ fn a_pass_counts_what_it_read_and_a_second_reads_only_what_changed() {
 
     // The bun tool said: "10 session logs read; 2 Codex review streams; 2 agy reviews; 4 new
     // events; App: 5 commits, 2 CI runs, 2 PRs; DotFiles: 3 commits", then "0 session logs
-    // read; 0 Codex review streams; 0 agy reviews; 0 new events" and the same repos.
-    let repos = json!([
-        {"name": "App", "commits": 5, "runs": 2, "prs": 2},
-        {"name": "DotFiles", "commits": 3, "runs": null, "prs": null},
-    ]);
-    for (out, counts) in [(&first, [10, 2, 2, 4]), (&second, [0, 0, 0, 0])] {
+    // read; 0 Codex review streams; 0 agy reviews; 0 new events" and the same repos. GitHub's
+    // pages are unchanged the second time, so no run or PR is read again.
+    let repos = |runs: usize, prs: usize| {
+        json!([
+            {"name": "App", "commits": 5, "runs": runs, "prs": prs},
+            {"name": "DotFiles", "commits": 3, "runs": null, "prs": null},
+        ])
+    };
+    for (out, counts, repos) in [
+        (&first, [10, 2, 2, 4], repos(2, 2)),
+        (&second, [0, 0, 0, 0], repos(0, 0)),
+    ] {
         assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
         let mut got: Value = serde_json::from_str(&out.stdout).unwrap();
         got["repos"]
@@ -230,6 +275,96 @@ fn a_pass_counts_what_it_read_and_a_second_reads_only_what_changed() {
         );
     }
     assert_rows(&dump(&sandbox), &golden());
+}
+
+#[test]
+fn a_second_pass_asks_github_only_whether_its_pages_changed() {
+    let sandbox = Sandbox::new();
+    machine(&sandbox);
+    let runs = "repos/{owner}/{repo}/actions/runs?per_page=100&page=1";
+    let pulls = "repos/{owner}/{repo}/pulls?state=all&per_page=100&page=1";
+
+    let first = sandbox.factory(&["stats", "collect"]);
+    let app = github_asks(&sandbox, "App");
+    let dotfiles = github_asks(&sandbox, "DotFiles");
+    let second = sandbox.factory(&["stats", "collect"]);
+
+    for out in [&first, &second] {
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
+    }
+    // App's pages once each, then each again with the ETag GitHub gave it, which GitHub (the
+    // fake) answers with a 304: nothing is read again.
+    let app_again = github_asks(&sandbox, "App")[app.len()..].to_vec();
+    assert_eq!(app, [(runs.to_owned(), None), (pulls.to_owned(), None)]);
+    assert_eq!(
+        app_again
+            .iter()
+            .map(|(p, _)| p.as_str())
+            .collect::<Vec<_>>(),
+        [runs, pulls]
+    );
+    assert!(
+        app_again
+            .iter()
+            .all(|(_, sent)| sent.as_deref().is_some_and(|s| s.starts_with('"'))),
+        "{app_again:?}"
+    );
+    // DotFiles has no GitHub remote: its runs are asked for, unconditionally, and its PRs never.
+    assert_eq!(dotfiles, [(runs.to_owned(), None)]);
+    assert_eq!(
+        github_asks(&sandbox, "DotFiles"),
+        [(runs.to_owned(), None), (runs.to_owned(), None)]
+    );
+    assert_rows(&dump(&sandbox), &golden());
+}
+
+#[test]
+fn a_full_page_leads_to_the_next_and_both_are_asked_again_by_etag() {
+    let sandbox = Sandbox::new();
+    machine(&sandbox);
+    let run = |id: usize| {
+        json!({"id": id, "name": "CI", "head_branch": "main", "head_sha": "a", "event": "push",
+               "status": "completed", "conclusion": "success", "run_attempt": 1,
+               "created_at": "2026-11-20T10:00:00Z"})
+    };
+    let page = |ids: std::ops::Range<usize>| {
+        json!({"total_count": 101, "workflow_runs": ids.map(run).collect::<Vec<_>>()}).to_string()
+    };
+    fs::write(sandbox.path("github/App/runs-1.json"), page(1..101)).unwrap();
+    fs::write(sandbox.path("github/App/runs-2.json"), page(101..102)).unwrap();
+    let path =
+        |page: usize| format!("repos/{{owner}}/{{repo}}/actions/runs?per_page=100&page={page}");
+    let runs_asked = |from: usize| -> Vec<(String, bool)> {
+        github_asks(&sandbox, "App")[from..]
+            .iter()
+            .filter(|(p, _)| p.contains("/actions/runs"))
+            .map(|(p, tag)| (p.clone(), tag.is_some()))
+            .collect()
+    };
+
+    let first = sandbox.factory(&["stats", "collect", "--json"]);
+    let asked = github_asks(&sandbox, "App").len();
+    let second = sandbox.factory(&["stats", "collect", "--json"]);
+
+    let app_runs = |out: &crate::support::Run| -> Value {
+        let got: Value = serde_json::from_str(&out.stdout).unwrap();
+        got["repos"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == "App")
+            .unwrap()["runs"]
+            .clone()
+    };
+    assert_eq!(
+        (app_runs(&first), app_runs(&second)),
+        (json!(101), json!(0))
+    );
+    // Page 2 held one run, so the first pass stops there; the second asks both pages by ETag,
+    // page 2 because the pass knows it, and stops where it has no ETag on record.
+    assert_eq!(runs_asked(0)[..2], [(path(1), false), (path(2), false)]);
+    assert_eq!(runs_asked(asked), [(path(1), true), (path(2), true)]);
+    assert_eq!(dump(&sandbox)["ci_runs"].as_array().unwrap().len(), 101);
 }
 
 #[test]
@@ -268,10 +403,10 @@ fn the_daemon_collects_once_it_starts_and_again_an_hour_on() {
     assert_rows(&dump(&sandbox), &golden());
 
     let line = r#"{"ts":"2026-11-25T00:00:00.000Z","type":"review","label":"t2-r1"}"#;
-    let mut ledger = fs::read_to_string(sandbox.path("state/factory/events.jsonl")).unwrap();
-    ledger.push_str(line);
-    ledger.push('\n');
-    fs::write(sandbox.path("state/factory/events.jsonl"), ledger).unwrap();
+    // Stands in for review.sh, which appends a review to the ledger between two passes.
+    seed::rewrite_ledger(&sandbox.path("state/factory/events.jsonl"), |ledger| {
+        format!("{ledger}{line}\n")
+    });
     fs::write(&skew, "3700").unwrap();
     assert!(
         poll_until(|| events() == 5),
@@ -280,12 +415,11 @@ fn the_daemon_collects_once_it_starts_and_again_an_hour_on() {
     );
 }
 
-/// A metrics store as `sql` leaves it, in the sandbox's state dir.
+/// A metrics store as `sql` leaves it, in the sandbox's state dir, and a connection to read it.
 fn old_store(sandbox: &Sandbox, sql: &str) -> Connection {
-    fs::create_dir_all(sandbox.path("state/factory")).unwrap();
-    let db = Connection::open(metrics(sandbox)).unwrap();
-    db.execute_batch(sql).unwrap();
-    db
+    // Stands in for factory-stats, the bun tool, which made the store before this build did.
+    seed::write(&metrics(sandbox), sql);
+    Connection::open(metrics(sandbox)).unwrap()
 }
 
 fn sizes(db: &Connection) -> Vec<(String, i64)> {
@@ -348,7 +482,9 @@ fn a_store_an_older_parser_wrote_has_its_claude_sessions_read_again_once() {
         [("a".to_owned(), -1), ("codex/x".to_owned(), 10)]
     );
 
-    db.execute("UPDATE sessions SET size = 10", []).unwrap();
+    // Stands in for a pass of factory-stats, the bun tool, which shares the store: it records
+    // the log as read at its old size.
+    seed::write_with(&metrics(&sandbox), "UPDATE sessions SET size = 10", []);
     let out = sandbox.factory(&["stats", "collect", "--no-gh"]);
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
     assert_eq!(

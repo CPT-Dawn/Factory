@@ -968,6 +968,164 @@
    "stopped": false,
    "cls": "other",
    "kind": "fail"
+  },
+  {
+   "text": "Exit code 1﻿",
+   "input": {
+    "command": "rg x"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "﻿Exit code 1",
+   "input": {
+    "command": "rg x"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "rg x"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1　 ",
+   "input": {
+    "command": "rg x"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "﻿timeout 5 x"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "xtimeout 5 x"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "timeout 5 x"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "﻿This tool call did not run. The code that made it finished or was stopped before the call could start. If it is still needed and nobody stopped it, call it again.",
+   "input": null,
+   "stopped": false,
+   "cls": "call-not-made",
+   "kind": "noise"
+  },
+  {
+   "text": "This tool call did not run. The code that made it finished or was stopped before the call could start. If it is still needed and nobody stopped it, call it again.",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 2",
+   "input": {
+    "command": "﻿herdr pane list"
+   },
+   "stopped": false,
+   "cls": "herdr",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 2",
+   "input": {
+    "command": "herdr pane list"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "interrupted by uſer",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "the user ſaid no: tool uſe was rejected",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "modified ſince read",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "No ſuch file or directory",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "Command failed ſomewhere",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Kill: exit code 1",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "ETIMEDOUT K",
+   "input": null,
+   "stopped": false,
+   "cls": "timeout",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit Code 3",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "eXiT cOdE 127",
+   "input": null,
+   "stopped": false,
+   "cls": "missing-command",
+   "kind": "fail"
   }
  ],
  "snippet": [
@@ -1014,6 +1172,26 @@
   {
    "text": "٣٤٥٦ arabic digits 7890",
    "snippet": "٣٤٥٦ arabic digits <n>"
+  },
+  {
+   "text": "a﻿bc᠎d　e f",
+   "snippet": "a bc᠎d e f"
+  },
+  {
+   "text": "﻿ lead ﻿",
+   "snippet": "lead"
+  },
+  {
+   "text": " lead ",
+   "snippet": " lead "
+  },
+  {
+   "text": "/tmp/a﻿b /tmp/cd",
+   "snippet": "/tmp/… b /tmp/…"
+  },
+  {
+   "text": "D9F6C0D2-7385-40F9-BF4D-6A581410D7FE and ABCDEF0123456",
+   "snippet": "<id> and <hex>"
   }
  ],
  "snippet60": [
@@ -1060,6 +1238,26 @@
   {
    "text": "٣٤٥٦ arabic digits 7890",
    "snippet": "٣٤٥٦ arabic digits <n>"
+  },
+  {
+   "text": "a﻿bc᠎d　e f",
+   "snippet": "a bc᠎d e f"
+  },
+  {
+   "text": "﻿ lead ﻿",
+   "snippet": "lead"
+  },
+  {
+   "text": " lead ",
+   "snippet": " lead "
+  },
+  {
+   "text": "/tmp/a﻿b /tmp/cd",
+   "snippet": "/tmp/… b /tmp/…"
+  },
+  {
+   "text": "D9F6C0D2-7385-40F9-BF4D-6A581410D7FE and ABCDEF0123456",
+   "snippet": "<id> and <hex>"
   }
  ]
 }

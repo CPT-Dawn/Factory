@@ -46,32 +46,43 @@ pub struct Context {
     pub stopped: bool,
 }
 
-/// A JavaScript regular expression, compiled to mean what it means in JavaScript: `\d`, `\w`
-/// and `\b` are ASCII only there, and an escaped punctuation mark is that mark. `flags` holds
-/// JavaScript's flags; only `i` and `g` are used, and `g` changes nothing in a test.
+/// JavaScript's white space, which its `\\s` matches: Unicode's Zs, the ASCII spaces and line
+/// breaks, U+2028, U+2029 and U+FEFF, but not U+0085, which Rust's `\\s` matches.
+const JS_SPACE: &str =
+    r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
+
+/// A JavaScript regular expression, compiled to mean what it means in JavaScript without the
+/// `u` flag: `\\d`, `\\w` and `\\b` are ASCII only, `\\s` is JavaScript's white space, an
+/// escaped punctuation mark is that mark, and the `i` flag folds ASCII letters only (`ſ` is no
+/// `s` and the Kelvin sign no `k` there). `flags` holds JavaScript's flags; only `i` and `g`
+/// are used, and `g` changes nothing in a test.
 pub fn js_regex(source: &str, flags: &str) -> Regex {
-    let mut out = String::with_capacity(source.len() + 16);
-    if flags.contains('i') {
-        out.push_str("(?i)");
-    }
+    let fold = flags.contains('i');
+    let mut out = String::with_capacity(source.len() * 2);
     let mut in_class = false;
-    let mut chars = source.chars().peekable();
-    while let Some(c) = chars.next() {
+    let chars: Vec<char> = source.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        i += 1;
         match c {
             '\\' => {
-                let Some(next) = chars.next() else {
+                let Some(&next) = chars.get(i) else {
                     out.push_str("\\\\");
                     break;
                 };
+                i += 1;
                 match (next, in_class) {
                     ('d', false) => out.push_str("[0-9]"),
                     ('d', true) => out.push_str("0-9"),
                     ('w', false) => out.push_str("[0-9A-Za-z_]"),
                     ('w', true) => out.push_str("0-9A-Za-z_"),
                     ('b', false) => out.push_str("(?-u:\\b)"),
+                    // A class inside a class is the union of the two in Rust.
+                    ('s', _) => out.push_str(&format!("[{JS_SPACE}]")),
+                    ('S', _) => out.push_str(&format!("[^{JS_SPACE}]")),
                     (p, _) if p.is_ascii_punctuation() => {
-                        let meta = "\\.+*?()|[]{}^$#&-~";
-                        if meta.contains(p) {
+                        if "\\.+*?()|[]{}^$#&-~".contains(p) {
                             out.push('\\');
                         }
                         out.push(p);
@@ -85,9 +96,9 @@ pub fn js_regex(source: &str, flags: &str) -> Regex {
             '[' if !in_class => {
                 in_class = true;
                 out.push('[');
-                if chars.peek() == Some(&'^') {
+                if chars.get(i) == Some(&'^') {
                     out.push('^');
-                    chars.next();
+                    i += 1;
                 }
             }
             ']' if in_class => {
@@ -95,6 +106,30 @@ pub fn js_regex(source: &str, flags: &str) -> Regex {
                 out.push(']');
             }
             '[' if in_class => out.push_str("\\["),
+            c if fold && c.is_ascii_alphabetic() && in_class => {
+                // A range of letters folds as a range of each case.
+                let high = chars
+                    .get(i + 1)
+                    .filter(|h| chars.get(i) == Some(&'-') && h.is_ascii_alphabetic());
+                match high {
+                    Some(&high) => {
+                        i += 2;
+                        let (lo, hi) = (c.to_ascii_lowercase(), high.to_ascii_lowercase());
+                        let (lo_up, hi_up) = (lo.to_ascii_uppercase(), hi.to_ascii_uppercase());
+                        out.push_str(&format!("{lo}-{hi}{lo_up}-{hi_up}"));
+                    }
+                    None => {
+                        out.push(c.to_ascii_lowercase());
+                        out.push(c.to_ascii_uppercase());
+                    }
+                }
+            }
+            c if fold && c.is_ascii_alphabetic() => {
+                out.push('[');
+                out.push(c.to_ascii_lowercase());
+                out.push(c.to_ascii_uppercase());
+                out.push(']');
+            }
             other => out.push(other),
         }
     }
@@ -167,7 +202,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 r"^This tool call did not run\. The code that made it finished or was stopped before the call could start",
                 "",
             );
-            Box::new(move |t: &str, _: &str, _: Context| re.is_match(t.trim())) as When
+            Box::new(move |t: &str, _: &str, _: Context| re.is_match(js::trim(t))) as When
         }),
         rule(
             "user-rejected",
@@ -253,7 +288,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             Fail,
             Box::new(move |t: &str, c: &str, _: Context| {
                 herdr_text.is_match(t)
-                    || (herdr_command.is_match(c.trim()) && exit_code.is_match(t))
+                    || (herdr_command.is_match(js::trim(c)) && exit_code.is_match(t))
             }) as When,
         ),
         rule(
@@ -364,5 +399,5 @@ pub fn snippet(text: &str, max: usize) -> String {
     let text = HEXES.replace_all(&text, "<hex>");
     let text = TMP_PATHS.replace_all(&text, "/tmp/…");
     let text = NUMBERS.replace_all(&text, "<n>");
-    js::slice16(text.trim(), max).to_owned()
+    js::slice16(js::trim(&text), max).to_owned()
 }

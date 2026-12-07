@@ -121,16 +121,78 @@ pub fn number(value: &Value) -> f64 {
         Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
         Value::Bool(b) => f64::from(u8::from(*b)),
         Value::Null => 0.0,
-        Value::String(s) => {
-            let s = s.trim();
-            if s.is_empty() {
-                0.0
-            } else {
-                s.parse().unwrap_or(f64::NAN)
-            }
-        }
+        Value::String(s) => string_number(s),
         Value::Array(_) | Value::Object(_) => f64::NAN,
     }
+}
+
+/// `Number(text)`: JavaScript's StringToNumber. White space around is dropped, nothing at all
+/// is 0, and the rest is a decimal literal, `Infinity` with or without a sign, or a `0x`, `0o`
+/// or `0b` integer; anything else is NaN.
+pub fn string_number(text: &str) -> f64 {
+    let s = trim(text);
+    if s.is_empty() {
+        return 0.0;
+    }
+    match s {
+        "Infinity" | "+Infinity" => return f64::INFINITY,
+        "-Infinity" => return f64::NEG_INFINITY,
+        _ => {}
+    }
+    for (prefix, radix) in [
+        ("0x", 16),
+        ("0X", 16),
+        ("0o", 8),
+        ("0O", 8),
+        ("0b", 2),
+        ("0B", 2),
+    ] {
+        if let Some(digits) = s.strip_prefix(prefix) {
+            if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+                return f64::NAN;
+            }
+            return digits.chars().fold(0.0, |n, c| {
+                n * f64::from(radix) + f64::from(c.to_digit(radix).unwrap_or(0))
+            });
+        }
+    }
+    if decimal_literal(s) {
+        s.parse().unwrap_or(f64::NAN)
+    } else {
+        f64::NAN
+    }
+}
+
+/// Whether `s` is a StrDecimalLiteral: a sign, digits with an optional point and fraction (or
+/// a point and digits), and an optional exponent.
+fn decimal_literal(s: &str) -> bool {
+    let b = s.as_bytes();
+    let mut i = usize::from(matches!(b.first(), Some(b'+' | b'-')));
+    let digits = |i: &mut usize| {
+        let from = *i;
+        while b.get(*i).is_some_and(u8::is_ascii_digit) {
+            *i += 1;
+        }
+        *i - from
+    };
+    let mut mantissa = digits(&mut i);
+    if b.get(i) == Some(&b'.') {
+        i += 1;
+        mantissa += digits(&mut i);
+    }
+    if mantissa == 0 {
+        return false;
+    }
+    if matches!(b.get(i), Some(b'e' | b'E')) {
+        i += 1;
+        if matches!(b.get(i), Some(b'+' | b'-')) {
+            i += 1;
+        }
+        if digits(&mut i) == 0 {
+            return false;
+        }
+    }
+    i == b.len()
 }
 
 /// `value ?? 0` added as a number: what `n += x ?? 0` adds for a count in a log.
