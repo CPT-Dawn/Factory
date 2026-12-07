@@ -294,21 +294,34 @@ impl Store {
 
     /// The stamp of the next lead scope with the clock at `now_ms` (see [`lead::next_stamp`]), kept
     /// as the last one handed out before it is: no daemon hands it out again, whatever the clock
-    /// does after.
+    /// does after. The last is the kept one, or a later one a lead's row names, as a build that
+    /// kept none left them. An error once no stamp is left that the database can keep.
     pub fn next_scope_stamp(&self, now_ms: u64) -> rusqlite::Result<u64> {
         self.atomically(|store| {
-            let last: Option<i64> = store
+            let kept: Option<i64> = store
                 .db
                 .query_row("SELECT last FROM scope_stamp WHERE id = 1", [], |row| {
                     row.get(0)
                 })
                 .optional()?;
-            let last = last.and_then(|last| u64::try_from(last).ok()).unwrap_or(0);
-            let next = lead::next_stamp(last, now_ms);
+            let mut last = kept.and_then(|last| u64::try_from(last).ok()).unwrap_or(0);
+            let mut scopes = store
+                .db
+                .prepare("SELECT scope FROM lead WHERE scope IS NOT NULL")?;
+            for scope in scopes.query_map([], |row| row.get::<_, String>(0))? {
+                last = last.max(lead::scope_stamp(&scope?).unwrap_or(0));
+            }
+            let spent = || {
+                rusqlite::Error::ToSqlConversionFailure(
+                    "the lead scopes' stamps are spent: no later one fits the database".into(),
+                )
+            };
+            let next = lead::next_stamp(last, now_ms).ok_or_else(spent)?;
+            let kept = i64::try_from(next).map_err(|_| spent())?;
             store.db.execute(
                 "INSERT INTO scope_stamp (id, last) VALUES (1, ?1)
                  ON CONFLICT (id) DO UPDATE SET last = ?1",
-                params![i64::try_from(next).unwrap_or(i64::MAX)],
+                params![kept],
             )?;
             Ok(next)
         })

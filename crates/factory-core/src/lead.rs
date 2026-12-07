@@ -222,9 +222,19 @@ pub fn scope_unit(repo: &str, slug: &str, stamp_ms: u64) -> String {
 
 /// The stamp of the next lead scope, given the last one handed out and the clock's `now_ms`: the
 /// clock's, unless that would repeat or go back on the last, so no two scopes share a name,
-/// whatever their repos and slugs.
-pub fn next_stamp(last: u64, now_ms: u64) -> u64 {
-    now_ms.max(last.saturating_add(1))
+/// whatever their repos and slugs; none after the last stamp there is.
+pub fn next_stamp(last: u64, now_ms: u64) -> Option<u64> {
+    Some(now_ms.max(last.checked_add(1)?))
+}
+
+/// The stamp a scope unit [`scope_unit`] named carries; none for a name it did not make.
+pub fn scope_stamp(unit: &str) -> Option<u64> {
+    let rest = unit.strip_prefix("factory-lead-")?.strip_suffix(".scope")?;
+    let (_, stamp) = rest.rsplit_once('-')?;
+    if stamp.is_empty() || !stamp.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    stamp.parse().ok()
 }
 
 /// What a lead's fresh pane is told before its lead starts: its shell replaces itself, through

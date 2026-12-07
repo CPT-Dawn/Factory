@@ -587,3 +587,62 @@ fn a_restarted_daemon_lets_go_of_the_scope_of_a_lead_whose_end_the_last_one_wrot
         "the scope outlived its lead"
     );
 }
+
+/// Stops the daemon, for a test to stand in for what an earlier build left in its database.
+fn without_daemon(sandbox: &Sandbox) {
+    let listed = sandbox.factory(&["lead", "list"]);
+    assert_eq!(listed.code, 0, "{listed:?}");
+    crate::router::kill_daemon(sandbox);
+}
+
+#[test]
+fn a_scope_stamp_never_goes_below_one_an_earlier_build_left_in_a_leads_row() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    without_daemon(&sandbox);
+    let ahead = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_millis(),
+    )
+    .expect("ms fit")
+        + 3_600_000;
+    // As a build that kept no stamp left it: a scope of an hour ahead on a lead's row only.
+    crate::support::seed::write(
+        &sandbox.path("state/factory/factory.db"),
+        &format!(
+            "DELETE FROM scope_stamp;
+             INSERT INTO lead (name, repo, report, ended, scope)
+             VALUES ('lead-old', 'repo', '/nowhere', 1, 'factory-lead-repo-cart-{ahead}.scope');"
+        ),
+    );
+
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+
+    let asked = sandbox.calls("systemd-run");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(stamp_of(&asked[0]) > ahead, "{asked:?}");
+}
+
+#[test]
+fn a_spawn_with_no_stamp_left_to_give_fails_before_anything_opens() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    without_daemon(&sandbox);
+    // The last stamp the database can keep, which no clock reaches in a test's time.
+    crate::support::seed::write(
+        &sandbox.path("state/factory/factory.db"),
+        "INSERT INTO scope_stamp (id, last) VALUES (1, 9223372036854775807)
+         ON CONFLICT (id) DO UPDATE SET last = 9223372036854775807;",
+    );
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("stamp"), "{out:?}");
+    assert!(sandbox.calls("systemd-run").is_empty());
+    assert_eq!(herdr.count("worktree.create"), 0, "{:?}", herdr.methods());
+}

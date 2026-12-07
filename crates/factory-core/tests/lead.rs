@@ -5,8 +5,8 @@ use std::time::Duration;
 use factory_core::exit::Exit;
 use factory_core::lead::{
     AgentStatus, LEADS_SLICE, LeadFacts, LeadState, branch, claude_args, lead_name, next_stamp,
-    peak_mb, prompt, scope_command, scope_unit, setup_command, setup_note, slug, spawn_longest,
-    spec_ref,
+    peak_mb, prompt, scope_command, scope_stamp, scope_unit, setup_command, setup_note, slug,
+    spawn_longest, spec_ref,
 };
 use factory_core::wait::{Wait, WaitOn, Waits};
 
@@ -346,10 +346,24 @@ fn a_memory_peak_reads_in_whole_mb_rounded_up() {
 
 #[test]
 fn each_scope_stamp_follows_the_clock_but_never_repeats_or_goes_back() {
-    assert_eq!(next_stamp(5, 10), 10);
+    assert_eq!(next_stamp(5, 10), Some(10));
     // Two spawns in one millisecond, whatever their repos and slugs.
-    assert_eq!(next_stamp(10, 10), 11);
+    assert_eq!(next_stamp(10, 10), Some(11));
     // A clock set back.
-    assert_eq!(next_stamp(12, 10), 13);
-    assert_eq!(next_stamp(0, 0), 1);
+    assert_eq!(next_stamp(12, 10), Some(13));
+    assert_eq!(next_stamp(0, 0), Some(1));
+}
+
+#[test]
+fn no_stamp_follows_the_last_one_there_is() {
+    assert_eq!(next_stamp(u64::MAX, 10), None);
+    assert_eq!(next_stamp(u64::MAX - 1, 10), Some(u64::MAX));
+}
+
+#[test]
+fn a_scope_units_stamp_reads_back_from_its_name() {
+    assert_eq!(scope_stamp("factory-lead-a-b-c-17.scope"), Some(17));
+    assert_eq!(scope_stamp(&scope_unit("my repo", "cart", 7)), Some(7));
+    assert_eq!(scope_stamp("factory-lead-a-b.scope"), None);
+    assert_eq!(scope_stamp("other-7.service"), None);
 }
