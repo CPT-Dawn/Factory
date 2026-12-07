@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use factory_adapters::gh::{Actions, GhActions, GhError, HOST};
-use factory_adapters::git::GitRepo;
+use factory_adapters::git::{GitRepo, Repos};
 use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{
     Ci, Job, MAIN, Main, OWNER, Pull, PullState, RepoCi, github_repo, is_factory_branch,
@@ -373,10 +373,10 @@ async fn changed(leads: &mut Option<watch::Receiver<u64>>) {
     std::future::pending::<()>().await;
 }
 
-/// The repos (`owner/name`, as each `origin` names it) of the git checkouts directly in `kode`
-/// whose `origin` is one of [`OWNER`]'s repos on github.com, in the order of their folder names,
-/// each once. Asks git only; none when `kode` can't be listed.
-pub fn kode_repos(kode: &std::path::Path) -> Vec<String> {
+/// The repos (`owner/name`, as a remote names it) of the git checkouts directly in `kode`
+/// that have a remote on one of [`OWNER`]'s repos on github.com, as `git` opens them: in the
+/// order of their folder names, each once. Asks git only; none when `kode` can't be listed.
+pub fn kode_repos(git: &dyn Repos, kode: &std::path::Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(kode) else {
         return Vec::new();
     };
@@ -388,18 +388,14 @@ pub fn kode_repos(kode: &std::path::Path) -> Vec<String> {
     checkouts.sort();
     let mut repos: Vec<String> = Vec::new();
     for dir in checkouts {
-        let Some(repo) = GitRepo::at(&dir)
-            .origin_url()
-            .as_deref()
-            .and_then(github_repo)
-        else {
-            continue;
-        };
-        let owners = repo
-            .split_once('/')
-            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OWNER));
-        if owners && !repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)) {
-            repos.push(repo);
+        let urls = git.at(&dir).remote_urls().unwrap_or_default();
+        for repo in urls.iter().filter_map(|url| github_repo(url)) {
+            let of_owner = repo
+                .split_once('/')
+                .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OWNER));
+            if of_owner && !repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)) {
+                repos.push(repo);
+            }
         }
     }
     repos

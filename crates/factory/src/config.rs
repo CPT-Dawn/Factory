@@ -375,7 +375,7 @@ pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
         }
         excluded.push(repo);
     }
-    let repos = crate::fleet::kode_repos(&paths.kode)
+    let repos = crate::fleet::kode_repos(&factory_adapters::git::Git, &paths.kode)
         .into_iter()
         .filter(|repo| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)))
         .collect();

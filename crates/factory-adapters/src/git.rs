@@ -121,6 +121,8 @@ pub trait Repo {
     fn checkout(&self, rev: &str, dir: &Path) -> Result<Checkout, GitError>;
     /// Forgets the worktrees whose directory is gone.
     fn prune_worktrees(&self) -> Result<(), GitError>;
+    /// The URL each remote fetches from, in the order git lists the remotes; none without one.
+    fn remote_urls(&self) -> Result<Vec<String>, GitError>;
 }
 
 /// A worktree of a repository, as `git worktree list` names it.
@@ -538,6 +540,15 @@ impl Repo for GitRepo {
 
     fn prune_worktrees(&self) -> Result<(), GitError> {
         self.git(&["worktree", "prune"]).map(drop)
+    }
+
+    fn remote_urls(&self) -> Result<Vec<String>, GitError> {
+        Ok(self
+            .git(&["remote", "-v"])?
+            .lines()
+            .filter_map(|line| line.split_once('\t')?.1.strip_suffix(" (fetch)"))
+            .map(str::to_owned)
+            .collect())
     }
 
     fn name(&self) -> Result<String, GitError> {
@@ -1189,6 +1200,8 @@ pub struct FakeRepo {
     pub held: Vec<(String, String)>,
     /// The branches `origin` has and the commit each is at; none for no `origin`.
     pub origin: Option<Vec<(String, String)>>,
+    /// The URL each remote fetches from.
+    pub remotes: Vec<String>,
     pub worktrees: Vec<Worktree>,
     /// What [`Cleanup::visited_branches`] answers.
     pub visited: Vec<String>,
@@ -1344,6 +1357,10 @@ impl Repo for FakeRepo {
 
     fn prune_worktrees(&self) -> Result<(), GitError> {
         Ok(())
+    }
+
+    fn remote_urls(&self) -> Result<Vec<String>, GitError> {
+        Ok(self.remotes.clone())
     }
 
     fn name(&self) -> Result<String, GitError> {

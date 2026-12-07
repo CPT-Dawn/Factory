@@ -25,13 +25,13 @@ pub(super) fn lab() -> (Sandbox, World) {
 }
 
 /// CPT-Dawn/shop checked out in the sandbox's `~/Kode`, for the CI watcher to find: the world's
-/// git, which takes no folder for a repository, names its origin to that one question alone.
+/// git, which takes no folder for a repository, names its remotes to that one question alone.
 fn kode_shop(sandbox: &Sandbox) {
     fs::create_dir_all(sandbox.path("home/Kode/shop/.git")).expect("make the Kode checkout");
     sandbox.fake(
         "git",
         "case \"$*\" in\n\
-         'remote get-url origin') echo https://github.com/CPT-Dawn/shop.git ;;\n\
+         'remote -v') printf 'origin\\thttps://github.com/CPT-Dawn/shop.git (fetch)\\n' ;;\n\
          *) echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128 ;;\n\
          esac",
     );

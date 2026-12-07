@@ -932,12 +932,26 @@ fn a_kode_repo_with_a_cpt_dawn_remote_is_watched_with_no_config() {
     sandbox.kode_repo("cart", "https://github.com/cpt-dawn/cart");
     sandbox.kode_repo("fork", "https://github.com/someone/fork.git");
     sandbox.kode_repo("mirror", "https://gitlab.com/CPT-Dawn/mirror.git");
+    // A fork checked out from the owner's fork: any remote of the owner's counts.
+    let patch = sandbox.kode_repo("patch", "https://github.com/someone/patch.git");
+    sandbox.git(
+        &patch,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://github.com/CPT-Dawn/patch",
+        ],
+    );
     std::fs::create_dir_all(sandbox.path("home/Kode/notes")).unwrap();
     FakeGitHub::install(&sandbox);
 
-    assert_eq!(watched(&sandbox), ["cpt-dawn/cart", "CPT-Dawn/shop"]);
+    assert_eq!(
+        watched(&sandbox),
+        ["cpt-dawn/cart", "CPT-Dawn/patch", "CPT-Dawn/shop"]
+    );
     assert!(
-        poll_until(|| !status(&sandbox)["ci"]["repos"][1]["seen"].is_null()),
+        poll_until(|| !status(&sandbox)["ci"]["repos"][2]["seen"].is_null()),
         "CPT-Dawn/shop never read"
     );
 }
