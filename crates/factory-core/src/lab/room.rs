@@ -3,7 +3,8 @@
 //! slice's headroom, cut to the CI booking (#176), in which each CI job counts once at its class's
 //! learned need; the learned need of each stack devlab has granted whose stack doesn't run yet (a
 //! running stack's memory is in `MemAvailable` already); and the leads admitted in the last five
-//! minutes, at their learned needs (#225). There is no kvm floor (#226): a kvm job is in the CI
+//! minutes, at their learned needs (#225); and the RAM of each emulator still booting. There is
+//! no kvm floor (#226): a kvm job is in the CI
 //! booking alone. Swap isn't counted.
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +31,12 @@ pub struct Room {
     /// The leads admitted in the last five minutes.
     #[serde(default)]
     pub leads: u32,
+    /// The RAM of the emulators still booting, whose memory isn't taken yet but will be.
+    #[serde(default)]
+    pub emulators_mb: i64,
+    /// The emulators still booting.
+    #[serde(default)]
+    pub emulators: u32,
     /// What one more claim may use: the available memory less the other parts. Below 0 when
     /// they are promised more than there is.
     pub free_mb: i64,
@@ -46,7 +53,20 @@ impl Room {
             stacks,
             leads_mb: 0,
             leads: 0,
+            emulators_mb: 0,
+            emulators: 0,
             free_mb: 0,
+        }
+        .counted()
+    }
+
+    /// The room with `emulators` emulators still booting, at `emulators_mb` of RAM together.
+    #[must_use]
+    pub fn with_emulators(self, emulators: u32, emulators_mb: i64) -> Room {
+        Room {
+            emulators_mb: emulators_mb.max(0),
+            emulators,
+            ..self
         }
         .counted()
     }
@@ -71,7 +91,8 @@ impl Room {
                 .available_mb
                 .saturating_sub(self.ci_headroom_mb)
                 .saturating_sub(self.stacks_mb)
-                .saturating_sub(self.leads_mb),
+                .saturating_sub(self.leads_mb)
+                .saturating_sub(self.emulators_mb),
             ..self
         }
     }

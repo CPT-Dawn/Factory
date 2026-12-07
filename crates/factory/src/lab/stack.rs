@@ -10,14 +10,12 @@ use std::path::Path;
 use factory_adapters::docker::{Containers, Docker, container_cgroups};
 use factory_adapters::supabase::{Stacks, SupabaseCli};
 use factory_core::exit::Exit;
-use factory_core::lab::config::{MachineConfig, ProjectConfig};
-use factory_core::lab::memory::after_ci;
+use factory_core::lab::config::ProjectConfig;
 use factory_core::lab::slots::{
     Env, StackInfo, patch_supabase_config, project_id_of, read_supabase_ports, slot_project_id,
 };
 
 use super::context::{devlab_state, project_config};
-use super::host;
 use super::wire::SlotRow;
 use crate::output::Failure;
 
@@ -209,17 +207,15 @@ impl Up {
     }
 }
 
-/// Starts the slot's stack unless it runs; its output goes to the slot's log. Either way its
-/// containers are kept down after a reboot; a warning about that goes to `warn`. The host's
-/// memory counts CI's part as the CI booking `ci_booked_mb` (#176): a fresh grant's, so a CI
-/// job queued after it can't take its room back; none counts the CI slice's whole headroom.
+/// Starts the slot's stack unless it runs, once `admit` lets it (the daemon admits a stack on
+/// room, #226: a grant has, and `devlab stack up` asks); its output goes to the slot's log.
+/// Either way its containers are kept down after a reboot; a warning about that goes to `warn`.
 pub fn up(
     p: &ProjectConfig,
     worktree: &str,
     slot: u32,
     env: &Env,
-    cfg: &MachineConfig,
-    ci_booked_mb: Option<i64>,
+    admit: impl FnOnce() -> Result<(), Failure>,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Up, Failure> {
     let Some(info) = info(p, worktree, slot)? else {
@@ -231,18 +227,7 @@ pub fn up(
         keep_down_after_reboot(&info.project_id, warn);
         return Ok(Up::Running);
     }
-    let memory = host::memory(&cfg.ci_slice).with_ci_booked(ci_booked_mb);
-    let free = memory.free_mb();
-    if free - cfg.stack_ram_mb < cfg.host_floor_mb {
-        return Err(Failure::new(
-            Exit::Stack,
-            format!(
-                "too little memory to start a stack ({free} MB free, need {}){}",
-                cfg.stack_ram_mb + cfg.host_floor_mb,
-                after_ci(memory.headroom_mb())
-            ),
-        ));
-    }
+    admit()?;
     let logs = devlab_state().join("logs");
     fs::create_dir_all(&logs).map_err(|e| io_failure(&logs, &e))?;
     let log = logs.join(format!("stack-{}-{slot}.log", p.name));

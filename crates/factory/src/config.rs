@@ -383,6 +383,10 @@ struct CiSection {
     #[serde(default)]
     repos: Vec<String>,
     expected: Option<u32>,
+    /// The kvm runners' host floor, which room no longer keeps (#226): a kvm job counts once, in
+    /// the CI booking. Still read, and ignored, so a config that names it keeps working.
+    #[serde(default, rename = "kvm_floor_mb")]
+    _kvm_floor_mb: Option<serde::de::IgnoredAny>,
 }
 
 /// The repos whose CI the daemon watches, and the runners the owner expects across them.

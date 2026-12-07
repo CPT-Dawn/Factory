@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use factory_core::admission::Peaks;
+use factory_core::ci_meter::Running;
 
 use crate::ledger::Ledger;
 
@@ -24,6 +25,8 @@ type Stamp = (u64, Option<SystemTime>);
 pub struct Needs {
     ledger: Arc<Ledger>,
     read: Mutex<Option<(Stamp, Arc<Peaks>)>>,
+    /// The CI job the CI meter is measuring now ([`crate::ci_meter`]).
+    measuring: Mutex<Option<Running>>,
 }
 
 impl Needs {
@@ -31,7 +34,24 @@ impl Needs {
         Needs {
             ledger,
             read: Mutex::new(None),
+            measuring: Mutex::new(None),
         }
+    }
+
+    /// The CI job being measured now, as the CI meter last said.
+    pub fn measuring(&self) -> Option<Running> {
+        self.measuring
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Keeps which CI job the CI meter is measuring now, for `factory status`.
+    pub fn set_measuring(&self, run: Option<Running>) {
+        *self
+            .measuring
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = run;
     }
 
     /// The peaks now. A ledger that can't be read gives none, so every claim takes its
@@ -57,7 +77,7 @@ impl Needs {
         }
         let peaks = Arc::new(self.ledger.peaks().unwrap_or_else(|e| {
             eprintln!(
-                "factory: cannot read the measured peaks from {}: {e}; every claim takes its default need",
+                "factory: cannot read the measured peaks from {}: {e}; every claim takes its default need until it can: check FACTORY_STATE",
                 self.ledger.path.display()
             );
             Peaks::default()

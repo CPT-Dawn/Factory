@@ -42,7 +42,7 @@ impl Lab {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let claims = super::room::claims(&leases, &held, &waiters);
+            let claims = super::room::claims(&leases, &held, &waiters, &store::emulators(c)?);
             let holder = |serial: &str| {
                 leases
                     .iter()

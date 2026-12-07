@@ -62,6 +62,21 @@ fn room_is_available_memory_less_the_ci_booking_the_stacks_to_start_and_the_lead
 }
 
 #[test]
+fn each_emulator_still_booting_is_taken_from_room_at_its_ram() {
+    // Two emulators boot, 3 GB each: their memory is not out of MemAvailable yet.
+    let room = Room::new(memory(20_480, None), 0, 0).with_emulators(2, 6_144);
+
+    assert_eq!((room.emulators, room.emulators_mb), (2, 6_144));
+    assert_eq!(room.free_mb, 20_480 - 6_144);
+    // The parts stay when another is added after them.
+    assert_eq!(room.with_leads(1, 4_096).free_mb, 20_480 - 6_144 - 4_096);
+    assert_eq!(
+        room.with_leads(1, 4_096).with_emulators(0, 0).free_mb,
+        20_480 - 4_096
+    );
+}
+
+#[test]
 fn a_claim_may_be_left_less_than_nothing() {
     let room = Room::new(memory(4_000, Some(1_000)), 1, 1_024).with_leads(1, 4_096);
 
@@ -136,6 +151,8 @@ fn the_record_names_each_part_and_no_kvm_floor() {
         [
             "available_mb",
             "ci_headroom_mb",
+            "emulators",
+            "emulators_mb",
             "free_mb",
             "leads",
             "leads_mb",

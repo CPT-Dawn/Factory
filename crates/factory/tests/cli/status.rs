@@ -136,6 +136,8 @@ fn json_gives_every_field_of_every_section() {
         [
             "available_mb",
             "ci_headroom_mb",
+            "emulators",
+            "emulators_mb",
             "free_mb",
             "leads",
             "leads_mb",
@@ -800,7 +802,11 @@ fn room_when(sandbox: &Sandbox, done: impl Fn(&Value) -> bool) -> Value {
     };
     assert_eq!(
         part("free_mb"),
-        part("available_mb") - part("ci_headroom_mb") - part("stacks_mb") - part("leads_mb"),
+        part("available_mb")
+            - part("ci_headroom_mb")
+            - part("stacks_mb")
+            - part("leads_mb")
+            - part("emulators_mb"),
         "{room}"
     );
     room

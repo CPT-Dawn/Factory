@@ -142,17 +142,24 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             }
         })
         .collect();
+    let short = |need: i64| {
+        format!(
+            "too little memory to start a stack ({} MB free, need {}){}",
+            board.room_mb,
+            need.saturating_add(board.floor_mb),
+            crate::lab::memory::after_ci(board.ci_headroom_mb)
+        )
+    };
+    // While room is below zero no stack is granted, not even a slot whose stack runs (#226).
+    if let Some(need) = project.stack_need_mb
+        && board.room_mb < 0
+    {
+        return Decision::Wait(short(need));
+    }
     let starved = project
         .stack_need_mb
         .filter(|need| !admits(board.room_mb, *need, board.floor_mb))
-        .map(|need| {
-            format!(
-                "too little memory to start a stack ({} MB free, need {}){}",
-                board.room_mb,
-                need.saturating_add(board.floor_mb),
-                crate::lab::memory::after_ci(board.ci_headroom_mb)
-            )
-        });
+        .map(short);
     match pick_slot(
         &project.name,
         &slots,
@@ -282,7 +289,8 @@ mod tests {
             )
         );
         b.ci_headroom_mb = 0;
-        // Room below zero grants no stack, whatever its need and the floor.
+        // Room below zero grants no stack, whatever its need and the floor: not even a slot whose
+        // stack already runs.
         b.room_mb = -1;
         b.floor_mb = 0;
         if let Some(p) = a.project.as_mut() {
@@ -290,6 +298,11 @@ mod tests {
         }
         assert!(matches!(decide(&a, &b, 0), Decision::Wait(_)));
         b.slots[1].stack_running = true;
+        assert_eq!(
+            decide(&a, &b, 0),
+            Decision::Wait("too little memory to start a stack (-1 MB free, need 0)".to_owned())
+        );
+        b.room_mb = 0;
         assert_eq!(
             decide(&a, &b, 0),
             Decision::Grant {

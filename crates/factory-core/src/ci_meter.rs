@@ -7,10 +7,12 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 use crate::fleet::JobClass;
 
 /// A job running on the owner's runners.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Running {
     /// `owner/name`.
     pub repo: String,
@@ -68,8 +70,13 @@ pub struct CiMeter {
 }
 
 impl CiMeter {
+    /// The job being measured now: one running alone since it began.
+    pub fn measuring(&self) -> Option<&Running> {
+        self.solo.as_ref().map(|solo| &solo.run)
+    }
+
     /// One look: the jobs running now on the owner's runners, and the CI slice's memory (none
-    /// when it can't be read). The job that ran alone and has just ended, with its peak.
+    /// when it can't be read; read it while a job runs or is being measured). The job that ran alone and has just ended, with its peak.
     pub fn look(&mut self, running: &[Running], slice: Option<Slice>) -> Option<Measured> {
         let ids: BTreeSet<u64> = running.iter().map(|r| r.job).collect();
         self.crowded.retain(|id| ids.contains(id));
@@ -80,7 +87,17 @@ impl CiMeter {
         let mut ended = None;
         if let Some(solo) = self.solo.take() {
             if !ids.contains(&solo.run.job) {
-                ended = solo.measured();
+                // The slice's high now still holds what the job reached after the last look it
+                // ran at, unless another job runs since and may have set it.
+                let last_peak_mb = match slice {
+                    Some(slice) if running.is_empty() => slice.peak_mb.or(solo.last_peak_mb),
+                    _ => solo.last_peak_mb,
+                };
+                ended = Solo {
+                    last_peak_mb,
+                    ..solo
+                }
+                .measured();
             } else if !self.crowded.contains(&solo.run.job) {
                 self.solo = Some(match slice {
                     Some(slice) => Solo {

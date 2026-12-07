@@ -80,7 +80,7 @@ fn try_reserve(lab: &Lab, p: &ReserveParams, waiter: i64, facts: &Facts) -> Answ
             &p.worktree,
             facts,
             &stopping,
-            factory_core::lab::room::Room::default(),
+            super::Free::default(),
         )?;
         let ask = Reserve {
             waiter,

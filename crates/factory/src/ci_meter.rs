@@ -15,42 +15,52 @@ use factory_core::lead::peak_mb;
 
 use crate::fleet::Fleet;
 use crate::ledger::Ledger;
-use crate::needs::CI_JOB_END;
+use crate::needs::{CI_JOB_END, Needs};
 
 /// How often the meter looks.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// Meters the CI `fleet` watches until the daemon stops, writing each measured job to `ledger`.
-pub async fn run(fleet: Arc<Fleet>, ledger: Arc<Ledger>) {
+/// Meters the CI `fleet` watches until the daemon stops, writing each measured job to `ledger`
+/// and telling `needs` which job it is measuring.
+pub async fn run(fleet: Arc<Fleet>, ledger: Arc<Ledger>, needs: Arc<Needs>) {
     let mut meter = CiMeter::default();
     let mut every = tokio::time::interval(LOOK_EVERY);
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;
         let running = running(&fleet.snapshot());
-        // Read only while a job runs: an idle meter touches nothing.
-        let slice = if running.is_empty() {
+        // Read only while a job runs or one is being measured, whose end may have set a new
+        // high: an idle meter touches nothing.
+        let slice = if running.is_empty() && meter.measuring().is_none() {
             None
         } else {
             slice(&crate::lab::ci_slice())
         };
-        let Some(measured) = meter.look(&running, slice) else {
+        let ended = meter.look(&running, slice);
+        needs.set_measuring(meter.measuring().cloned());
+        let Some(measured) = ended else {
             continue;
         };
         let mut fields = Fields::new();
-        fields.insert("repo".to_owned(), measured.repo.into());
+        fields.insert("repo".to_owned(), measured.repo.clone().into());
         fields.insert("class".to_owned(), measured.class.word().into());
         fields.insert("job".to_owned(), measured.job.to_string().into());
         fields.insert("peak_mb".to_owned(), measured.peak_mb.into());
-        let ledger = Arc::clone(&ledger);
+        let writer = Arc::clone(&ledger);
         let written = tokio::task::spawn_blocking(move || {
             Event::new(CI_JOB_END, fields)
                 .map_err(|e| e.to_string())
-                .and_then(|event| ledger.append(&event).map_err(|e| e.to_string()))
+                .and_then(|event| writer.append(&event).map_err(|e| e.to_string()))
         })
-        .await;
-        if !matches!(written, Ok(Ok(_))) {
-            eprintln!("factory: cannot write a measured CI job to the ledger");
+        .await
+        .unwrap_or_else(|e| Err(e.to_string()));
+        if let Err(e) = written {
+            eprintln!(
+                "factory: cannot write the measured CI job {} of {} to {}: {e}; check FACTORY_STATE, or its class keeps its last need",
+                measured.job,
+                measured.repo,
+                ledger.path.display()
+            );
         }
     }
 }

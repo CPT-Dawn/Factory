@@ -315,7 +315,13 @@ impl Ledger {
                 _ => None,
             })
         {
-            let text = |key: &str| event.get(key).and_then(Value::as_str).map(str::to_owned);
+            // A name as [`named`] matches it: a string, or any other value as JSON shows it.
+            let text = |key: &str| {
+                event.get(key).map(|value| match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+            };
             let Some(peak) = event.get("peak_mb").and_then(Value::as_u64) else {
                 continue;
             };
@@ -459,5 +465,26 @@ mod tests {
         // The one already there is what a repeat gets back.
         let again = ledger.append_once(&escalation("t1-r3"), &keys).unwrap();
         assert_eq!(again.unwrap_err()["prefix"], "t1");
+    }
+
+    #[test]
+    fn a_peak_whose_repo_or_project_is_written_as_a_number_is_kept_under_that_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = Ledger::open(dir.path().join("events.jsonl"));
+        let lines = [
+            r#"{"ts":"2026-01-01T00:00:00Z","type":"lead-end","repo":2048,"peak_mb":3000}"#,
+            r#"{"ts":"2026-01-01T00:00:00Z","type":"stack-end","project":7,"slot":0,"peak_mb":1500}"#,
+            r#"{"ts":"2026-01-01T00:00:00Z","type":"ci-job-end","repo":9,"class":"web","job":"1","peak_mb":5000}"#,
+        ];
+        std::fs::write(&ledger.path, lines.join("\n") + "\n").unwrap();
+
+        let peaks = ledger.peaks().unwrap();
+
+        assert_eq!(peaks.leads.get("2048"), Some(&vec![3000]), "{peaks:?}");
+        assert_eq!(peaks.stacks.get("7"), Some(&vec![1500]), "{peaks:?}");
+        assert_eq!(
+            peaks.ci_need_mb("9", factory_core::fleet::JobClass::Web),
+            5000
+        );
     }
 }

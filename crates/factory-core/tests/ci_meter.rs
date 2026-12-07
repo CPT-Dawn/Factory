@@ -109,3 +109,30 @@ fn a_job_followed_at_once_by_another_alone_has_each_measured() {
         measured(2, JobClass::Small, 600)
     );
 }
+
+#[test]
+fn a_high_the_job_set_after_the_last_look_it_ran_at_is_read_as_it_ends() {
+    let mut meter = CiMeter::default();
+    meter.look(&[], slice(100, 2_000));
+    meter.look(&[run(1, JobClass::Kvm)], slice(1_500, 2_000));
+    assert_eq!(meter.measuring().map(|r| r.job), Some(1));
+
+    // Between the last look and the next the job peaked at 6 GB and ended.
+    assert_eq!(
+        meter.look(&[], slice(100, 6_000)),
+        measured(1, JobClass::Kvm, 6_000)
+    );
+    assert_eq!(meter.measuring(), None);
+}
+
+#[test]
+fn a_high_seen_as_the_job_ends_beside_a_new_one_is_not_the_jobs() {
+    let mut meter = CiMeter::default();
+    meter.look(&[], slice(100, 2_000));
+    meter.look(&[run(1, JobClass::Kvm)], slice(1_500, 2_000));
+    // Job 1 ended and job 2 began since: the new high may be job 2's.
+    assert_eq!(
+        meter.look(&[run(2, JobClass::Small)], slice(500, 6_000)),
+        measured(1, JobClass::Kvm, 1_500)
+    );
+}

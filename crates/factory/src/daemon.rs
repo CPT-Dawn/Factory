@@ -206,6 +206,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         tokio::spawn(crate::ci_meter::run(
             Arc::clone(&fleet),
             Arc::clone(&ledger),
+            lab.needs(),
         ));
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),

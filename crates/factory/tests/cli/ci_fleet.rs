@@ -356,7 +356,11 @@ fn room(sandbox: &Sandbox) -> Value {
     };
     assert_eq!(
         part("free_mb"),
-        part("available_mb") - part("ci_headroom_mb") - part("stacks_mb") - part("leads_mb"),
+        part("available_mb")
+            - part("ci_headroom_mb")
+            - part("stacks_mb")
+            - part("leads_mb")
+            - part("emulators_mb"),
         "{room}"
     );
     assert!(room.get("kvm_floor_mb").is_none(), "{room}");
@@ -365,8 +369,12 @@ fn room(sandbox: &Sandbox) -> Value {
 
 #[test]
 fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
-    // The CI slice may grow by 20 GB.
+    // The CI slice may grow by 20 GB. The config still names a kvm floor, as one written
+    // before #226 does: it loads, and the floor counts for nothing.
     let sandbox = watching(2);
+    let config = sandbox.path("config/factory/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}kvm_floor_mb = 9728\n")).unwrap();
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
@@ -390,19 +398,19 @@ fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
 
     // The 8 GB booking alone, where a 9.5 GB kvm floor used to come on top (ADR 0006).
     assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
-    // A lead is admitted on that room: 12 GB less the 8 GB booking leaves 4 GB, and a 1 GB lead
-    // leaves 3 GB, above a 2 GB host floor.
+    // A lead, of the 4 GB default need, is admitted on 14 GB: less the 8 GB booking and the
+    // lead, 2 GB is left, the host floor. A kvm floor on top would have kept it out.
     crate::lab::write_machine_config(
         &sandbox,
         r#""ciSlice": "runners-ci.slice", "hostFloorMB": 2048"#,
     );
-    sandbox.mem_available_mb(12 * 1024);
-    crate::support::seed::rewrite_ledger(&sandbox.ledger(), |text| {
-        format!(
-            "{text}{}\n",
-            json!({"ts": "2026-01-01T00:00:00Z", "type": "lead-end", "repo": "shop", "peak_mb": 1024})
-        )
-    });
+    sandbox.mem_available_mb(14 * 1024 - 1);
+    let short = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
+    assert_ne!(
+        short.code, 0,
+        "a MB short of the floor was admitted: {short:?}"
+    );
+    sandbox.mem_available_mb(14 * 1024);
     let admitted = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
     assert_eq!(admitted.code, 0, "{admitted:?}");
 }
@@ -452,10 +460,13 @@ fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_book
     github.jobs(7, &[running]);
     reads_again_after(&github, &sandbox, 61, 2);
     shop_when(&sandbox, |shop| shop["jobs"][0]["status"] == "in_progress");
-    // The meter looks each second: it has seen the job begin by now.
-    std::thread::sleep(std::time::Duration::from_millis(2_500));
+    // The meter has seen the job begin, alone, once status names it as measured.
+    assert!(
+        poll_until(|| status(&sandbox)["lab"]["needs"]["measuring"]["job"] == 71),
+        "{}",
+        status(&sandbox)["lab"]["needs"]
+    );
     slice_peak(&sandbox, 6 * 1024);
-    std::thread::sleep(std::time::Duration::from_millis(2_500));
 
     // It ends, and the run's next kvm job queues.
     github.workflow_runs("in_progress", &[]);

@@ -6,11 +6,13 @@ use std::collections::BTreeMap;
 
 use rusqlite::Connection;
 
+use super::store::EmulatorRow;
 use super::{reservations, store};
 use crate::lab::context;
 use crate::lab::wire::{Lease, Reservation, Waiter};
 use factory_core::admission::Peaks;
 use factory_core::lab::config::MachineConfig;
+use factory_core::lab::emulator::State;
 use factory_core::lab::memory::Memory;
 use factory_core::lab::queue::held_by;
 use factory_core::lab::room::{Room, stacks_to_start};
@@ -23,11 +25,19 @@ pub(super) struct Claims {
     /// slots its grant takes beyond those its caller holds or has reserved, as far as its owner's
     /// cap leaves room.
     queued: Vec<(String, String, u32)>,
+    /// The emulators still booting.
+    booting: u32,
 }
 
 /// The slots granted or queued, from the store's `leases`, its reservations (`reserved`) and its
-/// `waiters`, oldest first, as one read of it holds them.
-pub(super) fn claims(leases: &[Lease], reserved: &[Reservation], waiters: &[Waiter]) -> Claims {
+/// `waiters`, oldest first, and the emulators still booting of its `emulators`, as one read of
+/// it holds them.
+pub(super) fn claims(
+    leases: &[Lease],
+    reserved: &[Reservation],
+    waiters: &[Waiter],
+    emulators: &[EmulatorRow],
+) -> Claims {
     let mut held: BTreeMap<(String, u32), String> = BTreeMap::new();
     for lease in leases {
         if let (Some(project), Some(slot)) = (&lease.project, lease.slot) {
@@ -63,7 +73,15 @@ pub(super) fn claims(leases: &[Lease], reserved: &[Reservation], waiters: &[Wait
             Some((w.worktree.clone(), project, slots))
         })
         .collect();
-    Claims { held, queued }
+    let booting = emulators
+        .iter()
+        .filter(|e| State::from_word(&e.state) == State::Booting)
+        .count();
+    Claims {
+        held,
+        queued,
+        booting: u32::try_from(booting).unwrap_or(u32::MAX),
+    }
 }
 
 /// The slots waiter `w` takes when granted, by what the store holds now: a reserve the slots it
@@ -99,7 +117,9 @@ impl Claims {
     /// held whose stack the sweep (`seen`: whether each slot's stack ran at its last look) hasn't
     /// seen running, and for each slot a queued request takes, where the worktree that holds or
     /// asks for it names a local stack, each at its project's learned need from `peaks` (#226).
-    /// Each worktree's `devlab.json` is read once, after the store.
+    /// Each worktree's `devlab.json` is read once a call, where the caller reads the store: a
+    /// grant reads them in its transaction. The emulators still booting are taken at
+    /// `emulatorRamMB` each.
     pub(super) fn room(
         &self,
         memory: Memory,
@@ -127,7 +147,8 @@ impl Claims {
             .map(|(_, project, slots)| (*slots, need(project)))
             .collect();
         let (stacks, stacks_mb) = stacks_to_start(held, requests);
-        Room::new(memory, stacks, stacks_mb)
+        let emulators_mb = i64::from(self.booting).saturating_mul(cfg.emulator_ram_mb.max(0));
+        Room::new(memory, stacks, stacks_mb).with_emulators(self.booting, emulators_mb)
     }
 }
 
@@ -143,7 +164,8 @@ pub(super) fn granted(
     let leases = store::leases(c)?;
     let held = reservations::all(c)?;
     let waiters = store::waiters(c)?;
-    Ok(claims(&leases, &held, &waiters)
+    let emulators = store::emulators(c)?;
+    Ok(claims(&leases, &held, &waiters, &emulators)
         .granted()
         .room(memory, cfg, seen, peaks))
 }

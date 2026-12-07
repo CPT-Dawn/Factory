@@ -21,6 +21,7 @@ use factory_adapters::adb::{Adb, AdbCli, AdbTrack};
 use factory_adapters::docker::{Containers, Docker};
 use factory_adapters::emulator::{EmulatorSpec, Emulators, SystemdEmulators};
 use factory_core::admission::Peaks;
+use factory_core::admission::admits;
 use factory_core::event::Fields;
 use factory_core::exit::Exit;
 use factory_core::lab::args::{LONGEST_WAIT, wait_span};
@@ -36,7 +37,7 @@ use factory_core::lab::emulator::{
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
-use factory_core::lab::memory::{Memory, ci_booking};
+use factory_core::lab::memory::{Memory, after_ci, ci_booking};
 use factory_core::lab::queue::{DeviceNeed, QueueEntry, devices_held_by, over_device_cap};
 use factory_core::lab::ready::{Readiness, for_grant};
 use factory_core::lab::room::Room;
@@ -58,7 +59,8 @@ use super::wire::{
     DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease,
     LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
     RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT,
-    STATUS, STOPPING, SlotParams, StopParams, Stopping, UNRESERVE, Waiter,
+    STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams, Stopping, UNRESERVE,
+    Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
@@ -277,6 +279,36 @@ impl Lab {
             admission: OnceLock::new(),
             stack_peaks: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// Why the stack of a lease's slot may not start now, none when it may (#226): room, the
+    /// slot's own stack left out of it, less its project's learned need must stay at or above
+    /// the host floor, and room must not be below zero. Asked under the lock that admits leads,
+    /// as a grant is: `devlab stack up` starts a stack no grant admitted.
+    fn stack_room(&self, p: &StackRoomParams) -> Answer<Option<String>> {
+        let cfg = context::machine_config().unwrap_or_default();
+        let memory = self.memory(&cfg.ci_slice);
+        let peaks = self.needs.peaks();
+        let mut seen = lock_ignoring_poison(&self.stacks).clone();
+        // Its own stack is the claim, not a part of room.
+        seen.insert((p.project.clone(), p.slot), true);
+        let admission = self.admission.get().and_then(Weak::upgrade);
+        let admitting = admission.as_deref().map(Admission::hold);
+        let (leads, leads_mb) = admitting.as_ref().map_or((0, 0), |held| held.owed());
+        let room = self
+            .write(|c, _| room::granted(c, memory, &cfg, &seen, &peaks))?
+            .with_leads(leads, leads_mb);
+        drop(admitting);
+        let need = peaks.stack_need_mb(&p.project, cfg.stack_ram_mb);
+        let fits = room.free_mb >= 0 && admits(room.free_mb, need, cfg.host_floor_mb);
+        Ok((!fits).then(|| {
+            format!(
+                "too little memory to start a stack ({} MB free, need {}){}",
+                room.free_mb,
+                need.saturating_add(cfg.host_floor_mb),
+                after_ci(room.ci_headroom_mb)
+            )
+        }))
     }
 
     /// The learned needs the lab grants on.
@@ -765,6 +797,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         UNRESERVE => |lab, p, _| reply(reserve::unreserve(lab, parse(p)?)),
         CHECK => |lab, p, _| reply(lab.check_phones(parse::<CheckParams>(p)?.serials)),
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
+        STACK_ROOM => |lab, p, _| reply(lab.stack_room(&parse(p)?)),
         _ => return None,
     };
     // A device reserved since adb's last list is let go before anything looks (#212).
@@ -1242,6 +1275,23 @@ struct Taken {
     waited: Fields,
 }
 
+/// Room for one claim of a request, in MB, and the CI headroom taken from it, to explain a wait.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Free {
+    pub(super) room_mb: i64,
+    pub(super) ci_headroom_mb: i64,
+}
+
+impl Free {
+    /// `room` less `claimed_mb` the same request claims for something else.
+    fn of(room: Room, claimed_mb: i64) -> Free {
+        Free {
+            room_mb: room.free_mb.saturating_sub(claimed_mb.max(0)),
+            ci_headroom_mb: room.ci_headroom_mb,
+        }
+    }
+}
+
 /// What the request's device ask plans, or why it waits: the held devices adb no longer lists
 /// as `device` are dropped from the lease first, and only the rest are planned (a top-up).
 fn plan(
@@ -1249,7 +1299,7 @@ fn plan(
     ask: &DeviceAsk,
     lease: Option<&Lease>,
     sight: Sight<'_>,
-    room: Room,
+    free: Free,
     now: std::time::Instant,
     stopping: &keeper::Stopping,
 ) -> rusqlite::Result<Result<Option<Planned>, String>> {
@@ -1319,14 +1369,9 @@ fn plan(
             .map(|e| e.serial.clone())
             .collect(),
         emulators_running: count(emus.len()),
-        emulators_booting: count(
-            emus.iter()
-                .filter(|e| State::from_word(&e.state) == State::Booting)
-                .count(),
-        ),
         max_emulators: ask.max_emulators,
-        mem_available_mb: room.free_mb,
-        ci_headroom_mb: room.ci_headroom_mb,
+        mem_available_mb: free.room_mb,
+        ci_headroom_mb: free.ci_headroom_mb,
         host_floor_mb: ask.host_floor_mb,
         emulator_ram_mb: ask.emulator_ram_mb,
         unready,
@@ -1608,7 +1653,7 @@ fn grant_board(
     worktree: &str,
     facts: &Facts,
     stopping: &keeper::Stopping,
-    room: Room,
+    free: Free,
 ) -> rusqlite::Result<grant::Board> {
     // An emulator counts against its owner's device cap from its grant, booted or not.
     let booting = store::booting_per_lease(c)?;
@@ -1660,9 +1705,9 @@ fn grant_board(
                 .collect()
         }),
         listening: facts.listening.clone(),
-        room_mb: room.free_mb,
+        room_mb: free.room_mb,
         floor_mb: facts.cfg.host_floor_mb,
-        ci_headroom_mb: room.ci_headroom_mb,
+        ci_headroom_mb: free.ci_headroom_mb,
     })
 }
 
@@ -1813,6 +1858,13 @@ fn try_grant(
         } else {
             Room::default()
         };
+        // A request that starts a stack and boots emulators claims both from one room: its
+        // emulators are planned on room less the stack's need (none when a slot's stack already
+        // runs, which it would take), and its stack on room less the emulators' RAM.
+        let stack_need_mb = project_ask(p, facts)
+            .and_then(|project| project.stack_need_mb)
+            .filter(|_| !facts.running.iter().any(|up| *up))
+            .unwrap_or(0);
         let planned = match (&p.devices, &attached) {
             (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
             (Some(ask), Some(attached)) => plan(
@@ -1824,7 +1876,7 @@ fn try_grant(
                     since: &since,
                     probes: &probes,
                 },
-                room,
+                Free::of(room, stack_need_mb),
                 probed_by,
                 &stopping,
             )?,
@@ -1859,7 +1911,20 @@ fn try_grant(
                 devices_wait.is_some(),
             )
         });
-        let board = grant_board(c, p.project.as_ref(), &p.worktree, facts, &stopping, room)?;
+        let booted_mb = match (&planned, &p.devices) {
+            (Some(planned), Some(ask)) => {
+                i64::from(planned.plan.boot).saturating_mul(ask.emulator_ram_mb)
+            }
+            _ => 0,
+        };
+        let board = grant_board(
+            c,
+            p.project.as_ref(),
+            &p.worktree,
+            facts,
+            &stopping,
+            Free::of(room, booted_mb),
+        )?;
         // An owner at its device cap waits for one of its own leases, not for a device: the
         // keeper takes none from anyone for it.
         let capped = devices

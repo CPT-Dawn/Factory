@@ -9,33 +9,61 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::lab::{lab, owned, write_machine_config};
+use crate::support::Sandbox;
 use crate::support::world::{World, poll_until};
-use crate::support::{Sandbox, seed};
 
-/// A worktree of the project `big`, a copy of the demo project under another name, whose
-/// stacks were measured at `peak_mb`.
+/// A worktree of the project `big`, a copy of the demo project under another name and stack
+/// id, whose stack this lab has measured at `peak_mb`.
 fn big_project(sandbox: &Sandbox, world: &World, peak_mb: u64) -> PathBuf {
     let wt = world.worktree("demo-big");
-    let config = wt.join("devlab.json");
-    let text = fs::read_to_string(&config).expect("read devlab.json");
-    fs::write(&config, text.replace("\"demo\"", "\"big\"")).expect("rename the project");
-    stack_measured(sandbox, "big", peak_mb);
+    for (file, from, to) in [
+        ("devlab.json", "\"demo\"", "\"big\""),
+        (
+            "supabase/config.toml",
+            "project_id = \"demo\"",
+            "project_id = \"big\"",
+        ),
+    ] {
+        let path = wt.join(file);
+        let text = fs::read_to_string(&path).expect("read the project's config");
+        fs::write(&path, text.replace(from, to)).expect("rename the project");
+    }
+    measure_stack(sandbox, world, &wt, "big", peak_mb);
     wt
 }
 
-/// Puts a `stack-end` in the ledger for a stack of `project` that peaked at `peak_mb`: a
-/// stack an earlier daemon measured.
-fn stack_measured(sandbox: &Sandbox, project: &str, peak_mb: u64) {
-    seed::rewrite_ledger(&sandbox.ledger(), |text| {
-        let end = json!({
-            "ts": "2026-12-01T10:00:00Z",
-            "type": "stack-end",
-            "project": project,
-            "slot": 0,
-            "peak_mb": peak_mb,
-        });
-        format!("{text}{end}\n")
-    });
+/// Runs the stack of the worktree `wt`, whose project and stack id are `project`, to a peak of
+/// `peak_mb` and stops it: the stack sweep reads its containers' cgroups while it runs and
+/// writes the `stack-end` its need is learned from once it sees it down.
+fn measure_stack(sandbox: &Sandbox, world: &World, wt: &Path, project: &str, peak_mb: u64) {
+    let container = format!("supabase_db_{project}");
+    container_peak(sandbox, &container, peak_mb);
+    let up = acquire_stack(sandbox, wt);
+    assert_eq!(up.code, 0, "{up:?}");
+    assert_eq!(owned(sandbox, wt, &["release"]).code, 0);
+    // The sweep looks once the release is in: the stack runs, and its peak is read.
+    assert!(poll_until(
+        || status(sandbox)["lab"]["stacks_checking"] == false
+    ));
+
+    // The stack stops, and the next look at the lab sees it down.
+    let containers = sandbox.path("world/containers");
+    let left = fs::read_to_string(&containers)
+        .unwrap_or_default()
+        .replace(&format!("{container}\n"), "");
+    fs::write(&containers, left).expect("stop the stack");
+    let other = world.worktree(&format!("demo-sweep-{project}"));
+    assert_eq!(owned(sandbox, &other, &["acquire", "--no-device"]).code, 0);
+    assert_eq!(owned(sandbox, &other, &["release"]).code, 0);
+    assert!(
+        poll_until(|| sandbox.ledger_lines().iter().any(|line| {
+            serde_json::from_str::<Value>(line).is_ok_and(|e| {
+                e["type"] == "stack-end" && e["project"] == project && e["peak_mb"] == peak_mb
+            })
+        })),
+        "{:?}",
+        sandbox.ledger_lines()
+    );
 }
 
 fn status(sandbox: &Sandbox) -> Value {
@@ -142,37 +170,107 @@ fn an_emulator_start_that_would_take_room_below_the_host_floor_waits_and_one_tha
 }
 
 #[test]
+fn a_stack_and_an_emulator_asked_together_wait_unless_room_has_both() {
+    let (sandbox, world) = lab();
+    write_machine_config(
+        &sandbox,
+        r#""hostFloorMB": 0, "stackRamMB": 1024, "emulatorRamMB": 1024"#,
+    );
+    let wt = world.worktree("demo-both");
+    // Room for either alone, not for the two: the stack's need is spent before the emulator's.
+    sandbox.mem_available_mb(2047);
+
+    let short = owned(
+        &sandbox,
+        &wt,
+        &["acquire", "--emulator", "--stack", "--wait", "1"],
+    );
+
+    assert_eq!(short.code, 75, "{short:?}");
+    assert!(
+        short
+            .stderr
+            .contains("too little memory for an emulator (1023 MB free, need 1024)"),
+        "{short:?}"
+    );
+    sandbox.mem_available_mb(2048);
+    let fits = owned(
+        &sandbox,
+        &wt,
+        &["acquire", "--emulator", "--stack", "--wait", "60"],
+    );
+    assert_eq!(fits.code, 0, "{fits:?}");
+}
+
+#[test]
+fn devlab_stack_up_is_admitted_on_room_as_a_grant_is() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""hostFloorMB": 2048, "stackRamMB": 1024"#);
+    let wt = world.worktree("demo-up");
+    sandbox.mem_available_mb(8 * 1024);
+    assert_eq!(acquire_stack(&sandbox, &wt).code, 0);
+    assert_eq!(owned(&sandbox, &wt, &["stack", "down"]).code, 0);
+
+    // Its own slot's need is not counted twice: 3071 MB less the 1 GB stack is a MB short.
+    sandbox.mem_available_mb(3071);
+    let short = owned(&sandbox, &wt, &["stack", "up"]);
+
+    assert_eq!(short.code, 78, "{short:?}");
+    assert!(
+        short
+            .stderr
+            .contains("too little memory to start a stack (3071 MB free, need 3072)"),
+        "{short:?}"
+    );
+    assert!(
+        !fs::read_to_string(sandbox.path("world/containers"))
+            .unwrap_or_default()
+            .contains("supabase_db_demo"),
+        "a refused stack started"
+    );
+    sandbox.mem_available_mb(3072);
+    let up = owned(&sandbox, &wt, &["stack", "up"]);
+    assert_eq!(up.code, 0, "{up:?}");
+}
+
+#[test]
+fn a_booting_emulator_takes_its_ram_from_the_room_a_stack_grant_sees() {
+    let (sandbox, world) = lab();
+    write_machine_config(
+        &sandbox,
+        r#""hostFloorMB": 0, "stackRamMB": 1024, "emulatorRamMB": 2048"#,
+    );
+    world.apply("stall emulator-5580").unwrap();
+    sandbox.mem_available_mb(3071);
+    let phone = world.worktree("plain-phone");
+    let mut booting = crate::lab::boot_in_background(&sandbox, &phone, "--emulator");
+    let wt = world.worktree("demo-stack");
+
+    // MemAvailable has room for the stack; less the 2 GB the emulator is booting into, none.
+    let short = acquire_stack(&sandbox, &wt);
+
+    assert_eq!(short.code, 75, "{short:?}");
+    assert!(
+        short
+            .stderr
+            .contains("too little memory to start a stack (1023 MB free, need 1024)"),
+        "{short:?}"
+    );
+    assert_eq!(status(&sandbox)["lab"]["room"]["emulators_mb"], 2048);
+    sandbox.mem_available_mb(3072);
+    let fits = acquire_stack(&sandbox, &wt);
+    assert_eq!(fits.code, 0, "{fits:?}");
+    booting.kill().ok();
+    booting.wait().ok();
+}
+
+#[test]
 fn a_stack_is_measured_from_its_containers_and_its_project_then_needs_its_peak() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);
     // Slot 0's stack is the container supabase_db_demo; it peaks at 1.5 GB.
-    container_peak(&sandbox, "supabase_db_demo", 1536);
     let wt = world.worktree("demo-measured");
-    assert_eq!(acquire_stack(&sandbox, &wt).code, 0);
-    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
-    // The sweep looks once the release is in: the stack runs, and its peak is read.
-    assert!(poll_until(
-        || status(&sandbox)["lab"]["stacks_checking"] == false
-    ));
-
-    // The stack stops, and the next look at the lab sees it down.
-    let containers = sandbox.path("world/containers");
-    let left = fs::read_to_string(&containers)
-        .unwrap_or_default()
-        .replace("supabase_db_demo\n", "");
-    fs::write(&containers, left).expect("stop the stack");
-    let other = world.worktree("demo-other");
-    assert_eq!(owned(&sandbox, &other, &["acquire", "--no-device"]).code, 0);
-    assert_eq!(owned(&sandbox, &other, &["release"]).code, 0);
-    assert!(
-        poll_until(|| sandbox.ledger_lines().iter().any(|line| {
-            serde_json::from_str::<Value>(line).is_ok_and(|e| {
-                e["type"] == "stack-end" && e["project"] == "demo" && e["peak_mb"] == 1536
-            })
-        })),
-        "{:?}",
-        sandbox.ledger_lines()
-    );
+    measure_stack(&sandbox, &world, &wt, "demo", 1536);
 
     // Status shows the learned need beside room's parts.
     let shown = status(&sandbox);
@@ -194,6 +292,8 @@ fn a_stack_is_measured_from_its_containers_and_its_project_then_needs_its_peak()
         "stacks_mb",
         "leads",
         "leads_mb",
+        "emulators",
+        "emulators_mb",
         "free_mb",
     ] {
         assert!(room[part].is_i64(), "{part}: {room}");

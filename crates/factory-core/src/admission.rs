@@ -123,6 +123,7 @@ impl Peaks {
                     .collect(),
             },
             needs: leads.chain(stacks).chain(ci).collect(),
+            measuring: None,
         }
     }
 }
@@ -135,6 +136,9 @@ pub struct LearnedNeeds {
     pub defaults: NeedDefaults,
     /// One per kind and repo (and class, for CI) with a measured claim.
     pub needs: Vec<Need>,
+    /// The CI job being measured now: one running alone on the owner's runners since it began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measuring: Option<crate::ci_meter::Running>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

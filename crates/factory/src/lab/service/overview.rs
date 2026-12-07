@@ -2,6 +2,7 @@
 //! room for a lead from the host's memory, the stack sweep's last look and each project's
 //! `devlab.json`. Unlike the lab's own status table it never asks adb, so a call runs no command.
 
+use factory_core::admission::LearnedNeeds;
 use factory_core::lab::room::Room;
 use factory_core::status::{self, Queued};
 
@@ -38,7 +39,7 @@ impl Lab {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let claims = super::room::claims(&leases, &held, &waiters);
+            let claims = super::room::claims(&leases, &held, &waiters, &store::emulators(c)?);
             let slots = store::slots(c)?
                 .into_iter()
                 .map(|row| status::Slot {
@@ -109,7 +110,10 @@ impl Lab {
         })?;
         let peaks = self.needs.peaks();
         lab.room = Some(claims.room(memory, &cfg, &seen, &peaks));
-        lab.needs = Some(peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb));
+        lab.needs = Some(LearnedNeeds {
+            measuring: self.needs.measuring(),
+            ..peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)
+        });
         Ok(lab)
     }
 }
