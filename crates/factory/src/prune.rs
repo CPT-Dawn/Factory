@@ -102,7 +102,8 @@ fn run(paths: &Paths, ledger: &Ledger, now: i64) {
 /// Every folder is opened through the one above it, never through a link, and each candidate is
 /// read and removed through its repo folder's handle: a link made anywhere above it meanwhile
 /// can't send the prune outside its folders. A candidate's age and size come from one walk just
-/// before it goes, so a file written earlier in the pass keeps its folder.
+/// before it goes, so a file written earlier in the pass keeps its folder, and each file and folder
+/// is judged again just before it goes, so one written while its folder goes keeps it too.
 fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
     let mut removed = Vec::new();
     let mut consider = |repo: BorrowedFd<'_>, name: &OsStr, shown: PathBuf| {
@@ -112,7 +113,7 @@ fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
         if !prune::is_stale(found.newest_ms, now, keep_days) {
             return;
         }
-        match remove(repo, name) {
+        match remove(repo, name, now, keep_days) {
             Ok(()) => removed.push(Removed {
                 path: shown,
                 bytes: found.bytes,
@@ -204,10 +205,7 @@ fn names(dir: &OwnedFd) -> Option<Vec<OsString>> {
 fn scan(at: BorrowedFd<'_>, name: &OsStr) -> Option<Scan> {
     let stat = statat(at, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
     let own = Scan {
-        newest_ms: stat
-            .st_mtime
-            .saturating_mul(1000)
-            .saturating_add(i64::try_from(stat.st_mtime_nsec / 1_000_000).unwrap_or(0)),
+        newest_ms: changed_ms(&stat),
         bytes: u64::try_from(stat.st_size).unwrap_or(0),
     };
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
@@ -229,10 +227,26 @@ fn scan(at: BorrowedFd<'_>, name: &OsStr) -> Option<Scan> {
     )
 }
 
+/// When `stat`'s thing last changed, in ms since the epoch.
+fn changed_ms(stat: &rustix::fs::Stat) -> i64 {
+    stat.st_mtime
+        .saturating_mul(1000)
+        .saturating_add(i64::try_from(stat.st_mtime_nsec / 1_000_000).unwrap_or(0))
+}
+
 /// Removes `name` from the folder `at`, and everything under it, through handles only: a link
-/// in it goes as a link, and nothing it points to is touched.
-fn remove(at: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
+/// in it goes as a link, and nothing it points to is touched. Each file is judged against
+/// `keep_days` at `now` again just before it goes, and each folder before its insides do: one
+/// changed since the pass looked stays, and so does every folder above it, which can't be
+/// emptied.
+fn remove(at: BorrowedFd<'_>, name: &OsStr, now: i64, keep_days: u32) -> io::Result<()> {
     let stat = statat(at, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if !prune::is_stale(changed_ms(&stat), now, keep_days) {
+        return Err(io::Error::other(format!(
+            "{} changed since the pass looked, so it stays",
+            name.to_string_lossy()
+        )));
+    }
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
         return Ok(unlinkat(at, name, AtFlags::empty())?);
     }
@@ -240,7 +254,58 @@ fn remove(at: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("it is no folder any more, or can't be opened"))?;
     let inner = names(&dir).ok_or_else(|| io::Error::other("it can't be read"))?;
     for entry in inner {
-        remove(dir.as_fd(), &entry)?;
+        remove(dir.as_fd(), &entry, now, keep_days)?;
     }
     Ok(unlinkat(at, name, AtFlags::REMOVEDIR)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+
+    const DAY: u64 = 86_400;
+
+    fn age(path: &Path, days: u64) {
+        let at = SystemTime::now() - Duration::from_secs(days * DAY);
+        fs::File::open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    fn now() -> i64 {
+        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        i64::try_from(since.unwrap().as_millis()).unwrap()
+    }
+
+    // Stands in for a race the binary can't make on purpose: an agent writes into a folder, or
+    // rewrites a file, after the pass judged it stale and before the pass reaches it.
+    #[test]
+    fn what_changed_after_the_pass_judged_it_stays_and_keeps_its_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let sweep = dir.path().join("sweep");
+        fs::create_dir_all(sweep.join("deep")).unwrap();
+        for file in ["a.log", "deep/b.log", "deep/c.log"] {
+            fs::write(sweep.join(file), "1").unwrap();
+            age(&sweep.join(file), 31);
+        }
+        age(&sweep.join("deep"), 31);
+        age(&sweep, 31);
+        let review = dir.path().join("t1-r1.md");
+        fs::write(&review, "1").unwrap();
+        age(&review, 31);
+        let at = open_path(dir.path(), OFlags::empty()).unwrap();
+        for name in ["sweep", "t1-r1.md"] {
+            let found = scan(at.as_fd(), OsStr::new(name)).unwrap();
+            assert!(prune::is_stale(found.newest_ms, now(), 30), "{name}");
+        }
+
+        fs::write(sweep.join("deep/b.log"), "2").unwrap();
+        fs::write(&review, "2").unwrap();
+
+        assert!(remove(at.as_fd(), OsStr::new("sweep"), now(), 30).is_err());
+        assert!(remove(at.as_fd(), OsStr::new("t1-r1.md"), now(), 30).is_err());
+        assert_eq!(fs::read_to_string(sweep.join("deep/b.log")).unwrap(), "2");
+        assert_eq!(fs::read_to_string(&review).unwrap(), "2");
+    }
 }
