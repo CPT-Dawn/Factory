@@ -690,6 +690,9 @@ fn review(
     if reading.verdict == Verdict::Findings {
         done.exit = Exit::NeedsAttention;
         if reading.findings.is_none() {
+            // A precondition (docs/review-shim.md): the fix round reads its open findings from
+            // the ledger, so findings with none can't carry a round on.
+            done.exit = Exit::Precondition;
             done.more = vec![format!(
                 "the report has no findings ledger: read its blocking findings in {}",
                 run.report

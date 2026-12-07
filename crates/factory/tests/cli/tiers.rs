@@ -16,7 +16,7 @@ use crate::support::{Run, Sandbox, finish, spawn, world};
 const REPORT: &str = "## Standards\nnone\n## Spec\nnone\nFINDINGS: standards_hard=0 standards_judgement=0 spec_findings=0 spec_advisory=0 questions=0 fixed=0 still_present=0 tags=\nVERDICT: clean\n";
 
 /// A report as [`REPORT`] with one blocking finding: a verdict no other harness is asked about.
-const FINDINGS: &str = "## Standards\na lacks a test\n## Spec\nnone\nFINDINGS: standards_hard=1 standards_judgement=0 spec_findings=0 spec_advisory=0 questions=0 fixed=0 still_present=0 tags=missing-test\nVERDICT: findings\n";
+const FINDINGS: &str = "## Standards\na lacks a test\n## Spec\nnone\n## Findings ledger\n\n```json\n{\"findings\":[{\"severity\":\"blocking\",\"axis\":\"standards\",\"tag\":\"missing-test\",\"location\":\"a.txt:1\",\"summary\":\"a lacks a test\"}]}\n```\n\nFINDINGS: standards_hard=1 standards_judgement=0 spec_findings=0 spec_advisory=0 questions=0 fixed=0 still_present=0 tags=missing-test\nVERDICT: findings\n";
 
 /// The reviewer skill, as the one-session prompt carries it.
 const SKILL: &str = "---\nname: code-review\ndescription: the reviewer\n---\n# Code review\n\n## Severity and tags\n\nBlocking, advisory, question.\n";
