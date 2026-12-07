@@ -1,0 +1,1065 @@
+{
+ "classify": [
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "bun run build"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1\nerror: boom",
+   "input": {
+    "command": "rg foo && bun run build"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "rg -n foo src"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "git ls-files | rg -i '(^|/)(standards|contrib)'"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "The user doesn't want to proceed with this tool use.",
+   "input": null,
+   "stopped": false,
+   "cls": "user-rejected",
+   "kind": "noise"
+  },
+  {
+   "text": "The user interrupted this script, so it stopped.",
+   "input": null,
+   "stopped": false,
+   "cls": "interrupted",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1\n3 fail",
+   "input": {
+    "command": "bun test src"
+   },
+   "stopped": false,
+   "cls": "test-failure",
+   "kind": "red"
+  },
+  {
+   "text": "Exit code 2",
+   "input": {
+    "command": "bunx tsc --noEmit"
+   },
+   "stopped": false,
+   "cls": "check-failure",
+   "kind": "red"
+  },
+  {
+   "text": "ReferenceError: sh is not defined",
+   "input": null,
+   "stopped": false,
+   "cls": "script-bug",
+   "kind": "fail"
+  },
+  {
+   "text": "The script did not run: it failed to parse",
+   "input": null,
+   "stopped": false,
+   "cls": "script-syntax",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 75\ndevlab: gave up after 8 s",
+   "input": {
+    "command": "devlab run -- maestro test"
+   },
+   "stopped": false,
+   "cls": "devlab-busy",
+   "kind": "fail"
+  },
+  {
+   "text": "{\"error\":{\"code\":\"agent_not_ready\",\"message\":\"agent lead-kr is blocked\"}}",
+   "input": null,
+   "stopped": false,
+   "cls": "herdr",
+   "kind": "fail"
+  },
+  {
+   "text": "{\"message\":\"Not Found\",\"documentation_url\":\"https://docs.github.com/rest\"}",
+   "input": null,
+   "stopped": false,
+   "cls": "gh-not-found",
+   "kind": "fail"
+  },
+  {
+   "text": "code-review: codex exited 1",
+   "input": null,
+   "stopped": false,
+   "cls": "review-script",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 8\ncheck pending 0",
+   "input": {
+    "command": "gh pr checks 349 --watch"
+   },
+   "stopped": false,
+   "cls": "ci-pending",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1\ndb fail 2m19s",
+   "input": {
+    "command": "gh pr checks 349"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 8",
+   "input": {
+    "command": "bun run build"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 10",
+   "input": {
+    "command": "factory wait review App/t3-r1"
+   },
+   "stopped": false,
+   "cls": "wait-outcome",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "factory wait ci 349 > /tmp/ci.txt"
+   },
+   "stopped": false,
+   "cls": "wait-outcome",
+   "kind": "noise"
+  },
+  {
+   "text": "Command failed with exit code 10",
+   "input": {
+    "code": "await $`factory wait lead t3`"
+   },
+   "stopped": false,
+   "cls": "wait-outcome",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 10",
+   "input": {
+    "command": "factory wait lease 4"
+   },
+   "stopped": false,
+   "cls": "wait-outcome",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 2\nfactory: no such review",
+   "input": {
+    "command": "factory wait review App/t3-r1"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 10",
+   "input": {
+    "command": "bun run build"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "factory wait"
+   },
+   "stopped": false,
+   "cls": "wait-outcome",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1000",
+   "input": {
+    "command": "factory wait review App/t3-r1"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "timeout 20 zenith-bar 2>&1 | head"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124\n[INFO zenith_bar] adding bar",
+   "input": {
+    "command": "cd /x && timeout -k 5 30s cargo run"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "Command failed with exit code 124",
+   "input": {
+    "code": "await $`timeout 60 bun run dev`.nothrow()"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "bun run build"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "code": "await $`bun run dev`.timeout(3000)"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "timeout 20 bun run build"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "This tool call did not run. The code that made it finished or was stopped before the call could start. If it is still needed and nobody stopped it, call it again.",
+   "input": {
+    "code": "await $`bun test`"
+   },
+   "stopped": false,
+   "cls": "call-not-made",
+   "kind": "noise"
+  },
+  {
+   "text": "This tool call did not run. The code that made it finished or was stopped before the call could start. If it is still needed and nobody stopped it, call it again.",
+   "input": null,
+   "stopped": false,
+   "cls": "call-not-made",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 137",
+   "input": {
+    "command": "devlab run -- bun test"
+   },
+   "stopped": true,
+   "cls": "aborted",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 137",
+   "input": {
+    "command": "devlab run -- bun test"
+   },
+   "stopped": false,
+   "cls": "test-failure",
+   "kind": "red"
+  },
+  {
+   "text": "exit code 1370",
+   "input": {},
+   "stopped": true,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Error: Exit code 137\nkilled",
+   "input": {
+    "command": "sleep 9"
+   },
+   "stopped": true,
+   "cls": "aborted",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "(timeout 5 x)"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "foo;timeout 5 x"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "mytimeout 5 x"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "timeout --signal=KILL 5 x"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 124",
+   "input": {
+    "command": "`timeout 5 x`"
+   },
+   "stopped": false,
+   "cls": "own-timeout",
+   "kind": "noise"
+  },
+  {
+   "text": "  This tool call did not run. The code that made it finished or was stopped before the call could start. If it is still needed and nobody stopped it, call it again.",
+   "input": null,
+   "stopped": false,
+   "cls": "call-not-made",
+   "kind": "noise"
+  },
+  {
+   "text": "Note: This tool call did not run. The code that made it finished or was stopped before the call could start. If it is still needed and nobody stopped it, call it again.",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "The tool use was rejected by the user",
+   "input": null,
+   "stopped": false,
+   "cls": "user-rejected",
+   "kind": "noise"
+  },
+  {
+   "text": "User denied the request",
+   "input": null,
+   "stopped": false,
+   "cls": "user-rejected",
+   "kind": "noise"
+  },
+  {
+   "text": "user declined",
+   "input": null,
+   "stopped": false,
+   "cls": "user-rejected",
+   "kind": "noise"
+  },
+  {
+   "text": "Interrupted by user",
+   "input": null,
+   "stopped": false,
+   "cls": "interrupted",
+   "kind": "noise"
+  },
+  {
+   "text": "Still running when the code stopped: bun test",
+   "input": null,
+   "stopped": false,
+   "cls": "interrupted",
+   "kind": "noise"
+  },
+  {
+   "text": "The user interrupted this script",
+   "input": null,
+   "stopped": false,
+   "cls": "interrupted",
+   "kind": "noise"
+  },
+  {
+   "text": "SyntaxError: Unexpected token",
+   "input": null,
+   "stopped": false,
+   "cls": "script-syntax",
+   "kind": "fail"
+  },
+  {
+   "text": "Syntax error, so nothing ran",
+   "input": null,
+   "stopped": false,
+   "cls": "script-syntax",
+   "kind": "fail"
+  },
+  {
+   "text": "TypeError: x.map is not a function",
+   "input": null,
+   "stopped": false,
+   "cls": "script-bug",
+   "kind": "fail"
+  },
+  {
+   "text": "RangeError: invalid array length",
+   "input": null,
+   "stopped": false,
+   "cls": "script-bug",
+   "kind": "fail"
+  },
+  {
+   "text": "foo is not defined",
+   "input": null,
+   "stopped": false,
+   "cls": "script-bug",
+   "kind": "fail"
+  },
+  {
+   "text": "foo is not definedx",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "xReferenceError",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "File has been modified since read, either by the user",
+   "input": null,
+   "stopped": false,
+   "cls": "stale-read",
+   "kind": "fail"
+  },
+  {
+   "text": "File has not been read yet. Read it first",
+   "input": null,
+   "stopped": false,
+   "cls": "stale-read",
+   "kind": "fail"
+  },
+  {
+   "text": "String to replace not found in file.",
+   "input": null,
+   "stopped": false,
+   "cls": "edit-mismatch",
+   "kind": "fail"
+  },
+  {
+   "text": "Found 3 matches of the string to replace",
+   "input": null,
+   "stopped": false,
+   "cls": "edit-mismatch",
+   "kind": "fail"
+  },
+  {
+   "text": "edit: zero or several matches",
+   "input": null,
+   "stopped": false,
+   "cls": "edit-mismatch",
+   "kind": "fail"
+  },
+  {
+   "text": "devlab: waiting: all 3 stack slots are held",
+   "input": null,
+   "stopped": false,
+   "cls": "devlab-busy",
+   "kind": "fail"
+  },
+  {
+   "text": "No free phone right now",
+   "input": null,
+   "stopped": false,
+   "cls": "devlab-busy",
+   "kind": "fail"
+  },
+  {
+   "text": "no free device",
+   "input": null,
+   "stopped": false,
+   "cls": "devlab-busy",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 75",
+   "input": {
+    "command": "bun run e2e"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 75",
+   "input": {
+    "command": "devlab acquire"
+   },
+   "stopped": false,
+   "cls": "devlab-busy",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 76",
+   "input": {
+    "command": "devlab run -- maestro"
+   },
+   "stopped": false,
+   "cls": "device-lost",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 77",
+   "input": {
+    "command": "devlab run -- maestro"
+   },
+   "stopped": false,
+   "cls": "emulator",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 78",
+   "input": {
+    "command": "devlab run -- maestro"
+   },
+   "stopped": false,
+   "cls": "local-stack",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 78",
+   "input": {
+    "command": "bun run x"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "agent_not_ready",
+   "input": null,
+   "stopped": false,
+   "cls": "herdr",
+   "kind": "fail"
+  },
+  {
+   "text": "herdr: no such pane",
+   "input": null,
+   "stopped": false,
+   "cls": "herdr",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 2",
+   "input": {
+    "command": "herdr pane list"
+   },
+   "stopped": false,
+   "cls": "herdr",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 2",
+   "input": {
+    "command": "  herdr pane list"
+   },
+   "stopped": false,
+   "cls": "herdr",
+   "kind": "fail"
+  },
+  {
+   "text": "boom",
+   "input": {
+    "command": "herdr pane list"
+   },
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "lead.sh: lead failed",
+   "input": null,
+   "stopped": false,
+   "cls": "review-script",
+   "kind": "fail"
+  },
+  {
+   "text": "HTTP 404: Not Found (https://api.github.com/x)",
+   "input": null,
+   "stopped": false,
+   "cls": "gh-not-found",
+   "kind": "fail"
+  },
+  {
+   "text": "GraphQL: Could not resolve to a Repository with the name",
+   "input": null,
+   "stopped": false,
+   "cls": "gh-not-found",
+   "kind": "fail"
+  },
+  {
+   "text": "bash: foo: command not found",
+   "input": null,
+   "stopped": false,
+   "cls": "missing-command",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 127",
+   "input": null,
+   "stopped": false,
+   "cls": "missing-command",
+   "kind": "fail"
+  },
+  {
+   "text": "which: no foo in (/usr/bin)",
+   "input": null,
+   "stopped": false,
+   "cls": "missing-command",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 143",
+   "input": null,
+   "stopped": false,
+   "cls": "timeout",
+   "kind": "fail"
+  },
+  {
+   "text": "Terminated",
+   "input": null,
+   "stopped": false,
+   "cls": "timeout",
+   "kind": "fail"
+  },
+  {
+   "text": "the request timed out",
+   "input": null,
+   "stopped": false,
+   "cls": "timeout",
+   "kind": "fail"
+  },
+  {
+   "text": "connect ETIMEDOUT 1.2.3.4:443",
+   "input": null,
+   "stopped": false,
+   "cls": "timeout",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "cargo test -p x"
+   },
+   "stopped": false,
+   "cls": "test-failure",
+   "kind": "red"
+  },
+  {
+   "text": "Exit code 1\nvitest failed",
+   "input": null,
+   "stopped": false,
+   "cls": "test-failure",
+   "kind": "red"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "pytest -q"
+   },
+   "stopped": false,
+   "cls": "test-failure",
+   "kind": "red"
+  },
+  {
+   "text": "Exit code 101",
+   "input": {
+    "command": "cargo clippy --all-targets"
+   },
+   "stopped": false,
+   "cls": "check-failure",
+   "kind": "red"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "bun run lint"
+   },
+   "stopped": false,
+   "cls": "check-failure",
+   "kind": "red"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "shellcheck x.sh"
+   },
+   "stopped": false,
+   "cls": "check-failure",
+   "kind": "red"
+  },
+  {
+   "text": "tsc found errors",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "code": "await $`bun run typecheck`"
+   },
+   "stopped": false,
+   "cls": "check-failure",
+   "kind": "red"
+  },
+  {
+   "text": "Error: Exit code 1",
+   "input": {
+    "command": "grep -q foo bar"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1  ",
+   "input": {
+    "command": "fd foo | grep x"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "[ -f x ]"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "find . -name x"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "git diff --quiet"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "diff a b"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "testing"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1\n",
+   "input": {
+    "command": "rg x"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1\nfound",
+   "input": {
+    "command": "rg x"
+   },
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "ls: cannot access 'x': No such file or directory",
+   "input": null,
+   "stopped": false,
+   "cls": "missing-path",
+   "kind": "fail"
+  },
+  {
+   "text": "ENOENT: no such file",
+   "input": null,
+   "stopped": false,
+   "cls": "missing-path",
+   "kind": "fail"
+  },
+  {
+   "text": "path does not exist",
+   "input": null,
+   "stopped": false,
+   "cls": "missing-path",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 3",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "ShellError: boom",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Command failed: foo",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "something odd happened",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "",
+   "input": null,
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  },
+  {
+   "text": "EXIT CODE 2",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "exit code 137",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": "rg x",
+    "code": "bun test"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": {
+    "command": 5,
+    "code": "rg x"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Exit code 1",
+   "input": "rg x",
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1",
+   "input": null,
+   "stopped": false,
+   "cls": "command-failed",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code 1 ",
+   "input": {
+    "command": "rg x"
+   },
+   "stopped": false,
+   "cls": "no-match",
+   "kind": "noise"
+  },
+  {
+   "text": "Ünïcödé: ReferenceError ünd",
+   "input": null,
+   "stopped": false,
+   "cls": "script-bug",
+   "kind": "fail"
+  },
+  {
+   "text": "café is not defined",
+   "input": null,
+   "stopped": false,
+   "cls": "script-bug",
+   "kind": "fail"
+  },
+  {
+   "text": "Exit code ١",
+   "input": {},
+   "stopped": false,
+   "cls": "other",
+   "kind": "fail"
+  }
+ ],
+ "snippet": [
+  {
+   "text": "lead d9f6c0d2-7385-40f9-bf4d-6a581410d7fe failed after 12345 ms",
+   "snippet": "lead <id> failed after <n> ms"
+  },
+  {
+   "text": "  many   spaces\n\tand\ttabs  ",
+   "snippet": "many spaces and tabs"
+  },
+  {
+   "text": "sha 0123456789abcdef0123 and ABCDEF012345 and abcdef01234",
+   "snippet": "sha <hex> and <hex> and abcdef01234"
+  },
+  {
+   "text": "/tmp/x/y.txt and '/tmp/a b' and \"/tmp/q\"",
+   "snippet": "/tmp/… and '/tmp/… b' and \"/tmp/…\""
+  },
+  {
+   "text": "numbers 123 1234 12345 a1234 1234b",
+   "snippet": "numbers 123 <n> <n> a1234 1234b"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "snippet": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "snippet": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+  },
+  {
+   "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "snippet": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  },
+  {
+   "text": "uuid D9F6C0D2-7385-40F9-BF4D-6A581410D7FE upper",
+   "snippet": "uuid <id> upper"
+  },
+  {
+   "text": "nbsp here and",
+   "snippet": "nbsp here and"
+  },
+  {
+   "text": "٣٤٥٦ arabic digits 7890",
+   "snippet": "٣٤٥٦ arabic digits <n>"
+  }
+ ],
+ "snippet60": [
+  {
+   "text": "lead d9f6c0d2-7385-40f9-bf4d-6a581410d7fe failed after 12345 ms",
+   "snippet": "lead <id> failed after <n> ms"
+  },
+  {
+   "text": "  many   spaces\n\tand\ttabs  ",
+   "snippet": "many spaces and tabs"
+  },
+  {
+   "text": "sha 0123456789abcdef0123 and ABCDEF012345 and abcdef01234",
+   "snippet": "sha <hex> and <hex> and abcdef01234"
+  },
+  {
+   "text": "/tmp/x/y.txt and '/tmp/a b' and \"/tmp/q\"",
+   "snippet": "/tmp/… and '/tmp/… b' and \"/tmp/…\""
+  },
+  {
+   "text": "numbers 123 1234 12345 a1234 1234b",
+   "snippet": "numbers 123 <n> <n> a1234 1234b"
+  },
+  {
+   "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+   "snippet": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  },
+  {
+   "text": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé",
+   "snippet": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+  },
+  {
+   "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+   "snippet": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+  },
+  {
+   "text": "uuid D9F6C0D2-7385-40F9-BF4D-6A581410D7FE upper",
+   "snippet": "uuid <id> upper"
+  },
+  {
+   "text": "nbsp here and",
+   "snippet": "nbsp here and"
+  },
+  {
+   "text": "٣٤٥٦ arabic digits 7890",
+   "snippet": "٣٤٥٦ arabic digits <n>"
+  }
+ ]
+}

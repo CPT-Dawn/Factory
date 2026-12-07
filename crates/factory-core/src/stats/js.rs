@@ -1,0 +1,185 @@
+//! The few JavaScript behaviours the bun tool's rows depend on: `Date.parse` of an ISO moment,
+//! `String.prototype.slice` (which counts UTF-16 units), `Number()` of a JSON value and
+//! JavaScript's truthiness.
+
+use serde_json::Value;
+
+/// `Date.parse(text)` for the ISO forms the logs, the ledger and gh write: a date, or a date and
+/// a time with `Z` or a `±HH:MM` offset, the seconds and their fraction optional. None where
+/// JavaScript gives NaN, and for a time with no zone, which JavaScript reads in the local zone.
+pub fn date_ms(text: &str) -> Option<i64> {
+    let (date, rest) = match text.split_once('T') {
+        Some((date, rest)) => (date, Some(rest)),
+        None => (text, None),
+    };
+    let mut parts = date.split('-');
+    let year = fixed_digits(parts.next()?, 4)?;
+    let month = fixed_digits(parts.next()?, 2)?;
+    let day = fixed_digits(parts.next()?, 2)?;
+    if parts.next().is_some()
+        || !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let Some(rest) = rest else {
+        return Some(days * 86_400_000);
+    };
+    let (clock, offset_ms) = if let Some(clock) = rest.strip_suffix('Z') {
+        (clock, 0)
+    } else {
+        let at = rest.rfind(['+', '-'])?;
+        let (clock, zone) = rest.split_at(at);
+        let sign = if zone.starts_with('-') { -1 } else { 1 };
+        let (hours, minutes) = zone.get(1..)?.split_once(':')?;
+        let (hours, minutes) = (fixed_digits(hours, 2)?, fixed_digits(minutes, 2)?);
+        if hours > 23 || minutes > 59 {
+            return None;
+        }
+        (clock, sign * (hours * 3600 + minutes * 60) * 1000)
+    };
+    let (clock, fraction) = clock
+        .split_once('.')
+        .map_or((clock, None), |(c, f)| (c, Some(f)));
+    let mut parts = clock.split(':');
+    let hour = fixed_digits(parts.next()?, 2)?;
+    let minute = fixed_digits(parts.next()?, 2)?;
+    let second = match parts.next() {
+        Some(second) => fixed_digits(second, 2)?,
+        None if fraction.is_none() => 0,
+        None => return None,
+    };
+    if parts.next().is_some()
+        || minute > 59
+        || second > 59
+        || hour > 24
+        || (hour == 24 && (minute, second) != (0, 0))
+    {
+        return None;
+    }
+    let millis = match fraction {
+        None => 0,
+        Some(fraction) if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) => {
+            fraction
+                .bytes()
+                .take(3)
+                .chain(std::iter::repeat(b'0'))
+                .take(3)
+                .fold(0, |n, b| n * 10 + i64::from(b - b'0'))
+        }
+        Some(_) => return None,
+    };
+    Some(days * 86_400_000 + ((hour * 60 + minute) * 60 + second) * 1000 + millis - offset_ms)
+}
+
+/// `Math.floor(ms / 1000)`: the second a moment falls in.
+pub fn seconds(ms: i64) -> i64 {
+    ms.div_euclid(1000)
+}
+
+fn fixed_digits(text: &str, width: usize) -> Option<i64> {
+    (text.len() == width && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok())?
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// `text.slice(0, units)`: the longest start of `text` that is at most `units` UTF-16 units long.
+pub fn slice16(text: &str, units: usize) -> &str {
+    let mut used = 0;
+    for (at, c) in text.char_indices() {
+        used += c.len_utf16();
+        if used > units {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+/// `Number(value)`: NaN for what JavaScript can't read as a number.
+pub fn number(value: &Value) -> f64 {
+    match value {
+        Value::Number(n) => n.as_f64().unwrap_or(f64::NAN),
+        Value::Bool(b) => f64::from(u8::from(*b)),
+        Value::Null => 0.0,
+        Value::String(s) => {
+            let s = s.trim();
+            if s.is_empty() {
+                0.0
+            } else {
+                s.parse().unwrap_or(f64::NAN)
+            }
+        }
+        Value::Array(_) | Value::Object(_) => f64::NAN,
+    }
+}
+
+/// `value ?? 0` added as a number: what `n += x ?? 0` adds for a count in a log.
+pub fn count(value: Option<&Value>) -> f64 {
+    match value {
+        None | Some(Value::Null) => 0.0,
+        Some(value) => number(value),
+    }
+}
+
+/// Whether JavaScript reads the value as true.
+pub fn truthy(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64().is_some_and(|n| n != 0.0 && !n.is_nan()),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(_) | Value::Object(_)) => true,
+    }
+}
+
+/// `text.trim()`: JavaScript's white space and line terminators off both ends.
+pub fn trim(text: &str) -> &str {
+    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+}
+
+/// `String(value)` of a JSON number, as JavaScript writes it for the integers logs hold.
+pub fn show_number(n: &serde_json::Number) -> String {
+    match (n.as_i64(), n.as_f64()) {
+        (Some(i), _) => i.to_string(),
+        (None, Some(f)) if f.fract() == 0.0 && f.abs() < 1e21 => format!("{f:.0}"),
+        (None, Some(f)) => f.to_string(),
+        (None, None) => n.to_string(),
+    }
+}
+
+/// `String(value)` for the values logs hold: text as it is, numbers and booleans written out.
+pub fn show(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => show_number(n),
+        Value::Bool(b) => b.to_string(),
+        Value::Null => "null".to_owned(),
+        Value::Array(_) => "".to_owned(),
+        Value::Object(_) => "[object Object]".to_owned(),
+    }
+}
+
+/// A string field, or None for a missing or non-string one.
+pub fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}

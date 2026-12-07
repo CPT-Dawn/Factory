@@ -1,0 +1,2276 @@
+{
+ "sessions": [
+  {
+   "name": "a session log becomes one row of totals",
+   "text": "{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:00.000Z\",\"cwd\":\"/home/u/Kode/App\",\"gitBranch\":\"main\",\"version\":\"2.1.329\",\"entrypoint\":\"cli\",\"message\":{\"content\":\"fix the build\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"r1\",\"effort\":\"high\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"Bash\",\"input\":{\"command\":\"rg foo\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"requestId\":\"r1\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"b\",\"name\":\"Skill\",\"input\":{\"skill\":\"tdd\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"is_error\":true,\"content\":\"Exit code 1\"},{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":\"ok\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:04.000Z\",\"requestId\":\"r2\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":5},\"content\":[{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"REPL\",\"input\":{\"code\":\"x\"}},{\"type\":\"tool_use\",\"id\":\"d\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:05.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"d\",\"content\":[{\"type\":\"text\",\"text\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" at=\\\"x\\\" eval=\\\"7\\\" status=\\\"settled\\\">\\n<error>ReferenceError: sh is not defined</error>\\n</event>\"}]}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:06.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:07.000Z\",\"message\":{\"content\":\"<command-name>/retro</command-name>\"}}\n{\"type\":\"system\",\"timestamp\":\"2026-11-20T10:00:08.000Z\",\"subtype\":\"turn_duration\",\"durationMs\":1200}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": "/home/u/Kode/App",
+    "branch": "main",
+    "cc_version": "2.1.329",
+    "model": "claude-opus-5-5",
+    "effort": "high",
+    "harness": null,
+    "started": 1795168800,
+    "ended": 1795168808,
+    "requests": 2,
+    "input": 15,
+    "cache_read": 900,
+    "cache_write": 90,
+    "output": 55,
+    "prompts": 2,
+    "interrupts": 1,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 4,
+    "turn_ms": 1200,
+    "skills": "[\"retro\",\"tdd\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Skill": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168803,
+     "tool": "Bash",
+     "cls": "no-match",
+     "kind": "noise",
+     "snippet": "Exit code 1"
+    },
+    {
+     "ts": 1795168805,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: sh is not defined"
+    }
+   ]
+  },
+  {
+   "name": "the review reports it ran",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"x1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"x1\",\"name\":\"Bash\",\"input\":{\"command\":\"bash review.sh abc t3-r1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x1\",\"content\":\"code-review: agy reviews\\nreviewer: agy\\nreport: /h/.local/state/factory/reviews/App/t3-r1.md\\nVERDICT: findings\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"x2\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"x2\",\"name\":\"Bash\",\"input\":{\"command\":\"bash review.sh abc t3-r1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x2\",\"content\":\"<event kind=\\\"repl-eval\\\"><result>{ out: 'reviewer: codex\\\\nreport: /h/.local/state/factory/reviews/App/t3-r2.md\\\\n' }</result></event>\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"x3\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"x3\",\"name\":\"Bash\",\"input\":{\"command\":\"bash review.sh abc t3-r1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x3\",\"content\":\"/h/.local/state/factory/reviews/App/t4-r1.md (reviewer: claude)\\n# Review of #4\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"x4\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"x4\",\"name\":\"Bash\",\"input\":{\"command\":\"bash review.sh abc t3-r1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x4\",\"content\":\"<event kind=\\\"repl-eval\\\"><result>10\\nreview t290-r1: findings (2 blocking, 1 advisory, 0 question) → /h/.local/state/factory/reviews/App/t290-r1.md</result></event>\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"x5\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"x5\",\"name\":\"Bash\",\"input\":{\"command\":\"bash review.sh abc t3-r1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"x5\",\"content\":\"review s7w2-t143-r2: clean (0 blocking; 2 fixed) → /h/.local/state/factory/reviews/App/s7w2-t143-r2.md\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:03.000Z\",\"message\":{\"content\":\"reviews: r1 findings /h/.local/state/factory/reviews/App/t9-r1.md\"}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168801,
+    "ended": 1795168803,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 5,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[\"/h/.local/state/factory/reviews/App/t3-r1.md\",\"/h/.local/state/factory/reviews/App/t3-r2.md\",\"/h/.local/state/factory/reviews/App/t4-r1.md\",\"/h/.local/state/factory/reviews/App/t290-r1.md\",\"/h/.local/state/factory/reviews/App/s7w2-t143-r2.md\"]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 5,
+     "errors": 0
+    }
+   },
+   "errors": []
+  },
+  {
+   "name": "a factory branch is a lead",
+   "text": "{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:00.000Z\",\"cwd\":\"/home/u/Kode/App\",\"gitBranch\":\"factory/x\",\"version\":\"2.1.329\",\"entrypoint\":\"cli\",\"message\":{\"content\":\"fix the build\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"r1\",\"effort\":\"high\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"Bash\",\"input\":{\"command\":\"rg foo\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"requestId\":\"r1\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"b\",\"name\":\"Skill\",\"input\":{\"skill\":\"tdd\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"is_error\":true,\"content\":\"Exit code 1\"},{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":\"ok\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:04.000Z\",\"requestId\":\"r2\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":5},\"content\":[{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"REPL\",\"input\":{\"code\":\"x\"}},{\"type\":\"tool_use\",\"id\":\"d\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:05.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"d\",\"content\":[{\"type\":\"text\",\"text\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" at=\\\"x\\\" eval=\\\"7\\\" status=\\\"settled\\\">\\n<error>ReferenceError: sh is not defined</error>\\n</event>\"}]}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:06.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:07.000Z\",\"message\":{\"content\":\"<command-name>/retro</command-name>\"}}\n{\"type\":\"system\",\"timestamp\":\"2026-11-20T10:00:08.000Z\",\"subtype\":\"turn_duration\",\"durationMs\":1200}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "lead",
+    "repo": null,
+    "cwd": "/home/u/Kode/App",
+    "branch": "factory/x",
+    "cc_version": "2.1.329",
+    "model": "claude-opus-5-5",
+    "effort": "high",
+    "harness": null,
+    "started": 1795168800,
+    "ended": 1795168808,
+    "requests": 2,
+    "input": 15,
+    "cache_read": 900,
+    "cache_write": 90,
+    "output": 55,
+    "prompts": 2,
+    "interrupts": 1,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 4,
+    "turn_ms": 1200,
+    "skills": "[\"retro\",\"tdd\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Skill": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168803,
+     "tool": "Bash",
+     "cls": "no-match",
+     "kind": "noise",
+     "snippet": "Exit code 1"
+    },
+    {
+     "ts": 1795168805,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: sh is not defined"
+    }
+   ]
+  },
+  {
+   "name": "a worktree cwd is a lead",
+   "text": "{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:00.000Z\",\"cwd\":\"/home/u/.herdr/worktrees/App/t1\",\"gitBranch\":\"main\",\"version\":\"2.1.329\",\"entrypoint\":\"cli\",\"message\":{\"content\":\"fix the build\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"r1\",\"effort\":\"high\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"Bash\",\"input\":{\"command\":\"rg foo\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"requestId\":\"r1\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"b\",\"name\":\"Skill\",\"input\":{\"skill\":\"tdd\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"is_error\":true,\"content\":\"Exit code 1\"},{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":\"ok\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:04.000Z\",\"requestId\":\"r2\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":5},\"content\":[{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"REPL\",\"input\":{\"code\":\"x\"}},{\"type\":\"tool_use\",\"id\":\"d\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:05.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"d\",\"content\":[{\"type\":\"text\",\"text\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" at=\\\"x\\\" eval=\\\"7\\\" status=\\\"settled\\\">\\n<error>ReferenceError: sh is not defined</error>\\n</event>\"}]}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:06.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:07.000Z\",\"message\":{\"content\":\"<command-name>/retro</command-name>\"}}\n{\"type\":\"system\",\"timestamp\":\"2026-11-20T10:00:08.000Z\",\"subtype\":\"turn_duration\",\"durationMs\":1200}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "lead",
+    "repo": null,
+    "cwd": "/home/u/.herdr/worktrees/App/t1",
+    "branch": "main",
+    "cc_version": "2.1.329",
+    "model": "claude-opus-5-5",
+    "effort": "high",
+    "harness": null,
+    "started": 1795168800,
+    "ended": 1795168808,
+    "requests": 2,
+    "input": 15,
+    "cache_read": 900,
+    "cache_write": 90,
+    "output": 55,
+    "prompts": 2,
+    "interrupts": 1,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 4,
+    "turn_ms": 1200,
+    "skills": "[\"retro\",\"tdd\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Skill": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168803,
+     "tool": "Bash",
+     "cls": "no-match",
+     "kind": "noise",
+     "snippet": "Exit code 1"
+    },
+    {
+     "ts": 1795168805,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: sh is not defined"
+    }
+   ]
+  },
+  {
+   "name": "a -p run is headless",
+   "text": "{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:00.000Z\",\"cwd\":\"/home/u/Kode/App\",\"gitBranch\":\"main\",\"version\":\"2.1.329\",\"entrypoint\":\"sdk-cli\",\"message\":{\"content\":\"fix the build\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"r1\",\"effort\":\"high\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"Bash\",\"input\":{\"command\":\"rg foo\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"requestId\":\"r1\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"b\",\"name\":\"Skill\",\"input\":{\"skill\":\"tdd\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"is_error\":true,\"content\":\"Exit code 1\"},{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":\"ok\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:04.000Z\",\"requestId\":\"r2\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":5},\"content\":[{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"REPL\",\"input\":{\"code\":\"x\"}},{\"type\":\"tool_use\",\"id\":\"d\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:05.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"d\",\"content\":[{\"type\":\"text\",\"text\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" at=\\\"x\\\" eval=\\\"7\\\" status=\\\"settled\\\">\\n<error>ReferenceError: sh is not defined</error>\\n</event>\"}]}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:06.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:07.000Z\",\"message\":{\"content\":\"<command-name>/retro</command-name>\"}}\n{\"type\":\"system\",\"timestamp\":\"2026-11-20T10:00:08.000Z\",\"subtype\":\"turn_duration\",\"durationMs\":1200}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "headless",
+    "repo": null,
+    "cwd": "/home/u/Kode/App",
+    "branch": "main",
+    "cc_version": "2.1.329",
+    "model": "claude-opus-5-5",
+    "effort": "high",
+    "harness": null,
+    "started": 1795168800,
+    "ended": 1795168808,
+    "requests": 2,
+    "input": 15,
+    "cache_read": 900,
+    "cache_write": 90,
+    "output": 55,
+    "prompts": 2,
+    "interrupts": 1,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 4,
+    "turn_ms": 1200,
+    "skills": "[\"retro\",\"tdd\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Skill": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168803,
+     "tool": "Bash",
+     "cls": "no-match",
+     "kind": "noise",
+     "snippet": "Exit code 1"
+    },
+    {
+     "ts": 1795168805,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: sh is not defined"
+    }
+   ]
+  },
+  {
+   "name": "a subagent",
+   "text": "{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:00.000Z\",\"cwd\":\"/home/u/Kode/App\",\"gitBranch\":\"main\",\"version\":\"2.1.329\",\"entrypoint\":\"cli\",\"message\":{\"content\":\"fix the build\"}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:01.000Z\",\"requestId\":\"r1\",\"effort\":\"high\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"Bash\",\"input\":{\"command\":\"rg foo\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:02.000Z\",\"requestId\":\"r1\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":900,\"cache_creation_input_tokens\":90,\"output_tokens\":50},\"content\":[{\"type\":\"tool_use\",\"id\":\"b\",\"name\":\"Skill\",\"input\":{\"skill\":\"tdd\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:03.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"is_error\":true,\"content\":\"Exit code 1\"},{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":\"ok\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:04.000Z\",\"requestId\":\"r2\",\"message\":{\"model\":\"claude-opus-5-5\",\"usage\":{\"input_tokens\":5,\"output_tokens\":5},\"content\":[{\"type\":\"tool_use\",\"id\":\"c\",\"name\":\"REPL\",\"input\":{\"code\":\"x\"}},{\"type\":\"tool_use\",\"id\":\"d\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:05.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"d\",\"content\":[{\"type\":\"text\",\"text\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" at=\\\"x\\\" eval=\\\"7\\\" status=\\\"settled\\\">\\n<error>ReferenceError: sh is not defined</error>\\n</event>\"}]}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:06.000Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user]\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:07.000Z\",\"message\":{\"content\":\"<command-name>/retro</command-name>\"}}\n{\"type\":\"system\",\"timestamp\":\"2026-11-20T10:00:08.000Z\",\"subtype\":\"turn_duration\",\"durationMs\":1200}",
+   "meta": {
+    "id": "s1",
+    "parent": "p",
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": "p",
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "subagent",
+    "repo": null,
+    "cwd": "/home/u/Kode/App",
+    "branch": "main",
+    "cc_version": "2.1.329",
+    "model": "claude-opus-5-5",
+    "effort": "high",
+    "harness": null,
+    "started": 1795168800,
+    "ended": 1795168808,
+    "requests": 2,
+    "input": 15,
+    "cache_read": 900,
+    "cache_write": 90,
+    "output": 55,
+    "prompts": 2,
+    "interrupts": 1,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 4,
+    "turn_ms": 1200,
+    "skills": "[\"retro\",\"tdd\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Skill": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168803,
+     "tool": "Bash",
+     "cls": "no-match",
+     "kind": "noise",
+     "snippet": "Exit code 1"
+    },
+    {
+     "ts": 1795168805,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: sh is not defined"
+    }
+   ]
+  },
+  {
+   "name": "a 137 the session stopped itself (83a53aed at 2026-11-21T02:09:46.001Z)",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-21T02:09:46.001Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-21T02:09:46.001Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\\ndevlab: waiting: all 3 stack slots of peekabus are held\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-21T02:09:46.001Z\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user for tool use]\"}]}}",
+   "meta": {
+    "id": "83a53aed",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "83a53aed",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795226986,
+    "ended": 1795226986,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 1,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 1,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795226986,
+     "tool": "Bash",
+     "cls": "aborted",
+     "kind": "noise",
+     "snippet": "Exit code 137 devlab: waiting: all 3 stack slots of peekabus are held"
+    }
+   ]
+  },
+  {
+   "name": "a 137 the session stopped itself (a00b8e3d at 2026-11-21T04:59:04.835Z)",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-21T04:59:04.775Z\",\"requestId\":\"q0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ab\",\"name\":\"REPL\",\"input\":{\"code\":\"running().find(r => r.id === 82)?.abort();\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-21T04:59:04.835Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-21T04:59:04.835Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\\ndevlab: lease 5, slot 1 (stack http://127.0.0.1:54421, up)\\nPASS reset\\nPASS lint\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-21T04:59:04.837Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"p\",\"content\":\"<event kind=\\\"repl-eval\\\" eval=\\\"82\\\" status=\\\"late\\\"><log>The work that this script left running was stopped. Failed or refused: Bash.</log></event>\"}]}}",
+   "meta": {
+    "id": "a00b8e3d",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "a00b8e3d",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795237144,
+    "ended": 1795237144,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "REPL": {
+     "calls": 1,
+     "errors": 0
+    },
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795237144,
+     "tool": "Bash",
+     "cls": "aborted",
+     "kind": "noise",
+     "snippet": "Exit code 137 devlab: lease 5, slot 1 (stack http://127.0.0.1:<n>, up) PASS reset PASS lint"
+    }
+   ]
+  },
+  {
+   "name": "a 137 the session stopped itself (a00b8e3d at 2026-11-21T05:12:44.923Z)",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-21T05:12:44.863Z\",\"requestId\":\"q0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ab\",\"name\":\"REPL\",\"input\":{\"code\":\"running().find(r => r.id === 82)?.abort();\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-21T05:12:44.923Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-21T05:12:44.923Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\\ndevlab: waiting: all 3 stack slots of peekabus are held\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-21T05:12:44.925Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"p\",\"content\":\"<event kind=\\\"repl-eval\\\" eval=\\\"82\\\" status=\\\"late\\\"><log>The work that this script left running was stopped. Failed or refused: Bash.</log></event>\"}]}}",
+   "meta": {
+    "id": "a00b8e3d",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "a00b8e3d",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795237964,
+    "ended": 1795237964,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "REPL": {
+     "calls": 1,
+     "errors": 0
+    },
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795237964,
+     "tool": "Bash",
+     "cls": "aborted",
+     "kind": "noise",
+     "snippet": "Exit code 137 devlab: waiting: all 3 stack slots of peekabus are held"
+    }
+   ]
+  },
+  {
+   "name": "a 137 the session stopped itself (a89fd838 at 2026-11-22T02:44:51.380Z)",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T02:44:51.320Z\",\"requestId\":\"q0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ab\",\"name\":\"REPL\",\"input\":{\"code\":\"running().find(r => r.id === 82)?.abort();\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T02:44:51.380Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T02:44:51.380Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T02:44:51.382Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"p\",\"content\":\"<event kind=\\\"repl-eval\\\" eval=\\\"82\\\" status=\\\"late\\\"><log>The work that this script left running was stopped. Failed or refused: Bash.</log></event>\"}]}}",
+   "meta": {
+    "id": "a89fd838",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "a89fd838",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795315491,
+    "ended": 1795315491,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "REPL": {
+     "calls": 1,
+     "errors": 0
+    },
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795315491,
+     "tool": "Bash",
+     "cls": "aborted",
+     "kind": "noise",
+     "snippet": "Exit code 137"
+    }
+   ]
+  },
+  {
+   "name": "a 137 the session stopped itself (a14a3504 at 2026-11-22T06:26:33.550Z)",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T06:26:33.490Z\",\"requestId\":\"q0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ab\",\"name\":\"REPL\",\"input\":{\"code\":\"running().find(r => r.id === 82)?.abort();\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T06:26:33.550Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T06:26:33.550Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T06:26:33.552Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"p\",\"content\":\"<event kind=\\\"repl-eval\\\" eval=\\\"82\\\" status=\\\"late\\\"><log>The work that this script left running was stopped. Failed or refused: Bash.</log></event>\"}]}}",
+   "meta": {
+    "id": "a14a3504",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "a14a3504",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795328793,
+    "ended": 1795328793,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "REPL": {
+     "calls": 1,
+     "errors": 0
+    },
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795328793,
+     "tool": "Bash",
+     "cls": "aborted",
+     "kind": "noise",
+     "snippet": "Exit code 137"
+    }
+   ]
+  },
+  {
+   "name": "a 137 the session stopped itself (ac48a71b at 2026-11-22T08:32:47.166Z)",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T08:32:47.106Z\",\"requestId\":\"q0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ab\",\"name\":\"REPL\",\"input\":{\"code\":\"running().find(r => r.id === 82)?.abort();\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T08:32:47.166Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T08:32:47.166Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T08:32:47.168Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"p\",\"content\":\"<event kind=\\\"repl-eval\\\" eval=\\\"82\\\" status=\\\"late\\\"><log>The work that this script left running was stopped. Failed or refused: Bash.</log></event>\"}]}}",
+   "meta": {
+    "id": "ac48a71b",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "ac48a71b",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795336367,
+    "ended": 1795336367,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "REPL": {
+     "calls": 1,
+     "errors": 0
+    },
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795336367,
+     "tool": "Bash",
+     "cls": "aborted",
+     "kind": "noise",
+     "snippet": "Exit code 137"
+    }
+   ]
+  },
+  {
+   "name": "a 137 the session stopped itself (a0b05620 at 2026-11-22T09:20:22.005Z)",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T09:20:21.945Z\",\"requestId\":\"q0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ab\",\"name\":\"REPL\",\"input\":{\"code\":\"running().find(r => r.id === 82)?.abort();\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T09:20:22.007Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"p\",\"content\":\"<event kind=\\\"repl-eval\\\" eval=\\\"82\\\" status=\\\"late\\\"><log>The work that this script left running was stopped. Failed or refused: Bash.</log></event>\"}]}}",
+   "meta": {
+    "id": "a0b05620",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "a0b05620",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795339221,
+    "ended": 1795339222,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "REPL": {
+     "calls": 1,
+     "errors": 0
+    },
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795339222,
+     "tool": "Bash",
+     "cls": "aborted",
+     "kind": "noise",
+     "snippet": "Exit code 137"
+    }
+   ]
+  },
+  {
+   "name": "a 137 alone",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795339222,
+    "ended": 1795339222,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 1,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795339222,
+     "tool": "Bash",
+     "cls": "command-failed",
+     "kind": "fail",
+     "snippet": "Exit code 137"
+    }
+   ]
+  },
+  {
+   "name": "a devlab wait 137 alone",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\\ndevlab: waiting: all 3 stack slots of peekabus are held\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795339222,
+    "ended": 1795339222,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 1,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795339222,
+     "tool": "Bash",
+     "cls": "devlab-busy",
+     "kind": "fail",
+     "snippet": "Exit code 137 devlab: waiting: all 3 stack slots of peekabus are held"
+    }
+   ]
+  },
+  {
+   "name": "an abort a minute earlier",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T09:19:22.005Z\",\"requestId\":\"q0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ab\",\"name\":\"REPL\",\"input\":{\"code\":\"running().find(r => r.id === 82)?.abort();\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 137\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795339162,
+    "ended": 1795339222,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "REPL": {
+     "calls": 1,
+     "errors": 0
+    },
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795339222,
+     "tool": "Bash",
+     "cls": "command-failed",
+     "kind": "fail",
+     "snippet": "Exit code 137"
+    }
+   ]
+  },
+  {
+   "name": "a stopped script's other failure",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T09:20:21.945Z\",\"requestId\":\"q0\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"ab\",\"name\":\"REPL\",\"input\":{\"code\":\"running().find(r => r.id === 82)?.abort();\"}}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"requestId\":\"q1\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"v\",\"name\":\"Bash\",\"input\":{\"command\":\"devlab run --no-device --stack -- bun run verify:full > vfull.log 2>&1\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T09:20:22.005Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"v\",\"is_error\":true,\"content\":\"Exit code 1\\nerror: boom\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-22T09:20:22.007Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"p\",\"content\":\"<event kind=\\\"repl-eval\\\" eval=\\\"82\\\" status=\\\"late\\\"><log>The work that this script left running was stopped. Failed or refused: Bash.</log></event>\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795339221,
+    "ended": 1795339222,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "REPL": {
+     "calls": 1,
+     "errors": 0
+    },
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795339222,
+     "tool": "Bash",
+     "cls": "command-failed",
+     "kind": "fail",
+     "snippet": "Exit code 1 error: boom"
+    }
+   ]
+  },
+  {
+   "name": "a thrown script is one failure",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"w20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll20\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"poll20\",\"content\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" eval=\\\"20\\\" status=\\\"settled\\\">\\n<error>ReferenceError: W is not defined\\nThrown at (statements quoted from the script as it ran)</error>\\n</event>\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"isVirtual\":true,\"turnCompanion\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl-error-20\",\"is_error\":true,\"content\":\"ReferenceError: W is not defined\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:30.000Z\",\"requestId\":\"w30\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll30\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:31.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"poll30\",\"content\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" eval=\\\"30\\\" status=\\\"settled\\\">\\n<error>The script did not run: it failed to parse, so nothing in it was executed.</error>\\n</event>\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:31.000Z\",\"isVirtual\":true,\"turnCompanion\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl-error-30\",\"is_error\":true,\"content\":\"Syntax error, so nothing ran\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168820,
+    "ended": 1795168831,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Poll": {
+     "calls": 2,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 0,
+     "errors": 2
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168821,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: W is not defined Thrown at (statements quoted from the script as it ran)"
+    },
+    {
+     "ts": 1795168831,
+     "tool": "REPL",
+     "cls": "script-syntax",
+     "kind": "fail",
+     "snippet": "The script did not run: it failed to parse, so nothing in it was executed."
+    }
+   ]
+  },
+  {
+   "name": "a lone companion",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"w20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll20\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"isVirtual\":true,\"turnCompanion\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl-error-20\",\"is_error\":true,\"content\":\"ReferenceError: W is not defined\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168820,
+    "ended": 1795168821,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 1,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 0,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168821,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: W is not defined"
+    }
+   ]
+  },
+  {
+   "name": "two failures a moment apart",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"w20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll20\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"poll20\",\"content\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" eval=\\\"20\\\" status=\\\"settled\\\">\\n<error>ReferenceError: A is not defined</error>\\n</event>\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"isVirtual\":true,\"turnCompanion\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl-error-20\",\"is_error\":true,\"content\":\"ReferenceError: A is not defined\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"requestId\":\"w21\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll21\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:22.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"poll21\",\"content\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" eval=\\\"21\\\" status=\\\"settled\\\">\\n<error>ReferenceError: B is not defined</error>\\n</event>\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:22.000Z\",\"isVirtual\":true,\"turnCompanion\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl-error-21\",\"is_error\":true,\"content\":\"ReferenceError: B is not defined\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168820,
+    "ended": 1795168822,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Poll": {
+     "calls": 2,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 0,
+     "errors": 2
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168821,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: A is not defined"
+    },
+    {
+     "ts": 1795168822,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: B is not defined"
+    }
+   ]
+  },
+  {
+   "name": "refusals in one script count once",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:30.000Z\",\"requestId\":\"n30\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_30\",\"name\":\"Bash\",\"input\":{\"command\":\"rg 'a$' x\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:30.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_30\",\"is_error\":true,\"content\":\"Permission denied for Bash: A $ inside a quoted grep or rg pattern (1)\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:30.000Z\",\"requestId\":\"n30\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_30b\",\"name\":\"Bash\",\"input\":{\"command\":\"rg 'b$' x\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:30.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_30b\",\"is_error\":true,\"content\":\"Permission denied for Bash: A $ inside a quoted grep or rg pattern (2)\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:30.000Z\",\"requestId\":\"n30\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_30c\",\"name\":\"Bash\",\"input\":{\"command\":\"rg 'c$' x\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:30.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_30c\",\"is_error\":true,\"content\":\"Permission denied for Bash: A $ inside a quoted grep or rg pattern (3)\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:35.000Z\",\"requestId\":\"r35\",\"message\":{\"model\":\"claude-opus-5-5\",\"content\":[{\"type\":\"text\",\"text\":\"again\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:40.000Z\",\"requestId\":\"n40\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_40\",\"name\":\"Bash\",\"input\":{\"command\":\"rg 'd$' x\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:40.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_40\",\"is_error\":true,\"content\":\"Permission denied for Bash: A $ inside a quoted grep or rg pattern (4)\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": "claude-opus-5-5",
+    "effort": null,
+    "harness": null,
+    "started": 1795168830,
+    "ended": 1795168840,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 4,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 4,
+     "errors": 2
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168830,
+     "tool": "Bash",
+     "cls": "other",
+     "kind": "fail",
+     "snippet": "Permission denied for Bash: A $ inside a quoted grep or rg pattern (1)"
+    },
+    {
+     "ts": 1795168840,
+     "tool": "Bash",
+     "cls": "other",
+     "kind": "fail",
+     "snippet": "Permission denied for Bash: A $ inside a quoted grep or rg pattern (4)"
+    }
+   ]
+  },
+  {
+   "name": "a shell failure inside a script",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"n20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_20\",\"name\":\"Bash\",\"input\":{\"command\":\"git commit -m long\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_20\",\"is_error\":true,\"content\":\"Exit code 1\\ncommit-msg: commit subject is 73 characters\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"w20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll20\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"poll20\",\"content\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" eval=\\\"20\\\" status=\\\"settled\\\">\\n<error>ShellError: Command failed with exit code 1:\\ncommit-msg: commit subject is 73 characters</error>\\n</event>\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"isVirtual\":true,\"turnCompanion\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl-error-20\",\"is_error\":true,\"content\":\"ShellError: Command failed with exit code 1:\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168820,
+    "ended": 1795168821,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 0,
+     "errors": 0
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168820,
+     "tool": "Bash",
+     "cls": "command-failed",
+     "kind": "fail",
+     "snippet": "Exit code 1 commit-msg: commit subject is 73 characters"
+    }
+   ]
+  },
+  {
+   "name": "a late-delivered script failure",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"n20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_20\",\"name\":\"Bash\",\"input\":{\"command\":\"git commit -m long\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_20\",\"is_error\":true,\"content\":\"Exit code 1\\ncommit-msg: too long\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"w20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll20\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:05:00.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"poll20\",\"content\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" at=\\\"2026-11-20T10:00:20.000Z\\\" eval=\\\"20\\\" status=\\\"settled\\\">\\n<error>ShellError: Command failed with exit code 1:\\ncommit-msg: too long</error>\\n</event>\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168820,
+    "ended": 1795169100,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 0,
+     "errors": 0
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168820,
+     "tool": "Bash",
+     "cls": "command-failed",
+     "kind": "fail",
+     "snippet": "Exit code 1 commit-msg: too long"
+    }
+   ]
+  },
+  {
+   "name": "a caught nested failure",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"n20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_20\",\"name\":\"Bash\",\"input\":{\"command\":\"git commit -m long\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_20\",\"is_error\":true,\"content\":\"Exit code 1\\ncommit-msg: too long\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168820,
+    "ended": 1795168820,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 1,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168820,
+     "tool": "Bash",
+     "cls": "command-failed",
+     "kind": "fail",
+     "snippet": "Exit code 1 commit-msg: too long"
+    }
+   ]
+  },
+  {
+   "name": "a script that threw on its own",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"n20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_20\",\"name\":\"Bash\",\"input\":{\"command\":\"git commit -m long\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_20\",\"is_error\":true,\"content\":\"Exit code 1\\ncommit-msg: too long\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:01:00.000Z\",\"requestId\":\"w60\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll60\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:01:01.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"poll60\",\"content\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" eval=\\\"60\\\" status=\\\"settled\\\">\\n<error>ReferenceError: W is not defined</error>\\n</event>\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:01:01.000Z\",\"isVirtual\":true,\"turnCompanion\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl-error-60\",\"is_error\":true,\"content\":\"ReferenceError: W is not defined\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168820,
+    "ended": 1795168861,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 0,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168820,
+     "tool": "Bash",
+     "cls": "command-failed",
+     "kind": "fail",
+     "snippet": "Exit code 1 commit-msg: too long"
+    },
+    {
+     "ts": 1795168861,
+     "tool": "REPL",
+     "cls": "script-bug",
+     "kind": "fail",
+     "snippet": "ReferenceError: W is not defined"
+    }
+   ]
+  },
+  {
+   "name": "a nested search that found nothing",
+   "text": "{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"n20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"repl_20\",\"name\":\"Bash\",\"input\":{\"command\":\"rg -n nothing src\"}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl_20\",\"is_error\":true,\"content\":\"Exit code 1\"}]}}\n{\"type\":\"assistant\",\"timestamp\":\"2026-11-20T10:00:20.000Z\",\"requestId\":\"w20\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"id\":\"poll20\",\"name\":\"Poll\",\"input\":{}}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"poll20\",\"content\":\"<event nonce=\\\"n\\\" kind=\\\"repl-eval\\\" eval=\\\"20\\\" status=\\\"settled\\\">\\n<error>ShellError: Command failed with exit code 1:</error>\\n</event>\"}]}}\n{\"type\":\"user\",\"timestamp\":\"2026-11-20T10:00:21.000Z\",\"isVirtual\":true,\"turnCompanion\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"repl-error-20\",\"is_error\":true,\"content\":\"ShellError: Command failed with exit code 1:\"}]}}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 1795168820,
+    "ended": 1795168821,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 0,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "Bash": {
+     "calls": 1,
+     "errors": 1
+    },
+    "Poll": {
+     "calls": 1,
+     "errors": 0
+    },
+    "REPL": {
+     "calls": 0,
+     "errors": 0
+    }
+   },
+   "errors": [
+    {
+     "ts": 1795168820,
+     "tool": "Bash",
+     "cls": "no-match",
+     "kind": "noise",
+     "snippet": "Exit code 1"
+    }
+   ]
+  },
+  {
+   "name": "junk lines and odd records",
+   "text": "not json\n\n{\"type\":\"user\",\"message\":{\"content\":\"  \"}}\n{\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"meta prompt\"}}\n{\"type\":\"user\",\"isSidechain\":true,\"message\":{\"content\":\"[Request interrupted by user]\"}}\n{\"type\":\"user\",\"message\":{\"content\":\"<command-name>clear</command-name>\"}}\n{\"type\":\"user\",\"message\":{\"content\":\"Base directory for this skill: x\"}}\n{\"type\":\"user\",\"message\":{\"content\":\"<system-reminder>x</system-reminder>\"}}\n{\"type\":\"assistant\",\"requestId\":\"z\",\"message\":{\"model\":\"<synthetic>\",\"usage\":{\"input_tokens\":3}}}\n{\"type\":\"assistant\",\"message\":{\"id\":\"msg1\",\"model\":\"m2\",\"usage\":{\"output_tokens\":4}}}\n{\"type\":\"system\",\"subtype\":\"compact_boundary\"}\n{\"type\":\"system\",\"subtype\":\"turn_duration\",\"durationMs\":\"250\"}",
+   "meta": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1
+   },
+   "row": {
+    "id": "s1",
+    "parent": null,
+    "file": "/x/s1.jsonl",
+    "size": 1,
+    "mtime": 1,
+    "kind": "attended",
+    "repo": null,
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": "m2",
+    "effort": null,
+    "harness": null,
+    "started": null,
+    "ended": null,
+    "requests": 2,
+    "input": 3,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 4,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 1,
+    "tool_calls": 0,
+    "turn_ms": 250,
+    "skills": "[]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {},
+   "errors": []
+  }
+ ],
+ "codex": [
+  {
+   "name": "a review stream becomes a codex session",
+   "text": "{\"type\":\"thread.started\",\"thread_id\":\"th-1\"}\n{\"type\":\"turn.started\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\",\"type\":\"agent_message\",\"text\":\"Reviewing.\"}}\n{\"type\":\"item.started\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/usr/bin/bash -lc 'ls nosuchfile'\",\"exit_code\":null,\"status\":\"in_progress\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_1\",\"type\":\"command_execution\",\"command\":\"/usr/bin/bash -lc 'ls nosuchfile'\",\"aggregated_output\":\"ls: cannot access 'nosuchfile': No such file or directory\",\"exit_code\":2,\"status\":\"failed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_2\",\"type\":\"command_execution\",\"command\":\"/usr/bin/bash -lc 'rg -n foo src'\",\"aggregated_output\":\"\",\"exit_code\":1,\"status\":\"failed\"}}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_3\",\"type\":\"command_execution\",\"command\":\"/usr/bin/bash -lc 'git diff main...HEAD'\",\"aggregated_output\":\"diff\",\"exit_code\":0,\"status\":\"completed\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":32453,\"cached_input_tokens\":29440,\"cache_write_input_tokens\":0,\"output_tokens\":41,\"reasoning_output_tokens\":9}}\nReading additional input from stdin...",
+   "meta": {
+    "id": "codex/App/t1-r1@1",
+    "file": "/x/t1-r1.jsonl",
+    "size": 1,
+    "mtime": 100,
+    "repo": "App",
+    "started": 10
+   },
+   "row": {
+    "id": "codex/th-1",
+    "parent": null,
+    "file": "/x/t1-r1.jsonl",
+    "size": 1,
+    "mtime": 100,
+    "kind": "codex",
+    "repo": "App",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 100,
+    "requests": 1,
+    "input": 3013,
+    "cache_read": 29440,
+    "cache_write": 0,
+    "output": 50,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 3,
+    "turn_ms": 0,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "codex:command_execution": {
+     "calls": 3,
+     "errors": 2
+    }
+   },
+   "errors": [
+    {
+     "ts": 100,
+     "tool": "codex:command_execution",
+     "cls": "missing-path",
+     "kind": "fail",
+     "snippet": "ls nosuchfile → Exit code 2 ls: cannot access 'nosuchfile': No such file or directory"
+    },
+    {
+     "ts": 100,
+     "tool": "codex:command_execution",
+     "cls": "no-match",
+     "kind": "noise",
+     "snippet": "rg -n foo src"
+    }
+   ]
+  },
+  {
+   "name": "a line ending in a search",
+   "text": "{\"type\":\"item.completed\",\"item\":{\"id\":\"i\",\"type\":\"command_execution\",\"command\":\"/usr/bin/bash -lc 'cat a.md; rg -n foo src'\",\"aggregated_output\":\"# a\\n\",\"exit_code\":1,\"status\":\"failed\"}}",
+   "meta": {
+    "id": "codex/App/t1-r1@1",
+    "file": "/x/t1-r1.jsonl",
+    "size": 1,
+    "mtime": 100,
+    "repo": "App",
+    "started": 10
+   },
+   "row": {
+    "id": "codex/App/t1-r1@1",
+    "parent": null,
+    "file": "/x/t1-r1.jsonl",
+    "size": 1,
+    "mtime": 100,
+    "kind": "codex",
+    "repo": "App",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 100,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 1,
+    "turn_ms": 0,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "codex:command_execution": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 100,
+     "tool": "codex:command_execution",
+     "cls": "no-match",
+     "kind": "noise",
+     "snippet": "cat a.md; rg -n foo src"
+    }
+   ]
+  },
+  {
+   "name": "a search then a test",
+   "text": "{\"type\":\"item.completed\",\"item\":{\"id\":\"j\",\"type\":\"command_execution\",\"command\":\"/usr/bin/bash -lc 'rg -n foo src; bun test'\",\"aggregated_output\":\"1 fail\",\"exit_code\":1,\"status\":\"failed\"}}",
+   "meta": {
+    "id": "codex/App/t1-r1@1",
+    "file": "/x/t1-r1.jsonl",
+    "size": 1,
+    "mtime": 100,
+    "repo": "App",
+    "started": 10
+   },
+   "row": {
+    "id": "codex/App/t1-r1@1",
+    "parent": null,
+    "file": "/x/t1-r1.jsonl",
+    "size": 1,
+    "mtime": 100,
+    "kind": "codex",
+    "repo": "App",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 100,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 1,
+    "turn_ms": 0,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "codex:command_execution": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 100,
+     "tool": "codex:command_execution",
+     "cls": "test-failure",
+     "kind": "red",
+     "snippet": "rg -n foo src; bun test → Exit code 1 1 fail"
+    }
+   ]
+  },
+  {
+   "name": "turn failures and errors",
+   "text": "{\"type\":\"turn.failed\",\"error\":{\"message\":\"stream disconnected before completion\"}}\n{\"type\":\"error\",\"message\":\"Reconnecting... 1/5 (timed out)\"}\n{\"type\":\"error\"}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"mcp_tool_call\",\"status\":\"failed\",\"error\":{\"message\":\"tool gone\"}}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"make\",\"exit_code\":2,\"aggregated_output\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}}\n{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"hmm\"}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":10,\"cached_input_tokens\":20}}\n{\"type\":\"turn.completed\"}",
+   "meta": {
+    "id": "codex/App/t1-r1@1",
+    "file": "/x/t1-r1.jsonl",
+    "size": 1,
+    "mtime": 100,
+    "repo": "App",
+    "started": 10
+   },
+   "row": {
+    "id": "codex/App/t1-r1@1",
+    "parent": null,
+    "file": "/x/t1-r1.jsonl",
+    "size": 1,
+    "mtime": 100,
+    "kind": "codex",
+    "repo": "App",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 100,
+    "requests": 1,
+    "input": 0,
+    "cache_read": 20,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 2,
+    "turn_ms": 0,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {
+    "codex:turn": {
+     "calls": 0,
+     "errors": 3
+    },
+    "codex:mcp_tool_call": {
+     "calls": 1,
+     "errors": 1
+    },
+    "codex:command_execution": {
+     "calls": 1,
+     "errors": 1
+    }
+   },
+   "errors": [
+    {
+     "ts": 100,
+     "tool": "codex:turn",
+     "cls": "codex-error",
+     "kind": "fail",
+     "snippet": "stream disconnected before completion"
+    },
+    {
+     "ts": 100,
+     "tool": "codex:turn",
+     "cls": "timeout",
+     "kind": "fail",
+     "snippet": "Reconnecting... 1/5 (timed out)"
+    },
+    {
+     "ts": 100,
+     "tool": "codex:turn",
+     "cls": "codex-error",
+     "kind": "fail",
+     "snippet": "codex error"
+    },
+    {
+     "ts": 100,
+     "tool": "codex:mcp_tool_call",
+     "cls": "other",
+     "kind": "fail",
+     "snippet": "→ Exit code ? tool gone"
+    },
+    {
+     "ts": 100,
+     "tool": "codex:command_execution",
+     "cls": "command-failed",
+     "kind": "fail",
+     "snippet": "make → Exit code 2 xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   ]
+  }
+ ],
+ "unwraps": [
+  [
+   "/usr/bin/bash -lc 'rg -n foo src'",
+   "rg -n foo src"
+  ],
+  [
+   "git status",
+   "git status"
+  ],
+  [
+   "bash -c \"echo 'hi'\"",
+   "echo 'hi'"
+  ],
+  [
+   "  /bin/bash -lc 'x'  ",
+   "x"
+  ],
+  [
+   "bash -lc 'unbalanced",
+   "bash -lc 'unbalanced"
+  ],
+  [
+   "bash -lc ''",
+   ""
+  ],
+  [
+   "zbash -lc 'x'",
+   "zbash -lc 'x'"
+  ],
+  [
+   "/usr/bin/bash -lc 'a' && b'",
+   "a' && b"
+  ],
+  [
+   "env bash -lc 'x'",
+   "env bash -lc 'x'"
+  ]
+ ],
+ "searches": [
+  [
+   "rg -n 'a|b' x; rg -n 'story 49|\"'^49'\"\\.|contract' docs",
+   true
+  ],
+  [
+   "git diff --check abc...HEAD && devlab status",
+   false
+  ],
+  [
+   "cat x | grep y",
+   true
+  ],
+  [
+   "grep y || true",
+   false
+  ],
+  [
+   "test -f x",
+   true
+  ],
+  [
+   "[ -f x ]",
+   true
+  ],
+  [
+   "git grep foo",
+   true
+  ],
+  [
+   "diff a b",
+   true
+  ],
+  [
+   "rg",
+   true
+  ],
+  [
+   "rgx foo",
+   false
+  ],
+  [
+   "echo 'a;b' ; egrep z",
+   true
+  ],
+  [
+   "foo\nrg bar",
+   true
+  ],
+  [
+   "a && b",
+   false
+  ],
+  [
+   "x &; rg",
+   true
+  ]
+ ],
+ "agy": [
+  {
+   "name": "an agy review becomes a session with its tokens",
+   "text": "{\n  \"conversation_id\": \"9b0086e6-0ec5-47b7-b70c-7206e5a1f340\",\n  \"status\": \"SUCCESS\",\n  \"response\": \"Running Standards and Spec reviews in parallel.\\nWaiting for the Spec review to complete.\\n…(trimmed for the fixture)\\nVERDICT: clean\",\n  \"duration_seconds\": 417.524331305,\n  \"num_turns\": 1,\n  \"usage\": {\n    \"input_tokens\": 36134,\n    \"output_tokens\": 12225,\n    \"thinking_tokens\": 5026,\n    \"cache_read_tokens\": 174733,\n    \"total_tokens\": 48359\n  }\n}\n",
+   "meta": {
+    "id": "agy/DotFiles/agy-review-r1@10",
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "repo": "DotFiles",
+    "started": 10
+   },
+   "row": {
+    "id": "agy/9b0086e6-0ec5-47b7-b70c-7206e5a1f340",
+    "parent": null,
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "kind": "agy",
+    "repo": "DotFiles",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 500,
+    "requests": 1,
+    "input": 36134,
+    "cache_read": 174733,
+    "cache_write": 0,
+    "output": 12225,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 0,
+    "turn_ms": 417524,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {},
+   "errors": []
+  },
+  {
+   "name": "an empty agy file",
+   "text": "",
+   "meta": {
+    "id": "agy/DotFiles/agy-review-r1@10",
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "repo": "DotFiles",
+    "started": 10
+   },
+   "row": {
+    "id": "agy/DotFiles/agy-review-r1@10",
+    "parent": null,
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "kind": "agy",
+    "repo": "DotFiles",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 500,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 0,
+    "turn_ms": 0,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {},
+   "errors": []
+  },
+  {
+   "name": "string counts and no turns",
+   "text": "{\"conversation_id\":\"c2\",\"usage\":{\"input_tokens\":\"12\",\"cache_read_tokens\":null,\"output_tokens\":\"x\"},\"duration_seconds\":2.0005}",
+   "meta": {
+    "id": "agy/DotFiles/agy-review-r1@10",
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "repo": "DotFiles",
+    "started": 10
+   },
+   "row": {
+    "id": "agy/c2",
+    "parent": null,
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "kind": "agy",
+    "repo": "DotFiles",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 500,
+    "requests": 1,
+    "input": 12,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 0,
+    "turn_ms": 2001,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {},
+   "errors": []
+  },
+  {
+   "name": "no usage",
+   "text": "{\"conversation_id\":5,\"num_turns\":3,\"duration_seconds\":\"9\"}",
+   "meta": {
+    "id": "agy/DotFiles/agy-review-r1@10",
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "repo": "DotFiles",
+    "started": 10
+   },
+   "row": {
+    "id": "agy/DotFiles/agy-review-r1@10",
+    "parent": null,
+    "file": "/x/agy-review-r1.agy.json",
+    "size": 1,
+    "mtime": 500,
+    "kind": "agy",
+    "repo": "DotFiles",
+    "cwd": null,
+    "branch": null,
+    "cc_version": null,
+    "model": null,
+    "effort": null,
+    "harness": null,
+    "started": 10,
+    "ended": 500,
+    "requests": 0,
+    "input": 0,
+    "cache_read": 0,
+    "cache_write": 0,
+    "output": 0,
+    "prompts": 1,
+    "interrupts": 0,
+    "rejections": 0,
+    "compactions": 0,
+    "tool_calls": 0,
+    "turn_ms": 0,
+    "skills": "[\"code-review\"]",
+    "agent": null,
+    "reviews": "[]"
+   },
+   "tools": {},
+   "errors": []
+  }
+ ]
+}
