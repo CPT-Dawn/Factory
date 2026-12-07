@@ -423,3 +423,42 @@ fn a_stop_no_stream_answers_fails_and_leaves_the_unit_running() {
     );
     assert_eq!(active.code, 0, "the unit ended: {active:?}");
 }
+
+/// A process is alive while its /proc entry exists and it isn't a zombie waiting to be reaped.
+fn alive(pid: u32) -> bool {
+    fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+        stat.rsplit_once(") ")
+            .is_some_and(|(_, rest)| !rest.starts_with('Z'))
+    })
+}
+
+#[test]
+fn a_line_typed_into_a_pane_that_outlives_its_deadline_goes_with_its_whole_group() {
+    let sandbox = Sandbox::new();
+    let herdr = crate::support::herdr::FakeHerdr::start(&sandbox);
+    herdr.line_deadline(Duration::from_millis(500));
+    herdr.nameless("nameless");
+    for pane in ["p1", "nameless"] {
+        let pidfile = sandbox.path(format!("{pane}.pid"));
+        let ended = herdr.lines_ended();
+        // The line starts a process of its own and waits on it, past the line's deadline.
+        herdr.type_line(
+            pane,
+            &format!("sleep 600 & echo $! > {}; wait", pidfile.display()),
+        );
+
+        assert!(
+            poll_until(|| herdr.lines_ended() > ended),
+            "{pane}: never ended"
+        );
+        let pid: u32 = fs::read_to_string(&pidfile)
+            .unwrap_or_else(|e| panic!("{pane}: no pid: {e}"))
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            poll_until(|| !alive(pid)),
+            "{pane}: the line's own process {pid} outlived it"
+        );
+    }
+}
