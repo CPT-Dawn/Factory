@@ -195,17 +195,14 @@ pub fn imports_agents(text: &str) -> bool {
     false
 }
 
-/// `text` without its factory section, everything else as it was; the blank line [`splice`]
-/// puts before an appended section goes with it. Text with no section comes back unchanged.
+/// `text` without its factory section, every other byte as it was: init can't tell the blank
+/// line [`splice`] put before the section from one the owner left, so it keeps both. Text with
+/// no section comes back unchanged.
 pub fn strip(text: &str) -> Result<String, Malformed> {
     let Some((start, end)) = bounds(text)? else {
         return Ok(text.to_owned());
     };
-    let mut before = &text[..start];
-    if end == text.len() && before.ends_with("\n\n") {
-        before = &before[..before.len() - 1];
-    }
-    Ok(format!("{before}{}", &text[end..]))
+    Ok(format!("{}{}", &text[..start], &text[end..]))
 }
 
 /// The byte range of `text`'s factory section, its closing marker's line end included; none
@@ -276,9 +273,13 @@ mod tests {
     }
 
     #[test]
-    fn stripping_removes_the_section_and_the_blank_line_init_put_before_it() {
+    fn stripping_removes_the_section_and_every_other_byte_stays() {
         let appended = splice("# Mine\n\nKeep.\n", &section()).expect("splice");
-        assert_eq!(strip(&appended), Ok("# Mine\n\nKeep.\n".to_owned()));
+        assert_eq!(strip(&appended), Ok("# Mine\n\nKeep.\n\n".to_owned()));
+        assert_eq!(
+            strip(&format!("@AGENTS.md\n\n{}", section())),
+            Ok("@AGENTS.md\n\n".to_owned())
+        );
 
         let middle = format!("a\n\n{}\nb\n", section());
         assert_eq!(strip(&middle), Ok("a\n\n\nb\n".to_owned()));

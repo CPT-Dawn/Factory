@@ -336,7 +336,7 @@ fn a_claude_md_importing_agents_md_gets_no_section_of_its_own() {
     let args = ["init", "--gate", "cargo test"];
     let mine = "# Claude\n\n@AGENTS.md\n\nKeep this.\n";
     // A section an earlier init put in CLAUDE.md goes; the owner's text stays.
-    let old = format!("{mine}\n{BEGIN}\n## Factory\n\n- Gate: `make`\n{END}\n");
+    let old = format!("{mine}{BEGIN}\n## Factory\n\n- Gate: `make`\n{END}\n");
     fs::write(repo.join("CLAUDE.md"), &old).expect("write CLAUDE.md");
 
     let out = sandbox.factory_in(&repo, &args);
@@ -367,7 +367,7 @@ fn a_claude_md_importing_agents_md_keeps_the_gate_it_recorded() {
     let out = sandbox.factory_in(&repo, &["init"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(read(&repo.join("CLAUDE.md")), "@AGENTS.md\n");
+    assert_eq!(read(&repo.join("CLAUDE.md")), "@AGENTS.md\n\n");
     assert!(read(&repo.join("AGENTS.md")).contains("- Gate: `make`"));
 }
 
