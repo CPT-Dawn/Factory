@@ -59,7 +59,7 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   the caller's tier, or standard. The chains and pools are factory's config (`[review.chains]`, `config.rs`),
   review.sh's by default. Each pool has 2 slots: a busy pool passes the review to the chain's next, and the
   chain's last waits. A pool out of quota (agy's free `/usage`, or a quota error mid-run) cools down until its
-  reset. A failed `claude -p` counts as out of quota when its `result` or stderr says a plan limit (`You've hit your session limit · resets 3:45pm`, `usage limit reached|<epoch>`), a rate limit (`rate_limit_error`, HTTP 429 as a status) or a message naming a reset (`resets 3:45pm`, `resets Mon 12:00am`): the pool cools until the reset named, else for an hour, and any other failure is exit 3; a mid-run hit tries the same pool's next model first when it is next in the chain. Standard and
+  reset. A failed `claude -p` counts as out of quota when its `result` or stderr says a plan limit (`You've hit your session limit · resets 3:45pm`, `usage limit reached|<epoch>`), a rate limit (`rate_limit_error`, HTTP 429 as a status) or a message naming a reset (`resets 3:45pm`, `resets Mon 12:00am`): the pool cools until the reset named, else for an hour, and any other failure is a failed run; a mid-run hit tries the same pool's next model first when it is next in the chain. Standard and
   trivial reviews leave the Gemini pool alone while its 5-hour bucket is under 20%. An agy pool holds, as Claude and
   Codex do, once `[agy] hold_at_percent` (default 90, more than 0 and at most 100) of either bucket of its group is
   spent, until that bucket resets: it cools down and the chain's next takes the review. Each reading the daemon takes
@@ -69,16 +69,23 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
 - The default pools are `agy-gemini` (agy's one quota group: agy runs Gemini only, ADR 0007), `codex` and `claude`. Every model
   draws on agy's one quota group, the one `factory quota agy` and the bar show: `Gemini Models` in agy's `/usage`,
   else the first Gemini group it lists (its older answer listed Argon's apart), so Argon, Carbon and Hydrogen are
-  held with Neon and Flash, and the 20% reserve covers them all. The default chains: hard is Codex high, Neon high, Claude Opus high; spec (`[review.chains] spec`) is Neon high, Codex high, Claude Opus high, the former built-in hard chain; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
-  standard is Codex medium, Neon medium, Claude Sonnet high; trivial is the light Gemini
+  held with Neon and Flash, and the 20% reserve covers them all. Every default chain walks agy (Gemini), then Codex, then local Claude, at the tier's effort (ADR 0007): hard and spec (`[review.chains] spec`) are Neon high, Codex high, Claude Opus high; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
+  standard is Neon medium, Codex medium, Claude Sonnet medium; trivial is the light Gemini
   model agy lists (Flash while `agy models` lists it, else Hydrogen, else the first Gemini family with a level it
   lists, whichever that is, Argon too; at high, else medium, else low), then Neon low, Codex low,
-  Claude Sonnet medium. A default step on a model `agy models` doesn't list is left out, and a model the config names
+  Claude Sonnet low. A default step on a model `agy models` doesn't list is left out, and a model the config names
   for agy that it doesn't list is refused when a review loads the config, before any review runs (#174), as is a Claude or GPT model named for agy, or an `agy-claude` pool, listed or not (exit 3, one line naming the fix); a Claude or GPT model chosen in agy's own settings skips the agy pool; agy is asked
   once per review for each way a pool signs in, and nothing is kept. Where agy gives no listing, nothing is checked
   and trivial starts at Neon low. Argon is in none of their fixed steps, but a chain may name it
   (`agy-gemini:gemini-4-argon-high:high`), and an old config's `agy-argon` still works: a configured pool of that
   name reads the shared group, and a chain step naming it over the default pools runs on `agy-gemini`.
+- A run that fails or times out (the CLI exits non-zero, is killed at its timeout, writes no report, or
+  a report with no verdict) moves the review to the chain's next harness, with one stderr line,
+  `factory: <pool> failed: <why>`, and the pool in the event's `failed`; a run that fails on the last
+  harness left is the review's failure. A report with findings is the review's verdict: it never moves on.
+- A review Claude ran is same-vendor: Claude's agents write the work. Its report opens with
+  `> Same-vendor review: Claude reviewed this, not a second vendor.`, and its event and `--json` carry
+  `same_vendor` (`true`).
 - An agy pool whose usage answer can't be read (the query fails, or the answer shows no buckets for its one
   quota group) is skipped with one stderr line, `factory: <pool> skipped: <why>`, and `factory status` shows its quota
   as unknown with the reason until a review learns it again.
@@ -95,8 +102,8 @@ On stdout, with the review done:
 With `--json`, one object: the event's fields plus `report`, `findings` and `blocking_findings`.
 
 Exit codes are the table in the code: 0 for a clean review, 10 (needs attention) for findings, 2 for usage (a bad
-label or tier, a base that is no commit, a missing previous report), 3 for a precondition (not in a git repo, a
-backend that failed, a report without its findings ledger, the daemon stopping while the review queued), 75 when
+label or tier, a base that is no commit, a missing previous report), 3 for a precondition (not in a git repo, the
+last backend left failing, a report without its findings ledger, the daemon stopping while the review queued), 75 when
 every backend is out of quota and 124 for a timeout. A failure prints `factory: code-review: <message>` on stderr. The `code-review: ` text is what
 factory-stats' classifier matches; it stays.
 
@@ -115,7 +122,7 @@ Every run, failed ones too, logs one `review` event with review.sh's fields: `re
 branch spec outcome verdict reason reviewer tier tier_source pool model effort tokens duration_s report stream
 bundle_bytes files` and the report's `FINDINGS:` words, `from` and `head` as 8 characters. `reviewer` is the
 CLI (`agy`, `codex`, `claude`), `pool` the backend. factory adds `backend`, `fallback_from`, `skipped`,
-`findings` and the counts.
+`failed`, `same_vendor`, `findings` and the counts.
 
 ## What the shim prints and returns
 

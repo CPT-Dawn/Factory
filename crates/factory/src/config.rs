@@ -8,12 +8,13 @@
 //!
 //! - pools `agy-gemini` (with a 20% reserve; every Gemini model, Argon too, draws on agy's one
 //!   Gemini group), `codex` and `claude`, each with 2 slots;
-//! - hard: Codex high, Gemini 4 Neon high, Claude Opus high;
-//! - spec (reviews labelled `spec-*`): Gemini 4 Neon high, Codex high, Claude Opus high;
-//! - standard: Codex medium, Neon medium, Claude Sonnet high;
+//! - every tier walks agy's Gemini, then Codex, then local Claude, at the tier's effort
+//!   (spec #215, ADR 0007);
+//! - hard, and spec (reviews labelled `spec-*`): Gemini 4 Neon high, Codex high, Claude Opus high;
+//! - standard: Neon medium, Codex medium, Claude Sonnet medium;
 //! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, else
 //!   the first Gemini family it lists, at high, else medium, else low), Neon low, Codex low, Claude Sonnet
-//!   medium.
+//!   low.
 //!
 //! A review checks the models the config names for agy against `agy models` when it loads the
 //! config, and refuses one agy doesn't list before any review runs (#174). agy runs Gemini only
@@ -1045,26 +1046,21 @@ const DEFAULT_SPEC: [&str; 3] = [
     "codex:gpt-6.2-sol:high",
     "claude:opus:high",
 ];
-/// A ticket's hard review leads with Codex (spec #67, story 23): 16 agy hard reviews used 16M
-/// tokens, against 3M for 8 Codex ones.
-const DEFAULT_HARD: [&str; 3] = [
-    "codex:gpt-6.2-sol:high",
-    "agy-gemini:gemini-4-neon-high:high",
-    "claude:opus:high",
-];
-/// Standard (owner, 2026-11-23): Codex medium leads, because Neon medium and Argon high missed
-/// known hard findings in replays that Codex caught.
+/// Every tier walks agy's Gemini, then Codex, then local Claude, each at the tier's effort
+/// (spec #215, ADR 0007): Gemini reviews first, and each vendor through its own harness.
+const DEFAULT_HARD: [&str; 3] = DEFAULT_SPEC;
+/// Standard: as hard, at medium.
 const DEFAULT_STANDARD: [&str; 3] = [
-    "codex:gpt-6.2-sol:medium",
     "agy-gemini:gemini-4-neon-medium:medium",
-    "claude:sonnet:high",
+    "codex:gpt-6.2-sol:medium",
+    "claude:sonnet:medium",
 ];
 /// Trivial leads with the light Gemini model agy lists ([`factory_core::agy::light`]), read
 /// from agy and put before these: `gemini-3.8-flash-high` left agy's list (#174).
 const DEFAULT_TRIVIAL: [&str; 3] = [
     "agy-gemini:gemini-4-neon-low:low",
     "codex:gpt-6.2-sol:low",
-    "claude:sonnet:medium",
+    "claude:sonnet:low",
 ];
 /// The pool the light model runs on.
 const LIGHT_POOL: &str = "agy-gemini";
