@@ -651,7 +651,8 @@ fn a_spawn_with_no_stamp_left_to_give_fails_before_anything_opens() {
     let herdr = FakeHerdr::start(&sandbox);
     let repo = sandbox.repo();
     without_daemon(&sandbox);
-    // The last stamp the database can keep, which no clock reaches in a test's time.
+    // As a build whose clock ran far ahead left the database: its last stamp the last one the
+    // database can keep, which no clock reaches in a test's time.
     crate::support::seed::write(
         &sandbox.path("state/factory/factory.db"),
         "INSERT INTO scope_stamp (id, last) VALUES (1, 9223372036854775807)
@@ -708,31 +709,45 @@ fn a_pane_process_that_ended_before_the_cleanup_has_no_group_signalled() {
     let herdr = FakeHerdr::start(&sandbox);
     let repo = sandbox.repo();
     sandbox.fake("systemd-run", "exit 1");
-    // The pane's process ends while the scope is waited for; one of its group stays, which only
-    // a signal to the group, by its number, would reach.
-    let mut pane = std::process::Command::new("sh");
-    pane.args(["-c", "sleep 60 & echo $! && exec sleep 2"])
-        .stdout(std::process::Stdio::piped());
-    std::os::unix::process::CommandExt::process_group(&mut pane, 0);
-    let mut pane = pane.spawn().expect("start the pane's process");
-    let mut left = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(pane.stdout.take().expect("its stdout")),
-        &mut left,
-    )
-    .expect("read the pid it left");
-    let left: i32 = left.trim().parse().expect("a pid");
-    herdr.shell_pid("w1:p1", pane.id());
+    // The pane's process leads a group with one more process in it, which only a signal to the
+    // group, by its number, would reach. Both are this test's, unreaped until it ends, so
+    // neither number is handed out again meanwhile.
+    let mut leader = std::process::Command::new("sleep");
+    std::os::unix::process::CommandExt::process_group(leader.arg("60"), 0);
+    let mut leader = leader.spawn().expect("start the pane's process");
+    let group = i32::try_from(leader.id()).expect("a pid");
+    let mut member = std::process::Command::new("sleep");
+    std::os::unix::process::CommandExt::process_group(member.arg("60"), group);
+    let mut member = member.spawn().expect("start one more in its group");
+    herdr.shell_pid("w1:p1", leader.id());
     herdr.silent_after("pane.send_input");
+    let spawn = sandbox
+        .factory_command(&["lead", "spawn", "cart", "#12"])
+        .current_dir(&repo)
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start the spawn");
+    assert!(
+        poll_until(|| herdr.count("pane.send_input") == 1),
+        "{:?}",
+        herdr.methods()
+    );
 
-    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    // The pane's process ends while the scope is waited for.
+    leader.kill().expect("end the pane's process");
+    let out = spawn.wait_with_output().expect("the spawn ends");
 
-    let _ = pane.wait();
-    let alive = PathBuf::from(format!("/proc/{left}")).exists();
-    let _ = sandbox.command("kill", &["-9", &left.to_string()]).output();
-    assert_ne!(out.code, 0, "{out:?}");
-    assert!(out.stderr.contains("had ended"), "{out:?}");
-    assert!(alive, "a group whose leader had ended was signalled");
+    let left = member.try_wait().expect("look at the member");
+    let _ = member.kill();
+    let _ = member.wait();
+    let _ = leader.wait();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{stderr}");
+    assert!(stderr.contains("had ended"), "{stderr}");
+    assert!(
+        left.is_none(),
+        "a group whose leader had ended was signalled"
+    );
 }
 
 #[test]

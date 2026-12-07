@@ -19,7 +19,7 @@ use factory_core::lead::{
 use std::os::fd::OwnedFd;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open, pidfd_send_signal};
 use tokio::time::sleep;
 
 /// How many characters of the prompt identify it on the screen.
@@ -151,9 +151,9 @@ async fn pane_process<H: HerdrApi>(herdr: &H, made: &NewWorktree) -> Result<Pane
 }
 
 /// The process herdr started in a pane (its shell, or what that became by exec), pinned by a
-/// pidfd from when herdr named it: its group is signalled only while it still runs, and a
-/// group's number is not handed out again while its leader lives, so no process that took the
-/// number after it ended is reached.
+/// pidfd from when herdr named it: its group is signalled only while it is held stopped and
+/// still there, and a group's number is not handed out again while its leader lives, so no
+/// process that took the number after it ended is reached.
 struct PaneProcess {
     pid: u32,
     pidfd: OwnedFd,
@@ -178,11 +178,14 @@ impl PaneProcess {
         poll(&mut fds, Some(&Timespec::default())).map_or(true, |ready| ready > 0)
     }
 
-    /// Kills the process group it leads, while it still runs. The group's number.
+    /// Kills the process group it leads, while it still runs. It is stopped first, through its
+    /// pidfd, so it can't end on its own between the look and the signal: while it lives, its
+    /// group's number is not handed out again. The group's number.
     fn kill_group(&self) -> Result<u32, String> {
         let pid = self.pid;
-        if self.ended() {
-            return Err(format!("pid {pid} had ended, so no group was signalled"));
+        let had_ended = || format!("pid {pid} had ended, so no group was signalled");
+        if pidfd_send_signal(&self.pidfd, Signal::STOP).is_err() || self.ended() {
+            return Err(had_ended());
         }
         let group = i32::try_from(pid)
             .ok()

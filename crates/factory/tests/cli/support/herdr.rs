@@ -125,9 +125,10 @@ mkdir -p "$cg"
 /// systemd-run's stand-in, once it has made the scope: it runs the command in its place, as
 /// systemd-run does, and, as systemd does, removes the cgroup once no process is left in the
 /// scope: each process started in it carries `FACTORY_FAKE_SCOPE`.
-const RUN_IN_SCOPE: &str = r#"pid=$$
-(
-  # Until this script has become the scope's command, or has ended.
+const RUN_IN_SCOPE: &str = r#"# systemd, which watches the scope, is in no pane's process group: it outlives the pane.
+/usr/bin/setsid -f /bin/sh -c '
+  cg=$1; pid=$2
+  # Until the stand-in has become the scope'"'"'s command, or has ended.
   while [ -e "/proc/$pid" ] && ! grep -qszxF "FACTORY_FAKE_SCOPE=$cg" "/proc/$pid/environ"; do
     sleep 0.05
   done
@@ -138,7 +139,7 @@ const RUN_IN_SCOPE: &str = r#"pid=$$
   mkdir -p "$looks"
   while echo >> "$looks/$(basename "$cg")"; in_scope || { sleep 0.2; in_scope; }; do sleep 0.2; done
   rm -rf "$cg"
-) </dev/null >/dev/null 2>&1 &
+' systemd "$cg" $$ </dev/null >/dev/null 2>&1
 export FACTORY_FAKE_SCOPE="$cg"
 exec "$@""#;
 
@@ -1051,6 +1052,14 @@ fn end_panes(state: &mut State, gone: impl Fn(&str) -> bool) {
         .collect();
     for pane in panes {
         if let Some(mut child) = state.pane_procs.remove(&pane) {
+            // The pane's whole group goes, the lines typed into it with it. The stand-in is
+            // unreaped until after, so its group's number is still its own.
+            if let Some(group) = i32::try_from(child.id())
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1235,6 +1244,12 @@ fn input_sent(state: &mut State, params: &Value) -> Value {
             .expect("run the pane's line");
         let ended = Arc::clone(&state.lines_ended);
         thread::spawn(move || {
+            // A line still running at the deadline is killed: no test leaves one behind.
+            let deadline = Instant::now() + DEADLINE;
+            while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(50));
+            }
+            let _ = child.kill();
             let _ = child.wait();
             ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         });
