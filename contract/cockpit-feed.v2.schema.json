@@ -1,0 +1,580 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v2.schema.json",
+  "title": "Cockpit feed, version 2",
+  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, how loaded the PC is, each harness's quota, and the work in counts. The Host relays it as a Snapshot's bar_feed.feed. It is closed: no object takes a member the schema does not name, every row label comes from its section's fixed set, and Leads and Queue carry only counts and an age, so there is no place for a holder, slot owner or waiter. A new member or label is a contract change.",
+  "type": "object",
+  "required": [
+    "version",
+    "generated",
+    "glance",
+    "sections"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "const": 2
+    },
+    "generated": {
+      "description": "When the factory built the feed, RFC 3339 in UTC.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "glance": {
+      "description": "The chips, at most one per section, named by the section's id. A section that is fine shows as its chip's one tone.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/chip"
+      },
+      "allOf": [
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "systems"
+              }
+            }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "leads"
+              }
+            }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "queue"
+              }
+            }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "harnesses"
+              }
+            }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "host"
+              }
+            }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "lab"
+              }
+            }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "ci"
+              }
+            }
+          },
+          "minContains": 0,
+          "maxContains": 1
+        }
+      ]
+    },
+    "sections": {
+      "description": "Systems, Leads, Queue, Harnesses, Host, Lab and CI, each exactly once; the app shows them in the order given.",
+      "type": "array",
+      "maxItems": 7,
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/systems"
+          },
+          {
+            "$ref": "#/$defs/leads"
+          },
+          {
+            "$ref": "#/$defs/queue"
+          },
+          {
+            "$ref": "#/$defs/harnesses"
+          },
+          {
+            "$ref": "#/$defs/host"
+          },
+          {
+            "$ref": "#/$defs/lab"
+          },
+          {
+            "$ref": "#/$defs/ci"
+          }
+        ]
+      },
+      "allOf": [
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "systems"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "leads"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "queue"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "harnesses"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "host"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "lab"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "ci"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "tone": {
+      "description": "ok: fine; busy: working; warn: needs a look; critical: down or out; muted: idle or unknown. A reader shows a tone it does not know as muted.",
+      "enum": [
+        "ok",
+        "busy",
+        "warn",
+        "critical",
+        "muted"
+      ]
+    },
+    "chip": {
+      "type": "object",
+      "required": [
+        "id",
+        "label",
+        "text",
+        "tone"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "The section the chip stands for.",
+          "enum": [
+            "systems",
+            "leads",
+            "queue",
+            "harnesses",
+            "host",
+            "lab",
+            "ci"
+          ]
+        },
+        "label": {
+          "description": "A Nerd Font glyph.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2
+        },
+        "text": {
+          "description": "A figure or a state, such as \"2 down\" or \"71%\".",
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/$defs/tone"
+        }
+      }
+    },
+    "section": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "rows"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "error": {
+          "description": "Why the section could not be read, such as \"daemon down\"; its rows are then the last known or none.",
+          "type": "string"
+        },
+        "stale_since": {
+          "description": "Since when the rows are the last known ones, RFC 3339 in UTC.",
+          "type": "string",
+          "format": "date-time"
+        },
+        "rows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/row"
+          }
+        }
+      }
+    },
+    "row": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/meter"
+        },
+        {
+          "$ref": "#/$defs/text"
+        }
+      ]
+    },
+    "meter": {
+      "description": "A share from 0 to 1, drawn as a bar.",
+      "type": "object",
+      "required": [
+        "kind",
+        "label",
+        "value",
+        "text",
+        "tone"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "meter"
+        },
+        "label": {
+          "type": "string"
+        },
+        "value": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "text": {
+          "description": "The share as words, such as \"32%\" or \"2/4 active\".",
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/$defs/tone"
+        },
+        "until": {
+          "description": "When the share's window resets, RFC 3339 in UTC; the app counts down to it.",
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "text": {
+      "description": "A label and a short text.",
+      "type": "object",
+      "required": [
+        "kind",
+        "label",
+        "text",
+        "tone"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "text"
+        },
+        "label": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "tone": {
+          "$ref": "#/$defs/tone"
+        }
+      }
+    },
+    "systems": {
+      "description": "What the factory runs on. A system that is fine has no row; one that is down has a row, and stacks show as a count up out of the total.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/section"
+        }
+      ],
+      "properties": {
+        "id": {
+          "const": "systems"
+        },
+        "title": {
+          "const": "Systems"
+        },
+        "rows": {
+          "items": {
+            "properties": {
+              "label": {
+                "enum": [
+                  "daemon",
+                  "herdr",
+                  "docker",
+                  "adb",
+                  "pc runners",
+                  "vps runners",
+                  "github",
+                  "stacks"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "leads": {
+      "description": "How many leads run, wait on the owner, and sit idle: counts only.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/section"
+        }
+      ],
+      "properties": {
+        "id": {
+          "const": "leads"
+        },
+        "title": {
+          "const": "Leads"
+        },
+        "rows": {
+          "items": {
+            "properties": {
+              "label": {
+                "enum": [
+                  "running",
+                  "waiting on owner",
+                  "idle"
+                ]
+              },
+              "text": {
+                "description": "A whole number, as digits.",
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "queue": {
+      "description": "How many claims wait, and how long the oldest has: a count and an age only.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/section"
+        }
+      ],
+      "properties": {
+        "id": {
+          "const": "queue"
+        },
+        "title": {
+          "const": "Queue"
+        },
+        "rows": {
+          "items": {
+            "oneOf": [
+              {
+                "properties": {
+                  "label": {
+                    "const": "waiting"
+                  },
+                  "text": {
+                    "description": "A whole number, as digits.",
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)$"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "label": {
+                    "const": "oldest"
+                  },
+                  "text": {
+                    "description": "An age, such as \"45s\", \"14m\" or \"2h 5m\".",
+                    "type": "string",
+                    "pattern": "^[1-9][0-9]*[smhd]( [1-9][0-9]*[smhd])?$|^0s$"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "harnesses": {
+      "description": "Each harness's 5-hour and weekly shares, as meters that count down to their reset.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/section"
+        }
+      ],
+      "properties": {
+        "id": {
+          "const": "harnesses"
+        },
+        "title": {
+          "const": "Harnesses"
+        },
+        "rows": {
+          "items": {
+            "properties": {
+              "label": {
+                "pattern": "^(claude|codex|agy) (5h|weekly)$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "host": {
+      "description": "The PC's memory used, the room left for one more claim, and the CPU load.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/section"
+        }
+      ],
+      "properties": {
+        "id": {
+          "const": "host"
+        },
+        "title": {
+          "const": "Host"
+        },
+        "rows": {
+          "items": {
+            "properties": {
+              "label": {
+                "enum": [
+                  "memory",
+                  "room",
+                  "cpu"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "lab": {
+      "description": "Slots active out of total, phones ready, and the memory the stacks use.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/section"
+        }
+      ],
+      "properties": {
+        "id": {
+          "const": "lab"
+        },
+        "title": {
+          "const": "Lab"
+        },
+        "rows": {
+          "items": {
+            "properties": {
+              "label": {
+                "enum": [
+                  "slots",
+                  "phones",
+                  "stacks memory"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "ci": {
+      "description": "Main green or red for each watched repo, labelled owner/name.",
+      "allOf": [
+        {
+          "$ref": "#/$defs/section"
+        }
+      ],
+      "properties": {
+        "id": {
+          "const": "ci"
+        },
+        "title": {
+          "const": "CI"
+        },
+        "rows": {
+          "items": {
+            "properties": {
+              "label": {
+                "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
