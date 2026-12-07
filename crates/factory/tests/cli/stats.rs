@@ -452,8 +452,13 @@ fn a_daemon_in_a_test_sandbox_runs_no_stats_pass_unless_the_test_asks_for_one() 
     let out = sandbox.factory(&["status"]);
     assert_eq!(out.code, 0, "{out:?}");
 
-    // A pass starts with the daemon and opens the store at once; none came in 2 s.
-    std::thread::sleep(Duration::from_secs(2));
+    // The daemon says, as it starts, that it runs no pass; one it ran would have begun by then.
+    let log = || fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+    assert!(
+        poll_until(|| log().contains("factory: stats: no passes: FACTORY_STATS_PASSES is off")),
+        "{}",
+        log()
+    );
     assert!(!metrics(&sandbox).exists(), "a stats pass ran");
     assert!(sandbox.calls("gh").is_empty(), "{:?}", sandbox.calls("gh"));
 }
