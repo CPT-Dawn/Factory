@@ -265,6 +265,38 @@ fn a_booting_emulator_takes_its_ram_from_the_room_a_stack_grant_sees() {
 }
 
 #[test]
+fn a_stack_with_a_container_whose_cgroup_cannot_be_read_is_not_measured_at_its_other_ones() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);
+    // The stack's db peaks at 1.5 GB; its rest container's cgroup is nowhere docker puts one.
+    container_peak(&sandbox, "supabase_db_demo", 1536);
+    let wt = world.worktree("demo-part");
+    assert_eq!(acquire_stack(&sandbox, &wt).code, 0);
+    world.apply("container supabase_rest_demo").unwrap();
+    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+    assert!(poll_until(
+        || status(&sandbox)["lab"]["stacks_checking"] == false
+    ));
+
+    // It stops, and the sweep that sees it down has no peak of it to write.
+    fs::write(sandbox.path("world/containers"), "").expect("stop the stack");
+    let other = world.worktree("demo-sweep");
+    assert_eq!(owned(&sandbox, &other, &["acquire", "--no-device"]).code, 0);
+    assert_eq!(owned(&sandbox, &other, &["release"]).code, 0);
+    assert!(poll_until(
+        || status(&sandbox)["lab"]["stacks_checking"] == false
+    ));
+
+    let ends: Vec<String> = sandbox
+        .ledger_lines()
+        .into_iter()
+        .filter(|line| line.contains("stack-end"))
+        .collect();
+    assert!(ends.is_empty(), "{ends:?}");
+    assert_eq!(status(&sandbox)["lab"]["needs"]["needs"], json!([]));
+}
+
+#[test]
 fn a_stack_is_measured_from_its_containers_and_its_project_then_needs_its_peak() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);

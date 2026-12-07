@@ -161,25 +161,23 @@ pub fn running(project_id: &str) -> bool {
 }
 
 /// The most memory the running containers of the stack `project_id` have held, in MB: the sum
-/// of each one's cgroup `memory.peak` (#226), at or above the peak of them together. None when
-/// no container's can be read: docker lists none, or puts their cgroups where none is looked for.
+/// of each one's cgroup `memory.peak` (#226), at or above the peak of them together. None
+/// unless every container's can be read: docker lists none, or puts a cgroup where none is
+/// looked for, and a part of the stack would pass for all of it.
 pub fn peak_mb(project_id: &str) -> Option<u64> {
     let root = factory_adapters::scope::cgroup_root();
-    let peaks: Vec<u64> = Docker
-        .running_ids(project_id)
-        .iter()
-        .filter_map(|id| {
+    let ids = Docker.running_ids(project_id);
+    if ids.is_empty() {
+        return None;
+    }
+    ids.iter()
+        .map(|id| {
             container_cgroups(id)
                 .iter()
                 .find_map(|dir| fs::read_to_string(root.join(dir).join("memory.peak")).ok())
                 .and_then(|text| factory_core::lead::peak_mb(&text))
         })
-        .collect();
-    (!peaks.is_empty()).then(|| {
-        peaks
-            .iter()
-            .fold(0u64, |sum, peak| sum.saturating_add(*peak))
-    })
+        .try_fold(0u64, |sum, peak| Some(sum.saturating_add(peak?)))
 }
 
 /// Sets the stack's containers to restart never: docker's `unless-stopped` would bring a stack
