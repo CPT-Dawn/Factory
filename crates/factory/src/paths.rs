@@ -41,6 +41,9 @@ pub struct Paths {
     pub units: PathBuf,
     /// Where herdr makes its worktrees, one folder per repo: `$HOME/.herdr/worktrees`.
     pub worktrees: PathBuf,
+    /// The folder of the owner's checkouts, `$HOME/Kode`, whose `CPT-Dawn` repos' CI the daemon
+    /// watches.
+    pub kode: PathBuf,
 }
 
 /// The config dir, `${XDG_CONFIG_HOME:-$HOME/.config}/factory`: all a hook needs of the paths, since
@@ -161,6 +164,7 @@ impl Paths {
             bin: Path::new(&home()).join(".local/bin"),
             units: config_home.join("systemd/user"),
             worktrees: Path::new(&home()).join(".herdr/worktrees"),
+            kode: Path::new(&home()).join("Kode"),
         })
     }
 

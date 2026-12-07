@@ -32,7 +32,6 @@ mod wait;
 pub mod wire;
 
 pub use cli::main;
-pub use context::{ci_slice, devlab_state};
+pub use context::ci_slice;
 pub use native::main as native;
-pub use status::board;
 pub use wait::wait as wait_lease;

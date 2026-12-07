@@ -10,7 +10,6 @@ pub mod ci;
 pub mod claude;
 pub mod close;
 pub mod codex;
-pub mod cutover;
 pub mod duration;
 pub mod event;
 pub mod exit;

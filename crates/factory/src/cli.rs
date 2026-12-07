@@ -130,15 +130,6 @@ pub enum Command {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         devices: Option<u32>,
     },
-    /// Hand the devlab name on PATH to factory lab and retire today's devlab, while it holds no lease
-    Cutover {
-        /// Give the name back to today's devlab and start its watcher again
-        #[arg(long)]
-        rollback: bool,
-        /// With --rollback: skip the check that factory lab holds nothing, for a lab that no longer answers, and the need for a watcher unit to start again
-        #[arg(long, requires = "rollback")]
-        force: bool,
-    },
     /// Ready a worktree before work starts in it
     Worktree {
         #[command(subcommand)]

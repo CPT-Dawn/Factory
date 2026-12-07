@@ -15,7 +15,7 @@ What review checks that tooling does not. The rules under "Enforced by tooling" 
 - Settled, so review does not raise them again:
   - The ledger is a public output (factory-stats reads it), and no command prints every event back, such as a `lead-end`. A test that reads it through `Sandbox::ledger` or `ledger_lines` is intended, as `spawn.rs` and `lead_close.rs` do. The daemon's SQLite tables are not.
   - To see what a test did to the world, ask git as a command (`git worktree list`, `git status`) and herdr over its socket, as any client does (`FakeHerdr::listed_workspace_ids`). The fake's own bookkeeping and `Path::exists` are not enough where such a question can be asked. A file a command writes for the user, such as a lead's report, may be read as the output it is.
-  - Another program's files that a command reads, such as devlab's database for the cutover or the session logs under `~/.claude/projects`, are the world a test sets up, as its fakes are, not the daemon's persisted state.
+  - Another program's files that a command reads, such as the session logs under `~/.claude/projects`, are the world a test sets up, as its fakes are, not the daemon's persisted state.
   - A fault put where persisted state lives, such as a folder or `/dev/full` in the ledger's place, is the environment a test sets up, not seeded state.
   - A fake's own tests (`harness.rs`) run the fake script directly, as its users do; that is the seam for a fake, not a reach around the binary.
   - A failure the binary can't be made to hit on purpose, such as a thread spawn that fails, is tested at the core seam through the pure function that decides the outcome (`wait::settled_or`), not left untested.
