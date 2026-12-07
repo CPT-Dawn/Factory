@@ -82,7 +82,8 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
 - A run that fails or times out (the CLI exits non-zero, is killed at its timeout, writes no report, or
   a report with no verdict) moves the review to the chain's next harness, with one stderr line,
   `factory: <pool> failed: <why>`, and the pool in the event's `failed`; a run that fails on the last
-  harness left is the review's failure. A report with findings is the review's verdict: it never moves on.
+  harness left (or with only pools cooled earlier in the chain left, which it never walks back to) is the
+  review's failure, its stderr line keeping every other harness's note. A report with findings is the review's verdict: it never moves on.
 - A review Claude ran is same-vendor: Claude's agents write the work. Its report opens with
   `> Same-vendor review: Claude reviewed this, not a second vendor.`, and its event and `--json` carry
   `same_vendor` (`true`).

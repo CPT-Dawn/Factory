@@ -1280,6 +1280,43 @@ fn a_review_every_harness_fails_ends_on_the_last_failure_after_trying_each() {
 }
 
 #[test]
+fn a_last_failure_keeps_every_other_harness_note_and_drops_only_its_own() {
+    let lab = Lab::new("code", 0.9, 1.0, &["fail"]);
+    lab.configure("[review.chains]\nstandard = [\"codex:gpt-6.2-sol:medium\", \"agy-gemini:gemini-4-neon-medium:medium\"]\n");
+    lab.usage_is(&json!({"command": {"data": {"groups": []}}}));
+
+    let out = lab.review(&["base", "t13f-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["codex"]);
+    assert!(
+        out.stderr
+            .starts_with("factory: code-review: codex exited 9"),
+        "{out:?}"
+    );
+    assert!(out.stderr.contains("; agy-gemini skipped: "), "{out:?}");
+    assert!(!out.stderr.contains("codex failed"), "said once: {out:?}");
+}
+
+#[test]
+fn a_harness_cooled_earlier_in_the_chain_is_not_tried_again_after_a_later_one_fails() {
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "fail", "fail", "ok"]);
+
+    let out = lab.review(&["base", "t13g-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex", "claude"]);
+    assert!(
+        out.stderr
+            .starts_with("factory: code-review: claude exited 9"),
+        "{out:?}"
+    );
+    let event = lab.review_event("t13g-r1");
+    assert_eq!(event["fallback_from"], "agy-gemini", "{event}");
+    assert_eq!(event["failed"], "codex,claude", "{event}");
+}
+
+#[test]
 fn a_review_claude_ran_is_flagged_same_vendor_in_its_event_and_report() {
     let lab = Lab::new("code", 0.9, 1.0, &["quota", "limit", "ok"]);
 

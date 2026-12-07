@@ -273,8 +273,9 @@ struct Run {
     skipped: Vec<(String, String)>,
     /// The pools whose run failed or timed out, with why; the review went on to the next.
     failed: Vec<(String, String)>,
-    /// The last of those failures: the run's own when no pool is left to take the review.
-    failure: Option<Failure>,
+    /// The last of those failures, with the note that told it: the run's own when no pool is
+    /// left to take the review.
+    failure: Option<(String, Failure)>,
     /// What the run reports besides its result: a backend whose sandbox is not active.
     notes: Vec<String>,
     report: String,
@@ -348,11 +349,18 @@ fn review(
     let codex = config::codex_params(paths)?;
     let (text, reading) = loop {
         let pools = candidates(&setup.backends, chain, &spent, run);
-        if pools.is_empty()
-            && let Some(failure) = run.failure.take()
-        {
-            // Its own line already says what the last harness's failure was.
-            run.notes.pop();
+        // A failed run ends the review when no harness after it is left: none at all, or only
+        // pools cooled earlier in the chain, which are not walked back to.
+        let only_cooled = pools.iter().all(|&index| {
+            run.cooled
+                .iter()
+                .any(|(name, _)| *name == setup.backends[index].name)
+        });
+        if only_cooled && let Some((note, failure)) = run.failure.take() {
+            // The failure's line says it: its own note goes, every other stays.
+            if let Some(at) = run.notes.iter().rposition(|said| *said == note) {
+                run.notes.remove(at);
+            }
             return Err(failure);
         }
         if pools.is_empty() && !run.skipped.is_empty() {
@@ -752,11 +760,11 @@ fn bounded(timeout: Option<Duration>, backends: &[Backend]) -> Result<(), Failur
 /// Records a harness's failed or timed-out run: the review goes on to the next harness, and
 /// says on stderr why this one was left; the failure is the review's own if none is left.
 fn failed(run: &mut Run, backend: &str, failure: Failure) {
-    run.notes
-        .push(format!("{backend} failed: {}", failure.message));
+    let note = format!("{backend} failed: {}", failure.message);
+    run.notes.push(note.clone());
     run.failed
         .push((backend.to_owned(), failure.message.clone()));
-    run.failure = Some(failure);
+    run.failure = Some((note, failure));
 }
 
 /// Cools `backend` down until its `reset`, in the daemon and in the run's record.
