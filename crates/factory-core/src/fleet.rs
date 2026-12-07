@@ -381,15 +381,15 @@ pub fn is_repo(repo: &str) -> bool {
 impl RepoCi {
     /// An open factory pull request, a job not yet completed or an unfinished workflow run on
     /// main's head, as its last answer showed.
-    /// Whether it answered with no CI run on [`MAIN`]: nothing of its CI to show.
-    pub fn without_ci(&self) -> bool {
-        self.seen.is_some() && self.error.is_none() && self.main.is_none()
-    }
-
     pub fn needs_watching(&self) -> bool {
         !self.pulls.is_empty()
             || self.jobs.iter().any(|job| !job.completed())
             || self.main.as_ref().is_some_and(|main| main.unfinished)
+    }
+
+    /// Whether it answered with no CI run on [`MAIN`]: nothing of its CI to show.
+    pub fn without_ci(&self) -> bool {
+        self.seen.is_some() && self.error.is_none() && self.main.is_none()
     }
 }
 
