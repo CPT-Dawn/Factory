@@ -29,6 +29,9 @@ const SERVICE: &str = "factory.service";
 /// it in after the dash in its name. CPU weight counts only among a slice's siblings, so the
 /// parent carries the lower weight against the desktop's `app.slice` and `session.slice`
 /// (systemd's default, 100) as well: under contention a lead slows, not the owner's session.
+/// systemd-oomd watches the leads' slice (#227): once memory pressure in it stays above the limit
+/// (for oomd's `DefaultMemoryPressureDurationSec`, 30 s unless the machine says otherwise), it
+/// kills one lead's scope whole, so the worst case costs one lead, not the desktop or CI.
 const SLICES: [(&str, &str); 2] = [
     (
         "factory.slice",
@@ -38,7 +41,8 @@ const SLICES: [(&str, &str); 2] = [
     (
         lead::LEADS_SLICE,
         "[Unit]\nDescription=factory leads, each in a scope of its own\n\n\
-         [Slice]\nCPUWeight=20\nMemoryAccounting=yes\n",
+         [Slice]\nCPUWeight=20\nMemoryAccounting=yes\n\
+         ManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=60%\n",
     ),
 ];
 /// How long a daemon the CLI started may take to answer what it holds and stop.

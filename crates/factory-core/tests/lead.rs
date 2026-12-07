@@ -308,12 +308,14 @@ fn a_repo_name_a_unit_name_cannot_hold_is_kept_to_the_characters_it_can() {
 
 #[test]
 fn a_fresh_pane_execs_its_shell_into_the_leads_scope_under_the_leads_slice() {
+    // No --collect: a scope that failed, as one systemd-oomd killed does, stays loaded, so its
+    // result can still be read once its last process is gone (#227).
     assert_eq!(
         scope_command(
             "factory-lead-Factory-cart-7.scope",
             "/run/factory/holds/factory-lead-Factory-cart-7.scope"
         ),
-        " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet --collect \
+        " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet \
          --slice=factory-leads.slice --unit=factory-lead-Factory-cart-7.scope -- /bin/sh -c \
          'setsid -f timeout -s KILL 604800 /bin/sh -c \"[ -e \\\"\\$0\\\" ] && : > \\\"\\$0.up\\\"; \
          while [ -e \\\"\\$0\\\" ]; do sleep 1; done\" \"$0\" \

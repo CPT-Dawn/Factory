@@ -50,13 +50,13 @@ fn a_spawned_lead_runs_in_a_scope_of_its_own_under_the_leads_slice() {
     let calls = sandbox.calls("systemd-run");
     assert_eq!(calls.len(), 1, "{calls:?}");
     let call = &calls[0];
+    // No --collect: a failed scope stays loaded, so how it ended can be read (#227).
     assert_eq!(
-        call[..8],
+        call[..7],
         [
             "--user",
             "--scope",
             "--quiet",
-            "--collect",
             "--slice=factory-leads.slice",
             &format!("--unit={unit}"),
             "--",
@@ -64,9 +64,9 @@ fn a_spawned_lead_runs_in_a_scope_of_its_own_under_the_leads_slice() {
         ],
         "{call:?}"
     );
-    assert_eq!(call[8], "-c", "{call:?}");
+    assert_eq!(call[7], "-c", "{call:?}");
     assert_eq!(
-        call[10..],
+        call[9..],
         [hold.to_string_lossy().as_ref(), "true"],
         "{call:?}"
     );
