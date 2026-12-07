@@ -16,6 +16,7 @@ mod daemon;
 mod fleet;
 mod history;
 mod hook;
+mod init;
 mod install;
 mod lab;
 mod lead;
@@ -229,6 +230,24 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Hook { .. } => unreachable!("main answers hooks before it gets here"),
         Command::Install { units } => install::install(units.as_deref()),
         Command::Uninstall => install::uninstall(),
+        Command::Init {
+            gate,
+            verify,
+            stack,
+            devices,
+        } => std::env::current_dir()
+            .map_err(|e| Failure::precondition(format!("no working directory: {e}")))
+            .and_then(|dir| {
+                init::run(
+                    &dir,
+                    &init::Args {
+                        gate,
+                        verify,
+                        stack,
+                        devices,
+                    },
+                )
+            }),
         Command::Cutover {
             rollback: false, ..
         } => cutover::cutover(),

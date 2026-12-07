@@ -115,6 +115,21 @@ pub enum Command {
     },
     /// Stop the daemon and remove the binary and units install put in place; state stays
     Uninstall,
+    /// Ready this repo: the factory section of CLAUDE.md and AGENTS.md, its wiki, a devlab.json if asked
+    Init {
+        /// The command that says work is done
+        #[arg(long, value_name = "CMD", value_parser = NonEmptyStringValueParser::new())]
+        gate: Option<String>,
+        /// The full verify, run once before a push
+        #[arg(long, value_name = "CMD", value_parser = NonEmptyStringValueParser::new())]
+        verify: Option<String>,
+        /// Declare the repo's Supabase stack, in this directory, in a new devlab.json
+        #[arg(long, value_name = "DIR", value_parser = NonEmptyStringValueParser::new())]
+        stack: Option<String>,
+        /// Declare the devices one owner may hold, in a new devlab.json
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        devices: Option<u32>,
+    },
     /// Hand the devlab name on PATH to factory lab and retire today's devlab, while it holds no lease
     Cutover {
         /// Give the name back to today's devlab and start its watcher again
