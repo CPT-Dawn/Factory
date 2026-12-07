@@ -289,3 +289,65 @@ fn the_daemon_writes_the_last_finished_weeks_scorecard_once_with_a_notification(
         )
     );
 }
+
+/// Runs `factory stats <args>` and reads the listing its one line names.
+fn listing(sandbox: &Sandbox, args: &[&str]) -> (String, String) {
+    let mut argv = vec!["stats"];
+    argv.extend(args);
+    let run = sandbox.factory(&argv);
+    assert_eq!((run.code, run.stdout.lines().count()), (0, 1), "{run:?}");
+    let line = run.stdout.trim_end().to_owned();
+    let path = line.rsplit(" → ").next().unwrap().to_owned();
+    (line, fs::read_to_string(path).unwrap())
+}
+
+#[test]
+fn errors_lists_the_bun_tools_failures_newest_first() {
+    let sandbox = store();
+    let week = ["--since", "2026-11-16", "--until", "2026-11-23"];
+    let (line, got) = listing(&sandbox, &[&["errors"][..], &week].concat());
+    assert_eq!(got, golden("errors.txt"));
+    let path = sandbox.path("state/factory/stats/errors_2026-11-16_2026-11-22.txt");
+    assert_eq!(
+        line,
+        format!(
+            "stats errors 2026-11-16 → 2026-11-22: 30 harness failures → {}",
+            path.display()
+        )
+    );
+    let (line, got) = listing(
+        &sandbox,
+        &[
+            &["errors"][..],
+            &week,
+            &["--class", "aborted", "--limit", "5"],
+        ]
+        .concat(),
+    );
+    assert_eq!(got, golden("errors-aborted.txt"));
+    assert!(
+        line.starts_with("stats errors 2026-11-16 → 2026-11-22: 5 aborted errors → "),
+        "{line}"
+    );
+}
+
+#[test]
+fn sessions_lists_the_bun_tools_table() {
+    let sandbox = store();
+    let week = ["--since", "2026-11-16", "--until", "2026-11-23"];
+    let (line, got) = listing(&sandbox, &[&["sessions"][..], &week].concat());
+    assert_eq!(got, golden("sessions.txt"));
+    let path = sandbox.path("state/factory/stats/sessions_2026-11-16_2026-11-22.txt");
+    assert_eq!(
+        line,
+        format!(
+            "stats sessions 2026-11-16 → 2026-11-22: 21 sessions → {}",
+            path.display()
+        )
+    );
+    let (_, got) = listing(
+        &sandbox,
+        &[&["sessions"][..], &week, &["--repo", "App"]].concat(),
+    );
+    assert_eq!(got, golden("sessions-app.txt"));
+}

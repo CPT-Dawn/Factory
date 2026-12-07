@@ -38,6 +38,7 @@ pub struct Session {
     pub rejections: f64,
     pub compactions: f64,
     pub tool_calls: f64,
+    pub skills: Option<String>,
     pub agent: Option<String>,
     pub reviews: Option<String>,
 }
@@ -46,6 +47,7 @@ pub struct Session {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToolError {
     pub session: String,
+    pub ts: Option<i64>,
     pub tool: String,
     pub cls: String,
     pub kind: String,
@@ -2256,5 +2258,129 @@ impl Report<'_> {
         out.push(String::new());
         out.push(String::new());
         out.join("\n")
+    }
+}
+
+/// `new Date(ts * 1000).toISOString().slice(0, 16)`: a moment's UTC minute, 2026-11-22T17:10.
+pub fn iso_minute(ts: i64) -> String {
+    let days = ts.div_euclid(86_400);
+    let secs = ts.rem_euclid(86_400);
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's days_from_civil, inverted).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}",
+        secs / 3600,
+        secs % 3600 / 60
+    )
+}
+
+/// `s.padEnd(n)`, counting UTF-16 units as JavaScript does.
+fn pad_end(s: &str, n: usize) -> String {
+    let have = s.encode_utf16().count();
+    format!("{s}{}", " ".repeat(n.saturating_sub(have)))
+}
+
+/// `s.padStart(n)`.
+fn pad_start(s: &str, n: usize) -> String {
+    let have = s.encode_utf16().count();
+    format!("{}{s}", " ".repeat(n.saturating_sub(have)))
+}
+
+impl Report<'_> {
+    /// The harness failures of the window's sessions, newest first, at most `limit`: only
+    /// failures, or every error of `class`, its noise too. One line each, as the bun tool's
+    /// `errors` printed it.
+    pub fn errors(&self, w: &Window, class: Option<&str>, limit: usize) -> Vec<String> {
+        let sessions: HashMap<&str, &Session> = self
+            .sessions_in(w)
+            .into_iter()
+            .map(|s| (s.id.as_str(), s))
+            .collect();
+        let mut rows: Vec<&ToolError> = self
+            .store
+            .tool_errors
+            .iter()
+            .filter(|e| sessions.contains_key(e.session.as_str()))
+            .filter(|e| class.map_or(e.kind == "fail", |c| e.cls == c))
+            .collect();
+        // SQLite's ORDER BY ts DESC: NULL last.
+        rows.sort_by(|a, b| match (a.ts, b.ts) {
+            (Some(x), Some(y)) => y.cmp(&x),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => Ordering::Equal,
+        });
+        rows.into_iter()
+            .take(limit)
+            .map(|r| {
+                let repo = sessions
+                    .get(r.session.as_str())
+                    .and_then(|s| s.repo.as_deref())
+                    .unwrap_or("?");
+                format!(
+                    "{}  {}  {repo}  {}  {}  {}",
+                    iso_minute(r.ts.unwrap_or(0)),
+                    js::slice16(&r.session, 8),
+                    r.tool,
+                    r.cls,
+                    r.snippet
+                )
+            })
+            .collect()
+    }
+
+    /// The window's sessions but subagents, oldest first, with their tokens alone and with their
+    /// subagents', tool calls, failures, interrupts and skills: the bun tool's `sessions` table.
+    pub fn sessions_table(&self, w: &Window) -> Vec<String> {
+        let all = self.sessions_in(w);
+        let mut subs: HashMap<&str, f64> = HashMap::new();
+        for s in &all {
+            if let Some(parent) = s.parent.as_deref() {
+                *subs.entry(parent).or_default() += total_tokens(s);
+            }
+        }
+        let mut fails: HashMap<&str, usize> = HashMap::new();
+        for e in self.store.tool_errors.iter().filter(|e| e.kind == "fail") {
+            *fails.entry(e.session.as_str()).or_default() += 1;
+        }
+        let mut top: Vec<&Session> = all
+            .iter()
+            .copied()
+            .filter(|s| s.kind != "subagent")
+            .collect();
+        top.sort_by_key(|s| s.started.unwrap_or(0));
+        let mut out = vec!["started           id        kind      repo          harness  tokens   +subs  calls  fails  interrupts  skills".to_owned()];
+        out.extend(top.iter().map(|s| {
+            let fails = fails.get(s.id.as_str()).copied().unwrap_or(0);
+            let tok = rounded(total_tokens(s) / 1000.0);
+            let with_subs = rounded(
+                (total_tokens(s) + subs.get(s.id.as_str()).copied().unwrap_or(0.0)) / 1000.0,
+            );
+            let skills: Vec<String> =
+                serde_json::from_str(s.skills.as_deref().unwrap_or("[]")).unwrap_or_default();
+            [
+                iso_minute(s.started.unwrap_or(0)),
+                js::slice16(&s.id, 8).to_owned(),
+                pad_end(&s.kind, 8),
+                js::slice16(&pad_end(s.repo.as_deref().unwrap_or("?"), 12), 12).to_owned(),
+                pad_end(s.harness.as_deref().unwrap_or("?"), 7),
+                pad_start(&format!("{tok}k"), 6),
+                pad_start(&format!("{with_subs}k"), 7),
+                pad_start(&number_string(s.tool_calls), 5),
+                pad_start(&fails.to_string(), 5),
+                pad_start(&number_string(s.interrupts + s.rejections), 10),
+                skills.join(","),
+            ]
+            .join("  ")
+        }));
+        out
     }
 }

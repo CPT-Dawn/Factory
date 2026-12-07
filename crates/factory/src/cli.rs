@@ -181,6 +181,22 @@ pub enum StatsCommand {
         #[arg(long)]
         notify: bool,
     },
+    /// Harness failures of the window's sessions, newest first, with their session ids, in a file its line names
+    Errors {
+        #[command(flatten)]
+        window: StatsWindow,
+        /// Every error of this class, its noise too (aborted, gh-not-found, ...); default: every failure
+        #[arg(long, value_name = "CLASS")]
+        class: Option<String>,
+        /// At most this many
+        #[arg(long, value_name = "N", default_value_t = 30)]
+        limit: usize,
+    },
+    /// The window's sessions with their tokens (alone and with their subagents), calls, failures, interrupts and skills, in a file
+    Sessions {
+        #[command(flatten)]
+        window: StatsWindow,
+    },
 }
 
 /// The window a stats report measures.

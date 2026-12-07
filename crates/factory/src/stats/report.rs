@@ -215,13 +215,14 @@ fn load(metrics: &Metrics, harness: Vec<stats_git::HarnessCommit>) -> rusqlite::
                 rejections: zero(r, "rejections")?,
                 compactions: zero(r, "compactions")?,
                 tool_calls: zero(r, "tool_calls")?,
+                skills: r.get("skills")?,
                 agent: r.get("agent")?,
                 reviews: r.get("reviews")?,
             })
         })?,
         tool_errors: rows(
             db,
-            "SELECT session, tool, cls, kind, snippet FROM tool_errors ORDER BY rowid",
+            "SELECT session, tool, cls, kind, snippet, ts FROM tool_errors ORDER BY rowid",
             |r| {
                 Ok(ToolError {
                     session: r.get(0)?,
@@ -229,6 +230,7 @@ fn load(metrics: &Metrics, harness: Vec<stats_git::HarnessCommit>) -> rusqlite::
                     cls: r.get(2)?,
                     kind: r.get(3)?,
                     snippet: r.get(4)?,
+                    ts: number(r, "ts")?.map(|t| t as i64),
                 })
             },
         )?,
@@ -453,4 +455,102 @@ pub fn write_scorecard(
         );
     }
     Ok(done(format!("wrote {}", path.display()), true))
+}
+
+/// What `factory stats errors` lists.
+#[derive(Clone, Debug, Default)]
+pub struct ErrorsArgs {
+    pub window: WindowArgs,
+    pub class: Option<String>,
+    pub limit: usize,
+}
+
+/// A listing too long for the line, in `<state>/stats/<kind>_<first day>_<last day>[_<repo>][_<class>].txt`.
+fn listing(
+    paths: &Paths,
+    kind: &str,
+    w: &Window,
+    extra: Option<&str>,
+    lines: &[String],
+) -> Result<PathBuf, Failure> {
+    let part =
+        |s: Option<&str>| s.map_or_else(String::new, |s| format!("_{}", s.replace('/', "-")));
+    let path = paths.state.join("stats").join(format!(
+        "{kind}_{}_{}{}{}.txt",
+        day(w.from),
+        day(w.to - 1),
+        part(w.repo.as_deref()),
+        part(extra)
+    ));
+    let mut text = lines.join("\n");
+    if !lines.is_empty() {
+        text.push('\n');
+    }
+    write(&path, &text)?;
+    Ok(path)
+}
+
+fn span(w: &Window) -> String {
+    format!(
+        "{} → {}{}",
+        day(w.from),
+        day(w.to - 1),
+        w.repo
+            .as_ref()
+            .map_or_else(String::new, |r| format!(" ({r})"))
+    )
+}
+
+/// `factory stats errors`: the window's harness failures, newest first, in a file its line names.
+pub fn errors(args: &ErrorsArgs) -> Result<Done, Failure> {
+    let paths = Paths::from_env()?;
+    let ctx = context(&paths, &factory_adapters::stats::GitHistory)?;
+    let w = ctx.window(&args.window)?;
+    let store = open(&paths, &ctx)?;
+    let report = Report {
+        store: &store,
+        now_ms: ctx.now_ms,
+    };
+    let lines = report.errors(&w, args.class.as_deref(), args.limit);
+    let path = listing(&paths, "errors", &w, args.class.as_deref(), &lines)?;
+    let what = args
+        .class
+        .as_deref()
+        .map_or_else(|| "harness failures".to_owned(), |c| format!("{c} errors"));
+    let mut done = Done::new(
+        format!(
+            "stats errors {}: {} {what} → {}",
+            span(&w),
+            lines.len(),
+            path.display()
+        ),
+        json!({"window": w.json(), "errors": lines.len(), "path": path}),
+    );
+    done.whole = true;
+    Ok(done)
+}
+
+/// `factory stats sessions`: the window's sessions with their cost and failures, in a file.
+pub fn sessions(args: &WindowArgs) -> Result<Done, Failure> {
+    let paths = Paths::from_env()?;
+    let ctx = context(&paths, &factory_adapters::stats::GitHistory)?;
+    let w = ctx.window(args)?;
+    let store = open(&paths, &ctx)?;
+    let report = Report {
+        store: &store,
+        now_ms: ctx.now_ms,
+    };
+    let lines = report.sessions_table(&w);
+    let path = listing(&paths, "sessions", &w, None, &lines)?;
+    let count = lines.len().saturating_sub(1);
+    let mut done = Done::new(
+        format!(
+            "stats sessions {}: {count} sessions → {}",
+            span(&w),
+            path.display()
+        ),
+        json!({"window": w.json(), "sessions": count, "path": path}),
+    );
+    done.whole = true;
+    Ok(done)
 }

@@ -159,6 +159,21 @@ fn run(command: Command, json: bool) -> ExitCode {
         } => stats::report::report(&window.into(), json),
         Command::Stats {
             command:
+                StatsCommand::Errors {
+                    window,
+                    class,
+                    limit,
+                },
+        } => stats::report::errors(&stats::report::ErrorsArgs {
+            window: window.into(),
+            class,
+            limit,
+        }),
+        Command::Stats {
+            command: StatsCommand::Sessions { window },
+        } => stats::report::sessions(&window.into()),
+        Command::Stats {
+            command:
                 StatsCommand::Scorecard {
                     week,
                     window,

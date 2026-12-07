@@ -66,3 +66,10 @@ the last finished ISO week by default, `--week 2026-W47` for another, or a windo
 `--force`; a week with no sessions writes nothing. `--notify` posts the headline numbers to the
 desktop. The daemon writes the last finished week's scorecard after its passes, with a
 notification, in place of the bun tool's timer.
+
+`factory stats errors` lists the window's harness failures, newest first, with their session ids
+(`--class C` lists that class's noise too, `--limit N`, 30 by default), and `factory stats sessions`
+the window's sessions with their tokens, alone and with their subagents', calls, failures,
+interrupts and skills. Each writes the bun tool's lines to `<state>/stats/errors_…` or
+`sessions_…` and names the file. The report's hint, "drill in with `factory-stats errors`", keeps
+the bun tool's words, so its scorecards read the same.
