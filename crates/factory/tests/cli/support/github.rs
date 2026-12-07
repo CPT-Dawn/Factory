@@ -230,6 +230,9 @@ impl FakeGitHub {
             .calls("gh")
             .into_iter()
             .filter_map(|call| call.into_iter().find(|arg| arg.starts_with("repos/")))
+            // The daily stats pass reads runs and pulls through gh's `{owner}/{repo}` in a
+            // repo's checkout, once at the daemon's start: it is not the watcher's read.
+            .filter(|path| !path.starts_with("repos/{owner}/{repo}/"))
             .filter(|path| {
                 path.contains("/actions/run")
                     || path.contains("/pulls?")
