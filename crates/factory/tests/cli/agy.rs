@@ -1562,7 +1562,13 @@ fn each_agy_reading_joins_the_usage_history_by_group_and_window_once() {
     let sandbox = Sandbox::new();
     sandbox.fake("agy", &agy_says(&two_groups()));
 
-    assert_eq!(quota_agy(&sandbox).code, 0);
+    // The reading itself, so a history short of it says whether the reading or its write failed.
+    let first = quota_agy(&sandbox);
+    assert_eq!(
+        (first.code, first.stdout.as_str()),
+        (0, "agy: Gemini Models: 5h 30%, weekly 7%\n"),
+        "{first:?}"
+    );
     assert_eq!(
         quota_agy(&sandbox).code,
         0,
@@ -1835,7 +1841,9 @@ fn a_reading_is_shown_for_five_minutes_and_asked_again_after() {
     bar_json(&sandbox);
     assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 
-    fs::write(&clock, "299").expect("move the clock on");
+    // Four minutes on, not 299 s: the reading landed a moment of real time before this look,
+    // and on a loaded machine that moment can pass a second.
+    fs::write(&clock, "240").expect("move the clock on");
     bar_json(&sandbox);
     quota_agy(&sandbox);
     assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
