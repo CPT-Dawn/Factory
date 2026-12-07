@@ -1284,7 +1284,9 @@ fn a_cached_usage_whose_empty_bucket_has_reset_is_asked_again() {
     let sandbox = sandboxed();
     agy_then_codex(&sandbox);
     let repo = sandbox.repo();
-    let reset = Timestamp::from_unix_millis(now_millis() + 1500);
+    // Far enough ahead that the first review starts before it on a loaded machine: a reset that
+    // passed first leaves agy nothing to cool for.
+    let reset = Timestamp::from_unix_millis(now_millis() + 6000);
     sandbox.fake(
         "agy",
         &agy_usage_changes(&usage(0.0, reset), &usage_left(), &agy_writes(CLEAN_REPORT)),
