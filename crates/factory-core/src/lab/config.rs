@@ -56,8 +56,9 @@ pub struct MachineConfig {
     pub notify: bool,
     /// Seconds between two probes of each free phone's readiness: two minutes (#72).
     pub readiness_check_sec: f64,
-    /// The systemd user slice the CI runners run in, whose headroom no grant may count on
-    /// (#84); empty counts none.
+    /// The systemd user slice the CI runners run in (`ciSlice`), whose headroom no grant may
+    /// count on (#84) and whose processes the kill guard keeps agents off. Empty, the default,
+    /// means no CI here: nothing is set aside or guarded.
     pub ci_slice: String,
     /// Devices the lab never touches, by adb serial (`reservedDevices`): left out of adb's list
     /// before anything reads it, so none is listed, granted, prepped, probed, counted toward a
@@ -88,7 +89,7 @@ impl Default for MachineConfig {
             device_idle_min: 10.0,
             notify: true,
             readiness_check_sec: 120.0,
-            ci_slice: crate::lab::memory::DEFAULT_CI_SLICE.to_owned(),
+            ci_slice: String::new(),
             reserved_devices: Vec::new(),
         }
     }
@@ -260,8 +261,7 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
     }
     if cfg.ci_slice.contains('/') || cfg.ci_slice.starts_with('.') {
         return Err(ConfigError(format!(
-            "{file}: \"ciSlice\" must be a slice's name, such as {}",
-            crate::lab::memory::DEFAULT_CI_SLICE
+            "{file}: \"ciSlice\" must be a slice's name, such as ci.slice"
         )));
     }
     cfg.max_slots_per_owner = cap(&raw, file, "maxSlotsPerOwner")?;
@@ -285,6 +285,17 @@ pub fn reserved_devices(text: &str) -> Vec<String> {
                     .collect()
             })
         })
+        .unwrap_or_default()
+}
+
+/// The CI slice the machine config in `text` names (`ciSlice`), read alone for the kill guard,
+/// which runs on every tool call: empty when the config names none, can't be read, or names one
+/// `machine_config` would refuse.
+pub fn ci_slice(text: &str) -> String {
+    serde_json::from_str::<Value>(text)
+        .ok()
+        .and_then(|raw| raw.get("ciSlice")?.as_str().map(str::to_owned))
+        .filter(|slice| !slice.contains('/') && !slice.starts_with('.'))
         .unwrap_or_default()
 }
 
@@ -720,11 +731,8 @@ mod tests {
     }
 
     #[test]
-    fn the_ci_slice_is_peekabus_ci_unless_the_config_names_another_or_none() {
-        assert_eq!(
-            machine_config("m", "{}").unwrap().ci_slice,
-            "peekabus-ci.slice"
-        );
+    fn the_ci_slice_is_none_unless_the_config_names_one() {
+        assert_eq!(machine_config("m", "{}").unwrap().ci_slice, "");
         let cfg = machine_config("m", r#"{"ciSlice":"ci.slice"}"#).unwrap();
         assert_eq!(cfg.ci_slice, "ci.slice");
         assert_eq!(
@@ -734,9 +742,26 @@ mod tests {
         assert_eq!(
             machine_config("m", r#"{"ciSlice":"../ci.slice"}"#),
             Err(ConfigError(
-                "m: \"ciSlice\" must be a slice's name, such as peekabus-ci.slice".to_owned()
+                "m: \"ciSlice\" must be a slice's name, such as ci.slice".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn the_kill_guard_reads_the_ci_slice_alone_and_none_from_a_config_it_cant_use() {
+        assert_eq!(
+            ci_slice(r#"{"ciSlice":"ci.slice","waitSec":"x"}"#),
+            "ci.slice"
+        );
+        for text in [
+            "{}",
+            "not json",
+            r#"{"ciSlice":7}"#,
+            r#"{"ciSlice":"../ci.slice"}"#,
+            r#"{"ciSlice":".hidden"}"#,
+        ] {
+            assert_eq!(ci_slice(text), "", "{text}");
+        }
     }
 
     #[test]
