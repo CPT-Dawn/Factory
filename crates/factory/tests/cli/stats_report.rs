@@ -8,10 +8,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
 use serde_json::Value;
 
 use crate::support::Sandbox;
+use crate::support::seed;
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli/fixtures/stats")
@@ -26,9 +26,11 @@ fn golden(name: &str) -> String {
 fn store() -> Sandbox {
     let sandbox = Sandbox::new().env("TZ", "Asia/Kolkata");
     fs::create_dir_all(sandbox.path("state/factory")).unwrap();
-    let db = Connection::open(sandbox.path("state/factory/metrics.db")).unwrap();
-    db.execute_batch(&golden("metrics.sql")).unwrap();
-    drop(db);
+    // Stands in for the bun tool's collect, which wrote the store the goldens were printed from.
+    seed::write(
+        &sandbox.path("state/factory/metrics.db"),
+        &golden("metrics.sql"),
+    );
     fs::create_dir_all(sandbox.path("home/Kode")).unwrap();
     let bundle = fixtures().join("DotFiles.bundle");
     sandbox.git(
@@ -350,4 +352,101 @@ fn sessions_lists_the_bun_tools_table() {
         &[&["sessions"][..], &week, &["--repo", "App"]].concat(),
     );
     assert_eq!(got, golden("sessions-app.txt"));
+}
+
+#[test]
+fn an_age_past_any_moment_is_a_usage_error() {
+    let sandbox = store();
+    let run = sandbox.factory(&["stats", "report", "--since", "9223372036854775807d"]);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            2,
+            "factory: not a time, date or DotFiles commit: 9223372036854775807d\n"
+        ),
+        "{run:?}"
+    );
+}
+
+#[test]
+fn a_scorecard_name_that_is_a_path_is_refused_and_nothing_is_written() {
+    let sandbox = store();
+    for name in ["../notes", "a/b", ".hidden"] {
+        let run = sandbox.factory(&[
+            "stats",
+            "scorecard",
+            "--since",
+            "2026-11-16",
+            "--until",
+            "2026-11-23",
+            "--name",
+            name,
+            "--force",
+        ]);
+        assert_eq!(run.code, 2, "{name}: {run:?}");
+        assert!(
+            run.stderr.starts_with("factory: --name names a file"),
+            "{run:?}"
+        );
+    }
+    assert!(!sandbox.path("home/Kode/DotFiles/harness/notes.md").exists());
+    let run = sandbox.factory(&["stats", "errors", "--class", "../x"]);
+    assert_eq!(run.code, 2, "{run:?}");
+}
+
+#[test]
+fn a_scorecard_with_only_an_end_measures_the_week_before_it() {
+    let sandbox = store();
+    let run = sandbox.factory(&["stats", "scorecard", "--until", "2026-11-23"]);
+    let path = sandbox.path("home/Kode/DotFiles/harness/scorecards/2026-11-16_2026-11-22.md");
+    assert_eq!(run.stdout, format!("wrote {}\n", path.display()), "{run:?}");
+    assert_eq!(
+        without_needs(&fs::read_to_string(&path).unwrap()),
+        golden("week.md")
+    );
+    let run = sandbox.factory(&[
+        "stats",
+        "scorecard",
+        "--week",
+        "2026-W47",
+        "--until",
+        "2026-11-23",
+    ]);
+    assert_eq!(run.code, 2, "{run:?}");
+}
+
+#[test]
+fn scorecards_written_at_once_keep_the_first() {
+    let sandbox = store();
+    let runs = seed::race(4, |_| {
+        sandbox.factory(&["stats", "scorecard", "--week", "2026-W47"])
+    });
+    let wrote = runs
+        .iter()
+        .filter(|r| r.stdout.starts_with("wrote "))
+        .count();
+    let kept = runs
+        .iter()
+        .filter(|r| r.stdout.starts_with("kept "))
+        .count();
+    assert_eq!((wrote, kept), (1, 3), "{runs:?}");
+}
+
+#[test]
+fn the_last_finished_week_counts_calendar_days_across_a_clock_change() {
+    // 00:30 on Monday 2026-03-09 in New York, a day after its clocks went forward: the week
+    // just finished is 2026-W10, though 168 hours back is Sunday 2026-03-01, in W09.
+    let sandbox = store().env("TZ", "America/New_York");
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    fs::write(&skew, format!("{}", 1773030600.0 - now)).unwrap();
+    let run = sandbox.factory(&["stats", "scorecard"]);
+    assert_eq!(
+        run.stdout, "no sessions in 2026-W10; nothing written\n",
+        "{run:?}"
+    );
 }

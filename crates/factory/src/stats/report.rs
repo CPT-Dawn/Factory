@@ -68,9 +68,17 @@ impl Context<'_> {
             .or_else(|| s.strip_suffix('h').map(|n| (n, 3600)))
             && !unit.0.is_empty()
             && unit.0.bytes().all(|b| b.is_ascii_digit())
-            && let Ok(n) = unit.0.parse::<i64>()
         {
-            return Ok(self.now() - n * unit.1);
+            // An age past the range of a moment is no time at all.
+            return unit
+                .0
+                .parse::<i64>()
+                .ok()
+                .and_then(|n| n.checked_mul(unit.1))
+                .and_then(|ago| self.now().checked_sub(ago))
+                .ok_or_else(|| {
+                    Failure::usage(format!("not a time, date or DotFiles commit: {s}"))
+                });
         }
         let b = s.as_bytes();
         let dated = b.len() >= 10
@@ -105,7 +113,7 @@ impl Context<'_> {
         };
         let from = match &args.since {
             Some(s) => self.parse_time(s)?,
-            None => to - 7 * DAY,
+            None => to.saturating_sub(7 * DAY),
         };
         Ok(Window {
             from,
@@ -113,6 +121,16 @@ impl Context<'_> {
             repo: args.repo.clone().filter(|r| !r.is_empty()),
         })
     }
+}
+
+/// A name a file is named by, as it was given: one plain name, not a path.
+fn file_part<'a>(flag: &str, name: &'a str) -> Result<&'a str, Failure> {
+    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
+        return Err(Failure::usage(format!(
+            "{flag} names a file: a plain name with no / and no leading dot, not {name:?}"
+        )));
+    }
+    Ok(name)
 }
 
 /// The unix second a local wall time falls on.
@@ -158,11 +176,13 @@ fn iso_week(name: &str) -> Result<(i64, i64), Failure> {
     Ok((midnight(monday)?, midnight(next)?))
 }
 
-/// The ISO week a moment falls in, by its local date: "2026-W47".
-fn week_name(ts: i64) -> String {
+/// The ISO week of the local date a week before the moment `ts`: "2026-W47". Counted in days
+/// of the calendar, so a week with a daylight-saving change is still seven of them.
+fn last_week(ts: i64) -> String {
     let date = jiff::Timestamp::from_second(ts)
         .map(|t| TimeZone::system().to_datetime(t).date())
         .unwrap_or_default();
+    let date = date.checked_sub(jiff::Span::new().days(7)).unwrap_or(date);
     let week = date.iso_week_date();
     format!("{}-W{:02}", week.year(), week.week())
 }
@@ -325,9 +345,10 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
         "{}_{}{}.md",
         day(w.from),
         day(w.to - 1),
-        w.repo
-            .as_ref()
-            .map_or_else(String::new, |r| format!("_{}", r.replace('/', "-")))
+        match &w.repo {
+            Some(r) => format!("_{}", file_part("--repo", r)?),
+            None => String::new(),
+        }
     );
     let path = dir.join(name);
     write(&path, &report.render(&w, &day))?;
@@ -395,18 +416,19 @@ pub fn write_scorecard(
     args: &ScorecardArgs,
     desktop: &dyn Desktop,
 ) -> Result<Done, Failure> {
-    let (w, name) = if args.window.since.is_some() {
+    let windowed = args.window.since.is_some()
+        || args.window.until.is_some()
+        || args.window.repo.is_some()
+        || args.name.is_some();
+    let (w, name) = if windowed {
         let w = ctx.window(&args.window)?;
-        let name = args
-            .name
-            .clone()
-            .unwrap_or_else(|| format!("{}_{}", day(w.from), day(w.to - 1)));
+        let name = match &args.name {
+            Some(name) => file_part("--name", name)?.to_owned(),
+            None => format!("{}_{}", day(w.from), day(w.to - 1)),
+        };
         (w, name)
     } else {
-        let name = args
-            .week
-            .clone()
-            .unwrap_or_else(|| week_name(ctx.now() - 7 * DAY));
+        let name = args.week.clone().unwrap_or_else(|| last_week(ctx.now()));
         let (from, to) = iso_week(&name)?;
         (
             Window {
@@ -429,8 +451,9 @@ pub fn write_scorecard(
         done.whole = true;
         done
     };
+    let kept = || Ok(done(format!("kept {}", path.display()), false));
     if path.exists() && !args.force {
-        return Ok(done(format!("kept {}", path.display()), false));
+        return kept();
     }
     let store = open(paths, ctx)?;
     let report = Report {
@@ -443,7 +466,28 @@ pub fn write_scorecard(
             false,
         ));
     }
-    write(&path, &report.render(&w, &day))?;
+    let text = report.render(&w, &day);
+    if args.force {
+        write(&path, &text)?;
+    } else {
+        // Made only if no one made it since the look above: two writers keep the first.
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| {
+                Failure::precondition(format!("cannot write {}: {e}", path.display()))
+            })?,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return kept(),
+            Err(e) => {
+                return Err(Failure::precondition(format!(
+                    "cannot write {}: {e}",
+                    path.display()
+                )));
+            }
+        }
+    }
     if args.notify {
         let body = format!("{}\n{}", report.headline(&w).join("\n"), path.display());
         // A desktop with no notifications still has the scorecard.
@@ -473,14 +517,18 @@ fn listing(
     extra: Option<&str>,
     lines: &[String],
 ) -> Result<PathBuf, Failure> {
-    let part =
-        |s: Option<&str>| s.map_or_else(String::new, |s| format!("_{}", s.replace('/', "-")));
+    let part = |flag: &str, s: Option<&str>| -> Result<String, Failure> {
+        Ok(match s {
+            Some(s) => format!("_{}", file_part(flag, s)?),
+            None => String::new(),
+        })
+    };
     let path = paths.state.join("stats").join(format!(
         "{kind}_{}_{}{}{}.txt",
         day(w.from),
         day(w.to - 1),
-        part(w.repo.as_deref()),
-        part(extra)
+        part("--repo", w.repo.as_deref())?,
+        part("--class", extra)?
     ));
     let mut text = lines.join("\n");
     if !lines.is_empty() {

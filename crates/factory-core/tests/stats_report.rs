@@ -199,3 +199,21 @@ fn the_learned_need_is_the_90th_percentile_of_the_last_20_peaks() {
     aged.extend(std::iter::repeat_n(1000.0, 20));
     assert_eq!(learned_need_mb(&aged, 4096), 1000);
 }
+
+#[test]
+fn accented_names_sort_beside_their_letter_as_bun_sorts_them() {
+    let mut names = vec![
+        "équipe", "zebra", "equipe", "Équipe", "eqUipe", "ñandu", "nandu", "nz", "oz", "öz", "Øre",
+        "ore", "orf", "ç", "c", "d", "ü", "u", "v", "àb", "ab", "ac", "ÿ", "y", "ž", "z", "ł", "l",
+        "m",
+    ];
+    names.sort_by(|a, b| locale_compare(a, b));
+    assert_eq!(
+        names,
+        [
+            "ab", "àb", "ac", "c", "ç", "d", "equipe", "eqUipe", "équipe", "Équipe", "l", "ł", "m",
+            "nandu", "ñandu", "nz", "ore", "Øre", "orf", "oz", "öz", "u", "ü", "v", "y", "ÿ", "z",
+            "ž", "zebra",
+        ]
+    );
+}

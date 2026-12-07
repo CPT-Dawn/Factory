@@ -513,35 +513,73 @@ fn change(now: M, before: M, d: &Def) -> String {
 
 /// `a.localeCompare(b)` as bun's ICU root collation orders the names a report sorts:
 /// control characters ignored, then white space, punctuation and symbols, digits, and letters
-/// without regard to case; a tie broken by lower case before upper.
+/// (a Latin letter's accents set aside); ties broken by the accents, unaccented first, then by
+/// case, lower before upper.
 pub fn locale_compare(a: &str, b: &str) -> Ordering {
+    let keys = |s: &str| -> (Vec<u32>, Vec<u32>, Vec<bool>) {
+        let mut primary = Vec::new();
+        let mut secondary = Vec::new();
+        let mut tertiary = Vec::new();
+        for c in s.chars().filter(|c| !c.is_control()) {
+            let (base, accent) = unaccented(c);
+            primary.push(primary_weight(base));
+            secondary.push(accent);
+            tertiary.push(c.is_uppercase());
+        }
+        (primary, secondary, tertiary)
+    };
+    let (a, b) = (keys(a), keys(b));
+    a.0.cmp(&b.0)
+        .then_with(|| a.1.cmp(&b.1))
+        .then_with(|| a.2.cmp(&b.2))
+}
+
+fn primary_weight(c: char) -> u32 {
     const PUNCT: &str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$";
-    let primary = |s: &str| -> Vec<u32> {
-        s.chars()
-            .filter(|c| !c.is_control())
-            .map(|c| {
-                if let Some(i) = PUNCT.find(c) {
-                    i as u32
-                } else if c.is_ascii_digit() {
-                    100 + c as u32
-                } else if c.is_alphabetic() {
-                    let lower = c.to_lowercase().next().unwrap_or(c);
-                    1000 + lower as u32
-                } else {
-                    500 + c as u32
-                }
-            })
-            .collect()
-    };
-    let tertiary = |s: &str| -> Vec<bool> {
-        s.chars()
-            .filter(|c| !c.is_control())
-            .map(char::is_uppercase)
-            .collect()
-    };
-    primary(a)
-        .cmp(&primary(b))
-        .then_with(|| tertiary(a).cmp(&tertiary(b)))
+    if let Some(i) = PUNCT.find(c) {
+        i as u32
+    } else if c.is_ascii_digit() {
+        100 + c as u32
+    } else if c.is_alphabetic() {
+        1000 + c.to_lowercase().next().unwrap_or(c) as u32
+    } else {
+        500 + c as u32
+    }
+}
+
+/// A Latin letter with its accent set aside, and the accent (0 for none).
+fn unaccented(c: char) -> (char, u32) {
+    const FOLDS: [(char, &str); 14] = [
+        ('a', "àáâãäåāăąÀÁÂÃÄÅĀĂĄ"),
+        ('c', "çćĉċčÇĆĈĊČ"),
+        ('d', "ďđĎĐ"),
+        ('e', "èéêëēĕėęěÈÉÊËĒĔĖĘĚ"),
+        ('g', "ĝğġģĜĞĠĢ"),
+        ('i', "ìíîïĩīĭįıÌÍÎÏĨĪĬĮİ"),
+        ('l', "ĺļľŀłĹĻĽĿŁ"),
+        ('n', "ñńņňÑŃŅŇ"),
+        ('o', "òóôõöøōŏőÒÓÔÕÖØŌŎŐ"),
+        ('r', "ŕŗřŔŖŘ"),
+        ('s', "śŝşšŚŜŞŠ"),
+        ('u', "ùúûüũūŭůűųÙÚÛÜŨŪŬŮŰŲ"),
+        ('y', "ýÿŷÝŸŶ"),
+        ('z', "źżžŹŻŽ"),
+    ];
+    if c.is_ascii() {
+        return (c, 0);
+    }
+    for (base, accented) in FOLDS {
+        if accented.contains(c) {
+            let base = if c.is_uppercase() {
+                base.to_ascii_uppercase()
+            } else {
+                base
+            };
+            // The accent, whatever the case: case is the last tie-break.
+            return (base, c.to_lowercase().next().unwrap_or(c) as u32);
+        }
+    }
+    (c, 0)
 }
 
 /// What a report is computed against: the store, and the time it runs (for the windows that

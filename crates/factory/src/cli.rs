@@ -167,12 +167,12 @@ pub enum StatsCommand {
     /// Write a scorecard to DotFiles' harness/scorecards/<name>.md: the last finished ISO week by default; an existing file is kept
     Scorecard {
         /// The ISO week, such as 2026-W47
-        #[arg(long, value_name = "WEEK", conflicts_with = "since")]
+        #[arg(long, value_name = "WEEK", conflicts_with_all = ["since", "until", "repo", "name"])]
         week: Option<String>,
         #[command(flatten)]
         window: StatsWindow,
-        /// The file's name for a window; default: its first and last day
-        #[arg(long, requires = "since")]
+        /// The file's name for a window (a plain name); default: its first and last day
+        #[arg(long)]
         name: Option<String>,
         /// Write over a scorecard already there
         #[arg(long)]
