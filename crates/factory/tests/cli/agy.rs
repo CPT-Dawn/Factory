@@ -311,26 +311,64 @@ fn the_usage_query_is_cached_for_reviews_close_together() {
     assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 }
 
-#[test]
-fn a_model_in_another_group_is_checked_against_that_groups_quota() {
+/// A review under `config`: refused before agy runs, with exit 3 and one line that says
+/// `why`.
+fn assert_refused(config: &str, why: &str) {
     let sandbox = sandboxed();
     let repo = sandbox.repo();
-    configure(
-        &sandbox,
-        "[[review.backend]]\ncli = \"agy\"\nname = \"agy-claude\"\nmodel = \"claude-opus-5-5\"\n",
-    );
-    sandbox.fake(
-        "agy",
-        &agy(&usage(0.0, in_two_hours()), &agy_writes(CLEAN_REPORT)),
-    );
+    configure(&sandbox, config);
+    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
 
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
+    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
 
-    assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(shown(&out.stdout)["backend"], "agy-claude", "{out:?}");
-    assert_eq!(
-        after(&reviews_run(&sandbox)[0], "--model"),
-        Some("claude-opus-5-5")
+    assert_eq!(out.code, 3, "{config}: {out:?}");
+    let said = format!("{}{}", out.stdout, out.stderr);
+    assert_eq!(said.trim_end().lines().count(), 1, "{config}: {out:?}");
+    assert!(said.contains(why), "{config}: {out:?}");
+    assert!(
+        reviews_run(&sandbox).is_empty(),
+        "{config}: agy never reviews"
+    );
+}
+
+#[test]
+fn an_agy_backend_on_a_claude_or_gpt_model_is_refused_for_agy_runs_gemini_only() {
+    for model in [
+        "claude-opus-5-5",
+        "Claude Opus 5.5 (Thinking)",
+        "gpt-oss-120b-medium",
+    ] {
+        assert_refused(
+            &format!(
+                "[[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"{model}\"\n"
+            ),
+            &format!(
+                "backend agy-gemini: {model:?} is not Gemini, and agy runs Gemini only (ADR 0007); name a gemini-* model, or run it on codex or claude"
+            ),
+        );
+    }
+}
+
+#[test]
+fn an_agy_chain_step_on_a_claude_or_gpt_model_is_refused_for_agy_runs_gemini_only() {
+    assert_refused(
+        "[review.chains]\nstandard = [\"agy-gemini:gpt-oss-120b-medium:high\", \"codex:gpt-6.2-sol:medium\"]\n",
+        "review.chains.standard: \"gpt-oss-120b-medium\" is not Gemini, and agy runs Gemini only (ADR 0007); name a gemini-* model, or run it on codex or claude",
+    );
+}
+
+#[test]
+fn the_agy_claude_pool_is_refused_as_a_backend_or_a_chain_step() {
+    let gone =
+        "agy-claude is gone: agy runs Gemini only (ADR 0007); use agy-gemini, codex or claude";
+    assert_refused(
+        "[[review.backend]]\ncli = \"agy\"\nname = \"agy-claude\"\n",
+        &format!("backend {gone}"),
+    );
+    assert_refused(
+        "[review.chains]\nhard = [\"agy-claude:claude-opus-5-5-high:high\", \"claude:opus:high\"]\n",
+        &format!("review.chains.hard: {gone}"),
     );
 }
 
@@ -999,17 +1037,8 @@ fn agy_settings(sandbox: &Sandbox, model: &str) {
     .unwrap_or_default();
 }
 
-/// agy's usage with the Gemini group full and the Claude and GPT group's five-hour bucket
-/// empty until `reset`.
-fn usage_claude_empty(reset: Timestamp) -> String {
-    let mut usage: Value = serde_json::from_str(&usage(1.0, in_two_hours())).unwrap_or_default();
-    usage["command"]["data"]["groups"][1]["buckets"][1]["remaining_fraction"] = json!(0.0);
-    usage["command"]["data"]["groups"][1]["buckets"][1]["reset_time"] = json!(reset.to_string());
-    usage.to_string()
-}
-
 #[test]
-fn with_no_model_configured_the_quota_checked_is_that_of_the_model_chosen_in_agy() {
+fn a_claude_model_chosen_in_agy_is_skipped_for_agy_runs_gemini_only() {
     let sandbox = sandboxed();
     let repo = sandbox.repo();
     configure(
@@ -1017,13 +1046,7 @@ fn with_no_model_configured_the_quota_checked_is_that_of_the_model_chosen_in_agy
         "[[review.backend]]\ncli = \"agy\"\n\n[[review.backend]]\ncli = \"codex\"\n",
     );
     agy_settings(&sandbox, "Claude Opus 5.5 (Thinking)");
-    sandbox.fake(
-        "agy",
-        &agy(
-            &usage_claude_empty(in_two_hours()),
-            &agy_writes(CLEAN_REPORT),
-        ),
-    );
+    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
     sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
 
     let out = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
@@ -1031,7 +1054,13 @@ fn with_no_model_configured_the_quota_checked_is_that_of_the_model_chosen_in_agy
     assert_eq!(out.code, 0, "{out:?}");
     let shown = shown(&out.stdout);
     assert_eq!(shown["backend"], "codex", "{shown}");
-    assert_eq!(shown["cooled"][0]["backend"], "agy", "{shown}");
+    assert_eq!(shown["skipped"][0]["backend"], "agy", "{shown}");
+    assert!(
+        shown["skipped"][0]["reason"]
+            .as_str()
+            .is_some_and(|why| why.contains("agy runs Gemini only")),
+        "{shown}"
+    );
     assert!(reviews_run(&sandbox).is_empty(), "agy never reviews");
 }
 
@@ -1399,7 +1428,8 @@ fn agy_out_of_quota_is_not_granted_again_while_the_review_waits_for_codex() {
 }
 
 /// agy's usage with two quota groups, each with a 5-hour and a weekly window, as agy prints it:
-/// Gemini 30% and 7% spent, Claude and GPT 24% and 63%, all resetting far ahead.
+/// Gemini 30% and 7% spent, Claude and GPT 24% and 63%, all resetting far ahead. agy still
+/// reports the Claude and GPT group, which the factory no longer reads (ADR 0007).
 fn two_groups() -> String {
     let bucket = |window: &str, left: f64| json!({"id": window, "name": window, "window": window, "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"});
     json!({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
@@ -1447,20 +1477,17 @@ fn agy_card(feed: &Value) -> Value {
 }
 
 #[test]
-fn quota_agy_lists_each_quota_groups_windows() {
+fn quota_agy_lists_only_the_gemini_groups_windows() {
     let sandbox = Sandbox::new();
     sandbox.fake("agy", &agy_says(&two_groups()));
 
     let out = quota_agy(&sandbox);
 
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-    assert_eq!(
-        out.stdout,
-        "agy: Gemini Models: 5h 30%, weekly 7%; Claude and GPT models: 5h 24%, weekly 63%\n"
-    );
+    assert_eq!(out.stdout, "agy: Gemini Models: 5h 30%, weekly 7%\n");
     let json = sandbox.factory(&["quota", "agy", "--json"]);
     let shown = shown(&json.stdout);
-    assert_eq!(shown["groups"].as_array().map(Vec::len), Some(2), "{shown}");
+    assert_eq!(shown["groups"].as_array().map(Vec::len), Some(1), "{shown}");
     assert_eq!(shown["error"], Value::Null, "{shown}");
 }
 
@@ -1503,12 +1530,10 @@ fn each_agy_reading_joins_the_usage_history_by_group_and_window_once() {
     assert_eq!(
         rows,
         [
-            "Claude and GPT models \"five_hour\" 24.0",
-            "Claude and GPT models \"weekly\" 63.0",
             "Gemini Models \"five_hour\" 30.0",
             "Gemini Models \"weekly\" 7.0",
         ],
-        "one row per group and window"
+        "one row per Gemini window, none for the Claude and GPT group"
     );
 }
 
@@ -1533,7 +1558,7 @@ fn the_bar_shows_the_worst_window_and_a_block_per_quota_group() {
     let chip = agy_chip(&feed);
     assert_eq!(
         (&chip["text"], &chip["tone"]),
-        (&json!("63%"), &json!("ok")),
+        (&json!("30%"), &json!("ok")),
         "{feed}"
     );
     let rows = agy_card(&feed)["rows"]
@@ -1550,24 +1575,16 @@ fn the_bar_shows_the_worst_window_and_a_block_per_quota_group() {
             )
         })
         .collect();
-    assert_eq!(
-        meters,
-        [
-            ("5h", "30%"),
-            ("weekly", "7%"),
-            ("5h", "24%"),
-            ("weekly", "63%")
-        ]
-    );
+    assert_eq!(meters, [("5h", "30%"), ("weekly", "7%")]);
     let groups: Vec<&str> = rows
         .iter()
         .filter(|row| row["kind"] == "text")
         .map(|row| row["label"].as_str().unwrap_or(""))
         .collect();
-    assert_eq!(groups, ["Gemini Models", "Claude and GPT models"]);
+    assert_eq!(groups, ["Gemini Models"]);
     assert_eq!(
         sandbox.factory(&["bar"]).stdout,
-        "claude ?/? · codex ?/? · agy 30/63 · ? leads · lab 0/0\n"
+        "claude ?/? · codex ?/? · agy 30/7 · ? leads · lab 0/0\n"
     );
 }
 
@@ -1609,6 +1626,15 @@ fn a_failed_usage_query_is_unreadable_everywhere_never_a_share() {
 }
 
 #[test]
+fn an_answer_with_no_gemini_group_is_unreadable_everywhere() {
+    let sandbox = Sandbox::new();
+    let claude_only = two_groups().replace("Gemini Models", "Claude and GPT models");
+    sandbox.fake("agy", &agy_says(&claude_only));
+
+    assert_unreadable(&sandbox, "its answer lists no Gemini quota group");
+}
+
+#[test]
 fn a_garbled_usage_answer_is_unreadable_everywhere_never_a_share() {
     let sandbox = Sandbox::new();
     sandbox.fake("agy", &agy_says("this is not json"));
@@ -1626,8 +1652,7 @@ fn a_used_bucket_with_no_reset_is_unreadable_never_a_reset_that_passed() {
 
     // Every bucket of that answer is used and without a reset: each window is unknown.
     assert_eq!(
-        out.stdout,
-        "agy: Gemini Models: 5h unknown, weekly unknown; Claude and GPT models: 5h unknown, weekly unknown\n",
+        out.stdout, "agy: Gemini Models: 5h unknown, weekly unknown\n",
         "{out:?}"
     );
 }
@@ -1704,7 +1729,7 @@ fn a_slow_usage_query_is_asked_once_and_holds_no_bar_up() {
     // The query finishes on its own once agy answers: the next look has it, and asks nothing.
     fs::write(&gate, "").expect("let agy answer");
     assert!(
-        until_it(|| agy_chip(&bar_json(&sandbox))["text"] == "63%"),
+        until_it(|| agy_chip(&bar_json(&sandbox))["text"] == "30%"),
         "the late answer never landed"
     );
     assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
@@ -1714,12 +1739,12 @@ fn a_slow_usage_query_is_asked_once_and_holds_no_bar_up() {
 fn a_pool_held_at_the_configs_mark_is_a_critical_bar_chip() {
     let sandbox = Sandbox::new();
     sandbox.fake("agy", &agy_says(&two_groups()));
-    configure(&sandbox, "[agy]\nhold_at_percent = 40\n");
+    configure(&sandbox, "[agy]\nhold_at_percent = 25\n");
     start(&sandbox);
 
-    // Claude and GPT's weekly 63% is past the 40% mark, where routing holds the pool.
+    // Gemini's 5-hour 30% is past the 25% mark, where routing holds the pool.
     assert!(
-        until_it(|| agy_chip(&bar_json(&sandbox))["text"] == "63%"),
+        until_it(|| agy_chip(&bar_json(&sandbox))["text"] == "30%"),
         "no reading landed"
     );
     let chip = agy_chip(&bar_json(&sandbox));
@@ -1727,7 +1752,7 @@ fn a_pool_held_at_the_configs_mark_is_a_critical_bar_chip() {
     assert!(
         chip["tooltip"]
             .as_str()
-            .is_some_and(|tip| tip.ends_with(" · held from 40%")),
+            .is_some_and(|tip| tip.ends_with(" · held from 25%")),
         "{chip}"
     );
 }
@@ -1780,7 +1805,7 @@ fn many_quota_groups_are_a_summary_line_naming_a_file_with_a_row_each() {
     let sandbox = Sandbox::new();
     let bucket = |window: &str, left: f64| json!({"window": window, "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"});
     let groups: Vec<Value> = (1..=12)
-        .map(|n| json!({"name": format!("Quota group number {n} of the plan"), "buckets": [bucket("5h", 0.5), bucket("weekly", 0.9)]}))
+        .map(|n| json!({"name": format!("Gemini quota group number {n} of the plan"), "buckets": [bucket("5h", 0.5), bucket("weekly", 0.9)]}))
         .collect();
     let answer = json!({"command": {"data": {"groups": groups}}}).to_string();
     sandbox.fake("agy", &agy_says(&answer));
@@ -1803,7 +1828,7 @@ fn many_quota_groups_are_a_summary_line_naming_a_file_with_a_row_each() {
     assert_eq!(rows.len(), 12, "{rows:?}");
     assert_eq!(
         rows[0],
-        "Quota group number 1 of the plan: 5h 50%, weekly 10%"
+        "Gemini quota group number 1 of the plan: 5h 50%, weekly 10%"
     );
     let json = sandbox.factory(&["quota", "agy", "--json"]);
     assert_eq!(
@@ -1817,7 +1842,7 @@ fn a_listing_that_cannot_be_written_is_an_error_while_json_still_has_every_group
     let sandbox = Sandbox::new();
     let bucket = |window: &str| json!({"window": window, "remaining_fraction": 0.5, "reset_time": "2099-01-01T00:00:00Z"});
     let groups: Vec<Value> = (1..=12)
-        .map(|n| json!({"name": format!("Quota group number {n} of the plan"), "buckets": [bucket("5h"), bucket("weekly")]}))
+        .map(|n| json!({"name": format!("Gemini quota group number {n} of the plan"), "buckets": [bucket("5h"), bucket("weekly")]}))
         .collect();
     let answer = json!({"command": {"data": {"groups": groups}}}).to_string();
     sandbox.fake("agy", &agy_says(&answer));

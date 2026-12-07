@@ -277,8 +277,10 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
     until.map_or(AgyUsage::Left, |until| AgyUsage::Empty { until })
 }
 
-/// Every quota group agy's usage answer lists, each with its 5-hour and weekly windows as the
-/// answer reads them, or why the answer can't be read at all.
+/// Every Gemini quota group agy's usage answer lists, each with its 5-hour and weekly windows as
+/// the answer reads them, or why the answer can't be read at all. agy runs Gemini only (ADR 0007):
+/// its other groups, such as `Claude and GPT models`, are passed over, and an answer with no
+/// Gemini group can't be read.
 ///
 /// A bucket that agy reports with the Unix epoch as its reset has no clock running: it is an
 /// unused window when its remaining fraction is 1, and unknown otherwise. It is never read as
@@ -301,6 +303,9 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
         ) else {
             return Err("a quota group of its answer has no name or buckets".to_owned());
         };
+        if !crate::agy::gemini(name) {
+            continue;
+        }
         // Both windows of every group, so a bucket the answer leaves out is an unknown window
         // on the screen and not a window that is not there.
         let mut windows = [WindowKind::FiveHour, WindowKind::Weekly].map(|window| GroupWindow {
@@ -324,6 +329,9 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
             name: name.to_owned(),
             windows: windows.to_vec(),
         });
+    }
+    if groups.is_empty() {
+        return Err("its answer lists no Gemini quota group".to_owned());
     }
     if !placed {
         return Err("its answer lists no 5-hour or weekly window".to_owned());
@@ -440,10 +448,10 @@ const AGY_MODELS_LISTED: &str = "Models within this group:";
 
 /// The group of agy's models whose quota `model` draws on, by agy's `usage` answer: the group
 /// whose "Models within this group" list names the model's family (`Gemini 4 Argon`,
-/// `Claude Opus 5.5`), else a group named for it (the old answer's `Gemini 4 Argon`), else
-/// the static map: Claude and GPT models share one group and every Gemini model the other.
-/// `model` is an ID such as `claude-opus-5-5-high` or a label as agy's `/model` saves it,
-/// such as `Claude Opus 5.5 (Thinking)`; the longest family that begins it wins.
+/// `Gemini 4 Neon`), else a group named for it (the old answer's `Gemini 4 Argon`), else
+/// `Gemini Models`: agy runs Gemini only (ADR 0007). `model` is an ID such as
+/// `gemini-4-neon-high` or a label as agy's `/model` saves it, such as `Gemini 4 Neon (High)`;
+/// the longest family that begins it wins.
 pub fn agy_group(usage: &str, model: &str) -> String {
     let model = words(model);
     let groups: Vec<Value> = serde_json::from_str::<Value>(usage)
@@ -483,13 +491,7 @@ pub fn agy_group(usage: &str, model: &str) -> String {
         .collect();
     longest(listed)
         .or_else(|| longest(by_name))
-        .unwrap_or_else(|| {
-            match model.first().map(String::as_str) {
-                Some("claude" | "gpt") => "Claude and GPT models",
-                _ => "Gemini Models",
-            }
-            .to_owned()
-        })
+        .unwrap_or_else(|| "Gemini Models".to_owned())
 }
 
 /// The lowercase words of a model's ID or label, split at anything not a letter or digit:

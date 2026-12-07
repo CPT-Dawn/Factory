@@ -6,19 +6,19 @@
 //! chains leave out tries the configured backends in their order, on their own model and
 //! effort. Without backends, the pools and chains are review.sh's:
 //!
-//! - pools `agy-gemini` (with a 20% reserve) and `agy-claude` (agy's two usage groups: every
-//!   Gemini model, Argon too, draws on the first), `codex` and `claude`, each with 2 slots;
-//! - hard: Codex high, Gemini 4 Neon high, agy's Opus high, Claude Opus high;
-//! - spec (reviews labelled `spec-*`): Gemini 4 Neon high, agy's Opus high, Codex high, Claude
-//!   Opus high;
-//! - standard: Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet
-//!   high;
+//! - pools `agy-gemini` (with a 20% reserve; every Gemini model, Argon too, draws on agy's one
+//!   Gemini group), `codex` and `claude`, each with 2 slots;
+//! - hard: Codex high, Gemini 4 Neon high, Claude Opus high;
+//! - spec (reviews labelled `spec-*`): Gemini 4 Neon high, Codex high, Claude Opus high;
+//! - standard: Codex medium, Neon medium, Claude Sonnet high;
 //! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, else
 //!   the first Gemini family it lists, at high, else medium, else low), Neon low, Codex low, Claude Sonnet
 //!   medium.
 //!
 //! A review checks the models the config names for agy against `agy models` when it loads the
-//! config, and refuses one agy doesn't list before any review runs (#174).
+//! config, and refuses one agy doesn't list before any review runs (#174). agy runs Gemini only
+//! (ADR 0007): a config that names a Claude or GPT model for agy, or the old `agy-claude` pool,
+//! is refused, listed or not.
 //!
 //! Argon is in no default chain's fixed steps (trivial's light model is whatever agy lists), but
 //! a chain may name it (`agy-gemini:gemini-4-argon-high:high`).
@@ -772,6 +772,20 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
     } else {
         default_backends()
     };
+    for backend in &backends {
+        if backend.name == AGY_CLAUDE {
+            return Err(refuse(format!("backend {AGY_CLAUDE_GONE}")));
+        }
+        if let (Cli::Agy, Some(model)) = (backend.cli, &backend.model)
+            && !agy::gemini(model)
+        {
+            return Err(refuse(format!(
+                "backend {}: {}",
+                backend.name,
+                not_gemini(model)
+            )));
+        }
+    }
     let mut listing = agy.map(Listing::new);
     for backend in &backends {
         let (Cli::Agy, Some(model)) = (backend.cli, &backend.model) else {
@@ -806,10 +820,21 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         given
             .iter()
             .map(|step| {
+                if step.split(':').next() == Some(AGY_CLAUDE) {
+                    return Err(refuse(format!("review.chains.{tier}: {AGY_CLAUDE_GONE}")));
+                }
                 let step = parse_step(step, &backends).map_err(|why| {
                     refuse(format!("review.chains.{tier}: {why}; fix the config"))
                 })?;
                 match &step.model {
+                    Some(model)
+                        if backends[step.backend].cli == Cli::Agy && !agy::gemini(model) =>
+                    {
+                        Err(refuse(format!(
+                            "review.chains.{tier}: {}",
+                            not_gemini(model)
+                        )))
+                    }
                     Some(model)
                         if backends[step.backend].cli == Cli::Agy
                             && unlisted(&mut listing, backends[step.backend].auth, model) =>
@@ -965,7 +990,21 @@ fn backend(entry: Entry) -> Backend {
     }
 }
 
-/// review.sh's pools: agy's two usage groups, Codex and Claude, two slots each.
+/// The pool agy's Claude and GPT models had, before agy ran Gemini only (ADR 0007). A config
+/// that still names it is refused.
+const AGY_CLAUDE: &str = "agy-claude";
+/// What a config naming [`AGY_CLAUDE`] is told.
+const AGY_CLAUDE_GONE: &str =
+    "agy-claude is gone: agy runs Gemini only (ADR 0007); use agy-gemini, codex or claude";
+
+/// What a config naming `model`, not a Gemini one, for agy is told.
+fn not_gemini(model: &str) -> String {
+    format!(
+        "{model:?} is not Gemini, and agy runs Gemini only (ADR 0007); name a gemini-* model, or run it on codex or claude"
+    )
+}
+
+/// review.sh's pools: agy's Gemini group, Codex and Claude, two slots each.
 fn default_backends() -> Vec<Backend> {
     let pool = |name: &str, cli, reserve| Backend {
         reserve,
@@ -983,7 +1022,6 @@ fn default_backends() -> Vec<Backend> {
     };
     vec![
         pool("agy-gemini", Cli::Agy, Some(DEFAULT_GEMINI_RESERVE)),
-        pool("agy-claude", Cli::Agy, None),
         pool("codex", Cli::Codex, None),
         pool("claude", Cli::Claude, None),
     ]
@@ -1002,27 +1040,23 @@ const FOLDED: (&str, &str) = ("agy-argon", "agy-gemini");
 /// still name it.
 ///
 /// A spec's own review keeps what hard was: Gemini Neon leads.
-const DEFAULT_SPEC: [&str; 4] = [
+const DEFAULT_SPEC: [&str; 3] = [
     "agy-gemini:gemini-4-neon-high:high",
-    "agy-claude:claude-opus-5-5-high:high",
     "codex:gpt-6.2-sol:high",
     "claude:opus:high",
 ];
 /// A ticket's hard review leads with Codex (spec #67, story 23): 16 agy hard reviews used 16M
 /// tokens, against 3M for 8 Codex ones.
-const DEFAULT_HARD: [&str; 4] = [
+const DEFAULT_HARD: [&str; 3] = [
     "codex:gpt-6.2-sol:high",
     "agy-gemini:gemini-4-neon-high:high",
-    "agy-claude:claude-opus-5-5-high:high",
     "claude:opus:high",
 ];
 /// Standard (owner, 2026-11-23): Codex medium leads, because Neon medium and Argon high missed
 /// known hard findings in replays that Codex caught.
-const DEFAULT_STANDARD: [&str; 5] = [
+const DEFAULT_STANDARD: [&str; 3] = [
     "codex:gpt-6.2-sol:medium",
     "agy-gemini:gemini-4-neon-medium:medium",
-    "agy-claude:claude-opus-5-5-high:high",
-    "agy-claude:claude-sonnet-5-5-high:high",
     "claude:sonnet:high",
 ];
 /// Trivial leads with the light Gemini model agy lists ([`factory_core::agy::light`]), read

@@ -66,15 +66,15 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   of agy's usage (`factory status`, `factory bar`, `factory quota agy`) joins the usage history as harness `agy`,
   one row per group and touched window, as its whole percent; a review's own usage query runs in the review's
   process and is not the daemon's reading.
-- The default pools are `agy-gemini` and `agy-claude` (agy's two quota groups), `codex` and `claude`. A model's
+- The default pools are `agy-gemini` (agy's one quota group: agy runs Gemini only, ADR 0007), `codex` and `claude`. A model's
   group is the one whose "Models within this group" list in agy's `/usage` names it, so Argon, Carbon and Hydrogen
   draw on the Gemini group with Neon and Flash, and the 20% reserve covers them all; an answer that lists no models
-  falls back to a static map. The default chains: hard is Codex high, Neon high, agy's Opus high, Claude Opus high; spec (`[review.chains] spec`) is Neon high, agy's Opus high, Codex high, Claude Opus high, the former built-in hard chain; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
-  standard is Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet high; trivial is the light Gemini
+  falls back to the Gemini group. The default chains: hard is Codex high, Neon high, Claude Opus high; spec (`[review.chains] spec`) is Neon high, Codex high, Claude Opus high, the former built-in hard chain; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
+  standard is Codex medium, Neon medium, Claude Sonnet high; trivial is the light Gemini
   model agy lists (Flash while `agy models` lists it, else Hydrogen, else the first Gemini family with a level it
   lists, whichever that is, Argon too; at high, else medium, else low), then Neon low, Codex low,
   Claude Sonnet medium. A default step on a model `agy models` doesn't list is left out, and a model the config names
-  for agy that it doesn't list is refused when a review loads the config, before any review runs (#174); agy is asked
+  for agy that it doesn't list is refused when a review loads the config, before any review runs (#174), as is a Claude or GPT model named for agy, or an `agy-claude` pool, listed or not (exit 3, one line naming the fix); a Claude or GPT model chosen in agy's own settings skips the agy pool; agy is asked
   once per review for each way a pool signs in, and nothing is kept. Where agy gives no listing, nothing is checked
   and trivial starts at Neon low. Argon is in none of their fixed steps, but a chain may name it
   (`agy-gemini:gemini-4-argon-high:high`), and an old config's `agy-argon` still works: a configured pool of that

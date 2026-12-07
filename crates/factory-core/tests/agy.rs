@@ -159,3 +159,28 @@ fn the_light_model_is_flash_if_listed_else_hydrogen_else_the_first_gemini_at_its
 fn light_of(listing: &str) -> Option<String> {
     agy::light(&agy::listed(listing)).map(|model| model.id.clone())
 }
+
+#[test]
+fn only_a_name_that_begins_with_gemini_is_gemini() {
+    for name in [
+        "gemini-4-neon-high",
+        "Gemini 4 Neon (High)",
+        "gemini-3.8-flash",
+        "Gemini Models",
+        "  GEMINI 4 Argon",
+    ] {
+        assert!(agy::gemini(name), "{name}");
+    }
+    for name in [
+        "claude-opus-5-5-high",
+        "Claude Opus 5.5 (Thinking)",
+        "gpt-oss-120b-medium",
+        "GPT-OSS 120B (Medium)",
+        "Claude and GPT models",
+        "geminix-1",
+        "not-gemini-4-neon",
+        "",
+    ] {
+        assert!(!agy::gemini(name), "{name}");
+    }
+}
