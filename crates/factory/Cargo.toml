@@ -33,6 +33,8 @@ fake-proc = []
 
 [dev-dependencies]
 factory = { path = ".", features = ["fake-proc"] }
+jsonschema.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 
 [lints]
