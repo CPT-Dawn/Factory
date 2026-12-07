@@ -201,12 +201,14 @@ pub fn run(json: bool) -> Result<(), Failure> {
                 .into_iter()
                 .filter(|lead| lead.agent.is_some())
                 .filter_map(|lead| lead.cwd);
-            crate::fleet::live_repos(repos, cwds)
+            crate::fleet::live_repos(&factory_adapters::git::Git, repos, cwds)
         };
+        let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
             leads.changes(),
             Arc::new(live_work),
+            Arc::new(move || crate::config::ci_watch(&kode)),
         ));
         let lab = Arc::new(lab);
         let admission = {
