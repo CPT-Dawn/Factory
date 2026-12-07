@@ -1326,11 +1326,11 @@ fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
         labels: &["self-hosted", "small"],
         ..mobile
     };
-    // A job on GitHub's own runners, whatever it is labelled, books nothing.
+    // A job on GitHub's own runners books nothing.
     let hosted = Job {
         id: 73,
         name: "lint",
-        labels: &["ubuntu-latest", "kvm"],
+        labels: &["ubuntu-24.04", "ubuntu-latest"],
         ..mobile
     };
     github.workflow_runs("queued", &[7]);

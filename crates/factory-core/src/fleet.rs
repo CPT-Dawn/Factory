@@ -25,8 +25,18 @@ pub const WEB_LABEL: &str = "web";
 /// The GitHub owner whose repos, checked out in `~/Kode`, the CI watcher reads.
 pub const OWNER: &str = "CPT-Dawn";
 
-/// The label of every job that runs on the owner's own runners.
-pub const SELF_HOSTED_LABEL: &str = "self-hosted";
+/// The starts of the labels of GitHub's own runners (`ubuntu-latest`, `windows-2022`,
+/// `macos-14-xlarge`, `ubuntu-24.04-arm`): a job that asks for these alone runs off this PC.
+pub const GITHUB_HOSTED_PREFIXES: [&str; 3] = ["ubuntu-", "windows-", "macos-"];
+
+/// Whether `label` names one of GitHub's own runners, in any case.
+pub fn is_github_hosted_label(label: &str) -> bool {
+    GITHUB_HOSTED_PREFIXES.iter().any(|prefix| {
+        label
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    })
+}
 
 /// What a kvm job books, in MB: ci-guard's `KVM_PEAK_MB`, about the class's measured peak.
 pub const KVM_BOOKING_MB: i64 = 8192;
@@ -187,11 +197,20 @@ impl Job {
         self.status == "completed"
     }
 
+    /// Whether it runs on GitHub's own runners: every label it asks for is one of theirs
+    /// ([`is_github_hosted_label`]). Any other label (`self-hosted`, `kvm`, `linux`) puts it
+    /// on the owner's runners, whether or not it names `self-hosted`.
+    pub fn on_github_runners(&self) -> bool {
+        self.labels
+            .iter()
+            .all(|label| is_github_hosted_label(label))
+    }
+
     /// The memory, in MB, the job's class books on the owner's runners while it waits or runs
-    /// (#176): a self-hosted job books kvm, then web, then small; a job on GitHub's own runners,
-    /// whatever its other labels, books nothing, as it takes nothing from this PC.
+    /// (#176): a self-hosted job books kvm, then web, then small; a job on GitHub's own runners
+    /// ([`Job::on_github_runners`]) books nothing, as it takes nothing from this PC.
     pub fn booking_mb(&self) -> i64 {
-        if !self.asks_for(SELF_HOSTED_LABEL) {
+        if self.on_github_runners() {
             0
         } else if self.asks_for(KVM_LABEL) {
             KVM_BOOKING_MB
@@ -394,9 +413,7 @@ impl Ci {
             .repos
             .iter()
             .flat_map(|repo| &repo.jobs)
-            .filter(|job| {
-                !job.completed() && job.asks_for(SELF_HOSTED_LABEL) && job.asks_for(KVM_LABEL)
-            })
+            .filter(|job| !job.completed() && !job.on_github_runners() && job.asks_for(KVM_LABEL))
             .count();
         u32::try_from(jobs).unwrap_or(u32::MAX)
     }
