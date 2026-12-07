@@ -90,11 +90,22 @@ pub fn run(dir: &Path, args: &Args) -> Result<Done, Failure> {
     // Each guide's new text, checked before any is written. AGENTS.md may be a link to
     // CLAUDE.md: the same file, written once.
     let mut writes: Vec<(PathBuf, String)> = Vec::new();
-    for (path, real, text) in &guides {
+    // A CLAUDE.md that imports AGENTS.md (a distinct file) shows Claude Code the section there:
+    // its own copy would be read twice.
+    let imported = match guides.as_slice() {
+        [(_, claude, text), (_, agents, _)] => claude != agents && init::imports_agents(text),
+        _ => false,
+    };
+    for (n, (path, real, text)) in guides.iter().enumerate() {
         if writes.iter().any(|(seen, _)| seen == real) {
             continue;
         }
-        let next = init::splice(text, &section).map_err(|why| {
+        let edited = if imported && n == 0 {
+            init::strip(text)
+        } else {
+            init::splice(text, &section)
+        };
+        let next = edited.map_err(|why| {
             Failure::precondition(format!(
                 "{} was left as it was: {}; mend its markers and rerun factory init",
                 path.display(),

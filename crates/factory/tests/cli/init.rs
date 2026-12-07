@@ -330,6 +330,60 @@ fn agents_md_linked_to_claude_md_gets_one_section() {
 }
 
 #[test]
+fn a_claude_md_importing_agents_md_gets_no_section_of_its_own() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let args = ["init", "--gate", "cargo test"];
+    let mine = "# Claude\n\n@AGENTS.md\n\nKeep this.\n";
+    // A section an earlier init put in CLAUDE.md goes; the owner's text stays.
+    let old = format!("{mine}{BEGIN}\n## Factory\n\n- Gate: `make`\n{END}\n");
+    fs::write(repo.join("CLAUDE.md"), &old).expect("write CLAUDE.md");
+
+    let out = sandbox.factory_in(&repo, &args);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(read(&repo.join("CLAUDE.md")), mine);
+    let agents = read(&repo.join("AGENTS.md"));
+    assert_eq!(agents.matches(BEGIN).count(), 1, "{agents}");
+    assert!(agents.contains("`cargo test`"), "{agents}");
+
+    let again = sandbox.factory_in(&repo, &args);
+    assert_eq!(again.code, 0, "{again:?}");
+    assert_eq!(again.stdout, "init repo: already ready, nothing changed\n");
+    assert_eq!(read(&repo.join("CLAUDE.md")), mine);
+    assert_eq!(read(&repo.join("AGENTS.md")), agents);
+}
+
+#[test]
+fn a_claude_md_importing_agents_md_keeps_the_gate_it_recorded() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    fs::write(
+        repo.join("CLAUDE.md"),
+        format!("@AGENTS.md\n\n{BEGIN}\n## Factory\n\n- Gate: `make`\n{END}\n"),
+    )
+    .expect("write CLAUDE.md");
+
+    let out = sandbox.factory_in(&repo, &["init"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(read(&repo.join("CLAUDE.md")), "@AGENTS.md\n\n");
+    assert!(read(&repo.join("AGENTS.md")).contains("- Gate: `make`"));
+}
+
+#[test]
+fn a_claude_md_without_the_import_still_gets_its_section() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    fs::write(repo.join("CLAUDE.md"), "see `@AGENTS.md` for more\n").expect("write");
+
+    let out = sandbox.factory_in(&repo, &["init", "--gate", "make"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(read(&repo.join("CLAUDE.md")).matches(BEGIN).count(), 1);
+}
+
+#[test]
 fn a_gate_with_a_backtick_is_kept_whole_and_read_back() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
