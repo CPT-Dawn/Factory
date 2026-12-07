@@ -99,10 +99,14 @@ fn kvm_jobs_are_the_queued_and_running_jobs_that_ask_for_kvm() {
         job(2, "in_progress", &["self-hosted", "KVM"]),
         job(3, "completed", &["self-hosted", "kvm"]),
         job(4, "queued", &["self-hosted", "small"]),
-        job(5, "waiting", &["kvm"]),
+        job(5, "waiting", &["self-hosted", "kvm"]),
+        // A self-hosted job that leaves out the "self-hosted" label still runs here.
+        job(6, "queued", &["kvm"]),
+        // One on GitHub's own runners takes nothing from this PC.
+        job(7, "queued", &["ubuntu-latest"]),
     ]);
 
-    assert_eq!(ci.kvm_jobs(), 3);
+    assert_eq!(ci.kvm_jobs(), 4);
     assert_eq!(Ci::default().kvm_jobs(), 0);
 }
 
@@ -194,7 +198,17 @@ fn each_queued_or_running_job_books_its_class() {
         (&["self-hosted", "web"][..], 6_144),
         (&["self-hosted", "small"][..], 2_560),
         (&["self-hosted", "cpu"][..], 2_560),
+        // A self-hosted job books its class whether or not it names "self-hosted".
+        (&["kvm"][..], 8_192),
+        (&["linux", "web"][..], 6_144),
+        (&["cpu"][..], 2_560),
+        // A label no GitHub-hosted runner has puts the job on the owner's runners.
+        (&["ubuntu-latest", "web"][..], 6_144),
+        // Only GitHub's own runner labels: the job takes nothing from this PC.
         (&["ubuntu-latest"][..], 0),
+        (&["Ubuntu-24.04-arm"][..], 0),
+        (&["windows-2022"][..], 0),
+        (&["macos-14", "macos-latest-xlarge"][..], 0),
     ] {
         for status in ["queued", "in_progress", "waiting"] {
             let ci = answered(vec![job(1, status, labels)]);

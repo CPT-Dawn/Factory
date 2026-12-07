@@ -39,4 +39,37 @@ git_days = 120                # how far back commits are read; default: 120
 dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; default: ~/Kode/DotFiles
 ```
 
-Reports and scorecards stay with the bun tool until #232 moves them and retires it.
+## Reports and scorecards
+
+`factory stats report` measures a window against the window before it, as the bun tool's
+`factory-stats report` did, on the same store and byte for byte (#232). The window is
+`--since` and `--until`: an age (`7d`, `36h`), a date (`2026-11-01`, local midnight), an ISO
+moment or a DotFiles commit (its commit time), 7 days up to now by default; `--repo` narrows it to
+one repo. The scorecard goes to `<state>/stats/<first day>_<last day>[_<repo>].md` and the line
+names it:
+
+```
+stats report 2026-11-16 → 2026-11-22: 31 sessions, 34 reviews, 12 leads started → ~/.local/state/factory/stats/2026-11-16_2026-11-22.md
+```
+
+`--json` prints the measures instead (`window`, `now`, `before`, `models`, `reviewers`, the
+bun tool's keys, and `needs`).
+
+After the bun tool's sections, a report adds **Learned needs and peaks**: per repo, the peaks of
+the leads that ended in the window (`peak_mb` on each lead-end) and the learned need (ADR 0006)
+at the window's start and end, the 90th-percentile peak of the repo's last 20 measured leads, 4096
+MB with none. A store with no measured lead has no such section.
+
+`factory stats scorecard` writes the same scorecard to DotFiles' `harness/scorecards/<name>.md`:
+the last finished ISO week by default (counted in calendar days), `--week 2026-W47` for another, or a window
+(any of `--since`, `--until`, `--repo`; `--name`, a plain file name, names it). A scorecard is written whole beside its name and moved into place, so a symlink there is replaced, never written through. A scorecard already there is kept (`kept <path>`) unless
+`--force`; a week with no sessions writes nothing. `--notify` posts the headline numbers to the
+desktop. The daemon writes the last finished week's scorecard after its passes, with a
+notification, in place of the bun tool's timer.
+
+`factory stats errors` lists the window's harness failures, newest first, with their session ids
+(`--class C` lists that class's noise too, `--limit N`, 30 by default), and `factory stats sessions`
+the window's sessions with their tokens, alone and with their subagents', calls, failures,
+interrupts and skills. Each writes the bun tool's lines to `<state>/stats/errors_…` or
+`sessions_…` and names the file. The report's hint, "drill in with `factory-stats errors`", keeps
+the bun tool's words, so its scorecards read the same.

@@ -22,8 +22,21 @@ pub const KVM_LABEL: &str = "kvm";
 /// The label of a job that asks for a web runner (an `e2e-web` browser).
 pub const WEB_LABEL: &str = "web";
 
-/// The label of every job that runs on the owner's own runners.
-pub const SELF_HOSTED_LABEL: &str = "self-hosted";
+/// The GitHub owner whose repos, checked out in `~/Kode`, the CI watcher reads.
+pub const OWNER: &str = "CPT-Dawn";
+
+/// The starts of the labels of GitHub's own runners (`ubuntu-latest`, `windows-2022`,
+/// `macos-14-xlarge`, `ubuntu-24.04-arm`): a job that asks for these alone runs off this PC.
+pub const GITHUB_HOSTED_PREFIXES: [&str; 3] = ["ubuntu-", "windows-", "macos-"];
+
+/// Whether `label` names one of GitHub's own runners, in any case.
+pub fn is_github_hosted_label(label: &str) -> bool {
+    GITHUB_HOSTED_PREFIXES.iter().any(|prefix| {
+        label
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    })
+}
 
 /// What a kvm job books, in MB: ci-guard's `KVM_PEAK_MB`, about the class's measured peak.
 pub const KVM_BOOKING_MB: i64 = 8192;
@@ -223,18 +236,27 @@ impl Job {
         self.status == "completed"
     }
 
+    /// Whether it runs on GitHub's own runners: every label it asks for is one of theirs
+    /// ([`is_github_hosted_label`]). Any other label (`self-hosted`, `kvm`, `linux`) puts it
+    /// on the owner's runners, whether or not it names `self-hosted`.
+    pub fn on_github_runners(&self) -> bool {
+        self.labels
+            .iter()
+            .all(|label| is_github_hosted_label(label))
+    }
+
     /// The class of runner work the job is on the owner's runners (#176): kvm, then web, then
-    /// any other self-hosted job; none for a job on GitHub's own runners, which takes nothing
-    /// from this PC.
+    /// small; none for a job on GitHub's own runners ([`Job::on_github_runners`]), which takes
+    /// nothing from this PC.
     pub fn class(&self) -> Option<JobClass> {
-        if self.asks_for(KVM_LABEL) {
+        if self.on_github_runners() {
+            None
+        } else if self.asks_for(KVM_LABEL) {
             Some(JobClass::Kvm)
         } else if self.asks_for(WEB_LABEL) {
             Some(JobClass::Web)
-        } else if self.asks_for(SELF_HOSTED_LABEL) {
-            Some(JobClass::Small)
         } else {
-            None
+            Some(JobClass::Small)
         }
     }
 
@@ -429,14 +451,14 @@ impl Tally {
 }
 
 impl Ci {
-    /// The jobs waiting or running, across the repos, that ask for a kvm runner
+    /// The jobs waiting or running, across the repos, that ask for a self-hosted kvm runner
     /// ([`KVM_LABEL`]), as the last answers showed them.
     pub fn kvm_jobs(&self) -> u32 {
         let jobs = self
             .repos
             .iter()
             .flat_map(|repo| &repo.jobs)
-            .filter(|job| !job.completed() && job.asks_for(KVM_LABEL))
+            .filter(|job| !job.completed() && !job.on_github_runners() && job.asks_for(KVM_LABEL))
             .count();
         u32::try_from(jobs).unwrap_or(u32::MAX)
     }

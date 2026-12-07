@@ -16,7 +16,7 @@ use crate::support::world::poll_until;
 use crate::support::{Run, Sandbox, kill_group, run};
 
 const REGISTERED: &str =
-    "wait #1 on ci acme/shop#12 registered; its line comes to this session when it ends\n";
+    "wait #1 on ci CPT-Dawn/shop#12 registered; its line comes to this session when it ends\n";
 
 /// A sandbox that polls GitHub every second, with event delivery switched `on` or not.
 fn delivery(on: bool) -> Sandbox {
@@ -96,7 +96,7 @@ fn with_delivery_on_notify_returns_at_once_and_posts_one_line_when_ci_ends() {
         (0, REGISTERED, ""),
         "{out:?}"
     );
-    assert_eq!(status(&sandbox), "lead-a waiting: ci acme/shop#12\n");
+    assert_eq!(status(&sandbox), "lead-a waiting: ci CPT-Dawn/shop#12\n");
     assert!(poll_until(|| !github.polls().is_empty()), "never polled");
     assert!(inbox.posts().is_empty(), "nothing is posted before CI ends");
 
@@ -105,7 +105,7 @@ fn with_delivery_on_notify_returns_at_once_and_posts_one_line_when_ci_ends() {
     assert_eq!(
         inbox.await_posts(1),
         vec![posted(
-            "factory wait #1 ended (exit 0): acme/shop#12: 1 passed, 0 failed"
+            "factory wait #1 ended (exit 0): CPT-Dawn/shop#12: 1 passed, 0 failed"
         )]
     );
     assert_eq!(status(&sandbox), "lead-a working\n", "the wait is cleared");
@@ -130,7 +130,7 @@ fn json_names_the_wait_and_what_it_waits_on() {
     let answer: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(
         (answer["id"].as_i64(), answer["on"].as_str()),
-        (Some(1), Some("ci acme/shop#12")),
+        (Some(1), Some("ci CPT-Dawn/shop#12")),
         "{answer}"
     );
     assert!(answer["deadline"].as_i64().is_some(), "{answer}");
@@ -149,7 +149,7 @@ fn a_wait_that_runs_out_of_time_posts_its_timeout() {
     assert_eq!(
         inbox.await_posts(1),
         vec![posted(
-            "factory wait #1 ended (exit 124): acme/shop#12 still has 1 check running after 2s; \
+            "factory wait #1 ended (exit 124): CPT-Dawn/shop#12 still has 1 check running after 2s; \
              wait again"
         )]
     );
@@ -174,7 +174,7 @@ fn a_session_that_exits_is_told_nothing_and_its_wait_is_cleared_at_once() {
         .env("CLAUDE_PID", session.id().to_string());
     let out = run(cmd);
     assert_eq!((out.code, out.stdout.as_str()), (0, REGISTERED), "{out:?}");
-    assert_eq!(status(&sandbox), "lead-a waiting: ci acme/shop#12\n");
+    assert_eq!(status(&sandbox), "lead-a waiting: ci CPT-Dawn/shop#12\n");
 
     session.kill().unwrap();
     session.wait().unwrap();
@@ -229,12 +229,12 @@ fn a_daemon_restart_resumes_the_wait_and_still_posts_its_line() {
 
     restart(&sandbox);
 
-    assert_eq!(status(&sandbox), "lead-a waiting: ci acme/shop#12\n");
+    assert_eq!(status(&sandbox), "lead-a waiting: ci CPT-Dawn/shop#12\n");
     github.checks(&[(1, "test", "completed", Some("success"))]);
     assert_eq!(
         inbox.await_posts(1),
         vec![posted(
-            "factory wait #1 ended (exit 0): acme/shop#12: 1 passed, 0 failed"
+            "factory wait #1 ended (exit 0): CPT-Dawn/shop#12: 1 passed, 0 failed"
         )]
     );
 }
@@ -251,7 +251,7 @@ fn a_restart_resumes_a_wait_on_main_without_the_checkout_it_came_from() {
         (out.code, out.stdout.as_str()),
         (
             0,
-            "wait #1 on ci acme/shop@main registered; its line comes to this session when it ends\n"
+            "wait #1 on ci CPT-Dawn/shop@main registered; its line comes to this session when it ends\n"
         ),
         "{out:?}"
     );
@@ -259,12 +259,12 @@ fn a_restart_resumes_a_wait_on_main_without_the_checkout_it_came_from() {
     github.lose_checkout();
     restart(&sandbox);
 
-    assert_eq!(status(&sandbox), "lead-a waiting: ci acme/shop@main\n");
+    assert_eq!(status(&sandbox), "lead-a waiting: ci CPT-Dawn/shop@main\n");
     github.main_checks(&[(801, "ci", "completed", Some("success"))]);
     assert_eq!(
         inbox.await_posts(1),
         vec![posted(
-            "factory wait #1 ended (exit 0): acme/shop@main: 1 passed, 0 failed"
+            "factory wait #1 ended (exit 0): CPT-Dawn/shop@main: 1 passed, 0 failed"
         )]
     );
 }

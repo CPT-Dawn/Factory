@@ -24,6 +24,19 @@ pub(super) fn lab() -> (Sandbox, World) {
     (sandbox, world)
 }
 
+/// CPT-Dawn/shop checked out in the sandbox's `~/Kode`, for the CI watcher to find: the world's
+/// git, which takes no folder for a repository, names its remotes to that one question alone.
+fn kode_shop(sandbox: &Sandbox) {
+    fs::create_dir_all(sandbox.path("home/Kode/shop/.git")).expect("make the Kode checkout");
+    sandbox.fake(
+        "git",
+        "case \"$*\" in\n\
+         'remote -v') printf 'origin\\thttps://github.com/CPT-Dawn/shop.git (fetch)\\n' ;;\n\
+         *) echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128 ;;\n\
+         esac",
+    );
+}
+
 pub(super) fn devlab(sandbox: &Sandbox, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = sandbox.command(sandbox.path("bin/devlab"), args);
     cmd.current_dir(dir);
@@ -1868,11 +1881,8 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
     ci_slice(&sandbox, 100_000_000, 0);
     let config = sandbox.path("config/factory");
     fs::create_dir_all(&config).expect("make the config folder");
-    fs::write(
-        config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
-    )
-    .expect("write the config");
+    fs::write(config.join("config.toml"), "[ci]\npoll = \"1s\"\n").expect("write the config");
+    kode_shop(&sandbox);
     let github = crate::support::github::FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     assert!(
@@ -1881,7 +1891,7 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
             serde_json::from_str::<serde_json::Value>(&out.stdout)
                 .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
         }),
-        "the watcher never read acme/shop"
+        "the watcher never read CPT-Dawn/shop"
     );
     hold_the_owners_slot(&sandbox, &world);
     let wt = world.worktree("demo-resumed-stack");
@@ -2631,11 +2641,8 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
     ci_slice(&sandbox, 100_000_000, 0);
     let config = sandbox.path("config/factory");
     fs::create_dir_all(&config).expect("make the config folder");
-    fs::write(
-        config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
-    )
-    .expect("write the config");
+    fs::write(config.join("config.toml"), "[ci]\npoll = \"1s\"\n").expect("write the config");
+    kode_shop(&sandbox);
     let github = crate::support::github::FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     assert!(
@@ -2644,7 +2651,7 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
             serde_json::from_str::<serde_json::Value>(&out.stdout)
                 .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
         }),
-        "the watcher never read acme/shop"
+        "the watcher never read CPT-Dawn/shop"
     );
     let wt = world.worktree("demo-ci-idle");
 

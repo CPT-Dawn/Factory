@@ -142,6 +142,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         Arc::clone(&leads),
         Arc::clone(&pollers),
     );
+    let prune_store = Store::open(&paths.database())?;
     // Opened under the lock: it forgets the waiters a dead daemon left.
     let lab = Lab::open(&paths.lab_db(), Arc::clone(&ledger)).map_err(|e| {
         Failure::precondition(format!("{e}; check FACTORY_STATE and XDG_STATE_HOME"))
@@ -192,6 +193,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         tokio::spawn(Arc::clone(&steward).resume());
         tokio::spawn(Arc::clone(&quotas).keep());
         tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
+        crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
         let working = Arc::clone(&leads);
         let live_work = move |repos: &[String]| {
             // The cwd of each lead whose agent herdr still shows; none while herdr is away.
@@ -201,17 +203,19 @@ pub fn run(json: bool) -> Result<(), Failure> {
                 .into_iter()
                 .filter(|lead| lead.agent.is_some())
                 .filter_map(|lead| lead.cwd);
-            crate::fleet::live_repos(repos, cwds)
+            crate::fleet::live_repos(&factory_adapters::git::Git, repos, cwds)
         };
         tokio::spawn(crate::ci_meter::run(
             Arc::clone(&fleet),
             Arc::clone(&ledger),
             lab.needs(),
         ));
+        let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
             leads.changes(),
             Arc::new(live_work),
+            Arc::new(move || crate::config::ci_watch(&kode)),
         ));
         let lab = Arc::new(lab);
         let admission = {

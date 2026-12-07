@@ -107,7 +107,8 @@ fn machine(sandbox: &Sandbox) {
     fs::create_dir_all(sandbox.path("config/factory")).unwrap();
     fs::write(
         sandbox.path("config/factory/config.toml"),
-        "[stats]\ngit_days = 100000\n",
+        // The fixtures' files date from T: the daemon's prune leaves them be however long ago that is.
+        "[stats]\ngit_days = 100000\n\n[prune]\nkeep_days = 100000\n",
     )
     .unwrap();
     copy_tree(&fx.join("github"), &sandbox.path("github"), &root);

@@ -28,7 +28,6 @@ mod claude;
 mod codex;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
-mod cutover;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod commit_msg;
@@ -92,6 +91,9 @@ mod monitor;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod notify;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod prune;
 mod reserve;
 mod router;
 mod spawn;
@@ -99,6 +101,9 @@ mod wait_review;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod stats;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod stats_report;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod status;
