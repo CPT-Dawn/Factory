@@ -6,13 +6,17 @@
 //! the wiki, the ledger, the metrics store or the databases. Each pass that removes anything
 //! says what and how many bytes in one `prune` event.
 
-use std::fs;
+use std::ffi::{OsStr, OsString};
+use std::io;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::Duration;
 
 use factory_core::event::{Event, Fields};
 use factory_core::prune;
+use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, openat, statat, unlinkat};
 use serde_json::Value;
 
 use crate::clock;
@@ -93,98 +97,150 @@ fn run(paths: &Paths, ledger: &Ledger, now: i64) {
     }
 }
 
-/// Removes what has gone unchanged for `keep_days` by `now`; what went, in path order. Each
-/// candidate's age is read just before it goes, so a file written meanwhile keeps its folder.
+/// Removes what has gone unchanged for `keep_days` by `now`; what went, in path order.
+///
+/// Every folder is opened through the one above it, never through a link, and each candidate is
+/// read and removed through its repo folder's handle: a link made anywhere above it meanwhile
+/// can't send the prune outside its folders. A candidate's age and size come from one walk just
+/// before it goes, so a file written earlier in the pass keeps its folder.
 fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
-    let stale = |path: &Path| newest(path).is_some_and(|at| prune::is_stale(at, now, keep_days));
-    let mut candidates: Vec<PathBuf> = paths
-        .working()
-        .iter()
-        .flat_map(|root| real_dirs(root))
-        .flat_map(|repo| entries(&repo))
-        .collect();
-    candidates.extend(
-        real_dirs(&paths.worktrees)
-            .into_iter()
-            .flat_map(|repo| entries(&repo))
-            .filter(|path| {
-                let is_log = path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(prune::is_loose_log);
-                is_log && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+    let mut removed = Vec::new();
+    let mut consider = |repo: BorrowedFd<'_>, name: &OsStr, shown: PathBuf| {
+        let Some(found) = scan(repo, name) else {
+            return;
+        };
+        if !prune::is_stale(found.newest_ms, now, keep_days) {
+            return;
+        }
+        match remove(repo, name) {
+            Ok(()) => removed.push(Removed {
+                path: shown,
+                bytes: found.bytes,
             }),
-    );
-    candidates.sort();
-    candidates
-        .into_iter()
-        .filter(|path| stale(path))
-        .filter_map(|path| {
-            let bytes = size(&path);
-            let gone = if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-                fs::remove_dir_all(&path)
-            } else {
-                fs::remove_file(&path)
+            Err(e) => eprintln!("factory: prune: cannot remove {}: {e}", shown.display()),
+        }
+    };
+    // The state dir may itself be a link the owner made; nothing under it is followed.
+    let state = open_path(&paths.state, OFlags::empty());
+    for root in WORKING {
+        let Some(root_fd) = state
+            .as_ref()
+            .and_then(|s| open_dir(s.as_fd(), OsStr::new(root)))
+        else {
+            continue;
+        };
+        for repo in names(&root_fd).unwrap_or_default() {
+            let Some(repo_fd) = open_dir(root_fd.as_fd(), &repo) else {
+                continue;
             };
-            match gone {
-                Ok(()) => Some(Removed { path, bytes }),
-                Err(e) => {
-                    eprintln!("factory: prune: cannot remove {}: {e}", path.display());
-                    None
-                }
+            for entry in names(&repo_fd).unwrap_or_default() {
+                let shown = paths.state.join(root).join(&repo).join(&entry);
+                consider(repo_fd.as_fd(), &entry, shown);
             }
-        })
-        .collect()
-}
-
-/// Whether `path` is a folder itself, not a link to one: the only kind the prune looks into,
-/// so a link can't lead it into the wiki or anywhere else outside its folders.
-fn is_real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
-}
-
-/// The folders (not links to them) directly in the folder `dir`.
-fn real_dirs(dir: &Path) -> Vec<PathBuf> {
-    entries(dir)
-        .into_iter()
-        .filter(|path| is_real_dir(path))
-        .collect()
-}
-
-/// Everything directly in `dir`; nothing when it is a link, no folder, or can't be read.
-fn entries(dir: &Path) -> Vec<PathBuf> {
-    if !is_real_dir(dir) {
-        return Vec::new();
+        }
     }
-    fs::read_dir(dir).map_or_else(
-        |_| Vec::new(),
-        |read| read.filter_map(Result::ok).map(|e| e.path()).collect(),
+    let Some(worktrees) = open_path(&paths.worktrees, OFlags::NOFOLLOW) else {
+        removed.sort_by(|a, b| a.path.cmp(&b.path));
+        return removed;
+    };
+    for repo in names(&worktrees).unwrap_or_default() {
+        let Some(repo_fd) = open_dir(worktrees.as_fd(), &repo) else {
+            continue;
+        };
+        for entry in names(&repo_fd).unwrap_or_default() {
+            let is_log = entry.to_str().is_some_and(prune::is_loose_log);
+            let is_file = statat(repo_fd.as_fd(), &entry, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile);
+            if is_log && is_file {
+                let shown = paths.worktrees.join(&repo).join(&entry);
+                consider(repo_fd.as_fd(), &entry, shown);
+            }
+        }
+    }
+    removed.sort_by(|a, b| a.path.cmp(&b.path));
+    removed
+}
+
+/// The folders of working state in the state dir: agents' notes, review rounds, lead reports and
+/// the scratch folder agents send their push, wait and check logs to.
+const WORKING: [&str; 4] = ["notes", "reviews", "leads", "scratch"];
+
+/// When anything in an entry last changed, in ms since the epoch, and the bytes its files hold.
+struct Scan {
+    newest_ms: i64,
+    bytes: u64,
+}
+
+/// Opens the folder at `path`; with `OFlags::NOFOLLOW`, not when its last step is a link.
+fn open_path(path: &Path, flags: OFlags) -> Option<OwnedFd> {
+    let flags = flags | OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    openat(CWD, path, flags, Mode::empty()).ok()
+}
+
+/// Opens the folder `name` in the folder `at`; none when it is a link, no folder, or can't be
+/// opened.
+fn open_dir(at: BorrowedFd<'_>, name: &OsStr) -> Option<OwnedFd> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    openat(at, name, flags, Mode::empty()).ok()
+}
+
+/// The names in the folder `dir`, in order; none when it can't be read whole.
+fn names(dir: &OwnedFd) -> Option<Vec<OsString>> {
+    let mut read = Dir::read_from(dir).ok()?;
+    let mut names = Vec::new();
+    while let Some(entry) = read.read() {
+        let entry = entry.ok()?;
+        let name = entry.file_name().to_bytes();
+        if name != b"." && name != b".." {
+            names.push(OsStr::from_bytes(name).to_owned());
+        }
+    }
+    names.sort();
+    Some(names)
+}
+
+/// The age and size of `name` in the folder `at` and of everything under it, links not
+/// followed; none when any of it can't be read, so what can't be judged stays.
+fn scan(at: BorrowedFd<'_>, name: &OsStr) -> Option<Scan> {
+    let stat = statat(at, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    let own = Scan {
+        newest_ms: stat
+            .st_mtime
+            .saturating_mul(1000)
+            .saturating_add(i64::try_from(stat.st_mtime_nsec / 1_000_000).unwrap_or(0)),
+        bytes: u64::try_from(stat.st_size).unwrap_or(0),
+    };
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return Some(own);
+    }
+    let dir = open_dir(at, name)?;
+    names(&dir)?.iter().try_fold(
+        Scan {
+            newest_ms: own.newest_ms,
+            bytes: 0,
+        },
+        |sum, inner| {
+            let inner = scan(dir.as_fd(), inner)?;
+            Some(Scan {
+                newest_ms: sum.newest_ms.max(inner.newest_ms),
+                bytes: sum.bytes.saturating_add(inner.bytes),
+            })
+        },
     )
 }
 
-/// When anything at or under `path` last changed, in ms since the epoch, links not followed;
-/// none when any of it can't be read, so what can't be judged stays.
-fn newest(path: &Path) -> Option<i64> {
-    let meta = fs::symlink_metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
-    let own = modified
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
-    if !meta.is_dir() {
-        return Some(own);
+/// Removes `name` from the folder `at`, and everything under it, through handles only: a link
+/// in it goes as a link, and nothing it points to is touched.
+fn remove(at: BorrowedFd<'_>, name: &OsStr) -> io::Result<()> {
+    let stat = statat(at, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
+        return Ok(unlinkat(at, name, AtFlags::empty())?);
     }
-    let read = fs::read_dir(path).ok()?;
-    read.map(|entry| newest(&entry.ok()?.path()))
-        .try_fold(own, |at, inner| Some(at.max(inner?)))
-}
-
-/// The bytes the files at or under `path` hold, links not followed.
-fn size(path: &Path) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if !meta.is_dir() {
-        return meta.len();
+    let dir = open_dir(at, name)
+        .ok_or_else(|| io::Error::other("it is no folder any more, or can't be opened"))?;
+    let inner = names(&dir).ok_or_else(|| io::Error::other("it can't be read"))?;
+    for entry in inner {
+        remove(dir.as_fd(), &entry)?;
     }
-    entries(path).iter().map(|inner| size(inner)).sum()
+    Ok(unlinkat(at, name, AtFlags::REMOVEDIR)?)
 }
