@@ -73,8 +73,8 @@ impl Default for MachineConfig {
             wait_sec: 480.0,
             max_slots_per_owner: None,
             max_devices_per_owner: None,
-            stack_ram_mb: 2048,
-            host_floor_mb: 5120,
+            stack_ram_mb: 1024,
+            host_floor_mb: 2048,
             max_emulators: 2,
             emulator_image: String::new(),
             emulator_device: "pixel_6".to_owned(),
@@ -664,8 +664,15 @@ mod tests {
         assert_eq!(cfg.wait_sec, 30.0);
         assert_eq!(cfg.owner_names, vec!["pi".to_owned()]);
         assert_eq!(cfg.host_floor_mb, 0);
-        assert_eq!(cfg.stack_ram_mb, 2048);
+        assert_eq!(cfg.stack_ram_mb, 1024);
         assert_eq!(cfg.max_slots_per_owner, None);
+    }
+
+    #[test]
+    fn the_default_host_floor_and_stack_size_are_the_machine_configs() {
+        // The owner's machine config: `"hostFloorMB": 2048, "stackRamMB": 1024` (#226).
+        let cfg = MachineConfig::default();
+        assert_eq!((cfg.host_floor_mb, cfg.stack_ram_mb), (2048, 1024));
     }
 
     #[test]

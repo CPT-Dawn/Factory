@@ -223,10 +223,10 @@ pub struct PlanInput {
     pub idle_emulators: Vec<String>,
     /// Every devlab emulator: booting, idle or held.
     pub emulators_running: u32,
-    /// The emulators still booting: their RAM is not taken yet, but it will be.
-    pub emulators_booting: u32,
     pub max_emulators: u32,
-    /// The memory free for an emulator, after CI's headroom.
+    /// Room for one more claim ([`crate::lab::room::Room::free_mb`]): the memory available less
+    /// CI's booking, the stacks granted and not up, the leads just admitted and the emulators
+    /// still booting.
     pub mem_available_mb: i64,
     /// The CI headroom already taken from `mem_available_mb`, in MB, to explain a wait.
     pub ci_headroom_mb: i64,
@@ -319,7 +319,7 @@ pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
                 p.max_emulators
             ));
         }
-        let ram = i64::from(need + p.emulators_booting) * p.emulator_ram_mb;
+        let ram = i64::from(need).saturating_mul(p.emulator_ram_mb);
         if p.mem_available_mb - ram < p.host_floor_mb {
             return Err(format!(
                 "no free phone ({}) and too little memory for an emulator ({} MB free, need {}){}",
@@ -759,19 +759,19 @@ mod tests {
     }
 
     #[test]
-    fn the_memory_floor_counts_the_emulators_still_booting() {
-        let ask = |emulators_booting| PlanInput {
-            want: 1,
-            mem_available_mb: 12000,
-            emulators_running: emulators_booting,
+    fn the_emulators_to_boot_need_their_ram_above_the_floor_of_room() {
+        // Room already counts the emulators still booting (#226): only the new ones are asked.
+        let ask = |want, mem_available_mb| PlanInput {
+            want,
+            mem_available_mb,
+            emulators_running: 2,
             max_emulators: 4,
-            emulators_booting,
             ..base()
         };
-        assert_eq!(plan_devices(&ask(0)).map(|p| p.boot), Ok(1));
+        assert_eq!(plan_devices(&ask(2, 11_264)).map(|p| p.boot), Ok(2));
         assert_eq!(
-            plan_devices(&ask(2)),
-            Err("no free phone (0 phone(s) busy) and too little memory for an emulator (12000 MB free, need 14336)".into())
+            plan_devices(&ask(2, 11_263)),
+            Err("no free phone (0 phone(s) busy) and too little memory for an emulator (11263 MB free, need 11264)".into())
         );
     }
 

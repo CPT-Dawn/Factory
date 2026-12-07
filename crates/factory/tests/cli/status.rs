@@ -123,6 +123,7 @@ fn json_gives_every_field_of_every_section() {
         [
             "leases",
             "mem_after_ci_mb",
+            "needs",
             "queue",
             "reservations",
             "room",
@@ -135,14 +136,18 @@ fn json_gives_every_field_of_every_section() {
         [
             "available_mb",
             "ci_headroom_mb",
+            "emulators",
+            "emulators_mb",
             "free_mb",
-            "kvm_floor_mb",
-            "kvm_jobs",
             "leads",
             "leads_mb",
             "stacks",
             "stacks_mb"
         ]
+    );
+    assert_eq!(
+        keys(&shown["lab"]["needs"]),
+        ["defaults", "floor_mb", "needs"]
     );
     assert_eq!(keys(&shown["leads"]), ["error", "leads", "monitor"]);
     assert!(
@@ -453,10 +458,6 @@ fn the_room_for_a_lead_sets_aside_each_stack_granted_or_queued_that_does_not_run
     let admitted = sandbox.factory(&["wait", "room", "demo", "--timeout", "1s"]);
     assert_eq!(admitted.code, 0, "{admitted:?}");
     sandbox.mem_available_mb(64 * 1024);
-    assert_eq!(
-        (&room["kvm_jobs"], &room["kvm_floor_mb"]),
-        (&json!(0), &json!(0))
-    );
     let out = status(&sandbox);
     assert!(
         out.stdout_lines()
@@ -803,9 +804,9 @@ fn room_when(sandbox: &Sandbox, done: impl Fn(&Value) -> bool) -> Value {
         part("free_mb"),
         part("available_mb")
             - part("ci_headroom_mb")
-            - part("kvm_floor_mb")
             - part("stacks_mb")
-            - part("leads_mb"),
+            - part("leads_mb")
+            - part("emulators_mb"),
         "{room}"
     );
     room

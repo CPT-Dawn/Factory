@@ -398,7 +398,7 @@ fn status(sandbox: &Sandbox, dir: &Path) -> String {
 
 /// Starts `devlab acquire --emulator` for the test's owner, and waits until status shows its
 /// emulator booting.
-fn boot_in_background(sandbox: &Sandbox, dir: &Path, ask: &str) -> std::process::Child {
+pub(crate) fn boot_in_background(sandbox: &Sandbox, dir: &Path, ask: &str) -> std::process::Child {
     let mut cmd = devlab(sandbox, dir, &["acquire", ask]);
     cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
     let child = spawn(cmd);

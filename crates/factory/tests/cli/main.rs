@@ -64,6 +64,9 @@ mod lab_reclaim;
 mod lab_reserved;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
+mod lab_room;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
 mod lab_usb;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]

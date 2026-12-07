@@ -52,9 +52,6 @@
 //! repos = ["owner/name"]   # on github.com, left unwatched; the rest are read once when found, then
 //!                          # every 60s while something needs watching
 //! expected = 7             # self-hosted runners the owner runs across the watched repos
-//! kvm_floor_mb = 9728      # host MB a kvm runner needs free to take a job (default 9728; 0 keeps
-//!                          # none): while a job asking for the `kvm` label waits or runs, a lead
-//!                          # may not count on it
 //!
 //! [monitor]
 //! ask = 300000             # context at which an idle lead is asked to stop, then compacted
@@ -415,22 +412,10 @@ struct CiSection {
     #[serde(default)]
     repos: Vec<String>,
     expected: Option<u32>,
-    kvm_floor_mb: Option<i64>,
-}
-
-/// The host memory, in MB, the owner's kvm runners need free before they take a job
-/// (`[ci] kvm_floor_mb`): the room for a lead keeps it while a kvm job waits or runs (#166).
-/// None without the file or the key, which keeps the kvm runners' default
-/// ([`factory_core::lab::room::Room::with_kvm`]); 0 keeps none.
-pub fn kvm_floor_mb(paths: &Paths) -> Result<Option<i64>, Failure> {
-    let (path, file) = load_config(paths)?;
-    match file.ci.kvm_floor_mb {
-        Some(mb) if mb < 0 => Err(Failure::precondition(format!(
-            "{}: ci.kvm_floor_mb: {mb} is below 0; fix the config",
-            path.display()
-        ))),
-        mb => Ok(mb),
-    }
+    /// The kvm runners' host floor, which room no longer keeps (#226): a kvm job counts once, in
+    /// the CI booking. Still read, and ignored, so a config that names it keeps working.
+    #[serde(default, rename = "kvm_floor_mb")]
+    _kvm_floor_mb: Option<serde::de::IgnoredAny>,
 }
 
 /// The repos whose CI the daemon watches, and the runners the owner expects across them.
