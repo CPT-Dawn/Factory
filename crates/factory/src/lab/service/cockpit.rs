@@ -46,11 +46,12 @@ impl Lab {
         };
         let stacks_seen = lock_ignoring_poison(&self.stacks).clone();
         let hidden = self.hidden_phones(shown.as_deref().unwrap_or_default());
-        let (mut lab, claims) = self.read(|c| {
+        let peaks = self.needs.peaks();
+        self.read(|c| {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let claims = super::room::claims(&leases, &held, &waiters, &store::emulators(c)?);
+            let room = super::room::granted(c, memory, &cfg, &stacks_seen, &peaks)?;
             let rows = readiness::all(c)?;
             // The phones adb shows, each with its last probe; the probed ones while no list
             // has come yet. A reserved device is no phone of the lab's, though a list or probe
@@ -105,7 +106,7 @@ impl Lab {
                 // A request's `created` is in seconds since the epoch.
                 oldest_wait: waiters.iter().map(|w| w.created).min().map(|s| s * 1000),
                 mem_available_mb: memory.available_mb,
-                room: None,
+                room: Some(room),
                 stacks_mb: lock_ignoring_poison(&self.stacks_mb)
                     .map(|mb| i64::try_from(mb).unwrap_or(i64::MAX)),
                 docker: *lock_ignoring_poison(&self.docker),
@@ -113,10 +114,8 @@ impl Lab {
                 usb_unread_since: self.usb_unread_since(),
                 error: None,
             };
-            Ok((lab, claims))
-        })?;
-        lab.room = Some(claims.room(memory, &cfg, &stacks_seen, &self.needs.peaks()));
-        Ok(lab)
+            Ok(lab)
+        })
     }
 
     /// Starts the stack sweep: whether each slot's stack runs, kept for the cockpit feed, looked at again

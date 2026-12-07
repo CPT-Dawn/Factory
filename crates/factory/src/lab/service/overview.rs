@@ -35,11 +35,12 @@ impl Lab {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
         let seen = super::lock_ignoring_poison(&self.stacks).clone();
-        let (mut lab, claims) = self.write(|c, _| {
+        let peaks = self.needs.peaks();
+        self.write(|c, _| {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let claims = super::room::claims(&leases, &held, &waiters, &store::emulators(c)?);
+            let room = super::room::granted(c, memory, &cfg, &seen, &peaks)?;
             let slots = store::slots(c)?
                 .into_iter()
                 .map(|row| status::Slot {
@@ -102,18 +103,14 @@ impl Lab {
                 reservations,
                 queue,
                 mem_after_ci_mb: Some(memory.free_mb()),
-                room: None,
-                needs: None,
+                room: Some(room),
+                needs: Some(LearnedNeeds {
+                    measuring: self.needs.measuring(),
+                    ..peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)
+                }),
                 stacks_checking: self.stacks_checking(),
             };
-            Ok((lab, claims))
-        })?;
-        let peaks = self.needs.peaks();
-        lab.room = Some(claims.room(memory, &cfg, &seen, &peaks));
-        lab.needs = Some(LearnedNeeds {
-            measuring: self.needs.measuring(),
-            ..peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)
-        });
-        Ok(lab)
+            Ok(lab)
+        })
     }
 }

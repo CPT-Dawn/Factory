@@ -1,5 +1,8 @@
 //! The checkout itself: what an agent leaves at the repo root stays out of git.
 
+// A test that cannot read the checkout has nothing to say but its panic.
+#![allow(clippy::expect_used)]
+
 use std::path::Path;
 use std::process::Command;
 
@@ -28,9 +31,16 @@ fn a_wait_log_left_at_the_repo_root_is_neither_tracked_nor_seen_by_git() {
     }
     let tracked = git(&["ls-files", "--", "*.wait"]);
     assert!(tracked.status.success(), "{tracked:?}");
-    assert_eq!(String::from_utf8_lossy(&tracked.stdout), "", "wait logs tracked");
+    assert_eq!(
+        String::from_utf8_lossy(&tracked.stdout),
+        "",
+        "wait logs tracked"
+    );
     for name in [".git-ci.wait", "t12-r1.wait"] {
         let ignored = git(&["check-ignore", "--no-index", "-q", name]);
-        assert!(ignored.status.success(), "{name} is not ignored: {ignored:?}");
+        assert!(
+            ignored.status.success(),
+            "{name} is not ignored: {ignored:?}"
+        );
     }
 }
