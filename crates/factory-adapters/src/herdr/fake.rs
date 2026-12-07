@@ -347,6 +347,10 @@ impl HerdrApi for FakeHerdr {
         self.call("agent.send_keys").map(drop)
     }
 
+    async fn run_in_pane(&self, _pane_id: &str, _line: &str) -> Result<(), HerdrError> {
+        self.call("pane.send_input").map(drop)
+    }
+
     async fn wait_agent(
         &self,
         _name: &str,

@@ -267,12 +267,14 @@ impl Store {
         repo: &str,
         report: &str,
         checkout: Option<&str>,
+        scope: Option<&str>,
     ) -> rusqlite::Result<()> {
         self.db.execute(
-            "INSERT INTO lead (name, repo, report, ended, checkout) VALUES (?1, ?2, ?3, 0, ?4)
+            "INSERT INTO lead (name, repo, report, ended, checkout, scope)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)
              ON CONFLICT (name) DO UPDATE
-             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL",
-            params![name, repo, report, checkout],
+             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL, scope = ?5",
+            params![name, repo, report, checkout, scope],
         )?;
         Ok(())
     }
@@ -343,7 +345,8 @@ impl Store {
     /// The leads spawned whose end is not in the ledger yet.
     pub fn leads_running(&self) -> rusqlite::Result<Vec<LeadRow>> {
         let mut rows = self.db.prepare(
-            "SELECT name, repo, report, checkout, closing FROM lead WHERE ended = 0 ORDER BY name",
+            "SELECT name, repo, report, checkout, closing, scope FROM lead WHERE ended = 0
+             ORDER BY name",
         )?;
         rows.query_map([], |row| {
             Ok(LeadRow {
@@ -352,6 +355,7 @@ impl Store {
                 report: row.get(2)?,
                 checkout: row.get(3)?,
                 closing: row.get(4)?,
+                scope: row.get(5)?,
             })
         })?
         .collect()
@@ -970,6 +974,7 @@ fn add_column(db: &Connection, table: &str, column: &str, decl: &str) -> rusqlit
 /// - `ci_job.labels`: a job kept without them asks for no label until the next read of it (#166).
 /// - `lead.checkout`, which a lead spawned before then lacks and is never closed for, and
 ///   `lead.closing`, which nothing was being closed before.
+/// - `lead.scope`: a lead spawned before then ran in no scope, and ends with no peak (#224).
 /// - `monitor.chief` and `monitor.chief_session`: no chief of staff watched until a
 ///   `monitor start` names one.
 /// - `review_queue.told`: a review queued before then was never told its place's id, so it
@@ -986,6 +991,7 @@ fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
         ("ci_job", "labels", "TEXT"),
         ("lead", "checkout", "TEXT"),
         ("lead", "closing", "TEXT"),
+        ("lead", "scope", "TEXT"),
         ("monitor", "chief", "TEXT"),
         ("monitor", "chief_session", "TEXT"),
         ("review_queue", "told", "INTEGER NOT NULL DEFAULT 0"),
@@ -1005,6 +1011,8 @@ pub struct LeadRow {
     /// The parts of it a daemon was about to have removed, as a `lead-end` lists parts; none
     /// before any.
     pub closing: Option<String>,
+    /// The systemd scope it runs in; none for one that runs in none.
+    pub scope: Option<String>,
 }
 
 /// An ended lead whose branch is not settled yet, as the database keeps it.

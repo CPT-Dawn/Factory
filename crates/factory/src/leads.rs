@@ -48,6 +48,8 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::buildinfo;
+use crate::cgroup;
+use crate::clock;
 use crate::close::{self, Checkout};
 use crate::config;
 use crate::ledger::{Ledger, Standing};
@@ -186,6 +188,8 @@ struct Inherited {
     checkout: Option<Checkout>,
     /// The parts of it an earlier daemon set out to remove.
     closing: Closed,
+    /// The systemd scope it runs in; none for one that runs in none.
+    scope: Option<String>,
 }
 
 impl Inherited {
@@ -213,6 +217,8 @@ impl Inherited {
             checkout: self.checkout.clone(),
             closing: self.closing,
             ended: close::Ended::default(),
+            scope: self.scope.clone(),
+            peak_mb: None,
         }
     }
 }
@@ -229,6 +235,10 @@ struct Unfinished {
     closing: Closed,
     /// What came of closing it, for its end to say.
     ended: close::Ended,
+    /// The systemd scope it runs in (#224); none for one that runs in none.
+    scope: Option<String>,
+    /// The most memory its scope held, in MB, read as it ended: before closing it ends the scope.
+    peak_mb: Option<u64>,
 }
 
 struct Lead {
@@ -291,6 +301,7 @@ impl<H: HerdrApi> Leads<H> {
             report,
             checkout,
             closing,
+            scope,
         } in running
         {
             let lead = Inherited {
@@ -299,6 +310,7 @@ impl<H: HerdrApi> Leads<H> {
                 // One that can't be read is a lead that is never closed.
                 checkout: checkout.and_then(|kept| serde_json::from_str(&kept).ok()),
                 closing: closing.map_or_else(Closed::default, |kept| Closed::parse(&kept)),
+                scope,
             };
             match lead.standing(&ledger, &name) {
                 Ok(Ok(owed)) => {
@@ -586,6 +598,7 @@ impl<H: HerdrApi> Leads<H> {
             .and_then(|commit| commit.ok().flatten())
         };
         let mut setup = None;
+        let mut scope = None;
         let started = match spawn::open(&self.herdr, &plan).await {
             Err(failed) => Err(failed),
             Ok(made) => {
@@ -612,6 +625,18 @@ impl<H: HerdrApi> Leads<H> {
                     }
                     None => plan,
                 };
+                let stamp = u64::try_from(clock::lab_now_ms()).unwrap_or_default();
+                let unit = lead::scope_unit(&params.repo_name, slug, stamp);
+                if spawn::scope(
+                    &self.herdr,
+                    &made.pane_id,
+                    &unit,
+                    &cgroup::lead_scope(&unit),
+                )
+                .await
+                {
+                    scope = Some(unit);
+                }
                 spawn::launch(&self.herdr, &plan, made).await
             }
         };
@@ -642,6 +667,7 @@ impl<H: HerdrApi> Leads<H> {
             ("effort", params.effort.as_str()),
             ("attended", &params.attended.to_string()),
             ("setup", setup_outcome),
+            ("scope", scope.as_deref().unwrap_or_default()),
             ("build", buildinfo::BUILD),
         ]
         .map(|(key, value)| format!("{key}={value}"));
@@ -675,7 +701,13 @@ impl<H: HerdrApi> Leads<H> {
         let run = self
             .ledger
             .append_start(&params.repo_name, slug, &event, || {
-                self.keep(&name, &params.repo_name, &report, checkout.as_ref());
+                self.keep(
+                    &name,
+                    &params.repo_name,
+                    &report,
+                    checkout.as_ref(),
+                    scope.as_deref(),
+                );
             })
             .map_err(unwritten)?;
         {
@@ -695,6 +727,8 @@ impl<H: HerdrApi> Leads<H> {
                 checkout,
                 closing: Closed::default(),
                 ended: close::Ended::default(),
+                scope,
+                peak_mb: None,
             },
         );
         self.bump();
@@ -849,11 +883,22 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Keeps `name` in the database as running, so a restarted daemon still owes its end.
-    fn keep(&self, name: &str, repo: &str, report: &Path, checkout: Option<&Checkout>) {
+    fn keep(
+        &self,
+        name: &str,
+        repo: &str,
+        report: &Path,
+        checkout: Option<&Checkout>,
+        scope: Option<&str>,
+    ) {
         let checkout = checkout.and_then(|checkout| serde_json::to_string(checkout).ok());
-        let kept =
-            self.store()
-                .lead_started(name, repo, &report.to_string_lossy(), checkout.as_deref());
+        let kept = self.store().lead_started(
+            name,
+            repo,
+            &report.to_string_lossy(),
+            checkout.as_deref(),
+            scope,
+        );
         if let Err(e) = kept {
             eprintln!(
                 "factory: cannot keep {name} in the database: {e}; its end is lost on a restart"
@@ -1068,6 +1113,10 @@ impl<H: HerdrApi> Leads<H> {
                 .collect()
         };
         for (name, mut lead, how) in done {
+            // Read now: closing it ends its scope, and its cgroup with the peak goes.
+            lead.peak_mb = lead
+                .peak_mb
+                .or_else(|| lead.scope.as_deref().and_then(cgroup::lead_peak_mb));
             // One an earlier daemon had begun to close is asked after however it ends.
             let to_close = how == "finished" || lead.closing != Closed::default();
             match lead.checkout.take() {
@@ -1156,6 +1205,7 @@ impl<H: HerdrApi> Leads<H> {
         if !lead.ended.tickets.is_empty() {
             pairs.push(format!("tickets={}", lead.ended.tickets.join(",")));
         }
+        pairs.extend(lead.peak_mb.map(|peak| format!("peak_mb={peak}")));
         // A lead-end the ledger already holds, whoever logged it, is not written again. The row
         // is marked under the ledger's lock: a respawn keeps its own row under it too.
         let mark = |standing: Standing| mark_ended(&self.store(), &name, &lead.repo, &standing);

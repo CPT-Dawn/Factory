@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use factory_adapters::herdr::{HerdrApi, HerdrError, NewWorktree};
 use factory_core::lead::{
-    BUSY_PAUSE, BUSY_PAUSE_MAX, KEY_PAUSE, PROMPT_TIMEOUT, START_TIMEOUT, SUBMIT_TIMEOUT, TRIES,
-    TRUST_TIMEOUT,
+    self, BUSY_PAUSE, BUSY_PAUSE_MAX, KEY_PAUSE, PROMPT_TIMEOUT, SCOPE_TIMEOUT, START_TIMEOUT,
+    SUBMIT_TIMEOUT, TRIES, TRUST_TIMEOUT,
 };
 use tokio::time::sleep;
 
@@ -97,6 +97,38 @@ pub async fn open<H: HerdrApi>(herdr: &H, plan: &Plan<'_>) -> Result<NewWorktree
             0,
         )
     })
+}
+
+/// How often the scope's cgroup is looked for while the pane's shell moves into it.
+const SCOPE_LOOK: Duration = Duration::from_millis(50);
+
+/// Puts the shell of the fresh pane `pane` in the systemd scope `unit`, whose cgroup is
+/// `cgroup`, before anything is started in it: the shell replaces itself with one in the scope
+/// (see [`lead::scope_command`]), and the scope is waited for, so herdr types Claude's command
+/// into the shell in the scope. Whether the scope came up within [`SCOPE_TIMEOUT`]; a lead whose
+/// scope did not starts all the same, unmeasured.
+pub async fn scope<H: HerdrApi>(herdr: &H, pane: &str, unit: &str, cgroup: &Path) -> bool {
+    if let Err(e) = herdr.run_in_pane(pane, &lead::scope_command(unit)).await {
+        eprintln!(
+            "factory: herdr would not put pane {pane} in {unit} ({}); its lead runs unmeasured",
+            said(&e)
+        );
+        return false;
+    }
+    let began = Instant::now();
+    loop {
+        if cgroup.is_dir() {
+            return true;
+        }
+        if began.elapsed() >= SCOPE_TIMEOUT {
+            eprintln!(
+                "factory: {unit} did not come up within {}s; its lead runs unmeasured",
+                SCOPE_TIMEOUT.as_secs()
+            );
+            return false;
+        }
+        sleep(SCOPE_LOOK).await;
+    }
 }
 
 /// Starts Claude in the workspace [`open`] made and gets the prompt submitted.

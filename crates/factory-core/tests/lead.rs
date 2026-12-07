@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use factory_core::exit::Exit;
 use factory_core::lead::{
-    AgentStatus, LeadFacts, LeadState, branch, claude_args, lead_name, prompt, setup_command,
-    setup_note, slug, spawn_longest, spec_ref,
+    AgentStatus, LEADS_SLICE, LeadFacts, LeadState, branch, claude_args, lead_name, peak_mb,
+    prompt, scope_command, scope_unit, setup_command, setup_note, slug, spawn_longest, spec_ref,
 };
 use factory_core::wait::{Wait, WaitOn, Waits};
 
@@ -219,9 +219,10 @@ fn claude_gets_no_settings_when_no_plugin_is_disabled() {
 /// answer on each of the 18 calls.
 #[test]
 fn a_spawns_longest_run_is_every_herdr_call_at_its_limit() {
+    // 20 s of it put the pane's shell in the lead's scope: herdr's call, then the wait for it.
     assert_eq!(
         spawn_longest(Duration::from_secs(2)),
-        Duration::from_millis(1_340_300)
+        Duration::from_millis(1_360_300)
     );
 }
 
@@ -285,4 +286,40 @@ fn a_failed_setups_note_names_its_command_and_log() {
     assert!(note.contains("`bun install --frozen-lockfile`"), "{note}");
     assert!(note.contains("/state/cart.setup.log"), "{note}");
     assert!(!note.contains('\n'), "one line: {note}");
+}
+
+#[test]
+fn a_leads_scope_is_named_for_its_repo_slug_and_spawn() {
+    assert_eq!(
+        scope_unit("Factory", "cart", 1_765_000_000_123),
+        "factory-lead-Factory-cart-1765000000123.scope"
+    );
+}
+
+#[test]
+fn a_repo_name_a_unit_name_cannot_hold_is_kept_to_the_characters_it_can() {
+    assert_eq!(
+        scope_unit("my repo/ü", "cart", 7),
+        "factory-lead-my_repo__-cart-7.scope"
+    );
+}
+
+#[test]
+fn a_fresh_pane_execs_its_shell_into_the_leads_scope_under_the_leads_slice() {
+    assert_eq!(
+        scope_command("factory-lead-Factory-cart-7.scope"),
+        " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet --collect \
+         --slice=factory-leads.slice --unit=factory-lead-Factory-cart-7.scope -- \"$SHELL\""
+    );
+    assert_eq!(LEADS_SLICE, "factory-leads.slice");
+}
+
+#[test]
+fn a_memory_peak_reads_in_whole_mb_rounded_up() {
+    assert_eq!(peak_mb("1073741824\n"), Some(1024));
+    assert_eq!(peak_mb("1073741825\n"), Some(1025));
+    assert_eq!(peak_mb("1"), Some(1));
+    assert_eq!(peak_mb("0"), Some(0));
+    assert_eq!(peak_mb(""), None);
+    assert_eq!(peak_mb("max"), None);
 }

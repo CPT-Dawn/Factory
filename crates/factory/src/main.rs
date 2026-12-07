@@ -3,6 +3,7 @@
 mod agy;
 mod bar;
 mod buildinfo;
+mod cgroup;
 mod ci;
 mod claude;
 mod cli;

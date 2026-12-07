@@ -1,0 +1,161 @@
+//! Each lead in a systemd scope of its own under `factory-leads.slice` (#224): the scope made
+//! by systemd-run's stand-in under the sandbox's cgroup root, and the peak read from there.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+use crate::support::Sandbox;
+use crate::support::herdr::FakeHerdr;
+use crate::support::world::poll_until;
+
+/// The cgroup of the scope `unit` under the leads' slice, in the sandbox's cgroup root.
+fn scope_dir(sandbox: &Sandbox, unit: &str) -> PathBuf {
+    let uid = rustix::process::getuid().as_raw();
+    sandbox.path(format!(
+        "cgroup/user.slice/user-{uid}.slice/user@{uid}.service/factory.slice/factory-leads.slice/{unit}"
+    ))
+}
+
+/// The scope the lead-start of `slug` names.
+fn scope_of(sandbox: &Sandbox, slug: &str) -> String {
+    let starts = sandbox.events("lead-start");
+    let start = starts
+        .iter()
+        .find(|start| start["slug"] == slug)
+        .unwrap_or_else(|| panic!("no lead-start for {slug} in {starts:?}"));
+    start["scope"].as_str().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn a_spawned_lead_runs_in_a_scope_of_its_own_under_the_leads_slice() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let unit = scope_of(&sandbox, "cart");
+    let stamp = unit
+        .strip_prefix("factory-lead-repo-cart-")
+        .and_then(|rest| rest.strip_suffix(".scope"))
+        .unwrap_or_else(|| panic!("scope {unit:?}"));
+    assert!(stamp.bytes().all(|b| b.is_ascii_digit()), "{unit}");
+    // The pane's shell gave itself to systemd-run before Claude was started in it, so all the
+    // lead starts is in the scope.
+    let calls = sandbox.calls("systemd-run");
+    assert_eq!(
+        calls,
+        [vec![
+            "--user".to_owned(),
+            "--scope".to_owned(),
+            "--quiet".to_owned(),
+            "--collect".to_owned(),
+            "--slice=factory-leads.slice".to_owned(),
+            format!("--unit={unit}"),
+            "--".to_owned(),
+            "true".to_owned(),
+        ]]
+    );
+    let typed = herdr.requests("pane.send_input");
+    assert_eq!(typed.len(), 1, "{typed:?}");
+    assert_eq!(typed[0]["pane_id"], "w1:p1");
+    let methods = herdr.methods();
+    let typed_at = methods.iter().position(|m| m == "pane.send_input");
+    let started_at = methods.iter().position(|m| m == "agent.start");
+    assert!(typed_at < started_at, "{methods:?}");
+    assert!(scope_dir(&sandbox, &unit).is_dir());
+}
+
+/// The `lead-end` of `slug`, once it lands.
+fn end_of(sandbox: &Sandbox, slug: &str) -> Value {
+    assert!(
+        poll_until(|| sandbox
+            .events("lead-end")
+            .iter()
+            .any(|end| end["slug"] == slug)),
+        "no lead-end for {slug} in {:?}",
+        sandbox.ledger_lines()
+    );
+    let ends = sandbox.events("lead-end");
+    assert_eq!(ends.len(), 1, "{ends:?}");
+    ends[0].clone()
+}
+
+#[test]
+fn a_lead_that_finishes_records_its_peak_memory_with_its_repo() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    herdr.await_watch("w1:p1");
+    // 3 GB and one byte, as the kernel keeps it for the scope.
+    let unit = scope_of(&sandbox, "cart");
+    fs::write(
+        scope_dir(&sandbox, &unit).join("memory.peak"),
+        "3221225473\n",
+    )
+    .expect("write memory.peak");
+
+    fs::write(sandbox.path("state/factory/leads/repo/cart.md"), "done\n")
+        .expect("write the report");
+    herdr.status("w1:p1", "idle");
+
+    let end = end_of(&sandbox, "cart");
+    assert_eq!(end["outcome"], "finished", "{end}");
+    assert_eq!(end["repo"], "repo", "{end}");
+    assert_eq!(end["peak_mb"], 3073, "{end}");
+}
+
+#[test]
+fn a_lead_whose_scope_is_gone_when_it_ends_records_no_peak() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    herdr.await_watch("w1:p1");
+    // Its pane closed: every process in the scope ended, and systemd removed its cgroup.
+    let unit = scope_of(&sandbox, "cart");
+    fs::remove_dir(scope_dir(&sandbox, &unit)).expect("remove the scope's cgroup");
+
+    herdr.close("w1:p1");
+
+    let end = end_of(&sandbox, "cart");
+    assert_eq!(end["outcome"], "dead", "{end}");
+    assert!(end.get("peak_mb").is_none(), "{end}");
+}
+
+#[test]
+fn a_restarted_daemon_still_reads_the_peak_of_a_lead_the_last_one_spawned() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    herdr.await_watch("w1:p1");
+    let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).expect("the daemon's pid");
+    let killed = sandbox
+        .command("kill", &["-9", pid.trim()])
+        .output()
+        .expect("run kill");
+    assert!(killed.status.success(), "{killed:?}");
+    let gone = PathBuf::from(format!("/proc/{}", pid.trim()));
+    assert!(poll_until(|| !gone.exists()), "the daemon never died");
+    let unit = scope_of(&sandbox, "cart");
+    fs::write(scope_dir(&sandbox, &unit).join("memory.peak"), "1048576\n")
+        .expect("write memory.peak");
+    fs::write(sandbox.path("state/factory/leads/repo/cart.md"), "done\n")
+        .expect("write the report");
+    herdr.status("w1:p1", "idle");
+
+    // The next command starts a new daemon, which settles what the old one left.
+    let listed = sandbox.factory(&["lead", "list"]);
+    assert_eq!(listed.code, 0, "{listed:?}");
+
+    let end = end_of(&sandbox, "cart");
+    assert_eq!(end["peak_mb"], 1, "{end}");
+}

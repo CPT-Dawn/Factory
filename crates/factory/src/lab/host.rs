@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
 
 use factory_core::lab::memory::{Memory, ci_headroom_mb, slice_path};
 use factory_core::process::{self, Read, Stat};
@@ -138,8 +137,7 @@ fn ci_headroom(ci_slice: &str) -> Option<i64> {
     if ci_slice.is_empty() {
         return None;
     }
-    let uid = rustix::process::getuid().as_raw();
-    let manager = cgroup_root().join(format!("user.slice/user-{uid}.slice/user@{uid}.service"));
+    let manager = crate::cgroup::manager();
     [slice_path(ci_slice), ci_slice.to_owned()]
         .iter()
         .find_map(|path| {
@@ -150,12 +148,6 @@ fn ci_headroom(ci_slice: &str) -> Option<i64> {
                 read("memory.current").as_deref(),
             )
         })
-}
-
-/// The cgroup v2 tree: `/sys/fs/cgroup`, or `DEVLAB_CGROUP_ROOT` (where tests keep fake files).
-fn cgroup_root() -> PathBuf {
-    std::env::var_os("DEVLAB_CGROUP_ROOT")
-        .map_or_else(|| PathBuf::from("/sys/fs/cgroup"), PathBuf::from)
 }
 
 /// TCP ports something listens on, IPv4 and IPv6.
