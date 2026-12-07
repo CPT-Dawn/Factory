@@ -97,6 +97,9 @@ mod wait_review;
 mod stats;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
+mod stats_report;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
 mod status;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
