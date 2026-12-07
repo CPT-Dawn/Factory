@@ -441,12 +441,14 @@ impl Agy {
             .ok()
             .and_then(|modified| SystemTime::now().duration_since(modified).ok())
             .is_some_and(|age| age < AGY_USAGE_FRESH);
-        if fresh
-            && !ask
-            && let Ok(usage) = fs::read_to_string(&self.usage_cache)
-        {
-            // A cache an earlier build wrote may hold the other groups too.
-            return Ok((quota::agy_gemini_only(&usage), true));
+        if let Ok(usage) = fs::read_to_string(&self.usage_cache) {
+            if quota::agy_gemini_only(&usage) != usage {
+                // An earlier build cached agy's whole answer, another vendor's groups with it
+                // (ADR 0007): it goes unused, and the query below replaces it.
+                let _ = fs::remove_file(&self.usage_cache);
+            } else if fresh && !ask {
+                return Ok((usage, true));
+            }
         }
         let usage = agy_usage_query(self.auth)
             .map_err(|why| ReviewerError::NoUsage(format!("its usage query {why}")))?;
@@ -460,17 +462,16 @@ impl Agy {
         Ok((usage, false))
     }
 
-    /// Whether the quota of its model's group has some left, by its usage query, and more
-    /// than the reserve this review must leave.
+    /// Whether agy's one quota group, the one the bar shows, has some left by its usage query,
+    /// whichever model this review runs, and more than the reserve this review must leave.
     fn quota_left(&self) -> Result<(), ReviewerError> {
-        let model = self.quota_model();
         let (mut usage, cached) = self.usage(false)?;
-        let mut group = quota::agy_group(&usage, &model);
+        let mut group = quota::agy_group(&usage);
         let mut said = quota::agy_usage(&usage, &group, self.hold_at);
         // A cached answer may name an empty bucket whose reset has come since: ask again.
         if cached && matches!(said, quota::AgyUsage::Empty { until } if until <= now()) {
             usage = self.usage(true)?.0;
-            group = quota::agy_group(&usage, &model);
+            group = quota::agy_group(&usage);
             said = quota::agy_usage(&usage, &group, self.hold_at);
         }
         if let Some(reserve) = self.reserve

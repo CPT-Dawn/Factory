@@ -73,7 +73,7 @@
 //! model = "gemini-4-neon"  # default: the model chosen with agy's /model (the label kept
 //!                          # under "model" in ~/.gemini/antigravity-cli/settings.json),
 //!                          # else agy's default, Gemini 4 Neon; either way its quota is
-//!                          # that model's group in agy's /usage
+//!                          # agy's one Gemini group in its /usage
 //! auth = "subscription"    # agy only: its "subscription" login, or an "api-key" in
 //!                          # GEMINI_API_KEY (default: subscription)
 //! reserve = 0.2            # agy only: below this share of its group's 5-hour bucket, only

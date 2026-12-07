@@ -397,60 +397,37 @@ fn agys_usage_that_names_no_buckets_for_the_group_is_unreadable() {
 }
 
 #[test]
-fn an_agy_model_draws_on_the_group_whose_model_list_names_it() {
-    let cases = [
-        ("gemini-4-neon", "Gemini Models"),
-        ("gemini-4-neon-high", "Gemini Models"),
-        ("gemini-4-argon-high", "Gemini Models"),
-        ("gemini-4-argon-low", "Gemini Models"),
-        ("gemini-4-carbon-medium", "Gemini Models"),
-        ("gemini-4-hydrogen-high", "Gemini Models"),
-        ("gemini-3.8-flash-low", "Gemini Models"),
-        // Labels, as agy's `/model` saves them in its settings.
-        ("Gemini 4 Neon (High)", "Gemini Models"),
-        ("Gemini 4 Argon (Low)", "Gemini Models"),
-    ];
-    for (model, group) in cases {
-        assert_eq!(quota::agy_group(AGY_USAGE, model), group, "{model}");
-    }
-}
-
-#[test]
-fn in_the_old_answer_argon_draws_on_the_group_named_for_it() {
-    let cases = [
-        ("gemini-4-argon-high", "Gemini 4 Argon"),
-        ("Gemini 4 Argon (Low)", "Gemini 4 Argon"),
-        ("gemini-4-neon-high", "Gemini Models"),
-        ("gemini-3.8-flash-high", "Gemini Models"),
-    ];
-    for (model, group) in cases {
-        assert_eq!(quota::agy_group(AGY_USAGE_OLD, model), group, "{model}");
-    }
-}
-
-#[test]
-fn an_answer_that_lists_no_models_leaves_the_group_to_the_static_map() {
+fn agy_has_one_quota_group_and_it_is_the_one_shown() {
     let unlisted = r#"{"command": {"data": {"groups": [
-        {"name": "Gemini Models", "buckets": []},
-        {"name": "Claude and GPT models", "buckets": []}]}}}"#;
+        {"name": "Claude and GPT models", "buckets": []},
+        {"name": "Gemini Models", "buckets": []}]}}}"#;
+    let argon_alone = r#"{"command": {"data": {"groups": [
+        {"name": "Claude and GPT models", "buckets": []},
+        {"name": "Gemini 4 Argon", "buckets": []},
+        {"name": "Gemini 4 Neon", "buckets": []}]}}}"#;
     let cases = [
-        ("gemini-4-neon-high", "Gemini Models"),
-        ("gemini-4-argon-high", "Gemini Models"),
-        ("Gemini 4 Argon (High)", "Gemini Models"),
+        (AGY_USAGE, "Gemini Models"),
+        // The older answer listed Argon's quota apart: it is still `Gemini Models` that counts.
+        (AGY_USAGE_OLD, "Gemini Models"),
+        (unlisted, "Gemini Models"),
+        (argon_alone, "Gemini 4 Argon"),
+        ("not json", "Gemini Models"),
+        ("{}", "Gemini Models"),
     ];
-    for usage in [unlisted, "not json", "{}"] {
-        for (model, group) in cases {
-            assert_eq!(quota::agy_group(usage, model), group, "{model} in {usage}");
-        }
+    for (usage, group) in cases {
+        assert_eq!(quota::agy_group(usage), group, "{usage}");
     }
-}
-
-#[test]
-fn a_model_no_list_names_falls_back_to_the_gemini_group() {
-    assert_eq!(
-        quota::agy_group(AGY_USAGE, "gemini-5-zinc-high"),
-        "Gemini Models"
-    );
+    for usage in [AGY_USAGE, AGY_USAGE_OLD] {
+        let shown = quota::agy_groups(usage).expect("a readable answer");
+        assert_eq!(
+            shown
+                .iter()
+                .map(|group| group.name.as_str())
+                .collect::<Vec<_>>(),
+            [quota::agy_group(usage)],
+            "{usage}"
+        );
+    }
 }
 
 #[test]
@@ -473,10 +450,6 @@ fn with_no_model_configured_agy_draws_on_the_model_its_settings_chose_else_its_d
     for (settings, model) in cases {
         assert_eq!(quota::agy_chosen_model(settings), model, "{settings:?}");
     }
-    assert_eq!(
-        quota::agy_group(AGY_USAGE, quota::AGY_DEFAULT_MODEL),
-        "Gemini Models"
-    );
 }
 
 #[test]

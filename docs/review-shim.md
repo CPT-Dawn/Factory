@@ -64,12 +64,12 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   Codex do, once `[agy] hold_at_percent` (default 90, more than 0 and at most 100) of either bucket of its group is
   spent, until that bucket resets: it cools down and the chain's next takes the review. Each reading the daemon takes
   of agy's usage (`factory status`, `factory bar`, `factory quota agy`) joins the usage history as harness `agy`,
-  one row per group and touched window, as its whole percent; a review's own usage query runs in the review's
+  one row per touched window of its one quota group, as its whole percent; a review's own usage query runs in the review's
   process and is not the daemon's reading.
-- The default pools are `agy-gemini` (agy's one quota group: agy runs Gemini only, ADR 0007), `codex` and `claude`. A model's
-  group is the one whose "Models within this group" list in agy's `/usage` names it, so Argon, Carbon and Hydrogen
-  draw on the Gemini group with Neon and Flash, and the 20% reserve covers them all; an answer that lists no models
-  falls back to the Gemini group. The default chains: hard is Codex high, Neon high, Claude Opus high; spec (`[review.chains] spec`) is Neon high, Codex high, Claude Opus high, the former built-in hard chain; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
+- The default pools are `agy-gemini` (agy's one quota group: agy runs Gemini only, ADR 0007), `codex` and `claude`. Every model
+  draws on agy's one quota group, the one `factory quota agy` and the bar show: `Gemini Models` in agy's `/usage`,
+  else the first Gemini group it lists (its older answer listed Argon's apart), so Argon, Carbon and Hydrogen are
+  held with Neon and Flash, and the 20% reserve covers them all. The default chains: hard is Codex high, Neon high, Claude Opus high; spec (`[review.chains] spec`) is Neon high, Codex high, Claude Opus high, the former built-in hard chain; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
   standard is Codex medium, Neon medium, Claude Sonnet high; trivial is the light Gemini
   model agy lists (Flash while `agy models` lists it, else Hydrogen, else the first Gemini family with a level it
   lists, whichever that is, Argon too; at high, else medium, else low), then Neon low, Codex low,
@@ -79,8 +79,8 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   and trivial starts at Neon low. Argon is in none of their fixed steps, but a chain may name it
   (`agy-gemini:gemini-4-argon-high:high`), and an old config's `agy-argon` still works: a configured pool of that
   name reads the shared group, and a chain step naming it over the default pools runs on `agy-gemini`.
-- An agy pool whose usage answer can't be read (the query fails, or the answer shows no buckets for the model's
-  group) is skipped with one stderr line, `factory: <pool> skipped: <why>`, and `factory status` shows its quota
+- An agy pool whose usage answer can't be read (the query fails, or the answer shows no buckets for its one
+  quota group) is skipped with one stderr line, `factory: <pool> skipped: <why>`, and `factory status` shows its quota
   as unknown with the reason until a review learns it again.
 
 ## What `factory review` prints

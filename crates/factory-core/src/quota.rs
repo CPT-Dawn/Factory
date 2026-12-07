@@ -306,12 +306,11 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
         };
         gemini.push((name, buckets));
     }
-    // agy has one quota (ADR 0007): its `Gemini Models` group, else the first Gemini group it
-    // lists. A group it lists apart, as its older answer listed Argon's, is not shown.
-    let Some(&(name, buckets)) = gemini
-        .iter()
-        .find(|(name, _)| *name == AGY_GEMINI_GROUP)
-        .or_else(|| gemini.first())
+    // agy has one quota (ADR 0007), the one routing holds on: a group it lists apart, as its
+    // older answer listed Argon's, is not shown.
+    let shown = the_one(gemini.iter().map(|(name, _)| *name));
+    let Some(&(name, buckets)) =
+        shown.and_then(|shown| gemini.iter().find(|(name, _)| *name == shown))
     else {
         return Err("its answer lists no Gemini quota group".to_owned());
     };
@@ -482,65 +481,33 @@ pub const AGY_DEFAULT_MODEL: &str = "gemini-4-neon";
 /// The name of agy's Gemini quota group, which every Gemini model draws on.
 pub const AGY_GEMINI_GROUP: &str = "Gemini Models";
 
-/// What a group's description says before the labels of the models that share its quota.
-const AGY_MODELS_LISTED: &str = "Models within this group:";
-
-/// The group of agy's models whose quota `model` draws on, by agy's `usage` answer: the group
-/// whose "Models within this group" list names the model's family (`Gemini 4 Argon`,
-/// `Gemini 4 Neon`), else a group named for it (the old answer's `Gemini 4 Argon`), else
-/// `Gemini Models`: agy runs Gemini only (ADR 0007). `model` is an ID such as
-/// `gemini-4-neon-high` or a label as agy's `/model` saves it, such as `Gemini 4 Neon (High)`;
-/// the longest family that begins it wins.
-pub fn agy_group(usage: &str, model: &str) -> String {
-    let model = words(model);
+/// agy's one quota group in its `usage` answer, which routing holds on and the bar shows: its
+/// `Gemini Models` group, else the first Gemini group it lists (as its older answer listed
+/// Argon's apart), whichever model a review runs. agy runs Gemini only (ADR 0007), so it has
+/// one quota. An answer that lists no Gemini group names `Gemini Models`, of which it then
+/// shows no quota.
+pub fn agy_group(usage: &str) -> String {
     let groups: Vec<Value> = serde_json::from_str::<Value>(usage)
         .ok()
         .and_then(|usage| usage.pointer("/command/data/groups")?.as_array().cloned())
         .unwrap_or_default();
-    let named = |group: &Value| group.get("name").and_then(Value::as_str).map(str::to_owned);
-    // The longest of `families` that begins the model, with its group.
-    let longest = |families: Vec<(String, String)>| {
-        families
-            .into_iter()
-            .filter_map(|(family, group)| {
-                let family = words(&family);
-                (!family.is_empty() && model.starts_with(&family)).then_some((family.len(), group))
-            })
-            .max_by_key(|(len, _)| *len)
-            .map(|(_, group)| group)
-    };
-    let listed = groups
-        .iter()
-        .filter_map(|group| {
-            let name = named(group)?;
-            let description = group.get("description")?.as_str()?;
-            let (_, models) = description.split_once(AGY_MODELS_LISTED)?;
-            Some(
-                models
-                    .split(',')
-                    .map(|family| (family.trim().trim_end_matches('.').to_owned(), name.clone()))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .flatten()
-        .collect();
-    let by_name = groups
-        .iter()
-        .filter_map(|group| named(group).map(|name| (name.clone(), name)))
-        .collect();
-    longest(listed)
-        .or_else(|| longest(by_name))
-        .unwrap_or_else(|| AGY_GEMINI_GROUP.to_owned())
+    the_one(
+        groups
+            .iter()
+            .filter_map(|group| group.get("name")?.as_str())
+            .filter(|name| crate::agy::gemini(name)),
+    )
+    .unwrap_or(AGY_GEMINI_GROUP)
+    .to_owned()
 }
 
-/// The lowercase words of a model's ID or label, split at anything not a letter or digit:
-/// `claude-opus-5-5-high` and `Claude Opus 5.5` both begin `claude opus 5 5`.
-fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// Of the Gemini groups an answer lists, by name in its order, agy's one quota: `Gemini
+/// Models`, else the first.
+fn the_one<'a>(mut names: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    names
+        .clone()
+        .find(|name| *name == AGY_GEMINI_GROUP)
+        .or_else(|| names.next())
 }
 
 /// The model a review draws on when the factory's config names none: the one chosen with

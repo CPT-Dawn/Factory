@@ -1885,6 +1885,91 @@ fn several_gemini_groups_show_as_one_quota_the_gemini_models_one() {
     );
 }
 
+/// agy's older answer, which listed Argon's quota apart: `Gemini 4 Argon` with `argon_5h` of
+/// its 5-hour window left, `Gemini Models` with `models_5h`, and the Claude and GPT group.
+fn argon_apart(argon_5h: f64, models_5h: f64) -> String {
+    let bucket = |window: &str, left: f64| json!({"window": window, "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"});
+    json!({"command": {"data": {"groups": [
+        {"name": "Gemini 4 Argon", "buckets": [bucket("5h", argon_5h), bucket("weekly", 1.0)]},
+        {"name": "Gemini Models", "buckets": [bucket("5h", models_5h), bucket("weekly", 1.0)]},
+        {"name": "Claude and GPT models", "buckets": [bucket("5h", 0.0), bucket("weekly", 0.0)]},
+    ]}}})
+    .to_string()
+}
+
+/// An Argon review under agy's older `answer`: which backend reviewed, and the agy chip the bar
+/// then shows.
+fn an_argon_review(answer: &str) -> (String, Value) {
+    let sandbox = sandboxed();
+    let repo = sandbox.repo();
+    configure(
+        &sandbox,
+        "[[review.backend]]\ncli = \"agy\"\nmodel = \"gemini-4-argon-high\"\n\n[[review.backend]]\ncli = \"codex\"\n",
+    );
+    sandbox.fake("agy", &agy(answer, &agy_writes(CLEAN_REPORT)));
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+
+    let out = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    start(&sandbox);
+    assert!(
+        until_it(|| agy_chip(&bar_json(&sandbox))["text"] != "?"),
+        "no reading landed"
+    );
+    (
+        shown(&out.stdout)["backend"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        agy_chip(&bar_json(&sandbox)),
+    )
+}
+
+#[test]
+fn routing_holds_agy_on_the_one_quota_the_bar_shows_whatever_its_model() {
+    // `Gemini Models` is 95% spent, past the 90% mark; Argon's own group has plenty.
+    let (backend, chip) = an_argon_review(&argon_apart(0.9, 0.05));
+    assert_eq!(backend, "codex", "routing holds agy where the bar does");
+    assert_eq!(
+        (chip["text"].as_str(), chip["tone"].as_str()),
+        (Some("95%"), Some("critical")),
+        "{chip}"
+    );
+
+    // Argon's own group is 95% spent, which neither the bar nor routing reads.
+    let (backend, chip) = an_argon_review(&argon_apart(0.05, 0.9));
+    assert_eq!(backend, "agy", "routing sends on what the bar shows free");
+    assert_eq!(chip["text"], "10%", "{chip}");
+    assert_ne!(chip["tone"], "critical", "{chip}");
+}
+
+#[test]
+fn a_routing_cache_an_earlier_build_left_with_the_claude_group_is_asked_again() {
+    let sandbox = sandboxed();
+    let repo = sandbox.repo();
+    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
+    // An earlier build cached agy's whole answer, its Claude and GPT group with it.
+    let state = sandbox.path("state/factory");
+    fs::create_dir_all(&state).expect("the state dir");
+    fs::write(state.join("agy-usage.json"), usage_left()).expect("an earlier build's cache");
+
+    let first = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    assert_eq!(
+        usage_queries(&sandbox),
+        1,
+        "a fresh cache with the Claude group is not used"
+    );
+
+    let second = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2"]);
+    assert_eq!(second.code, 0, "{second:?}");
+    assert_eq!(
+        usage_queries(&sandbox),
+        1,
+        "the Gemini-only cache it wrote is"
+    );
+}
+
 /// agy's usage with one Gemini group whose name is too long for one line.
 fn one_long_group() -> (String, String) {
     let name = format!("Gemini Models{}", " of the plan".repeat(20));
