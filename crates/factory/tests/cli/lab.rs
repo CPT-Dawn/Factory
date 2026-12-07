@@ -1870,7 +1870,7 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
     fs::create_dir_all(&config).expect("make the config folder");
     fs::write(
         config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
+        "[ci]\npoll = \"1s\"\nrepos = [\"CPT-Dawn/shop\"]\n",
     )
     .expect("write the config");
     let github = crate::support::github::FakeGitHub::install(&sandbox);
@@ -1881,7 +1881,7 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
             serde_json::from_str::<serde_json::Value>(&out.stdout)
                 .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
         }),
-        "the watcher never read acme/shop"
+        "the watcher never read CPT-Dawn/shop"
     );
     hold_the_owners_slot(&sandbox, &world);
     let wt = world.worktree("demo-resumed-stack");
@@ -2633,7 +2633,7 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
     fs::create_dir_all(&config).expect("make the config folder");
     fs::write(
         config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
+        "[ci]\npoll = \"1s\"\nrepos = [\"CPT-Dawn/shop\"]\n",
     )
     .expect("write the config");
     let github = crate::support::github::FakeGitHub::install(&sandbox);
@@ -2644,7 +2644,7 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
             serde_json::from_str::<serde_json::Value>(&out.stdout)
                 .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
         }),
-        "the watcher never read acme/shop"
+        "the watcher never read CPT-Dawn/shop"
     );
     let wt = world.worktree("demo-ci-idle");
 

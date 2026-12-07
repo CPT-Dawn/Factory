@@ -43,7 +43,7 @@ fn wait_is_silent_while_checks_run_then_exits_0_when_all_pass() {
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "acme/shop#12: 2 passed, 0 failed\n", ""),
+        (0, "CPT-Dawn/shop#12: 2 passed, 0 failed\n", ""),
         "{out:?}"
     );
 }
@@ -62,13 +62,13 @@ fn failed_checks_exit_10_naming_them_and_a_file_with_each_url_and_log_tail() {
 
     let out = sandbox.factory(&["wait", "ci", "12"]);
 
-    let file = sandbox.path("state/factory/ci/github.com/acme/shop/12-c0ffee123456.md");
+    let file = sandbox.path("state/factory/ci/github.com/CPT-Dawn/shop/12-c0ffee123456.md");
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             10,
             format!(
-                "acme/shop#12: 1 passed, 2 failed; logs in {}; failed: test, e2e\n",
+                "CPT-Dawn/shop#12: 1 passed, 2 failed; logs in {}; failed: test, e2e\n",
                 file.display()
             )
             .as_str(),
@@ -82,11 +82,11 @@ fn failed_checks_exit_10_naming_them_and_a_file_with_each_url_and_log_tail() {
     assert_eq!(mode(&file), 0o600, "the logs can be a private repo's");
     assert_eq!(mode(file.parent().expect("a dir")), 0o700);
     assert!(
-        text.contains("https://github.com/acme/shop/actions/runs/7/job/2\n"),
+        text.contains("https://github.com/CPT-Dawn/shop/actions/runs/7/job/2\n"),
         "{text}"
     );
     assert!(
-        text.contains("https://github.com/acme/shop/actions/runs/7/job/3\n"),
+        text.contains("https://github.com/CPT-Dawn/shop/actions/runs/7/job/3\n"),
         "{text}"
     );
     assert!(text.contains("step 22\n"), "{text}");
@@ -113,13 +113,13 @@ fn cancelled_checks_count_apart_and_their_logs_are_not_fetched() {
 
     let out = sandbox.factory(&["wait", "ci", "12"]);
 
-    let file = sandbox.path("state/factory/ci/github.com/acme/shop/12-c0ffee123456.md");
+    let file = sandbox.path("state/factory/ci/github.com/CPT-Dawn/shop/12-c0ffee123456.md");
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             10,
             format!(
-                "acme/shop#12: 1 passed, 2 failed, 2 cancelled; logs in {}; failed: test, deploy\n",
+                "CPT-Dawn/shop#12: 1 passed, 2 failed, 2 cancelled; logs in {}; failed: test, deploy\n",
                 file.display()
             )
             .as_str(),
@@ -160,7 +160,7 @@ fn a_head_whose_newest_runs_passed_passes_whatever_they_superseded() {
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "acme/shop#12: 2 passed, 0 failed\n", ""),
+        (0, "CPT-Dawn/shop#12: 2 passed, 0 failed\n", ""),
         "{out:?}"
     );
 }
@@ -195,7 +195,7 @@ fn a_job_log_full_of_escape_sequences_lands_plain() {
     let out = sandbox.factory(&["wait", "ci", "12"]);
 
     assert_eq!(out.code, 10, "{out:?}");
-    let file = sandbox.path("state/factory/ci/github.com/acme/shop/12-c0ffee123456.md");
+    let file = sandbox.path("state/factory/ci/github.com/CPT-Dawn/shop/12-c0ffee123456.md");
     let text = fs::read_to_string(&file).expect("read the failures file");
     assert!(
         text.contains("run tests\nerror: 3 tests failed\n"),
@@ -218,7 +218,7 @@ fn skipped_and_neutral_checks_are_not_failures() {
 
     assert_eq!(
         (out.code, out.stdout.as_str()),
-        (0, "acme/shop#12: 1 passed, 0 failed, 2 skipped\n"),
+        (0, "CPT-Dawn/shop#12: 1 passed, 0 failed, 2 skipped\n"),
         "{out:?}"
     );
 }
@@ -246,7 +246,7 @@ fn a_pending_check_beside_a_failed_one_is_waited_for_not_reported() {
     assert_eq!(out.code, 10, "{out:?}");
     assert!(
         out.stdout
-            .starts_with("acme/shop#12: 1 passed, 1 failed; logs in ")
+            .starts_with("CPT-Dawn/shop#12: 1 passed, 1 failed; logs in ")
             && out.stdout.ends_with("; failed: lint\n"),
         "{out:?}"
     );
@@ -264,7 +264,7 @@ fn a_head_without_checks_yet_is_pending() {
 
     assert_eq!(
         (out.code, out.stdout.as_str()),
-        (0, "acme/shop#12: 1 passed, 0 failed\n"),
+        (0, "CPT-Dawn/shop#12: 1 passed, 0 failed\n"),
         "{out:?}"
     );
 }
@@ -286,7 +286,7 @@ fn a_wait_carries_on_across_a_daemon_restart_and_hears_what_happened_meanwhile()
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "acme/shop#12: 1 passed, 0 failed\n", ""),
+        (0, "CPT-Dawn/shop#12: 1 passed, 0 failed\n", ""),
         "{out:?}"
     );
 }
@@ -304,7 +304,7 @@ fn checks_still_running_at_the_timeout_exit_124_with_nothing_on_stdout() {
         (
             124,
             "",
-            "factory: acme/shop#12 still has 1 check running after 2s; wait again\n"
+            "factory: CPT-Dawn/shop#12 still has 1 check running after 2s; wait again\n"
         ),
         "{out:?}"
     );
@@ -323,7 +323,7 @@ fn a_branch_wait_whose_checks_still_run_at_the_timeout_exits_124_with_nothing_on
         (
             124,
             "",
-            "factory: acme/shop@main still has 1 check running after 2s; wait again\n"
+            "factory: CPT-Dawn/shop@main still has 1 check running after 2s; wait again\n"
         ),
         "{out:?}"
     );
@@ -396,7 +396,7 @@ fn repeated_polls_of_unchanged_checks_send_the_previous_etag() {
 // cfg(test), as the harness is, so clippy lets it unwrap.
 #[cfg(test)]
 fn await_waiting(sandbox: &Sandbox, slug: &str) {
-    let want = format!("lead-{slug} waiting: ci acme/shop#12\n");
+    let want = format!("lead-{slug} waiting: ci CPT-Dawn/shop#12\n");
     let mut last = None;
     let seen = poll_until(|| {
         let out = sandbox.factory(&["lead", "status", slug]);
@@ -440,7 +440,7 @@ fn three_waiters_on_one_pr_share_one_poll_per_interval() {
     for out in &outs {
         assert_eq!(
             (out.code, out.stdout.as_str()),
-            (0, "acme/shop#12: 1 passed, 0 failed\n"),
+            (0, "CPT-Dawn/shop#12: 1 passed, 0 failed\n"),
             "{out:?}"
         );
     }
@@ -471,7 +471,7 @@ fn gh_event_listen_drives_a_wait_to_completion_with_zero_polls() {
     // Attach, wait for the read that follows, then report the check suite completed.
     github.listen(
         r#"echo $$ > "$G/listener.pid"
-echo "Listening for events on https://github.com/acme/shop/pull/12" >&2
+echo "Listening for events on https://github.com/CPT-Dawn/shop/pull/12" >&2
 while [ ! -s "$G/polls" ]; do sleep 0.05; done
 mv "$G/next.json" "$G/checks.json"
 echo '{"type":"com.github.pull_request.check_suite.status.changed.v1","data":{"conclusion":"success"}}'
@@ -482,7 +482,7 @@ exec tail -f /dev/null"#,
 
     assert_eq!(
         (out.code, out.stdout.as_str()),
-        (0, "acme/shop#12: 1 passed, 0 failed\n"),
+        (0, "CPT-Dawn/shop#12: 1 passed, 0 failed\n"),
         "{out:?}"
     );
     let statuses: Vec<u16> = github.polls().iter().map(|poll| poll.status).collect();
@@ -527,7 +527,7 @@ fn a_listener_that_ends_falls_back_to_polling() {
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "in_progress", None)]);
     github.listen(
-        r#"echo "Listening for events on https://github.com/acme/shop/pull/12" >&2
+        r#"echo "Listening for events on https://github.com/CPT-Dawn/shop/pull/12" >&2
 while [ ! -s "$G/polls" ]; do sleep 0.05; done
 echo "event stream closed: HTTP 502" >&2
 exit 1"#,
@@ -543,7 +543,7 @@ exit 1"#,
 
     assert_eq!(
         (out.code, out.stdout.as_str()),
-        (0, "acme/shop#12: 1 passed, 0 failed\n"),
+        (0, "CPT-Dawn/shop#12: 1 passed, 0 failed\n"),
         "{out:?}"
     );
 }
@@ -592,7 +592,7 @@ fn json_carries_the_whole_answer() {
 
     assert_eq!(out.code, 10, "{out:?}");
     let answer: serde_json::Value = serde_json::from_str(&out.stdout).expect("one JSON line");
-    assert_eq!(answer["pr"], "acme/shop#12");
+    assert_eq!(answer["pr"], "CPT-Dawn/shop#12");
     assert_eq!(answer["url"], PR_URL);
     assert_eq!(answer["head"], HEAD);
     assert_eq!(answer["passed"], 1);
@@ -601,7 +601,7 @@ fn json_carries_the_whole_answer() {
     assert!(
         answer["file"]
             .as_str()
-            .is_some_and(|f| f.ends_with("ci/github.com/acme/shop/12-c0ffee123456.md")),
+            .is_some_and(|f| f.ends_with("ci/github.com/CPT-Dawn/shop/12-c0ffee123456.md")),
         "{answer}"
     );
 }
@@ -624,11 +624,11 @@ fn commit_statuses_count_as_checks() {
     assert_eq!(out.code, 10, "{out:?}");
     assert!(out.stdout.ends_with("; failed: ci/circleci\n"), "{out:?}");
     let text = fs::read_to_string(
-        sandbox.path("state/factory/ci/github.com/acme/shop/12-c0ffee123456.md"),
+        sandbox.path("state/factory/ci/github.com/CPT-Dawn/shop/12-c0ffee123456.md"),
     )
     .expect("read the failures file");
     assert!(
-        text.contains("https://ci.example.com/acme/shop/ci/circleci\n\nNo log here: a commit status keeps it at the URL."),
+        text.contains("https://ci.example.com/CPT-Dawn/shop/ci/circleci\n\nNo log here: a commit status keeps it at the URL."),
         "{text}"
     );
 }
@@ -659,7 +659,7 @@ fn every_page_of_check_runs_is_read() {
     assert_eq!(out.code, 10, "{out:?}");
     assert!(
         out.stdout
-            .starts_with("acme/shop#12: 149 passed, 1 failed;")
+            .starts_with("CPT-Dawn/shop#12: 149 passed, 1 failed;")
             && out.stdout.ends_with("; failed: shard-141\n"),
         "{out:?}"
     );
@@ -678,7 +678,7 @@ fn a_check_from_another_app_points_at_its_url_for_the_log() {
 
     assert_eq!(out.code, 10, "{out:?}");
     let text = fs::read_to_string(
-        sandbox.path("state/factory/ci/github.com/acme/shop/12-c0ffee123456.md"),
+        sandbox.path("state/factory/ci/github.com/CPT-Dawn/shop/12-c0ffee123456.md"),
     )
     .expect("read the failures file");
     assert!(
@@ -715,7 +715,7 @@ fn many_failures_name_as_many_as_fit_and_count_the_rest() {
     assert_eq!(out.code, 10, "{out:?}");
     let line = out.stdout.trim_end();
     assert!(line.chars().count() <= 200, "{line:?}");
-    let file = sandbox.path("state/factory/ci/github.com/acme/shop/12-c0ffee123456.md");
+    let file = sandbox.path("state/factory/ci/github.com/CPT-Dawn/shop/12-c0ffee123456.md");
     assert!(
         line.contains(&format!(
             "; logs in {}; failed: integration-shard-01, ",
@@ -776,7 +776,7 @@ fn a_failures_file_that_cannot_be_written_is_retried_on_the_next_read() {
     assert!(out.stdout.ends_with("; failed: test\n"), "{out:?}");
     assert!(
         sandbox
-            .path("state/factory/ci/github.com/acme/shop/12-c0ffee123456.md")
+            .path("state/factory/ci/github.com/CPT-Dawn/shop/12-c0ffee123456.md")
             .exists()
     );
 }
@@ -785,7 +785,7 @@ fn a_failures_file_that_cannot_be_written_is_retried_on_the_next_read() {
 fn read_main(sandbox: &Sandbox) -> bool {
     sandbox.calls("gh").iter().any(|call| {
         call.iter()
-            .any(|arg| arg.starts_with(&format!("repos/acme/shop/commits/{MAIN_HEAD}/check-runs")))
+            .any(|arg| arg.starts_with(&format!("repos/CPT-Dawn/shop/commits/{MAIN_HEAD}/check-runs")))
     })
 }
 
@@ -802,7 +802,7 @@ fn wait_ci_main_waits_for_mains_latest_head_and_exits_0_when_all_pass() {
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "acme/shop@main: 1 passed, 0 failed\n", ""),
+        (0, "CPT-Dawn/shop@main: 1 passed, 0 failed\n", ""),
         "{out:?}"
     );
     assert!(
@@ -828,13 +828,13 @@ fn wait_ci_branch_main_exits_10_on_a_red_main_with_its_logs_and_the_json_names_i
 
     let out = sandbox.factory(&["wait", "ci", "--branch", "main"]);
 
-    let file = sandbox.path("state/factory/ci/github.com/acme/shop/main-42fdcd84aa0b.md");
+    let file = sandbox.path("state/factory/ci/github.com/CPT-Dawn/shop/main-42fdcd84aa0b.md");
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             10,
             format!(
-                "acme/shop@main: 1 passed, 1 failed; logs in {}; failed: ci\n",
+                "CPT-Dawn/shop@main: 1 passed, 1 failed; logs in {}; failed: ci\n",
                 file.display()
             )
             .as_str(),
@@ -851,9 +851,9 @@ fn wait_ci_branch_main_exits_10_on_a_red_main_with_its_logs_and_the_json_names_i
     assert_eq!(
         (&answer["pr"], &answer["head"], &answer["url"]),
         (
-            &serde_json::json!("acme/shop@main"),
+            &serde_json::json!("CPT-Dawn/shop@main"),
             &serde_json::json!(MAIN_HEAD),
-            &serde_json::json!("https://github.com/acme/shop/tree/main")
+            &serde_json::json!("https://github.com/CPT-Dawn/shop/tree/main")
         ),
         "{answer}"
     );
@@ -885,7 +885,7 @@ fn wait_ci_main_waits_for_the_head_main_moved_to_while_it_read_the_last_ones_che
     let read_pushed = || {
         sandbox.calls("gh").iter().any(|call| {
             call.iter()
-                .any(|arg| arg.starts_with(&format!("repos/acme/shop/commits/{PUSHED}/check-runs")))
+                .any(|arg| arg.starts_with(&format!("repos/CPT-Dawn/shop/commits/{PUSHED}/check-runs")))
         })
     };
     assert!(
@@ -917,7 +917,7 @@ fn wait_ci_main_does_not_answer_for_a_red_head_main_left_while_its_logs_were_rea
     let read_pushed = || {
         sandbox.calls("gh").iter().any(|call| {
             call.iter()
-                .any(|arg| arg.starts_with(&format!("repos/acme/shop/commits/{PUSHED}/check-runs")))
+                .any(|arg| arg.starts_with(&format!("repos/CPT-Dawn/shop/commits/{PUSHED}/check-runs")))
         })
     };
     assert!(
@@ -933,7 +933,7 @@ fn wait_ci_main_does_not_answer_for_a_red_head_main_left_while_its_logs_were_rea
     assert_eq!(answer["head"], PUSHED, "{answer}");
     assert_eq!(github.log_reads(), vec![802]);
     let left = sandbox.path(format!(
-        "state/factory/ci/github.com/acme/shop/main-{}.md",
+        "state/factory/ci/github.com/CPT-Dawn/shop/main-{}.md",
         &MAIN_HEAD[..12]
     ));
     assert!(!left.exists(), "no failures file for the head main left");
@@ -952,7 +952,7 @@ fn a_queued_workflow_run_without_check_runs_keeps_the_wait_going() {
         (
             124,
             "",
-            "factory: acme/shop#12 still has 1 check running after 2s; wait again\n"
+            "factory: CPT-Dawn/shop#12 still has 1 check running after 2s; wait again\n"
         ),
         "{out:?}"
     );
@@ -972,7 +972,7 @@ fn an_in_progress_workflow_run_with_one_pending_job_is_one_check_running() {
         (
             124,
             "",
-            "factory: acme/shop#12 still has 1 check running after 2s; wait again\n"
+            "factory: CPT-Dawn/shop#12 still has 1 check running after 2s; wait again\n"
         ),
         "{out:?}"
     );
@@ -994,7 +994,7 @@ fn a_workflow_run_between_jobs_at_the_timeout_is_said_to_be_between_jobs() {
         (
             124,
             "",
-            "factory: acme/shop#12 has 0 checks running after 2s, a workflow run between jobs; wait again\n"
+            "factory: CPT-Dawn/shop#12 has 0 checks running after 2s, a workflow run between jobs; wait again\n"
         ),
         "{out:?}"
     );
@@ -1027,7 +1027,7 @@ fn a_pr_head_whose_checks_passed_waits_for_its_queued_workflow_run() {
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "acme/shop#12: 2 passed, 0 failed\n", ""),
+        (0, "CPT-Dawn/shop#12: 2 passed, 0 failed\n", ""),
         "{out:?}"
     );
 }
@@ -1067,7 +1067,7 @@ fn a_workflow_finishing_and_failing_between_the_reads_is_not_reported_green() {
 
     assert_eq!(out.code, 10, "{out:?}");
     assert!(
-        out.stdout.starts_with("acme/shop#12: 1 passed, 1 failed;")
+        out.stdout.starts_with("CPT-Dawn/shop#12: 1 passed, 1 failed;")
             && out.stdout.ends_with("; failed: test\n"),
         "{out:?}"
     );

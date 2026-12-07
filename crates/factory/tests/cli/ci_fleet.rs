@@ -13,7 +13,7 @@ use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, seed, spawn, stop_daemon};
 
-/// A sandbox whose config watches acme/shop's CI, with `expected` runners, on a clock a test
+/// A sandbox whose config watches CPT-Dawn/shop's CI, with `expected` runners, on a clock a test
 /// moves with [`move_clock`].
 fn watching(expected: u32) -> Sandbox {
     let sandbox = Sandbox::new();
@@ -23,7 +23,7 @@ fn watching(expected: u32) -> Sandbox {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        format!("[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\nexpected = {expected}\n"),
+        format!("[ci]\npoll = \"1s\"\nrepos = [\"CPT-Dawn/shop\"]\nexpected = {expected}\n"),
     )
     .unwrap();
     sandbox
@@ -35,7 +35,7 @@ fn status(sandbox: &Sandbox) -> Value {
     serde_json::from_str(&out.stdout).unwrap()
 }
 
-/// What `factory status --json` shows of acme/shop's CI once the watcher has read it.
+/// What `factory status --json` shows of CPT-Dawn/shop's CI once the watcher has read it.
 fn shop(sandbox: &Sandbox) -> Value {
     let mut seen = Value::Null;
     assert!(
@@ -68,7 +68,7 @@ fn status_shows_the_fleet_and_each_open_factory_prs_checks_once_a_wait_wakes_the
     let shop = shop(&sandbox);
 
     assert_eq!(status(&sandbox)["ci"]["expected"], 4);
-    assert_eq!(shop["repo"], "acme/shop");
+    assert_eq!(shop["repo"], "CPT-Dawn/shop");
     assert_eq!(shop["error"], Value::Null, "{shop}");
     assert_eq!(
         shop["runners"],
@@ -84,14 +84,14 @@ fn status_shows_the_fleet_and_each_open_factory_prs_checks_once_a_wait_wakes_the
         json!([{
             "number": 12,
             "branch": "factory/s1-t2",
-            "url": "https://github.com/acme/shop/pull/12",
+            "url": "https://github.com/CPT-Dawn/shop/pull/12",
             "state": "failing",
         }]),
         "only factory/* pull requests: {shop}"
     );
 }
 
-/// What `factory status --json` shows of acme/shop once `what` holds of it.
+/// What `factory status --json` shows of CPT-Dawn/shop once `what` holds of it.
 fn shop_when(sandbox: &Sandbox, what: impl Fn(&Value) -> bool) -> Value {
     let mut seen = Value::Null;
     assert!(
@@ -109,7 +109,7 @@ fn move_clock(sandbox: &Sandbox, secs: u64) {
     std::fs::write(sandbox.path("clock-skew"), secs.to_string()).unwrap();
 }
 
-/// How many times the watcher has listed acme/shop's open pull requests.
+/// How many times the watcher has listed CPT-Dawn/shop's open pull requests.
 fn pull_reads(github: &FakeGitHub, sandbox: &Sandbox) -> usize {
     github
         .watcher_reads(sandbox)
@@ -118,7 +118,7 @@ fn pull_reads(github: &FakeGitHub, sandbox: &Sandbox) -> usize {
         .count()
 }
 
-/// What `factory status --json` shows of the CI once the watcher has read acme/shop and found
+/// What `factory status --json` shows of the CI once the watcher has read CPT-Dawn/shop and found
 /// nothing left to watch: it reads next when nothing is due, only when a wait wakes it.
 fn idle(sandbox: &Sandbox) -> Value {
     let mut ci = Value::Null;
@@ -132,7 +132,7 @@ fn idle(sandbox: &Sandbox) -> Value {
     ci
 }
 
-/// Waits until the watcher has read acme/shop and set when it reads next.
+/// Waits until the watcher has read CPT-Dawn/shop and set when it reads next.
 fn awaits_next_read(sandbox: &Sandbox) -> Value {
     let mut ci = Value::Null;
     assert!(
@@ -145,7 +145,7 @@ fn awaits_next_read(sandbox: &Sandbox) -> Value {
     ci
 }
 
-/// The watcher's reads of acme/shop's runners that sent the ETag of the last answer.
+/// The watcher's reads of CPT-Dawn/shop's runners that sent the ETag of the last answer.
 fn conditional_runner_reads(sandbox: &Sandbox) -> usize {
     sandbox
         .calls("gh")
@@ -155,7 +155,7 @@ fn conditional_runner_reads(sandbox: &Sandbox) -> usize {
         .count()
 }
 
-/// When the watcher last ended a read of acme/shop, as `factory status --json` shows it.
+/// When the watcher last ended a read of CPT-Dawn/shop, as `factory status --json` shows it.
 fn seen(sandbox: &Sandbox) -> Value {
     status(sandbox)["ci"]["repos"][0]["seen"].clone()
 }
@@ -248,8 +248,8 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
     assert_eq!(reads[..at_start.len()], at_start[..], "{reads:?}");
     assert!(
         reads[at_start.len()..].ends_with(&[
-            "repos/acme/shop/branches/main".to_owned(),
-            format!("repos/acme/shop/actions/runs?head_sha={MAIN_HEAD}&per_page=100"),
+            "repos/CPT-Dawn/shop/branches/main".to_owned(),
+            format!("repos/CPT-Dawn/shop/actions/runs?head_sha={MAIN_HEAD}&per_page=100"),
         ]),
         "{reads:?}"
     );
@@ -345,7 +345,7 @@ fn every_page_of_a_long_list_is_asked_again_with_its_own_etag() {
     assert_eq!(shop(&sandbox)["pulls"][0]["state"], "passing");
 }
 
-/// A sandbox watching acme/shop whose kvm runners need `floor` MB of the host free before they
+/// A sandbox watching CPT-Dawn/shop whose kvm runners need `floor` MB of the host free before they
 /// take a job.
 fn watching_kvm(floor: i64) -> Sandbox {
     let sandbox = watching(2);
@@ -680,7 +680,7 @@ fn the_card_counts_busy_runners_against_the_expected_and_links_each_factory_pr()
         card["rows"][2],
         json!({
             "kind": "text", "label": "shop#12", "text": "passing", "tone": "ok",
-            "url": "https://github.com/acme/shop/pull/12",
+            "url": "https://github.com/CPT-Dawn/shop/pull/12",
         }),
         "{card}"
     );
@@ -767,7 +767,7 @@ fn a_repo_that_never_answered_shows_why_and_no_numbers() {
         "{card}"
     );
     assert!(
-        card["error"].as_str().unwrap().starts_with("acme/shop: "),
+        card["error"].as_str().unwrap().starts_with("CPT-Dawn/shop: "),
         "{card}"
     );
     assert_eq!(
@@ -864,7 +864,7 @@ fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
     let sandbox = watching(2);
     std::fs::write(
         sandbox.path("config/factory/config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\", \"acme/cart\"]\nexpected = 2\n",
+        "[ci]\npoll = \"1s\"\nrepos = [\"CPT-Dawn/shop\", \"CPT-Dawn/cart\"]\nexpected = 2\n",
     )
     .unwrap();
     let github = FakeGitHub::install(&sandbox);
@@ -873,7 +873,7 @@ fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
     let waits: Vec<_> = ["shop", "cart"]
         .iter()
         .map(|repo| {
-            let url = format!("https://github.com/acme/{repo}/tree/main");
+            let url = format!("https://github.com/CPT-Dawn/{repo}/tree/main");
             spawn(sandbox.factory_command(&["wait", "ci", &url]))
         })
         .collect();
@@ -884,9 +884,9 @@ fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
             .any(|call| call.iter().any(|arg| arg.starts_with(path)))
     };
     assert!(
-        poll_until(|| asked("repos/acme/shop/actions/runners")
-            && asked("repos/acme/shop/branches/main")
-            && asked("repos/acme/cart/branches/main")),
+        poll_until(|| asked("repos/CPT-Dawn/shop/actions/runners")
+            && asked("repos/CPT-Dawn/shop/branches/main")
+            && asked("repos/CPT-Dawn/cart/branches/main")),
         "the waits never started during the read: {:?}",
         sandbox.calls("gh")
     );
@@ -934,7 +934,7 @@ fn a_live_lead_on_a_factory_branch_of_the_repo_wakes_the_watcher_with_no_wait() 
         &sandbox,
         &shop,
         "factory/s1",
-        "git@github.com:acme/shop.git",
+        "git@github.com:CPT-Dawn/shop.git",
     );
     let herdr = FakeHerdr::start(&sandbox);
     lead_in(&herdr, 1, "s1", &shop);
@@ -956,14 +956,14 @@ fn a_lead_on_another_repo_or_off_the_factory_branches_wakes_no_read_past_the_one
         &sandbox,
         &blog,
         "factory/b1",
-        "git@github.com:acme/blog.git",
+        "git@github.com:CPT-Dawn/blog.git",
     );
     let by_hand = sandbox.path("work/shop");
     checkout(
         &sandbox,
         &by_hand,
         "main",
-        "https://github.com/acme/shop.git",
+        "https://github.com/CPT-Dawn/shop.git",
     );
     let herdr = FakeHerdr::start(&sandbox);
     lead_in(&herdr, 1, "blog", &blog);
@@ -1028,7 +1028,7 @@ fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_
     );
 }
 
-/// What `factory status --json` shows of acme/shop's main once the watcher, woken by a wait on
+/// What `factory status --json` shows of CPT-Dawn/shop's main once the watcher, woken by a wait on
 /// main, has read it for the first time.
 fn main_read_by_a_wait(sandbox: &Sandbox, wait_exit: i32) -> Value {
     idle(sandbox);
@@ -1102,7 +1102,7 @@ fn a_pull_request_workflow_finishing_and_failing_between_the_reads_is_not_shown_
         &sandbox,
         &shop,
         "factory/s1",
-        "git@github.com:acme/shop.git",
+        "git@github.com:CPT-Dawn/shop.git",
     );
     let herdr = FakeHerdr::start(&sandbox);
     lead_in(&herdr, 1, "s1", &shop);
@@ -1186,7 +1186,7 @@ fn the_watcher_keeps_reading_while_mains_head_has_an_unfinished_workflow_run() {
 }
 
 /// The fixture is the database an earlier build made, at schema 6: only its table of main heads,
-/// without the column for a head's unfinished workflow runs, holding acme/shop's failing head
+/// without the column for a head's unfinished workflow runs, holding CPT-Dawn/shop's failing head
 /// abc1234def.
 #[test]
 fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
