@@ -174,10 +174,27 @@ fn a_session_is_found_by_path_id_prefix_or_as_the_newest_of_the_working_director
         .unwrap()
         .to_owned();
     assert!(fs::read_to_string(path).unwrap().contains("a1x"));
+    // A folder named like a log is no session: the log beside it is the newest.
+    fs::create_dir(projects.join(&project).join("zz-folder.jsonl")).unwrap();
+    let run = sandbox.factory_in(&work, &["stats", "digest", "--subagents"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.stdout.contains("digest_sess0001-aaaa_subagents.txt"),
+        "{run:?}"
+    );
+    let run = sandbox.factory(&["stats", "digest", "zz-folder"]);
+    assert_eq!(run.code, 3, "{run:?}");
     let elsewhere = sandbox.path("home");
     let run = sandbox.factory_in(&elsewhere, &["stats", "digest"]);
     assert_eq!(run.code, 3, "{run:?}");
-    assert_eq!(run.stderr, "factory: no session log found\n");
+    assert_eq!(
+        run.stderr,
+        format!(
+            "factory: no session log found in {}/-{}; name one by its id, an id prefix or its path\n",
+            projects.display(),
+            elsewhere.to_str().unwrap()[1..].replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+        )
+    );
 }
 
 #[test]
@@ -201,6 +218,10 @@ fn a_digest_refuses_what_the_bun_tool_refused() {
             "--from 11:00 is after --to 10:00",
         ),
         (
+            &["sess0001", "--subagents", "--agent", "b2y"][..],
+            "--subagents lists every subagent; --agent reads one (alone, or with --grep, --polling or --from/--to)",
+        ),
+        (
             &["sess0001", "--grep", "x", "--agent", "zzz"][..],
             "no subagent zzz in this session (try: factory stats digest sess0001 --subagents)",
         ),
@@ -213,4 +234,11 @@ fn a_digest_refuses_what_the_bun_tool_refused() {
     }
     let run = sandbox.factory(&["stats", "digest", "nosuchsession"]);
     assert_eq!(run.code, 3, "{run:?}");
+    assert_eq!(
+        run.stderr,
+        format!(
+            "factory: no session log found named nosuchsession under {}; name one by its id, an id prefix or its path\n",
+            sandbox.path("home/.claude/projects").display()
+        )
+    );
 }

@@ -22,8 +22,22 @@ pub fn run(opts: Options) -> Result<Done, Failure> {
     let query = opts.query().map_err(Failure::usage)?;
     let cwd = std::env::current_dir()
         .map_err(|e| Failure::precondition(format!("cannot read the working directory: {e}")))?;
-    let file = resolve(arg.as_deref(), &paths.claude_projects(), &cwd)
-        .ok_or_else(|| Failure::new(Exit::Precondition, "no session log found"))?;
+    let projects = paths.claude_projects();
+    let file = resolve(arg.as_deref(), &projects, &cwd).ok_or_else(|| {
+        let looked = match arg.as_deref() {
+            Some(arg) => format!("named {arg} under {}", projects.display()),
+            None => format!(
+                "in {}",
+                projects
+                    .join(sessions::project(&cwd.to_string_lossy()))
+                    .display()
+            ),
+        };
+        Failure::new(
+            Exit::Precondition,
+            format!("no session log found {looked}; name one by its id, an id prefix or its path"),
+        )
+    })?;
     let session = read(&file)?;
     let d = digest::digest(&query, &session).map_err(Failure::usage)?;
     let stem = file
@@ -72,7 +86,7 @@ fn logs(dir: &Path, prefix: &str) -> Vec<PathBuf> {
         .filter(|e| {
             let name = e.file_name();
             let name = name.to_string_lossy();
-            name.ends_with(".jsonl") && name.starts_with(prefix)
+            name.ends_with(".jsonl") && name.starts_with(prefix) && e.path().is_file()
         })
         .map(|e| e.path())
         .collect();
@@ -119,6 +133,9 @@ fn read(file: &Path) -> Result<Session, Failure> {
             let Some(stem) = name.strip_suffix(".jsonl") else {
                 continue;
             };
+            if !e.path().is_file() {
+                continue;
+            }
             subagents.push(Subagent {
                 log: read_text(&e.path()).unwrap_or_default(),
                 meta: read_text(&dir.join(format!("{stem}.meta.json"))).ok(),

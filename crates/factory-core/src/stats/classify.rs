@@ -66,7 +66,6 @@ pub fn js_regex(source: &str, flags: &str) -> Regex {
 pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
     let fold = flags.contains('i');
     let mut out = String::with_capacity(source.len() * 2);
-    let mut in_class = false;
     let chars: Vec<char> = source.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -79,58 +78,31 @@ pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
                     break;
                 };
                 i += 1;
-                match (next, in_class) {
-                    ('d', false) => out.push_str("[0-9]"),
-                    ('d', true) => out.push_str("0-9"),
-                    ('w', false) => out.push_str("[0-9A-Za-z_]"),
-                    ('w', true) => out.push_str("0-9A-Za-z_"),
-                    ('b', false) => out.push_str("(?-u:\\b)"),
-                    // A class inside a class is the union of the two in Rust.
-                    ('s', _) => out.push_str(&format!("[{JS_SPACE}]")),
-                    ('S', _) => out.push_str(&format!("[^{JS_SPACE}]")),
-                    (p, _) if p.is_ascii_punctuation() => {
+                match next {
+                    'd' => out.push_str("[0-9]"),
+                    'D' => out.push_str("[^0-9]"),
+                    'w' => out.push_str("[0-9A-Za-z_]"),
+                    'W' => out.push_str("[^0-9A-Za-z_]"),
+                    'b' => out.push_str("(?-u:\\b)"),
+                    'B' => out.push_str("(?-u:\\B)"),
+                    's' => out.push_str(&format!("[{JS_SPACE}]")),
+                    'S' => out.push_str(&format!("[^{JS_SPACE}]")),
+                    p if p.is_ascii_punctuation() => {
                         if "\\.+*?()|[]{}^$#&-~".contains(p) {
                             out.push('\\');
                         }
                         out.push(p);
                     }
-                    (other, _) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
+                    other => match escaped_char(other, &chars, &mut i) {
+                        Some(ch) => push_class_char(&mut out, ch, false),
+                        None => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                    },
                 }
             }
-            '[' if !in_class => {
-                in_class = true;
-                out.push('[');
-                if chars.get(i) == Some(&'^') {
-                    out.push('^');
-                    i += 1;
-                }
-            }
-            ']' if in_class => {
-                in_class = false;
-                out.push(']');
-            }
-            '[' if in_class => out.push_str("\\["),
-            c if fold && c.is_ascii_alphabetic() && in_class => {
-                // A range of letters folds as a range of each case.
-                let high = chars
-                    .get(i + 1)
-                    .filter(|h| chars.get(i) == Some(&'-') && h.is_ascii_alphabetic());
-                match high {
-                    Some(&high) => {
-                        i += 2;
-                        let (lo, hi) = (c.to_ascii_lowercase(), high.to_ascii_lowercase());
-                        let (lo_up, hi_up) = (lo.to_ascii_uppercase(), hi.to_ascii_uppercase());
-                        out.push_str(&format!("{lo}-{hi}{lo_up}-{hi_up}"));
-                    }
-                    None => {
-                        out.push(c.to_ascii_lowercase());
-                        out.push(c.to_ascii_uppercase());
-                    }
-                }
-            }
+            '[' => out.push_str(&js_class(&chars, &mut i, fold)),
             c if fold && c.is_ascii_alphabetic() => {
                 out.push('[');
                 out.push(c.to_ascii_lowercase());
@@ -141,6 +113,146 @@ pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
         }
     }
     Regex::new(&out)
+}
+
+/// One member of a JavaScript class: a character, or a set such as \d that can't end a range.
+enum ClassAtom {
+    Char(char),
+    Set(String),
+}
+
+/// The character an escape such as \n, \x41, \u0041, \cJ or \0 stands for, read past it;
+/// None for one written through to Rust as it is.
+fn escaped_char(c: char, chars: &[char], i: &mut usize) -> Option<char> {
+    let hex = |n: usize, i: &mut usize| {
+        let digits: String = chars.get(*i..*i + n)?.iter().collect();
+        if !digits.chars().all(|d| d.is_ascii_hexdigit()) {
+            return None;
+        }
+        let ch = u32::from_str_radix(&digits, 16)
+            .ok()
+            .and_then(char::from_u32)?;
+        *i += n;
+        Some(ch)
+    };
+    match c {
+        'n' => Some('\n'),
+        't' => Some('\t'),
+        'r' => Some('\r'),
+        'f' => Some('\u{c}'),
+        'v' => Some('\u{b}'),
+        '0' if !chars.get(*i).is_some_and(char::is_ascii_digit) => Some('\0'),
+        // One that isn't followed by its digits is the letter itself.
+        'x' => hex(2, i).or(Some('x')),
+        'u' => hex(4, i).or(Some('u')),
+        'c' => {
+            let letter = *chars.get(*i).filter(|l| l.is_ascii_alphabetic())?;
+            *i += 1;
+            char::from_u32(u32::from(letter) % 32)
+        }
+        _ => None,
+    }
+}
+
+/// A character as a member of a Rust class, or as a literal: written as its code where Rust's
+/// syntax would read it otherwise ("&&", "--" and "~~" are set operations in a Rust class, "["
+/// a nested class), and both cases of an ASCII letter under fold.
+fn push_class_char(out: &mut String, c: char, fold: bool) {
+    if fold && c.is_ascii_alphabetic() {
+        out.push(c.to_ascii_lowercase());
+        out.push(c.to_ascii_uppercase());
+    } else if c.is_ascii_punctuation() || c.is_ascii_whitespace() || c.is_ascii_control() {
+        out.push_str(&format!("\\x{{{:X}}}", u32::from(c)));
+    } else {
+        out.push(c);
+    }
+}
+
+fn class_atom(chars: &[char], i: &mut usize) -> ClassAtom {
+    let c = chars[*i];
+    *i += 1;
+    if c != '\\' {
+        return ClassAtom::Char(c);
+    }
+    let Some(&next) = chars.get(*i) else {
+        return ClassAtom::Char('\\');
+    };
+    *i += 1;
+    let set = |s: &str| ClassAtom::Set(s.to_owned());
+    match next {
+        'd' => set("0-9"),
+        'D' => set("[^0-9]"),
+        'w' => set("0-9A-Za-z_"),
+        'W' => set("[^0-9A-Za-z_]"),
+        // A class inside a class is the union of the two in Rust.
+        's' => ClassAtom::Set(format!("[{JS_SPACE}]")),
+        'S' => ClassAtom::Set(format!("[^{JS_SPACE}]")),
+        // In a class, \b is a backspace.
+        'b' => ClassAtom::Char('\u{8}'),
+        p if p.is_ascii_punctuation() => ClassAtom::Char(p),
+        other => match escaped_char(other, chars, i) {
+            Some(ch) => ClassAtom::Char(ch),
+            None => ClassAtom::Set(format!("\\{other}")),
+        },
+    }
+}
+
+/// A JavaScript class, from just past its "[" to just past its "]", as a Rust class that means
+/// the same: a "-" makes a range only between two characters, as JavaScript reads it, "[]"
+/// matches nothing and "[^]" anything.
+fn js_class(chars: &[char], i: &mut usize, fold: bool) -> String {
+    let negate = chars.get(*i) == Some(&'^');
+    if negate {
+        *i += 1;
+    }
+    let mut body = String::new();
+    let mut closed = false;
+    while *i < chars.len() {
+        if chars[*i] == ']' {
+            *i += 1;
+            closed = true;
+            break;
+        }
+        let atom = class_atom(chars, i);
+        let range = chars.get(*i) == Some(&'-') && chars.get(*i + 1).is_some_and(|c| *c != ']');
+        match atom {
+            ClassAtom::Char(lo) if range => {
+                *i += 1;
+                match class_atom(chars, i) {
+                    ClassAtom::Char(hi)
+                        if fold && lo.is_ascii_alphabetic() && hi.is_ascii_alphabetic() =>
+                    {
+                        // A range of letters folds as a range of each case.
+                        let (lo, hi) = (lo.to_ascii_lowercase(), hi.to_ascii_lowercase());
+                        let (lo_up, hi_up) = (lo.to_ascii_uppercase(), hi.to_ascii_uppercase());
+                        body.push_str(&format!("{lo}-{hi}{lo_up}-{hi_up}"));
+                    }
+                    ClassAtom::Char(hi) => {
+                        push_class_char(&mut body, lo, false);
+                        body.push('-');
+                        push_class_char(&mut body, hi, false);
+                    }
+                    ClassAtom::Set(hi) => {
+                        push_class_char(&mut body, lo, fold);
+                        push_class_char(&mut body, '-', false);
+                        body.push_str(&hi);
+                    }
+                }
+            }
+            ClassAtom::Char(c) => push_class_char(&mut body, c, fold),
+            ClassAtom::Set(s) => body.push_str(&s),
+        }
+    }
+    if !closed {
+        // Unterminated: JavaScript refuses it, and so does Rust.
+        return format!("[{body}");
+    }
+    match (body.is_empty(), negate) {
+        (true, false) => r"[^\x{0}-\x{10FFFF}]".to_owned(),
+        (true, true) => r"[\x{0}-\x{10FFFF}]".to_owned(),
+        (false, true) => format!("[^{body}]"),
+        (false, false) => format!("[{body}]"),
+    }
 }
 
 /// t: the error text; c: the command or script that produced it (empty for other tools).

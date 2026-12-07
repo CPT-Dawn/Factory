@@ -112,6 +112,12 @@ impl Options {
         if modes > 1 {
             return Err("one mode at a time: --grep, --from/--to, --polling or --subagents".into());
         }
+        if self.subagents && self.agent.is_some() {
+            return Err(
+                "--subagents lists every subagent; --agent reads one (alone, or with --grep, --polling or --from/--to)"
+                    .into(),
+            );
+        }
         let grep = match &self.grep {
             Some(source) => Some(
                 try_js_regex(source, "")
@@ -192,8 +198,20 @@ fn units(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
+/// `s.slice(0, n)` as it prints: a cut between the two halves of a surrogate pair leaves the
+/// first half, which prints as U+FFFD.
 fn slice(s: &str, n: usize) -> String {
-    js::slice16(s, n).to_owned()
+    let kept = js::slice16(s, n);
+    let mut out = kept.to_owned();
+    if units(kept) < n
+        && s[kept.len()..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.len_utf16() == 2)
+    {
+        out.push('\u{fffd}');
+    }
+    out
 }
 
 fn pad_end(s: &str, width: usize) -> String {
@@ -1593,5 +1611,72 @@ mod tests {
         ] {
             assert_eq!(polls_sleep(cmd), polls, "{cmd}");
         }
+    }
+
+    fn greps(re: &str, cmd: &str) -> bool {
+        let s = session(&[tool_use(
+            "10:00:00.000",
+            "x",
+            "Bash",
+            json!({"command": cmd}),
+            false,
+        )]);
+        grep(re, &s) != ["no matching Bash or REPL calls"]
+    }
+
+    #[test]
+    fn grep_reads_a_javascript_class_as_javascript_does() {
+        for (re, cmd, hit) in [
+            ("[a&&b]", "a", true),
+            ("[a&&b]", "&", true),
+            ("[~~]", "~", true),
+            ("^[--z]$", "a", true),
+            ("^[a-c-e]$", "-", true),
+            ("^[a-c-e]$", "e", true),
+            ("^[a-c-e]$", "d", false),
+            (r"^[\d-z]$", "-", true),
+            (r"^[\d-z]$", "m", false),
+            (r"^\D$", "\u{663}", true),
+            (r"^[\W]$", "\u{e9}", true),
+            ("[]", "a", false),
+            ("^[^]$", "\n", true),
+            (r"[\b]", "\u{8}", true),
+            (r"^[\x41-\x43]$", "B", true),
+            (r"\x41", "A", true),
+            (r"\xZZ", "xZZ", true),
+        ] {
+            assert_eq!(greps(re, cmd), hit, "{re} on {cmd:?}");
+        }
+    }
+
+    #[test]
+    fn a_cut_between_the_halves_of_a_pair_shows_what_javascript_prints() {
+        let cmd = format!("{}\u{1f600}tail", "a".repeat(199));
+        let s = session(&[tool_use(
+            "10:00:00.000",
+            "x",
+            "Bash",
+            json!({"command": cmd}),
+            false,
+        )]);
+        let line = grep("a", &s).remove(0);
+        assert_eq!(
+            line,
+            format!("10:00:00  main  {}\u{fffd}  (no result)", "a".repeat(199))
+        );
+    }
+
+    #[test]
+    fn subagents_and_one_agent_are_not_asked_for_together() {
+        let opts = Options {
+            subagents: true,
+            agent: Some("b2y".into()),
+            ..Options::default()
+        };
+        assert!(
+            opts.query()
+                .unwrap_err()
+                .starts_with("--subagents lists every subagent")
+        );
     }
 }
