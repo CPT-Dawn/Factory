@@ -186,9 +186,11 @@ fn a_pane_herdr_will_not_type_into_fails_the_spawn_and_closes_its_workspace() {
     assert!(out.stderr.contains("pane_not_found"), "{out:?}");
     // No lead runs outside its scope: Claude never started, and the pane is gone.
     assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
-    let closed = herdr.requests("workspace.close");
-    assert_eq!(closed.len(), 1, "{closed:?}");
-    assert_eq!(closed[0]["workspace_id"], "w1");
+    assert!(
+        !herdr.listed_workspace_ids().contains(&"w1".to_owned()),
+        "{:?}",
+        herdr.listed_workspace_ids()
+    );
     let starts = sandbox.events("lead-start");
     assert_eq!(starts.len(), 1, "{starts:?}");
     assert_eq!(starts[0]["outcome"], "error", "{starts:?}");
@@ -209,7 +211,11 @@ fn a_scope_that_never_comes_up_fails_the_spawn_and_kills_what_the_pane_runs() {
     assert!(out.stderr.contains("did not come up within 10s"), "{out:?}");
     assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
     // Closing the workspace ends whatever its pane still runs, systemd-run included.
-    assert_eq!(herdr.count("workspace.close"), 1, "{:?}", herdr.methods());
+    assert!(
+        !herdr.listed_workspace_ids().contains(&"w1".to_owned()),
+        "{:?}",
+        herdr.listed_workspace_ids()
+    );
 }
 
 /// Spawns `slug` on `spec` and waits until its pane is watched.
@@ -415,7 +421,11 @@ fn a_pane_whose_process_herdr_will_not_name_is_never_typed_into() {
     // Nothing runs that could not be ended: no line typed, no Claude, the workspace closed.
     assert_eq!(herdr.count("pane.send_input"), 0, "{:?}", herdr.methods());
     assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
-    assert_eq!(herdr.count("workspace.close"), 1, "{:?}", herdr.methods());
+    assert!(
+        !herdr.listed_workspace_ids().contains(&"w1".to_owned()),
+        "{:?}",
+        herdr.listed_workspace_ids()
+    );
 }
 
 /// The stamp of the scope unit a `systemd-run` call asked for.
@@ -645,4 +655,73 @@ fn a_spawn_with_no_stamp_left_to_give_fails_before_anything_opens() {
     assert!(out.stderr.contains("stamp"), "{out:?}");
     assert!(sandbox.calls("systemd-run").is_empty());
     assert_eq!(herdr.count("worktree.create"), 0, "{:?}", herdr.methods());
+}
+
+#[test]
+fn a_pane_whose_process_herdr_names_none_is_never_typed_into() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    herdr.nameless("w1:p1");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("names no process"), "{out:?}");
+    assert_eq!(herdr.count("pane.send_input"), 0, "{:?}", herdr.methods());
+    assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
+    assert!(!herdr.listed_workspace_ids().contains(&"w1".to_owned()));
+}
+
+#[test]
+fn a_pane_whose_process_has_ended_when_named_is_never_typed_into() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    let mut gone = std::process::Command::new("true")
+        .spawn()
+        .expect("start a process");
+    let pid = gone.id();
+    gone.wait().expect("reap it");
+    herdr.shell_pid("w1:p1", pid);
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains(&format!("pid {pid}")), "{out:?}");
+    assert_eq!(herdr.count("pane.send_input"), 0, "{:?}", herdr.methods());
+    assert!(!herdr.listed_workspace_ids().contains(&"w1".to_owned()));
+}
+
+#[test]
+fn a_pane_process_that_ended_before_the_cleanup_has_no_group_signalled() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    sandbox.fake("systemd-run", "exit 1");
+    // The pane's process ends while the scope is waited for; one of its group stays, which only
+    // a signal to the group, by its number, would reach.
+    let mut pane = std::process::Command::new("sh");
+    pane.args(["-c", "sleep 60 & echo $! && exec sleep 2"])
+        .stdout(std::process::Stdio::piped());
+    std::os::unix::process::CommandExt::process_group(&mut pane, 0);
+    let mut pane = pane.spawn().expect("start the pane's process");
+    let mut left = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(pane.stdout.take().expect("its stdout")),
+        &mut left,
+    )
+    .expect("read the pid it left");
+    let left: i32 = left.trim().parse().expect("a pid");
+    herdr.shell_pid("w1:p1", pane.id());
+    herdr.silent_after("pane.send_input");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    let _ = pane.wait();
+    let alive = PathBuf::from(format!("/proc/{left}")).exists();
+    let _ = sandbox.command("kill", &["-9", &left.to_string()]).output();
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("had ended"), "{out:?}");
+    assert!(alive, "a group whose leader had ended was signalled");
 }

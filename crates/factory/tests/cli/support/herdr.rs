@@ -10,8 +10,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -73,6 +74,12 @@ struct State {
     cut_off: Option<(bool, Box<dyn FnOnce() + Send>)>,
     /// The pid of each pane's shell, as `pane.process_info` gives it; none unless a test set one.
     shell_pids: HashMap<String, u32>,
+    /// The process herdr started in each pane, as `pane.process_info` names it when no test set
+    /// one: a stand-in for the pane's shell, in a process group of its own, which ends with the
+    /// pane.
+    pane_procs: HashMap<String, Child>,
+    /// The panes whose process `pane.process_info` cannot name.
+    nameless: HashSet<String>,
     /// The method after whose first answer herdr answers nothing more, as a herdr that hangs.
     silent_after: Option<String>,
     /// Whether herdr has stopped answering, and the connections it holds unanswered.
@@ -140,6 +147,13 @@ struct Subscriber {
     id: u64,
     stream: UnixStream,
     subscriptions: Vec<Value>,
+}
+
+impl Drop for FakeHerdr {
+    /// Ends the panes' stand-in shells: none outlives its test.
+    fn drop(&mut self) {
+        end_panes(&mut self.shared.lock(), |_| true);
+    }
 }
 
 impl FakeHerdr {
@@ -450,6 +464,7 @@ impl FakeHerdr {
     /// Closes `pane`: its agent leaves the list and subscribers to `pane.closed` hear of it.
     pub fn close(&self, pane: &str) {
         let mut state = self.shared.lock();
+        end_panes(&mut state, |p| p == pane);
         state.agents.retain(|agent| agent["pane_id"] != pane);
         let workspace = pane.split(':').next().unwrap_or(pane);
         let event = json!({
@@ -506,6 +521,11 @@ impl FakeHerdr {
     /// open, unanswered, as by a herdr that hangs.
     pub fn silent_after(&self, method: &str) {
         self.shared.lock().silent_after = Some(method.to_owned());
+    }
+
+    /// Makes `pane.process_info` name no process for `pane`.
+    pub fn nameless(&self, pane: &str) {
+        self.shared.lock().nameless.insert(pane.to_owned());
     }
 
     /// Makes `pane.process_info` give `pid` as the shell of `pane`.
@@ -748,7 +768,7 @@ fn serve(shared: &Shared, stream: UnixStream) {
             let pane = request["params"]["pane_id"].as_str().unwrap_or_default();
             json!({"type": "pane_process_info", "process_info": {
                 "pane_id": pane,
-                "shell_pid": state.shell_pids.get(pane),
+                "shell_pid": shell_pid(&mut state, pane),
                 "foreground_processes": [],
             }})
         }
@@ -970,8 +990,49 @@ fn cut_worktree(root: &Path, home: &Path, params: &Value) -> String {
 
 /// `workspace.close`: the workspace and the agents in its panes go, and whoever watches panes go
 /// hears of each.
+/// The pid `pane.process_info` gives as the shell of `pane`: one a test set, or the stand-in
+/// started for it the first time it is asked; none for a pane a test made nameless.
+fn shell_pid(state: &mut State, pane: &str) -> Option<u32> {
+    if state.nameless.contains(pane) {
+        return None;
+    }
+    if let Some(pid) = state.shell_pids.get(pane) {
+        return Some(*pid);
+    }
+    let child = state.pane_procs.entry(pane.to_owned()).or_insert_with(|| {
+        Command::new("sleep")
+            .arg("600")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start a pane's stand-in shell")
+    });
+    Some(child.id())
+}
+
+/// Ends the stand-in shells of the panes `gone` picks.
+fn end_panes(state: &mut State, gone: impl Fn(&str) -> bool) {
+    let panes: Vec<String> = state
+        .pane_procs
+        .keys()
+        .filter(|pane| gone(pane))
+        .cloned()
+        .collect();
+    for pane in panes {
+        if let Some(mut child) = state.pane_procs.remove(&pane) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn workspace_closed(state: &mut State, params: &Value) -> Value {
     let id = params["workspace_id"].clone();
+    if let Some(workspace) = id.as_str() {
+        end_panes(state, |pane| pane.split(':').next() == Some(workspace));
+    }
     state
         .workspaces
         .retain(|workspace| workspace["workspace_id"] != id);

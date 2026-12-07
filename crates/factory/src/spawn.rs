@@ -16,7 +16,10 @@ use factory_core::lead::{
     BUSY_PAUSE, BUSY_PAUSE_MAX, KEY_PAUSE, PROMPT_TIMEOUT, SCOPE_TIMEOUT, START_TIMEOUT,
     SUBMIT_TIMEOUT, TRIES, TRUST_TIMEOUT,
 };
-use rustix::process::{Pid, Signal, kill_process_group};
+use std::os::fd::OwnedFd;
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 use tokio::time::sleep;
 
 /// How many characters of the prompt identify it on the screen.
@@ -118,18 +121,15 @@ pub async fn scope<H: HerdrApi, S: LeadScopes>(
     made: &NewWorktree,
     unit: &str,
 ) -> Result<(), Failed> {
-    let (why, pid) = match herdr.pane_pid(&made.pane_id).await {
+    let (why, pane) = match pane_process(herdr, made).await {
         // Nothing is typed into a pane whose processes could not be found to end.
-        Err(e) => (
-            format!("herdr did not name its pane's process: {}", said(&e)),
-            None,
-        ),
-        Ok(pid) => match entered(herdr, scopes, made, unit).await {
+        Err(why) => (why, None),
+        Ok(pane) => match entered(herdr, scopes, made, unit).await {
             None => return Ok(()),
-            Some(why) => (why, pid),
+            Some(why) => (why, Some(pane)),
         },
     };
-    let ended = end_pane(herdr, made, pid).await;
+    let ended = end_pane(herdr, made, pane.as_ref()).await;
     Err(Failed::at(
         format!(
             "{name} could not be put in its scope {unit} ({why}); {ended}; check systemd --user, then retry"
@@ -137,6 +137,60 @@ pub async fn scope<H: HerdrApi, S: LeadScopes>(
         0,
         0,
     ))
+}
+
+/// The process herdr started in the pane of `made`, pinned as it is named; why not, in words for
+/// a failure line.
+async fn pane_process<H: HerdrApi>(herdr: &H, made: &NewWorktree) -> Result<PaneProcess, String> {
+    let pid = herdr
+        .pane_pid(&made.pane_id)
+        .await
+        .map_err(|e| format!("herdr did not name its pane's process: {}", said(&e)))?
+        .ok_or_else(|| "herdr names no process in its pane".to_owned())?;
+    PaneProcess::pin(pid)
+}
+
+/// The process herdr started in a pane (its shell, or what that became by exec), pinned by a
+/// pidfd from when herdr named it: its group is signalled only while it still runs, and a
+/// group's number is not handed out again while its leader lives, so no process that took the
+/// number after it ended is reached.
+struct PaneProcess {
+    pid: u32,
+    pidfd: OwnedFd,
+}
+
+impl PaneProcess {
+    fn pin(pid: u32) -> Result<PaneProcess, String> {
+        let pidfd = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| format!("pid {pid} is no pid"))
+            .and_then(|raw| {
+                pidfd_open(raw, PidfdFlags::empty())
+                    .map_err(|e| format!("pid {pid} could not be pinned: {e}"))
+            })?;
+        Ok(PaneProcess { pid, pidfd })
+    }
+
+    /// Whether it has ended: a pidfd reads as ready once its process has.
+    fn ended(&self) -> bool {
+        let mut fds = [PollFd::new(&self.pidfd, PollFlags::IN)];
+        poll(&mut fds, Some(&Timespec::default())).map_or(true, |ready| ready > 0)
+    }
+
+    /// Kills the process group it leads, while it still runs. The group's number.
+    fn kill_group(&self) -> Result<u32, String> {
+        let pid = self.pid;
+        if self.ended() {
+            return Err(format!("pid {pid} had ended, so no group was signalled"));
+        }
+        let group = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| format!("pid {pid} is no pid"))?;
+        kill_process_group(group, Signal::KILL).map_err(|e| format!("pid {pid}: {e}"))?;
+        Ok(pid)
+    }
 }
 
 /// Types the line that puts the pane's shell in the scope `unit` and waits for the scope: why
@@ -169,17 +223,21 @@ async fn entered<H: HerdrApi, S: LeadScopes>(
 }
 
 /// Ends what the pane of `made` runs, `systemd-run` included: herdr closes its workspace, and
-/// one herdr won't close has the process group of `pid`, the pane's process as herdr named it
+/// one herdr won't close has the process group of `pane`, the pane's process as herdr named it
 /// before anything was typed, killed. What was done, in words for a failure line.
-async fn end_pane<H: HerdrApi>(herdr: &H, made: &NewWorktree, pid: Option<u32>) -> String {
+async fn end_pane<H: HerdrApi>(
+    herdr: &H,
+    made: &NewWorktree,
+    pane: Option<&PaneProcess>,
+) -> String {
     let workspace = &made.workspace_id;
     let refused = match herdr.close_workspace(workspace).await {
         Ok(()) => return format!("closed workspace {workspace}"),
         Err(e) => said(&e),
     };
-    match pid
+    match pane
         .ok_or_else(|| "herdr named no process in it".to_owned())
-        .and_then(kill_group)
+        .and_then(PaneProcess::kill_group)
     {
         Ok(pid) => format!(
             "workspace {workspace} could not be closed ({refused}), so its pane's process group {pid} was killed"
@@ -188,16 +246,6 @@ async fn end_pane<H: HerdrApi>(herdr: &H, made: &NewWorktree, pid: Option<u32>) 
             "workspace {workspace} could not be closed ({refused}) nor its pane's processes killed ({why}); close it"
         ),
     }
-}
-
-/// Kills the process group `pid` leads: the pane's shell, or what that became by exec.
-fn kill_group(pid: u32) -> Result<u32, String> {
-    let group = i32::try_from(pid)
-        .ok()
-        .and_then(Pid::from_raw)
-        .ok_or_else(|| format!("{pid} is no pid"))?;
-    kill_process_group(group, Signal::KILL).map_err(|e| format!("pid {pid}: {e}"))?;
-    Ok(pid)
 }
 
 /// Starts Claude in the workspace [`open`] made and gets the prompt submitted.
