@@ -202,9 +202,9 @@ pub fn lead_name(arg: &str) -> Result<String, BadLeadName> {
     }
 }
 
-/// The transient scope unit a lead runs in, `factory-lead-<repo>-<slug>-<stamp_ms>.scope`: the
-/// spawn's time in milliseconds keeps a respawn's apart from one still running. A character of
-/// the repo's name that a unit name can't hold is `_`.
+/// The transient scope unit a lead runs in, `factory-lead-<repo>-<slug>-<stamp>.scope`. The
+/// stamp, from [`next_stamp`], makes the name unique; the repo and slug are for people reading
+/// systemd's units. A character of the repo's name that a unit name can't hold is `_`.
 pub fn scope_unit(repo: &str, slug: &str, stamp_ms: u64) -> String {
     let repo: String = repo
         .chars()
@@ -217,6 +217,13 @@ pub fn scope_unit(repo: &str, slug: &str, stamp_ms: u64) -> String {
         })
         .collect();
     format!("factory-lead-{repo}-{slug}-{stamp_ms}.scope")
+}
+
+/// The stamp of the next lead scope, given the last one handed out and the clock's `now_ms`: the
+/// clock's, unless that would repeat or go back on the last, so no two scopes share a name,
+/// whatever their repos and slugs.
+pub fn next_stamp(last: u64, now_ms: u64) -> u64 {
+    now_ms.max(last.saturating_add(1))
 }
 
 /// What a lead's fresh pane is told before its lead starts: its shell replaces itself, through

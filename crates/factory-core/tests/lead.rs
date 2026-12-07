@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use factory_core::exit::Exit;
 use factory_core::lead::{
-    AgentStatus, LEADS_SLICE, LeadFacts, LeadState, branch, claude_args, lead_name, peak_mb,
-    prompt, scope_command, scope_unit, setup_command, setup_note, slug, spawn_longest, spec_ref,
+    AgentStatus, LEADS_SLICE, LeadFacts, LeadState, branch, claude_args, lead_name, next_stamp,
+    peak_mb, prompt, scope_command, scope_unit, setup_command, setup_note, slug, spawn_longest,
+    spec_ref,
 };
 use factory_core::wait::{Wait, WaitOn, Waits};
 
@@ -322,4 +323,14 @@ fn a_memory_peak_reads_in_whole_mb_rounded_up() {
     assert_eq!(peak_mb("0"), Some(0));
     assert_eq!(peak_mb(""), None);
     assert_eq!(peak_mb("max"), None);
+}
+
+#[test]
+fn each_scope_stamp_follows_the_clock_but_never_repeats_or_goes_back() {
+    assert_eq!(next_stamp(5, 10), 10);
+    // Two spawns in one millisecond, whatever their repos and slugs.
+    assert_eq!(next_stamp(10, 10), 11);
+    // A clock set back.
+    assert_eq!(next_stamp(12, 10), 13);
+    assert_eq!(next_stamp(0, 0), 1);
 }

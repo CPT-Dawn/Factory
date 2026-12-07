@@ -102,33 +102,52 @@ pub async fn open<H: HerdrApi>(herdr: &H, plan: &Plan<'_>) -> Result<NewWorktree
 /// How often the scope's cgroup is looked for while the pane's shell moves into it.
 const SCOPE_LOOK: Duration = Duration::from_millis(50);
 
-/// Puts the shell of the fresh pane `pane` in the systemd scope `unit`, whose cgroup is
+/// Puts the shell of the fresh pane `made` opened in the systemd scope `unit`, whose cgroup is
 /// `cgroup`, before anything is started in it: the shell replaces itself with one in the scope
 /// (see [`lead::scope_command`]), and the scope is waited for, so herdr types Claude's command
-/// into the shell in the scope. Whether the scope came up within [`SCOPE_TIMEOUT`]; a lead whose
-/// scope did not starts all the same, unmeasured.
-pub async fn scope<H: HerdrApi>(herdr: &H, pane: &str, unit: &str, cgroup: &Path) -> bool {
-    if let Err(e) = herdr.run_in_pane(pane, &lead::scope_command(unit)).await {
-        eprintln!(
-            "factory: herdr would not put pane {pane} in {unit} ({}); its lead runs unmeasured",
+/// into the shell in the scope. A scope that does not come up within [`SCOPE_TIMEOUT`] fails
+/// the spawn, so no lead runs unmeasured, and the workspace is closed, which ends whatever its
+/// pane still runs, `systemd-run` included.
+pub async fn scope<H: HerdrApi>(
+    herdr: &H,
+    name: &str,
+    made: &NewWorktree,
+    unit: &str,
+    cgroup: &Path,
+) -> Result<(), Failed> {
+    let why = match herdr
+        .run_in_pane(&made.pane_id, &lead::scope_command(unit))
+        .await
+    {
+        Err(e) => said(&e),
+        Ok(()) => {
+            let began = Instant::now();
+            loop {
+                if cgroup.is_dir() {
+                    return Ok(());
+                }
+                if began.elapsed() >= SCOPE_TIMEOUT {
+                    break format!("it did not come up within {}s", SCOPE_TIMEOUT.as_secs());
+                }
+                sleep(SCOPE_LOOK).await;
+            }
+        }
+    };
+    let closed = match herdr.close_workspace(&made.workspace_id).await {
+        Ok(()) => format!("closed workspace {}", made.workspace_id),
+        Err(e) => format!(
+            "workspace {} could not be closed ({}), close it",
+            made.workspace_id,
             said(&e)
-        );
-        return false;
-    }
-    let began = Instant::now();
-    loop {
-        if cgroup.is_dir() {
-            return true;
-        }
-        if began.elapsed() >= SCOPE_TIMEOUT {
-            eprintln!(
-                "factory: {unit} did not come up within {}s; its lead runs unmeasured",
-                SCOPE_TIMEOUT.as_secs()
-            );
-            return false;
-        }
-        sleep(SCOPE_LOOK).await;
-    }
+        ),
+    };
+    Err(Failed::at(
+        format!(
+            "{name} could not be put in its scope {unit} ({why}); {closed}; check systemd --user, then retry"
+        ),
+        0,
+        0,
+    ))
 }
 
 /// Starts Claude in the workspace [`open`] made and gets the prompt submitted.

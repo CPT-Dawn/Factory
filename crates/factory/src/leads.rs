@@ -75,6 +75,9 @@ fn mark_ended(store: &Store, name: &str, repo: &str, standing: &Standing) {
     }
 }
 
+/// How often the running leads' peaks are read.
+const PEAK_EVERY: Duration = Duration::from_secs(30);
+
 /// How long a wait the last daemon held stays registered for its CLI to come back for it.
 const UNCLAIMED_GRACE: Duration = Duration::from_secs(60);
 
@@ -99,6 +102,8 @@ pub struct Leads<H: HerdrApi = Herdr> {
     changed: watch::Sender<u64>,
     /// Set once the daemon stops: the waits it holds stay in the database for the next one.
     stopping: AtomicBool,
+    /// The stamp of the last lead scope named: see [`lead::next_stamp`].
+    last_stamp: Mutex<u64>,
 }
 
 struct Inner {
@@ -190,6 +195,8 @@ struct Inherited {
     closing: Closed,
     /// The systemd scope it runs in; none for one that runs in none.
     scope: Option<String>,
+    /// The most memory its scope was seen to hold, in MB; none before any was.
+    peak_mb: Option<u64>,
 }
 
 impl Inherited {
@@ -218,7 +225,7 @@ impl Inherited {
             closing: self.closing,
             ended: close::Ended::default(),
             scope: self.scope.clone(),
-            peak_mb: None,
+            peak_mb: self.peak_mb,
         }
     }
 }
@@ -237,7 +244,8 @@ struct Unfinished {
     ended: close::Ended,
     /// The systemd scope it runs in (#224); none for one that runs in none.
     scope: Option<String>,
-    /// The most memory its scope held, in MB, read as it ended: before closing it ends the scope.
+    /// The most memory its scope was seen to hold, in MB: read while it runs, since its cgroup
+    /// goes with the last process in it, and kept in the database, since a restart must not lose it.
     peak_mb: Option<u64>,
 }
 
@@ -302,6 +310,7 @@ impl<H: HerdrApi> Leads<H> {
             checkout,
             closing,
             scope,
+            peak_mb,
         } in running
         {
             let lead = Inherited {
@@ -311,6 +320,7 @@ impl<H: HerdrApi> Leads<H> {
                 checkout: checkout.and_then(|kept| serde_json::from_str(&kept).ok()),
                 closing: closing.map_or_else(Closed::default, |kept| Closed::parse(&kept)),
                 scope,
+                peak_mb,
             };
             match lead.standing(&ledger, &name) {
                 Ok(Ok(owed)) => {
@@ -367,6 +377,7 @@ impl<H: HerdrApi> Leads<H> {
             closing: tokio::sync::Mutex::new(()),
             changed: watch::channel(0).0,
             stopping: AtomicBool::new(false),
+            last_stamp: Mutex::new(0),
         }))
     }
 
@@ -375,6 +386,7 @@ impl<H: HerdrApi> Leads<H> {
     pub async fn start(self: Arc<Self>) {
         tokio::spawn(Arc::clone(&self).settle_loop());
         tokio::spawn(Arc::clone(&self).settle_pending_loop());
+        tokio::spawn(Arc::clone(&self).peak_loop());
         tokio::spawn(Arc::clone(&self).forget_unclaimed());
         if let Err(failure) = self.check().await {
             eprintln!("factory: {}", failure.message);
@@ -625,19 +637,16 @@ impl<H: HerdrApi> Leads<H> {
                     }
                     None => plan,
                 };
-                let stamp = u64::try_from(clock::lab_now_ms()).unwrap_or_default();
-                let unit = lead::scope_unit(&params.repo_name, slug, stamp);
-                if spawn::scope(
-                    &self.herdr,
-                    &made.pane_id,
-                    &unit,
-                    &cgroup::lead_scope(&unit),
-                )
-                .await
+                let unit = lead::scope_unit(&params.repo_name, slug, self.stamp());
+                match spawn::scope(&self.herdr, &name, &made, &unit, &cgroup::lead_scope(&unit))
+                    .await
                 {
-                    scope = Some(unit);
+                    Err(failed) => Err(failed),
+                    Ok(()) => {
+                        scope = Some(unit);
+                        spawn::launch(&self.herdr, &plan, made).await
+                    }
                 }
-                spawn::launch(&self.herdr, &plan, made).await
             }
         };
         let setup_outcome = setup
@@ -882,6 +891,61 @@ impl<H: HerdrApi> Leads<H> {
         Ok(())
     }
 
+    /// The stamp of the next lead scope: never one handed out before.
+    fn stamp(&self) -> u64 {
+        let now = u64::try_from(clock::lab_now_ms()).unwrap_or_default();
+        let mut last = self
+            .last_stamp
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *last = lead::next_stamp(*last, now);
+        *last
+    }
+
+    /// Reads, every [`PEAK_EVERY`], the peak of each running lead's scope.
+    async fn peak_loop(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(PEAK_EVERY).await;
+            self.measure();
+        }
+    }
+
+    /// Reads the peak of each running lead's scope, and keeps each that grew, here and in the
+    /// database: once the lead's last process ends its cgroup is gone, and a restart must not
+    /// lose what was read.
+    fn measure(&self) {
+        let scoped: Vec<(String, String, String, Option<u64>)> = self
+            .lock()
+            .unfinished
+            .iter()
+            .filter_map(|(name, lead)| {
+                let scope = lead.scope.clone()?;
+                Some((name.clone(), lead.repo.clone(), scope, lead.peak_mb))
+            })
+            .collect();
+        for (name, repo, scope, known) in scoped {
+            let Some(peak) = cgroup::lead_peak_mb(&scope) else {
+                continue;
+            };
+            if known.is_some_and(|known| known >= peak) {
+                continue;
+            }
+            if let Some(lead) = self
+                .lock()
+                .unfinished
+                .get_mut(&name)
+                .filter(|lead| lead.scope.as_deref() == Some(scope.as_str()))
+            {
+                lead.peak_mb = Some(lead.peak_mb.map_or(peak, |was| was.max(peak)));
+            }
+            if let Err(e) = self.store().lead_peak(&name, &repo, &scope, peak) {
+                eprintln!(
+                    "factory: cannot keep the peak of {name} in the database: {e}; check FACTORY_STATE, it is kept at the next look"
+                );
+            }
+        }
+    }
+
     /// Keeps `name` in the database as running, so a restarted daemon still owes its end.
     fn keep(
         &self,
@@ -1093,6 +1157,8 @@ impl<H: HerdrApi> Leads<H> {
 
     fn settle(self: &Arc<Self>) {
         self.reread();
+        // Before any ends: closing one ends its scope, and its cgroup goes with the peak.
+        self.measure();
         let done: Vec<(String, Unfinished, &'static str)> = {
             let mut inner = self.lock();
             if inner.down.is_some() {
@@ -1113,10 +1179,6 @@ impl<H: HerdrApi> Leads<H> {
                 .collect()
         };
         for (name, mut lead, how) in done {
-            // Read now: closing it ends its scope, and its cgroup with the peak goes.
-            lead.peak_mb = lead
-                .peak_mb
-                .or_else(|| lead.scope.as_deref().and_then(cgroup::lead_peak_mb));
             // One an earlier daemon had begun to close is asked after however it ends.
             let to_close = how == "finished" || lead.closing != Closed::default();
             match lead.checkout.take() {

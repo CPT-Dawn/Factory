@@ -159,3 +159,149 @@ fn a_restarted_daemon_still_reads_the_peak_of_a_lead_the_last_one_spawned() {
     let end = end_of(&sandbox, "cart");
     assert_eq!(end["peak_mb"], 1, "{end}");
 }
+
+#[test]
+fn a_pane_herdr_will_not_type_into_fails_the_spawn_and_closes_its_workspace() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    herdr.refuse("pane.send_input", "pane_not_found", "no pane w1:p1");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("factory-lead-repo-cart-"), "{out:?}");
+    assert!(out.stderr.contains("pane_not_found"), "{out:?}");
+    // No lead runs outside its scope: Claude never started, and the pane is gone.
+    assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
+    let closed = herdr.requests("workspace.close");
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0]["workspace_id"], "w1");
+    let starts = sandbox.events("lead-start");
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert_eq!(starts[0]["outcome"], "error", "{starts:?}");
+    assert!(starts[0].get("scope").is_none(), "{starts:?}");
+}
+
+#[test]
+fn a_scope_that_never_comes_up_fails_the_spawn_and_kills_what_the_pane_runs() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // systemd's user manager refuses the scope: no cgroup ever shows.
+    sandbox.fake("systemd-run", "exit 1");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("did not come up within 10s"), "{out:?}");
+    assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
+    // Closing the workspace ends whatever its pane still runs, systemd-run included.
+    assert_eq!(herdr.count("workspace.close"), 1, "{:?}", herdr.methods());
+}
+
+/// Spawns `slug` on `spec` and waits until its pane is watched.
+fn spawned(
+    sandbox: &Sandbox,
+    herdr: &FakeHerdr,
+    repo: &std::path::Path,
+    slug: &str,
+    spec: &str,
+    pane: &str,
+) {
+    let out = sandbox.factory_in(repo, &["lead", "spawn", slug, spec]);
+    assert_eq!(out.code, 0, "{out:?}");
+    herdr.await_watch(pane);
+}
+
+/// Lets `slug` finish and waits for its end: the daemon's look that wrote it read every other
+/// lead's peak first.
+fn finish(sandbox: &Sandbox, herdr: &FakeHerdr, slug: &str, pane: &str) {
+    fs::write(
+        sandbox.path(format!("state/factory/leads/repo/{slug}.md")),
+        "done\n",
+    )
+    .expect("write the report");
+    herdr.status(pane, "idle");
+    assert!(
+        poll_until(|| sandbox
+            .events("lead-end")
+            .iter()
+            .any(|end| end["slug"] == slug)),
+        "no lead-end for {slug} in {:?}",
+        sandbox.ledger_lines()
+    );
+}
+
+/// The `lead-end` of `slug`, once it lands.
+fn end_among(sandbox: &Sandbox, slug: &str) -> Value {
+    assert!(
+        poll_until(|| sandbox
+            .events("lead-end")
+            .iter()
+            .any(|end| end["slug"] == slug)),
+        "no lead-end for {slug} in {:?}",
+        sandbox.ledger_lines()
+    );
+    sandbox
+        .events("lead-end")
+        .into_iter()
+        .find(|end| end["slug"] == slug)
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_lead_whose_pane_dies_keeps_the_peak_read_while_it_ran() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+    spawned(&sandbox, &herdr, &repo, "pay", "#13", "w2:p1");
+    let unit = scope_of(&sandbox, "cart");
+    fs::write(
+        scope_dir(&sandbox, &unit).join("memory.peak"),
+        "2147483648\n",
+    )
+    .expect("write memory.peak");
+    finish(&sandbox, &herdr, "pay", "w2:p1");
+
+    // Its pane closes: every process in the scope ends, and systemd removes its cgroup.
+    fs::remove_dir_all(scope_dir(&sandbox, &unit)).expect("remove the scope's cgroup");
+    herdr.close("w1:p1");
+
+    let end = end_among(&sandbox, "cart");
+    assert_eq!(end["outcome"], "dead", "{end}");
+    assert_eq!(end["peak_mb"], 2048, "{end}");
+}
+
+#[test]
+fn a_peak_read_before_a_crash_outlives_the_scope_and_the_daemon() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+    spawned(&sandbox, &herdr, &repo, "pay", "#13", "w2:p1");
+    let unit = scope_of(&sandbox, "cart");
+    fs::write(
+        scope_dir(&sandbox, &unit).join("memory.peak"),
+        "2147483648\n",
+    )
+    .expect("write memory.peak");
+    finish(&sandbox, &herdr, "pay", "w2:p1");
+    let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).expect("the daemon's pid");
+    let killed = sandbox
+        .command("kill", &["-9", pid.trim()])
+        .output()
+        .expect("run kill");
+    assert!(killed.status.success(), "{killed:?}");
+    let gone = PathBuf::from(format!("/proc/{}", pid.trim()));
+    assert!(poll_until(|| !gone.exists()), "the daemon never died");
+    fs::remove_dir_all(scope_dir(&sandbox, &unit)).expect("remove the scope's cgroup");
+    herdr.close("w1:p1");
+
+    let listed = sandbox.factory(&["lead", "list"]);
+    assert_eq!(listed.code, 0, "{listed:?}");
+
+    let end = end_among(&sandbox, "cart");
+    assert_eq!(end["peak_mb"], 2048, "{end}");
+}
