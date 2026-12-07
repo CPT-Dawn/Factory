@@ -85,6 +85,13 @@ pub fn meminfo() -> PathBuf {
     test_path("FACTORY_MEMINFO").unwrap_or_else(|| PathBuf::from("/proc/meminfo"))
 }
 
+/// Whether the daemon runs its stats passes (#231): always, but in the test build whose
+/// `$FACTORY_STATS_PASSES` is `off`, as the test sandbox sets it unless a test asks for them: a
+/// pass reads GitHub when the daemon starts, which races any test that counts gh calls.
+pub fn stats_passes() -> bool {
+    test_path("FACTORY_STATS_PASSES").is_none_or(|value| value != Path::new("off"))
+}
+
 /// The CPU load the cockpit feed shows: /proc/loadavg; the test build reads `$FACTORY_LOADAVG`
 /// instead, as with [`meminfo`].
 pub fn loadavg() -> PathBuf {

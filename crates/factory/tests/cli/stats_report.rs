@@ -247,7 +247,7 @@ fn a_window_that_is_not_a_time_is_a_usage_error() {
 
 #[test]
 fn the_daemon_writes_the_last_finished_weeks_scorecard_once_with_a_notification() {
-    let sandbox = store();
+    let sandbox = store().env("FACTORY_STATS_PASSES", "on");
     let skew = sandbox.path("clock-skew");
     let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
     // Thursday 2026-11-26, noon in Kolkata: a week back is in 2026-W47.

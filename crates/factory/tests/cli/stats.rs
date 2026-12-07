@@ -444,9 +444,24 @@ fn no_gh_leaves_github_alone() {
 }
 
 #[test]
+fn a_daemon_in_a_test_sandbox_runs_no_stats_pass_unless_the_test_asks_for_one() {
+    // The machine has what a pass reads, but the test asks for no pass.
+    let sandbox = Sandbox::new();
+    machine(&sandbox);
+
+    let out = sandbox.factory(&["status"]);
+    assert_eq!(out.code, 0, "{out:?}");
+
+    // A pass starts with the daemon and opens the store at once; none came in 2 s.
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(!metrics(&sandbox).exists(), "a stats pass ran");
+    assert!(sandbox.calls("gh").is_empty(), "{:?}", sandbox.calls("gh"));
+}
+
+#[test]
 fn the_daemon_collects_once_it_starts_and_again_an_hour_on() {
     let skew = PathBuf::from("clock-skew");
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new().env("FACTORY_STATS_PASSES", "on");
     let skew = sandbox.path(&skew);
     let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
     machine(&sandbox);

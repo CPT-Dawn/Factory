@@ -193,7 +193,9 @@ pub fn run(json: bool) -> Result<(), Failure> {
         tokio::spawn(Arc::clone(&leads).start());
         tokio::spawn(Arc::clone(&steward).resume());
         tokio::spawn(Arc::clone(&quotas).keep());
-        tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
+        if crate::paths::stats_passes() {
+            tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
+        }
         crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
         let working = Arc::clone(&leads);
         let live_work = move |repos: &[String]| {
