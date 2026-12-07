@@ -188,17 +188,17 @@ impl Job {
     }
 
     /// The memory, in MB, the job's class books on the owner's runners while it waits or runs
-    /// (#176): kvm, then web, then any other self-hosted job; nothing for a job on GitHub's own
-    /// runners, which takes nothing from this PC.
+    /// (#176): a self-hosted job books kvm, then web, then small; a job on GitHub's own runners,
+    /// whatever its other labels, books nothing, as it takes nothing from this PC.
     pub fn booking_mb(&self) -> i64 {
-        if self.asks_for(KVM_LABEL) {
+        if !self.asks_for(SELF_HOSTED_LABEL) {
+            0
+        } else if self.asks_for(KVM_LABEL) {
             KVM_BOOKING_MB
         } else if self.asks_for(WEB_LABEL) {
             WEB_BOOKING_MB
-        } else if self.asks_for(SELF_HOSTED_LABEL) {
-            SMALL_BOOKING_MB
         } else {
-            0
+            SMALL_BOOKING_MB
         }
     }
 
@@ -387,14 +387,16 @@ impl Tally {
 }
 
 impl Ci {
-    /// The jobs waiting or running, across the repos, that ask for a kvm runner
+    /// The jobs waiting or running, across the repos, that ask for a self-hosted kvm runner
     /// ([`KVM_LABEL`]), as the last answers showed them.
     pub fn kvm_jobs(&self) -> u32 {
         let jobs = self
             .repos
             .iter()
             .flat_map(|repo| &repo.jobs)
-            .filter(|job| !job.completed() && job.asks_for(KVM_LABEL))
+            .filter(|job| {
+                !job.completed() && job.asks_for(SELF_HOSTED_LABEL) && job.asks_for(KVM_LABEL)
+            })
             .count();
         u32::try_from(jobs).unwrap_or(u32::MAX)
     }

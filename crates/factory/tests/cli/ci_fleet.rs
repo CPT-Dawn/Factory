@@ -768,7 +768,10 @@ fn a_repo_that_never_answered_shows_why_and_no_numbers() {
         "{card}"
     );
     assert!(
-        card["error"].as_str().unwrap().starts_with("CPT-Dawn/shop: "),
+        card["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("CPT-Dawn/shop: "),
         "{card}"
     );
     assert_eq!(
@@ -937,6 +940,28 @@ fn a_kode_repo_with_a_cpt_dawn_remote_is_watched_with_no_config() {
         poll_until(|| !status(&sandbox)["ci"]["repos"][1]["seen"].is_null()),
         "CPT-Dawn/shop never read"
     );
+}
+
+#[test]
+fn a_repo_named_in_ci_repos_is_left_unwatched() {
+    let sandbox = watching(2);
+    sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
+    let config = sandbox.path("config/factory/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}repos = [\"cpt-dawn/SHOP\"]\n")).unwrap();
+    FakeGitHub::install(&sandbox);
+
+    assert_eq!(watched(&sandbox), ["CPT-Dawn/cart"]);
+    assert!(
+        poll_until(|| !status(&sandbox)["ci"]["repos"][0]["seen"].is_null()),
+        "CPT-Dawn/cart never read"
+    );
+    let shop_reads = sandbox
+        .calls("gh")
+        .into_iter()
+        .filter(|call| call.iter().any(|arg| arg.contains("CPT-Dawn/shop")))
+        .count();
+    assert_eq!(shop_reads, 0);
 }
 
 /// A herdr with the lead `lead-<slug>` in workspace `w<n>`, at work in `cwd`.
@@ -1287,8 +1312,15 @@ fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
         labels: &["self-hosted", "small"],
         ..mobile
     };
+    // A job on GitHub's own runners, whatever it is labelled, books nothing.
+    let hosted = Job {
+        id: 73,
+        name: "lint",
+        labels: &["ubuntu-latest", "kvm"],
+        ..mobile
+    };
     github.workflow_runs("queued", &[7]);
-    github.jobs(7, &[mobile, check]);
+    github.jobs(7, &[mobile, check, hosted]);
 
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     shop(&sandbox);
@@ -1325,4 +1357,41 @@ fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
     let idle = room(&sandbox);
     assert_eq!(idle["ci_headroom_mb"], 0, "{idle}");
     assert_eq!(idle["free_mb"], idle["available_mb"], "{idle}");
+}
+
+#[test]
+fn the_ci_booking_stays_unknown_while_a_watched_repo_has_never_answered() {
+    let sandbox = watching_kvm(0);
+    // The fake GitHub has no route for this repo: it never answers.
+    sandbox.kode_repo("cart", "https://github.com/cpt-dawn/cart.git");
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let check = Job {
+        id: 72,
+        name: "check",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "small"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[check]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    let mut repos = Value::Null;
+    assert!(
+        poll_until(|| {
+            repos = status(&sandbox)["ci"]["repos"].clone();
+            !repos[0]["error"].is_null()
+                && repos[1]["jobs"].as_array().is_some_and(|j| !j.is_empty())
+        }),
+        "cart failed and shop's job was read: {repos}"
+    );
+    assert!(repos[0]["seen"].is_null(), "{repos}");
+    let unknown = room(&sandbox);
+    assert_eq!(unknown["ci_headroom_mb"], 20 * 1024, "{unknown}");
 }

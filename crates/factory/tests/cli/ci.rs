@@ -784,8 +784,11 @@ fn a_failures_file_that_cannot_be_written_is_retried_on_the_next_read() {
 /// Whether the fake was asked for the check runs on main's head.
 fn read_main(sandbox: &Sandbox) -> bool {
     sandbox.calls("gh").iter().any(|call| {
-        call.iter()
-            .any(|arg| arg.starts_with(&format!("repos/CPT-Dawn/shop/commits/{MAIN_HEAD}/check-runs")))
+        call.iter().any(|arg| {
+            arg.starts_with(&format!(
+                "repos/CPT-Dawn/shop/commits/{MAIN_HEAD}/check-runs"
+            ))
+        })
     })
 }
 
@@ -884,8 +887,9 @@ fn wait_ci_main_waits_for_the_head_main_moved_to_while_it_read_the_last_ones_che
     let child = spawn(sandbox.factory_command(&["--json", "wait", "ci", "main"]));
     let read_pushed = || {
         sandbox.calls("gh").iter().any(|call| {
-            call.iter()
-                .any(|arg| arg.starts_with(&format!("repos/CPT-Dawn/shop/commits/{PUSHED}/check-runs")))
+            call.iter().any(|arg| {
+                arg.starts_with(&format!("repos/CPT-Dawn/shop/commits/{PUSHED}/check-runs"))
+            })
         })
     };
     assert!(
@@ -916,8 +920,9 @@ fn wait_ci_main_does_not_answer_for_a_red_head_main_left_while_its_logs_were_rea
     let child = spawn(sandbox.factory_command(&["--json", "wait", "ci", "main"]));
     let read_pushed = || {
         sandbox.calls("gh").iter().any(|call| {
-            call.iter()
-                .any(|arg| arg.starts_with(&format!("repos/CPT-Dawn/shop/commits/{PUSHED}/check-runs")))
+            call.iter().any(|arg| {
+                arg.starts_with(&format!("repos/CPT-Dawn/shop/commits/{PUSHED}/check-runs"))
+            })
         })
     };
     assert!(
@@ -1067,7 +1072,8 @@ fn a_workflow_finishing_and_failing_between_the_reads_is_not_reported_green() {
 
     assert_eq!(out.code, 10, "{out:?}");
     assert!(
-        out.stdout.starts_with("CPT-Dawn/shop#12: 1 passed, 1 failed;")
+        out.stdout
+            .starts_with("CPT-Dawn/shop#12: 1 passed, 1 failed;")
             && out.stdout.ends_with("; failed: test\n"),
         "{out:?}"
     );

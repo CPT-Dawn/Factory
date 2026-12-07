@@ -51,7 +51,8 @@ const LIVE_LOOK: Duration = Duration::from_secs(60);
 /// How far back the first read of a repo looks for runs updated since.
 const LOOKBACK_MS: i64 = 3_600_000;
 /// What a failed GitHub read tells the owner to do.
-const RETRY: &str = "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
+const RETRY: &str =
+    "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
 
 pub struct Fleet<A: Actions = GhActions> {
     actions: Arc<A>,
@@ -387,7 +388,11 @@ pub fn kode_repos(kode: &std::path::Path) -> Vec<String> {
     checkouts.sort();
     let mut repos: Vec<String> = Vec::new();
     for dir in checkouts {
-        let Some(repo) = GitRepo::at(&dir).origin_url().as_deref().and_then(github_repo) else {
+        let Some(repo) = GitRepo::at(&dir)
+            .origin_url()
+            .as_deref()
+            .and_then(github_repo)
+        else {
             continue;
         };
         let owners = repo

@@ -110,7 +110,9 @@ fn kvm_jobs_are_the_queued_and_running_jobs_that_ask_for_kvm() {
         job(2, "in_progress", &["self-hosted", "KVM"]),
         job(3, "completed", &["self-hosted", "kvm"]),
         job(4, "queued", &["self-hosted", "small"]),
-        job(5, "waiting", &["kvm"]),
+        job(5, "waiting", &["self-hosted", "kvm"]),
+        // A GitHub-hosted runner of the same label takes nothing from this PC.
+        job(6, "queued", &["kvm"]),
     ]);
 
     assert_eq!(ci.kvm_jobs(), 3);
@@ -194,6 +196,9 @@ fn each_queued_or_running_job_books_its_class() {
         (&["self-hosted", "small"][..], 2_560),
         (&["self-hosted", "cpu"][..], 2_560),
         (&["ubuntu-latest"][..], 0),
+        // A larger GitHub-hosted runner's own labels are no claim on this PC either.
+        (&["kvm"][..], 0),
+        (&["ubuntu-latest", "web"][..], 0),
     ] {
         for status in ["queued", "in_progress", "waiting"] {
             let ci = answered(vec![job(1, status, labels)]);

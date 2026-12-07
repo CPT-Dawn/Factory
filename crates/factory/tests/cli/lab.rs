@@ -1881,11 +1881,7 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
     ci_slice(&sandbox, 100_000_000, 0);
     let config = sandbox.path("config/factory");
     fs::create_dir_all(&config).expect("make the config folder");
-    fs::write(
-        config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\n",
-    )
-    .expect("write the config");
+    fs::write(config.join("config.toml"), "[ci]\npoll = \"1s\"\n").expect("write the config");
     kode_shop(&sandbox);
     let github = crate::support::github::FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
@@ -2645,11 +2641,7 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
     ci_slice(&sandbox, 100_000_000, 0);
     let config = sandbox.path("config/factory");
     fs::create_dir_all(&config).expect("make the config folder");
-    fs::write(
-        config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\n",
-    )
-    .expect("write the config");
+    fs::write(config.join("config.toml"), "[ci]\npoll = \"1s\"\n").expect("write the config");
     kode_shop(&sandbox);
     let github = crate::support::github::FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
