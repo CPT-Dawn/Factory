@@ -68,14 +68,20 @@ fn sessions() -> (Sandbox, PathBuf) {
     let sandbox = Sandbox::new();
     let projects = sandbox.path("home/.claude/projects");
     copy_tree(&fixtures().join("projects"), &projects);
+    age(&projects.join("-tmp-demo/sess0000-old.jsonl"));
+    (sandbox, projects)
+}
+
+/// Makes the old session older than a copy made now: a checkout or a copy gives both logs one
+/// mtime, or near enough that the file system can't tell them apart.
+fn age(log: &Path) {
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_795_000_000);
     fs::File::options()
         .write(true)
-        .open(projects.join("-tmp-demo/sess0000-old.jsonl"))
+        .open(log)
         .unwrap()
         .set_modified(old)
         .unwrap();
-    (sandbox, projects)
 }
 
 fn golden(name: &str, projects: &Path) -> String {
@@ -164,6 +170,7 @@ fn a_session_is_found_by_path_id_prefix_or_as_the_newest_of_the_working_director
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
     copy_tree(&projects.join("-tmp-demo"), &projects.join(&project));
+    age(&projects.join(&project).join("sess0000-old.jsonl"));
     let run = sandbox.factory_in(&work, &["stats", "digest", "--subagents"]);
     assert_eq!(run.code, 0, "{run:?}");
     let path = run
