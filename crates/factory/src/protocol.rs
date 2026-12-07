@@ -463,10 +463,6 @@ pub struct SpawnParams {
     /// The spec branch an implement-spec lead works on; none for a lead on `factory/<slug>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_lead: Option<SpecLead>,
-    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB, as room counts
-    /// it when the lead is admitted; none keeps the default (`Room::with_kvm`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kvm_floor_mb: Option<i64>,
 }
 
 /// What the CLI found of the spec branch a lead is to work on.
@@ -583,10 +579,6 @@ pub struct WaitReviewParams {
 pub struct WaitRoomParams {
     /// The repo whose lead is to fit, as `factory lead spawn` names it.
     pub repo: String,
-    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB; none when the
-    /// config names none or the caller sends none, which keeps the default (`Room::with_kvm`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kvm_floor_mb: Option<i64>,
     /// The herdr pane the wait comes from, so the lead in it shows as waiting.
     pub waiter: Option<String>,
     pub timeout_secs: u64,

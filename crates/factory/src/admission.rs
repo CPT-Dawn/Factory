@@ -1,77 +1,66 @@
 //! Admission on learned needs, the daemon's side (#225, ADR 0006): whether one more lead of a
 //! repo may start. Its learned need comes from the peaks its repo's leads left in the ledger,
-//! room from the lab, the watched CI and the leads admitted in the last five minutes, and the
-//! rule from the core ([`factory_core::admission`]). Each lead is admitted under one lock, and
-//! promised its need before the lock is let go, so two spawns can't pass on the same memory.
+//! room from the lab and the leads admitted in the last five minutes, and the rule from the core
+//! ([`factory_core::admission`]). Each lead is admitted under one lock, and promised its need
+//! before the lock is let go, so two spawns can't pass on the same memory. The promises are kept
+//! in the database, so a daemon that restarts still owes them.
 
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use factory_core::admission::{admits, lead_need_mb, promised};
+use factory_core::admission::{NEED_WINDOW, PROMISE_FOR, admits, lead_need_mb, promised};
 use factory_core::duration;
 use factory_core::exit::Exit;
 use factory_core::lab::memory::gb;
 use factory_core::lab::room::Room;
 use serde::{Deserialize, Serialize};
 
+use crate::clock;
 use crate::ledger::Ledger;
 use crate::output::Failure;
+use crate::store::Store;
 
 /// How often a wait for room looks at it again.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// One look at room: what one more claim may use before the leads just admitted are taken
-/// from it, and the host floor.
+/// One look at room: `MemAvailable` less the CI booking and the stacks granted but not up,
+/// before the leads just admitted are taken from it, and the host floor.
 pub struct Look {
     pub room: Room,
     pub floor_mb: i64,
 }
 
-/// What takes a look at room, given the `[ci] kvm_floor_mb` the caller's config names.
-type Looker = dyn Fn(Option<i64>) -> Result<Look, Failure> + Send + Sync;
+/// What takes a look at room.
+type Looker = dyn Fn() -> Result<Look, Failure> + Send + Sync;
 
 pub struct Admission {
     ledger: Arc<Ledger>,
     look: Box<Looker>,
-    /// The leads admitted that room still owes. Held from the look at room until the lead it
-    /// admits is promised, so a second admission sees the first.
-    promises: Mutex<Promises>,
+    /// Where the leads admitted that room still owes are kept. Held from the look at room until
+    /// the lead it admits is promised, so a second admission sees the first.
+    promises: Mutex<Store>,
 }
 
-#[derive(Default)]
-struct Promises {
-    next: u64,
-    leads: Vec<Promise>,
+/// The leads still owed, from the database's rows at `now_ms`, and their needs together: a lead
+/// not started yet is owed in full, a started one for [`PROMISE_FOR`] from its start.
+fn owed_by(rows: &[(i64, i64, Option<i64>)], now_ms: i64) -> (u32, i64) {
+    promised(
+        rows.iter()
+            .map(|(_, need_mb, started_ms)| (age(*started_ms, now_ms), *need_mb)),
+    )
 }
 
-/// A lead admitted: owed its need while it is being spawned, and for five minutes once it has
-/// started ([`factory_core::admission::PROMISE_FOR`]).
-struct Promise {
-    id: u64,
-    /// When it started; none while its spawn runs.
-    started: Option<Instant>,
-    need_mb: i64,
+/// How long ago a lead started, as of `now_ms`: none yet for one not started, and none for a
+/// start the clock has gone back past.
+fn age(started_ms: Option<i64>, now_ms: i64) -> Duration {
+    let millis = started_ms.map_or(0, |started| now_ms.saturating_sub(started).max(0));
+    Duration::from_millis(u64::try_from(millis).unwrap_or(0))
 }
 
-impl Promises {
-    /// Forgets the leads that started five minutes ago or more: their memory is in use by now.
-    fn prune(&mut self) {
-        self.leads.retain(|lead| {
-            lead.started
-                .is_none_or(|started| started.elapsed() < factory_core::admission::PROMISE_FOR)
-        });
-    }
-
-    /// The leads still owed, and their needs together.
-    fn owed(&self) -> (u32, i64) {
-        promised(self.leads.iter().map(|lead| {
-            (
-                lead.started
-                    .map_or(Duration::ZERO, |started| started.elapsed()),
-                lead.need_mb,
-            )
-        }))
-    }
+fn unkept(e: &rusqlite::Error) -> Failure {
+    Failure::precondition(format!(
+        "cannot keep the leads room owes in the database: {e}; check FACTORY_STATE"
+    ))
 }
 
 /// Whether one more lead of a repo is admitted, with the numbers that say why.
@@ -126,7 +115,7 @@ impl Verdict {
 /// started ([`Ticket::started`]).
 pub struct Ticket {
     admission: Arc<Admission>,
-    id: u64,
+    id: i64,
     started: bool,
 }
 
@@ -134,78 +123,80 @@ impl Ticket {
     /// The lead started: it stays promised for five minutes from now.
     pub fn started(mut self) {
         self.started = true;
-        let mut promises = self.admission.lock();
-        if let Some(lead) = promises.leads.iter_mut().find(|lead| lead.id == self.id) {
-            lead.started = Some(Instant::now());
+        let kept = self
+            .admission
+            .lock()
+            .promised_lead_started(self.id, clock::now().unix_millis());
+        if let Err(e) = kept {
+            eprintln!("factory: {}", unkept(&e).message);
         }
     }
 }
 
 impl Drop for Ticket {
     fn drop(&mut self) {
-        if !self.started {
-            self.admission
-                .lock()
-                .leads
-                .retain(|lead| lead.id != self.id);
+        if !self.started
+            && let Err(e) = self.admission.lock().unpromise_lead(self.id)
+        {
+            eprintln!("factory: {}", unkept(&e).message);
         }
     }
 }
 
 impl Admission {
+    /// Admission with the promises `store` keeps. A lead an earlier daemon admitted and left
+    /// starting may run by now: it is owed for five minutes from here.
     pub fn new(
         ledger: Arc<Ledger>,
-        look: impl Fn(Option<i64>) -> Result<Look, Failure> + Send + Sync + 'static,
-    ) -> Arc<Admission> {
-        Arc::new(Admission {
+        store: Store,
+        look: impl Fn() -> Result<Look, Failure> + Send + Sync + 'static,
+    ) -> Result<Arc<Admission>, Failure> {
+        let now = clock::now().unix_millis();
+        for (id, _, started) in store.lead_promises().map_err(|e| unkept(&e))? {
+            if started.is_none() {
+                store
+                    .promised_lead_started(id, now)
+                    .map_err(|e| unkept(&e))?;
+            }
+        }
+        Ok(Arc::new(Admission {
             ledger,
             look: Box::new(look),
-            promises: Mutex::new(Promises::default()),
-        })
-    }
-
-    /// The leads room still owes, and their needs together, in MB.
-    pub fn owed(&self) -> (u32, i64) {
-        let mut promises = self.lock();
-        promises.prune();
-        promises.owed()
+            promises: Mutex::new(store),
+        }))
     }
 
     /// `room` with the leads it still owes taken from it, as room for one more claim reads.
     pub fn owing(&self, room: Room) -> Room {
-        let (leads, leads_mb) = self.owed();
+        let promises = self.lock();
+        let (leads, leads_mb) = match Self::owed(&promises) {
+            Ok(owed) => owed,
+            Err(failure) => {
+                eprintln!("factory: {}", failure.message);
+                (0, 0)
+            }
+        };
         room.with_leads(leads, leads_mb)
     }
 
     /// Whether a lead of `repo` would be admitted now. Blocks: it reads the ledger and the lab.
-    pub fn verdict(&self, repo: &str, kvm_floor_mb: Option<i64>) -> Result<Verdict, Failure> {
+    pub fn verdict(&self, repo: &str) -> Result<Verdict, Failure> {
         let (need_mb, measured) = self.need(repo)?;
         let promises = self.lock();
-        self.judge(&promises, repo, need_mb, measured, kvm_floor_mb)
+        self.judge(&promises, repo, need_mb, measured)
     }
 
     /// Admits a lead of `repo`, promised its learned need until the ticket drops or, once it
     /// started, for five minutes; refused with exit 75 when it would not fit. Blocks: it reads
     /// the ledger and the lab.
-    pub fn admit(
-        self: &Arc<Self>,
-        repo: &str,
-        kvm_floor_mb: Option<i64>,
-    ) -> Result<Ticket, Failure> {
+    pub fn admit(self: &Arc<Self>, repo: &str) -> Result<Ticket, Failure> {
         let (need_mb, measured) = self.need(repo)?;
-        let mut promises = self.lock();
-        promises.prune();
-        let verdict = self.judge(&promises, repo, need_mb, measured, kvm_floor_mb)?;
+        let promises = self.lock();
+        let verdict = self.judge(&promises, repo, need_mb, measured)?;
         if !verdict.admitted {
             return Err(verdict.refusal());
         }
-        let id = promises.next;
-        promises.next += 1;
-        promises.leads.push(Promise {
-            id,
-            started: None,
-            need_mb,
-        });
+        let id = promises.promise_lead(need_mb).map_err(|e| unkept(&e))?;
         Ok(Ticket {
             admission: Arc::clone(self),
             id,
@@ -214,29 +205,26 @@ impl Admission {
     }
 
     /// Waits, looking every second, until a lead of `repo` would be admitted: its verdict
-    /// then, or a timeout (exit 124) at `deadline`, `limit` after the wait began.
+    /// then, or a timeout (exit 124) once `deadline`, `limit` after the wait began, has come,
+    /// whatever room there is by then.
     pub async fn wait(
         self: &Arc<Self>,
         repo: &str,
-        kvm_floor_mb: Option<i64>,
         deadline: tokio::time::Instant,
         limit: Duration,
     ) -> Result<Verdict, Failure> {
         loop {
+            // Read before the look: a look that ends past the deadline still answers in time.
+            let now = tokio::time::Instant::now();
             let admission = Arc::clone(self);
             let asked = repo.to_owned();
-            let verdict =
-                tokio::task::spawn_blocking(move || admission.verdict(&asked, kvm_floor_mb))
-                    .await
-                    .map_err(|e| {
-                        Failure::precondition(format!(
-                            "looking at room failed in the daemon: {e}; retry"
-                        ))
-                    })??;
-            if verdict.admitted {
-                return Ok(verdict);
-            }
-            let now = tokio::time::Instant::now();
+            let verdict = tokio::task::spawn_blocking(move || admission.verdict(&asked))
+                .await
+                .map_err(|e| {
+                    Failure::precondition(format!(
+                        "looking at room failed in the daemon: {e}; retry"
+                    ))
+                })??;
             if now >= deadline {
                 return Err(Failure::new(
                     Exit::Timeout,
@@ -246,6 +234,9 @@ impl Admission {
                         verdict.sums()
                     ),
                 ));
+            }
+            if verdict.admitted {
+                return Ok(verdict);
             }
             tokio::time::sleep_until((now + LOOK_EVERY).min(deadline)).await;
         }
@@ -259,21 +250,32 @@ impl Admission {
                 self.ledger.path.display()
             ))
         })?;
-        let measured = peaks.len().min(factory_core::admission::NEED_WINDOW);
-        Ok((lead_need_mb(&peaks), measured))
+        Ok((lead_need_mb(&peaks), peaks.len().min(NEED_WINDOW)))
+    }
+
+    /// The leads `promises` still owes, and their needs together, after forgetting those
+    /// whose five minutes are over: their memory is in use by now.
+    fn owed(promises: &Store) -> Result<(u32, i64), Failure> {
+        let now = clock::now().unix_millis();
+        let rows = promises.lead_promises().map_err(|e| unkept(&e))?;
+        for (id, _, started) in &rows {
+            if started.is_some() && age(*started, now) >= PROMISE_FOR {
+                promises.unpromise_lead(*id).map_err(|e| unkept(&e))?;
+            }
+        }
+        Ok(owed_by(&rows, now))
     }
 
     /// The verdict on a lead of `repo` needing `need_mb`, with `promises` held.
     fn judge(
         &self,
-        promises: &Promises,
+        promises: &Store,
         repo: &str,
         need_mb: i64,
         measured: usize,
-        kvm_floor_mb: Option<i64>,
     ) -> Result<Verdict, Failure> {
-        let Look { room, floor_mb } = (self.look)(kvm_floor_mb)?;
-        let (leads, leads_mb) = promises.owed();
+        let Look { room, floor_mb } = (self.look)()?;
+        let (leads, leads_mb) = Self::owed(promises)?;
         let room = room.with_leads(leads, leads_mb);
         Ok(Verdict {
             repo: repo.to_owned(),
@@ -285,7 +287,7 @@ impl Admission {
         })
     }
 
-    fn lock(&self) -> MutexGuard<'_, Promises> {
+    fn lock(&self) -> MutexGuard<'_, Store> {
         self.promises
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

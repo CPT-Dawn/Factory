@@ -19,7 +19,8 @@ impl Lab {
     }
 
     /// The room for one more claim now, before the leads just admitted are taken from it, and
-    /// the host floor: the lab's part of admitting a lead (#225). Blocks on the lease store.
+    /// the host floor: the lab's part of admitting a lead (#225). Only the stacks granted and not
+    /// up count; a request still queued is promised nothing yet. Blocks on the lease store.
     pub fn room_now(&self) -> Answer<(Room, i64)> {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
@@ -28,7 +29,7 @@ impl Lab {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            Ok(super::room::claims(&leases, &held, &waiters))
+            Ok(super::room::claims(&leases, &held, &waiters).granted())
         })?;
         Ok((claims.room(memory, &cfg, &seen), cfg.host_floor_mb))
     }

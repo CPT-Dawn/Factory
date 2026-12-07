@@ -150,7 +150,6 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
             .filter(|id| !id.is_empty()),
         setup: worktree_setup,
         spec_lead,
-        kvm_floor_mb: config::kvm_floor_mb(&paths)?,
     };
     // As long as the slowest spawn takes, so the line always comes back.
     let patience = lead::spawn_longest(setup.retry_pause) + DAEMON_SLACK;
@@ -296,10 +295,9 @@ pub fn compact(lead: &str, timeout: Duration) -> Result<Done, Failure> {
 /// `factory wait room <repo>`: blocks, silent, until a lead of `repo` would be admitted.
 pub fn wait_room(repo: &str, timeout: Duration) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    let (kvm_floor_mb, waiter) = (config::kvm_floor_mb(&paths)?, client::waiter());
+    let waiter = client::waiter();
     let params = |resume, timeout_secs| WaitRoomParams {
         repo: repo.to_owned(),
-        kvm_floor_mb,
         waiter: waiter.clone(),
         timeout_secs,
         resume,

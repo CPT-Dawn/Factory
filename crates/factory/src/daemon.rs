@@ -209,16 +209,19 @@ pub fn run(json: bool) -> Result<(), Failure> {
         ));
         let lab = Arc::new(lab);
         let admission = {
-            let (lab, fleet) = (Arc::clone(&lab), Arc::clone(&fleet));
-            Admission::new(Arc::clone(&ledger), move |kvm_floor_mb| {
-                let (room, floor_mb) = lab
-                    .room_now()
-                    .map_err(|e| Failure::precondition(e.message))?;
-                Ok(Look {
-                    room: room.with_kvm(kvm_floor_mb, fleet.snapshot().kvm_jobs()),
-                    floor_mb,
-                })
-            })
+            // Room as the spec counts it: the CI booking is in the lab's memory already, and
+            // there is no kvm floor (ADR 0006).
+            let lab = Arc::clone(&lab);
+            Admission::new(
+                Arc::clone(&ledger),
+                Store::open(&paths.database())?,
+                move || {
+                    let (room, floor_mb) = lab
+                        .room_now()
+                        .map_err(|e| Failure::precondition(e.message))?;
+                    Ok(Look { room, floor_mb })
+                },
+            )?
         };
         let watcher = Arc::clone(&fleet);
         lab.book_ci_from(Arc::new(move || watcher.snapshot().ci_booked_mb()));
@@ -914,12 +917,7 @@ where
             ),
             Asked::Lease(p) => answered(service::wait_lease(&daemon.lab, p, deadline, limit).await),
             Asked::Claude(p) => answered(daemon.quotas.wait_claude(p, deadline, limit).await),
-            Asked::Room(p) => answered(
-                daemon
-                    .admission
-                    .wait(&p.repo, p.kvm_floor_mb, deadline, limit)
-                    .await,
-            ),
+            Asked::Room(p) => answered(daemon.admission.wait(&p.repo, deadline, limit).await),
         }
     };
     // Biased: a stopping daemon answers no wait, even one that ends as it stops; the next

@@ -579,8 +579,7 @@ impl<H: HerdrApi> Leads<H> {
         // Promised its need from here: a spawn that fails gives it back as the ticket drops.
         let admitted = {
             let (admission, repo) = (Arc::clone(admission), params.repo_name.clone());
-            let kvm_floor_mb = params.kvm_floor_mb;
-            tokio::task::spawn_blocking(move || admission.admit(&repo, kvm_floor_mb))
+            tokio::task::spawn_blocking(move || admission.admit(&repo))
                 .await
                 .map_err(|e| {
                     Failure::precondition(format!(

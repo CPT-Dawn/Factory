@@ -3,13 +3,12 @@
 //! spawned is still owed its need, and `factory wait room` blocks until a lead would fit.
 
 use std::fs;
-use std::thread;
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use crate::support::herdr::FakeHerdr;
-use crate::support::{Sandbox, finish, spawn};
+use crate::support::world::poll_until;
+use crate::support::{Sandbox, finish, seed, spawn, stop_daemon};
 
 /// Names `mb` as the host floor in the sandbox's machine config.
 fn host_floor_mb(sandbox: &Sandbox, mb: i64) {
@@ -22,24 +21,38 @@ fn host_floor_mb(sandbox: &Sandbox, mb: i64) {
     .expect("write the machine config");
 }
 
-/// Puts a `lead-end` in the ledger for each of `peaks` of leads in `repo`, oldest first, as
-/// the leads before this daemon left them.
+/// Puts a `lead-end` in the ledger for each of `peaks` of leads in `repo`, oldest first.
+/// Stands in for the daemons before this one, whose leads ended with these peaks: a test can't
+/// run twenty leads to their ends.
 fn measured(sandbox: &Sandbox, repo: &str, peaks: &[u64]) {
-    let ledger = sandbox.ledger();
-    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-    let mut lines = fs::read_to_string(&ledger).unwrap_or_default();
-    for (n, peak) in peaks.iter().enumerate() {
-        let end = json!({
-            "ts": format!("2026-12-01T10:{n:02}:00Z"),
-            "type": "lead-end",
-            "repo": repo,
-            "slug": format!("old{n}"),
-            "outcome": "finished",
-            "peak_mb": peak,
-        });
-        lines.push_str(&format!("{end}\n"));
-    }
-    fs::write(&ledger, lines).unwrap();
+    seed::rewrite_ledger(&sandbox.ledger(), |text| {
+        let mut lines = text.to_owned();
+        for (n, peak) in peaks.iter().enumerate() {
+            let end = json!({
+                "ts": format!("2026-12-01T10:{n:02}:00Z"),
+                "type": "lead-end",
+                "repo": repo,
+                "slug": format!("old{n}"),
+                "outcome": "finished",
+                "peak_mb": peak,
+            });
+            lines.push_str(&format!("{end}\n"));
+        }
+        lines
+    });
+}
+
+/// Whether `factory status --json` lists a wait for room for a lead of `repo`.
+fn waits_for_room(sandbox: &Sandbox, repo: &str) -> bool {
+    sandbox
+        .factory(&["status", "--json"])
+        .stdout
+        .parse::<Value>()
+        .is_ok_and(|s| {
+            s["waits"]
+                .as_array()
+                .is_some_and(|waits| waits.iter().any(|w| w["kind"] == "room" && w["on"] == repo))
+        })
 }
 
 #[test]
@@ -208,8 +221,10 @@ fn wait_room_blocks_silently_until_a_lead_of_the_repo_would_fit() {
     sandbox.mem_available_mb(8 * 1024);
     host_floor_mb(&sandbox, 5 * 1024);
     let mut waiting = spawn(sandbox.factory_command(&["wait", "room", "repo", "--timeout", "20s"]));
-    // Two looks at room, and it still waits.
-    thread::sleep(Duration::from_millis(2_500));
+    assert!(
+        poll_until(|| waits_for_room(&sandbox, "repo")),
+        "the wait never registered"
+    );
     assert!(
         waiting.try_wait().expect("look at the wait").is_none(),
         "the wait ended while no lead fit"
@@ -251,4 +266,31 @@ fn wait_room_gives_up_with_124_at_its_timeout() {
     assert_eq!(lines.len(), 1, "{out:?}");
     assert!(lines[0].contains("room 4.0 GB"), "{out:?}");
     assert!(lines[0].contains("need 4.0 GB"), "{out:?}");
+}
+
+#[test]
+fn a_restarted_daemon_still_owes_the_leads_spawned_in_the_last_five_minutes() {
+    let sandbox = Sandbox::new();
+    let _herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // Room for one 4 GB lead above the 2 GB floor, and not two.
+    sandbox.mem_available_mb(9 * 1024);
+    host_floor_mb(&sandbox, 2 * 1024);
+    let first = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(first.code, 0, "{first:?}");
+
+    stop_daemon(&sandbox);
+    let second = sandbox.factory_in(&repo, &["lead", "spawn", "shop", "#13"]);
+
+    assert_eq!(second.code, 75, "{second:?}");
+    assert!(second.stderr.contains("room 5.0 GB"), "{second:?}");
+}
+
+#[test]
+fn wait_room_whose_time_is_up_gives_up_however_much_room_there_is() {
+    let sandbox = Sandbox::new();
+    // 64 GB: a lead fits many times over, but the wait was given no time.
+    let out = sandbox.factory(&["wait", "room", "repo", "--timeout", "0"]);
+
+    assert_eq!(out.code, 124, "{out:?}");
 }

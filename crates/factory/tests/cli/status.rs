@@ -446,6 +446,13 @@ fn the_room_for_a_lead_sets_aside_each_stack_granted_or_queued_that_does_not_run
     // Two slots leased with no stack up, and one request queued for a slot.
     let room = room_when(&sandbox, |room| room["stacks"] == 3);
     assert_eq!(room["stacks_mb"], 3 * 1024, "{room}");
+    // A lead is admitted on the two stacks granted alone: the queued request is promised nothing
+    // yet (#225). 6.5 GB less those 2 GB leaves a 4 GB lead room above the floor of 0; with the
+    // queued stack's 1 GB too it would not fit.
+    sandbox.mem_available_mb(6 * 1024 + 512);
+    let admitted = sandbox.factory(&["wait", "room", "demo", "--timeout", "1s"]);
+    assert_eq!(admitted.code, 0, "{admitted:?}");
+    sandbox.mem_available_mb(64 * 1024);
     assert_eq!(
         (&room["kvm_jobs"], &room["kvm_floor_mb"]),
         (&json!(0), &json!(0))
