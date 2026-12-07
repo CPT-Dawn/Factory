@@ -21,7 +21,7 @@ use factory_core::status::QueuedReview;
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{UsageWindow, WindowKind};
 use factory_core::wait::WaitOn;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::lab::wire::Process;
 use crate::output::Failure;
@@ -89,8 +89,11 @@ impl Store {
                 path.display()
             )));
         }
-        // One transaction: a store is at one schema or the next, never halfway.
-        let migration = db.transaction().map_err(cannot)?;
+        // One transaction: a store is at one schema or the next, never halfway. It takes the write
+        // lock first, as `atomically` does: the migration looks before it writes.
+        let migration = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(cannot)?;
         migration
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS quota (
@@ -764,12 +767,15 @@ impl Store {
         Ok(())
     }
 
-    /// Runs `write` in one transaction: all of what it writes lands, or none of it does.
+    /// Runs `write` in one transaction: all of what it writes lands, or none of it does. It takes
+    /// the write lock first: the daemon's other connections write this file too, and a
+    /// transaction that looked before it wrote would fail outright, not wait, on any write that
+    /// landed after its look.
     pub fn atomically<T>(
         &self,
         write: impl FnOnce(&Store) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let transaction = self.db.unchecked_transaction()?;
+        let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let done = write(self)?;
         transaction.commit()?;
         Ok(done)
@@ -1502,5 +1508,50 @@ fn quota_of(state: &str, until: Option<i64>) -> Quota {
         },
         ("available", _) => Quota::Available,
         _ => Quota::Unknown,
+    }
+}
+
+// Several connections of one daemon write this file at once, each from its own thread, so these
+// drive the store itself where a race no command can time is the behaviour.
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn row(harness: &str) -> HistoryRow {
+        HistoryRow {
+            harness: harness.to_owned(),
+            group: None,
+            window: WindowKind::FiveHour,
+            used_percent: 30.0,
+            resets: 4_000_000_000_000,
+            seen: 1_000,
+        }
+    }
+
+    #[test]
+    fn a_write_that_looks_first_lands_beside_another_connections_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("factory.db");
+        let (ours, theirs) = (Store::open(&db).unwrap(), Store::open(&db).unwrap());
+
+        let mut other = None;
+        let written = ours.atomically(|store| {
+            // The history write looks at the key's last row before it appends.
+            store.usage_history(None)?;
+            // Meanwhile another connection writes, as the daemon's prune pass does at its start.
+            other = Some(thread::spawn(move || theirs.pruned(1)));
+            thread::sleep(Duration::from_millis(300));
+            store.append_history(&row("agy"))
+        });
+
+        assert_eq!(written, Ok(true), "the reading's row is written");
+        let other = other.unwrap().join().unwrap();
+        assert_eq!(other, Ok(()), "the other write waits its turn, and lands");
+        let rows = ours.usage_history(None).unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(ours.last_prune().unwrap(), Some(1));
     }
 }

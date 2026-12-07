@@ -2,6 +2,14 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-08: agy::each_agy_reading_joins_the_usage_history_by_group_and_window_once
+
+- **Symptom**: the full CI of spec PR #235 (6a53729) failed at `agy.rs:1574`: the usage history had no agy rows (`left: []`), where the two Gemini windows were expected. 1104 other tests passed, and it passed locally.
+- **Cause**: the code, not the test. The daemon holds several connections to `factory.db`, and the prune pass writes through its own one as the daemon starts. `Store::atomically` opened a deferred transaction, and agy's history write looks at the key's last row before it appends. A deferred transaction that has looked holds a snapshot, so when another connection commits between the look and the append, SQLite answers the append `SQLITE_BUSY_SNAPSHOT` at once, without waiting out the busy timeout. The group's rows were lost, and the daemon's log took the only line about it. The store's migration on open had the same deferred look-then-write.
+- **Fix**: `atomically` and the migration begin `IMMEDIATE`, as `lab.db` already does, so the other write waits for the lock. `store::tests::a_write_that_looks_first_lands_beside_another_connections_write` failed with extended code 517 (busy snapshot) before the fix. The agy test now also checks what `quota agy` printed, so a history that comes up short says whether the reading failed or only its write. The race was not reproduced in 432 runs of the CLI test under a 100-200% CPU scope.
+- **Also**: the same loops turned up `agy::a_reading_is_shown_for_five_minutes_and_asked_again_after`, which failed 39 of 192 runs on the spec branch under load (a second usage query where one was expected). The cause was the test. It moved the clock to 299 s, one second of real time short of the five-minute freshness. It now moves it to 240 s: 0 failures in 192 runs. 10 loops of the agy, codex and history suites at 32 threads in a 200% CPU scope passed.
+- **Then**: this fix's own PR (#254, ab2af36) failed CI at `agy.rs:1294` in `agy::a_cached_usage_whose_empty_bucket_has_reset_is_asked_again`: the first review ran on agy, not codex. The cause was the same kind of test margin. The cached usage named a reset 1.5 s ahead, so on a slow runner the reset had passed before the first review routed, and agy had nothing to cool for. The reset is now 6 s ahead: 17 of 192 loaded runs failed before, and 0 of 192 after.
+
 ## 2026-12-07: stats_report::scorecards_written_at_once_keep_the_first
 
 - **Symptom**: about half the runs of spec 215's branch failed with `factory: cannot write the metrics store …/metrics.db: database is locked` (exit 3) from one or more of the four scorecards the test writes at once (5 of 12 runs failed in a loop).
