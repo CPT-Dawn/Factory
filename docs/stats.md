@@ -62,7 +62,7 @@ MB with none. A store with no measured lead has no such section.
 
 `factory stats scorecard` writes the same scorecard to DotFiles' `harness/scorecards/<name>.md`:
 the last finished ISO week by default (counted in calendar days), `--week 2026-W47` for another, or a window
-(any of `--since`, `--until`, `--repo`; `--name`, a plain file name, names it). A scorecard already there is kept (`kept <path>`) unless
+(any of `--since`, `--until`, `--repo`; `--name`, a plain file name, names it). A scorecard is written whole beside its name and moved into place, so a symlink there is replaced, never written through. A scorecard already there is kept (`kept <path>`) unless
 `--force`; a week with no sessions writes nothing. `--notify` posts the headline numbers to the
 desktop. The daemon writes the last finished week's scorecard after its passes, with a
 notification, in place of the bun tool's timer.

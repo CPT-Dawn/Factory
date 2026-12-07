@@ -26,7 +26,8 @@ fn golden(name: &str) -> String {
 fn store() -> Sandbox {
     let sandbox = Sandbox::new().env("TZ", "Asia/Kolkata");
     fs::create_dir_all(sandbox.path("state/factory")).unwrap();
-    // Stands in for the bun tool's collect, which wrote the store the goldens were printed from.
+    // Stands in for an earlier factory's stats passes (`factory stats collect` writes these
+    // tables, as the bun tool did when it wrote the store the goldens were printed from).
     seed::write(
         &sandbox.path("state/factory/metrics.db"),
         &golden("metrics.sql"),
@@ -371,7 +372,7 @@ fn an_age_past_any_moment_is_a_usage_error() {
 #[test]
 fn a_scorecard_name_that_is_a_path_is_refused_and_nothing_is_written() {
     let sandbox = store();
-    for name in ["../notes", "a/b", ".hidden"] {
+    for name in ["../notes", "a/b", ".hidden", "two\nlines"] {
         let run = sandbox.factory(&[
             "stats",
             "scorecard",
@@ -390,8 +391,13 @@ fn a_scorecard_name_that_is_a_path_is_refused_and_nothing_is_written() {
         );
     }
     assert!(!sandbox.path("home/Kode/DotFiles/harness/notes.md").exists());
-    let run = sandbox.factory(&["stats", "errors", "--class", "../x"]);
-    assert_eq!(run.code, 2, "{run:?}");
+    // A repo or class is part of a listing's name, never a path out of the stats folder.
+    let run = sandbox.factory(&["stats", "errors", "--class", "../x", "--repo", ".project"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let path = PathBuf::from(run.stdout.trim_end().rsplit(" → ").next().unwrap());
+    assert_eq!(path.parent().unwrap(), sandbox.path("state/factory/stats"));
+    let run = sandbox.factory(&["stats", "report", "--repo", ".project"]);
+    assert_eq!(run.code, 0, "{run:?}");
 }
 
 #[test]
@@ -448,5 +454,29 @@ fn the_last_finished_week_counts_calendar_days_across_a_clock_change() {
     assert_eq!(
         run.stdout, "no sessions in 2026-W10; nothing written\n",
         "{run:?}"
+    );
+}
+
+#[test]
+fn a_forced_scorecard_replaces_a_symlink_and_leaves_its_target_alone() {
+    let sandbox = store();
+    let dir = sandbox.path("home/Kode/DotFiles/harness/scorecards");
+    fs::create_dir_all(&dir).unwrap();
+    let outside = sandbox.path("outside.md");
+    fs::write(&outside, "not a scorecard\n").unwrap();
+    std::os::unix::fs::symlink(&outside, dir.join("2026-W47.md")).unwrap();
+    let run = sandbox.factory(&["stats", "scorecard", "--week", "2026-W47", "--force"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "not a scorecard\n");
+    let written = dir.join("2026-W47.md");
+    assert!(
+        !fs::symlink_metadata(&written)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        without_needs(&fs::read_to_string(&written).unwrap()),
+        golden("week.md")
     );
 }

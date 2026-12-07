@@ -217,3 +217,10 @@ fn accented_names_sort_beside_their_letter_as_bun_sorts_them() {
         ]
     );
 }
+
+#[test]
+fn a_combining_accent_sorts_as_an_accent_on_its_letter() {
+    let mut names = vec!["e\u{301}quipe", "er", "eq", "equipe", "ez"];
+    names.sort_by(|a, b| locale_compare(a, b));
+    assert_eq!(names, ["eq", "equipe", "e\u{301}quipe", "er", "ez"]);
+}

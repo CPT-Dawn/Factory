@@ -521,6 +521,13 @@ pub fn locale_compare(a: &str, b: &str) -> Ordering {
         let mut secondary = Vec::new();
         let mut tertiary = Vec::new();
         for c in s.chars().filter(|c| !c.is_control()) {
+            // A combining accent weighs nothing of its own: it is an accent on the letter before.
+            if ('\u{300}'..='\u{36f}').contains(&c) {
+                if let Some(last) = secondary.last_mut() {
+                    *last = c as u32;
+                }
+                continue;
+            }
             let (base, accent) = unaccented(c);
             primary.push(primary_weight(base));
             secondary.push(accent);

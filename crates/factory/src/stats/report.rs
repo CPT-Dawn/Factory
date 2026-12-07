@@ -125,12 +125,30 @@ impl Context<'_> {
 
 /// A name a file is named by, as it was given: one plain name, not a path.
 fn file_part<'a>(flag: &str, name: &'a str) -> Result<&'a str, Failure> {
-    if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
+    if name.is_empty()
+        || name.starts_with('.')
+        || name.contains('/')
+        || name.chars().any(char::is_control)
+    {
         return Err(Failure::usage(format!(
             "{flag} names a file: a plain name with no / and no leading dot, not {name:?}"
         )));
     }
     Ok(name)
+}
+
+/// A repo or class as part of a file's name: what isn't a letter, digit, dot, dash or underscore
+/// becomes a dash, so any repo the store names has a file, and none of them is a path.
+fn name_part(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 /// The unix second a local wall time falls on.
@@ -346,7 +364,7 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
         day(w.from),
         day(w.to - 1),
         match &w.repo {
-            Some(r) => format!("_{}", file_part("--repo", r)?),
+            Some(r) => format!("_{}", name_part(r)),
             None => String::new(),
         }
     );
@@ -372,10 +390,47 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
 fn write(path: &Path, text: &str) -> Result<(), Failure> {
     let failed =
         |e: std::io::Error| Failure::precondition(format!("cannot write {}: {e}", path.display()));
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(failed)?;
+    let staged = stage(path, text).map_err(failed)?;
+    // A rename replaces the name itself: a symlink there is replaced, never written through.
+    fs::rename(&staged, path).map_err(|e| {
+        let _ = fs::remove_file(&staged);
+        failed(e)
+    })
+}
+
+/// Writes `text` whole to a new file beside `path`, for a rename or link into place.
+fn stage(path: &Path, text: &str) -> std::io::Result<PathBuf> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir)?;
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let staged = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let made = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
+    if let Err(e) = made {
+        let _ = fs::remove_file(&staged);
+        return Err(e);
     }
-    fs::write(path, text).map_err(failed)
+    Ok(staged)
+}
+
+/// Puts `text` at `path` whole, only if nothing is there: false when something is.
+fn write_new(path: &Path, text: &str) -> Result<bool, Failure> {
+    let failed =
+        |e: std::io::Error| Failure::precondition(format!("cannot write {}: {e}", path.display()));
+    let staged = stage(path, text).map_err(failed)?;
+    // A link makes the name only if it is free, and with the whole scorecard behind it.
+    let linked = fs::hard_link(&staged, path);
+    let _ = fs::remove_file(&staged);
+    match linked {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(e) => Err(failed(e)),
+    }
 }
 
 /// What a scorecard covers: an ISO week (the last finished one by default), or a window.
@@ -471,21 +526,8 @@ pub fn write_scorecard(
         write(&path, &text)?;
     } else {
         // Made only if no one made it since the look above: two writers keep the first.
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| {
-                Failure::precondition(format!("cannot write {}: {e}", path.display()))
-            })?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return kept(),
-            Err(e) => {
-                return Err(Failure::precondition(format!(
-                    "cannot write {}: {e}",
-                    path.display()
-                )));
-            }
+        if !write_new(&path, &text)? {
+            return kept();
         }
     }
     if args.notify {
@@ -517,18 +559,13 @@ fn listing(
     extra: Option<&str>,
     lines: &[String],
 ) -> Result<PathBuf, Failure> {
-    let part = |flag: &str, s: Option<&str>| -> Result<String, Failure> {
-        Ok(match s {
-            Some(s) => format!("_{}", file_part(flag, s)?),
-            None => String::new(),
-        })
-    };
+    let part = |s: Option<&str>| s.map_or_else(String::new, |s| format!("_{}", name_part(s)));
     let path = paths.state.join("stats").join(format!(
         "{kind}_{}_{}{}{}.txt",
         day(w.from),
         day(w.to - 1),
-        part("--repo", w.repo.as_deref())?,
-        part("--class", extra)?
+        part(w.repo.as_deref()),
+        part(extra)
     ));
     let mut text = lines.join("\n");
     if !lines.is_empty() {
