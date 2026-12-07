@@ -100,6 +100,11 @@ pub enum Command {
     },
     /// The bar feed: one line of each harness's windows and the leads; --json, Zenith's cockpit v1 document
     Bar,
+    /// Measure the agent harness: sessions, reviews, the ledger, commits and CI, in the metrics store
+    Stats {
+        #[command(subcommand)]
+        command: StatsCommand,
+    },
     /// Run the daemon; other commands start it when it isn't running
     Daemon,
     /// Install or upgrade factory in ~/.local/bin and its systemd units, and start the socket
@@ -159,6 +164,16 @@ pub enum HookCommand {
     StopFailure,
     /// The status line's JSON, handed on: records Claude's 5-hour and weekly windows, prints nothing, exits 0
     Statusline,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StatsCommand {
+    /// Read new session logs, review records, ledger lines, commits and (through gh) CI runs and PRs into the metrics store
+    Collect {
+        /// Leave GitHub alone: no CI runs or PRs
+        #[arg(long)]
+        no_gh: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

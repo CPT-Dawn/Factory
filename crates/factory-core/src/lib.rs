@@ -24,6 +24,7 @@ pub mod lead;
 pub mod process;
 pub mod quota;
 pub mod review;
+pub mod stats;
 pub mod status;
 pub mod steward;
 pub mod tier;

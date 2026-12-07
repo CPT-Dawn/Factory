@@ -34,6 +34,7 @@ mod quotas;
 mod review;
 mod reviews;
 mod router;
+mod stats;
 // The one fixture that seeds persisted state (CODING_STANDARDS.md, "Seams"), shared with the CLI
 // tests.
 #[cfg(test)]
@@ -52,7 +53,10 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use cli::{Cli, Command, LeadCommand, MonitorCommand, QuotaCommand, WaitCommand, WorktreeCommand};
+use cli::{
+    Cli, Command, LeadCommand, MonitorCommand, QuotaCommand, StatsCommand, WaitCommand,
+    WorktreeCommand,
+};
 use output::{Done, Failure};
 
 /// How long a `factory wait` blocks without `--timeout`.
@@ -148,6 +152,9 @@ fn run(command: Command, json: bool) -> ExitCode {
             command: QuotaCommand::Agy,
         } => agy::quota(json),
         Command::Bar => return bar::run(json),
+        Command::Stats {
+            command: StatsCommand::Collect { no_gh },
+        } => stats::run(!no_gh),
         Command::Wait {
             command: WaitCommand::Claude { timeout },
         } => claude::wait(timeout),
