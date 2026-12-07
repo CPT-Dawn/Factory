@@ -125,8 +125,9 @@ mkdir -p "$cg"
 /// systemd-run's stand-in, once it has made the scope: it runs the command in its place, as
 /// systemd-run does, and, as systemd does, removes the cgroup once no process is left in the
 /// scope: each process started in it carries `FACTORY_FAKE_SCOPE`.
-const RUN_IN_SCOPE: &str = r#"# systemd, which watches the scope, is in no pane's process group: it outlives the pane.
-/usr/bin/setsid -f /bin/sh -c '
+const RUN_IN_SCOPE: &str = r#"# systemd, which watches the scope, is in no pane's process group: it outlives the pane. It
+# stops watching after five minutes, its group killed whole: no test runs that long.
+/usr/bin/setsid -f timeout -s KILL 300 /bin/sh -c '
   cg=$1; pid=$2
   # Until the stand-in has become the scope'"'"'s command, or has ended.
   while [ -e "/proc/$pid" ] && ! grep -qszxF "FACTORY_FAKE_SCOPE=$cg" "/proc/$pid/environ"; do

@@ -434,6 +434,17 @@ fn a_pane_whose_process_herdr_will_not_name_is_never_typed_into() {
     );
 }
 
+/// The calls of the fake `systemd-run`, once there are `count`: a pane runs its line while herdr
+/// answers, so the call lands a moment after `pane.send_input` does.
+fn systemd_run_calls(sandbox: &Sandbox, count: usize) -> Vec<Vec<String>> {
+    assert!(
+        poll_until(|| sandbox.calls("systemd-run").len() >= count),
+        "systemd-run was called {} times, not {count}",
+        sandbox.calls("systemd-run").len()
+    );
+    sandbox.calls("systemd-run")
+}
+
 /// The stamp of the scope unit a `systemd-run` call asked for.
 fn stamp_of(call: &[String]) -> u64 {
     let unit = call
@@ -465,6 +476,7 @@ fn a_scope_name_is_never_picked_again_after_a_crash_and_the_clock_going_back() {
         "{:?}",
         herdr.methods()
     );
+    systemd_run_calls(&sandbox, 1);
     // The daemon dies with the scope line typed and its scope not yet up.
     crate::router::kill_daemon(&sandbox);
     let _ = first.wait();
@@ -735,7 +747,20 @@ fn a_pane_process_that_ended_before_the_cleanup_has_no_group_signalled() {
 
     // The pane's process ends while the scope is waited for.
     leader.kill().expect("end the pane's process");
+    let mut spawn = spawn;
+    // Its scope wait and herdr's unanswered close take 15 s; a spawn stuck past a minute fails.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while spawn.try_wait().expect("look at the spawn").is_none()
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let ended = spawn.try_wait().expect("look at the spawn").is_some();
+    if !ended {
+        let _ = spawn.kill();
+    }
     let out = spawn.wait_with_output().expect("the spawn ends");
+    assert!(ended, "the spawn never ended");
 
     let left = member.try_wait().expect("look at the member");
     let _ = member.kill();
@@ -807,7 +832,7 @@ fn a_restarted_daemon_lets_go_of_a_scope_held_for_a_spawn_the_last_one_never_kep
         "{:?}",
         herdr.methods()
     );
-    let unit = sandbox.calls("systemd-run")[0]
+    let unit = systemd_run_calls(&sandbox, 1)[0]
         .iter()
         .find_map(|arg| arg.strip_prefix("--unit="))
         .unwrap_or_default()
