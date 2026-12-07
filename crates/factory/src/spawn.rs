@@ -108,7 +108,9 @@ const SCOPE_LOOK: Duration = Duration::from_millis(50);
 /// is started in it: the shell replaces itself with one in the scope (see
 /// [`LeadScopes::enter_line`]), and the scope is waited for, so herdr types Claude's command into
 /// the shell in the scope. A scope that does not come up within [`SCOPE_TIMEOUT`] fails the
-/// spawn, so no lead runs unmeasured, and what the pane runs is ended: see [`end_pane`].
+/// spawn, so no lead runs unmeasured, and what the pane runs is ended: see [`end_pane`]. The
+/// pane's pid is asked before the line is typed, so a herdr that stops answering after it still
+/// has the pane's processes killed.
 pub async fn scope<H: HerdrApi, S: LeadScopes>(
     herdr: &H,
     scopes: &S,
@@ -116,25 +118,18 @@ pub async fn scope<H: HerdrApi, S: LeadScopes>(
     made: &NewWorktree,
     unit: &str,
 ) -> Result<(), Failed> {
-    let why = match herdr
-        .run_in_pane(&made.pane_id, &scopes.enter_line(unit))
-        .await
-    {
-        Err(e) => said(&e),
-        Ok(()) => {
-            let began = Instant::now();
-            loop {
-                if scopes.is_up(unit) {
-                    return Ok(());
-                }
-                if began.elapsed() >= SCOPE_TIMEOUT {
-                    break format!("it did not come up within {}s", SCOPE_TIMEOUT.as_secs());
-                }
-                sleep(SCOPE_LOOK).await;
-            }
-        }
+    let (why, pid) = match herdr.pane_pid(&made.pane_id).await {
+        // Nothing is typed into a pane whose processes could not be found to end.
+        Err(e) => (
+            format!("herdr did not name its pane's process: {}", said(&e)),
+            None,
+        ),
+        Ok(pid) => match entered(herdr, scopes, made, unit).await {
+            None => return Ok(()),
+            Some(why) => (why, pid),
+        },
     };
-    let ended = end_pane(herdr, made).await;
+    let ended = end_pane(herdr, made, pid).await;
     Err(Failed::at(
         format!(
             "{name} could not be put in its scope {unit} ({why}); {ended}; check systemd --user, then retry"
@@ -144,16 +139,48 @@ pub async fn scope<H: HerdrApi, S: LeadScopes>(
     ))
 }
 
+/// Types the line that puts the pane's shell in the scope `unit` and waits for the scope: why
+/// it is not up, or none once it is.
+async fn entered<H: HerdrApi, S: LeadScopes>(
+    herdr: &H,
+    scopes: &S,
+    made: &NewWorktree,
+    unit: &str,
+) -> Option<String> {
+    if let Err(e) = herdr
+        .run_in_pane(&made.pane_id, &scopes.enter_line(unit))
+        .await
+    {
+        return Some(said(&e));
+    }
+    let began = Instant::now();
+    loop {
+        if scopes.is_up(unit) {
+            return None;
+        }
+        if began.elapsed() >= SCOPE_TIMEOUT {
+            return Some(format!(
+                "it did not come up within {}s",
+                SCOPE_TIMEOUT.as_secs()
+            ));
+        }
+        sleep(SCOPE_LOOK).await;
+    }
+}
+
 /// Ends what the pane of `made` runs, `systemd-run` included: herdr closes its workspace, and
-/// one herdr won't close has its pane's process group killed. What was done, in words for a
-/// failure line.
-async fn end_pane<H: HerdrApi>(herdr: &H, made: &NewWorktree) -> String {
+/// one herdr won't close has the process group of `pid`, the pane's process as herdr named it
+/// before anything was typed, killed. What was done, in words for a failure line.
+async fn end_pane<H: HerdrApi>(herdr: &H, made: &NewWorktree, pid: Option<u32>) -> String {
     let workspace = &made.workspace_id;
     let refused = match herdr.close_workspace(workspace).await {
         Ok(()) => return format!("closed workspace {workspace}"),
         Err(e) => said(&e),
     };
-    match kill_pane(herdr, &made.pane_id).await {
+    match pid
+        .ok_or_else(|| "herdr named no process in it".to_owned())
+        .and_then(kill_group)
+    {
         Ok(pid) => format!(
             "workspace {workspace} could not be closed ({refused}), so its pane's process group {pid} was killed"
         ),
@@ -163,14 +190,8 @@ async fn end_pane<H: HerdrApi>(herdr: &H, made: &NewWorktree) -> String {
     }
 }
 
-/// Kills the process group of the process herdr started in `pane`: its shell, which leads its
-/// group, or what that became by exec. The group's pid.
-async fn kill_pane<H: HerdrApi>(herdr: &H, pane: &str) -> Result<u32, String> {
-    let pid = herdr
-        .pane_pid(pane)
-        .await
-        .map_err(|e| said(&e))?
-        .ok_or_else(|| "herdr names no process in it".to_owned())?;
+/// Kills the process group `pid` leads: the pane's shell, or what that became by exec.
+fn kill_group(pid: u32) -> Result<u32, String> {
     let group = i32::try_from(pid)
         .ok()
         .and_then(Pid::from_raw)

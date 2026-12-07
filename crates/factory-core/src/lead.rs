@@ -50,7 +50,8 @@ const CALL_SLACK: Duration = Duration::from_secs(10);
 /// trust dialog, then every try typed again), so a caller that waits this long always hears how
 /// the spawn ended.
 pub fn spawn_longest(pause: Duration) -> Duration {
-    let worktree = CALL_SLACK + SETUP_TIMEOUT + CALL_SLACK + SCOPE_TIMEOUT;
+    // The worktree, its setup, the pane's pid, the scope's line, then the wait for the scope.
+    let worktree = CALL_SLACK + SETUP_TIMEOUT + CALL_SLACK * 2 + SCOPE_TIMEOUT;
     // A busy pane is asked again until BUSY_TIMEOUT has gone by on the clock, so the longest is
     // that, plus one last attempt that can start just past it.
     let start = START_TIMEOUT + CALL_SLACK + BUSY_TIMEOUT + CALL_SLACK;

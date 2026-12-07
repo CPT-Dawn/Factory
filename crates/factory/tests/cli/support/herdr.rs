@@ -73,6 +73,11 @@ struct State {
     cut_off: Option<(bool, Box<dyn FnOnce() + Send>)>,
     /// The pid of each pane's shell, as `pane.process_info` gives it; none unless a test set one.
     shell_pids: HashMap<String, u32>,
+    /// The method after whose first answer herdr answers nothing more, as a herdr that hangs.
+    silent_after: Option<String>,
+    /// Whether herdr has stopped answering, and the connections it holds unanswered.
+    silent: bool,
+    unanswered: Vec<UnixStream>,
     /// The environment a line typed into a pane runs in: the sandbox's, with `SHELL` a shell
     /// that exits at once.
     pane_env: Vec<(String, PathBuf)>,
@@ -482,6 +487,12 @@ impl FakeHerdr {
             .push_back((code.to_owned(), message.to_owned()));
     }
 
+    /// Makes herdr answer the next request for `method`, then no request at all: each is held
+    /// open, unanswered, as by a herdr that hangs.
+    pub fn silent_after(&self, method: &str) {
+        self.shared.lock().silent_after = Some(method.to_owned());
+    }
+
     /// Makes `pane.process_info` give `pid` as the shell of `pane`.
     pub fn shell_pid(&self, pane: &str, pid: u32) {
         self.shared.lock().shell_pids.insert(pane.to_owned(), pid);
@@ -656,9 +667,16 @@ fn serve(shared: &Shared, stream: UnixStream) {
     let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
     let mut state = shared.lock();
     state.requests.push(request.clone());
+    if state.silent {
+        state.unanswered.push(stream);
+        return;
+    }
     let id = request["id"].clone();
     let mut cut = None;
     let method = request["method"].as_str().unwrap_or_default();
+    if state.silent_after.as_deref() == Some(method) {
+        state.silent = true;
+    }
     let refused = state.refusals.get_mut(method).and_then(VecDeque::pop_front);
     if let Some((code, message)) = refused {
         let error = json!({"id": id, "error": {"code": code, "message": message}});

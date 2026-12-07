@@ -217,13 +217,14 @@ fn claude_gets_no_settings_when_no_plugin_is_disabled() {
 /// Every herdr call at its limit: the worktree, Claude's two minutes to come up, the trust
 /// dialog's minute, the prompt's minute, then five stalled tries of the pause and a minute
 /// each, a busy pane's 10 s of asking again, with its last refused call, and 10 s of connect and
-/// answer on each of the 18 calls.
+/// answer on each of the 20 calls.
 #[test]
 fn a_spawns_longest_run_is_every_herdr_call_at_its_limit() {
-    // 20 s of it put the pane's shell in the lead's scope: herdr's call, then the wait for it.
+    // 30 s of it put the pane's shell in the lead's scope: herdr's calls for the pane's pid and
+    // for the line, then the wait for the scope.
     assert_eq!(
         spawn_longest(Duration::from_secs(2)),
-        Duration::from_millis(1_360_300)
+        Duration::from_millis(1_370_300)
     );
 }
 

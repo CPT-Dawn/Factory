@@ -357,3 +357,51 @@ fn a_workspace_herdr_will_not_close_has_its_panes_process_group_killed() {
     assert!(ended, "the pane's process still runs");
     assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
 }
+
+#[test]
+fn a_herdr_that_stops_answering_after_the_scope_line_still_has_the_pane_killed() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // systemd's user manager is stuck: no scope shows, and systemd-run hangs in the pane.
+    sandbox.fake("systemd-run", "exit 1");
+    let mut stuck = std::process::Command::new("sleep");
+    std::os::unix::process::CommandExt::process_group(stuck.arg("60"), 0);
+    let mut stuck = stuck.spawn().expect("start the stuck process");
+    herdr.shell_pid("w1:p1", stuck.id());
+    // herdr takes the scope line, then answers nothing more: not the close, not the pid.
+    herdr.silent_after("pane.send_input");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("did not come up within 10s"), "{out:?}");
+    assert!(out.stderr.contains("was killed"), "{out:?}");
+    let ended = poll_until(|| stuck.try_wait().ok().flatten().is_some());
+    if !ended {
+        let _ = stuck.kill();
+    }
+    assert!(ended, "the pane's systemd-run still runs");
+    // The pid was asked before the line was typed, while herdr still answered.
+    let methods = herdr.methods();
+    let asked = methods.iter().position(|m| m == "pane.process_info");
+    let typed = methods.iter().position(|m| m == "pane.send_input");
+    assert!(asked.is_some() && asked < typed, "{methods:?}");
+}
+
+#[test]
+fn a_pane_whose_process_herdr_will_not_name_is_never_typed_into() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    herdr.refuse("pane.process_info", "pane_not_found", "no pane w1:p1");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("pane_not_found"), "{out:?}");
+    // Nothing runs that could not be ended: no line typed, no Claude, the workspace closed.
+    assert_eq!(herdr.count("pane.send_input"), 0, "{:?}", herdr.methods());
+    assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
+    assert_eq!(herdr.count("workspace.close"), 1, "{:?}", herdr.methods());
+}
