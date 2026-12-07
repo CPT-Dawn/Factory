@@ -208,25 +208,32 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[(1, "ci-1", "online", false), (2, "ci-2", "online", false)]);
+    github.main_checks(&[(801, "ci", "completed", Some("failure"))]);
 
-    // The daemon reads each repo once as it starts, so the fleet shows on an idle night (#79).
+    // The daemon reads each repo once as it starts, main too, so the fleet and a red main
+    // show on an idle night (#79), not only once something wakes a read.
     let first = idle(&sandbox);
     assert_eq!(
         first["repos"][0]["runners"].as_array().map(Vec::len),
         Some(2),
         "{first}"
     );
-    let (_, card) = bar_ci(&sandbox);
-    assert_eq!(card["rows"], json!([]), "a main not read is no row: {card}");
-    let at_start = github.watcher_reads(&sandbox);
-    assert!(!at_start.is_empty());
-    assert!(
-        at_start
-            .iter()
-            .all(|path| !path.contains("/branches/") && !path.contains("head_sha=")),
-        "an idle factory asks nothing of main at start: {at_start:?}"
+    assert_eq!(first["repos"][0]["main"]["state"], "failing", "{first}");
+    let (chip, card) = bar_ci(&sandbox);
+    assert_eq!(
+        shop_row(&card),
+        json!({"kind": "text", "label": "CPT-Dawn/shop", "text": "red", "tone": "critical"}),
+        "{card}"
     );
-    assert!(first["repos"][0]["main"].is_null(), "{first}");
+    assert_eq!(chip["text"], "1 red", "{chip}");
+    let at_start = github.watcher_reads(&sandbox);
+    assert!(
+        at_start.ends_with(&[
+            "repos/CPT-Dawn/shop/branches/main".to_owned(),
+            format!("repos/CPT-Dawn/shop/actions/runs?head_sha={MAIN_HEAD}&per_page=100"),
+        ]),
+        "main is read once at start: {at_start:?}"
+    );
 
     // With no wait, no open factory pull request and no job, no read is due after that.
     for minutes in [1, 3, 10] {
@@ -1003,10 +1010,11 @@ fn a_repo_named_in_ci_repos_is_left_unwatched() {
 #[test]
 fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
     let sandbox = watching(2);
-    let _github = FakeGitHub::install(&sandbox);
+    let github = FakeGitHub::install(&sandbox);
     let herdr = FakeHerdr::start(&sandbox);
     lead_in(&herdr, 1, "notes", &sandbox.path("work/notes"));
     shop(&sandbox);
+    github.main_checks(&[(801, "ci", "completed", Some("failure"))]);
 
     sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
     // The watcher looks at ~/Kode again each time it looks for live work: every minute, and
@@ -1018,11 +1026,17 @@ fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
         "cart never watched: {:?}",
         watched(&sandbox)
     );
-    // Read once at the next read, as every repo is at start.
+    // Read once at the next read, main too, as every repo is at start.
     move_clock(&sandbox, 61);
     assert!(
         poll_until(|| !status(&sandbox)["ci"]["repos"][0]["seen"].is_null()),
         "cart never read: {}",
+        status(&sandbox)["ci"]
+    );
+    assert_eq!(
+        status(&sandbox)["ci"]["repos"][0]["main"]["state"],
+        "failing",
+        "{}",
         status(&sandbox)["ci"]
     );
 
@@ -1103,12 +1117,63 @@ fn a_lead_on_another_repo_or_off_the_factory_branches_wakes_no_read_past_the_one
 }
 
 #[test]
-fn a_repo_that_answered_with_no_main_read_shows_no_ci_row_and_no_unknown_chip() {
+fn a_repo_whose_read_at_start_failed_has_its_main_read_on_the_next_read_whatever_woke_it() {
     let sandbox = watching(2);
-    let _github = FakeGitHub::install(&sandbox);
+    sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
+    let github = FakeGitHub::install(&sandbox);
+    github.main_checks(&[(801, "ci", "completed", Some("failure"))]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.fail_actions(FORBIDDEN);
+    assert!(
+        poll_until(|| {
+            let ci = status(&sandbox)["ci"].clone();
+            ci["repos"][0]["repo"] == "CPT-Dawn/cart" && !ci["repos"][0]["error"].is_null()
+        }),
+        "the read at start never failed: {}",
+        status(&sandbox)["ci"]
+    );
 
-    // The read at start of an idle factory answers, and leaves main be.
+    // A wait on shop's pull request wakes a read of every repo: cart's main is read with it,
+    // not left unread behind an answer that hides its CI.
+    github.heal_actions();
+    move_clock(&sandbox, 60);
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    let mut cart = Value::Null;
+    assert!(
+        poll_until(|| {
+            cart = status(&sandbox)["ci"]["repos"][0].clone();
+            cart["error"].is_null() && !cart["seen"].is_null()
+        }),
+        "cart never read again: {cart}"
+    );
+    assert_eq!(cart["main"]["state"], "failing", "{cart}");
+    let (_, card) = bar_ci(&sandbox);
+    let row = card["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["label"] == "CPT-Dawn/cart"))
+        .cloned();
+    assert_eq!(
+        row.map(|row| row["text"].clone()),
+        Some(json!("red")),
+        "{card}"
+    );
+}
+
+#[test]
+fn a_repo_with_no_ci_run_on_main_at_start_shows_no_ci_row_and_no_unknown_chip() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.main_checks(&[]);
+
+    // The read at start of an idle factory reads main, and finds no CI run on its head.
     assert!(idle(&sandbox)["repos"][0]["main"].is_null());
+    assert!(
+        github
+            .watcher_reads(&sandbox)
+            .contains(&"repos/CPT-Dawn/shop/branches/main".to_owned()),
+        "main was read: {:?}",
+        github.watcher_reads(&sandbox)
+    );
 
     let (chip, card) = bar_ci(&sandbox);
     assert_eq!(shop_row(&card), Value::Null, "fine is no row: {card}");
@@ -1164,12 +1229,9 @@ fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_
         (803, "e2e", "completed", Some("failure")),
     ]);
 
-    // A wait on main wakes a read of it, once one is due (the read at start of an idle
-    // factory leaves main be).
-    assert!(idle(&sandbox)["repos"][0]["main"].is_null());
-    move_clock(&sandbox, 60);
-    assert_eq!(sandbox.factory(&["wait", "ci", "main"]).code, 10);
+    // The read at start reads main, and a wait on it hears it red.
     let shop = shop_when(&sandbox, |shop| !shop["main"].is_null());
+    assert_eq!(sandbox.factory(&["wait", "ci", "main"]).code, 10);
     assert_eq!(
         shop["main"],
         json!({"sha": MAIN_HEAD, "state": "failing", "unfinished": false}),
@@ -1202,14 +1264,13 @@ fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_
     );
 }
 
-/// What `factory status --json` shows of CPT-Dawn/shop's main once the watcher, woken by a wait on
-/// main, has read it for the first time.
-fn main_read_by_a_wait(sandbox: &Sandbox, wait_exit: i32) -> Value {
-    idle(sandbox);
-    move_clock(sandbox, 60);
+/// What `factory status --json` shows of CPT-Dawn/shop's main once the watcher has read it at
+/// start, and a wait on main has ended with `wait_exit`.
+fn main_read_at_start(sandbox: &Sandbox, wait_exit: i32) -> Value {
+    let main = shop_when(sandbox, |shop| !shop["main"].is_null())["main"].clone();
     let wait = sandbox.factory(&["wait", "ci", "main", "--timeout", "1s"]);
     assert_eq!(wait.code, wait_exit, "{wait:?}");
-    shop_when(sandbox, |shop| !shop["main"].is_null())["main"].clone()
+    main
 }
 
 #[test]
@@ -1219,7 +1280,7 @@ fn a_green_main_with_a_workflow_run_still_queued_shows_pending() {
     // The checks passed, and a run waits behind its concurrency group with none yet (#95).
     github.head_workflow_runs(MAIN_HEAD, &[(46190337023, "queued")]);
 
-    let main = main_read_by_a_wait(&sandbox, 124);
+    let main = main_read_at_start(&sandbox, 124);
 
     assert_eq!(main["state"], "pending", "{main}");
     let line = sandbox.factory(&["status"]);
@@ -1333,7 +1394,7 @@ fn the_watcher_keeps_reading_while_mains_head_has_an_unfinished_workflow_run() {
     let github = FakeGitHub::install(&sandbox);
     // No open pull request and no job: only the queued run says there is more to come.
     github.head_workflow_runs(MAIN_HEAD, &[(46190337023, "queued")]);
-    assert_eq!(main_read_by_a_wait(&sandbox, 124)["state"], "pending");
+    assert_eq!(main_read_at_start(&sandbox, 124)["state"], "pending");
     awaits_next_read(&sandbox);
 
     // A restarted daemon resumes the watch from what it kept, with no wait to wake it.
@@ -1357,20 +1418,28 @@ fn the_watcher_keeps_reading_while_mains_head_has_an_unfinished_workflow_run() {
 #[test]
 fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
     let sandbox = watching(2);
-    FakeGitHub::install(&sandbox);
+    let github = FakeGitHub::install(&sandbox);
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/cli/fixtures/ci-main-before-unfinished.db");
     seed::copy(&sandbox.path("state/factory/factory.db"), &fixture);
 
-    // The read at start leaves an idle repo's main as the database kept it.
-    let kept = idle(&sandbox)["repos"][0].clone();
-    assert_eq!(kept["error"], Value::Null, "{kept}");
+    // A read at start that fails keeps main as the database kept it.
+    github.fail_actions(FORBIDDEN);
+    let mut kept = Value::Null;
+    assert!(
+        poll_until(|| {
+            kept = status(&sandbox)["ci"]["repos"][0].clone();
+            !kept["error"].is_null()
+        }),
+        "the read at start never failed: {kept}"
+    );
     assert_eq!(
         (&kept["main"]["sha"], &kept["main"]["state"]),
         (&json!("abc1234def"), &json!("failing")),
         "{kept}"
     );
 
+    github.heal_actions();
     move_clock(&sandbox, 60);
     assert_eq!(sandbox.factory(&["wait", "ci", "main"]).code, 0);
     let shop = shop_when(&sandbox, |shop| shop["main"]["sha"] == MAIN_HEAD);

@@ -4,8 +4,8 @@
 //! the status screen and the cockpit. Main is read with the rest of the repo, so it adds no read
 //! while nothing needs watching.
 //!
-//! It reads every repo once as the daemon starts, so the runner fleet shows even when nothing
-//! needs watching (#79), and once each repo it finds later: it looks for the repos to watch
+//! It reads every repo once as the daemon starts, main included, so the runner fleet and a red
+//! main show even when nothing needs watching (#79), and once each repo it finds later: it looks for the repos to watch
 //! again each time it looks for live work, so one cloned into `~/Kode` shows up without a
 //! restart. After that it reads only while something needs watching: a
 //! `factory wait ci` on one of the repos'
@@ -182,9 +182,13 @@ impl<A: Actions> Fleet<A> {
         // Every repo is read once as the daemon starts, so its runner fleet shows even on a
         // night with nothing to watch (#79); after that, only what needs watching is read.
         let mut asked = true;
+        // That first read reads every repo's main too, as a repo found later has its main
+        // read on its first read: a red main shows from the start, not once a wait wakes a
+        // read of it. Idle reads after that leave main be.
+        let mut start = true;
         // The repos a wait woke the read for: their main is read too, as it is while a repo
-        // needs watching or is busy, but not on the read at start of a factory with nothing
-        // to watch, nor for a repo nothing watches.
+        // needs watching or is busy, but not on an idle read after the one at start, nor for
+        // a repo nothing watches.
         let mut woken: Vec<String> = Vec::new();
         let mut last: Option<i64> = None;
         // The repos with live work, as last looked; looked at again once `look` is set.
@@ -220,12 +224,13 @@ impl<A: Actions> Fleet<A> {
             let due = last.is_none_or(|at| clock::lab_now_ms().saturating_sub(at) >= INTERVAL_MS);
             if wanted && due {
                 let all = std::mem::take(&mut asked);
+                let start = std::mem::take(&mut start);
                 let fresh = std::mem::take(&mut fresh);
                 let woken = std::mem::take(&mut woken);
                 last = Some(clock::lab_now_ms());
                 let (fleet, only) = (Arc::clone(&self), busy.clone());
                 let _ = tokio::task::spawn_blocking(move || {
-                    fleet.read_all(all, &fresh, &woken, &only);
+                    fleet.read_all(all, start, &fresh, &woken, &only);
                 })
                 .await;
                 let next = (self.needs_watching() || !busy.is_empty())
@@ -267,9 +272,16 @@ impl<A: Actions> Fleet<A> {
 
     /// Reads the repos once, keeping each answer, or the last good one marked with why: every
     /// repo with `all`, else each one named in `fresh` or `busy` or that needs watching.
-    /// Main is read only for a repo named in `woken` (a wait woke the read for it), busy or
-    /// needing watching.
-    fn read_all(&self, all: bool, fresh: &[String], woken: &[String], busy: &[String]) {
+    /// Main is read on the read at `start`, and only for a repo named in `fresh` or `woken`
+    /// (a wait woke the read for it), busy or needing watching after that.
+    fn read_all(
+        &self,
+        all: bool,
+        start: bool,
+        fresh: &[String],
+        woken: &[String],
+        busy: &[String],
+    ) {
         let count = self.ci().repos.len();
         for index in 0..count {
             let Some(before) = self.ci().repos.get(index).cloned() else {
@@ -288,7 +300,10 @@ impl<A: Actions> Fleet<A> {
             let woke = woken
                 .iter()
                 .any(|repo| repo.eq_ignore_ascii_case(&before.repo));
-            let read = read(&*self.actions, &before, woke || watched);
+            // A read after one that failed reads main too: the failed one may have been the read
+            // meant to.
+            let first = start || new || before.error.is_some();
+            let read = read(&*self.actions, &before, first || woke || watched);
             let after = match read {
                 Ok((mut after, jobs)) => {
                     after.seen = Some(clock::now().unix_millis());
@@ -352,8 +367,8 @@ fn head_state<A: Actions>(
 /// re-run, among them) and of the runs whose jobs `before` still waited on, its open factory
 /// pull requests' heads' workflow runs and checks, and its main's latest head's checks and
 /// workflow runs when the repo is `watched` or the read finds it needs watching (else main
-/// stays as `before` saw it, so an idle factory asks nothing of main). Also every job read,
-/// completed ones too, for the times the database keeps.
+/// stays as `before` saw it, so an idle factory asks nothing of main past its first read).
+/// Also every job read, completed ones too, for the times the database keeps.
 fn read<A: Actions>(
     actions: &A,
     before: &RepoCi,
