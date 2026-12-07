@@ -18,6 +18,7 @@ pub mod fleet;
 pub mod git_env;
 pub mod history;
 pub mod hook;
+pub mod init;
 pub mod lab;
 pub mod lead;
 pub mod process;

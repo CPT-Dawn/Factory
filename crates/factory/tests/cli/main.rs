@@ -36,6 +36,7 @@ mod help;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod history;
+mod init;
 mod install;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
