@@ -81,6 +81,12 @@ fn a_spawned_lead_runs_in_a_scope_of_its_own_under_the_leads_slice() {
     assert!(scope_dir(&sandbox, &unit).is_dir());
 }
 
+/// How many times systemd's stand-in has looked for processes left in the scope `unit`.
+fn looks(sandbox: &Sandbox, unit: &str) -> usize {
+    fs::read_to_string(sandbox.path(format!("scope-looks/{unit}")))
+        .map_or(0, |looked| looked.lines().count())
+}
+
 /// The `lead-end` of `slug`, once it lands.
 fn end_of(sandbox: &Sandbox, slug: &str) -> Value {
     assert!(
@@ -484,9 +490,16 @@ fn a_pane_that_dies_before_its_peak_is_read_still_records_its_true_peak() {
     spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
     let unit = scope_of(&sandbox, "cart");
     let cgroup = scope_dir(&sandbox, &unit);
-    // The pane's shell has ended (the sandbox's exits at once), yet the scope stays up: what
-    // holds it keeps its cgroup until the factory has read the peak.
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    // The pane's shell ends (the sandbox's exits at once), yet the scope stays up through
+    // systemd's next looks: what holds it keeps its cgroup until the factory has read the peak.
+    assert!(
+        poll_until(|| herdr.lines_ended() == 1),
+        "the pane's shell never ended"
+    );
+    let seen = looks(&sandbox, &unit);
+    assert!(poll_until(
+        || looks(&sandbox, &unit) >= seen + 2 || !cgroup.exists()
+    ));
     assert!(cgroup.is_dir(), "the scope went with its pane's shell");
     fs::write(
         cgroup.join("memory.peak"),
@@ -574,16 +587,12 @@ fn a_restarted_daemon_lets_go_of_the_scope_of_a_lead_whose_end_the_last_one_wrot
     let unit = scope_of(&sandbox, "cart");
     let cgroup = scope_dir(&sandbox, &unit);
     crate::router::kill_daemon(&sandbox);
-    // The last daemon wrote the lead's end, and died before it let go of its scope.
+    // Stands in for a crash between two writes: the last daemon wrote the lead's end, and died
+    // before it let go of its scope.
     let mut end = sandbox.events("lead-start")[0].clone();
     end["type"] = "lead-end".into();
     end["outcome"] = "dead".into();
-    let mut ledger = fs::OpenOptions::new()
-        .append(true)
-        .open(sandbox.ledger())
-        .expect("open the ledger");
-    std::io::Write::write_all(&mut ledger, format!("{end}\n").as_bytes())
-        .expect("append the lead-end");
+    crate::support::seed::rewrite_ledger(&sandbox.ledger(), |lines| format!("{lines}{end}\n"));
     assert!(
         cgroup.is_dir(),
         "the scope went before the daemon let go of it"

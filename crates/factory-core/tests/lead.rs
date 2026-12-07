@@ -316,7 +316,8 @@ fn a_fresh_pane_execs_its_shell_into_the_leads_scope_under_the_leads_slice() {
         " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet --collect \
          --slice=factory-leads.slice --unit=factory-lead-Factory-cart-7.scope -- /bin/sh -c \
          'setsid -f /bin/sh -c \"[ -e \\\"\\$0\\\" ] && : > \\\"\\$0.up\\\"; \
-         while [ -e \\\"\\$0\\\" ]; do sleep 1; done\" \"$0\" \
+         i=0; while [ -e \\\"\\$0\\\" ] && [ \\$i -lt 604800 ]; do sleep 1; i=\\$((i+1)); done\" \
+         \"$0\" \
          </dev/null >/dev/null 2>&1; exec \"$1\"' \
          '/run/factory/holds/factory-lead-Factory-cart-7.scope' \"$SHELL\""
     );

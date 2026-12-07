@@ -80,6 +80,8 @@ struct State {
     pane_procs: HashMap<String, Child>,
     /// The panes whose process `pane.process_info` cannot name.
     nameless: HashSet<String>,
+    /// How many lines typed into panes have ended.
+    lines_ended: Arc<std::sync::atomic::AtomicUsize>,
     /// The method after whose first answer herdr answers nothing more, as a herdr that hangs.
     silent_after: Option<String>,
     /// Whether herdr has stopped answering, and the connections it holds unanswered.
@@ -132,7 +134,9 @@ const RUN_IN_SCOPE: &str = r#"pid=$$
   # A look lists the processes before it reads them: one forked since by one that ended since
   # is in the next look.
   in_scope() { grep -qszxF "FACTORY_FAKE_SCOPE=$cg" /proc/[0-9]*/environ; }
-  while in_scope || { sleep 0.2; in_scope; }; do sleep 0.2; done
+  looks="$DEVLAB_CGROUP_ROOT/../scope-looks"
+  mkdir -p "$looks"
+  while echo >> "$looks/$(basename "$cg")"; in_scope || { sleep 0.2; in_scope; }; do sleep 0.2; done
   rm -rf "$cg"
 ) </dev/null >/dev/null 2>&1 &
 export FACTORY_FAKE_SCOPE="$cg"
@@ -537,6 +541,15 @@ impl FakeHerdr {
     /// open, unanswered, as by a herdr that hangs.
     pub fn silent_after(&self, method: &str) {
         self.shared.lock().silent_after = Some(method.to_owned());
+    }
+
+    /// How many lines typed into panes have ended: the processes they started, not what those
+    /// left running.
+    pub fn lines_ended(&self) -> usize {
+        self.shared
+            .lock()
+            .lines_ended
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Makes `pane.process_info` name no process for `pane`.
@@ -1220,7 +1233,11 @@ fn input_sent(state: &mut State, params: &Value) -> Value {
         let mut child = line(group)
             .or_else(|_| line(None))
             .expect("run the pane's line");
-        thread::spawn(move || child.wait());
+        let ended = Arc::clone(&state.lines_ended);
+        thread::spawn(move || {
+            let _ = child.wait();
+            ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
     }
     json!({"type": "ok"})
 }
