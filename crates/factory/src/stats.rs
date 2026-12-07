@@ -27,6 +27,7 @@ use crate::config::{self, StatsSources};
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
 
+pub mod digest;
 pub mod report;
 
 const SCHEMA: &str = "

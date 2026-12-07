@@ -1,0 +1,5 @@
+10:00:01  main  [REPL] const a = await $`devlab run phone`;  (dispatched #1)
+10:00:02  main  devlab run phone  ok devlab leased phone-a
+10:01:01  a1x  devlab run phone-b --seed 1  leased phone-b
+10:01:31  b2y  devlab release  released b
+10:02:00  main  devlab release  released

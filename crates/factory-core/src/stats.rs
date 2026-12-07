@@ -4,6 +4,7 @@
 //! rows it makes are the bun tool's rows for the same text.
 
 pub mod classify;
+pub mod digest;
 pub mod git;
 pub mod js;
 pub mod ledger;

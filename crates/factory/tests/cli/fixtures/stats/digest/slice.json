@@ -1,0 +1,20 @@
+{
+  "file": "{projects}/-tmp-demo/sess0001-aaaa.jsonl",
+  "agent": "main",
+  "from": "10:00:00",
+  "to": "10:00:03",
+  "lines": {
+    "total": 8,
+    "items": [
+      "10:00:00  user       text: ship the widget",
+      "10:00:00  user       text: meta noise that is not a prompt",
+      "10:00:01  assistant  text: On it.",
+      "10:00:01  assistant  thinking: Plan: lease a phone first.",
+      "10:00:01  assistant  tool_use REPL: {\"code\":\"const a = await $`devlab run phone`;\\nawait $`sleep 30`;\"}",
+      "10:00:02  assistant  tool_use Bash: {\"command\":\"devlab run phone\"}",
+      "10:00:03  user       tool_result(REPL): (dispatched #1)",
+      "10:00:03  user       tool_result(Bash): ok devlab leased phone-a"
+    ],
+    "more": 0
+  }
+}

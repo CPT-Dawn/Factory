@@ -1,0 +1,216 @@
+//! `factory stats digest`: factory-stats' session digest, moved in (#255).
+//!
+//! `fixtures/stats/digest/projects` is the bun tool's own digest fixture: one main session
+//! (sess0001-aaaa) with two subagents, a REPL call and its Bash companion, a duplicated API
+//! request and a virtual (harness companion) error result, beside an older session. Each `.txt`
+//! and `.json` beside it is what the bun tool's `factory-stats digest` printed for it, with the
+//! arguments [`CASES`] names, its projects dir shown as `{projects}`.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde_json::Value;
+
+use crate::support::Sandbox;
+
+const CASES: &[(&str, &[&str])] = &[
+    ("summary", &["sess0001"]),
+    ("subagents", &["sess0001", "--subagents"]),
+    ("grep", &["sess0001", "--grep", "devlab (run|release)"]),
+    (
+        "grep-agent",
+        &["sess0001", "--grep", "devlab", "--agent", "b2y"],
+    ),
+    (
+        "slice",
+        &["sess0001", "--from", "10:00", "--to", "10:00:03"],
+    ),
+    (
+        "slice-agent",
+        &[
+            "sess0001",
+            "--agent",
+            "agent-a1x",
+            "--from",
+            "10:01",
+            "--to",
+            "10:01:02",
+        ],
+    ),
+    ("agent", &["sess0001", "--agent", "b2"]),
+    ("polling", &["sess0001", "--polling"]),
+    (
+        "polling-main",
+        &["sess0001", "--polling", "--agent", "main"],
+    ),
+];
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli/fixtures/stats/digest")
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// A sandbox whose Claude projects dir holds the fixture, the old session older than the other.
+fn sessions() -> (Sandbox, PathBuf) {
+    let sandbox = Sandbox::new();
+    let projects = sandbox.path("home/.claude/projects");
+    copy_tree(&fixtures().join("projects"), &projects);
+    let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_795_000_000);
+    fs::File::options()
+        .write(true)
+        .open(projects.join("-tmp-demo/sess0000-old.jsonl"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    (sandbox, projects)
+}
+
+fn golden(name: &str, projects: &Path) -> String {
+    fs::read_to_string(fixtures().join(name))
+        .unwrap()
+        .replace("{projects}", projects.to_str().unwrap())
+}
+
+/// Runs `factory stats digest <args>` and reads the digest its one line names.
+fn digest(sandbox: &Sandbox, args: &[&str]) -> (String, String) {
+    let mut argv = vec!["stats", "digest"];
+    argv.extend(args);
+    let run = sandbox.factory(&argv);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stdout.lines().count(), 1, "{run:?}");
+    let line = run.stdout.trim_end().to_owned();
+    let path = line.rsplit(" → ").next().unwrap().to_owned();
+    (line, fs::read_to_string(path).unwrap())
+}
+
+#[test]
+fn a_digest_is_the_bun_tools_digest_of_the_same_logs() {
+    let (sandbox, projects) = sessions();
+    for (case, args) in CASES {
+        let (_, text) = digest(&sandbox, args);
+        assert_eq!(text, golden(&format!("{case}.txt"), &projects), "{case}");
+    }
+}
+
+#[test]
+fn a_json_digest_is_the_bun_tools_json() {
+    let (sandbox, projects) = sessions();
+    for (case, args) in CASES {
+        let mut argv = vec!["stats", "digest", "--json"];
+        argv.extend(*args);
+        let run = sandbox.factory(&argv);
+        assert_eq!(run.code, 0, "{case}: {run:?}");
+        assert_eq!(run.stdout.lines().count(), 1, "{case}: {run:?}");
+        let got: Value = serde_json::from_str(&run.stdout).unwrap();
+        let want: Value =
+            serde_json::from_str(&golden(&format!("{case}.json"), &projects)).unwrap();
+        assert_eq!(got, want, "{case}");
+    }
+}
+
+#[test]
+fn a_digest_says_in_one_line_what_it_holds_and_where_it_is() {
+    let (sandbox, _) = sessions();
+    let (line, _) = digest(&sandbox, &["sess0001"]);
+    let state = sandbox.path("state/factory/stats");
+    assert_eq!(
+        line,
+        format!(
+            "stats digest sess0001-aaaa: 3 requests, 12 tool calls, 1 errors, 2 subagents → {}",
+            state.join("digest_sess0001-aaaa_summary.txt").display()
+        )
+    );
+    let (line, _) = digest(&sandbox, &["sess0001", "--grep", "devlab (run|release)"]);
+    assert!(
+        line.starts_with("stats digest sess0001-aaaa: 5 matching calls → "),
+        "{line}"
+    );
+    assert!(line.ends_with("digest_sess0001-aaaa_grep.txt"), "{line}");
+    let (line, _) = digest(&sandbox, &["sess0001", "--polling"]);
+    assert!(
+        line.starts_with("stats digest sess0001-aaaa: 9 polls → "),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_session_is_found_by_path_id_prefix_or_as_the_newest_of_the_working_directory() {
+    let (sandbox, projects) = sessions();
+    let file = projects.join("-tmp-demo/sess0001-aaaa.jsonl");
+    let want = golden("summary.txt", &projects);
+    for arg in [file.to_str().unwrap(), "sess0001-aaaa", "sess0001"] {
+        assert_eq!(digest(&sandbox, &[arg]).1, want, "{arg}");
+    }
+    // No argument: the newest log of the project Claude Code names after the working directory.
+    let work = sandbox.path("work.dir");
+    fs::create_dir(&work).unwrap();
+    let project: String = work
+        .to_str()
+        .unwrap()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    copy_tree(&projects.join("-tmp-demo"), &projects.join(&project));
+    let run = sandbox.factory_in(&work, &["stats", "digest", "--subagents"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let path = run
+        .stdout
+        .trim_end()
+        .rsplit(" → ")
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(fs::read_to_string(path).unwrap().contains("a1x"));
+    let elsewhere = sandbox.path("home");
+    let run = sandbox.factory_in(&elsewhere, &["stats", "digest"]);
+    assert_eq!(run.code, 3, "{run:?}");
+    assert_eq!(run.stderr, "factory: no session log found\n");
+}
+
+#[test]
+fn a_digest_refuses_what_the_bun_tool_refused() {
+    let (sandbox, _) = sessions();
+    for (args, message) in [
+        (
+            &["sess0001", "--grep", "("][..],
+            "--grep is not a regular expression: (",
+        ),
+        (
+            &["sess0001", "--grep", "x", "--polling"][..],
+            "one mode at a time: --grep, --from/--to, --polling or --subagents",
+        ),
+        (
+            &["sess0001", "--from", "9am"][..],
+            "times look like HH:MM or HH:MM:SS (UTC, as in the log): 9am",
+        ),
+        (
+            &["sess0001", "--from", "11:00", "--to", "10:00"][..],
+            "--from 11:00 is after --to 10:00",
+        ),
+        (
+            &["sess0001", "--grep", "x", "--agent", "zzz"][..],
+            "no subagent zzz in this session (try: factory stats digest sess0001 --subagents)",
+        ),
+    ] {
+        let mut argv = vec!["stats", "digest"];
+        argv.extend(args);
+        let run = sandbox.factory(&argv);
+        assert_eq!(run.code, 2, "{args:?}: {run:?}");
+        assert_eq!(run.stderr, format!("factory: {message}\n"), "{args:?}");
+    }
+    let run = sandbox.factory(&["stats", "digest", "nosuchsession"]);
+    assert_eq!(run.code, 3, "{run:?}");
+}

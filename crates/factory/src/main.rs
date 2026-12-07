@@ -178,6 +178,26 @@ fn run(command: Command, json: bool) -> ExitCode {
         } => stats::report::sessions(&window.into()),
         Command::Stats {
             command:
+                StatsCommand::Digest {
+                    session,
+                    subagents,
+                    polling,
+                    grep,
+                    from,
+                    to,
+                    agent,
+                },
+        } => stats::digest::run(factory_core::stats::digest::Options {
+            arg: session,
+            subagents,
+            polling,
+            grep,
+            from,
+            to,
+            agent,
+        }),
+        Command::Stats {
+            command:
                 StatsCommand::Scorecard {
                     week,
                     window,

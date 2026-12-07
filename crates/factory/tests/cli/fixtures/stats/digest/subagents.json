@@ -1,0 +1,23 @@
+{
+  "file": "{projects}/-tmp-demo/sess0001-aaaa.jsonl",
+  "subagents": {
+    "total": 2,
+    "items": [
+      {
+        "id": "a1x",
+        "description": "Audit tickets vs PRD",
+        "tokens": 122,
+        "toolCalls": 4,
+        "errors": 1
+      },
+      {
+        "id": "b2y",
+        "description": "Say hi.",
+        "tokens": 3,
+        "toolCalls": 2,
+        "errors": 0
+      }
+    ],
+    "more": 0
+  }
+}

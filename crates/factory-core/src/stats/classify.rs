@@ -57,6 +57,13 @@ const JS_SPACE: &str =
 /// `s` and the Kelvin sign no `k` there). `flags` holds JavaScript's flags; only `i` and `g`
 /// are used, and `g` changes nothing in a test.
 pub fn js_regex(source: &str, flags: &str) -> Regex {
+    try_js_regex(source, flags).unwrap_or_else(|e| unreachable!("{source}: {e}"))
+}
+
+/// [`js_regex`] of a pattern that may not be one, such as one a command line gave: an error for
+/// a pattern that is no regular expression, or uses what Rust's engine lacks (lookaround,
+/// back-references).
+pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
     let fold = flags.contains('i');
     let mut out = String::with_capacity(source.len() * 2);
     let mut in_class = false;
@@ -133,7 +140,7 @@ pub fn js_regex(source: &str, flags: &str) -> Regex {
             other => out.push(other),
         }
     }
-    Regex::new(&out).unwrap_or_else(|e| unreachable!("{source}: {e}"))
+    Regex::new(&out)
 }
 
 /// t: the error text; c: the command or script that produced it (empty for other tools).

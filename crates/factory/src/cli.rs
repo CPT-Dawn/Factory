@@ -204,6 +204,29 @@ pub enum StatsCommand {
         #[command(flatten)]
         window: StatsWindow,
     },
+    /// One session log and its subagents' boiled down for a retro, in a file its line names: tokens, prompts, calls, errors, subagents
+    Digest {
+        /// A session id, an id prefix or a log's path; default: the newest session of the working directory
+        session: Option<String>,
+        /// Only the subagents: id, description, tokens, calls, errors
+        #[arg(long)]
+        subagents: bool,
+        /// Waits that poll, per agent: long sleeps, gh run view or watch, gh pr checks, factory wait, empty Polls
+        #[arg(long)]
+        polling: bool,
+        /// The Bash and REPL calls whose command matches this JavaScript regular expression, with their results
+        #[arg(long, value_name = "RE", allow_hyphen_values = true)]
+        grep: Option<String>,
+        /// The transcript from this time (HH:MM or HH:MM:SS, UTC as in the log)
+        #[arg(long, value_name = "TIME")]
+        from: Option<String>,
+        /// The transcript up to this time, HH:MM running through its minute
+        #[arg(long, value_name = "TIME")]
+        to: Option<String>,
+        /// One agent: main, or a subagent's id or id prefix; alone, its whole transcript
+        #[arg(long, value_name = "ID")]
+        agent: Option<String>,
+    },
 }
 
 /// The window a stats report measures.

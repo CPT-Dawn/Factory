@@ -145,7 +145,7 @@ fn file_part<'a>(flag: &str, name: &'a str) -> Result<&'a str, Failure> {
 /// A repo or class as part of a file's name: what isn't a letter, digit, dot, dash or underscore
 /// becomes `%` and its UTF-8 bytes in hex, so any repo the store names has a file, none of them
 /// is a path, and two names that differ never share one.
-fn name_part(s: &str) -> String {
+pub(super) fn name_part(s: &str) -> String {
     let mut part = String::new();
     for c in s.chars() {
         if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
@@ -400,13 +400,13 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
 /// followed: the state dir or the DotFiles checkout), then each of `parts` below it, made where
 /// missing and opened one name at a time without following a link, so no write lands outside it
 /// through a folder swapped for a link.
-struct Folder {
+pub(super) struct Folder {
     fd: OwnedFd,
-    path: PathBuf,
+    pub(super) path: PathBuf,
 }
 
 impl Folder {
-    fn open(base: &Path, parts: &[&str]) -> Result<Folder, Failure> {
+    pub(super) fn open(base: &Path, parts: &[&str]) -> Result<Folder, Failure> {
         let path = parts
             .iter()
             .fold(base.to_path_buf(), |path, part| path.join(part));
@@ -442,7 +442,7 @@ impl Folder {
 
     /// Puts `text` at `name` whole, in place of what is there: a rename replaces the name
     /// itself, so a symlink there is replaced, never written through.
-    fn write(&self, name: &str, text: &str) -> Result<(), Failure> {
+    pub(super) fn write(&self, name: &str, text: &str) -> Result<(), Failure> {
         let staged = self.stage(name, text).map_err(self.failed(name))?;
         renameat(&self.fd, &staged, &self.fd, name).map_err(|e| {
             let _ = unlinkat(&self.fd, &staged, AtFlags::empty());
