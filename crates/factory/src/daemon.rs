@@ -201,10 +201,12 @@ pub fn run(json: bool) -> Result<(), Failure> {
                 .filter_map(|lead| lead.cwd);
             crate::fleet::live_repos(&factory_adapters::git::Git, repos, cwds)
         };
+        let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
             leads.changes(),
             Arc::new(live_work),
+            Arc::new(move || crate::config::ci_watch(&kode)),
         ));
         let lab = Arc::new(lab);
         let watcher = Arc::clone(&fleet);

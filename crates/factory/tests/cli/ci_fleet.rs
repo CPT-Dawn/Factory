@@ -978,6 +978,44 @@ fn a_repo_named_in_ci_repos_is_left_unwatched() {
     assert_eq!(shop_reads, 0);
 }
 
+#[test]
+fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
+    let sandbox = watching(2);
+    let _github = FakeGitHub::install(&sandbox);
+    let herdr = FakeHerdr::start(&sandbox);
+    lead_in(&herdr, 1, "notes", &sandbox.path("work/notes"));
+    shop(&sandbox);
+
+    sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
+    // The watcher looks at ~/Kode again each time it looks for live work: every minute, and
+    // on each change to the leads, as here.
+    herdr.status("w1:p1", "idle");
+
+    assert!(
+        poll_until(|| watched(&sandbox) == ["CPT-Dawn/cart", "CPT-Dawn/shop"]),
+        "cart never watched: {:?}",
+        watched(&sandbox)
+    );
+    // Read once at the next read, as every repo is at start.
+    move_clock(&sandbox, 61);
+    assert!(
+        poll_until(|| !status(&sandbox)["ci"]["repos"][0]["seen"].is_null()),
+        "cart never read: {}",
+        status(&sandbox)["ci"]
+    );
+
+    // The config is read again with ~/Kode: a repo named in [ci] repos leaves the watch.
+    let config = sandbox.path("config/factory/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}repos = [\"CPT-Dawn/shop\"]\n")).unwrap();
+    herdr.status("w1:p1", "working");
+    assert!(
+        poll_until(|| watched(&sandbox) == ["CPT-Dawn/cart"]),
+        "shop still watched: {:?}",
+        watched(&sandbox)
+    );
+}
+
 /// A herdr with the lead `lead-<slug>` in workspace `w<n>`, at work in `cwd`.
 fn lead_in(herdr: &FakeHerdr, n: u32, slug: &str, cwd: &std::path::Path) {
     let pane = format!("w{n}:p1");
