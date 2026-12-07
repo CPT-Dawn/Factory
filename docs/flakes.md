@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-07: stats_report::scorecards_written_at_once_keep_the_first
+
+- **Symptom**: about half the runs of spec 215's branch failed with `factory: cannot write the metrics store …/metrics.db: database is locked` (exit 3) from one or more of the four scorecards the test writes at once (5 of 12 runs failed in a loop).
+- **Cause**: the code, not the test. Each `factory stats scorecard` opens `metrics.db` and turns it to WAL mode. The seeded store starts in rollback mode, so the openers race to change its journal: two connections each holding a shared lock and asking for the exclusive one would deadlock, and SQLite answers one of them `SQLITE_BUSY` at once, without waiting out the 5 s busy timeout.
+- **Fix**: `Metrics::open` tries the whole open again while SQLite says busy or locked, every 20 ms, until 5 s are up. 40 runs in a loop after the fix had no failure.
+
 ## 2026-12-05: tiers::a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up
 
 - **Symptom**: CI on PR #199 (fdfe83e) failed at `tiers.rs:1070`: the last ledger event was `t1-r1`'s, where the test expected `t3-r1`'s.
