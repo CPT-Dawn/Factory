@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v2.schema.json",
   "title": "Cockpit feed, version 2",
-  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, how loaded the PC is, each harness's quota, and the work in counts. The Host relays it as a Snapshot's bar_feed.feed. It is closed: no object takes a member the schema does not name, every row label comes from its section's fixed set, and Leads and Queue carry only counts and an age, so there is no place for a holder, slot owner or waiter. A new member or label is a contract change.",
+  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, how loaded the PC is, each harness's quota, and the work in counts. The Host relays it as a Snapshot's bar_feed.feed. It is closed, so there is no place for a holder, slot owner or waiter: no object takes a member the schema does not name, every row label comes from its section's fixed set, chips are labelled by a glyph, and every text is figures and a fixed vocabulary of words. A new member, label or word is a contract change.",
   "type": "object",
   "required": [
     "version",
@@ -203,6 +203,11 @@
     }
   },
   "$defs": {
+    "words": {
+      "description": "Text the app shows, made only of figures (such as 3, 2/4, 81%, 6.2, -1.5 or 14m) and these words, one space apart: up, down, unknown, unreachable, stale, failed, running, waiting, on, owner, idle, oldest, red, green, active, ready, busy, free, used, in, of, all, ok, none, daemon, herdr, docker, adb, github, stacks, runners, pc, vps, ci, main, slots, phones, memory, room, cpu, claude, codex, agy, weekly, GiB, MiB. So no text can carry a name: a new word is a contract change.",
+      "type": "string",
+      "pattern": "^(-?(0|[1-9][0-9]*)(\\.[0-9]+)?(/(0|[1-9][0-9]*)(\\.[0-9]+)?)?(%|[smhd])?|up|down|unknown|unreachable|stale|failed|running|waiting|on|owner|idle|oldest|red|green|active|ready|busy|free|used|in|of|all|ok|none|daemon|herdr|docker|adb|github|stacks|runners|pc|vps|ci|main|slots|phones|memory|room|cpu|claude|codex|agy|weekly|GiB|MiB)( (-?(0|[1-9][0-9]*)(\\.[0-9]+)?(/(0|[1-9][0-9]*)(\\.[0-9]+)?)?(%|[smhd])?|up|down|unknown|unreachable|stale|failed|running|waiting|on|owner|idle|oldest|red|green|active|ready|busy|free|used|in|of|all|ok|none|daemon|herdr|docker|adb|github|stacks|runners|pc|vps|ci|main|slots|phones|memory|room|cpu|claude|codex|agy|weekly|GiB|MiB))*$"
+    },
     "tone": {
       "description": "ok: fine; busy: working; warn: needs a look; critical: down or out; muted: idle or unknown. A reader shows a tone it does not know as muted.",
       "enum": [
@@ -236,14 +241,13 @@
           ]
         },
         "label": {
-          "description": "A Nerd Font glyph.",
+          "description": "One Nerd Font glyph: a single character of a Unicode Private Use Area.",
           "type": "string",
-          "minLength": 1,
-          "maxLength": 2
+          "pattern": "^[-󰀀-󿿽􀀀-􏿽]$"
         },
         "text": {
           "description": "A figure or a state, such as \"2 down\" or \"71%\".",
-          "type": "string"
+          "$ref": "#/$defs/words"
         },
         "tone": {
           "$ref": "#/$defs/tone"
@@ -266,11 +270,11 @@
           "type": "string"
         },
         "error": {
-          "description": "Why the section could not be read, such as \"daemon down\"; its rows are then the last known or none.",
-          "type": "string"
+          "description": "Why the section could not be read, such as \"daemon down\".",
+          "$ref": "#/$defs/words"
         },
         "stale_since": {
-          "description": "Since when the rows are the last known ones, RFC 3339 in UTC.",
+          "description": "Since when the rows are the last known ones, RFC 3339 in UTC. Only with an error, and required when a section with an error still carries rows.",
           "type": "string",
           "format": "date-time"
         },
@@ -280,6 +284,26 @@
             "$ref": "#/$defs/row"
           }
         }
+      },
+      "dependentRequired": {
+        "stale_since": [
+          "error"
+        ]
+      },
+      "if": {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "rows": {
+            "minItems": 1
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "stale_since"
+        ]
       }
     },
     "row": {
@@ -317,7 +341,7 @@
         },
         "text": {
           "description": "The share as words, such as \"32%\" or \"2/4 active\".",
-          "type": "string"
+          "$ref": "#/$defs/words"
         },
         "tone": {
           "$ref": "#/$defs/tone"
@@ -347,7 +371,7 @@
           "type": "string"
         },
         "text": {
-          "type": "string"
+          "$ref": "#/$defs/words"
         },
         "tone": {
           "$ref": "#/$defs/tone"
@@ -355,7 +379,7 @@
       }
     },
     "systems": {
-      "description": "What the factory runs on. A system that is fine has no row; one that is down has a row, and stacks show as a count up out of the total.",
+      "description": "What the factory runs on. A system that is up has no row: a row is a system down or unknown, or the stacks while not all of them are up, as a count up out of the total.",
       "allOf": [
         {
           "$ref": "#/$defs/section"
@@ -370,20 +394,55 @@
         },
         "rows": {
           "items": {
-            "properties": {
-              "label": {
-                "enum": [
-                  "daemon",
-                  "herdr",
-                  "docker",
-                  "adb",
-                  "pc runners",
-                  "vps runners",
-                  "github",
-                  "stacks"
-                ]
+            "oneOf": [
+              {
+                "properties": {
+                  "label": {
+                    "enum": [
+                      "daemon",
+                      "herdr",
+                      "docker",
+                      "adb",
+                      "pc runners",
+                      "vps runners",
+                      "github"
+                    ]
+                  },
+                  "text": {
+                    "enum": [
+                      "down",
+                      "unknown"
+                    ]
+                  },
+                  "tone": {
+                    "enum": [
+                      "warn",
+                      "critical",
+                      "muted"
+                    ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "label": {
+                    "const": "stacks"
+                  },
+                  "text": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)/(0|[1-9][0-9]*) up$"
+                  },
+                  "tone": {
+                    "enum": [
+                      "busy",
+                      "warn",
+                      "critical",
+                      "muted"
+                    ]
+                  }
+                }
               }
-            }
+            ]
           }
         }
       }

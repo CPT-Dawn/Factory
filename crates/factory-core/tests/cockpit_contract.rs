@@ -1,6 +1,8 @@
 //! The cockpit feed's contract: the pinned copy of the CockPit repo's v2 schema
-//! (`contract/cockpit-feed.v2.schema.json`, ADR 0005). The feed's own tests check what the
-//! factory prints against it; these check the copy itself.
+//! (`contract/cockpit-feed.v2.schema.json`, ADR 0005). These tests check the copy itself: that
+//! it is the one CockPit published, and that it takes a glance feed and refuses a name. No
+//! command prints a v2 feed yet; `factory cockpit --json`'s tests check against this copy once
+//! it does (#229).
 
 use std::error::Error;
 
@@ -12,7 +14,7 @@ const SCHEMA: &str = include_str!("../../../contract/cockpit-feed.v2.schema.json
 
 /// The SHA-256 of CockPit's `contract/cockpit-feed.v2.schema.json` this copy pins
 /// (see `contract/README.md`).
-const PINNED: &str = "6374f30703a9d5f3d02994357554700a0066651a6a386630a462129bee2c4381";
+const PINNED: &str = "dc853b80ea8c1afc63e28e6c1294b98551edaad6c4f1b3f76698a3ddfa65aa14";
 
 fn validator() -> Result<jsonschema::Validator, Box<dyn Error>> {
     let schema: Value = serde_json::from_str(SCHEMA)?;
@@ -84,13 +86,27 @@ fn the_pinned_schema_takes_a_glance_feed() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
-fn the_pinned_schema_refuses_a_row_that_names_a_holder_or_waiter() -> Result<(), Box<dyn Error>> {
+fn the_pinned_schema_refuses_a_holder_slot_owner_or_waiter_anywhere() -> Result<(), Box<dyn Error>>
+{
     let leads_row = |row: Value| {
         let mut doc = glance();
         doc["sections"][1]["rows"][0] = row;
         doc
     };
+    let lab_row = |text: &str| {
+        let mut doc = glance();
+        doc["sections"][5]["rows"][0]["text"] = Value::String(text.to_string());
+        doc
+    };
+    let chip = |text: &str| {
+        let mut doc = glance();
+        doc["glance"][1]["text"] = Value::String(text.to_string());
+        doc
+    };
     for named in [
+        lab_row("2/4 active (slot owner: lead-a)"),
+        lab_row("2/4 active, held by lead-a"),
+        chip("2 waiting: lead-c, lead-d"),
         leads_row(json!({ "kind": "text", "label": "lead-a", "text": "working", "tone": "busy" })),
         leads_row(json!({ "kind": "text", "label": "running", "text": "lead-a", "tone": "busy" })),
         leads_row(
