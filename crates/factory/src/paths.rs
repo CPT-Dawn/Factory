@@ -164,9 +164,10 @@ impl Paths {
         self.state.join("lab.db")
     }
 
-    /// The working state the prune clears out: agents' notes, review rounds and lead reports.
-    pub fn working(&self) -> [PathBuf; 3] {
-        ["notes", "reviews", "leads"].map(|dir| self.state.join(dir))
+    /// The working state the prune clears out: agents' notes, review rounds, lead reports and
+    /// the scratch folder agents send their push, wait and check logs to.
+    pub fn working(&self) -> [PathBuf; 4] {
+        ["notes", "reviews", "leads", "scratch"].map(|dir| self.state.join(dir))
     }
 
     /// The daemon's database: reviewer quotas, and later leases and waits.

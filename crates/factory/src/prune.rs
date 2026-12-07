@@ -1,6 +1,6 @@
 //! The daemon's daily prune of Factory's working state. Once a day (the start of the last pass
 //! is kept in the daemon's database, so a restart doesn't run another) it removes each entry of
-//! a repo's folder in notes, reviews and leads, whole, once nothing in it has changed for
+//! a repo's folder in notes, reviews, leads and scratch, whole, once nothing in it has changed for
 //! `[prune] keep_days` (30 by default), and the agents' loose logs beside the herdr worktrees by
 //! the same rule. It touches nothing else: not the worktrees, the wiki, the ledger, the metrics
 //! store or the databases. A pass that removes anything says what and how many bytes in one

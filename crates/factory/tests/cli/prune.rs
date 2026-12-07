@@ -80,6 +80,10 @@ fn a_folder_unchanged_for_30_days_goes_whole_and_one_with_a_newer_file_stays() {
     age(&sandbox.path(state("leads/App/old")), 40);
     put(&sandbox, &state("leads/screens/lead-old.txt"), "1");
     age(&sandbox.path(state("leads/screens/lead-old.txt")), 31);
+    // An agent's push log in the scratch folder the global CLAUDE.md sends them to.
+    put(&sandbox, &state("scratch/App/push-t1.log"), "123456");
+    age(&sandbox.path(state("scratch/App/push-t1.log")), 31);
+    put(&sandbox, &state("scratch/App/push-t2.log"), "x");
 
     start(&sandbox);
     let events = prunes(&sandbox, 1);
@@ -89,6 +93,7 @@ fn a_folder_unchanged_for_30_days_goes_whole_and_one_with_a_newer_file_stays() {
         "reviews/App/t1-r1.md",
         "leads/App/old",
         "leads/screens/lead-old.txt",
+        "scratch/App/push-t1.log",
     ] {
         assert!(!sandbox.path(state(gone)).exists(), "{gone} is still there");
     }
@@ -97,6 +102,7 @@ fn a_folder_unchanged_for_30_days_goes_whole_and_one_with_a_newer_file_stays() {
         "notes/App/live/new.log",
         "notes/App/recent/a.log",
         "reviews/App/t2-r1.md",
+        "scratch/App/push-t2.log",
     ] {
         assert!(sandbox.path(state(kept)).exists(), "{kept} went");
     }
@@ -111,11 +117,12 @@ fn a_folder_unchanged_for_30_days_goes_whole_and_one_with_a_newer_file_stays() {
             named("leads/screens/lead-old.txt"),
             named("notes/App/sweep"),
             named("reviews/App/t1-r1.md"),
+            named("scratch/App/push-t1.log"),
         ])
     );
-    assert_eq!(event["count"], 4);
-    // 5 + 3 in the sweep, 4, 2 and 1: what the files held, not their folders.
-    assert_eq!(event["bytes"], 15);
+    assert_eq!(event["count"], 5);
+    // 5 + 3 in the sweep, 4, 2, 1 and 6: what the files held, not their folders.
+    assert_eq!(event["bytes"], 21);
 }
 
 #[test]
