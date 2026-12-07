@@ -233,6 +233,10 @@ impl Store {
                  start TEXT,
                  told INTEGER NOT NULL DEFAULT 0
              );
+             CREATE TABLE IF NOT EXISTS prune_pass (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 began_ms INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS lead_promise (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  need_mb INTEGER NOT NULL,
@@ -797,6 +801,25 @@ impl Store {
                 history::window_of(&window).map(|window| HistoryRow { window, ..row })
             })
             .collect())
+    }
+
+    /// When the last prune pass began (in milliseconds since the epoch); none before the first.
+    pub fn last_prune(&self) -> rusqlite::Result<Option<i64>> {
+        self.db
+            .query_row("SELECT began_ms FROM prune_pass WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+    }
+
+    /// Records that a prune pass began at `began_ms`.
+    pub fn pruned(&self, began_ms: i64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO prune_pass (id, began_ms) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET began_ms = ?1",
+            params![began_ms],
+        )?;
+        Ok(())
     }
 
     /// Drops the usage history seen before `before` (in milliseconds since the epoch); how many

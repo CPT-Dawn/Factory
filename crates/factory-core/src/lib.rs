@@ -22,6 +22,7 @@ pub mod init;
 pub mod lab;
 pub mod lead;
 pub mod process;
+pub mod prune;
 pub mod quota;
 pub mod review;
 pub mod stats;

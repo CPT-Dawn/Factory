@@ -30,6 +30,7 @@ mod output;
 mod paths;
 mod pollers;
 mod protocol;
+mod prune;
 mod quotas;
 mod review;
 mod reviews;
