@@ -143,6 +143,13 @@
 //! git_days = 120                # how far back commits are read; default: 120
 //! dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; default: ~/Kode/DotFiles
 //! ```
+//!
+//! Its `[prune]` table says how long the daemon's daily prune leaves working state alone:
+//!
+//! ```toml
+//! [prune]
+//! keep_days = 30   # days nothing in a folder may change before it goes; default: 30
+//! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -261,6 +268,25 @@ struct ConfigFile {
     agy: AgySection,
     #[serde(default)]
     stats: StatsSection,
+    #[serde(default)]
+    prune: PruneSection,
+}
+
+/// `[prune]`: how long the daemon's prune leaves working state alone.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PruneSection {
+    keep_days: Option<u32>,
+}
+
+/// How many days nothing in a folder of working state may change before the prune removes it:
+/// `[prune] keep_days`, 30 by default.
+pub fn prune_keep_days(paths: &Paths) -> Result<u32, Failure> {
+    let (_, file) = load_config(paths)?;
+    Ok(file
+        .prune
+        .keep_days
+        .unwrap_or(factory_core::prune::KEEP_DAYS))
 }
 
 /// `[stats]`: where a stats pass looks, factory-stats' `config.json` moved into the factory's.

@@ -39,6 +39,8 @@ pub struct Paths {
     pub bin: PathBuf,
     /// systemd's user unit dir: `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`.
     pub units: PathBuf,
+    /// Where herdr makes its worktrees, one folder per repo: `$HOME/.herdr/worktrees`.
+    pub worktrees: PathBuf,
 }
 
 /// The config dir, `${XDG_CONFIG_HOME:-$HOME/.config}/factory`: all a hook needs of the paths, since
@@ -138,6 +140,7 @@ impl Paths {
             claude,
             bin: Path::new(&home()).join(".local/bin"),
             units: config_home.join("systemd/user"),
+            worktrees: Path::new(&home()).join(".herdr/worktrees"),
         })
     }
 
@@ -159,6 +162,11 @@ impl Paths {
     /// The lab's lease store, which the daemon alone writes.
     pub fn lab_db(&self) -> PathBuf {
         self.state.join("lab.db")
+    }
+
+    /// The working state the prune clears out: agents' notes, review rounds and lead reports.
+    pub fn working(&self) -> [PathBuf; 3] {
+        ["notes", "reviews", "leads"].map(|dir| self.state.join(dir))
     }
 
     /// The daemon's database: reviewer quotas, and later leases and waits.
