@@ -48,7 +48,11 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
     let input = read_input()?;
     // A kill that would end a CI job is refused before the other rules, so the refusal says why.
     if matches!(command, HookCommand::PreTool)
-        && let Some(reason) = hook::ci_job_kill(&input, &ProcFs::at(paths::proc_dir()))
+        && let Some(reason) = hook::ci_job_kill(
+            &input,
+            &ProcFs::at(paths::proc_dir()),
+            &crate::lab::ci_slice(),
+        )
     {
         return Ok(Some(deny(&reason)));
     }

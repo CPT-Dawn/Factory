@@ -134,7 +134,7 @@ fn parse_pairs<S: AsRef<str>>(pairs: &[S]) -> Result<Fields, EventError> {
 /// (`round`, `duration_s`, `tokens` and the finding counts) and the other counts its lines
 /// have always held as numbers. Every other field keeps the text it was given, so a sha of
 /// digits like `0475004` stays a sha.
-pub const NUMERIC_FIELDS: [&str; 33] = [
+pub const NUMERIC_FIELDS: [&str; 34] = [
     "round",
     "duration_s",
     "tokens",
@@ -152,6 +152,8 @@ pub const NUMERIC_FIELDS: [&str; 33] = [
     "advisory",
     "question",
     "dropped",
+    // A lead-end's measure of its scope (#224).
+    "peak_mb",
     // The lab's events (#62): its ids, durations and counts.
     "lease",
     "slot",

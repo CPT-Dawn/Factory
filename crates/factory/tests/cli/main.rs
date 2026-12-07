@@ -69,8 +69,12 @@ mod lead;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lead_close;
+// cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lead_compact;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod lead_scope;
 mod log;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]

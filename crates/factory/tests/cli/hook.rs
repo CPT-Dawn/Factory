@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::support::proc::{AGENT_CGROUP, CI_JOB_CGROUP, FakeProc};
+use crate::support::proc::{AGENT_CGROUP, CI_JOB_CGROUP, FakeProc, configure_ci_slice};
 use crate::support::{Run, Sandbox};
 
 fn pre_tool(sandbox: &Sandbox, call: &Value) -> Run {
@@ -68,8 +68,9 @@ fn pre_tool_lets_a_kill_of_one_pid_through() {
 }
 
 /// A fake /proc with one process of the agent's and one of a CI job's, whose name holds a byte
-/// that is not UTF-8.
+/// that is not UTF-8, in a sandbox whose machine config names the CI slice.
 fn fake_proc(sandbox: &Sandbox) -> std::path::PathBuf {
+    configure_ci_slice(sandbox, "ci.slice");
     let proc = FakeProc::new(sandbox);
     proc.process(1001, b"1001 (sleep) S 999 1000 1000", AGENT_CGROUP);
     let job = proc.process(2001, b"2001 (job \xff) x) S 1999 2000 2000", CI_JOB_CGROUP);
@@ -97,9 +98,31 @@ fn pre_tool_denies_a_kill_of_a_ci_jobs_process_saying_why() {
         .as_str()
         .unwrap();
     assert!(
-        reason.contains("2001") && reason.contains("peekabus-ci.slice"),
+        reason.contains("2001") && reason.contains("in ci.slice") && !reason.contains("PeekaBus"),
         "{reason}"
     );
+}
+
+#[test]
+fn pre_tool_lets_a_kill_of_a_ci_jobs_process_through_with_no_ci_slice_configured() {
+    for slice in [None, Some("other-ci.slice")] {
+        let sandbox = Sandbox::new();
+        let proc = fake_proc(&sandbox);
+        match slice {
+            // No machine config at all: no CI here.
+            None => std::fs::remove_file(sandbox.path("config/devlab/config.json")).unwrap(),
+            Some(slice) => configure_ci_slice(&sandbox, slice),
+        }
+        let sandbox = sandbox.env("FACTORY_PROC_DIR", &proc);
+
+        let out = pre_tool(&sandbox, &bash("kill -9 2001"));
+
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (0, "", ""),
+            "{slice:?}"
+        );
+    }
 }
 
 #[test]

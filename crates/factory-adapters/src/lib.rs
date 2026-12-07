@@ -26,6 +26,7 @@ pub mod inbox;
 pub mod process;
 pub mod procfs;
 pub mod reviewer;
+pub mod scope;
 pub mod setup;
 pub mod stats;
 pub mod supabase;

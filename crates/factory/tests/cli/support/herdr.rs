@@ -71,6 +71,11 @@ struct State {
     worktrees: Option<(PathBuf, PathBuf)>,
     /// What becomes of the next `workspace.close` in place of an answer.
     cut_off: Option<(bool, Box<dyn FnOnce() + Send>)>,
+    /// The pid of each pane's shell, as `pane.process_info` gives it; none unless a test set one.
+    shell_pids: HashMap<String, u32>,
+    /// The environment a line typed into a pane runs in: the sandbox's, with `SHELL` a shell
+    /// that exits at once.
+    pane_env: Vec<(String, PathBuf)>,
 }
 
 /// An agent `agent.start` answered for before it is ready: herdr says `launch_pending` until
@@ -80,6 +85,27 @@ struct Launch {
     polls: u32,
     blocked: bool,
 }
+
+/// systemd-run's stand-in: `--scope` makes the scope's cgroup under the sandbox's cgroup root,
+/// in its slice (nested by the dashes of the slice's name, as systemd nests it), then runs the
+/// command in its place, as systemd-run does.
+const SYSTEMD_RUN: &str = r#"unit=''; slice=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --unit=*) unit=${1#--unit=} ;;
+    --slice=*) slice=${1#--slice=} ;;
+    --) shift; break ;;
+  esac
+  shift
+done
+uid=$(id -u)
+dir="$DEVLAB_CGROUP_ROOT/user.slice/user-$uid.slice/user@$uid.service"
+acc=''
+IFS=-
+for part in ${slice%.slice}; do acc="${acc:+$acc-}$part"; dir="$dir/$acc.slice"; done
+unset IFS
+mkdir -p "$dir/$unit"
+exec "$@""#;
 
 /// How many `agent.get` polls a started agent takes to come up.
 const LAUNCH_POLLS: u32 = 2;
@@ -105,6 +131,17 @@ impl FakeHerdr {
         let listener = UnixListener::bind(&socket).expect("bind the fake herdr socket");
         let shared = Arc::new(Shared::default());
         shared.lock().protocol = PROTOCOL;
+        // A pane's shell runs what is typed into it, and finds systemd's stand-in there.
+        sandbox.fake("systemd-run", SYSTEMD_RUN);
+        shared.lock().pane_env = vec![
+            (
+                "PATH".to_owned(),
+                PathBuf::from(format!("{}:/usr/bin:/bin", sandbox.path("bin").display())),
+            ),
+            ("HOME".to_owned(), sandbox.path("home")),
+            ("DEVLAB_CGROUP_ROOT".to_owned(), sandbox.path("cgroup")),
+            ("SHELL".to_owned(), PathBuf::from("true")),
+        ];
         let serving = Arc::clone(&shared);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -445,6 +482,11 @@ impl FakeHerdr {
             .push_back((code.to_owned(), message.to_owned()));
     }
 
+    /// Makes `pane.process_info` give `pid` as the shell of `pane`.
+    pub fn shell_pid(&self, pane: &str, pid: u32) {
+        self.shared.lock().shell_pids.insert(pane.to_owned(), pid);
+    }
+
     /// The params of every request for `method` the fake got, oldest first.
     pub fn requests(&self, method: &str) -> Vec<Value> {
         let state = self.shared.lock();
@@ -668,6 +710,15 @@ fn serve(shared: &Shared, stream: UnixStream) {
         "agent.get" => agent_got(&mut state, &request["params"]),
         "agent.send_keys" => keys_sent(&mut state, &request["params"]),
         "agent.wait" => agent_answered(&state, &request["params"]),
+        "pane.send_input" => input_sent(&state, &request["params"]),
+        "pane.process_info" => {
+            let pane = request["params"]["pane_id"].as_str().unwrap_or_default();
+            json!({"type": "pane_process_info", "process_info": {
+                "pane_id": pane,
+                "shell_pid": state.shell_pids.get(pane),
+                "foreground_processes": [],
+            }})
+        }
         "events.subscribe" => json!({"type": "subscription_started"}),
         other => {
             let error = json!({"id": id, "error": {
@@ -1027,4 +1078,24 @@ fn agent_answered(state: &State, params: &Value) -> Value {
         .cloned()
         .unwrap_or(Value::Null);
     json!({"type": "agent_info", "agent": agent})
+}
+
+/// Types `text` into the pane, and with an enter among the keys runs it as the pane's shell
+/// would, in the sandbox's environment.
+fn input_sent(state: &State, params: &Value) -> Value {
+    let entered = params["keys"]
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|key| key == "enter"));
+    if entered {
+        let text = params["text"].as_str().unwrap_or_default();
+        // A line that fails ends the pane's shell, as an exec that fails does: nothing to say.
+        Command::new("sh")
+            .args(["-c", text])
+            .env_clear()
+            .envs(state.pane_env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::null())
+            .output()
+            .expect("run the pane's line");
+    }
+    json!({"type": "ok"})
 }

@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use factory_adapters::systemd::{Systemctl, SystemdError, UserManager};
+use factory_core::lead;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 
@@ -24,6 +25,22 @@ use crate::paths::Paths;
 const UNITS: [&str; 2] = [SOCKET, SERVICE];
 const SOCKET: &str = "factory.socket";
 const SERVICE: &str = "factory.service";
+/// The slices factory writes itself: the leads' (#224), and `factory.slice`, which systemd nests
+/// it in after the dash in its name. CPU weight counts only among a slice's siblings, so the
+/// parent carries the lower weight against the desktop's `app.slice` and `session.slice`
+/// (systemd's default, 100) as well: under contention a lead slows, not the owner's session.
+const SLICES: [(&str, &str); 2] = [
+    (
+        "factory.slice",
+        "[Unit]\nDescription=factory's work, below the desktop's CPU weight\n\n\
+         [Slice]\nCPUWeight=20\nMemoryAccounting=yes\n",
+    ),
+    (
+        lead::LEADS_SLICE,
+        "[Unit]\nDescription=factory leads, each in a scope of its own\n\n\
+         [Slice]\nCPUWeight=20\nMemoryAccounting=yes\n",
+    ),
+];
 /// How long a daemon the CLI started may take to answer what it holds and stop.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -33,6 +50,7 @@ pub fn install(units: Option<&Path>) -> Result<Done, Failure> {
         Some(dir) => link_units(dir, &paths.units)?,
         None => units_in_place(&paths.units)?,
     }
+    write_slices(&paths.units)?;
     let upgraded = paths.bin.join("factory").exists();
     let binary = install_binary(&paths)?;
     let systemd = Systemctl;
@@ -63,6 +81,7 @@ pub fn install(units: Option<&Path>) -> Result<Done, Failure> {
             "binary": binary.to_string_lossy(),
             "upgraded": upgraded,
             "units": UNITS.map(|unit| paths.units.join(unit).to_string_lossy().into_owned()),
+            "slices": SLICES.map(|(slice, _)| paths.units.join(slice).to_string_lossy().into_owned()),
             "socket": socket.to_string_lossy(),
         }),
     ))
@@ -72,6 +91,7 @@ pub fn uninstall() -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let present: Vec<PathBuf> = UNITS
         .iter()
+        .chain(SLICES.iter().map(|(slice, _)| slice))
         .map(|unit| paths.units.join(unit))
         .filter(|unit| fs::symlink_metadata(unit).is_ok())
         .collect();
@@ -221,6 +241,26 @@ fn same_file(a: &Path, b: &Path) -> bool {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     }
+}
+
+/// Writes [`SLICES`] into `unit_dir`, each through a rename, so systemd never reads half of one.
+fn write_slices(unit_dir: &Path) -> Result<(), Failure> {
+    for (slice, text) in SLICES {
+        let path = unit_dir.join(slice);
+        let partial = unit_dir.join(format!(".{slice}.{}.partial", std::process::id()));
+        fs::create_dir_all(unit_dir)
+            .and_then(|()| fs::write(&partial, text))
+            .and_then(|()| fs::rename(&partial, &path))
+            .map_err(|e| {
+                let _ = fs::remove_file(&partial);
+                Failure::precondition(format!(
+                    "cannot write {}: {e}; check that {} is writable",
+                    path.display(),
+                    unit_dir.display()
+                ))
+            })?;
+    }
+    Ok(())
 }
 
 /// Checks that each unit is already in `unit_dir`, as `dots link` puts them.
