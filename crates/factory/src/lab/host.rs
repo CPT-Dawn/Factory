@@ -132,7 +132,7 @@ pub fn ci_booked_mb() -> Option<i64> {
 
 /// The CI slice's headroom in MB, from its cgroup v2 `memory.max` and `memory.current`; none
 /// when it doesn't exist. systemd nests a slice under the slices its dashes name
-/// (`peekabus.slice/peekabus-ci.slice`); a slice found directly under the manager counts too.
+/// (`runners.slice/runners-ci.slice`); a slice found directly under the manager counts too.
 fn ci_headroom(ci_slice: &str) -> Option<i64> {
     if ci_slice.is_empty() {
         return None;
