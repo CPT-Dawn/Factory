@@ -105,7 +105,10 @@ fn json_gives_every_field_of_every_section() {
         ]
     );
     assert_eq!(keys(&shown["agy"]), ["error", "groups", "guard", "seen"]);
-    assert_eq!(keys(&shown["ci"]), ["error", "expected", "next", "repos"]);
+    assert_eq!(
+        keys(&shown["ci"]),
+        ["error", "expected", "next", "no_slice", "repos"]
+    );
     assert_eq!(
         keys(&shown["claude"]),
         [

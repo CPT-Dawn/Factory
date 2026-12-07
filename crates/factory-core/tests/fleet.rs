@@ -89,6 +89,7 @@ fn ci(repo: RepoCi) -> Ci {
         error: None,
         repos: vec![repo],
         next: None,
+        no_slice: false,
     }
 }
 

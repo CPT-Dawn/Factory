@@ -137,7 +137,9 @@ impl<A: Actions> Fleet<A> {
 
     /// The configured repos' CI as GitHub last answered it.
     pub fn snapshot(&self) -> Ci {
-        self.ci().clone()
+        let mut ci = self.ci().clone();
+        ci.no_slice = crate::lab::ci_slice().is_empty();
+        ci
     }
 
     fn ci(&self) -> MutexGuard<'_, Ci> {

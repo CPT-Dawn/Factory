@@ -37,7 +37,7 @@ use factory_core::lab::emulator::{
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
-use factory_core::lab::memory::{Memory, after_ci, ci_booking};
+use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{DeviceNeed, QueueEntry, devices_held_by, over_device_cap};
 use factory_core::lab::ready::{Readiness, for_grant};
 use factory_core::lab::room::Room;
@@ -162,9 +162,9 @@ pub struct Lab {
     docker: Mutex<Option<bool>>,
 }
 
-/// What the watched CI books now, in MB: the bookings of its jobs queued or running; none
-/// while what CI runs isn't known (#176).
-pub type CiBooked = Arc<dyn Fn() -> Option<i64> + Send + Sync>;
+/// What the watched CI says now: the bookings of its jobs queued or running, in MB, none while
+/// what CI runs isn't known (#176); and whether self-hosted runners are watched.
+pub type CiBooked = Arc<dyn Fn() -> CiWatch + Send + Sync>;
 
 /// What `adb track-devices` showed last, and whether its stream still follows it: one value,
 /// so that a reader never pairs a list with another moment's word on it.
@@ -337,21 +337,22 @@ impl Lab {
         let _ = self.ci.set(booked);
     }
 
-    /// What the watched CI books now, in MB; none while it isn't known.
-    fn watched_booking(&self) -> Option<i64> {
-        self.ci.get().and_then(|booked| booked())
+    /// What the watched CI says now: what it books (none while it isn't known), and whether
+    /// self-hosted runners are watched; neither before the watcher is set.
+    fn watched(&self) -> CiWatch {
+        self.ci.get().map_or_else(CiWatch::default, |watch| watch())
     }
 
-    /// The CI booking a grant counts now: the watched CI's, or 0 when the machine config names
-    /// no CI slice.
+    /// The CI booking a grant counts now ([`CiWatch::booking`]): the watched CI's, or 0 when
+    /// the machine config names no CI slice and no self-hosted runner is watched.
     fn ci_booked_mb(&self) -> Option<i64> {
-        ci_booking(&context::ci_slice(), || self.watched_booking())
+        self.watched().booking(&context::ci_slice())
     }
 
-    /// The host's memory for a grant: `MemAvailable`, and CI's part of the slice `ci_slice`
-    /// cut to what the watched CI books.
+    /// The host's memory for a grant: `MemAvailable`, less CI's part as the watched CI books it
+    /// under the slice `ci_slice` ([`Memory::with_ci`]).
     pub(crate) fn memory(&self, ci_slice: &str) -> Memory {
-        host::memory(ci_slice).with_ci_booked(ci_booking(ci_slice, || self.watched_booking()))
+        host::memory(ci_slice).with_ci(ci_slice, self.watched().booking(ci_slice))
     }
 
     /// Settles the emulators an earlier daemon left booting: their booter died with it, so
@@ -1171,8 +1172,11 @@ fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Inst
     }
     let cfg = context::machine_config().unwrap_or_default();
     let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack(p) {
-        let booked = ci_booking(&cfg.ci_slice, || lab.watched_booking());
-        (host::memory(&cfg.ci_slice).with_ci_booked(booked), booked)
+        let booked = lab.watched().booking(&cfg.ci_slice);
+        (
+            host::memory(&cfg.ci_slice).with_ci(&cfg.ci_slice, booked),
+            booked,
+        )
     } else {
         (Memory::default(), None)
     };
