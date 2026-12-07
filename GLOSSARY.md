@@ -33,7 +33,7 @@ A device plugged into this PC that the lab never touches, named by its adb seria
 _Avoid_: blocked device, ignored device, excluded phone
 
 **CI headroom**:
-What the CI runners' systemd slice may still grow by: its `memory.max` less its `memory.current`, cut to the CI booking while the watched CI is known. A grant counts only the memory free after it, so idle CI holds none against stacks and leads.
+What the CI runners' systemd slice, the one the machine config's `ciSlice` names, may still grow by: its `memory.max` less its `memory.current`, cut to the CI booking while the watched CI is known. With no `ciSlice` it is the CI booking itself while self-hosted runners are watched (`[ci] expected` above 0, or a self-hosted job seen), and `factory status` and the cockpit's Systems show the slice missing; with none watched it is 0. A grant counts only the memory free after it, so idle CI holds none against stacks and leads.
 _Avoid_: CI reserve, runner memory
 
 **CI booking**:

@@ -9,7 +9,7 @@
 //!
 //! For the CI watcher it also serves the repo's self-hosted runners, its queued and running
 //! workflow runs, each run's jobs and its open pull requests, and can be made to fail those reads
-//! as GitHub or gh does (a 403, a rate limit, a timeout). Every repo of the owner `acme` is
+//! as GitHub or gh does (a 403, a rate limit, a timeout). Every repo of the owner `CPT-Dawn` is
 //! served the same answers.
 
 use std::fs;
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use super::Sandbox;
 
 /// The pull request every fake GitHub serves.
-pub const PR_URL: &str = "https://github.com/acme/shop/pull/12";
+pub const PR_URL: &str = "https://github.com/CPT-Dawn/shop/pull/12";
 /// The head commit of that pull request until a test pushes another.
 pub const HEAD: &str = "c0ffee1234567890c0ffee1234567890c0ffee12";
 /// The latest head of the repo's `main`, whose checks are its own.
@@ -41,7 +41,7 @@ pub const RATE_LIMITED: &str = "printf 'HTTP/2.0 403 Forbidden\\nX-Ratelimit-Rem
 echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' >&2
 exit 1";
 /// gh's own client giving up on GitHub.
-pub const TIMED_OUT: &str = "echo 'Get \"https://api.github.com/repos/acme/shop/actions/runners?per_page=100\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)' >&2
+pub const TIMED_OUT: &str = "echo 'Get \"https://api.github.com/repos/CPT-Dawn/shop/actions/runners?per_page=100\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)' >&2
 exit 1";
 
 /// One job of a workflow run, as GitHub's jobs API lists it.
@@ -185,7 +185,7 @@ impl FakeGitHub {
                     "completed_at": job.completed,
                     "runner_name": job.runner,
                     "labels": job.labels,
-                    "html_url": format!("https://github.com/acme/shop/actions/runs/{run}/job/{}", job.id),
+                    "html_url": format!("https://github.com/CPT-Dawn/shop/actions/runs/{run}/job/{}", job.id),
                 })
             })
             .collect();
@@ -203,7 +203,7 @@ impl FakeGitHub {
                 json!({
                     "number": number,
                     "state": "open",
-                    "html_url": format!("https://github.com/acme/shop/pull/{number}"),
+                    "html_url": format!("https://github.com/CPT-Dawn/shop/pull/{number}"),
                     "head": {"ref": branch, "sha": HEAD},
                 })
             })
@@ -230,6 +230,9 @@ impl FakeGitHub {
             .calls("gh")
             .into_iter()
             .filter_map(|call| call.into_iter().find(|arg| arg.starts_with("repos/")))
+            // The daily stats pass reads runs and pulls through gh's `{owner}/{repo}` in a
+            // repo's checkout, once at the daemon's start: it is not the watcher's read.
+            .filter(|path| !path.starts_with("repos/{owner}/{repo}/"))
             .filter(|path| {
                 path.contains("/actions/run")
                     || path.contains("/pulls?")
@@ -244,7 +247,7 @@ impl FakeGitHub {
         let runs: Vec<Value> = runs
             .iter()
             .map(|&(id, name, status, conclusion)| {
-                let url = format!("https://github.com/acme/shop/actions/runs/8/job/{id}");
+                let url = format!("https://github.com/CPT-Dawn/shop/actions/runs/8/job/{id}");
                 json!({
                     "id": id,
                     "name": name,
@@ -346,7 +349,7 @@ impl FakeGitHub {
         let runs: Vec<Value> = runs
             .iter()
             .map(|(id, name, status, conclusion, app)| {
-                let url = format!("https://github.com/acme/shop/actions/runs/7/job/{id}");
+                let url = format!("https://github.com/CPT-Dawn/shop/actions/runs/7/job/{id}");
                 json!({
                     "id": id,
                     "name": name,
@@ -385,7 +388,7 @@ impl FakeGitHub {
                     "id": 900 + id,
                     "context": context,
                     "state": state,
-                    "target_url": format!("https://ci.example.com/acme/shop/{context}"),
+                    "target_url": format!("https://ci.example.com/CPT-Dawn/shop/{context}"),
                 })
             })
             .collect();
@@ -489,7 +492,7 @@ pr)
     if [ -f "$G/url" ]; then cat "$G/url"; else echo 'no pull requests found for branch "work"' >&2; exit 1; fi ;;
 repo)
     if [ -f "$G/no-repo" ]; then echo 'failed to run git: not a git repository' >&2; exit 1; fi
-    echo 'https://github.com/acme/shop' ;;
+    echo 'https://github.com/CPT-Dawn/shop' ;;
 api)
     shift
     etag_in=''; path=''; escapes=''
@@ -504,14 +507,14 @@ api)
         shift
     done
     case "$path" in
-    repos/acme/*/actions/runs\?head_sha=*) ;;
-    repos/acme/*/actions/*|repos/acme/*/pulls\?*)
+    repos/CPT-Dawn/*/actions/runs\?head_sha=*) ;;
+    repos/CPT-Dawn/*/actions/*|repos/CPT-Dawn/*/pulls\?*)
         if [ -f "$G/fail.sh" ]; then . "$G/fail.sh"; exit $?; fi ;;
     esac
     case "$path" in
-    repos/acme/*/pulls/12) file="$G/pull.json" ;;
-    repos/acme/*/pulls\?*) file="$G/pulls.json" ;;
-    repos/acme/*/actions/runs\?head_sha=*)
+    repos/CPT-Dawn/*/pulls/12) file="$G/pull.json" ;;
+    repos/CPT-Dawn/*/pulls\?*) file="$G/pulls.json" ;;
+    repos/CPT-Dawn/*/actions/runs\?head_sha=*)
         sha="${{path#*head_sha=}}"; sha="${{sha%%&*}}"
         file="$G/head-runs-$sha.json"; [ -f "$file" ] || file="$G/no-runs.json"
         # A workflow finishing after this read is served.
@@ -519,18 +522,18 @@ api)
         if [ "$sha" = {main} ] && [ -f "$G/main-checks-next.json" ]; then
             mv "$G/main-checks-next.json" "$G/main-checks.json"
         fi ;;
-    repos/acme/*/actions/runners\?*)
+    repos/CPT-Dawn/*/actions/runners\?*)
         while [ -f "$G/hold-runners" ]; do sleep 0.05; done
         file="$G/runners.json" ;;
-    repos/acme/*/actions/runs\?status=queued*) file="$G/runs-queued.json" ;;
-    repos/acme/*/actions/runs\?status=in_progress*) file="$G/runs-in_progress.json" ;;
-    repos/acme/*/actions/runs\?per_page=*'&page='*)
+    repos/CPT-Dawn/*/actions/runs\?status=queued*) file="$G/runs-queued.json" ;;
+    repos/CPT-Dawn/*/actions/runs\?status=in_progress*) file="$G/runs-in_progress.json" ;;
+    repos/CPT-Dawn/*/actions/runs\?per_page=*'&page='*)
         file="$G/runs-latest-${{path##*&page=}}.json"; [ -f "$file" ] || file="$G/no-runs.json" ;;
-    repos/acme/*/actions/runs\?per_page=*) file="$G/runs-latest.json" ;;
-    repos/acme/*/actions/runs/*/jobs*)
-        id="${{path#repos/acme/*/actions/runs/}}"; id="${{id%%/*}}"
+    repos/CPT-Dawn/*/actions/runs\?per_page=*) file="$G/runs-latest.json" ;;
+    repos/CPT-Dawn/*/actions/runs/*/jobs*)
+        id="${{path#repos/CPT-Dawn/*/actions/runs/}}"; id="${{id%%/*}}"
         file="$G/jobs-$id.json"; [ -f "$file" ] || file="$G/no-jobs.json" ;;
-    repos/acme/*/branches/main)
+    repos/CPT-Dawn/*/branches/main)
         if [ -f "$G/no-main" ]; then
             why="$(cat "$G/no-main")"
             printf 'HTTP/2.0 404 Not Found\n\n{{"message":"%s"}}' "$why"
@@ -542,12 +545,12 @@ api)
             cp "$G/main.json" "$G/main-served.json"; mv "$G/main-next.json" "$G/main.json"
             file="$G/main-served.json"
         fi ;;
-    repos/acme/*/commits/{main}/check-runs*) file="$G/main-checks.json" ;;
-    repos/acme/*/commits/{main}/status\?*) file="$G/main-status.json" ;;
-    repos/acme/*/commits/*/check-runs*'&page='*) file="$G/checks-${{path##*&page=}}.json" ;;
-    repos/acme/*/commits/*/check-runs*) file="$G/checks.json" ;;
-    repos/acme/*/commits/*/status\?*) file="$G/status.json" ;;
-    repos/acme/*/actions/jobs/*/logs)
+    repos/CPT-Dawn/*/commits/{main}/check-runs*) file="$G/main-checks.json" ;;
+    repos/CPT-Dawn/*/commits/{main}/status\?*) file="$G/main-status.json" ;;
+    repos/CPT-Dawn/*/commits/*/check-runs*'&page='*) file="$G/checks-${{path##*&page=}}.json" ;;
+    repos/CPT-Dawn/*/commits/*/check-runs*) file="$G/checks.json" ;;
+    repos/CPT-Dawn/*/commits/*/status\?*) file="$G/status.json" ;;
+    repos/CPT-Dawn/*/actions/jobs/*/logs)
         id="${{path%/logs}}"; id="${{id##*/}}"
         echo "$id" >> "$G/log-reads"
         if [ -f "$G/main-on-log.json" ]; then mv "$G/main-on-log.json" "$G/main.json"; fi

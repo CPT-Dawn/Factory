@@ -1,8 +1,8 @@
-//! The room a lead may use (#166): the host's available memory less the CI slice's headroom, the
-//! kvm runners' host floor while a kvm job waits or runs, and the stacks devlab granted or queued
-//! that don't run yet.
+//! Room (ADR 0006, #226): the host's available memory less the CI booking (each job at its
+//! class's learned need, a kvm job counted once with no floor beside it), the learned needs of the
+//! stacks devlab granted that don't run yet, and the leads just admitted.
 
-use factory_core::fleet::{Ci, Job, RepoCi};
+use factory_core::fleet::{Ci, Job, JobClass, RepoCi};
 use factory_core::lab::memory::Memory;
 use factory_core::lab::room::{Room, stacks_to_start};
 
@@ -40,66 +40,55 @@ fn ci(jobs: Vec<Job>) -> Ci {
 }
 
 #[test]
-fn with_nothing_promised_a_lead_may_use_what_ci_leaves() {
-    let room = Room::new(memory(20_000, Some(2_048)), 1_024, 0);
+fn with_nothing_promised_a_claim_may_use_what_ci_leaves() {
+    let room = Room::new(memory(20_000, Some(2_048)), 0, 0);
 
     assert_eq!(room.available_mb, 20_000);
     assert_eq!(room.ci_headroom_mb, 2_048);
-    assert_eq!(room.kvm_floor_mb, 0);
     assert_eq!(room.stacks_mb, 0);
     assert_eq!(room.free_mb, 17_952);
 }
 
 #[test]
-fn each_stack_to_start_takes_its_stack_ram() {
-    let room = Room::new(memory(20_000, None), 1_024, 3);
+fn room_is_available_memory_less_the_ci_booking_the_stacks_to_start_and_the_leads_owed() {
+    // 20 GB available, 2 GB booked by CI, two stacks to start needing 1 GB and 1.5 GB, and two
+    // leads spawned in the last five minutes that need 4 GB and 3 GB.
+    let room = Room::new(memory(20_480, Some(2_048)), 2, 2_560).with_leads(2, 7_168);
 
-    assert_eq!((room.stacks, room.stacks_mb), (3, 3_072));
-    assert_eq!(room.ci_headroom_mb, 0);
-    assert_eq!(room.free_mb, 16_928);
+    assert_eq!((room.stacks, room.stacks_mb), (2, 2_560));
+    assert_eq!((room.leads, room.leads_mb), (2, 7_168));
+    assert_eq!(room.free_mb, 20_480 - 2_048 - 2_560 - 7_168);
+    assert_eq!(room.with_leads(0, 0).free_mb, 20_480 - 2_048 - 2_560);
 }
 
 #[test]
-fn the_kvm_floor_is_kept_only_while_a_kvm_job_waits_or_runs() {
-    let room = Room::new(memory(20_000, Some(2_048)), 1_024, 1);
+fn each_emulator_still_booting_is_taken_from_room_at_its_ram() {
+    // Two emulators boot, 3 GB each: their memory is not out of MemAvailable yet.
+    let room = Room::new(memory(20_480, None), 0, 0).with_emulators(2, 6_144);
 
-    let busy = room.with_kvm(Some(9_728), 2);
-    assert_eq!((busy.kvm_jobs, busy.kvm_floor_mb), (2, 9_728));
-    assert_eq!(busy.free_mb, 20_000 - 2_048 - 9_728 - 1_024);
-
-    let quiet = room.with_kvm(Some(9_728), 0);
-    assert_eq!((quiet.kvm_jobs, quiet.kvm_floor_mb), (0, 0));
-    assert_eq!(quiet.free_mb, room.free_mb);
+    assert_eq!((room.emulators, room.emulators_mb), (2, 6_144));
+    assert_eq!(room.free_mb, 20_480 - 6_144);
+    // The parts stay when another is added after them.
+    assert_eq!(room.with_leads(1, 4_096).free_mb, 20_480 - 6_144 - 4_096);
+    assert_eq!(
+        room.with_leads(1, 4_096).with_emulators(0, 0).free_mb,
+        20_480 - 4_096
+    );
 }
 
 #[test]
-fn a_kvm_floor_named_nowhere_is_the_kvm_runners_own() {
-    let room = Room::new(memory(20_000, None), 1_024, 0);
+fn a_claim_may_be_left_less_than_nothing() {
+    let room = Room::new(memory(4_000, Some(1_000)), 1, 1_024).with_leads(1, 4_096);
 
-    // As a daemon client that sends no floor (one older than #166) asks.
-    let busy = room.with_kvm(None, 1);
-
-    assert_eq!((busy.kvm_jobs, busy.kvm_floor_mb), (1, 9_728));
-    assert_eq!(busy.free_mb, 20_000 - 9_728);
-    assert_eq!(room.with_kvm(Some(0), 1).kvm_floor_mb, 0);
-}
-
-#[test]
-fn a_lead_may_be_left_less_than_nothing() {
-    // 2026-12-02: 9445 MB available, CI's headroom and a kvm floor of 9728 MB.
-    let room = Room::new(memory(9_445, Some(1_000)), 1_024, 0).with_kvm(Some(9_728), 1);
-
-    assert_eq!(room.free_mb, -1_283);
+    assert_eq!(room.free_mb, -2_120);
 }
 
 #[test]
 fn parts_past_the_range_leave_the_least_room_not_a_wrapped_one() {
-    let room =
-        Room::new(memory(1_024, Some(i64::MAX)), i64::MAX, u32::MAX).with_kvm(Some(i64::MAX), 1);
-
+    let room = Room::new(memory(1_024, Some(i64::MAX)), u32::MAX, i64::MAX);
     assert_eq!(room.stacks_mb, i64::MAX);
     assert_eq!(room.free_mb, i64::MIN);
-    let room = Room::new(memory(1_024, None), 2_048, 1).with_kvm(Some(i64::MAX), 1);
+    let room = Room::new(memory(1_024, None), 1, 2_048).with_leads(1, i64::MAX);
     assert_eq!(room.free_mb, i64::MIN);
 }
 
@@ -110,34 +99,40 @@ fn kvm_jobs_are_the_queued_and_running_jobs_that_ask_for_kvm() {
         job(2, "in_progress", &["self-hosted", "KVM"]),
         job(3, "completed", &["self-hosted", "kvm"]),
         job(4, "queued", &["self-hosted", "small"]),
-        job(5, "waiting", &["kvm"]),
+        job(5, "waiting", &["self-hosted", "kvm"]),
+        // A self-hosted job that leaves out the "self-hosted" label still runs here.
+        job(6, "queued", &["kvm"]),
+        // One on GitHub's own runners takes nothing from this PC.
+        job(7, "queued", &["ubuntu-latest"]),
     ]);
 
-    assert_eq!(ci.kvm_jobs(), 3);
+    assert_eq!(ci.kvm_jobs(), 4);
     assert_eq!(Ci::default().kvm_jobs(), 0);
 }
 
 #[test]
-fn a_stack_is_to_start_for_each_held_slot_not_seen_running_and_each_request_for_a_slot() {
-    // Held slots: one running, one stopped, one the sweep has yet to look at; a request for one
-    // slot, one for two, and one that takes none.
+fn a_stack_is_to_start_for_each_held_slot_not_seen_running() {
+    // Held slots: one running, one stopped, one the sweep has yet to look at, of projects whose
+    // stacks need 1 GB, 1 GB and 2 GB.
     assert_eq!(
-        stacks_to_start([Some(true), Some(false), None], [1, 2, 0]),
-        5
+        stacks_to_start([(Some(true), 1_024), (Some(false), 1_024), (None, 2_048)]),
+        (2, 1_024 + 2_048)
     );
-    assert_eq!(stacks_to_start([Some(true)], []), 0);
-    assert_eq!(stacks_to_start([], []), 0);
+    assert_eq!(stacks_to_start([(Some(true), 1_024)]), (0, 0));
+    assert_eq!(stacks_to_start([]), (0, 0));
 }
 
 #[test]
-fn a_count_of_stacks_past_the_range_stops_at_its_most() {
-    assert_eq!(stacks_to_start([None], [u32::MAX, 1]), u32::MAX);
-    assert_eq!(stacks_to_start([], [u32::MAX - 1, 1]), u32::MAX);
+fn a_sum_of_needs_past_the_range_stops_at_its_most() {
+    assert_eq!(
+        stacks_to_start([(None, i64::MAX), (None, 1)]),
+        (2, i64::MAX)
+    );
 }
 
 #[test]
-fn the_record_names_each_part() {
-    let room = Room::new(memory(20_000, Some(2_048)), 1_024, 1).with_kvm(Some(9_728), 1);
+fn the_record_names_each_part_and_no_kvm_floor() {
+    let room = Room::new(memory(20_000, Some(2_048)), 1, 1_024).with_leads(1, 4_096);
 
     let mut keys: Vec<String> = serde_json::to_value(room)
         .unwrap()
@@ -152,9 +147,11 @@ fn the_record_names_each_part() {
         [
             "available_mb",
             "ci_headroom_mb",
+            "emulators",
+            "emulators_mb",
             "free_mb",
-            "kvm_floor_mb",
-            "kvm_jobs",
+            "leads",
+            "leads_mb",
             "stacks",
             "stacks_mb"
         ]
@@ -176,8 +173,8 @@ fn idle_ci_books_nothing_so_a_stack_gets_the_real_available_memory() {
 
     let room = Room::new(
         memory(11_563, Some(19_414)).with_ci_booked(idle.ci_booked_mb()),
-        1_024,
         2,
+        2 * 1_024,
     );
     assert_eq!(room.ci_headroom_mb, 0);
     assert_eq!(room.free_mb, 11_563 - 2 * 1_024);
@@ -193,7 +190,17 @@ fn each_queued_or_running_job_books_its_class() {
         (&["self-hosted", "web"][..], 6_144),
         (&["self-hosted", "small"][..], 2_560),
         (&["self-hosted", "cpu"][..], 2_560),
+        // A self-hosted job books its class whether or not it names "self-hosted".
+        (&["kvm"][..], 8_192),
+        (&["linux", "web"][..], 6_144),
+        (&["cpu"][..], 2_560),
+        // A label no GitHub-hosted runner has puts the job on the owner's runners.
+        (&["ubuntu-latest", "web"][..], 6_144),
+        // Only GitHub's own runner labels: the job takes nothing from this PC.
         (&["ubuntu-latest"][..], 0),
+        (&["Ubuntu-24.04-arm"][..], 0),
+        (&["windows-2022"][..], 0),
+        (&["macos-14", "macos-latest-xlarge"][..], 0),
     ] {
         for status in ["queued", "in_progress", "waiting"] {
             let ci = answered(vec![job(1, status, labels)]);
@@ -210,7 +217,7 @@ fn each_queued_or_running_job_books_its_class() {
     assert_eq!(mix.ci_booked_mb(), Some(8_192 * 2 + 2_560));
     let room = Room::new(
         memory(30_000, Some(20_000)).with_ci_booked(mix.ci_booked_mb()),
-        1_024,
+        0,
         0,
     );
     assert_eq!(room.ci_headroom_mb, 18_944);
@@ -245,4 +252,49 @@ fn ci_not_known_keeps_the_slices_whole_headroom() {
         let m = memory(20_000, Some(19_414)).with_ci_booked(unknown.ci_booked_mb());
         assert_eq!(m.headroom_mb(), 19_414);
     }
+}
+
+#[test]
+fn each_job_books_its_repos_learned_need_for_its_class_and_a_kvm_job_counts_once() {
+    let mut ci = answered(vec![
+        job(1, "in_progress", &["self-hosted", "kvm"]),
+        job(2, "queued", &["self-hosted", "web"]),
+        job(3, "queued", &["self-hosted", "small"]),
+        job(4, "queued", &["ubuntu-latest"]),
+        job(5, "completed", &["self-hosted", "kvm"]),
+    ]);
+    ci.repos.push(RepoCi {
+        repo: "acme/other".to_owned(),
+        seen: Some(1),
+        jobs: vec![job(6, "queued", &["self-hosted", "kvm"])],
+        ..RepoCi::default()
+    });
+    // acme/shop's kvm jobs were measured at 5 GB; every other need is its class's booking.
+    let need = |repo: &str, class: JobClass| match (repo, class) {
+        ("acme/shop", JobClass::Kvm) => 5_120,
+        (_, class) => class.booking_mb(),
+    };
+
+    assert_eq!(
+        ci.ci_booked_mb_by(need),
+        Some(5_120 + 6_144 + 2_560 + 8_192)
+    );
+    // The kvm job is the booking and nothing more: room keeps no kvm floor beside it.
+    let room = Room::new(
+        memory(40_000, Some(30_000)).with_ci_booked(ci.ci_booked_mb_by(need)),
+        0,
+        0,
+    );
+    assert_eq!(room.free_mb, 40_000 - (5_120 + 6_144 + 2_560 + 8_192));
+}
+
+#[test]
+fn each_class_books_ci_guards_peak_until_measured() {
+    assert_eq!(
+        JobClass::ALL.map(JobClass::booking_mb),
+        [8_192, 6_144, 2_560]
+    );
+    assert_eq!(JobClass::ALL.map(JobClass::word), ["kvm", "web", "small"]);
+    assert_eq!(JobClass::from_word("web"), Some(JobClass::Web));
+    assert_eq!(JobClass::from_word("gpu"), None);
 }

@@ -1,21 +1,23 @@
 //! `factory`: the CLI and the daemon of the agent software factory (spec #1).
 
+mod admission;
 mod agy;
-mod bar;
 mod buildinfo;
 mod ci;
+mod ci_meter;
 mod claude;
 mod cli;
 mod client;
 mod clock;
 mod close;
+mod cockpit;
 mod codex;
 mod config;
-mod cutover;
 mod daemon;
 mod fleet;
 mod history;
 mod hook;
+mod init;
 mod install;
 mod lab;
 mod lead;
@@ -23,16 +25,19 @@ mod leads;
 mod ledger;
 mod log;
 mod monitor;
+mod needs;
 mod notifier;
 mod notify;
 mod output;
 mod paths;
 mod pollers;
 mod protocol;
+mod prune;
 mod quotas;
 mod review;
 mod reviews;
 mod router;
+mod stats;
 // The one fixture that seeds persisted state (CODING_STANDARDS.md, "Seams"), shared with the CLI
 // tests.
 #[cfg(test)]
@@ -51,7 +56,10 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use cli::{Cli, Command, LeadCommand, MonitorCommand, QuotaCommand, WaitCommand, WorktreeCommand};
+use cli::{
+    Cli, Command, LeadCommand, MonitorCommand, QuotaCommand, StatsCommand, WaitCommand,
+    WorktreeCommand,
+};
 use output::{Done, Failure};
 
 /// How long a `factory wait` blocks without `--timeout`.
@@ -146,7 +154,44 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Quota {
             command: QuotaCommand::Agy,
         } => agy::quota(json),
-        Command::Bar => return bar::run(json),
+        Command::Cockpit => return cockpit::run(json),
+        Command::Stats {
+            command: StatsCommand::Collect { no_gh },
+        } => stats::run(!no_gh),
+        Command::Stats {
+            command: StatsCommand::Report { window },
+        } => stats::report::report(&window.into(), json),
+        Command::Stats {
+            command:
+                StatsCommand::Errors {
+                    window,
+                    class,
+                    limit,
+                },
+        } => stats::report::errors(&stats::report::ErrorsArgs {
+            window: window.into(),
+            class,
+            limit,
+        }),
+        Command::Stats {
+            command: StatsCommand::Sessions { window },
+        } => stats::report::sessions(&window.into()),
+        Command::Stats {
+            command:
+                StatsCommand::Scorecard {
+                    week,
+                    window,
+                    name,
+                    force,
+                    notify,
+                },
+        } => stats::report::scorecard(&stats::report::ScorecardArgs {
+            week,
+            window: window.into(),
+            name,
+            force,
+            notify,
+        }),
         Command::Wait {
             command: WaitCommand::Claude { timeout },
         } => claude::wait(timeout),
@@ -193,6 +238,9 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Wait {
             command: WaitCommand::Lease { lease, timeout },
         } => lab::wait_lease(lease, timeout),
+        Command::Wait {
+            command: WaitCommand::Room { repo, timeout },
+        } => lead::wait_room(&repo, timeout),
         Command::Review {
             base,
             label,
@@ -222,13 +270,24 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Hook { .. } => unreachable!("main answers hooks before it gets here"),
         Command::Install { units } => install::install(units.as_deref()),
         Command::Uninstall => install::uninstall(),
-        Command::Cutover {
-            rollback: false, ..
-        } => cutover::cutover(),
-        Command::Cutover {
-            rollback: true,
-            force,
-        } => cutover::rollback(force),
+        Command::Init {
+            gate,
+            verify,
+            stack,
+            devices,
+        } => std::env::current_dir()
+            .map_err(|e| Failure::precondition(format!("no working directory: {e}")))
+            .and_then(|dir| {
+                init::run(
+                    &dir,
+                    &init::Args {
+                        gate,
+                        verify,
+                        stack,
+                        devices,
+                    },
+                )
+            }),
         Command::Worktree {
             command: WorktreeCommand::Setup { path },
         } => worktree_setup::setup(&path),

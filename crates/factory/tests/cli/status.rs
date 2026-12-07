@@ -4,7 +4,7 @@
 use rustix::process::Signal;
 use serde_json::{Value, json};
 
-use crate::bar::{slot_checked, sweep_over};
+use crate::cockpit::{slot_checked, sweep_over};
 use crate::lab::{Agent, for_owner, lab, waiting, write_machine_config};
 use crate::monitor::{self, append, subagent_log, usage};
 use crate::router::{
@@ -105,7 +105,10 @@ fn json_gives_every_field_of_every_section() {
         ]
     );
     assert_eq!(keys(&shown["agy"]), ["error", "groups", "guard", "seen"]);
-    assert_eq!(keys(&shown["ci"]), ["error", "expected", "next", "repos"]);
+    assert_eq!(
+        keys(&shown["ci"]),
+        ["error", "expected", "next", "no_slice", "repos"]
+    );
     assert_eq!(
         keys(&shown["claude"]),
         [
@@ -123,6 +126,7 @@ fn json_gives_every_field_of_every_section() {
         [
             "leases",
             "mem_after_ci_mb",
+            "needs",
             "queue",
             "reservations",
             "room",
@@ -135,12 +139,18 @@ fn json_gives_every_field_of_every_section() {
         [
             "available_mb",
             "ci_headroom_mb",
+            "emulators",
+            "emulators_mb",
             "free_mb",
-            "kvm_floor_mb",
-            "kvm_jobs",
+            "leads",
+            "leads_mb",
             "stacks",
             "stacks_mb"
         ]
+    );
+    assert_eq!(
+        keys(&shown["lab"]["needs"]),
+        ["defaults", "floor_mb", "needs"]
     );
     assert_eq!(keys(&shown["leads"]), ["error", "leads", "monitor"]);
     assert!(
@@ -155,7 +165,7 @@ fn json_gives_every_field_of_every_section() {
         .collect();
     assert_eq!(
         names,
-        ["agy-gemini", "agy-claude", "codex", "claude"],
+        ["agy-gemini", "codex", "claude"],
         "the default backends: {shown}"
     );
     assert_eq!(
@@ -419,7 +429,7 @@ fn leases_slots_and_the_queue_come_from_the_lab() {
 }
 
 #[test]
-fn the_room_for_a_lead_sets_aside_each_stack_granted_or_queued_that_does_not_run_yet() {
+fn the_room_for_a_lead_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""stackRamMB": 1024, "readinessCheckSec": 0.1"#);
     let (a, b, c) = (Agent::start(), Agent::start(), Agent::start());
@@ -441,23 +451,35 @@ fn the_room_for_a_lead_sets_aside_each_stack_granted_or_queued_that_does_not_run
     ));
     assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-c"]));
 
-    // Two slots leased with no stack up, and one request queued for a slot.
-    let room = room_when(&sandbox, |room| room["stacks"] == 3);
-    assert_eq!(room["stacks_mb"], 3 * 1024, "{room}");
+    // Two slots leased with no stack up, and one request queued for a slot. The room shown is
+    // the room a lead is admitted on: the two stacks granted alone, the queued request being
+    // promised nothing yet (#225).
+    let room = room_when(&sandbox, |room| room["stacks"].is_number());
     assert_eq!(
-        (&room["kvm_jobs"], &room["kvm_floor_mb"]),
-        (&json!(0), &json!(0))
+        (&room["stacks"], &room["stacks_mb"]),
+        (&json!(2), &json!(2 * 1024)),
+        "{room}"
     );
+    // 6.5 GB less those 2 GB leaves a 4 GB lead room above the floor of 0; with the queued
+    // stack's 1 GB too it would not fit.
+    sandbox.mem_available_mb(6 * 1024 + 512);
+    let admitted = sandbox.factory(&["wait", "room", "demo", "--timeout", "1s"]);
+    assert_eq!(admitted.code, 0, "{admitted:?}");
+    sandbox.mem_available_mb(64 * 1024);
     let out = status(&sandbox);
     assert!(
         out.stdout_lines()
-            .iter()
-            .any(|line| line.starts_with("lab: 2 leased, 0 free, 1 queued, ")
-                && line.ends_with(" GB free for a lead")),
+            .contains(&"lab: 2 leased, 0 free, 1 queued, 62.0 GB free for a lead"),
         "{out:?}"
     );
-    let feed = sandbox.factory(&["bar", "--json"]);
-    assert!(feed.stdout.contains(" GB free for a lead\""), "{feed:?}");
+    assert_eq!(record(&sandbox)["lab"]["room"]["free_mb"], 62 * 1024);
+    // The cockpit's Host room is that same number.
+    let feed = crate::cockpit::feed(&sandbox);
+    assert_eq!(
+        crate::cockpit::row(&feed, "host", "room")["text"],
+        "62.0 GiB",
+        "{feed}"
+    );
 
     // A stack that runs is in the host's available memory already.
     world.apply("container supabase_db_demo").unwrap();
@@ -470,7 +492,7 @@ fn the_room_for_a_lead_sets_aside_each_stack_granted_or_queued_that_does_not_run
 }
 
 #[test]
-fn a_queued_reserve_sets_aside_a_stack_for_each_slot_it_asks_for() {
+fn a_queued_reserve_sets_aside_no_stack_until_it_is_granted() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""stackRamMB": 1024, "maxSlotsPerOwner": 2"#);
     let (a, b, lead) = (Agent::start(), Agent::start(), Agent::start());
@@ -492,9 +514,13 @@ fn a_queued_reserve_sets_aside_a_stack_for_each_slot_it_asks_for() {
     ));
     assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-lead"]));
 
-    // Both slots held, and two more asked for.
-    let room = room_when(&sandbox, |room| room["stacks"] == 4);
-    assert_eq!(room["stacks_mb"], 4 * 1024, "{room}");
+    // Both slots held, and two more asked for: only the two held are promised.
+    let room = room_when(&sandbox, |room| room["stacks"].is_number());
+    assert_eq!(
+        (&room["stacks"], &room["stacks_mb"]),
+        (&json!(2), &json!(2 * 1024)),
+        "{room}"
+    );
 
     for (agent, wt) in [(&a, &wa), (&b, &wb)] {
         assert_eq!(
@@ -503,122 +529,6 @@ fn a_queued_reserve_sets_aside_a_stack_for_each_slot_it_asks_for() {
         );
     }
     assert_eq!(finish(queued).code, 0);
-}
-
-#[test]
-fn a_queued_reserve_sets_aside_only_the_slots_its_owners_cap_leaves_it() {
-    let (sandbox, world) = lab();
-    write_machine_config(&sandbox, r#""stackRamMB": 1024, "maxSlotsPerOwner": 2"#);
-    let (a, lead) = (Agent::start(), Agent::start());
-    let [wa, wl] = ["demo-a", "demo-lead"].map(|n| world.worktree(n));
-    let reserved = run(for_owner(&sandbox, &wl, lead.pid(), &["reserve"]));
-    assert_eq!(reserved.code, 0, "{reserved:?}");
-    let held = run(for_owner(
-        &sandbox,
-        &wa,
-        a.pid(),
-        &["acquire", "--no-device"],
-    ));
-    assert_eq!(held.code, 0, "{held:?}");
-    let queued = spawn(for_owner(
-        &sandbox,
-        &wl,
-        lead.pid(),
-        &["reserve", "--slots", "2", "--wait", "30"],
-    ));
-    assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-lead"]));
-
-    let room = record(&sandbox)["lab"]["room"].clone();
-
-    // Both slots held, and the one more a cap of two leaves the lead.
-    assert_eq!(room["stacks"], 3, "{room}");
-    assert_eq!(run(for_owner(&sandbox, &wa, a.pid(), &["release"])).code, 0);
-    assert_eq!(finish(queued).code, 0);
-}
-
-#[test]
-fn an_owners_queued_requests_together_set_aside_no_more_than_its_cap() {
-    let (sandbox, world) = lab();
-    write_machine_config(&sandbox, r#""stackRamMB": 1024, "maxSlotsPerOwner": 2"#);
-    let (a, b, lead) = (Agent::start(), Agent::start(), Agent::start());
-    let [wa, wb, wl, wm] =
-        ["demo-a", "demo-b", "demo-lead", "demo-more"].map(|n| world.worktree(n));
-    for (agent, wt) in [(&a, &wa), (&b, &wb)] {
-        let held = run(for_owner(
-            &sandbox,
-            wt,
-            agent.pid(),
-            &["acquire", "--no-device"],
-        ));
-        assert_eq!(held.code, 0, "{held:?}");
-    }
-    let reserve = spawn(for_owner(
-        &sandbox,
-        &wl,
-        lead.pid(),
-        &["reserve", "--slots", "2", "--wait", "8"],
-    ));
-    assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-lead"]));
-    let acquire = spawn(for_owner(
-        &sandbox,
-        &wm,
-        lead.pid(),
-        &["acquire", "--no-device", "--quiet", "--wait", "8"],
-    ));
-    assert!(poll_until(|| waiting(&sandbox, &wa).len() == 2));
-
-    let room = record(&sandbox)["lab"]["room"].clone();
-
-    // Both slots held, and the two a cap of two lets the lead take, whichever request takes them.
-    assert_eq!(room["stacks"], 4, "{room}");
-    assert_eq!(finish(reserve).code, 75);
-    assert_eq!(finish(acquire).code, 75);
-}
-
-#[test]
-fn a_queued_request_that_will_use_a_slot_already_set_aside_takes_no_second_stack() {
-    let (sandbox, world) = lab();
-    write_machine_config(&sandbox, r#""stackRamMB": 1024"#);
-    let (owner, lead, child) = (Agent::start(), Agent::start(), Agent::start());
-    let [wo, wl, wc] = ["demo-owner", "demo-lead", "demo-child"].map(|n| world.worktree(n));
-    let held = run(for_owner(
-        &sandbox,
-        &wo,
-        owner.pid(),
-        &["acquire", "--no-device"],
-    ));
-    assert_eq!(held.code, 0, "{held:?}");
-    let reserved = run(for_owner(&sandbox, &wl, lead.pid(), &["reserve"]));
-    assert_eq!(reserved.code, 0, "{reserved:?}");
-    // No phone is plugged in: the lease's owner asks for one for its lease, and an implementer
-    // asks for one with the lead's reservation; both wait.
-    let ask = ["acquire", "--phone", "--quiet", "--wait", "8"];
-    let for_lease = spawn(for_owner(&sandbox, &wo, owner.pid(), &ask));
-    let mut with_reservation = for_owner(&sandbox, &wc, child.pid(), &ask);
-    with_reservation.env("DEVLAB_RESERVATION", "1");
-    let for_reservation = spawn(with_reservation);
-    assert!(poll_until(|| waiting(&sandbox, &wo).len() == 2));
-
-    let room = record(&sandbox)["lab"]["room"].clone();
-
-    assert_eq!(room["stacks"], 2, "{room}");
-    // With the reservation given back, the implementer's request asks for a slot of its own.
-    let released = run(for_owner(
-        &sandbox,
-        &wl,
-        lead.pid(),
-        &["reserve", "--release"],
-    ));
-    assert_eq!(released.code, 0, "{released:?}");
-    let room = record(&sandbox)["lab"]["room"].clone();
-    assert_eq!(room["stacks"], 2, "{room}");
-    assert!(
-        record(&sandbox)["lab"]["reservations"]
-            .as_array()
-            .is_some_and(Vec::is_empty)
-    );
-    assert_eq!(finish(for_lease).code, 75);
-    assert_eq!(finish(for_reservation).code, 75);
 }
 
 #[test]
@@ -792,7 +702,11 @@ fn room_when(sandbox: &Sandbox, done: impl Fn(&Value) -> bool) -> Value {
     };
     assert_eq!(
         part("free_mb"),
-        part("available_mb") - part("ci_headroom_mb") - part("kvm_floor_mb") - part("stacks_mb"),
+        part("available_mb")
+            - part("ci_headroom_mb")
+            - part("stacks_mb")
+            - part("leads_mb")
+            - part("emulators_mb"),
         "{room}"
     );
     room
@@ -944,7 +858,7 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
     ));
     assert_eq!(held.code, 0, "{held:?}");
     // The daemon's first look at herdr is its own, at its start; so is its stacks' sweep, which
-    // the lease just granted wakes: its docker calls are over once the bar shows the slot checked
+    // the lease just granted wakes: its docker calls are over once it has asked docker of the slot
     // and the daemon says the sweep has nothing left to look at (see `slot_checked`).
     screen_until(&sandbox, "the daemon to know its lead", |lines| {
         lines.contains(&"leads: 1, monitor off")
@@ -952,9 +866,8 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
     let mut last = Value::Null;
     assert!(
         poll_until(|| {
-            let out = sandbox.factory(&["bar", "--json"]);
-            last = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
-            slot_checked(&last, "a") && sweep_over(&sandbox)
+            last = crate::cockpit::feed(&sandbox);
+            slot_checked(&sandbox) && sweep_over(&sandbox)
         }),
         "the stack sweep never looked at the slot: {last}"
     );

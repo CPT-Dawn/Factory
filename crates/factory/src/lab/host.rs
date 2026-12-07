@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::PathBuf;
 
 use factory_core::lab::memory::{Memory, ci_headroom_mb, slice_path};
 use factory_core::process::{self, Read, Stat};
@@ -102,7 +101,7 @@ pub fn wait_exit(pid: i64, start: &str) -> bool {
 
 /// `MemAvailable` in MB; 0 when it can't be read.
 pub fn mem_available_mb() -> i64 {
-    let text = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let text = fs::read_to_string(crate::paths::meminfo()).unwrap_or_default();
     text.lines()
         .find_map(|line| line.strip_prefix("MemAvailable:"))
         .and_then(|rest| rest.split_whitespace().next())
@@ -133,13 +132,12 @@ pub fn ci_booked_mb() -> Option<i64> {
 
 /// The CI slice's headroom in MB, from its cgroup v2 `memory.max` and `memory.current`; none
 /// when it doesn't exist. systemd nests a slice under the slices its dashes name
-/// (`peekabus.slice/peekabus-ci.slice`); a slice found directly under the manager counts too.
+/// (`runners.slice/runners-ci.slice`); a slice found directly under the manager counts too.
 fn ci_headroom(ci_slice: &str) -> Option<i64> {
     if ci_slice.is_empty() {
         return None;
     }
-    let uid = rustix::process::getuid().as_raw();
-    let manager = cgroup_root().join(format!("user.slice/user-{uid}.slice/user@{uid}.service"));
+    let manager = factory_adapters::scope::manager_cgroup();
     [slice_path(ci_slice), ci_slice.to_owned()]
         .iter()
         .find_map(|path| {
@@ -150,12 +148,6 @@ fn ci_headroom(ci_slice: &str) -> Option<i64> {
                 read("memory.current").as_deref(),
             )
         })
-}
-
-/// The cgroup v2 tree: `/sys/fs/cgroup`, or `DEVLAB_CGROUP_ROOT` (where tests keep fake files).
-fn cgroup_root() -> PathBuf {
-    std::env::var_os("DEVLAB_CGROUP_ROOT")
-        .map_or_else(|| PathBuf::from("/sys/fs/cgroup"), PathBuf::from)
 }
 
 /// TCP ports something listens on, IPv4 and IPv6.

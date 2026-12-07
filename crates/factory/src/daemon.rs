@@ -20,6 +20,7 @@ use factory_adapters::gh::{Gh, GhActions};
 use factory_core::duration;
 use factory_core::event::Event;
 use factory_core::exit::Exit;
+use factory_core::lab::memory::CiWatch;
 use factory_core::timestamp::Timestamp;
 use factory_core::wait::WaitOn;
 use serde::Serialize;
@@ -36,6 +37,7 @@ use factory_adapters::inbox::Inbox;
 use factory_adapters::reviewer::{AgyAuth, AgyUsageCli};
 use listenfd::ListenFd;
 
+use crate::admission::{Admission, Look};
 use crate::clock;
 use crate::fleet::Fleet;
 use crate::lab::host;
@@ -48,14 +50,14 @@ use crate::output::{self, Done, Failure};
 use crate::paths::Paths;
 use crate::pollers::Pollers;
 use crate::protocol::{
-    AGY_QUOTA, BAR, BarParams, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, CODEX_QUOTA,
-    ClaudeLimitParams, ClaudeQuotaParams, ClaudeWindowParams, CodexQuotaParams, ErrorBody,
+    AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
+    ClaudeQuotaParams, ClaudeWindowParams, CockpitParams, CodexQuotaParams, ErrorBody,
     HistoryParams, LEAD_COMPACT, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LOG, LeadCompactParams,
     LeadParams, LogParams, LogResult, MISMATCH, MONITOR_START, MONITOR_STATUS, MONITOR_STOP,
     MonitorStartParams, NotifyParams, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_QUOTA,
     Request, Response, ReviewRef, STATUS, SpawnParams, StatusParams, WAIT_CI, WAIT_CLAUDE,
-    WAIT_LEAD, WAIT_LEASE, WAIT_NOTIFY, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams,
-    WaitLeadParams, WaitLeaseParams, WaitReviewParams,
+    WAIT_LEAD, WAIT_LEASE, WAIT_NOTIFY, WAIT_REVIEW, WAIT_ROOM, WaitCiParams, WaitCiResult,
+    WaitClaudeParams, WaitLeadParams, WaitLeaseParams, WaitReviewParams, WaitRoomParams,
 };
 use crate::quotas::QuotaKeeper;
 use crate::reviews::Reviews;
@@ -78,6 +80,7 @@ struct Daemon {
     notifier: Arc<Notifier>,
     quotas: Arc<QuotaKeeper>,
     fleet: Arc<Fleet>,
+    admission: Arc<Admission>,
 }
 
 /// How long a stopping daemon gives the connections it holds to finish their requests.
@@ -140,6 +143,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         Arc::clone(&leads),
         Arc::clone(&pollers),
     );
+    let prune_store = Store::open(&paths.database())?;
     // Opened under the lock: it forgets the waiters a dead daemon left.
     let lab = Lab::open(&paths.lab_db(), Arc::clone(&ledger)).map_err(|e| {
         Failure::precondition(format!("{e}; check FACTORY_STATE and XDG_STATE_HOME"))
@@ -189,6 +193,12 @@ pub fn run(json: bool) -> Result<(), Failure> {
         tokio::spawn(Arc::clone(&leads).start());
         tokio::spawn(Arc::clone(&steward).resume());
         tokio::spawn(Arc::clone(&quotas).keep());
+        if crate::paths::stats_passes() {
+            tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
+        } else {
+            eprintln!("factory: stats: no passes: FACTORY_STATS_PASSES is off");
+        }
+        crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
         let working = Arc::clone(&leads);
         let live_work = move |repos: &[String]| {
             // The cwd of each lead whose agent herdr still shows; none while herdr is away.
@@ -198,16 +208,47 @@ pub fn run(json: bool) -> Result<(), Failure> {
                 .into_iter()
                 .filter(|lead| lead.agent.is_some())
                 .filter_map(|lead| lead.cwd);
-            crate::fleet::live_repos(repos, cwds)
+            crate::fleet::live_repos(&factory_adapters::git::Git, repos, cwds)
         };
+        tokio::spawn(crate::ci_meter::run(
+            Arc::clone(&fleet),
+            Arc::clone(&ledger),
+            lab.needs(),
+        ));
+        let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
             leads.changes(),
             Arc::new(live_work),
+            Arc::new(move || crate::config::ci_watch(&kode)),
         ));
         let lab = Arc::new(lab);
-        let watcher = Arc::clone(&fleet);
-        lab.book_ci_from(Arc::new(move || watcher.snapshot().ci_booked_mb()));
+        let admission = {
+            // Room as the spec counts it: the CI booking is in the lab's memory already, and
+            // there is no kvm floor (ADR 0006).
+            let lab = Arc::clone(&lab);
+            Admission::new(
+                Arc::clone(&ledger),
+                Store::open(&paths.database())?,
+                move || {
+                    let (room, floor_mb) = lab
+                        .room_now()
+                        .map_err(|e| Failure::precondition(e.message))?;
+                    Ok(Look { room, floor_mb })
+                },
+            )?
+        };
+        lab.admit_with(&admission);
+        let (watcher, needs) = (Arc::clone(&fleet), lab.needs());
+        // Each CI job books its repo's learned need for its class, a kvm job once (#226).
+        lab.book_ci_from(Arc::new(move || {
+            let peaks = needs.peaks();
+            let ci = watcher.snapshot();
+            CiWatch {
+                booked_mb: ci.ci_booked_mb_by(|repo, class| peaks.ci_need_mb(repo, class)),
+                self_hosted: ci.self_hosted_watched(),
+            }
+        }));
         lab.recover();
         lab.rebind_adb_proxies().await;
         notifier.resume();
@@ -225,6 +266,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
             notifier,
             quotas,
             fleet,
+            admission,
         };
         serve([listener, live], Arc::new(daemon), stop).await;
         Ok(())
@@ -504,8 +546,8 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &S
             // Its own task, so a CLI that hangs up mid-spawn doesn't leave a worktree without
             // its lead: the spawn runs to its end either way.
             Ok(params) => {
-                let leads = Arc::clone(&daemon.leads);
-                match tokio::spawn(async move { leads.spawn(params).await }).await {
+                let (leads, admission) = (Arc::clone(&daemon.leads), Arc::clone(&daemon.admission));
+                match tokio::spawn(async move { leads.spawn(params, &admission).await }).await {
                     Ok(result) => answered(result),
                     Err(e) => Outcome::Error(refusal(
                         Exit::Precondition,
@@ -565,23 +607,28 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &S
                     &daemon.quotas,
                     &daemon.fleet,
                 )
-                .await,
+                .await
+                .map(|mut status| {
+                    status.lab.room = status.lab.room.map(|room| daemon.admission.owing(room));
+                    status
+                }),
             ),
             Err(refused) => refused,
         },
         AGY_QUOTA => answered(Ok::<_, Failure>(
             daemon.quotas.agy(crate::quotas::AGY_QUERY).await,
         )),
-        BAR => match params::<BarParams>(BAR, request.params) {
+        COCKPIT => match params::<CockpitParams>(COCKPIT, request.params) {
             Ok(params) => {
-                let lab = daemon.lab.bar().await;
+                let lab = daemon.lab.cockpit().await;
                 answered(Ok::<_, Failure>(
-                    crate::bar::snapshot(
+                    crate::cockpit::snapshot(
                         &params,
                         &daemon.leads,
                         &daemon.steward,
                         &daemon.quotas,
                         &daemon.fleet,
+                        &daemon.admission,
                         lab,
                     )
                     .await,
@@ -633,7 +680,14 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &S
 
 /// The blocking waits: each is kept in the database while the daemon holds it, so its CLI can
 /// carry on with it from the next daemon.
-const WAITS: [&str; 5] = [WAIT_LEAD, WAIT_CI, WAIT_REVIEW, WAIT_LEASE, WAIT_CLAUDE];
+const WAITS: [&str; 6] = [
+    WAIT_LEAD,
+    WAIT_CI,
+    WAIT_REVIEW,
+    WAIT_LEASE,
+    WAIT_CLAUDE,
+    WAIT_ROOM,
+];
 
 /// A blocking wait's params.
 enum Asked {
@@ -642,6 +696,7 @@ enum Asked {
     Review(WaitReviewParams),
     Lease(WaitLeaseParams),
     Claude(WaitClaudeParams),
+    Room(WaitRoomParams),
 }
 
 impl Asked {
@@ -651,6 +706,7 @@ impl Asked {
             WAIT_CI => Asked::Ci(params(method, value)?),
             WAIT_REVIEW => Asked::Review(params(method, value)?),
             WAIT_LEASE => Asked::Lease(params(method, value)?),
+            WAIT_ROOM => Asked::Room(params(method, value)?),
             _ => Asked::Claude(params(method, value)?),
         })
     }
@@ -683,6 +739,12 @@ impl Asked {
                 p.resume,
             ),
             Asked::Claude(p) => (p.waiter.clone(), WaitOn::Claude, p.timeout_secs, p.resume),
+            Asked::Room(p) => (
+                p.waiter.clone(),
+                WaitOn::Room(p.repo.clone()),
+                p.timeout_secs,
+                p.resume,
+            ),
         }
     }
 }
@@ -879,6 +941,7 @@ where
             ),
             Asked::Lease(p) => answered(service::wait_lease(&daemon.lab, p, deadline, limit).await),
             Asked::Claude(p) => answered(daemon.quotas.wait_claude(p, deadline, limit).await),
+            Asked::Room(p) => answered(daemon.admission.wait(&p.repo, deadline, limit).await),
         }
     };
     // Biased: a stopping daemon answers no wait, even one that ends as it stops; the next

@@ -10,16 +10,18 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use factory_core::agy;
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
 use factory_core::fleet::{Job, Main, Pull, PullState, RepoCi, Runner, RunnerState};
 use factory_core::history::{self, HistoryRow};
+use factory_core::lead;
 use factory_core::quota::Quota;
 use factory_core::status::QueuedReview;
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{UsageWindow, WindowKind};
 use factory_core::wait::WaitOn;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::lab::wire::Process;
 use crate::output::Failure;
@@ -87,8 +89,11 @@ impl Store {
                 path.display()
             )));
         }
-        // One transaction: a store is at one schema or the next, never halfway.
-        let migration = db.transaction().map_err(cannot)?;
+        // One transaction: a store is at one schema or the next, never halfway. It takes the write
+        // lock first, as `atomically` does: the migration looks before it writes.
+        let migration = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(cannot)?;
         migration
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS quota (
@@ -232,6 +237,19 @@ impl Store {
                  start TEXT,
                  told INTEGER NOT NULL DEFAULT 0
              );
+             CREATE TABLE IF NOT EXISTS scope_stamp (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 last INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS prune_pass (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 began_ms INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS lead_promise (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 need_mb INTEGER NOT NULL,
+                 started_ms INTEGER
+             );
              CREATE TABLE IF NOT EXISTS wait (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  kind TEXT NOT NULL,
@@ -248,6 +266,7 @@ impl Store {
             .map_err(cannot)?;
         add_late_columns(&migration).map_err(cannot)?;
         move_pending_runs(&migration).map_err(cannot)?;
+        drop_other_vendors_agy_history(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -267,12 +286,68 @@ impl Store {
         repo: &str,
         report: &str,
         checkout: Option<&str>,
+        scope: Option<&str>,
     ) -> rusqlite::Result<()> {
         self.db.execute(
-            "INSERT INTO lead (name, repo, report, ended, checkout) VALUES (?1, ?2, ?3, 0, ?4)
+            "INSERT INTO lead (name, repo, report, ended, checkout, scope)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)
              ON CONFLICT (name) DO UPDATE
-             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL",
-            params![name, repo, report, checkout],
+             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL, scope = ?5,
+                 peak_mb = NULL",
+            params![name, repo, report, checkout, scope],
+        )?;
+        Ok(())
+    }
+
+    /// The stamp of the next lead scope with the clock at `now_ms` (see [`lead::next_stamp`]), kept
+    /// as the last one handed out before it is: no daemon hands it out again, whatever the clock
+    /// does after. The last is the kept one, or a later one a lead's row names, as a build that
+    /// kept none left them. An error once no stamp is left that the database can keep.
+    pub fn next_scope_stamp(&self, now_ms: u64) -> rusqlite::Result<u64> {
+        self.atomically(|store| {
+            let kept: Option<i64> = store
+                .db
+                .query_row("SELECT last FROM scope_stamp WHERE id = 1", [], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let mut last = kept.and_then(|last| u64::try_from(last).ok()).unwrap_or(0);
+            let mut scopes = store
+                .db
+                .prepare("SELECT scope FROM lead WHERE scope IS NOT NULL")?;
+            for scope in scopes.query_map([], |row| row.get::<_, String>(0))? {
+                last = last.max(lead::scope_stamp(&scope?).unwrap_or(0));
+            }
+            let spent = || {
+                rusqlite::Error::ToSqlConversionFailure(
+                    "the lead scopes' stamps are spent: no later one fits the database".into(),
+                )
+            };
+            let next = lead::next_stamp(last, now_ms).ok_or_else(spent)?;
+            let kept = i64::try_from(next).map_err(|_| spent())?;
+            store.db.execute(
+                "INSERT INTO scope_stamp (id, last) VALUES (1, ?1)
+                 ON CONFLICT (id) DO UPDATE SET last = ?1",
+                params![kept],
+            )?;
+            Ok(next)
+        })
+    }
+
+    /// Keeps `peak_mb` as the peak of the lead `name` of `repo` running in the scope `scope`,
+    /// unless it has a higher one already; a respawn of the name, in another scope, keeps its own.
+    pub fn lead_peak(
+        &self,
+        name: &str,
+        repo: &str,
+        scope: &str,
+        peak_mb: u64,
+    ) -> rusqlite::Result<()> {
+        let peak = i64::try_from(peak_mb).unwrap_or(i64::MAX);
+        self.db.execute(
+            "UPDATE lead SET peak_mb = MAX(COALESCE(peak_mb, 0), ?4)
+             WHERE name = ?1 AND repo = ?2 AND scope = ?3",
+            params![name, repo, scope, peak],
         )?;
         Ok(())
     }
@@ -343,7 +418,8 @@ impl Store {
     /// The leads spawned whose end is not in the ledger yet.
     pub fn leads_running(&self) -> rusqlite::Result<Vec<LeadRow>> {
         let mut rows = self.db.prepare(
-            "SELECT name, repo, report, checkout, closing FROM lead WHERE ended = 0 ORDER BY name",
+            "SELECT name, repo, report, checkout, closing, scope, peak_mb FROM lead
+             WHERE ended = 0 ORDER BY name",
         )?;
         rows.query_map([], |row| {
             Ok(LeadRow {
@@ -352,9 +428,47 @@ impl Store {
                 report: row.get(2)?,
                 checkout: row.get(3)?,
                 closing: row.get(4)?,
+                scope: row.get(5)?,
+                peak_mb: row
+                    .get::<_, Option<i64>>(6)?
+                    .and_then(|peak| u64::try_from(peak).ok()),
             })
         })?
         .collect()
+    }
+
+    /// Keeps that a lead was admitted needing `need_mb`, not started yet; its row's id.
+    pub fn promise_lead(&self, need_mb: i64) -> rusqlite::Result<i64> {
+        self.db.execute(
+            "INSERT INTO lead_promise (need_mb, started_ms) VALUES (?1, NULL)",
+            params![need_mb],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Keeps that the lead promised in row `id` started at `started_ms`.
+    pub fn promised_lead_started(&self, id: i64, started_ms: i64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE lead_promise SET started_ms = ?2 WHERE id = ?1",
+            params![id, started_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the lead promised in row `id`.
+    pub fn unpromise_lead(&self, id: i64) -> rusqlite::Result<()> {
+        self.db
+            .execute("DELETE FROM lead_promise WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// The leads promised: each row's id, need in MB and start, none for one not started.
+    pub fn lead_promises(&self) -> rusqlite::Result<Vec<(i64, i64, Option<i64>)>> {
+        let mut rows = self
+            .db
+            .prepare("SELECT id, need_mb, started_ms FROM lead_promise ORDER BY id")?;
+        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect()
     }
 
     /// The review slots granted and not given back, oldest first.
@@ -653,12 +767,15 @@ impl Store {
         Ok(())
     }
 
-    /// Runs `write` in one transaction: all of what it writes lands, or none of it does.
+    /// Runs `write` in one transaction: all of what it writes lands, or none of it does. It takes
+    /// the write lock first: the daemon's other connections write this file too, and a
+    /// transaction that looked before it wrote would fail outright, not wait, on any write that
+    /// landed after its look.
     pub fn atomically<T>(
         &self,
         write: impl FnOnce(&Store) -> rusqlite::Result<T>,
     ) -> rusqlite::Result<T> {
-        let transaction = self.db.unchecked_transaction()?;
+        let transaction = Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let done = write(self)?;
         transaction.commit()?;
         Ok(done)
@@ -730,6 +847,25 @@ impl Store {
                 history::window_of(&window).map(|window| HistoryRow { window, ..row })
             })
             .collect())
+    }
+
+    /// When the last prune pass began (in milliseconds since the epoch); none before the first.
+    pub fn last_prune(&self) -> rusqlite::Result<Option<i64>> {
+        self.db
+            .query_row("SELECT began_ms FROM prune_pass WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+    }
+
+    /// Records that a prune pass began at `began_ms`.
+    pub fn pruned(&self, began_ms: i64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO prune_pass (id, began_ms) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET began_ms = ?1",
+            params![began_ms],
+        )?;
+        Ok(())
     }
 
     /// Drops the usage history seen before `before` (in milliseconds since the epoch); how many
@@ -944,6 +1080,25 @@ fn move_pending_runs(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Drops the usage history an earlier build kept of agy's groups other than Gemini, such as
+/// `Claude and GPT models`: agy runs Gemini only (ADR 0007), and those rows are no longer kept.
+fn drop_other_vendors_agy_history(db: &Connection) -> rusqlite::Result<()> {
+    let groups = db
+        .prepare(
+            "SELECT DISTINCT quota_group FROM usage_history
+             WHERE harness = 'agy' AND quota_group IS NOT NULL",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for group in groups.iter().filter(|group| !agy::gemini(group)) {
+        db.execute(
+            "DELETE FROM usage_history WHERE harness = 'agy' AND quota_group = ?1",
+            [group],
+        )?;
+    }
+    Ok(())
+}
+
 /// Whether `table` has the column `column`.
 fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     db.query_row(
@@ -970,6 +1125,8 @@ fn add_column(db: &Connection, table: &str, column: &str, decl: &str) -> rusqlit
 /// - `ci_job.labels`: a job kept without them asks for no label until the next read of it (#166).
 /// - `lead.checkout`, which a lead spawned before then lacks and is never closed for, and
 ///   `lead.closing`, which nothing was being closed before.
+/// - `lead.scope` and `lead.peak_mb`: a lead spawned before then ran in no scope, and ends with
+///   no peak (#224).
 /// - `monitor.chief` and `monitor.chief_session`: no chief of staff watched until a
 ///   `monitor start` names one.
 /// - `review_queue.told`: a review queued before then was never told its place's id, so it
@@ -986,6 +1143,8 @@ fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
         ("ci_job", "labels", "TEXT"),
         ("lead", "checkout", "TEXT"),
         ("lead", "closing", "TEXT"),
+        ("lead", "scope", "TEXT"),
+        ("lead", "peak_mb", "INTEGER"),
         ("monitor", "chief", "TEXT"),
         ("monitor", "chief_session", "TEXT"),
         ("review_queue", "told", "INTEGER NOT NULL DEFAULT 0"),
@@ -1005,6 +1164,10 @@ pub struct LeadRow {
     /// The parts of it a daemon was about to have removed, as a `lead-end` lists parts; none
     /// before any.
     pub closing: Option<String>,
+    /// The systemd scope it runs in; none for one that runs in none.
+    pub scope: Option<String>,
+    /// The most memory its scope was seen to hold, in MB; none before any was.
+    pub peak_mb: Option<u64>,
 }
 
 /// An ended lead whose branch is not settled yet, as the database keeps it.
@@ -1345,5 +1508,50 @@ fn quota_of(state: &str, until: Option<i64>) -> Quota {
         },
         ("available", _) => Quota::Available,
         _ => Quota::Unknown,
+    }
+}
+
+// Several connections of one daemon write this file at once, each from its own thread, so these
+// drive the store itself where a race no command can time is the behaviour.
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn row(harness: &str) -> HistoryRow {
+        HistoryRow {
+            harness: harness.to_owned(),
+            group: None,
+            window: WindowKind::FiveHour,
+            used_percent: 30.0,
+            resets: 4_000_000_000_000,
+            seen: 1_000,
+        }
+    }
+
+    #[test]
+    fn a_write_that_looks_first_lands_beside_another_connections_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("factory.db");
+        let (ours, theirs) = (Store::open(&db).unwrap(), Store::open(&db).unwrap());
+
+        let mut other = None;
+        let written = ours.atomically(|store| {
+            // The history write looks at the key's last row before it appends.
+            store.usage_history(None)?;
+            // Meanwhile another connection writes, as the daemon's prune pass does at its start.
+            other = Some(thread::spawn(move || theirs.pruned(1)));
+            thread::sleep(Duration::from_millis(300));
+            store.append_history(&row("agy"))
+        });
+
+        assert_eq!(written, Ok(true), "the reading's row is written");
+        let other = other.unwrap().join().unwrap();
+        assert_eq!(other, Ok(()), "the other write waits its turn, and lands");
+        let rows = ours.usage_history(None).unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(ours.last_prune().unwrap(), Some(1));
     }
 }

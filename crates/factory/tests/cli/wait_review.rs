@@ -7,6 +7,7 @@ use std::os::unix::net::UnixStream;
 use serde_json::Value;
 
 use crate::review::{CLEAN_REPORT, FINDINGS_REPORT, codex_writes};
+use crate::router::configure;
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, freeze, kill_group, spawn, stop_daemon, thaw, waited_on};
@@ -275,6 +276,8 @@ fn a_restarted_wait_on_a_rerun_still_waits_for_the_rerun_not_the_last_run() {
 fn a_review_that_failed_ends_the_wait_with_exit_10_and_the_reason() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
+    // The one harness: its failure is the review's, with none after it to take the review.
+    configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
     sandbox.fake("codex", "exit 1");
     let review = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
     assert_eq!(review.code, 3, "{review:?}");

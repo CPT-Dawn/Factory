@@ -13,7 +13,7 @@ use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, seed, spawn, stop_daemon};
 
-/// A sandbox whose config watches acme/shop's CI, with `expected` runners, on a clock a test
+/// A sandbox whose `~/Kode` holds CPT-Dawn/shop, its CI watched with `expected` runners, on a clock a test
 /// moves with [`move_clock`].
 fn watching(expected: u32) -> Sandbox {
     let sandbox = Sandbox::new();
@@ -23,9 +23,10 @@ fn watching(expected: u32) -> Sandbox {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        format!("[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\nexpected = {expected}\n"),
+        format!("[ci]\npoll = \"1s\"\nexpected = {expected}\n"),
     )
     .unwrap();
+    sandbox.kode_repo("shop", "https://github.com/CPT-Dawn/shop.git");
     sandbox
 }
 
@@ -35,7 +36,7 @@ fn status(sandbox: &Sandbox) -> Value {
     serde_json::from_str(&out.stdout).unwrap()
 }
 
-/// What `factory status --json` shows of acme/shop's CI once the watcher has read it.
+/// What `factory status --json` shows of CPT-Dawn/shop's CI once the watcher has read it.
 fn shop(sandbox: &Sandbox) -> Value {
     let mut seen = Value::Null;
     assert!(
@@ -68,7 +69,7 @@ fn status_shows_the_fleet_and_each_open_factory_prs_checks_once_a_wait_wakes_the
     let shop = shop(&sandbox);
 
     assert_eq!(status(&sandbox)["ci"]["expected"], 4);
-    assert_eq!(shop["repo"], "acme/shop");
+    assert_eq!(shop["repo"], "CPT-Dawn/shop");
     assert_eq!(shop["error"], Value::Null, "{shop}");
     assert_eq!(
         shop["runners"],
@@ -84,14 +85,14 @@ fn status_shows_the_fleet_and_each_open_factory_prs_checks_once_a_wait_wakes_the
         json!([{
             "number": 12,
             "branch": "factory/s1-t2",
-            "url": "https://github.com/acme/shop/pull/12",
+            "url": "https://github.com/CPT-Dawn/shop/pull/12",
             "state": "failing",
         }]),
         "only factory/* pull requests: {shop}"
     );
 }
 
-/// What `factory status --json` shows of acme/shop once `what` holds of it.
+/// What `factory status --json` shows of CPT-Dawn/shop once `what` holds of it.
 fn shop_when(sandbox: &Sandbox, what: impl Fn(&Value) -> bool) -> Value {
     let mut seen = Value::Null;
     assert!(
@@ -109,7 +110,7 @@ fn move_clock(sandbox: &Sandbox, secs: u64) {
     std::fs::write(sandbox.path("clock-skew"), secs.to_string()).unwrap();
 }
 
-/// How many times the watcher has listed acme/shop's open pull requests.
+/// How many times the watcher has listed CPT-Dawn/shop's open pull requests.
 fn pull_reads(github: &FakeGitHub, sandbox: &Sandbox) -> usize {
     github
         .watcher_reads(sandbox)
@@ -118,7 +119,7 @@ fn pull_reads(github: &FakeGitHub, sandbox: &Sandbox) -> usize {
         .count()
 }
 
-/// What `factory status --json` shows of the CI once the watcher has read acme/shop and found
+/// What `factory status --json` shows of the CI once the watcher has read CPT-Dawn/shop and found
 /// nothing left to watch: it reads next when nothing is due, only when a wait wakes it.
 fn idle(sandbox: &Sandbox) -> Value {
     let mut ci = Value::Null;
@@ -132,7 +133,7 @@ fn idle(sandbox: &Sandbox) -> Value {
     ci
 }
 
-/// Waits until the watcher has read acme/shop and set when it reads next.
+/// Waits until the watcher has read CPT-Dawn/shop and set when it reads next.
 fn awaits_next_read(sandbox: &Sandbox) -> Value {
     let mut ci = Value::Null;
     assert!(
@@ -145,7 +146,7 @@ fn awaits_next_read(sandbox: &Sandbox) -> Value {
     ci
 }
 
-/// The watcher's reads of acme/shop's runners that sent the ETag of the last answer.
+/// The watcher's reads of CPT-Dawn/shop's runners that sent the ETag of the last answer.
 fn conditional_runner_reads(sandbox: &Sandbox) -> usize {
     sandbox
         .calls("gh")
@@ -155,7 +156,7 @@ fn conditional_runner_reads(sandbox: &Sandbox) -> usize {
         .count()
 }
 
-/// When the watcher last ended a read of acme/shop, as `factory status --json` shows it.
+/// When the watcher last ended a read of CPT-Dawn/shop, as `factory status --json` shows it.
 fn seen(sandbox: &Sandbox) -> Value {
     status(sandbox)["ci"]["repos"][0]["seen"].clone()
 }
@@ -184,25 +185,22 @@ fn reads_again_after(github: &FakeGitHub, sandbox: &Sandbox, secs: u64, count: u
     );
 }
 
+/// The cockpit feed's CI chip and section, the feed checked against the pinned schema.
 fn bar_ci(sandbox: &Sandbox) -> (Value, Value) {
-    let out = sandbox.factory(&["bar", "--json"]);
-    assert_eq!(out.code, 0, "{out:?}");
-    let feed: Value = serde_json::from_str(&out.stdout).unwrap();
-    let chip = feed["glance"]
+    let feed = crate::cockpit::feed(sandbox);
+    (
+        crate::cockpit::chip(&feed, "ci").clone(),
+        crate::cockpit::section(&feed, "ci").clone(),
+    )
+}
+
+/// The cockpit's CI row of CPT-Dawn/shop: `green`, `red` or `unknown`.
+fn shop_row(card: &Value) -> Value {
+    card["rows"]
         .as_array()
-        .unwrap()
-        .iter()
-        .find(|chip| chip["id"] == "ci")
+        .and_then(|rows| rows.iter().find(|row| row["label"] == "CPT-Dawn/shop"))
         .cloned()
-        .unwrap_or(Value::Null);
-    let card = feed["sections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|section| section["id"] == "ci")
-        .cloned()
-        .unwrap_or(Value::Null);
-    (chip, card)
+        .unwrap_or(Value::Null)
 }
 
 #[test]
@@ -219,7 +217,7 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
         "{first}"
     );
     let (_, card) = bar_ci(&sandbox);
-    assert_eq!(card["rows"][0]["text"], "0/2 busy", "{card}");
+    assert_eq!(card["rows"][0]["label"], "CPT-Dawn/shop", "{card}");
     let at_start = github.watcher_reads(&sandbox);
     assert!(!at_start.is_empty());
     assert!(
@@ -248,8 +246,8 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
     assert_eq!(reads[..at_start.len()], at_start[..], "{reads:?}");
     assert!(
         reads[at_start.len()..].ends_with(&[
-            "repos/acme/shop/branches/main".to_owned(),
-            format!("repos/acme/shop/actions/runs?head_sha={MAIN_HEAD}&per_page=100"),
+            "repos/CPT-Dawn/shop/branches/main".to_owned(),
+            format!("repos/CPT-Dawn/shop/actions/runs?head_sha={MAIN_HEAD}&per_page=100"),
         ]),
         "{reads:?}"
     );
@@ -345,17 +343,8 @@ fn every_page_of_a_long_list_is_asked_again_with_its_own_etag() {
     assert_eq!(shop(&sandbox)["pulls"][0]["state"], "passing");
 }
 
-/// A sandbox watching acme/shop whose kvm runners need `floor` MB of the host free before they
-/// take a job.
-fn watching_kvm(floor: i64) -> Sandbox {
-    let sandbox = watching(2);
-    let config = sandbox.path("config/factory/config.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, format!("{text}kvm_floor_mb = {floor}\n")).unwrap();
-    sandbox
-}
-
-/// `factory status --json`'s room for a lead, checked to be the available memory less its parts.
+/// `factory status --json`'s room for a lead, checked to be the available memory less its parts:
+/// there is no kvm floor among them (#226).
 fn room(sandbox: &Sandbox) -> Value {
     let room = status(sandbox)["lab"]["room"].clone();
     let part = |key: &str| {
@@ -365,15 +354,26 @@ fn room(sandbox: &Sandbox) -> Value {
     };
     assert_eq!(
         part("free_mb"),
-        part("available_mb") - part("ci_headroom_mb") - part("kvm_floor_mb") - part("stacks_mb"),
+        part("available_mb")
+            - part("ci_headroom_mb")
+            - part("stacks_mb")
+            - part("leads_mb")
+            - part("emulators_mb"),
         "{room}"
     );
+    assert!(room.get("kvm_floor_mb").is_none(), "{room}");
     room
 }
 
 #[test]
-fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_a_lead() {
-    let sandbox = watching_kvm(8192);
+fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
+    // The CI slice may grow by 20 GB. The config still names a kvm floor, as one written
+    // before #226 does: it loads, and the floor counts for nothing.
+    let sandbox = watching(2);
+    let config = sandbox.path("config/factory/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}kvm_floor_mb = 9728\n")).unwrap();
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     let mobile = Job {
@@ -387,27 +387,66 @@ fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_
         runner: None,
         labels: &["self-hosted", "kvm"],
     };
-    let check = Job {
-        id: 72,
-        name: "check",
-        labels: &["self-hosted", "small"],
-        ..mobile
-    };
     github.workflow_runs("queued", &[7]);
-    github.jobs(7, &[mobile, check]);
+    github.jobs(7, &[mobile]);
 
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
-    let shop = shop(&sandbox);
-    assert_eq!(
-        shop["jobs"][0]["labels"],
-        json!(["self-hosted", "kvm"]),
-        "{shop}"
-    );
+    shop(&sandbox);
     let queued = room(&sandbox);
-    assert_eq!(queued["kvm_jobs"], 1, "{queued}");
-    assert_eq!(queued["kvm_floor_mb"], 8192, "{queued}");
 
-    // Running, it still holds the kvm runners' floor.
+    // The 8 GB booking alone, where a 9.5 GB kvm floor used to come on top (ADR 0006).
+    assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
+    // A lead, of the 4 GB default need, is admitted on 14 GB: less the 8 GB booking and the
+    // lead, 2 GB is left, the host floor. A kvm floor on top would have kept it out.
+    crate::lab::write_machine_config(
+        &sandbox,
+        r#""ciSlice": "runners-ci.slice", "hostFloorMB": 2048"#,
+    );
+    sandbox.mem_available_mb(14 * 1024 - 1);
+    let short = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
+    assert_ne!(
+        short.code, 0,
+        "a MB short of the floor was admitted: {short:?}"
+    );
+    sandbox.mem_available_mb(14 * 1024);
+    let admitted = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
+    assert_eq!(admitted.code, 0, "{admitted:?}");
+}
+
+/// Writes the CI slice's `memory.peak`: the most it has held, `mb`.
+fn slice_peak(sandbox: &Sandbox, mb: u64) {
+    let uid = rustix::process::getuid().as_raw();
+    let dir = sandbox.path(format!(
+        "cgroup/user.slice/user-{uid}.slice/user@{uid}.service/runners.slice/runners-ci.slice"
+    ));
+    std::fs::write(dir.join("memory.peak"), format!("{}\n", mb * 1024 * 1024))
+        .expect("write memory.peak");
+}
+
+#[test]
+fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_books_its_peak() {
+    let sandbox = watching(2);
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    slice_peak(&sandbox, 2048);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let mobile = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[mobile]);
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+
+    // It runs, alone on the runners, and sets a new high in the slice: 6 GB.
     github.workflow_runs("queued", &[]);
     github.workflow_runs("in_progress", &[7]);
     let running = Job {
@@ -416,66 +455,66 @@ fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_
         runner: Some("ci-1"),
         ..mobile
     };
-    github.jobs(7, &[running, check]);
+    github.jobs(7, &[running]);
     reads_again_after(&github, &sandbox, 61, 2);
-    let busy = room(&sandbox);
-    assert_eq!(
-        (&busy["kvm_jobs"], &busy["kvm_floor_mb"]),
-        (&json!(1), &json!(8192)),
-        "{busy}"
+    shop_when(&sandbox, |shop| shop["jobs"][0]["status"] == "in_progress");
+    // The meter has seen the job begin, alone, once status names it as measured.
+    assert!(
+        poll_until(|| status(&sandbox)["lab"]["needs"]["measuring"]["job"] == 71),
+        "{}",
+        status(&sandbox)["lab"]["needs"]
     );
+    slice_peak(&sandbox, 6 * 1024);
 
-    // Once every kvm job is over, the floor is no longer kept from a lead.
+    // It ends, and the run's next kvm job queues.
     github.workflow_runs("in_progress", &[]);
-    let done = |job: Job<'static>| Job {
-        status: "completed",
-        conclusion: Some("success"),
-        started: Some("2026-01-01T10:02:00Z"),
-        completed: Some("2026-01-01T10:07:00Z"),
-        runner: Some("ci-1"),
-        ..job
-    };
-    github.jobs(7, &[done(mobile), done(check)]);
-    move_clock(&sandbox, 122);
-    shop_when(&sandbox, |shop| shop["jobs"] == json!([]));
-    let quiet = room(&sandbox);
-    assert_eq!(
-        (&quiet["kvm_jobs"], &quiet["kvm_floor_mb"]),
-        (&json!(0), &json!(0)),
-        "{quiet}"
-    );
-}
-
-#[test]
-fn a_config_that_names_no_kvm_floor_keeps_the_kvm_runners_own() {
-    let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
     github.workflow_runs("queued", &[7]);
+    let next = Job {
+        id: 81,
+        created: "2026-01-01T10:07:00Z",
+        ..mobile
+    };
     github.jobs(
         7,
-        &[Job {
-            id: 71,
-            name: "e2e-mobile",
-            status: "queued",
-            conclusion: None,
-            created: "2026-01-01T10:00:00Z",
-            started: None,
-            completed: None,
-            runner: None,
-            labels: &["self-hosted", "kvm"],
-        }],
+        &[
+            Job {
+                status: "completed",
+                conclusion: Some("success"),
+                completed: Some("2026-01-01T10:07:00Z"),
+                ..running
+            },
+            next,
+        ],
     );
-
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
-    shop(&sandbox);
-    let queued = room(&sandbox);
-
+    move_clock(&sandbox, 122);
+    shop_when(&sandbox, |shop| {
+        shop["jobs"].as_array().is_some_and(|jobs| {
+            jobs.len() == 1 && jobs[0]["id"] == 81 && jobs[0]["status"] == "queued"
+        })
+    });
+    let measured = |line: &String| {
+        serde_json::from_str::<Value>(line).is_ok_and(|e| {
+            e["type"] == "ci-job-end"
+                && e["repo"] == "CPT-Dawn/shop"
+                && e["class"] == "kvm"
+                && e["peak_mb"] == 6 * 1024
+        })
+    };
+    assert!(
+        poll_until(|| sandbox.ledger_lines().iter().any(measured)),
+        "{:?}",
+        sandbox.ledger_lines()
+    );
+    let needs = status(&sandbox)["lab"]["needs"]["needs"].clone();
     assert_eq!(
-        (&queued["kvm_jobs"], &queued["kvm_floor_mb"]),
-        (&json!(1), &json!(9728)),
-        "{queued}"
+        needs,
+        json!([{"kind": "ci", "of": "CPT-Dawn/shop", "class": "kvm", "need_mb": 6144, "measured": 1}]),
+        "{needs}"
     );
+
+    // The next kvm job of CPT-Dawn/shop books that need, not the 8 GB default.
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 6144, "{queued}");
 }
 
 #[test]
@@ -507,17 +546,6 @@ fn each_jobs_queued_started_and_finished_times_are_stored() {
             "runner": null, "queued": 1_767_261_600_000_i64, "started": null, "finished": null,
         }]),
         "{shop}"
-    );
-    let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "busy", "{chip}");
-    let row = &card["rows"][1];
-    assert_eq!(row["label"], "queue", "{card}");
-    assert!(
-        row["text"]
-            .as_str()
-            .unwrap()
-            .starts_with("1 queued, oldest "),
-        "{card}"
     );
 
     github.workflow_runs("queued", &[]);
@@ -659,8 +687,10 @@ fn a_run_past_the_first_page_of_runs_updated_since_the_last_read_keeps_its_jobs_
 }
 
 #[test]
-fn the_card_counts_busy_runners_against_the_expected_and_links_each_factory_pr() {
+fn the_ci_section_has_a_row_per_watched_repo_and_runners_online_have_no_system_row() {
     let sandbox = watching(4);
+    // The machine config names the runners' slice: their jobs are guarded and bounded.
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
     github.pulls(&[(12, "factory/s1-t2")]);
@@ -669,23 +699,20 @@ fn the_card_counts_busy_runners_against_the_expected_and_links_each_factory_pr()
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     shop(&sandbox);
 
-    let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "✓", "{chip}");
-    assert_eq!(chip["tone"], "ok", "{chip}");
+    let feed = crate::cockpit::feed(&sandbox);
+    let card = crate::cockpit::section(&feed, "ci");
     assert_eq!(card["title"], "CI");
-    assert_eq!(card["rows"][0]["kind"], "meter", "{card}");
-    assert_eq!(card["rows"][0]["text"], "1/4 busy, 2 missing", "{card}");
-    assert_eq!(card["rows"][1]["text"], "none queued", "{card}");
-    assert_eq!(
-        card["rows"][2],
-        json!({
-            "kind": "text", "label": "shop#12", "text": "passing", "tone": "ok",
-            "url": "https://github.com/acme/shop/pull/12",
-        }),
-        "{card}"
-    );
-    let line = sandbox.factory(&["bar"]);
-    assert!(line.stdout.ends_with(" · CI ✓\n"), "{line:?}");
+    assert_eq!(card["rows"].as_array().map(Vec::len), Some(1), "{card}");
+    assert_eq!(shop_row(card)["kind"], "text", "{card}");
+    // One runner busy and one idle are online: the PC's runners are up, and GitHub answers.
+    for system in ["pc runners", "github"] {
+        assert!(
+            crate::cockpit::row(&feed, "systems", system).is_null(),
+            "{feed}"
+        );
+    }
+    let line = sandbox.factory(&["cockpit"]);
+    assert!(line.stdout.contains(" · ci "), "{line:?}");
 }
 
 /// After a good read, a read that fails as `body` does keeps the good numbers, stale since
@@ -719,12 +746,12 @@ fn stale_after(body: &str, why: &str) {
     assert_eq!(seen["runners"], good["runners"], "never no runners");
     assert_eq!(seen["pulls"], good["pulls"]);
 
-    let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "✗", "the last good answer: {chip}");
+    let (_, card) = bar_ci(&sandbox);
+    assert_eq!(card["error"], "github unreachable", "{card}");
     let since =
         factory_core::timestamp::Timestamp::from_unix_millis(good["seen"].as_i64().unwrap());
     assert_eq!(card["stale_since"], since.to_string(), "{card}");
-    assert_eq!(card["rows"][0]["text"], "1/2 busy", "{card}");
+    assert_eq!(shop_row(&card)["text"], "unknown", "{card}");
 
     github.heal_actions();
     move_clock(&sandbox, 122);
@@ -732,7 +759,9 @@ fn stale_after(body: &str, why: &str) {
         poll_until(|| status(&sandbox)["ci"]["repos"][0]["error"].is_null()),
         "the good read never cleared it"
     );
-    assert!(bar_ci(&sandbox).1["stale_since"].is_null());
+    let (_, card) = bar_ci(&sandbox);
+    assert!(card["stale_since"].is_null(), "{card}");
+    assert!(card["error"].is_null(), "{card}");
 }
 
 #[test]
@@ -766,16 +795,13 @@ fn a_repo_that_never_answered_shows_why_and_no_numbers() {
         }),
         "{card}"
     );
-    assert!(
-        card["error"].as_str().unwrap().starts_with("acme/shop: "),
-        "{card}"
-    );
+    assert_eq!(card["error"], "github unreachable", "{card}");
     assert_eq!(
         card["rows"],
         json!([]),
-        "no numbers rather than none: {card}"
+        "no rows rather than stale ones it never had: {card}"
     );
-    assert_eq!(bar_ci(&sandbox).0["text"], "?");
+    assert_eq!(bar_ci(&sandbox).0["text"], "unknown");
 }
 
 #[test]
@@ -812,7 +838,11 @@ fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
     assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
     assert_eq!(shop["jobs"][0]["id"], 70, "{shop}");
     let (_, card) = bar_ci(&sandbox);
-    assert_eq!(card["rows"][0]["text"], "1/2 busy", "{card}");
+    assert_eq!(
+        shop_row(&card)["text"],
+        "unknown",
+        "no main is no colour: {card}"
+    );
     assert!(card["stale_since"].is_null(), "{card}");
 }
 
@@ -862,18 +892,14 @@ fn a_repo_gone_by_the_time_main_is_read_is_an_error_not_a_repo_without_main() {
 #[test]
 fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
     let sandbox = watching(2);
-    std::fs::write(
-        sandbox.path("config/factory/config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\", \"acme/cart\"]\nexpected = 2\n",
-    )
-    .unwrap();
+    sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
     let github = FakeGitHub::install(&sandbox);
     // The read at start holds on the runners while a wait on each repo's main starts.
     github.hold_runners();
     let waits: Vec<_> = ["shop", "cart"]
         .iter()
         .map(|repo| {
-            let url = format!("https://github.com/acme/{repo}/tree/main");
+            let url = format!("https://github.com/CPT-Dawn/{repo}/tree/main");
             spawn(sandbox.factory_command(&["wait", "ci", &url]))
         })
         .collect();
@@ -884,9 +910,9 @@ fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
             .any(|call| call.iter().any(|arg| arg.starts_with(path)))
     };
     assert!(
-        poll_until(|| asked("repos/acme/shop/actions/runners")
-            && asked("repos/acme/shop/branches/main")
-            && asked("repos/acme/cart/branches/main")),
+        poll_until(|| asked("repos/CPT-Dawn/cart/actions/runners")
+            && asked("repos/CPT-Dawn/shop/branches/main")
+            && asked("repos/CPT-Dawn/cart/branches/main")),
         "the waits never started during the read: {:?}",
         sandbox.calls("gh")
     );
@@ -915,6 +941,107 @@ fn checkout(sandbox: &Sandbox, dir: &std::path::Path, branch: &str, origin: &str
     sandbox.git(dir, &["remote", "add", "origin", origin]);
 }
 
+/// The names of the repos `factory status --json` shows CI for.
+fn watched(sandbox: &Sandbox) -> Vec<String> {
+    status(sandbox)["ci"]["repos"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no CI repos: {}", status(sandbox)))
+        .iter()
+        .map(|repo| repo["repo"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_kode_repo_with_a_cpt_dawn_remote_is_watched_with_no_config() {
+    let sandbox = Sandbox::new();
+    sandbox.kode_repo("shop", "git@github.com:CPT-Dawn/shop.git");
+    sandbox.kode_repo("cart", "https://github.com/cpt-dawn/cart");
+    sandbox.kode_repo("fork", "https://github.com/someone/fork.git");
+    sandbox.kode_repo("mirror", "https://gitlab.com/CPT-Dawn/mirror.git");
+    // A fork checked out from the owner's fork: any remote of the owner's counts.
+    let patch = sandbox.kode_repo("patch", "https://github.com/someone/patch.git");
+    sandbox.git(
+        &patch,
+        &[
+            "remote",
+            "add",
+            "upstream",
+            "https://github.com/CPT-Dawn/patch",
+        ],
+    );
+    std::fs::create_dir_all(sandbox.path("home/Kode/notes")).unwrap();
+    FakeGitHub::install(&sandbox);
+
+    assert_eq!(
+        watched(&sandbox),
+        ["cpt-dawn/cart", "CPT-Dawn/patch", "CPT-Dawn/shop"]
+    );
+    assert!(
+        poll_until(|| !status(&sandbox)["ci"]["repos"][2]["seen"].is_null()),
+        "CPT-Dawn/shop never read"
+    );
+}
+
+#[test]
+fn a_repo_named_in_ci_repos_is_left_unwatched() {
+    let sandbox = watching(2);
+    sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
+    let config = sandbox.path("config/factory/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}repos = [\"cpt-dawn/SHOP\"]\n")).unwrap();
+    FakeGitHub::install(&sandbox);
+
+    assert_eq!(watched(&sandbox), ["CPT-Dawn/cart"]);
+    assert!(
+        poll_until(|| !status(&sandbox)["ci"]["repos"][0]["seen"].is_null()),
+        "CPT-Dawn/cart never read"
+    );
+    let shop_reads = sandbox
+        .calls("gh")
+        .into_iter()
+        .filter(|call| call.iter().any(|arg| arg.contains("CPT-Dawn/shop")))
+        .count();
+    assert_eq!(shop_reads, 0);
+}
+
+#[test]
+fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
+    let sandbox = watching(2);
+    let _github = FakeGitHub::install(&sandbox);
+    let herdr = FakeHerdr::start(&sandbox);
+    lead_in(&herdr, 1, "notes", &sandbox.path("work/notes"));
+    shop(&sandbox);
+
+    sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
+    // The watcher looks at ~/Kode again each time it looks for live work: every minute, and
+    // on each change to the leads, as here.
+    herdr.status("w1:p1", "idle");
+
+    assert!(
+        poll_until(|| watched(&sandbox) == ["CPT-Dawn/cart", "CPT-Dawn/shop"]),
+        "cart never watched: {:?}",
+        watched(&sandbox)
+    );
+    // Read once at the next read, as every repo is at start.
+    move_clock(&sandbox, 61);
+    assert!(
+        poll_until(|| !status(&sandbox)["ci"]["repos"][0]["seen"].is_null()),
+        "cart never read: {}",
+        status(&sandbox)["ci"]
+    );
+
+    // The config is read again with ~/Kode: a repo named in [ci] repos leaves the watch.
+    let config = sandbox.path("config/factory/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}repos = [\"CPT-Dawn/shop\"]\n")).unwrap();
+    herdr.status("w1:p1", "working");
+    assert!(
+        poll_until(|| watched(&sandbox) == ["CPT-Dawn/cart"]),
+        "shop still watched: {:?}",
+        watched(&sandbox)
+    );
+}
+
 /// A herdr with the lead `lead-<slug>` in workspace `w<n>`, at work in `cwd`.
 fn lead_in(herdr: &FakeHerdr, n: u32, slug: &str, cwd: &std::path::Path) {
     let pane = format!("w{n}:p1");
@@ -934,7 +1061,7 @@ fn a_live_lead_on_a_factory_branch_of_the_repo_wakes_the_watcher_with_no_wait() 
         &sandbox,
         &shop,
         "factory/s1",
-        "git@github.com:acme/shop.git",
+        "git@github.com:CPT-Dawn/shop.git",
     );
     let herdr = FakeHerdr::start(&sandbox);
     lead_in(&herdr, 1, "s1", &shop);
@@ -956,14 +1083,14 @@ fn a_lead_on_another_repo_or_off_the_factory_branches_wakes_no_read_past_the_one
         &sandbox,
         &blog,
         "factory/b1",
-        "git@github.com:acme/blog.git",
+        "git@github.com:CPT-Dawn/blog.git",
     );
     let by_hand = sandbox.path("work/shop");
     checkout(
         &sandbox,
         &by_hand,
         "main",
-        "https://github.com/acme/shop.git",
+        "https://github.com/CPT-Dawn/shop.git",
     );
     let herdr = FakeHerdr::start(&sandbox);
     lead_in(&herdr, 1, "blog", &blog);
@@ -980,7 +1107,7 @@ fn a_lead_on_another_repo_or_off_the_factory_branches_wakes_no_read_past_the_one
 }
 
 #[test]
-fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_bar() {
+fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_cockpit() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
     github.main_checks(&[
@@ -1009,13 +1136,12 @@ fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_
     let (chip, card) = bar_ci(&sandbox);
     assert_eq!(
         (&chip["text"], &chip["tone"]),
-        (&json!("main ✗"), &json!("critical")),
+        (&json!("1 red"), &json!("critical")),
         "{chip}"
     );
-    assert!(
-        card["rows"].as_array().is_some_and(|rows| rows
-            .iter()
-            .any(|row| row["label"] == "shop main" && row["text"] == "red 42fdcd8")),
+    assert_eq!(
+        shop_row(&card),
+        json!({"kind": "text", "label": "CPT-Dawn/shop", "text": "red", "tone": "critical"}),
         "{card}"
     );
 
@@ -1028,7 +1154,7 @@ fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_
     );
 }
 
-/// What `factory status --json` shows of acme/shop's main once the watcher, woken by a wait on
+/// What `factory status --json` shows of CPT-Dawn/shop's main once the watcher, woken by a wait on
 /// main, has read it for the first time.
 fn main_read_by_a_wait(sandbox: &Sandbox, wait_exit: i32) -> Value {
     idle(sandbox);
@@ -1054,12 +1180,11 @@ fn a_green_main_with_a_workflow_run_still_queued_shows_pending() {
         "{line:?}"
     );
     let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "busy", "{chip}");
-    assert!(
-        card["rows"].as_array().is_some_and(|rows| rows
-            .iter()
-            .any(|row| row["label"] == "shop main" && row["text"] == "pending 42fdcd8")),
-        "{card}"
+    assert_eq!(chip["text"], "unknown", "{chip}");
+    assert_eq!(
+        (&shop_row(&card)["text"], &shop_row(&card)["tone"]),
+        (&json!("unknown"), &json!("busy")),
+        "a main still checked is no green yet: {card}"
     );
 }
 
@@ -1077,13 +1202,6 @@ fn a_green_pull_request_head_with_a_workflow_run_still_queued_shows_pending() {
     let shop = shop(&sandbox);
 
     assert_eq!(shop["pulls"][0]["state"], "pending", "{shop}");
-    let (_, card) = bar_ci(&sandbox);
-    assert!(
-        card["rows"].as_array().is_some_and(|rows| rows
-            .iter()
-            .any(|row| row["label"] == "shop#12" && row["text"] == "pending")),
-        "{card}"
-    );
 }
 
 #[test]
@@ -1102,7 +1220,7 @@ fn a_pull_request_workflow_finishing_and_failing_between_the_reads_is_not_shown_
         &sandbox,
         &shop,
         "factory/s1",
-        "git@github.com:acme/shop.git",
+        "git@github.com:CPT-Dawn/shop.git",
     );
     let herdr = FakeHerdr::start(&sandbox);
     lead_in(&herdr, 1, "s1", &shop);
@@ -1186,7 +1304,7 @@ fn the_watcher_keeps_reading_while_mains_head_has_an_unfinished_workflow_run() {
 }
 
 /// The fixture is the database an earlier build made, at schema 6: only its table of main heads,
-/// without the column for a head's unfinished workflow runs, holding acme/shop's failing head
+/// without the column for a head's unfinished workflow runs, holding CPT-Dawn/shop's failing head
 /// abc1234def.
 #[test]
 fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
@@ -1212,9 +1330,122 @@ fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
 }
 
 #[test]
+fn with_self_hosted_runners_watched_and_no_ci_slice_a_job_still_books_and_the_slice_shows_missing()
+{
+    // Two runners of the owner's are watched, online, but the machine config names no CI slice.
+    let sandbox = watching(2);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
+    let mobile = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[mobile]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+
+    // The kvm job books its class's need though no slice bounds it: its memory is taken all
+    // the same.
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
+    // `factory status` and the cockpit's Systems say what is missing.
+    let out = sandbox.factory(&["status"]);
+    assert!(
+        out.stdout_lines()
+            .contains(&"ci: no ciSlice in the machine config: self-hosted jobs unguarded"),
+        "{out:?}"
+    );
+    let feed = crate::cockpit::feed(&sandbox);
+    let pc = crate::cockpit::row(&feed, "systems", "pc runners");
+    assert_eq!(
+        (pc["text"].as_str(), pc["tone"].as_str()),
+        (Some("unknown"), Some("warn")),
+        "{feed}"
+    );
+}
+
+#[test]
+fn with_no_self_hosted_runner_watched_and_no_ci_slice_nothing_is_booked_or_missing() {
+    // No runner of the owner's is expected, and the one job runs on GitHub's runners.
+    let sandbox = watching(0);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let lint = Job {
+        id: 71,
+        name: "lint",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["ubuntu-latest"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[lint]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 0, "{queued}");
+    let out = sandbox.factory(&["status"]);
+    assert!(!out.stdout.contains("ciSlice"), "{out:?}");
+    let feed = crate::cockpit::feed(&sandbox);
+    assert!(
+        crate::cockpit::row(&feed, "systems", "pc runners").is_null(),
+        "{feed}"
+    );
+}
+
+#[test]
+fn with_a_self_hosted_job_seen_and_no_ci_slice_the_job_books_though_no_runner_is_expected() {
+    let sandbox = watching(0);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let mobile = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[mobile]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
+    let out = sandbox.factory(&["status"]);
+    assert!(
+        out.stdout_lines()
+            .contains(&"ci: no ciSlice in the machine config: self-hosted jobs unguarded"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
     // The CI slice may grow by 20 GB, as on 2026-12-04 when idle CI held it all.
-    let sandbox = watching_kvm(0);
+    let sandbox = watching(2);
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
@@ -1236,8 +1467,15 @@ fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
         labels: &["self-hosted", "small"],
         ..mobile
     };
+    // A job on GitHub's own runners books nothing.
+    let hosted = Job {
+        id: 73,
+        name: "lint",
+        labels: &["ubuntu-24.04", "ubuntu-latest"],
+        ..mobile
+    };
     github.workflow_runs("queued", &[7]);
-    github.jobs(7, &[mobile, check]);
+    github.jobs(7, &[mobile, check, hosted]);
 
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     shop(&sandbox);
@@ -1274,4 +1512,41 @@ fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
     let idle = room(&sandbox);
     assert_eq!(idle["ci_headroom_mb"], 0, "{idle}");
     assert_eq!(idle["free_mb"], idle["available_mb"], "{idle}");
+}
+
+#[test]
+fn the_ci_booking_stays_unknown_while_a_watched_repo_has_never_answered() {
+    let sandbox = watching(2);
+    // The fake GitHub has no route for this repo: it never answers.
+    sandbox.kode_repo("cart", "https://github.com/cpt-dawn/cart.git");
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let check = Job {
+        id: 72,
+        name: "check",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "small"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[check]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    let mut repos = Value::Null;
+    assert!(
+        poll_until(|| {
+            repos = status(&sandbox)["ci"]["repos"].clone();
+            !repos[0]["error"].is_null()
+                && repos[1]["jobs"].as_array().is_some_and(|j| !j.is_empty())
+        }),
+        "cart failed and shop's job was read: {repos}"
+    );
+    assert!(repos[0]["seen"].is_null(), "{repos}");
+    let unknown = room(&sandbox);
+    assert_eq!(unknown["ci_headroom_mb"], 20 * 1024, "{unknown}");
 }

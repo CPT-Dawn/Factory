@@ -19,6 +19,8 @@ pub enum WaitOn {
     Lease(i64),
     /// The Claude plan's window, until a lead may dispatch again.
     Claude,
+    /// Room for a lead of a repo, by the repo's name (#225).
+    Room(String),
 }
 
 impl fmt::Display for WaitOn {
@@ -29,6 +31,7 @@ impl fmt::Display for WaitOn {
             WaitOn::Review(label) => write!(f, "review {label}"),
             WaitOn::Lease(id) => write!(f, "lease {id}"),
             WaitOn::Claude => f.write_str("claude quota"),
+            WaitOn::Room(repo) => write!(f, "room for a lead of {repo}"),
         }
     }
 }
@@ -42,6 +45,7 @@ impl WaitOn {
             WaitOn::Review(label) => ("review", label.clone()),
             WaitOn::Lease(id) => ("lease", id.to_string()),
             WaitOn::Claude => ("claude", "quota".to_owned()),
+            WaitOn::Room(repo) => ("room", repo.clone()),
         }
     }
 
@@ -53,6 +57,7 @@ impl WaitOn {
             "review" => Some(WaitOn::Review(target.to_owned())),
             "lease" => target.parse().ok().map(WaitOn::Lease),
             "claude" => Some(WaitOn::Claude),
+            "room" => Some(WaitOn::Room(target.to_owned())),
             _ => None,
         }
     }

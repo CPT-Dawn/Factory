@@ -1,0 +1,1778 @@
+{
+  "window": {
+    "from": 1794767400,
+    "to": 1795372200
+  },
+  "now": {
+    "r1Clean": {
+      "v": 0.3333333333333333,
+      "n": 6
+    },
+    "findings": {
+      "v": 1.96,
+      "n": 25
+    },
+    "capHits": {
+      "v": 0.43478260869565216,
+      "n": 23
+    },
+    "promptPerRequest": {
+      "v": 11568.763657497095,
+      "n": 5162
+    },
+    "cacheRead": {
+      "v": 0.9301124294973382,
+      "n": 21
+    },
+    "toolFail": {
+      "v": 0.008379888268156424,
+      "n": 2864
+    },
+    "redRuns": {
+      "v": 0.3333333333333333,
+      "n": 12
+    },
+    "interrupts": {
+      "v": 4.666666666666667,
+      "n": 3
+    },
+    "prompts": {
+      "v": 21.333333333333332,
+      "n": 3
+    },
+    "reviewMin": {
+      "v": 9.716666666666667,
+      "n": 25
+    },
+    "codexTokens": {
+      "v": 3307839,
+      "n": 3
+    },
+    "agyTokens": {
+      "v": 2967824,
+      "n": 6
+    },
+    "codexFail": {
+      "v": 0.006472491909385114,
+      "n": 618
+    },
+    "standins": {
+      "v": 0.16666666666666666,
+      "n": 12
+    },
+    "reviewErr": {
+      "v": 0.06451612903225806,
+      "n": 31
+    },
+    "reviewRefused": {
+      "v": 0.08823529411764706,
+      "n": 34
+    },
+    "leadStartFail": {
+      "v": 0,
+      "n": 12
+    },
+    "leadDone": {
+      "v": 0.4444444444444444,
+      "n": 9
+    },
+    "parked": {
+      "v": 0.4444444444444444,
+      "n": 9
+    },
+    "compactions": {
+      "v": 11,
+      "n": 12
+    },
+    "tokens:attended": {
+      "v": 4922146,
+      "n": 3
+    },
+    "requests:attended": {
+      "v": 265,
+      "n": 3
+    },
+    "weightedTokens:attended": {
+      "v": 904891.2,
+      "n": 3
+    },
+    "tokens:lead": {
+      "v": 3890694,
+      "n": 7
+    },
+    "requests:lead": {
+      "v": 233,
+      "n": 7
+    },
+    "weightedTokens:lead": {
+      "v": 727635.15,
+      "n": 7
+    },
+    "tokens:headless": {
+      "v": 1524267,
+      "n": 2
+    },
+    "requests:headless": {
+      "v": 208.5,
+      "n": 2
+    },
+    "weightedTokens:headless": {
+      "v": 411389.5,
+      "n": 2
+    },
+    "rework": {
+      "v": 1,
+      "n": 7
+    },
+    "reverts": {
+      "v": 4,
+      "n": 36
+    },
+    "ciPass": {
+      "v": 0.8,
+      "n": 10
+    },
+    "ciFirstFail": {
+      "v": 0.2222222222222222,
+      "n": 9
+    },
+    "prMerged": {
+      "v": 0.3333333333333333,
+      "n": 6
+    },
+    "labGaveUp": {
+      "v": 0.4666666666666667,
+      "n": 15
+    },
+    "labPhoneWait": {
+      "v": 637,
+      "n": 1
+    },
+    "labIdleHeld": {
+      "v": 0.3186111111111111,
+      "n": 8
+    },
+    "labReclaims": {
+      "v": 1,
+      "n": 12
+    },
+    "labNotReady": {
+      "v": 220.60472222222222,
+      "n": 3
+    }
+  },
+  "before": {
+    "r1Clean": {
+      "v": 0.26666666666666666,
+      "n": 15
+    },
+    "findings": {
+      "v": 2.3833333333333333,
+      "n": 60
+    },
+    "capHits": {
+      "v": 0.46808510638297873,
+      "n": 47
+    },
+    "promptPerRequest": {
+      "v": 16223.867484662576,
+      "n": 6520
+    },
+    "cacheRead": {
+      "v": 0.9178342545694248,
+      "n": 37
+    },
+    "toolFail": {
+      "v": 0.00603264726756565,
+      "n": 5636
+    },
+    "redRuns": {
+      "v": 1,
+      "n": 17
+    },
+    "interrupts": {
+      "v": 2,
+      "n": 2
+    },
+    "prompts": {
+      "v": 17,
+      "n": 2
+    },
+    "reviewMin": {
+      "v": 14.6,
+      "n": 59
+    },
+    "codexTokens": {
+      "v": 3525420.5,
+      "n": 2
+    },
+    "agyTokens": {
+      "v": 2792360,
+      "n": 4
+    },
+    "codexFail": {
+      "v": 0.0037593984962406013,
+      "n": 532
+    },
+    "standins": {
+      "v": 0.4,
+      "n": 10
+    },
+    "reviewErr": {
+      "v": 0.03125,
+      "n": 64
+    },
+    "reviewRefused": {
+      "v": 0.08571428571428572,
+      "n": 70
+    },
+    "leadStartFail": {
+      "v": 0,
+      "n": 10
+    },
+    "leadDone": {
+      "v": 0.25,
+      "n": 8
+    },
+    "parked": {
+      "v": 0.5,
+      "n": 8
+    },
+    "compactions": {
+      "v": 22,
+      "n": 17
+    },
+    "tokens:attended": {
+      "v": 3538299.5,
+      "n": 2
+    },
+    "requests:attended": {
+      "v": 335.5,
+      "n": 2
+    },
+    "weightedTokens:attended": {
+      "v": 820941.4,
+      "n": 2
+    },
+    "tokens:lead": {
+      "v": 3956718,
+      "n": 10
+    },
+    "requests:lead": {
+      "v": 128.5,
+      "n": 10
+    },
+    "weightedTokens:lead": {
+      "v": 603733.6000000001,
+      "n": 10
+    },
+    "tokens:headless": {
+      "v": 2592391,
+      "n": 5
+    },
+    "requests:headless": {
+      "v": 11,
+      "n": 5
+    },
+    "weightedTokens:headless": {
+      "v": 612796.85,
+      "n": 5
+    },
+    "rework": {
+      "v": 0.8,
+      "n": 5
+    },
+    "reverts": {
+      "v": 10,
+      "n": 28
+    },
+    "ciPass": {
+      "v": 0.6666666666666666,
+      "n": 12
+    },
+    "ciFirstFail": {
+      "v": 0.2857142857142857,
+      "n": 7
+    },
+    "prMerged": {
+      "v": 0.25,
+      "n": 4
+    },
+    "labGaveUp": {
+      "v": 0.3125,
+      "n": 16
+    },
+    "labPhoneWait": {
+      "v": 232.5,
+      "n": 2
+    },
+    "labIdleHeld": {
+      "v": 0,
+      "n": 4
+    },
+    "labReclaims": {
+      "v": 0,
+      "n": 10
+    },
+    "labNotReady": {
+      "v": 126.32194444444444,
+      "n": 2
+    }
+  },
+  "models": {
+    "rows": [
+      {
+        "role": "attended",
+        "model": "claude-opus-4-5",
+        "effort": "low",
+        "sessions": 1,
+        "tokens": {
+          "v": 4922146,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "attended",
+        "model": "claude-sonnet-4-5",
+        "effort": "?",
+        "sessions": 2,
+        "tokens": {
+          "v": 3009224,
+          "n": 2
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "Explore",
+        "model": "claude-sonnet-4-5",
+        "effort": "?",
+        "sessions": 1,
+        "tokens": {
+          "v": 298235,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "general-purpose",
+        "model": "claude-opus-4-5",
+        "effort": "medium",
+        "sessions": 1,
+        "tokens": {
+          "v": 2531184,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "headless",
+        "model": "",
+        "effort": "medium",
+        "sessions": 1,
+        "tokens": {
+          "v": 1473968,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "headless",
+        "model": "claude-haiku-4-5",
+        "effort": "low",
+        "sessions": 1,
+        "tokens": {
+          "v": 1574566,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "implementer",
+        "model": "claude-haiku-4-5",
+        "effort": "high",
+        "sessions": 1,
+        "tokens": {
+          "v": 217132,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "lead",
+        "model": "",
+        "effort": "?",
+        "sessions": 1,
+        "tokens": {
+          "v": 3890694,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "lead",
+        "model": "",
+        "effort": "low",
+        "sessions": 2,
+        "tokens": {
+          "v": 3387149.5,
+          "n": 2
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "lead",
+        "model": "",
+        "effort": "medium",
+        "sessions": 1,
+        "tokens": {
+          "v": 4921602,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "lead",
+        "model": "?",
+        "effort": "high",
+        "sessions": 1,
+        "tokens": {
+          "v": 3729576,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "lead",
+        "model": "claude-sonnet-4-5",
+        "effort": "high",
+        "sessions": 1,
+        "tokens": {
+          "v": 4060682,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "lead",
+        "model": "claude-sonnet-4-5",
+        "effort": "low",
+        "sessions": 1,
+        "tokens": {
+          "v": 3015968,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "merger",
+        "model": "",
+        "effort": "high",
+        "sessions": 1,
+        "tokens": {
+          "v": 2052014,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "merger",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "sessions": 1,
+        "tokens": {
+          "v": 3452624,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "subagent",
+        "model": "?",
+        "effort": "?",
+        "sessions": 2,
+        "tokens": {
+          "v": 2182522,
+          "n": 2
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "subagent",
+        "model": "claude-haiku-4-5",
+        "effort": "medium",
+        "sessions": 1,
+        "tokens": {
+          "v": 2522968,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      },
+      {
+        "role": "subagent",
+        "model": "claude-sonnet-4-5",
+        "effort": "?",
+        "sessions": 1,
+        "tokens": {
+          "v": 4704353,
+          "n": 1
+        },
+        "tickets": 0,
+        "tokensPerTicket": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r1Clean": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        }
+      }
+    ],
+    "escalations": [
+      {
+        "from": "sonnet-high",
+        "to": "opus-high",
+        "n": 2,
+        "tickets": 4,
+        "rate": 0.5
+      },
+      {
+        "from": "sonnet-high",
+        "to": "?-high",
+        "n": 2,
+        "tickets": 4,
+        "rate": 0.5
+      },
+      {
+        "from": "unlabelled",
+        "to": "opus-high",
+        "n": 2,
+        "tickets": 0,
+        "rate": null
+      },
+      {
+        "from": "unlabelled",
+        "to": "?",
+        "n": 2,
+        "tickets": 0,
+        "rate": null
+      }
+    ]
+  },
+  "reviewers": {
+    "rows": [
+      {
+        "tier": "?",
+        "pool": "agy-gemini",
+        "model": "gemini-3-pro",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "?",
+        "pool": "claude",
+        "model": "?",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": 361512,
+          "n": 1
+        },
+        "blocking": {
+          "v": 3,
+          "n": 1
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "?",
+        "pool": "codex",
+        "model": "claude-opus-4-5",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": 1809203,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "?",
+        "pool": "codex",
+        "model": "gemini-3-pro",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": 1,
+          "n": 1
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "?",
+        "pool": "codex",
+        "model": "gpt-5.2-codex",
+        "effort": "?",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "hard",
+        "pool": "agy-gemini",
+        "model": "?",
+        "effort": "?",
+        "reviews": 1,
+        "tokens": {
+          "v": 129925,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "hard",
+        "pool": "agy-gemini",
+        "model": "claude-opus-4-5",
+        "effort": "?",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "hard",
+        "pool": "agy-gemini",
+        "model": "gemini-3-pro",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": 344427,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "hard",
+        "pool": "claude",
+        "model": "?",
+        "effort": "high",
+        "reviews": 2,
+        "tokens": {
+          "v": 591283,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0.5,
+          "n": 2
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 2
+        }
+      },
+      {
+        "tier": "hard",
+        "pool": "claude",
+        "model": "claude-opus-4-5",
+        "effort": "?",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "agy-gemini",
+        "model": "?",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": 507305,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "agy-gemini",
+        "model": "claude-opus-4-5",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": 0,
+          "n": 1
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "agy-gemini",
+        "model": "gemini-3-pro",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": 1,
+          "n": 1
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "agy-gemini",
+        "model": "gpt-5.2-codex",
+        "effort": "high",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": 0,
+          "n": 1
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "agy-gemini",
+        "model": "gpt-5.2-codex",
+        "effort": "medium",
+        "reviews": 3,
+        "tokens": {
+          "v": 463276,
+          "n": 2
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0.5,
+          "n": 2
+        },
+        "ciFailAfterClean": {
+          "v": 0,
+          "n": 1
+        },
+        "fixWithin7d": {
+          "v": 1,
+          "n": 1
+        },
+        "escalations": {
+          "v": 0,
+          "n": 3
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "claude",
+        "model": "?",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "codex",
+        "model": "?",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": 2,
+          "n": 1
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "codex",
+        "model": "claude-opus-4-5",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": 3,
+          "n": 1
+        },
+        "r2Clean": {
+          "v": null,
+          "n": 0
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "codex",
+        "model": "gemini-3-pro",
+        "effort": "high",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "codex",
+        "model": "gpt-5.2-codex",
+        "effort": "high",
+        "reviews": 1,
+        "tokens": {
+          "v": 328410,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "trivial",
+        "pool": "agy-gemini",
+        "model": "?",
+        "effort": "medium",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "trivial",
+        "pool": "agy-gemini",
+        "model": "claude-opus-4-5",
+        "effort": "high",
+        "reviews": 1,
+        "tokens": {
+          "v": 52785,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "trivial",
+        "pool": "agy-gemini",
+        "model": "gemini-3-pro",
+        "effort": "high",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "trivial",
+        "pool": "agy-gemini",
+        "model": "gpt-5.2-codex",
+        "effort": "high",
+        "reviews": 1,
+        "tokens": {
+          "v": 122958,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": 0,
+          "n": 1
+        },
+        "fixWithin7d": {
+          "v": 1,
+          "n": 1
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "trivial",
+        "pool": "claude",
+        "model": "gpt-5.2-codex",
+        "effort": "?",
+        "reviews": 1,
+        "tokens": {
+          "v": 743463,
+          "n": 1
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      },
+      {
+        "tier": "trivial",
+        "pool": "codex",
+        "model": "gemini-3-pro",
+        "effort": "?",
+        "reviews": 1,
+        "tokens": {
+          "v": null,
+          "n": 0
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 1,
+          "n": 1
+        },
+        "ciFailAfterClean": {
+          "v": 0,
+          "n": 1
+        },
+        "fixWithin7d": {
+          "v": 1,
+          "n": 1
+        },
+        "escalations": {
+          "v": 0,
+          "n": 1
+        }
+      }
+    ],
+    "tiers": [
+      {
+        "tier": "?",
+        "pool": "all",
+        "model": "all",
+        "effort": "all",
+        "reviews": 5,
+        "tokens": {
+          "v": 1085357.5,
+          "n": 2
+        },
+        "blocking": {
+          "v": 3,
+          "n": 1
+        },
+        "r2Clean": {
+          "v": 0.75,
+          "n": 4
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": 1,
+          "n": 1
+        },
+        "escalations": {
+          "v": 0,
+          "n": 5
+        }
+      },
+      {
+        "tier": "hard",
+        "pool": "all",
+        "model": "all",
+        "effort": "all",
+        "reviews": 6,
+        "tokens": {
+          "v": 344427,
+          "n": 3
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0.5,
+          "n": 6
+        },
+        "ciFailAfterClean": {
+          "v": null,
+          "n": 0
+        },
+        "fixWithin7d": {
+          "v": null,
+          "n": 0
+        },
+        "escalations": {
+          "v": 0,
+          "n": 6
+        }
+      },
+      {
+        "tier": "standard",
+        "pool": "all",
+        "model": "all",
+        "effort": "all",
+        "reviews": 12,
+        "tokens": {
+          "v": 446860,
+          "n": 4
+        },
+        "blocking": {
+          "v": 1.5,
+          "n": 4
+        },
+        "r2Clean": {
+          "v": 0.7142857142857143,
+          "n": 7
+        },
+        "ciFailAfterClean": {
+          "v": 0,
+          "n": 2
+        },
+        "fixWithin7d": {
+          "v": 1,
+          "n": 1
+        },
+        "escalations": {
+          "v": 0,
+          "n": 12
+        }
+      },
+      {
+        "tier": "trivial",
+        "pool": "all",
+        "model": "all",
+        "effort": "all",
+        "reviews": 6,
+        "tokens": {
+          "v": 122958,
+          "n": 3
+        },
+        "blocking": {
+          "v": null,
+          "n": 0
+        },
+        "r2Clean": {
+          "v": 0.3333333333333333,
+          "n": 6
+        },
+        "ciFailAfterClean": {
+          "v": 0,
+          "n": 2
+        },
+        "fixWithin7d": {
+          "v": 1,
+          "n": 2
+        },
+        "escalations": {
+          "v": 0,
+          "n": 6
+        }
+      }
+    ]
+  }
+}

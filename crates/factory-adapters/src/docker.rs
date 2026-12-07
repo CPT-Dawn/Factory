@@ -20,6 +20,11 @@ pub trait Containers {
     /// Sets the restart policy of every container of the Supabase stack `project_id` to `no`,
     /// so a reboot or a docker restart doesn't start it again; whether docker did.
     fn no_restart(&self, project_id: &str) -> bool;
+    /// The full ids of the running containers of the Supabase stack `project_id`; none when
+    /// docker can't say.
+    fn running_ids(&self, project_id: &str) -> Vec<String>;
+    /// Whether the docker daemon answers.
+    fn answers(&self) -> bool;
 }
 
 /// The `docker` on PATH.
@@ -56,6 +61,26 @@ impl Containers for Docker {
         args.extend(ids);
         docker(&args).is_some()
     }
+
+    fn running_ids(&self, project_id: &str) -> Vec<String> {
+        let label = format!("label={SUPABASE_PROJECT_LABEL}={project_id}");
+        docker(&["ps", "-q", "--no-trunc", "--filter", &label])
+            .map(|listed| listed.split_whitespace().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    fn answers(&self) -> bool {
+        docker(&["version", "--format", "{{.Server.Version}}"]).is_some()
+    }
+}
+
+/// Where a container's cgroup is, relative to the cgroup root, for each way docker places it:
+/// under systemd's `system.slice` (the systemd cgroup driver), or under `docker` (cgroupfs).
+pub fn container_cgroups(id: &str) -> [String; 2] {
+    [
+        format!("system.slice/docker-{id}.scope"),
+        format!("docker/{id}"),
+    ]
 }
 
 /// Containers that run while their name is in the set; each stack `no_restart` was asked of
@@ -73,6 +98,19 @@ impl Containers for FakeContainers {
 
     fn no_restart(&self, project_id: &str) -> bool {
         self.no_restart.borrow_mut().push(project_id.to_owned());
+        true
+    }
+
+    fn running_ids(&self, project_id: &str) -> Vec<String> {
+        let suffix = format!("_{project_id}");
+        self.running
+            .iter()
+            .filter(|name| name.starts_with("supabase_") && name.ends_with(&suffix))
+            .cloned()
+            .collect()
+    }
+
+    fn answers(&self) -> bool {
         true
     }
 }

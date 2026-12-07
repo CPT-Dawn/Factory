@@ -6,19 +6,20 @@
 //! chains leave out tries the configured backends in their order, on their own model and
 //! effort. Without backends, the pools and chains are review.sh's:
 //!
-//! - pools `agy-gemini` (with a 20% reserve) and `agy-claude` (agy's two usage groups: every
-//!   Gemini model, Argon too, draws on the first), `codex` and `claude`, each with 2 slots;
-//! - hard: Codex high, Gemini 4 Neon high, agy's Opus high, Claude Opus high;
-//! - spec (reviews labelled `spec-*`): Gemini 4 Neon high, agy's Opus high, Codex high, Claude
-//!   Opus high;
-//! - standard: Codex medium, Neon medium, agy's Opus high, agy's Sonnet high, Claude Sonnet
-//!   high;
+//! - pools `agy-gemini` (with a 20% reserve; every Gemini model, Argon too, draws on agy's one
+//!   Gemini group), `codex` and `claude`, each with 2 slots;
+//! - every tier walks agy's Gemini, then Codex, then local Claude, at the tier's effort
+//!   (spec #215, ADR 0007);
+//! - hard, and spec (reviews labelled `spec-*`): Gemini 4 Neon high, Codex high, Claude Opus high;
+//! - standard: Neon medium, Codex medium, Claude Sonnet medium;
 //! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, else
 //!   the first Gemini family it lists, at high, else medium, else low), Neon low, Codex low, Claude Sonnet
-//!   medium.
+//!   low.
 //!
 //! A review checks the models the config names for agy against `agy models` when it loads the
-//! config, and refuses one agy doesn't list before any review runs (#174).
+//! config, and refuses one agy doesn't list before any review runs (#174). agy runs Gemini only
+//! (ADR 0007): a config that names a Claude or GPT model for agy, or the old `agy-claude` pool,
+//! is refused, listed or not.
 //!
 //! Argon is in no default chain's fixed steps (trivial's light model is whatever agy lists), but
 //! a chain may name it (`agy-gemini:gemini-4-argon-high:high`).
@@ -32,8 +33,11 @@
 //! a slot frees.
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
-//! and which repos' runner fleets, jobs and open `factory/*` pull requests the daemon watches
-//! for the status screen and the bar; its `[monitor]` table the context steward's thresholds.
+//! and which repos the daemon leaves out of the CI it watches for the status screen and the cockpit:
+//! it watches the runner fleets, jobs and open `factory/*` pull requests of every git checkout
+//! directly in `~/Kode` with a remote on a `CPT-Dawn` repo on github.com, looked for again (with
+//! this table) every minute and on each change to the leads, so a repo cloned meanwhile is
+//! watched without a restart; its `[monitor]` table the context steward's thresholds.
 //! Its `[codex]` table sets `hold_at_percent` (default 90), the share of Codex's 5-hour or weekly
 //! window from which reviews hold off Codex (with what the review will spend of it counted), and `timeout_seconds` (default 20, at most 20), how
 //! long its `app-server` may take to give the windows. Its `[agy]` table sets `hold_at_percent`
@@ -45,11 +49,10 @@
 //! ```toml
 //! [ci]
 //! poll = "30s"             # a duration: 90s, 9m, 2h
-//! repos = ["owner/name"]   # on github.com; read once at start, then every 60s while something needs watching
-//! expected = 7             # self-hosted runners the owner runs across those repos
-//! kvm_floor_mb = 9728      # host MB a kvm runner needs free to take a job (default 9728; 0 keeps
-//!                          # none): while a job asking for the `kvm` label waits or runs, a lead
-//!                          # may not count on it
+//! repos = ["owner/name"]   # on github.com, left unwatched; the rest are read once when found, then
+//!                          # every 60s while something needs watching
+//! expected = 7             # self-hosted runners the owner runs across the watched repos
+//! vps_runners = ["ci-v"]   # name prefixes of the self-hosted runners on the VPS, for the cockpit
 //!
 //! [monitor]
 //! ask = 300000             # context at which an idle lead is asked to stop, then compacted
@@ -73,7 +76,7 @@
 //! model = "gemini-4-neon"  # default: the model chosen with agy's /model (the label kept
 //!                          # under "model" in ~/.gemini/antigravity-cli/settings.json),
 //!                          # else agy's default, Gemini 4 Neon; either way its quota is
-//!                          # that model's group in agy's /usage
+//!                          # agy's one Gemini group in its /usage
 //! auth = "subscription"    # agy only: its "subscription" login, or an "api-key" in
 //!                          # GEMINI_API_KEY (default: subscription)
 //! reserve = 0.2            # agy only: below this share of its group's 5-hour bucket, only
@@ -131,6 +134,24 @@
 //! close_merged = true                           # default: true
 //! settle_every = "10m"                          # how often the daemon asks origin again after
 //!                                               # a branch a lead-end left pending; default: 10m
+//! ```
+//!
+//! Its `[stats]` table says where a stats pass (`factory stats collect`, and the daemon's own
+//! hourly pass) reads commits, CI and the harness versions:
+//!
+//! ```toml
+//! [stats]
+//! repos = ["~/Kode/App"]        # default: every git repo directly under kode_dir
+//! kode_dir = "~/Kode"           # default: ~/Kode
+//! git_days = 120                # how far back commits are read; default: 120
+//! dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; default: ~/Kode/DotFiles
+//! ```
+//!
+//! Its `[prune]` table says how long the daemon's daily prune leaves working state alone:
+//!
+//! ```toml
+//! [prune]
+//! keep_days = 30   # days nothing in a folder may change before it goes; default and least: 30
 //! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -248,6 +269,64 @@ struct ConfigFile {
     codex: CodexSection,
     #[serde(default)]
     agy: AgySection,
+    #[serde(default)]
+    stats: StatsSection,
+    #[serde(default)]
+    prune: PruneSection,
+}
+
+/// `[prune]`: how long the daemon's prune leaves working state alone.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct PruneSection {
+    keep_days: Option<u32>,
+}
+
+/// How many days nothing in a folder of working state may change before the prune removes it:
+/// `[prune] keep_days`, 30 by default. It can keep things longer, never shorter: a smaller value
+/// counts as 30.
+pub fn prune_keep_days(paths: &Paths) -> Result<u32, Failure> {
+    let (_, file) = load_config(paths)?;
+    let least = factory_core::prune::KEEP_DAYS;
+    Ok(file.prune.keep_days.map_or(least, |days| days.max(least)))
+}
+
+/// `[stats]`: where a stats pass looks, factory-stats' `config.json` moved into the factory's.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct StatsSection {
+    #[serde(default)]
+    repos: Vec<String>,
+    kode_dir: Option<String>,
+    git_days: Option<u32>,
+    dotfiles: Option<String>,
+}
+
+/// Where a stats pass reads repos and the harness versions from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatsSources {
+    /// `[stats] repos`: the repos whose commits and CI a pass reads; none to read every git
+    /// repo directly under `kode_dir`.
+    pub repos: Vec<PathBuf>,
+    /// `[stats] kode_dir`, `~/Kode` by default.
+    pub kode_dir: PathBuf,
+    /// `[stats] git_days`: how far back a pass reads commits, 120 days by default.
+    pub git_days: u32,
+    /// `[stats] dotfiles`: the DotFiles checkout whose harness commits version each session,
+    /// `~/Kode/DotFiles` by default.
+    pub dotfiles: PathBuf,
+}
+
+/// The `[stats]` section, its defaults filled in.
+pub fn stats_sources(paths: &Paths) -> Result<StatsSources, Failure> {
+    let (_, file) = load_config(paths)?;
+    let stats = file.stats;
+    Ok(StatsSources {
+        repos: stats.repos.iter().map(|r| expand_home(r)).collect(),
+        kode_dir: expand_home(stats.kode_dir.as_deref().unwrap_or("~/Kode")),
+        git_days: stats.git_days.unwrap_or(120),
+        dotfiles: expand_home(stats.dotfiles.as_deref().unwrap_or("~/Kode/DotFiles")),
+    })
 }
 
 #[derive(Deserialize, Default)]
@@ -334,22 +413,14 @@ struct CiSection {
     #[serde(default)]
     repos: Vec<String>,
     expected: Option<u32>,
-    kvm_floor_mb: Option<i64>,
-}
-
-/// The host memory, in MB, the owner's kvm runners need free before they take a job
-/// (`[ci] kvm_floor_mb`): the room for a lead keeps it while a kvm job waits or runs (#166).
-/// None without the file or the key, which keeps the kvm runners' default
-/// ([`factory_core::lab::room::Room::with_kvm`]); 0 keeps none.
-pub fn kvm_floor_mb(paths: &Paths) -> Result<Option<i64>, Failure> {
-    let (path, file) = load_config(paths)?;
-    match file.ci.kvm_floor_mb {
-        Some(mb) if mb < 0 => Err(Failure::precondition(format!(
-            "{}: ci.kvm_floor_mb: {mb} is below 0; fix the config",
-            path.display()
-        ))),
-        mb => Ok(mb),
-    }
+    /// The name prefixes of the self-hosted runners on the VPS; the cockpit feed counts every
+    /// other self-hosted runner as the PC's.
+    #[serde(default)]
+    vps_runners: Vec<String>,
+    /// The kvm runners' host floor, which room no longer keeps (#226): a kvm job counts once, in
+    /// the CI booking. Still read, and ignored, so a config that names it keeps working.
+    #[serde(default, rename = "kvm_floor_mb")]
+    _kvm_floor_mb: Option<serde::de::IgnoredAny>,
 }
 
 /// The repos whose CI the daemon watches, and the runners the owner expects across them.
@@ -359,10 +430,11 @@ pub struct CiWatch {
     pub expected: u32,
 }
 
-/// The `[ci]` repos to watch; none without the file.
+/// The repos to watch: those of `~/Kode`'s checkouts ([`crate::fleet::kode_repos`]) that `[ci]
+/// repos` doesn't name, in any case.
 pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
     let (path, file) = load_config(paths)?;
-    let mut repos: Vec<String> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
     for repo in file.ci.repos {
         if !factory_core::fleet::is_repo(&repo) {
             return Err(Failure::precondition(format!(
@@ -370,10 +442,12 @@ pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
                 path.display()
             )));
         }
-        if !repos.contains(&repo) {
-            repos.push(repo);
-        }
+        excluded.push(repo);
     }
+    let repos = crate::fleet::kode_repos(&factory_adapters::git::Git, &paths.kode)
+        .into_iter()
+        .filter(|repo| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)))
+        .collect();
     Ok(CiWatch {
         repos,
         expected: file.ci.expected.unwrap_or(0),
@@ -644,6 +718,12 @@ pub fn claude_hold_at(paths: &Paths) -> Result<f64, Failure> {
 }
 
 /// The config's mark for holding a quota group of agy's: `[agy] hold_at_percent`.
+/// `[ci] vps_runners`: the name prefixes of the self-hosted runners on the VPS.
+pub fn vps_runners(paths: &Paths) -> Result<Vec<String>, Failure> {
+    let (_, file) = load_config(paths)?;
+    Ok(file.ci.vps_runners)
+}
+
 pub fn agy_hold_at(paths: &Paths) -> Result<f64, Failure> {
     let (path, file) = load_config(paths)?;
     hold_at(
@@ -772,6 +852,20 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
     } else {
         default_backends()
     };
+    for backend in &backends {
+        if backend.name == AGY_CLAUDE {
+            return Err(refuse(format!("backend {AGY_CLAUDE_GONE}")));
+        }
+        if let (Cli::Agy, Some(model)) = (backend.cli, &backend.model)
+            && !agy::gemini(model)
+        {
+            return Err(refuse(format!(
+                "backend {}: {}",
+                backend.name,
+                not_gemini(model)
+            )));
+        }
+    }
     let mut listing = agy.map(Listing::new);
     for backend in &backends {
         let (Cli::Agy, Some(model)) = (backend.cli, &backend.model) else {
@@ -806,10 +900,21 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         given
             .iter()
             .map(|step| {
+                if step.split(':').next() == Some(AGY_CLAUDE) {
+                    return Err(refuse(format!("review.chains.{tier}: {AGY_CLAUDE_GONE}")));
+                }
                 let step = parse_step(step, &backends).map_err(|why| {
                     refuse(format!("review.chains.{tier}: {why}; fix the config"))
                 })?;
                 match &step.model {
+                    Some(model)
+                        if backends[step.backend].cli == Cli::Agy && !agy::gemini(model) =>
+                    {
+                        Err(refuse(format!(
+                            "review.chains.{tier}: {}",
+                            not_gemini(model)
+                        )))
+                    }
                     Some(model)
                         if backends[step.backend].cli == Cli::Agy
                             && unlisted(&mut listing, backends[step.backend].auth, model) =>
@@ -965,7 +1070,21 @@ fn backend(entry: Entry) -> Backend {
     }
 }
 
-/// review.sh's pools: agy's two usage groups, Codex and Claude, two slots each.
+/// The pool agy's Claude and GPT models had, before agy ran Gemini only (ADR 0007). A config
+/// that still names it is refused.
+const AGY_CLAUDE: &str = "agy-claude";
+/// What a config naming [`AGY_CLAUDE`] is told.
+const AGY_CLAUDE_GONE: &str =
+    "agy-claude is gone: agy runs Gemini only (ADR 0007); use agy-gemini, codex or claude";
+
+/// What a config naming `model`, not a Gemini one, for agy is told.
+fn not_gemini(model: &str) -> String {
+    format!(
+        "{model:?} is not Gemini, and agy runs Gemini only (ADR 0007); name a gemini-* model, or run it on codex or claude"
+    )
+}
+
+/// review.sh's pools: agy's Gemini group, Codex and Claude, two slots each.
 fn default_backends() -> Vec<Backend> {
     let pool = |name: &str, cli, reserve| Backend {
         reserve,
@@ -983,7 +1102,6 @@ fn default_backends() -> Vec<Backend> {
     };
     vec![
         pool("agy-gemini", Cli::Agy, Some(DEFAULT_GEMINI_RESERVE)),
-        pool("agy-claude", Cli::Agy, None),
         pool("codex", Cli::Codex, None),
         pool("claude", Cli::Claude, None),
     ]
@@ -1002,35 +1120,26 @@ const FOLDED: (&str, &str) = ("agy-argon", "agy-gemini");
 /// still name it.
 ///
 /// A spec's own review keeps what hard was: Gemini Neon leads.
-const DEFAULT_SPEC: [&str; 4] = [
+const DEFAULT_SPEC: [&str; 3] = [
     "agy-gemini:gemini-4-neon-high:high",
-    "agy-claude:claude-opus-5-5-high:high",
     "codex:gpt-6.2-sol:high",
     "claude:opus:high",
 ];
-/// A ticket's hard review leads with Codex (spec #67, story 23): 16 agy hard reviews used 16M
-/// tokens, against 3M for 8 Codex ones.
-const DEFAULT_HARD: [&str; 4] = [
-    "codex:gpt-6.2-sol:high",
-    "agy-gemini:gemini-4-neon-high:high",
-    "agy-claude:claude-opus-5-5-high:high",
-    "claude:opus:high",
-];
-/// Standard (owner, 2026-11-23): Codex medium leads, because Neon medium and Argon high missed
-/// known hard findings in replays that Codex caught.
-const DEFAULT_STANDARD: [&str; 5] = [
-    "codex:gpt-6.2-sol:medium",
+/// Every tier walks agy's Gemini, then Codex, then local Claude, each at the tier's effort
+/// (spec #215, ADR 0007): Gemini reviews first, and each vendor through its own harness.
+const DEFAULT_HARD: [&str; 3] = DEFAULT_SPEC;
+/// Standard: as hard, at medium.
+const DEFAULT_STANDARD: [&str; 3] = [
     "agy-gemini:gemini-4-neon-medium:medium",
-    "agy-claude:claude-opus-5-5-high:high",
-    "agy-claude:claude-sonnet-5-5-high:high",
-    "claude:sonnet:high",
+    "codex:gpt-6.2-sol:medium",
+    "claude:sonnet:medium",
 ];
 /// Trivial leads with the light Gemini model agy lists ([`factory_core::agy::light`]), read
 /// from agy and put before these: `gemini-3.8-flash-high` left agy's list (#174).
 const DEFAULT_TRIVIAL: [&str; 3] = [
     "agy-gemini:gemini-4-neon-low:low",
     "codex:gpt-6.2-sol:low",
-    "claude:sonnet:medium",
+    "claude:sonnet:low",
 ];
 /// The pool the light model runs on.
 const LIGHT_POOL: &str = "agy-gemini";

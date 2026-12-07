@@ -32,10 +32,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use factory_adapters::desktop::{Desktop, NotifySend, PostError};
 use factory_adapters::git::{GitRepo, Repo};
 use factory_adapters::herdr::{
     Agent, AgentSession, Event, Events, Herdr, HerdrApi, HerdrError, PROTOCOL, PromptWait, Watch,
 };
+use factory_adapters::scope::{LeadScopes, ScopeEnd, SystemdScopes};
 use factory_core::close::Closed;
 use factory_core::duration;
 use factory_core::event;
@@ -47,7 +49,9 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::admission::Admission;
 use crate::buildinfo;
+use crate::clock;
 use crate::close::{self, Checkout};
 use crate::config;
 use crate::ledger::{Ledger, Standing};
@@ -57,6 +61,48 @@ use crate::protocol::{LeadList, LeadReport, SpawnParams, SpawnResult, WaitLeadRe
 use crate::spawn;
 use crate::store::{LeadRow, MonitorChief, PendingRow, Store, WaitRow};
 use crate::worktree_setup;
+
+/// Lets go of the scope `unit` of the lead `name`, once nothing more is read of it: its holder
+/// ends, and systemd removes it once nothing else runs in it.
+fn let_go(scopes: &impl LeadScopes, name: &str, unit: Option<&str>) {
+    let Some(unit) = unit else {
+        return;
+    };
+    if let Err(e) = scopes.release(unit) {
+        eprintln!(
+            "factory: cannot let go of the scope {unit} of {name}: {e}; remove its hold file under XDG_RUNTIME_DIR, or it stays until the session ends"
+        );
+    }
+}
+
+/// Tells the owner, on the desktop, that systemd-oomd killed the lead `name` of `repo` under
+/// sustained memory pressure, having seen it hold `peak_mb`.
+fn tell_oomd_killed(desktop: &dyn Desktop, name: &str, repo: &str, peak_mb: Option<u64>) {
+    let held = peak_mb.map_or_else(String::new, |peak| format!(" after it held {peak} MB"));
+    let body = format!(
+        "Memory pressure stayed high, so systemd-oomd killed {name} of {repo}{held}. \
+         Its lead-end in the ledger says killed=oomd."
+    );
+    if let Err(e) = desktop.post(
+        "factory",
+        "critical",
+        &format!("systemd-oomd killed {name}"),
+        &body,
+    ) {
+        let why = match e {
+            PostError::Missing => "notify-send is not installed".to_owned(),
+            PostError::Failed(why) => one_line(&why),
+        };
+        eprintln!(
+            "factory: cannot tell the owner systemd-oomd killed {name}: {why}; its lead-end in the ledger says killed=oomd"
+        );
+    }
+}
+
+/// `text` on one line: its words, each run of whitespace one space.
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 
 /// Marks the lead `name` of `repo` ended in the database, and pending when its end, as the ledger
 /// holds it, left its branch so.
@@ -72,6 +118,20 @@ fn mark_ended(store: &Store, name: &str, repo: &str, standing: &Standing) {
         );
     }
 }
+
+/// How long a lead's scope may take to finish ending before its end is written: systemd learns
+/// its last process went a moment after herdr does.
+const SCOPE_END_PATIENCE: Duration = Duration::from_secs(10);
+/// How often systemd is asked again meanwhile.
+const SCOPE_END_EVERY: Duration = Duration::from_millis(250);
+/// How long a systemd that can't be asked is asked again before the end is written without
+/// knowing whether systemd-oomd killed it; a daemon that stops meanwhile leaves it for the next.
+const SCOPE_ASK_PATIENCE: Duration = Duration::from_secs(120);
+/// How often it is asked again meanwhile.
+const SCOPE_ASK_EVERY: Duration = Duration::from_secs(2);
+
+/// How often the running leads' peaks are read.
+const PEAK_EVERY: Duration = Duration::from_secs(10);
 
 /// How long a wait the last daemon held stays registered for its CLI to come back for it.
 const UNCLAIMED_GRACE: Duration = Duration::from_secs(60);
@@ -97,6 +157,8 @@ pub struct Leads<H: HerdrApi = Herdr> {
     changed: watch::Sender<u64>,
     /// Set once the daemon stops: the waits it holds stay in the database for the next one.
     stopping: AtomicBool,
+    /// The leads' systemd scopes.
+    scopes: SystemdScopes,
 }
 
 struct Inner {
@@ -186,6 +248,10 @@ struct Inherited {
     checkout: Option<Checkout>,
     /// The parts of it an earlier daemon set out to remove.
     closing: Closed,
+    /// The systemd scope it runs in; none for one that runs in none.
+    scope: Option<String>,
+    /// The most memory its scope was seen to hold, in MB; none before any was.
+    peak_mb: Option<u64>,
 }
 
 impl Inherited {
@@ -213,6 +279,8 @@ impl Inherited {
             checkout: self.checkout.clone(),
             closing: self.closing,
             ended: close::Ended::default(),
+            scope: self.scope.clone(),
+            peak_mb: self.peak_mb,
         }
     }
 }
@@ -229,6 +297,12 @@ struct Unfinished {
     closing: Closed,
     /// What came of closing it, for its end to say.
     ended: close::Ended,
+    /// The systemd scope it runs in (#224); none for one that runs in none.
+    scope: Option<String>,
+    /// The most memory its scope was seen to hold, in MB: read while it runs and once more as it
+    /// ends, while the scope's holder keeps its cgroup, and kept in the database, since a restart
+    /// must not lose it.
+    peak_mb: Option<u64>,
 }
 
 struct Lead {
@@ -274,6 +348,7 @@ impl<H: HerdrApi> Leads<H> {
         ledger: Arc<Ledger>,
         store: Store,
     ) -> Result<Arc<Leads<H>>, Failure> {
+        let scopes = SystemdScopes::new(paths.runtime.join("scope-holds"));
         let running = store.leads_running().map_err(|e| {
             Failure::precondition(format!(
                 "cannot read the running leads from the database: {e}; check FACTORY_STATE"
@@ -291,6 +366,8 @@ impl<H: HerdrApi> Leads<H> {
             report,
             checkout,
             closing,
+            scope,
+            peak_mb,
         } in running
         {
             let lead = Inherited {
@@ -299,12 +376,17 @@ impl<H: HerdrApi> Leads<H> {
                 // One that can't be read is a lead that is never closed.
                 checkout: checkout.and_then(|kept| serde_json::from_str(&kept).ok()),
                 closing: closing.map_or_else(Closed::default, |kept| Closed::parse(&kept)),
+                scope,
+                peak_mb,
             };
             match lead.standing(&ledger, &name) {
                 Ok(Ok(owed)) => {
                     unfinished.insert(name, owed);
                 }
-                Ok(Err(standing)) => mark_ended(&store, &name, &lead.repo, &standing),
+                Ok(Err(standing)) => {
+                    mark_ended(&store, &name, &lead.repo, &standing);
+                    let_go(&scopes, &name, lead.scope.as_deref());
+                }
                 Err(e) => {
                     if unread.is_empty() {
                         eprintln!(
@@ -315,6 +397,27 @@ impl<H: HerdrApi> Leads<H> {
                     unread.insert(name, lead);
                 }
             }
+        }
+        // A scope held for a lead no row keeps (a daemon that stopped between holding it and
+        // keeping its lead) is let go: nothing will read its peak.
+        let kept: Vec<&str> = unfinished
+            .values()
+            .filter_map(|lead: &Unfinished| lead.scope.as_deref())
+            .chain(
+                unread
+                    .values()
+                    .filter_map(|lead: &Inherited| lead.scope.as_deref()),
+            )
+            .collect();
+        match scopes.held() {
+            Ok(held) => {
+                for unit in held.iter().filter(|unit| !kept.contains(&unit.as_str())) {
+                    let_go(&scopes, "no lead", Some(unit));
+                }
+            }
+            Err(e) => eprintln!(
+                "factory: cannot list the held lead scopes: {e}; check XDG_RUNTIME_DIR, those of leads no longer kept stay held"
+            ),
         }
         // The blocking waits the last daemon held, until their CLIs come back for them.
         let kept = store.waits().map_err(|e| {
@@ -355,6 +458,7 @@ impl<H: HerdrApi> Leads<H> {
             closing: tokio::sync::Mutex::new(()),
             changed: watch::channel(0).0,
             stopping: AtomicBool::new(false),
+            scopes,
         }))
     }
 
@@ -363,6 +467,7 @@ impl<H: HerdrApi> Leads<H> {
     pub async fn start(self: Arc<Self>) {
         tokio::spawn(Arc::clone(&self).settle_loop());
         tokio::spawn(Arc::clone(&self).settle_pending_loop());
+        tokio::spawn(Arc::clone(&self).peak_loop());
         tokio::spawn(Arc::clone(&self).forget_unclaimed());
         if let Err(failure) = self.check().await {
             eprintln!("factory: {}", failure.message);
@@ -525,8 +630,14 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Starts a lead in a new herdr workspace, writes its `lead-start` event and keeps watch
-    /// for its end. Nothing is asked of herdr until it is known to be there.
-    pub async fn spawn(self: &Arc<Self>, params: SpawnParams) -> Result<SpawnResult, Failure> {
+    /// for its end. Nothing is asked of herdr until it is known to be there, nor until
+    /// `admission` lets the lead in: refused with exit 75 when room less its learned need would
+    /// fall below the host floor (#225).
+    pub async fn spawn(
+        self: &Arc<Self>,
+        params: SpawnParams,
+        admission: &Arc<Admission>,
+    ) -> Result<SpawnResult, Failure> {
         let name = lead::lead_name(&params.lead).map_err(|e| Failure::usage(e.to_string()))?;
         self.check().await?;
         let slug = lead::slug(&name);
@@ -542,6 +653,17 @@ impl<H: HerdrApi> Leads<H> {
             let exit = Exit::from_code(refused.exit).unwrap_or(Exit::Precondition);
             return Err(Failure::new(exit, refused.message.clone()));
         }
+        // Promised its need from here: a spawn that fails gives it back as the ticket drops.
+        let admitted = {
+            let (admission, repo) = (Arc::clone(admission), params.repo_name.clone());
+            tokio::task::spawn_blocking(move || admission.admit(&repo))
+                .await
+                .map_err(|e| {
+                    Failure::precondition(format!(
+                        "admitting {name} failed in the daemon: {e}; retry"
+                    ))
+                })??
+        };
         if let Some(worktree) = worktree {
             self.make_way(Path::new(worktree), &branch).await?;
         }
@@ -585,7 +707,16 @@ impl<H: HerdrApi> Leads<H> {
             .ok()
             .and_then(|commit| commit.ok().flatten())
         };
+        // Named and held before anything is opened: a name that can't be kept unique, or a scope
+        // that can't be held until its peak is read, fails the spawn.
+        let unit = self.scope_unit(&params.repo_name, slug)?;
+        self.scopes.hold(&unit).map_err(|e| {
+            Failure::precondition(format!(
+                "cannot hold the scope {unit} of {name} for its peak: {e}; check XDG_RUNTIME_DIR, then retry"
+            ))
+        })?;
         let mut setup = None;
+        let mut scope = None;
         let started = match spawn::open(&self.herdr, &plan).await {
             Err(failed) => Err(failed),
             Ok(made) => {
@@ -612,9 +743,19 @@ impl<H: HerdrApi> Leads<H> {
                     }
                     None => plan,
                 };
-                spawn::launch(&self.herdr, &plan, made).await
+                match spawn::scope(&self.herdr, &self.scopes, &name, &made, &unit).await {
+                    Err(failed) => Err(failed),
+                    Ok(()) => {
+                        scope = Some(unit.clone());
+                        spawn::launch(&self.herdr, &plan, made).await
+                    }
+                }
             }
         };
+        if started.is_err() {
+            // A failed start began no lead: nothing more is read of the scope it held.
+            let_go(&self.scopes, &name, Some(&unit));
+        }
         let setup_outcome = setup
             .as_ref()
             .map_or("none", |setup| setup.outcome.as_str());
@@ -642,6 +783,7 @@ impl<H: HerdrApi> Leads<H> {
             ("effort", params.effort.as_str()),
             ("attended", &params.attended.to_string()),
             ("setup", setup_outcome),
+            ("scope", scope.as_deref().unwrap_or_default()),
             ("build", buildinfo::BUILD),
         ]
         .map(|(key, value)| format!("{key}={value}"));
@@ -661,6 +803,8 @@ impl<H: HerdrApi> Leads<H> {
                 return Err(Failure::precondition(failed.message));
             }
         };
+        // The lead runs, whatever becomes of its bookkeeping: its need stays promised.
+        admitted.started();
         let checkout = cut.map(|start| Checkout {
             repo: PathBuf::from(&params.repo_path),
             base: params.base.clone(),
@@ -675,7 +819,13 @@ impl<H: HerdrApi> Leads<H> {
         let run = self
             .ledger
             .append_start(&params.repo_name, slug, &event, || {
-                self.keep(&name, &params.repo_name, &report, checkout.as_ref());
+                self.keep(
+                    &name,
+                    &params.repo_name,
+                    &report,
+                    checkout.as_ref(),
+                    scope.as_deref(),
+                );
             })
             .map_err(unwritten)?;
         {
@@ -695,6 +845,8 @@ impl<H: HerdrApi> Leads<H> {
                 checkout,
                 closing: Closed::default(),
                 ended: close::Ended::default(),
+                scope,
+                peak_mb: None,
             },
         );
         self.bump();
@@ -848,12 +1000,87 @@ impl<H: HerdrApi> Leads<H> {
         Ok(())
     }
 
+    /// A name for a new lead scope of `slug` in `repo` that no scope has had: its stamp, kept in
+    /// the database before it is handed out, is never handed out again, even by a later daemon
+    /// whose clock went back, and one up now (of a database moved aside, say) is passed over.
+    fn scope_unit(&self, repo: &str, slug: &str) -> Result<String, Failure> {
+        loop {
+            let now = u64::try_from(clock::lab_now_ms()).unwrap_or_default();
+            let stamp = self.store().next_scope_stamp(now).map_err(|e| {
+                Failure::precondition(format!(
+                    "cannot keep the stamp of a new lead scope in the database: {e}; check FACTORY_STATE, then retry"
+                ))
+            })?;
+            let unit = lead::scope_unit(repo, slug, stamp);
+            if !self.scopes.is_up(&unit) {
+                return Ok(unit);
+            }
+        }
+    }
+
+    /// Reads, every [`PEAK_EVERY`], the peak of each running lead's scope.
+    async fn peak_loop(self: Arc<Self>) {
+        loop {
+            tokio::time::sleep(PEAK_EVERY).await;
+            self.measure();
+        }
+    }
+
+    /// Reads the peak of each running lead's scope, and keeps each that grew, here and in the
+    /// database: once the lead's last process ends its cgroup is gone, and a restart must not
+    /// lose what was read.
+    fn measure(&self) {
+        let scoped: Vec<(String, String, String, Option<u64>)> = self
+            .lock()
+            .unfinished
+            .iter()
+            .filter_map(|(name, lead)| {
+                let scope = lead.scope.clone()?;
+                Some((name.clone(), lead.repo.clone(), scope, lead.peak_mb))
+            })
+            .collect();
+        for (name, repo, scope, known) in scoped {
+            let Some(peak) = self.scopes.peak_mb(&scope) else {
+                continue;
+            };
+            if known.is_some_and(|known| known >= peak) {
+                continue;
+            }
+            // Kept in the database first: one that can't be is read again at the next look.
+            if let Err(e) = self.store().lead_peak(&name, &repo, &scope, peak) {
+                eprintln!(
+                    "factory: cannot keep the peak of {name} in the database: {e}; check FACTORY_STATE, it is kept at the next look"
+                );
+                continue;
+            }
+            if let Some(lead) = self
+                .lock()
+                .unfinished
+                .get_mut(&name)
+                .filter(|lead| lead.scope.as_deref() == Some(scope.as_str()))
+            {
+                lead.peak_mb = Some(lead.peak_mb.map_or(peak, |was| was.max(peak)));
+            }
+        }
+    }
+
     /// Keeps `name` in the database as running, so a restarted daemon still owes its end.
-    fn keep(&self, name: &str, repo: &str, report: &Path, checkout: Option<&Checkout>) {
+    fn keep(
+        &self,
+        name: &str,
+        repo: &str,
+        report: &Path,
+        checkout: Option<&Checkout>,
+        scope: Option<&str>,
+    ) {
         let checkout = checkout.and_then(|checkout| serde_json::to_string(checkout).ok());
-        let kept =
-            self.store()
-                .lead_started(name, repo, &report.to_string_lossy(), checkout.as_deref());
+        let kept = self.store().lead_started(
+            name,
+            repo,
+            &report.to_string_lossy(),
+            checkout.as_deref(),
+            scope,
+        );
         if let Err(e) = kept {
             eprintln!(
                 "factory: cannot keep {name} in the database: {e}; its end is lost on a restart"
@@ -1030,6 +1257,7 @@ impl<H: HerdrApi> Leads<H> {
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     mark_ended(&store, &name, &lead.repo, &standing);
+                    let_go(&self.scopes, &name, lead.scope.as_deref());
                     None
                 });
             match read {
@@ -1048,6 +1276,8 @@ impl<H: HerdrApi> Leads<H> {
 
     fn settle(self: &Arc<Self>) {
         self.reread();
+        // Before any ends: closing one ends its scope, and its cgroup goes with the peak.
+        self.measure();
         let done: Vec<(String, Unfinished, &'static str)> = {
             let mut inner = self.lock();
             if inner.down.is_some() {
@@ -1075,7 +1305,14 @@ impl<H: HerdrApi> Leads<H> {
                 Some(checkout) if to_close => {
                     tokio::spawn(Arc::clone(self).close_then_end(name, lead, checkout, how));
                 }
-                _ => self.end(name, lead, how),
+                // Any lead may have been killed for memory: systemd says so once its scope has
+                // ended, which takes it a moment.
+                _ if lead.scope.is_some() => {
+                    tokio::spawn(Arc::clone(self).judge_then_end(name, lead, how));
+                }
+                _ => {
+                    self.end(name, lead, how, false);
+                }
             }
         }
     }
@@ -1109,7 +1346,60 @@ impl<H: HerdrApi> Leads<H> {
                     close::close(&self.herdr, &name, &checkout, remove, lead.closing, keep).await;
             }
         }
-        self.end(name, lead, how);
+        self.judge_then_end(name, lead, how).await;
+    }
+
+    /// Asks systemd how the scope of the lead `name` ended, giving it [`SCOPE_END_PATIENCE`] to
+    /// finish ending, and a systemd that can't be asked [`SCOPE_ASK_PATIENCE`], then writes its
+    /// `lead-end`: one systemd-oomd killed says so (#227), and the owner is told once, when that
+    /// end is the one written. A failed scope is forgotten once its end is in.
+    async fn judge_then_end(self: Arc<Self>, name: String, lead: Unfinished, how: &'static str) {
+        let Some(unit) = lead.scope.clone() else {
+            self.end(name, lead, how, false);
+            return;
+        };
+        let began = Instant::now();
+        let ended = loop {
+            let leads = Arc::clone(&self);
+            let asked = unit.clone();
+            let ended = tokio::task::spawn_blocking(move || leads.scopes.ended(&asked))
+                .await
+                .unwrap_or(ScopeEnd::Unknown);
+            let (patience, every) = match ended {
+                ScopeEnd::Ending => (SCOPE_END_PATIENCE, SCOPE_END_EVERY),
+                ScopeEnd::Unknown => (SCOPE_ASK_PATIENCE, SCOPE_ASK_EVERY),
+                ScopeEnd::Ended { .. } => break ended,
+            };
+            if began.elapsed() >= patience {
+                if ended == ScopeEnd::Unknown {
+                    eprintln!(
+                        "factory: systemd never said how the scope {unit} of {name} ended; its lead-end says nothing of systemd-oomd: check `systemctl --user show {unit}`"
+                    );
+                }
+                break ended;
+            }
+            tokio::time::sleep(every).await;
+        };
+        let repo = lead.repo.clone();
+        let peak = lead.peak_mb;
+        let Some(written) = self.end(name.clone(), lead, how, ended.oomd_killed()) else {
+            return;
+        };
+        let leads = Arc::clone(&self);
+        let told = tokio::task::spawn_blocking(move || {
+            if written && ended.oomd_killed() {
+                tell_oomd_killed(&NotifySend, &name, &repo, peak);
+            }
+            if ended.failed()
+                && let Err(e) = leads.scopes.forget(&unit)
+            {
+                eprintln!(
+                    "factory: cannot forget the failed scope {unit} of {name}: {}; run `systemctl --user reset-failed {unit}`",
+                    one_line(&e.to_string())
+                );
+            }
+        });
+        let _ = told.await;
     }
 
     /// Keeps the parts of this run of `name` about to have been removed in its row, for as long as
@@ -1135,8 +1425,24 @@ impl<H: HerdrApi> Leads<H> {
         })
     }
 
-    /// Writes the `lead-end` of the lead `name`.
-    fn end(&self, name: String, lead: Unfinished, how: &str) {
+    /// Writes the `lead-end` of the lead `name`: with `killed=oomd` when systemd-oomd killed its
+    /// scope. Says, once the run has its end, whether this call wrote it; none when it could not
+    /// be written and is tried again later.
+    fn end(
+        &self,
+        name: String,
+        mut lead: Unfinished,
+        how: &str,
+        oomd_killed: bool,
+    ) -> Option<bool> {
+        // The last read: its scope is held until its end is written, so the peak is all it ran.
+        if let Some(peak) = lead
+            .scope
+            .as_deref()
+            .and_then(|unit| self.scopes.peak_mb(unit))
+        {
+            lead.peak_mb = Some(lead.peak_mb.map_or(peak, |was| was.max(peak)));
+        }
         let mut pairs = vec![
             format!("repo={}", lead.repo),
             format!("slug={}", lead::slug(&name)),
@@ -1156,6 +1462,8 @@ impl<H: HerdrApi> Leads<H> {
         if !lead.ended.tickets.is_empty() {
             pairs.push(format!("tickets={}", lead.ended.tickets.join(",")));
         }
+        pairs.extend(lead.peak_mb.map(|peak| format!("peak_mb={peak}")));
+        pairs.extend(oomd_killed.then(|| "killed=oomd".to_owned()));
         // A lead-end the ledger already holds, whoever logged it, is not written again. The row
         // is marked under the ledger's lock: a respawn keeps its own row under it too.
         let mark = |standing: Standing| mark_ended(&self.store(), &name, &lead.repo, &standing);
@@ -1167,10 +1475,18 @@ impl<H: HerdrApi> Leads<H> {
                     .map_err(|e| e.to_string())
             });
         // A newer run of this name has its own record to close: nothing is written for this one.
-        if let Err(e) = landed {
-            eprintln!("factory: cannot write the lead-end of {name}: {e}");
-            // Tried again later, unless a respawn of this name has taken its place since.
-            self.lock().unfinished.entry(name).or_insert(lead);
+        match landed {
+            // Its peak is in its end: the scope is let go.
+            Ok(written) => {
+                let_go(&self.scopes, &name, lead.scope.as_deref());
+                Some(written)
+            }
+            Err(e) => {
+                eprintln!("factory: cannot write the lead-end of {name}: {e}");
+                // Tried again later, unless a respawn of this name has taken its place since.
+                self.lock().unfinished.entry(name).or_insert(lead);
+                None
+            }
         }
     }
 

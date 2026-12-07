@@ -60,25 +60,43 @@ fn codex_row(sandbox: &Sandbox) -> String {
 }
 
 fn bar_document(sandbox: &Sandbox) -> Value {
-    // The bar starts no daemon: the first look wakes it.
+    // The cockpit starts no daemon: the first look wakes it.
     assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
-    let out = sandbox.factory(&["bar", "--json"]);
-    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-    serde_json::from_str(&out.stdout).unwrap_or(Value::Null)
+    crate::cockpit::feed(sandbox)
 }
 
-fn chip<'a>(feed: &'a Value, id: &str) -> &'a Value {
-    feed["glance"]
-        .as_array()
-        .and_then(|chips| chips.iter().find(|chip| chip["id"] == id))
-        .unwrap_or(&Value::Null)
+/// Codex's worst window as the cockpit's Harnesses section shows it: its share and tone, or `?`
+/// and muted while no window of Codex's has a share.
+fn codex_chip(feed: &Value) -> Value {
+    codex_meters(feed)
+        .into_iter()
+        .max_by_key(|row| {
+            (
+                row["tone"] == "critical",
+                row["text"]
+                    .as_str()
+                    .and_then(|t| t.trim_end_matches('%').parse::<u32>().ok()),
+            )
+        })
+        .map_or_else(
+            || json!({"text": "?", "tone": "muted"}),
+            |row| json!({"text": row["text"], "tone": row["tone"]}),
+        )
 }
 
-fn section<'a>(feed: &'a Value, id: &str) -> &'a Value {
-    feed["sections"]
+/// The cockpit's Codex meters.
+fn codex_meters(feed: &Value) -> Vec<Value> {
+    crate::cockpit::section(feed, "harnesses")["rows"]
         .as_array()
-        .and_then(|sections| sections.iter().find(|section| section["id"] == id))
-        .unwrap_or(&Value::Null)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row["label"]
+                .as_str()
+                .is_some_and(|l| l.starts_with("codex "))
+        })
+        .cloned()
+        .collect()
 }
 
 #[test]
@@ -206,16 +224,10 @@ fn unreadable(sandbox: &Sandbox, why: &str) {
         "{out:?}"
     );
     let feed = bar_document(sandbox);
-    let codex = chip(&feed, "codex");
+    let codex = codex_chip(&feed);
     assert_eq!(codex["tone"], "muted", "{feed}");
     assert_eq!(codex["text"], "?", "{feed}");
-    let card = section(&feed, "codex");
-    assert!(
-        card["error"]
-            .as_str()
-            .is_some_and(|error| error.contains(&format!("codex usage unreadable: {why}"))),
-        "{card}"
-    );
+    assert_eq!(codex_meters(&feed), Vec::<Value>::new(), "{feed}");
 }
 
 #[test]
@@ -276,7 +288,7 @@ fn a_hung_codex_is_killed_at_its_timeout_and_the_looks_still_answer() {
 }
 
 #[test]
-fn the_chip_shows_the_worst_window_and_the_card_has_a_meter_for_each_and_the_plan() {
+fn the_cockpit_has_a_meter_for_each_codex_window() {
     let sandbox = Sandbox::new();
     answers(&sandbox, &reply(18.0, 92.0));
 
@@ -284,32 +296,29 @@ fn the_chip_shows_the_worst_window_and_the_card_has_a_meter_for_each_and_the_pla
     let mut feed = Value::Null;
     let landed = world::poll_until(|| {
         feed = bar_document(&sandbox);
-        chip(&feed, "codex")["text"] != "?"
+        codex_chip(&feed)["text"] != "?"
     });
 
     assert!(landed, "{feed}");
-    let codex = chip(&feed, "codex");
+    let codex = codex_chip(&feed);
     assert_eq!(codex["text"], "92%", "{feed}");
     assert_eq!(codex["tone"], "critical", "{feed}");
-    let card = section(&feed, "codex");
-    let rows = card["rows"].as_array().cloned().unwrap_or_default();
-    let meters: Vec<(&str, &Value)> = rows
-        .iter()
-        .filter(|row| row["kind"] == "meter")
-        .map(|row| (row["label"].as_str().unwrap_or_default(), &row["value"]))
+    let meters: Vec<(Value, Value)> = codex_meters(&feed)
+        .into_iter()
+        .map(|row| (row["label"].clone(), row["value"].clone()))
         .collect();
     assert_eq!(
         meters,
-        [("5h", &json!(0.18)), ("weekly", &json!(0.92))],
-        "{card}"
+        [
+            (json!("codex 5h"), json!(0.18)),
+            (json!("codex weekly"), json!(0.92))
+        ],
+        "{feed}"
     );
-    let text = card.to_string();
-    assert!(text.contains("plus"), "{card}");
-    assert!(text.contains("reset credits"), "{card}");
 }
 
 #[test]
-fn a_bar_run_waits_on_no_codex_ask_and_shows_the_reading_once_it_lands() {
+fn a_cockpit_run_waits_on_no_codex_ask_and_shows_the_reading_once_it_lands() {
     let sandbox = Sandbox::new();
     let gate = gate(&sandbox);
     sandbox.fake(
@@ -324,30 +333,26 @@ fn a_bar_run_waits_on_no_codex_ask_and_shows_the_reading_once_it_lands() {
     assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
 
     let started = std::time::Instant::now();
-    let out = sandbox.factory(&["bar", "--json"]);
+    let out = sandbox.factory(&["cockpit", "--json"]);
     let took = started.elapsed();
 
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
     assert!(
         took < std::time::Duration::from_secs(3),
-        "the bar waited {took:?}"
+        "the cockpit waited {took:?}"
     );
     let feed: Value = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
-    let codex = chip(&feed, "codex");
+    let codex = codex_chip(&feed);
     assert_eq!(
         (codex["text"].as_str(), codex["tone"].as_str()),
         (Some("?"), Some("muted")),
-        "{feed}"
-    );
-    assert!(
-        codex["tooltip"].to_string().contains("still being asked"),
         "{feed}"
     );
     open(&gate);
     let mut feed = Value::Null;
     let landed = world::poll_until(|| {
         feed = bar_document(&sandbox);
-        chip(&feed, "codex")["text"] == "40%"
+        codex_chip(&feed)["text"] == "40%"
     });
     assert!(landed, "{feed}");
     assert_eq!(sandbox.calls(APP_SERVER).len(), 1, "one ask for every run");

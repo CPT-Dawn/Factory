@@ -1222,7 +1222,7 @@ fn machine() -> Table {
         real_uid: uid,
         name: name.to_owned(),
         cmdline: cmdline.to_owned(),
-        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/peekabus-ci.slice/job-710.scope"
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/ci.slice/job-710.scope"
             .to_owned(),
     };
     Table(vec![
@@ -1241,8 +1241,11 @@ fn machine() -> Table {
     ])
 }
 
+/// The CI slice the tests' machine config names.
+const SLICE: &str = "ci.slice";
+
 fn ci_refusal(command: &str) -> Option<String> {
-    ci_job_kill(&bash(command), &machine())
+    ci_job_kill(&bash(command), &machine(), SLICE)
 }
 
 #[test]
@@ -1335,7 +1338,7 @@ fn pkill_picks_by_effective_uid_with_u_and_by_real_uid_with_capital_u() {
         "pkill --euid 101000 cargo",
     ] {
         assert!(
-            ci_job_kill(&bash(command), &job).is_some(),
+            ci_job_kill(&bash(command), &job, SLICE).is_some(),
             "{command:?} should be refused"
         );
     }
@@ -1345,7 +1348,7 @@ fn pkill_picks_by_effective_uid_with_u_and_by_real_uid_with_capital_u() {
         "pkill -u 1000 cargo",
     ] {
         assert_eq!(
-            ci_job_kill(&bash(command), &job),
+            ci_job_kill(&bash(command), &job, SLICE),
             None,
             "{command:?} should run"
         );
@@ -1415,7 +1418,7 @@ fn a_posix_class_reaches_past_ascii_as_glibcs_does_in_a_utf8_locale() {
         real_uid: 1000,
         name: "café".to_owned(),
         cmdline: "café --serve".to_owned(),
-        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/peekabus-ci.slice/job-710.scope"
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/ci.slice/job-710.scope"
             .to_owned(),
     }]);
     for command in [
@@ -1428,7 +1431,7 @@ fn a_posix_class_reaches_past_ascii_as_glibcs_does_in_a_utf8_locale() {
         "killall -r '^caf[^[:digit:]]$'",
     ] {
         assert!(
-            ci_job_kill(&bash(command), &cafe).is_some(),
+            ci_job_kill(&bash(command), &cafe, SLICE).is_some(),
             "{command:?} should be refused"
         );
     }
@@ -1442,13 +1445,13 @@ fn a_posix_class_reaches_past_ascii_as_glibcs_does_in_a_utf8_locale() {
         "pkill '^[^[:alnum:][:space:]]$'",
     ] {
         assert!(
-            ci_job_kill(&bash(command), &underscore).is_some(),
+            ci_job_kill(&bash(command), &underscore, SLICE).is_some(),
             "{command:?} should be refused"
         );
     }
     for command in ["pkill '^caf[[:digit:]]$'", "pkill '^caf[[:punct:]]$'"] {
         assert_eq!(
-            ci_job_kill(&bash(command), &cafe),
+            ci_job_kill(&bash(command), &cafe, SLICE),
             None,
             "{command:?} should run"
         );
@@ -1507,7 +1510,7 @@ fn a_kill_of_the_agents_own_processes_still_runs() {
     }
     // Only Bash and the REPL run commands.
     let other = json!({"tool_name": "Read", "tool_input": {"command": "kill 2001"}});
-    assert_eq!(ci_job_kill(&other, &machine()), None);
+    assert_eq!(ci_job_kill(&other, &machine(), SLICE), None);
 }
 
 #[test]
@@ -1518,7 +1521,7 @@ fn a_repl_scripts_kill_of_a_ci_jobs_process_is_refused_too() {
         "await $('pkill cargo')",
         "const a = 1;\nawait Promise.all([$`ls`, $`kill 2003`])",
     ] {
-        let reason = ci_job_kill(&repl(code), &machine());
+        let reason = ci_job_kill(&repl(code), &machine(), SLICE);
         assert!(
             reason.is_some_and(|r| r.contains("CI")),
             "{code:?} should be refused"
@@ -1526,7 +1529,7 @@ fn a_repl_scripts_kill_of_a_ci_jobs_process_is_refused_too() {
     }
     for code in ["await $`kill ${pid}`", "await $`kill 1001`", "'kill 2001'"] {
         assert_eq!(
-            ci_job_kill(&repl(code), &machine()),
+            ci_job_kill(&repl(code), &machine(), SLICE),
             None,
             "{code:?} should run"
         );
@@ -1546,22 +1549,74 @@ fn a_ci_job_is_a_sub_uid_or_a_cgroup_under_the_ci_slice() {
         cgroup: cgroup.to_owned(),
     };
     let user = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope";
-    assert!(process(100_000, user).ci_job().is_some());
-    assert!(process(99_999, user).ci_job().is_none());
+    assert!(process(100_000, user).ci_job(SLICE).is_some());
+    assert!(process(99_999, user).ci_job(SLICE).is_none());
     assert!(
-        process(0, "0::/system.slice/peekabus-ci.slice/job.scope")
-            .ci_job()
+        process(0, "0::/system.slice/ci.slice/job.scope")
+            .ci_job(SLICE)
             .is_some()
     );
     assert!(
-        process(1000, "0::/user.slice/not-peekabus-ci.slice/x.scope")
-            .ci_job()
+        process(1000, "0::/user.slice/not-ci.slice/x.scope")
+            .ci_job(SLICE)
             .is_none()
     );
     // A v1 hierarchy line names the slice after its controllers.
     assert!(
-        process(1000, "12:cpu,cpuacct:/peekabus-ci.slice/x\n0::/")
-            .ci_job()
+        process(1000, "12:cpu,cpuacct:/ci.slice/x\n0::/")
+            .ci_job(SLICE)
             .is_some()
     );
+}
+
+#[test]
+fn a_ci_job_is_one_only_when_the_machine_config_names_a_ci_slice() {
+    let job = Process {
+        pid: 1,
+        ppid: 0,
+        pgid: 1,
+        uid: 100_000,
+        real_uid: 100_000,
+        name: "x".to_owned(),
+        cmdline: "x".to_owned(),
+        cgroup: "0::/user.slice/user-1000.slice/user@1000.service/ci.slice/x.scope".to_owned(),
+    };
+    assert_eq!(job.ci_job(""), None);
+    assert!(
+        job.ci_job("other-ci.slice").is_some(),
+        "a sub-UID is a job's"
+    );
+    let mine = Process {
+        uid: 1000,
+        real_uid: 1000,
+        ..job
+    };
+    assert_eq!(mine.ci_job("other-ci.slice"), None);
+    assert!(mine.ci_job("ci.slice").is_some());
+}
+
+#[test]
+fn with_no_ci_slice_the_kill_guard_blocks_nothing() {
+    for command in [
+        "kill -9 2001",
+        "kill 2002 2003",
+        "pkill cargo",
+        "kill -- -1",
+    ] {
+        assert_eq!(
+            ci_job_kill(&bash(command), &machine(), ""),
+            None,
+            "{command:?} should run"
+        );
+    }
+}
+
+#[test]
+fn the_kill_guards_refusal_names_the_slice_and_no_project() {
+    let reason = ci_refusal("kill 2003").expect("2003 runs in the CI slice");
+    assert!(
+        reason.contains("PID 2003") && reason.contains("in ci.slice"),
+        "{reason}"
+    );
+    assert!(!reason.contains("PeekaBus"), "{reason}");
 }

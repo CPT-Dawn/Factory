@@ -1,0 +1,75 @@
+# Stats collection
+
+The daemon collects what factory-stats collected, into the same metrics store,
+`<state>/metrics.db` (`$FACTORY_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/factory`), with the
+same tables and the same rows (#231):
+
+- Claude sessions: every log under `~/.claude/projects/<slug>/` (`$CLAUDE_CONFIG_DIR` moves it),
+  subagents under `<session>/subagents/`, read again only when its size or mtime changed.
+- Codex and agy reviews: `<state>/reviews/<repo>/<label>.jsonl` and `<label>.agy.json`.
+- The event ledger, `<state>/events.jsonl`: each line keeps the id the bun tool gave it,
+  `Bun.hash(line)`, so a line either tool copied is never copied twice.
+- Commits of each repo's main, and through `gh api` its completed CI runs (the last 300) and
+  PRs (the last 200). Each page is a conditional read: its ETag is kept in the store's `meta`
+  under the checkout's path (`etag:<checkout>:<runs|pulls>:<page>`), and GitHub answers an
+  unchanged page with a 304 that costs no rate limit, so an hourly pass on a quiet repo reads
+  nothing.
+
+The classifier that sorts each tool error into a class and a kind (noise, red, fail) matches the
+bun tool's text byte for byte: its patterns are `classify.ts`'s JavaScript sources, read with
+JavaScript's meaning of `\d`, `\w`, `\b`, `\s` and the `i` flag.
+
+## When a pass runs
+
+- The daemon runs one when it starts, then once an hour after the last pass ended, whoever ran
+  it. A failing pass is said once in the daemon's log.
+- `factory stats collect` runs one by hand (`--no-gh` leaves GitHub alone) and prints what it
+  read: `stats collected: 3 session logs, 1 Codex reviews, 0 agy reviews, 12 new events; 4 repos:
+  9 commits, 6 CI runs, 2 PRs`. `--json` has the counts per repo.
+
+## Where it looks
+
+`[stats]` in `config.toml`, factory-stats' `config.json` moved in:
+
+```toml
+[stats]
+repos = ["~/Kode/App"]        # default: every git repo directly under kode_dir
+kode_dir = "~/Kode"           # default: ~/Kode
+git_days = 120                # how far back commits are read; default: 120
+dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; default: ~/Kode/DotFiles
+```
+
+## Reports and scorecards
+
+`factory stats report` measures a window against the window before it, as the bun tool's
+`factory-stats report` did, on the same store and byte for byte (#232). The window is
+`--since` and `--until`: an age (`7d`, `36h`), a date (`2026-11-01`, local midnight), an ISO
+moment or a DotFiles commit (its commit time), 7 days up to now by default; `--repo` narrows it to
+one repo. The scorecard goes to `<state>/stats/<first day>_<last day>[_<repo>].md` and the line
+names it:
+
+```
+stats report 2026-11-16 → 2026-11-22: 31 sessions, 34 reviews, 12 leads started → ~/.local/state/factory/stats/2026-11-16_2026-11-22.md
+```
+
+`--json` prints the measures instead (`window`, `now`, `before`, `models`, `reviewers`, the
+bun tool's keys, and `needs`).
+
+After the bun tool's sections, a report adds **Learned needs and peaks**: per repo, the peaks of
+the leads that ended in the window (`peak_mb` on each lead-end) and the learned need (ADR 0006)
+at the window's start and end, the 90th-percentile peak of the repo's last 20 measured leads, 4096
+MB with none. A store with no measured lead has no such section.
+
+`factory stats scorecard` writes the same scorecard to DotFiles' `harness/scorecards/<name>.md`:
+the last finished ISO week by default (counted in calendar days), `--week 2026-W47` for another, or a window
+(any of `--since`, `--until`, `--repo`; `--name`, a plain file name, names it). A scorecard is written whole beside its name and moved into place, so a symlink there is replaced, never written through. A scorecard already there is kept (`kept <path>`) unless
+`--force`; a week with no sessions writes nothing. `--notify` posts the headline numbers to the
+desktop. The daemon writes the last finished week's scorecard after its passes, with a
+notification, in place of the bun tool's timer.
+
+`factory stats errors` lists the window's harness failures, newest first, with their session ids
+(`--class C` lists that class's noise too, `--limit N`, 30 by default), and `factory stats sessions`
+the window's sessions with their tokens, alone and with their subagents', calls, failures,
+interrupts and skills. Each writes the bun tool's lines to `<state>/stats/errors_…` or
+`sessions_…` and names the file. The report's hint, "drill in with `factory-stats errors`", keeps
+the bun tool's words, so its scorecards read the same.

@@ -1,12 +1,12 @@
 //! The quota keeper: the daemon's one owner of every harness's latest usage readings. Claude's
 //! and Codex's are kept in its database so a restart forgets no hold; agy's are held in memory
-//! and asked again after a restart. Status, the bar and a dispatch all ask it; nothing else
+//! and asked again after a restart. Status, the cockpit and a dispatch all ask it; nothing else
 //! reads or records a quota, but agy's routing, which keeps its own 120 s look. Claude's two
 //! windows come in through `factory hook statusline`, and its limit through the `StopFailure`
 //! hook. Codex's are asked of its `app-server`, at most once in 5 minutes, by whichever look
 //! finds the reading stale: one ask at a time, on a thread of its own, so a hung server holds up
 //! no look beyond its patience. agy's come from its usage query, which the keeper asks for
-//! itself, at most once in [`AGY_DISPLAY_FRESH_MS`]: what status, the bar and `factory quota
+//! itself, at most once in [`AGY_DISPLAY_FRESH_MS`]: what status, the cockpit and `factory quota
 //! agy` show is one reading, however often they look.
 
 use std::pin::pin;
@@ -136,7 +136,7 @@ impl QuotaKeeper {
         self
     }
 
-    /// Codex's quota as `factory status`, the bar and `factory quota codex` record it. A reading
+    /// Codex's quota as `factory status`, the cockpit and `factory quota codex` record it. A reading
     /// older than 5 minutes is asked of Codex first, once however many look at the same time; a
     /// failed ask counts as an ask, so a Codex that is down is not pressed again within 5 minutes.
     pub async fn codex(self: &Arc<Self>, params: &CodexParams) -> factory_core::status::Codex {
@@ -148,7 +148,7 @@ impl QuotaKeeper {
     }
 
     /// Codex's quota as the keeper holds it, waiting on nothing: a stale reading starts an ask
-    /// that lands for the next look. What the bar shows, so a bar run is one fast call however
+    /// that lands for the next look. What the cockpit shows, so a cockpit run is one fast call however
     /// slow Codex is.
     pub fn codex_glance(self: &Arc<Self>, params: &CodexParams) -> factory_core::status::Codex {
         self.keep_codex();
@@ -498,7 +498,7 @@ impl QuotaKeeper {
         }
     }
 
-    /// Claude's quota as `factory status` and the bar record it.
+    /// Claude's quota as `factory status` and the cockpit record it.
     pub fn claude(&self, hold_at: f64) -> factory_core::status::Claude {
         lock(&self.claude).record(clock::now(), hold_at)
     }

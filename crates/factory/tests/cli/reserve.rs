@@ -637,3 +637,51 @@ fn a_run_that_gives_its_slot_back_to_a_reservation_is_its_last_use() {
         "{board}"
     );
 }
+
+#[test]
+fn a_reservation_redeemed_for_a_stack_waits_while_room_is_below_zero_even_with_its_stack_up() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);
+    // Slot 0 is held with its stack not up: its 1 GB is promised. Slot 1's stack runs, and the
+    // lead reserves it.
+    let (lead, _other, wt) = lead_and_a_full_board(&sandbox, &world);
+    world.apply("container supabase_db_demo_s1").unwrap();
+    let id = reservation(&as_agent(&sandbox, &wt, &lead, &["reserve"]));
+    let (child, dir) = (Agent::new(), world.worktree("demo-child"));
+    let ask = [
+        "acquire",
+        "--no-device",
+        "--stack",
+        "--quiet",
+        "--wait",
+        "0",
+    ];
+
+    // 1023 MB available less the 1 GB promised is room a MB below zero.
+    sandbox.mem_available_mb(1023);
+    let short = run(call(
+        &sandbox,
+        &dir,
+        &child,
+        &[("DEVLAB_RESERVATION", &id)],
+        &ask,
+    ));
+
+    assert_eq!(short.code, 75, "{short:?}");
+    assert!(
+        short
+            .stderr
+            .contains("too little memory to start a stack (-1 MB free"),
+        "{short:?}"
+    );
+    // The reservation is kept for when room is back.
+    sandbox.mem_available_mb(1024);
+    let with = run(call(
+        &sandbox,
+        &dir,
+        &child,
+        &[("DEVLAB_RESERVATION", &id)],
+        &ask,
+    ));
+    assert_eq!(slot_of(&with), "1");
+}

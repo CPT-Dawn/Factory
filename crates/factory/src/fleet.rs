@@ -1,11 +1,13 @@
 //! The daemon's CI watcher (spec #67, stories 25 to 29 and 42): it reads each `[ci]` repo's
 //! self-hosted runners, its queued and running workflow jobs, the checks of its open
 //! `factory/*` pull requests, and the checks and workflow runs of its main's latest head, for
-//! the status screen and the bar. Main is read with the rest of the repo, so it adds no read
+//! the status screen and the cockpit. Main is read with the rest of the repo, so it adds no read
 //! while nothing needs watching.
 //!
 //! It reads every repo once as the daemon starts, so the runner fleet shows even when nothing
-//! needs watching (#79). After that it reads only while something needs watching: a
+//! needs watching (#79), and once each repo it finds later: it looks for the repos to watch
+//! again each time it looks for live work, so one cloned into `~/Kode` shows up without a
+//! restart. After that it reads only while something needs watching: a
 //! `factory wait ci` on one of the repos'
 //! pull requests wakes it, and it reads a repo every minute while the last answer shows an open
 //! factory pull request, a job not yet completed or an unfinished workflow run on main's head,
@@ -20,10 +22,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use factory_adapters::gh::{Actions, GhActions, GhError, HOST};
-use factory_adapters::git::GitRepo;
+use factory_adapters::git::Repos;
 use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{
-    Ci, Job, MAIN, Main, Pull, PullState, RepoCi, github_repo, is_factory_branch,
+    Ci, Job, MAIN, Main, OWNER, Pull, PullState, RepoCi, github_repo, is_factory_branch,
 };
 use tokio::sync::broadcast::{
     self,
@@ -45,13 +47,17 @@ const TICK: Duration = Duration::from_secs(1);
 const OVERLAP_MS: i64 = 120_000;
 /// What names the repos, of those it is given, that the factory has live work in.
 pub type LiveWork = Arc<dyn Fn(&[String]) -> Vec<String> + Send + Sync>;
+/// What finds the repos to watch as `~/Kode` and the config show them now
+/// ([`crate::config::ci_watch`]).
+pub type Discover = Arc<dyn Fn() -> Result<CiWatch, Failure> + Send + Sync>;
 
 /// How often an idle watcher looks again for live work, on top of each change to the leads.
 const LIVE_LOOK: Duration = Duration::from_secs(60);
 /// How far back the first read of a repo looks for runs updated since.
 const LOOKBACK_MS: i64 = 3_600_000;
 /// What a failed GitHub read tells the owner to do.
-const RETRY: &str = "the last good answer stays shown; check `gh auth status` and the [ci] repos";
+const RETRY: &str =
+    "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
 
 pub struct Fleet<A: Actions = GhActions> {
     actions: Arc<A>,
@@ -63,41 +69,77 @@ impl<A: Actions> Fleet<A> {
     /// The watcher of `watch`'s repos, from the answers the database kept; when the config
     /// can't be read (`watch` is that failure), one that watches nothing and says why.
     pub fn open(watch: Result<CiWatch, Failure>, store: Store, actions: A) -> Fleet<A> {
-        let ci = match watch {
-            Ok(watch) => Ci {
-                expected: watch.expected,
-                repos: watch
-                    .repos
-                    .iter()
-                    .map(|repo| {
-                        // The next good read replaces what couldn't be read.
-                        store.ci(repo).unwrap_or_else(|e| RepoCi {
-                            repo: repo.clone(),
-                            error: Some(format!(
-                                "cannot read the CI the database keeps: {e}; check \
-                                 FACTORY_STATE, or move factory.db aside"
-                            )),
-                            ..RepoCi::default()
-                        })
-                    })
-                    .collect(),
-                ..Ci::default()
-            },
-            Err(failure) => Ci {
-                error: Some(failure.message),
-                ..Ci::default()
-            },
-        };
-        Fleet {
+        let fleet = Fleet {
             actions: Arc::new(actions),
             store: Mutex::new(store),
-            ci: Mutex::new(ci),
-        }
+            ci: Mutex::new(Ci::default()),
+        };
+        fleet.rewatch(watch);
+        fleet
+    }
+
+    /// Watches `watch`'s repos from now on, in its order: a repo watched already keeps its
+    /// answer, a new one starts from the answer the database kept; when the config can't be
+    /// read (`watch` is that failure), it watches nothing and says why. Names the repos it
+    /// watches now that it didn't.
+    fn rewatch(&self, watch: Result<CiWatch, Failure>) -> Vec<String> {
+        let watch = match watch {
+            Ok(watch) => watch,
+            Err(failure) => {
+                *self.ci() = Ci {
+                    error: Some(failure.message),
+                    ..Ci::default()
+                };
+                return Vec::new();
+            }
+        };
+        let before = self.ci().repos.clone();
+        let mut added = Vec::new();
+        let repos = watch
+            .repos
+            .iter()
+            .map(|repo| {
+                if let Some(kept) = before.iter().find(|r| r.repo.eq_ignore_ascii_case(repo)) {
+                    return kept.clone();
+                }
+                added.push(repo.clone());
+                self.kept(repo)
+            })
+            .collect();
+        let mut ci = self.ci();
+        ci.expected = watch.expected;
+        ci.error = None;
+        ci.repos = repos;
+        added
+    }
+
+    /// `repo`'s CI as the database kept it.
+    fn kept(&self, repo: &str) -> RepoCi {
+        let store = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // The next good read replaces what couldn't be read.
+        store.ci(repo).unwrap_or_else(|e| RepoCi {
+            repo: repo.to_owned(),
+            error: Some(format!(
+                "cannot read the CI the database keeps: {e}; check FACTORY_STATE, or move \
+                 factory.db aside"
+            )),
+            ..RepoCi::default()
+        })
+    }
+
+    /// The names of the watched repos.
+    fn repos(&self) -> Vec<String> {
+        self.ci().repos.iter().map(|r| r.repo.clone()).collect()
     }
 
     /// The configured repos' CI as GitHub last answered it.
     pub fn snapshot(&self) -> Ci {
-        self.ci().clone()
+        let mut ci = self.ci().clone();
+        ci.no_slice = crate::lab::ci_slice().is_empty();
+        ci
     }
 
     fn ci(&self) -> MutexGuard<'_, Ci> {
@@ -123,19 +165,20 @@ impl<A: Actions> Fleet<A> {
 
     /// Watches until the daemon stops; `watched` hears each pull request or branch a wait
     /// watches,
-    /// `leads` ticks on each change to the leads, and `live` names the repos, of those it is
-    /// given, the factory has live work in.
+    /// `leads` ticks on each change to the leads, `live` names the repos, of those it is
+    /// given, the factory has live work in, and `discover` finds the repos to watch, looked
+    /// at again each time live work is: a repo cloned into `~/Kode` is watched from then on,
+    /// and read once, as every repo is at start.
     pub async fn run(
         self: Arc<Self>,
         mut watched: broadcast::Receiver<Watched>,
         leads: watch::Receiver<u64>,
         live: LiveWork,
+        discover: Discover,
     ) {
-        let repos: Vec<String> = self.ci().repos.iter().map(|r| r.repo.clone()).collect();
-        if repos.is_empty() {
-            return;
-        }
         let mut leads = Some(leads);
+        // The repos found since the last read, to read once as the rest were at start.
+        let mut fresh: Vec<String> = Vec::new();
         // Every repo is read once as the daemon starts, so its runner fleet shows even on a
         // night with nothing to watch (#79); after that, only what needs watching is read.
         let mut asked = true;
@@ -155,20 +198,36 @@ impl<A: Actions> Fleet<A> {
             if stale {
                 look = false;
                 looked = Some(std::time::Instant::now());
-                let (live, repos) = (Arc::clone(&live), repos.clone());
-                busy = tokio::task::spawn_blocking(move || live(&repos))
-                    .await
-                    .unwrap_or_default();
+                let discover = Arc::clone(&discover);
+                if let Ok(found) = tokio::task::spawn_blocking(move || discover()).await {
+                    for repo in self.rewatch(found) {
+                        if !fresh.contains(&repo) {
+                            fresh.push(repo);
+                        }
+                    }
+                }
+                let repos = self.repos();
+                busy = if repos.is_empty() {
+                    Vec::new()
+                } else {
+                    let live = Arc::clone(&live);
+                    tokio::task::spawn_blocking(move || live(&repos))
+                        .await
+                        .unwrap_or_default()
+                };
             }
-            let wanted = asked || self.needs_watching() || !busy.is_empty();
+            let wanted = asked || !fresh.is_empty() || self.needs_watching() || !busy.is_empty();
             let due = last.is_none_or(|at| clock::lab_now_ms().saturating_sub(at) >= INTERVAL_MS);
             if wanted && due {
                 let all = std::mem::take(&mut asked);
+                let fresh = std::mem::take(&mut fresh);
                 let woken = std::mem::take(&mut woken);
                 last = Some(clock::lab_now_ms());
                 let (fleet, only) = (Arc::clone(&self), busy.clone());
-                let _ =
-                    tokio::task::spawn_blocking(move || fleet.read_all(all, &woken, &only)).await;
+                let _ = tokio::task::spawn_blocking(move || {
+                    fleet.read_all(all, &fresh, &woken, &only);
+                })
+                .await;
                 let next = (self.needs_watching() || !busy.is_empty())
                     .then(|| last.map(|at| at + INTERVAL_MS));
                 self.ci().next = next.flatten();
@@ -190,7 +249,7 @@ impl<A: Actions> Fleet<A> {
                         // repos they named are woken.
                         Err(RecvError::Lagged(_)) => {
                             asked = true;
-                            woken.extend(repos.iter().cloned());
+                            woken.extend(self.repos());
                         }
                         // The pollers are gone: the daemon is stopping.
                         Err(RecvError::Closed) => return,
@@ -207,9 +266,10 @@ impl<A: Actions> Fleet<A> {
     }
 
     /// Reads the repos once, keeping each answer, or the last good one marked with why: every
-    /// repo with `all`, else each one that needs watching or is named in `busy`. Main is read
-    /// only for a repo named in `woken` (a wait woke the read for it), busy or needing watching.
-    fn read_all(&self, all: bool, woken: &[String], busy: &[String]) {
+    /// repo with `all`, else each one named in `fresh` or `busy` or that needs watching.
+    /// Main is read only for a repo named in `woken` (a wait woke the read for it), busy or
+    /// needing watching.
+    fn read_all(&self, all: bool, fresh: &[String], woken: &[String], busy: &[String]) {
         let count = self.ci().repos.len();
         for index in 0..count {
             let Some(before) = self.ci().repos.get(index).cloned() else {
@@ -219,7 +279,10 @@ impl<A: Actions> Fleet<A> {
                 || busy
                     .iter()
                     .any(|repo| repo.eq_ignore_ascii_case(&before.repo));
-            if !all && !watched {
+            let new = fresh
+                .iter()
+                .any(|repo| repo.eq_ignore_ascii_case(&before.repo));
+            if !all && !watched && !new {
                 continue;
             }
             let woke = woken
@@ -372,17 +435,52 @@ async fn changed(leads: &mut Option<watch::Receiver<u64>>) {
     std::future::pending::<()>().await;
 }
 
+/// The repos (`owner/name`, as a remote names it) of the git checkouts directly in `kode`
+/// that have a remote on one of [`OWNER`]'s repos on github.com, as `git` opens them: in the
+/// order of their folder names, each once. Asks git only; none when `kode` can't be listed.
+pub fn kode_repos(git: &dyn Repos, kode: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(kode) else {
+        return Vec::new();
+    };
+    let mut checkouts: Vec<std::path::PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join(".git").exists())
+        .collect();
+    checkouts.sort();
+    let mut repos: Vec<String> = Vec::new();
+    for dir in checkouts {
+        let urls = git.at(&dir).remote_urls().unwrap_or_default();
+        for repo in urls.iter().filter_map(|url| github_repo(url)) {
+            let of_owner = repo
+                .split_once('/')
+                .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OWNER));
+            if of_owner && !repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)) {
+                repos.push(repo);
+            }
+        }
+    }
+    repos
+}
+
 /// The repos among `repos` (`owner/name`, any case) that a checkout at one of `cwds` works
-/// on: one whose `origin` is the repo on github.com, while one of the repo's worktrees is on a
+/// on, as `git` opens it: one with a remote on the repo on github.com, as discovery
+/// ([`kode_repos`]) counts a checkout of it, while one of the repo's worktrees is on a
 /// `factory/*` branch. Asks git only.
-pub fn live_repos(repos: &[String], cwds: impl IntoIterator<Item = String>) -> Vec<String> {
+pub fn live_repos(
+    git: &dyn Repos,
+    repos: &[String],
+    cwds: impl IntoIterator<Item = String>,
+) -> Vec<String> {
     let mut live: Vec<String> = Vec::new();
     for cwd in cwds {
-        let repo = GitRepo::at(std::path::Path::new(&cwd));
-        let Some(named) = repo.origin_url().as_deref().and_then(github_repo) else {
-            continue;
-        };
-        let Some(configured) = repos.iter().find(|r| r.eq_ignore_ascii_case(&named)) else {
+        let repo = git.at(std::path::Path::new(&cwd));
+        let urls = repo.remote_urls().unwrap_or_default();
+        let named: Vec<String> = urls.iter().filter_map(|url| github_repo(url)).collect();
+        let Some(configured) = repos
+            .iter()
+            .find(|r| named.iter().any(|n| r.eq_ignore_ascii_case(n)))
+        else {
             continue;
         };
         if live.contains(configured) {

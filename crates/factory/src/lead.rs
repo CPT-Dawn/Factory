@@ -16,6 +16,7 @@ use factory_core::lead::{self, lead_name};
 use factory_core::wait;
 use serde_json::{Value, json};
 
+use crate::admission::Verdict;
 use crate::client;
 use crate::config;
 use crate::notify;
@@ -24,7 +25,7 @@ use crate::paths::Paths;
 use crate::protocol::{
     LEAD_COMPACT, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LeadCompactParams, LeadCompacted, LeadList,
     LeadParams, LeadReport, NotifyOn, Refusal, SpawnParams, SpawnResult, SpecLead, WAIT_LEAD,
-    WaitLeadParams, WaitLeadResult,
+    WAIT_ROOM, WaitLeadParams, WaitLeadResult, WaitRoomParams,
 };
 use crate::whole;
 
@@ -288,6 +289,23 @@ pub fn compact(lead: &str, timeout: Duration) -> Result<Done, Failure> {
     Ok(Done::new(
         line,
         serde_json::to_value(&compacted).unwrap_or(Value::Null),
+    ))
+}
+
+/// `factory wait room <repo>`: blocks, silent, until a lead of `repo` would be admitted.
+pub fn wait_room(repo: &str, timeout: Duration) -> Result<Done, Failure> {
+    let paths = Paths::from_env()?;
+    let waiter = client::waiter();
+    let params = |resume, timeout_secs| WaitRoomParams {
+        repo: repo.to_owned(),
+        waiter: waiter.clone(),
+        timeout_secs,
+        resume,
+    };
+    let verdict: Verdict = client::hold(&paths, WAIT_ROOM, params, timeout)?;
+    Ok(Done::new(
+        verdict.fits(),
+        serde_json::to_value(&verdict).unwrap_or(Value::Null),
     ))
 }
 

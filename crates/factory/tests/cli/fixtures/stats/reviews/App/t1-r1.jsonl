@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"th-1"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"Reviewing."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/usr/bin/bash -lc 'ls nosuchfile'","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/usr/bin/bash -lc 'ls nosuchfile'","aggregated_output":"ls: cannot access 'nosuchfile': No such file or directory","exit_code":2,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"/usr/bin/bash -lc 'rg -n foo src'","aggregated_output":"","exit_code":1,"status":"failed"}}
+{"type":"item.completed","item":{"id":"item_3","type":"command_execution","command":"/usr/bin/bash -lc 'git diff main...HEAD'","aggregated_output":"diff","exit_code":0,"status":"completed"}}
+{"type":"turn.completed","usage":{"input_tokens":32453,"cached_input_tokens":29440,"cache_write_input_tokens":0,"output_tokens":41,"reasoning_output_tokens":9}}
+Reading additional input from stdin...

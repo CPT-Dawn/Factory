@@ -70,6 +70,16 @@ pub const STATUS: &str = "lab.status";
 /// What the daemon's watched CI books of the host's memory now (#176): no params, MB out,
 /// or null while what CI runs isn't known (the CI slice then keeps its whole headroom).
 pub const CI_BOOKED: &str = "lab.ci-booked";
+/// Whether a lease's stack may start now (#226): [`StackRoomParams`] in, why it may not (none
+/// when it may) out.
+pub const STACK_ROOM: &str = "lab.stack-room";
+
+/// The slot whose stack `devlab stack up` would start.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StackRoomParams {
+    pub project: String,
+    pub slot: u32,
+}
 /// Records whether devlab started a slot's stack: [`SlotParams`] in, null out.
 pub const SLOT: &str = "lab.slot";
 /// Sets slots aside for the caller's implementers: [`ReserveParams`] in, one note when it starts

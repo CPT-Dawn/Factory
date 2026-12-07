@@ -58,6 +58,10 @@ pub struct Lab {
     /// counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<crate::lab::room::Room>,
+    /// The host floor, and the learned need of each kind of claim (ADR 0006, #226); none from
+    /// a daemon from before they were learned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<crate::admission::LearnedNeeds>,
     /// Whether the stack sweep has a change to the lab still to look at: what the bar says of
     /// the stacks may be about to change. False from a daemon from before it was said.
     #[serde(default)]
@@ -372,10 +376,14 @@ pub fn screen(status: &Status) -> Vec<String> {
     rows.iter().map(|row| fit(row)).collect()
 }
 
-/// One line, only when the owner watches repos' CI.
+/// One line, only when the owner watches repos' CI, and one more while self-hosted runners are
+/// watched with no CI slice in the machine config.
 fn ci(status: &Status, rows: &mut Vec<String>) {
     if status.ci.shown() {
         rows.push(format!("ci: {}", status.ci.summary(status.now)));
+    }
+    if status.ci.slice_missing() {
+        rows.push("ci: no ciSlice in the machine config: self-hosted jobs unguarded".to_owned());
     }
 }
 

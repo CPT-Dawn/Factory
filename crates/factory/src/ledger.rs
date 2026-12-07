@@ -6,10 +6,13 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use factory_core::admission::Peaks;
 use factory_core::event::{Event, Fields};
+use factory_core::fleet::JobClass;
 use serde_json::Value;
 
 use crate::clock;
+use crate::needs::{CI_JOB_END, STACK_END};
 
 /// Whether an event's field names `want`. A repo or slug of digits is stored as a number, so
 /// what each prints is compared.
@@ -202,7 +205,7 @@ impl Ledger {
     /// been started again since. The check, the write and `settled`, called once the run has its
     /// end, share the lock every append takes, so an event logged in between cannot slip past.
     /// `settled` is handed where the run stands once it has its end: the end that was kept, which
-    /// is not `event` when the ledger already held one.
+    /// is not `event` when the ledger already held one. Says whether `event` was written.
     pub fn append_end(
         &self,
         repo: &str,
@@ -210,15 +213,16 @@ impl Ledger {
         run: usize,
         event: &Event,
         settled: impl FnOnce(Standing),
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let mut file = self
             .file
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let standing = standing_in(&self.path, repo, slug)?;
         if standing.starts != run {
-            return Ok(());
+            return Ok(false);
         }
+        let written = standing.owes;
         let kept = if standing.owes {
             let landed = write_line(&mut file, &self.path, event)?;
             Standing {
@@ -231,7 +235,7 @@ impl Ledger {
             standing
         };
         settled(kept);
-        Ok(())
+        Ok(written)
     }
 
     /// Appends the `lead-settled` of the lead `slug` of `repo`, which names the run it settles,
@@ -267,6 +271,82 @@ impl Ledger {
                 event.get("type").and_then(Value::as_str) == Some("lead-start")
                     && !named(event, "outcome", "error")
             }))
+    }
+
+    /// The peaks, in MB, the `lead-end`s of `repo` recorded, oldest first: what its leads were
+    /// measured to use (#224). An end with no peak, as one whose scope was gone, is left out.
+    pub fn lead_peaks(&self, repo: &str) -> io::Result<Vec<u64>> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e),
+        };
+        Ok(text
+            .lines()
+            // Most lines are no lead's end: only those that may be are parsed.
+            .filter(|line| line.contains("\"lead-end\"") && line.contains("\"peak_mb\""))
+            .filter_map(|line| match serde_json::from_str::<Value>(line) {
+                Ok(Value::Object(event)) => Some(event),
+                _ => None,
+            })
+            .filter(|event| {
+                event.get("type").and_then(Value::as_str) == Some("lead-end")
+                    && named(event, "repo", repo)
+            })
+            .filter_map(|event| event.get("peak_mb").and_then(Value::as_u64))
+            .collect())
+    }
+
+    /// The peaks, in MB, every measured claim left, oldest first (#226): each `lead-end`'s by its
+    /// repo, each `stack-end`'s by its project, each `ci-job-end`'s by its repo and class. An
+    /// event with no peak, or a class the factory doesn't know, is left out.
+    pub fn peaks(&self) -> io::Result<Peaks> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Peaks::default()),
+            Err(e) => return Err(e),
+        };
+        let mut peaks = Peaks::default();
+        // Most lines measure nothing: only those that may are parsed.
+        for event in text
+            .lines()
+            .filter(|line| line.contains("\"peak_mb\""))
+            .filter_map(|line| match serde_json::from_str::<Value>(line) {
+                Ok(Value::Object(event)) => Some(event),
+                _ => None,
+            })
+        {
+            // A name as [`named`] matches it: a string, or any other value as JSON shows it.
+            let text = |key: &str| {
+                event.get(key).map(|value| match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                })
+            };
+            let Some(peak) = event.get("peak_mb").and_then(Value::as_u64) else {
+                continue;
+            };
+            match event.get("type").and_then(Value::as_str) {
+                Some("lead-end") => {
+                    if let Some(repo) = text("repo") {
+                        peaks.leads.entry(repo).or_default().push(peak);
+                    }
+                }
+                Some(STACK_END) => {
+                    if let Some(project) = text("project") {
+                        peaks.stacks.entry(project).or_default().push(peak);
+                    }
+                }
+                Some(CI_JOB_END) => {
+                    let class = text("class").and_then(|word| JobClass::from_word(&word));
+                    if let (Some(repo), Some(class)) = (text("repo"), class) {
+                        peaks.ci.entry((repo, class)).or_default().push(peak);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(peaks)
     }
 
     /// The latest `review` event of `label` (in `repo`, when one is named) as it landed.

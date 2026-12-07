@@ -2,6 +2,8 @@
 //! room for a lead from the host's memory, the stack sweep's last look and each project's
 //! `devlab.json`. Unlike the lab's own status table it never asks adb, so a call runs no command.
 
+use factory_core::admission::LearnedNeeds;
+use factory_core::lab::room::Room;
 use factory_core::status::{self, Queued};
 
 use super::{Answer, Lab, store};
@@ -17,15 +19,28 @@ impl Lab {
             .unwrap_or_else(|e| Err(super::failed(&e)))
     }
 
+    /// The room for one more claim now, before the leads just admitted are taken from it, and
+    /// the host floor: the lab's part of admitting a lead (#225). Only the stacks granted and not
+    /// up count; a request still queued is promised nothing yet. Blocks on the lease store.
+    pub fn room_now(&self) -> Answer<(Room, i64)> {
+        let cfg = crate::lab::context::machine_config().unwrap_or_default();
+        let memory = self.memory(&cfg.ci_slice);
+        let seen = super::lock_ignoring_poison(&self.stacks).clone();
+        let peaks = self.needs.peaks();
+        let room = self.write(|c, _| super::room::granted(c, memory, &cfg, &seen, &peaks))?;
+        Ok((room, cfg.host_floor_mb))
+    }
+
     fn overview_now(&self) -> Answer<status::Lab> {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
         let seen = super::lock_ignoring_poison(&self.stacks).clone();
-        let (mut lab, claims) = self.write(|c, _| {
+        let peaks = self.needs.peaks();
+        self.write(|c, _| {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let claims = super::room::claims(&leases, &held, &waiters);
+            let room = super::room::granted(c, memory, &cfg, &seen, &peaks)?;
             let slots = store::slots(c)?
                 .into_iter()
                 .map(|row| status::Slot {
@@ -88,12 +103,14 @@ impl Lab {
                 reservations,
                 queue,
                 mem_after_ci_mb: Some(memory.free_mb()),
-                room: None,
+                room: Some(room),
+                needs: Some(LearnedNeeds {
+                    measuring: self.needs.measuring(),
+                    ..peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)
+                }),
                 stacks_checking: self.stacks_checking(),
             };
-            Ok((lab, claims))
-        })?;
-        lab.room = Some(claims.room(memory, &cfg, &seen));
-        Ok(lab)
+            Ok(lab)
+        })
     }
 }

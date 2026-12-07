@@ -98,8 +98,14 @@ pub enum Command {
         #[command(subcommand)]
         command: QuotaCommand,
     },
-    /// The bar feed: one line of each harness's windows and the leads; --json, Zenith's cockpit v1 document
-    Bar,
+    /// The cockpit feed: one line of each section's chip; --json, the v2 document the CockPit tablet shows
+    #[command(alias = "bar")]
+    Cockpit,
+    /// Measure the agent harness: sessions, reviews, the ledger, commits and CI, in the metrics store
+    Stats {
+        #[command(subcommand)]
+        command: StatsCommand,
+    },
     /// Run the daemon; other commands start it when it isn't running
     Daemon,
     /// Install or upgrade factory in ~/.local/bin and its systemd units, and start the socket
@@ -110,14 +116,20 @@ pub enum Command {
     },
     /// Stop the daemon and remove the binary and units install put in place; state stays
     Uninstall,
-    /// Hand the devlab name on PATH to factory lab and retire today's devlab, while it holds no lease
-    Cutover {
-        /// Give the name back to today's devlab and start its watcher again
-        #[arg(long)]
-        rollback: bool,
-        /// With --rollback: skip the check that factory lab holds nothing, for a lab that no longer answers, and the need for a watcher unit to start again
-        #[arg(long, requires = "rollback")]
-        force: bool,
+    /// Ready this repo: the factory section of CLAUDE.md and AGENTS.md, its wiki, a devlab.json if asked
+    Init {
+        /// The command that says work is done
+        #[arg(long, value_name = "CMD", value_parser = NonEmptyStringValueParser::new())]
+        gate: Option<String>,
+        /// The full verify, run once before a push
+        #[arg(long, value_name = "CMD", value_parser = NonEmptyStringValueParser::new())]
+        verify: Option<String>,
+        /// Declare the repo's Supabase stack, in this directory, in a new devlab.json
+        #[arg(long, value_name = "DIR", value_parser = NonEmptyStringValueParser::new())]
+        stack: Option<String>,
+        /// Declare the devices one owner may hold, in a new devlab.json
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        devices: Option<u32>,
     },
     /// Ready a worktree before work starts in it
     Worktree {
@@ -144,6 +156,68 @@ pub enum HookCommand {
     StopFailure,
     /// The status line's JSON, handed on: records Claude's 5-hour and weekly windows, prints nothing, exits 0
     Statusline,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum StatsCommand {
+    /// Read new session logs, review records, ledger lines, commits and (through gh) CI runs and PRs into the metrics store
+    Collect {
+        /// Leave GitHub alone: no CI runs or PRs
+        #[arg(long)]
+        no_gh: bool,
+    },
+    /// The scorecard for a window against the window before, written to <state>/stats; its line names the file. --json: the measures
+    Report {
+        #[command(flatten)]
+        window: StatsWindow,
+    },
+    /// Write a scorecard to DotFiles' harness/scorecards/<name>.md: the last finished ISO week by default; an existing file is kept
+    Scorecard {
+        /// The ISO week, such as 2026-W47
+        #[arg(long, value_name = "WEEK", conflicts_with_all = ["since", "until", "repo", "name"])]
+        week: Option<String>,
+        #[command(flatten)]
+        window: StatsWindow,
+        /// The file's name for a window (a plain name); default: its first and last day
+        #[arg(long)]
+        name: Option<String>,
+        /// Write over a scorecard already there
+        #[arg(long)]
+        force: bool,
+        /// Post a desktop notification with the headline numbers
+        #[arg(long)]
+        notify: bool,
+    },
+    /// Harness failures of the window's sessions, newest first, with their session ids, in a file its line names
+    Errors {
+        #[command(flatten)]
+        window: StatsWindow,
+        /// Every error of this class, its noise too (aborted, gh-not-found, ...); default: every failure
+        #[arg(long, value_name = "CLASS")]
+        class: Option<String>,
+        /// At most this many
+        #[arg(long, value_name = "N", default_value_t = 30)]
+        limit: usize,
+    },
+    /// The window's sessions with their tokens (alone and with their subagents), calls, failures, interrupts and skills, in a file
+    Sessions {
+        #[command(flatten)]
+        window: StatsWindow,
+    },
+}
+
+/// The window a stats report measures.
+#[derive(clap::Args, Debug)]
+pub struct StatsWindow {
+    /// Where it starts: an age (7d, 36h), a date (2026-11-01, local midnight), an ISO moment or a DotFiles commit; default: 7 days before its end
+    #[arg(long, value_name = "TIME")]
+    pub since: Option<String>,
+    /// Where it ends, in the same forms; default: now
+    #[arg(long, value_name = "TIME")]
+    pub until: Option<String>,
+    /// Only this repo's sessions, reviews, leads, commits, CI runs and PRs
+    #[arg(long, value_name = "REPO")]
+    pub repo: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -278,6 +352,15 @@ pub enum WaitCommand {
     },
     /// Until a lead may dispatch on the Claude plan again: both windows have room (exit 0)
     Claude {
+        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
+        #[arg(long, default_value = "9m", value_parser = duration)]
+        timeout: Duration,
+    },
+    /// Until a lead of the repo would be admitted: room less its learned need stays at or above
+    /// the host floor (exit 0)
+    Room {
+        /// The repo, by the name factory lead spawn gives it (its checkout's folder)
+        repo: String,
         /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
         #[arg(long, default_value = "9m", value_parser = duration)]
         timeout: Duration,

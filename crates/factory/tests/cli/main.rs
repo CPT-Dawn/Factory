@@ -9,11 +9,14 @@ mod adb_stream;
 mod agy;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
-mod bar;
+mod cockpit;
+// cfg(test) for the same reason as support: its helpers unwrap.
+mod ci;
+#[cfg(test)]
+mod cockpit_lab;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
-mod bar_lab;
-mod ci;
+mod cockpit_contract;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod ci_fleet;
@@ -25,7 +28,6 @@ mod claude;
 mod codex;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
-mod cutover;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod commit_msg;
@@ -36,6 +38,7 @@ mod help;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod history;
+mod init;
 mod install;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
@@ -61,6 +64,9 @@ mod lab_reclaim;
 mod lab_reserved;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
+mod lab_room;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
 mod lab_usb;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
@@ -69,8 +75,16 @@ mod lead;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lead_close;
+// cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lead_compact;
+mod lead_oomd;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod lead_room;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod lead_scope;
 mod log;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
@@ -78,10 +92,19 @@ mod monitor;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod notify;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod prune;
 mod reserve;
 mod router;
 mod spawn;
 mod wait_review;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod stats;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod stats_report;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod status;

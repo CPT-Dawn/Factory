@@ -24,6 +24,19 @@ pub(super) fn lab() -> (Sandbox, World) {
     (sandbox, world)
 }
 
+/// CPT-Dawn/shop checked out in the sandbox's `~/Kode`, for the CI watcher to find: the world's
+/// git, which takes no folder for a repository, names its remotes to that one question alone.
+fn kode_shop(sandbox: &Sandbox) {
+    fs::create_dir_all(sandbox.path("home/Kode/shop/.git")).expect("make the Kode checkout");
+    sandbox.fake(
+        "git",
+        "case \"$*\" in\n\
+         'remote -v') printf 'origin\\thttps://github.com/CPT-Dawn/shop.git (fetch)\\n' ;;\n\
+         *) echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128 ;;\n\
+         esac",
+    );
+}
+
 pub(super) fn devlab(sandbox: &Sandbox, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = sandbox.command(sandbox.path("bin/devlab"), args);
     cmd.current_dir(dir);
@@ -385,7 +398,7 @@ fn status(sandbox: &Sandbox, dir: &Path) -> String {
 
 /// Starts `devlab acquire --emulator` for the test's owner, and waits until status shows its
 /// emulator booting.
-fn boot_in_background(sandbox: &Sandbox, dir: &Path, ask: &str) -> std::process::Child {
+pub(crate) fn boot_in_background(sandbox: &Sandbox, dir: &Path, ask: &str) -> std::process::Child {
     let mut cmd = devlab(sandbox, dir, &["acquire", ask]);
     cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
     let child = spawn(cmd);
@@ -1868,11 +1881,8 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
     ci_slice(&sandbox, 100_000_000, 0);
     let config = sandbox.path("config/factory");
     fs::create_dir_all(&config).expect("make the config folder");
-    fs::write(
-        config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
-    )
-    .expect("write the config");
+    fs::write(config.join("config.toml"), "[ci]\npoll = \"1s\"\n").expect("write the config");
+    kode_shop(&sandbox);
     let github = crate::support::github::FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     assert!(
@@ -1881,7 +1891,7 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
             serde_json::from_str::<serde_json::Value>(&out.stdout)
                 .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
         }),
-        "the watcher never read acme/shop"
+        "the watcher never read CPT-Dawn/shop"
     );
     hold_the_owners_slot(&sandbox, &world);
     let wt = world.worktree("demo-resumed-stack");
@@ -2575,12 +2585,21 @@ fn a_running_stack_is_granted_below_the_memory_floor_as_it_starts_nothing() {
     assert!(out.stdout.contains("export DEVLAB_SLOT=0\n"), "{out:?}");
 }
 
-/// Writes the CI slice's cgroup files as the sandbox's user manager keeps them, nested under
-/// its parent slice as systemd puts it: it may grow to `max_mb` and uses `current_mb`.
+/// Names `runners-ci.slice` as the machine's CI slice and writes its cgroup files as the
+/// sandbox's user manager keeps them, nested under its parent slice as systemd puts it: it may
+/// grow to `max_mb` and uses `current_mb`.
 pub(super) fn ci_slice(sandbox: &Sandbox, max_mb: i64, current_mb: i64) {
+    fs::create_dir_all(sandbox.path("config/devlab")).expect("make the devlab config folder");
+    write_machine_config(sandbox, r#""ciSlice": "runners-ci.slice""#);
+    unconfigured_ci_slice(sandbox, max_mb, current_mb);
+}
+
+/// Writes `runners-ci.slice`'s cgroup files, as [`ci_slice`] does, but leaves the machine
+/// config naming no CI slice.
+pub(super) fn unconfigured_ci_slice(sandbox: &Sandbox, max_mb: i64, current_mb: i64) {
     let uid = rustix::process::getuid().as_raw();
     let dir = sandbox.path(format!(
-        "cgroup/user.slice/user-{uid}.slice/user@{uid}.service/peekabus.slice/peekabus-ci.slice"
+        "cgroup/user.slice/user-{uid}.slice/user@{uid}.service/runners.slice/runners-ci.slice"
     ));
     fs::create_dir_all(&dir).expect("make the CI slice");
     let mb = 1024 * 1024;
@@ -2622,11 +2641,8 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
     ci_slice(&sandbox, 100_000_000, 0);
     let config = sandbox.path("config/factory");
     fs::create_dir_all(&config).expect("make the config folder");
-    fs::write(
-        config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"acme/shop\"]\n",
-    )
-    .expect("write the config");
+    fs::write(config.join("config.toml"), "[ci]\npoll = \"1s\"\n").expect("write the config");
+    kode_shop(&sandbox);
     let github = crate::support::github::FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     assert!(
@@ -2635,7 +2651,7 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
             serde_json::from_str::<serde_json::Value>(&out.stdout)
                 .is_ok_and(|v| !v["ci"]["repos"][0]["seen"].is_null())
         }),
-        "the watcher never read acme/shop"
+        "the watcher never read CPT-Dawn/shop"
     );
     let wt = world.worktree("demo-ci-idle");
 
@@ -2698,6 +2714,26 @@ fn status_shows_the_memory_free_after_ci_only_when_there_is_a_ci_slice() {
         line.ends_with(" GB free after CI; watcher active"),
         "{after}"
     );
+}
+
+#[test]
+fn with_no_ci_slice_configured_a_stack_starts_and_status_sets_nothing_aside_for_ci() {
+    let (sandbox, world) = lab();
+    // The runners' slice could take more memory than any host has, but the machine config
+    // names no CI slice: no CI is set up here.
+    unconfigured_ci_slice(&sandbox, 100_000_000, 0);
+    let wt = world.worktree("demo-no-ci");
+
+    let out = owned(
+        &sandbox,
+        &wt,
+        &["acquire", "--no-device", "--stack", "--wait", "5"],
+    );
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let shown = status(&sandbox, &wt);
+    assert!(!shown.contains("after CI"), "{shown}");
+    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
 }
 
 /// The reverses `serial` keeps, as `adb reverse --list` shows them.

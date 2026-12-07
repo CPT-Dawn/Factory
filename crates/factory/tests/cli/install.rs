@@ -87,6 +87,74 @@ fn install_puts_factory_on_path_links_the_units_and_starts_the_socket() {
     );
 }
 
+/// The `CPUWeight=` the unit file `unit` in the sandbox's systemd user dir sets.
+// cfg(test), as the harness is, so clippy lets it unwrap.
+#[cfg(test)]
+fn cpu_weight(sandbox: &Sandbox, unit: &str) -> u32 {
+    let text = fs::read_to_string(sandbox.path("config/systemd/user").join(unit)).unwrap();
+    let weight = text
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("CPUWeight="))
+        .unwrap_or_else(|| panic!("no CPUWeight in {unit}: {text}"));
+    weight.parse().unwrap()
+}
+
+#[test]
+fn install_puts_the_leads_slice_in_place_below_the_desktops_cpu_weight() {
+    let sandbox = installed();
+
+    // systemd's default, which the desktop's app.slice and session.slice keep. Weight counts
+    // only among siblings, and factory-leads.slice sits in factory.slice: both are lower.
+    let desktop = 100;
+    for slice in ["factory.slice", "factory-leads.slice"] {
+        assert!(cpu_weight(&sandbox, slice) < desktop, "{slice}");
+        let text = fs::read_to_string(sandbox.path("config/systemd/user").join(slice)).unwrap();
+        assert!(text.contains("MemoryAccounting=yes"), "{slice}: {text}");
+    }
+    // Written before systemd reloads, so the reload sees it.
+    assert_eq!(calls(&sandbox)[0], "--user daemon-reload");
+}
+
+#[test]
+fn install_has_systemd_oomd_kill_a_lead_under_sustained_memory_pressure() {
+    let sandbox = installed();
+
+    let text = fs::read_to_string(sandbox.path("config/systemd/user/factory-leads.slice")).unwrap();
+
+    // Pressure, not swap, is the trigger: oomd kills a scope in the slice, a lead, and leaves
+    // the desktop and CI alone. Each setting on a line of its own, in the [Slice] section.
+    let section = text.split_once("[Slice]").map_or("", |(_, slice)| slice);
+    let settings: Vec<&str> = section.lines().map(str::trim).collect();
+    assert!(
+        settings.contains(&"ManagedOOMMemoryPressure=kill"),
+        "{text}"
+    );
+    assert!(
+        settings.contains(&"ManagedOOMMemoryPressureLimit=60%"),
+        "{text}"
+    );
+    assert!(
+        !settings.iter().any(|s| s.starts_with("ManagedOOMSwap=")),
+        "{text}"
+    );
+}
+
+#[test]
+fn uninstall_removes_the_leads_slice() {
+    let sandbox = installed();
+
+    let out = sandbox.factory(&["uninstall"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    for slice in ["factory.slice", "factory-leads.slice"] {
+        let path = sandbox.path("config/systemd/user").join(slice);
+        assert!(
+            fs::symlink_metadata(&path).is_err(),
+            "{slice} is still there"
+        );
+    }
+}
+
 #[test]
 fn install_leaves_the_devlab_name_alone() {
     let sandbox = Sandbox::new();
@@ -407,6 +475,7 @@ fn install_and_uninstall_answer_in_json() {
         sandbox.path("run/factory/factory.sock").to_str().unwrap()
     );
     assert_eq!(done["units"].as_array().map(Vec::len), Some(2));
+    assert_eq!(done["slices"].as_array().map(Vec::len), Some(2));
 
     let out = sandbox.factory(&["uninstall", "--json"]);
 
@@ -415,7 +484,8 @@ fn install_and_uninstall_answer_in_json() {
     assert_eq!(lines.len(), 1, "{out:?}");
     let done: Value = serde_json::from_str(lines[0]).unwrap();
     assert_eq!(done["binary"], binary.to_str().unwrap());
-    assert_eq!(done["units"].as_array().map(Vec::len), Some(2));
+    // The two units and the two slices install wrote.
+    assert_eq!(done["units"].as_array().map(Vec::len), Some(4));
     assert_eq!(
         done["state"],
         sandbox.path("state/factory").to_str().unwrap()

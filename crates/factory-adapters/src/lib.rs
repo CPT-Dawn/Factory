@@ -15,7 +15,6 @@
 pub mod adb;
 pub mod codex;
 pub mod desktop;
-pub mod devlab;
 pub mod docker;
 pub mod emulator;
 pub mod gh;
@@ -26,7 +25,9 @@ pub mod inbox;
 pub mod process;
 pub mod procfs;
 pub mod reviewer;
+pub mod scope;
 pub mod setup;
+pub mod stats;
 pub mod supabase;
 pub mod systemd;
 pub mod usb;

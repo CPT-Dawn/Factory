@@ -96,9 +96,12 @@ fn a_codex_usage_limit_cools_codex_down_to_its_reset_and_reruns_the_review_on_cl
         "{shown}"
     );
     let reviews = sandbox.reviews();
+    // Claude reviewed it: the report says it is no second vendor's.
     assert_eq!(
         fs::read_to_string(reviews.join("t1-r1.md")).unwrap(),
-        CLEAN_REPORT
+        format!(
+            "> Same-vendor review: Claude reviewed this, not a second vendor.\n\n{CLEAN_REPORT}"
+        )
     );
     assert!(
         fs::read_to_string(reviews.join("t1-r1.jsonl"))
@@ -978,7 +981,7 @@ fn a_named_claude_reset_ends_the_cooldown_and_without_one_it_lasts_an_hour() {
 }
 
 #[test]
-fn a_claude_failure_that_is_no_quota_still_exits_3_with_no_cooldown() {
+fn a_claude_failure_that_is_no_quota_moves_to_the_next_harness_with_no_cooldown() {
     let sandbox = Sandbox::new().env("TZ", "UTC");
     let repo = claude_fails_then_codex_reviews(
         &sandbox,
@@ -990,9 +993,11 @@ fn a_claude_failure_that_is_no_quota_still_exits_3_with_no_cooldown() {
 
     let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
 
-    assert_eq!(out.code, 3, "{out:?}");
-    assert!(sandbox.calls("codex").is_empty(), "no fallback");
-    assert_eq!(event(&sandbox, 0)["outcome"], "error");
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(sandbox.calls("codex").len(), 1, "codex takes the review");
+    let event = event(&sandbox, 0);
+    assert_eq!(event["outcome"], "ok", "{event}");
+    assert_eq!(event["failed"], "claude", "{event}");
     let status = sandbox.factory(&["status", "--json"]);
     assert!(!status.stdout.contains("cooling"), "{status:?}");
 }

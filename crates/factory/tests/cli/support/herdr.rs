@@ -10,8 +10,9 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -71,6 +72,27 @@ struct State {
     worktrees: Option<(PathBuf, PathBuf)>,
     /// What becomes of the next `workspace.close` in place of an answer.
     cut_off: Option<(bool, Box<dyn FnOnce() + Send>)>,
+    /// The pid of each pane's shell, as `pane.process_info` gives it; none unless a test set one.
+    shell_pids: HashMap<String, u32>,
+    /// The process herdr started in each pane, as `pane.process_info` names it when no test set
+    /// one: a stand-in for the pane's shell, in a process group of its own, which ends with the
+    /// pane.
+    pane_procs: HashMap<String, Child>,
+    /// The panes whose process `pane.process_info` cannot name.
+    nameless: HashSet<String>,
+    /// How many lines typed into panes have ended.
+    lines_ended: Arc<std::sync::atomic::AtomicUsize>,
+    /// How long a line typed into a pane may run before it is killed: [`DEADLINE`] unless a
+    /// test sets it.
+    line_deadline: Duration,
+    /// The method after whose first answer herdr answers nothing more, as a herdr that hangs.
+    silent_after: Option<String>,
+    /// Whether herdr has stopped answering, and the connections it holds unanswered.
+    silent: bool,
+    unanswered: Vec<UnixStream>,
+    /// The environment a line typed into a pane runs in: the sandbox's, with `SHELL` a shell
+    /// that exits at once.
+    pane_env: Vec<(String, PathBuf)>,
 }
 
 /// An agent `agent.start` answered for before it is ready: herdr says `launch_pending` until
@@ -79,6 +101,62 @@ struct State {
 struct Launch {
     polls: u32,
     blocked: bool,
+}
+
+/// The start of systemd-run's stand-ins: `--scope` makes the scope's cgroup, `$cg`, under the
+/// sandbox's cgroup root, in its slice (nested by the dashes of the slice's name, as systemd
+/// nests it).
+const MAKE_SCOPE: &str = r#"unit=''; slice=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --unit=*) unit=${1#--unit=} ;;
+    --slice=*) slice=${1#--slice=} ;;
+    --) shift; break ;;
+  esac
+  shift
+done
+uid=$(id -u)
+dir="$DEVLAB_CGROUP_ROOT/user.slice/user-$uid.slice/user@$uid.service"
+acc=''
+IFS=-
+for part in ${slice%.slice}; do acc="${acc:+$acc-}$part"; dir="$dir/$acc.slice"; done
+unset IFS
+cg="$dir/$unit"
+mkdir -p "$cg"
+"#;
+
+/// systemd-run's stand-in, once it has made the scope: it runs the command in its place, as
+/// systemd-run does, and, as systemd does, removes the cgroup once no process is left in the
+/// scope: each process started in it carries `FACTORY_FAKE_SCOPE`.
+const RUN_IN_SCOPE: &str = r#"# systemd, which watches the scope, is in no pane's process group: it outlives the pane. It
+# stops watching after five minutes, its group killed whole: no test runs that long.
+/usr/bin/setsid -f timeout -s KILL 300 /bin/sh -c '
+  cg=$1; pid=$2
+  # Until the stand-in has become the scope'"'"'s command, or has ended.
+  while [ -e "/proc/$pid" ] && ! grep -qszxF "FACTORY_FAKE_SCOPE=$cg" "/proc/$pid/environ"; do
+    sleep 0.05
+  done
+  # A look lists the processes before it reads them: one forked since by one that ended since
+  # is in the next look.
+  in_scope() { grep -qszxF "FACTORY_FAKE_SCOPE=$cg" /proc/[0-9]*/environ; }
+  looks="$DEVLAB_CGROUP_ROOT/../scope-looks"
+  mkdir -p "$looks"
+  while echo >> "$looks/$(basename "$cg")"; in_scope || { sleep 0.2; in_scope; }; do sleep 0.2; done
+  rm -rf "$cg"
+' systemd "$cg" $$ </dev/null >/dev/null 2>&1
+export FACTORY_FAKE_SCOPE="$cg"
+exec "$@""#;
+
+/// systemd-run's stand-in when it hangs with the scope made, as one whose user manager never
+/// answers does: it sits in the scope and never runs the command. Its pid goes to
+/// `<sandbox>/systemd-run.pid`.
+const HANG_IN_SCOPE: &str = r#"echo $$ > "$DEVLAB_CGROUP_ROOT/../systemd-run.pid"
+export FACTORY_FAKE_SCOPE="$cg"
+exec sleep 30"#;
+
+/// Makes systemd-run hang once it has made the scope, as one whose user manager never answers.
+pub fn systemd_run_hangs(sandbox: &Sandbox) {
+    sandbox.fake("systemd-run", &format!("{MAKE_SCOPE}{HANG_IN_SCOPE}"));
 }
 
 /// How many `agent.get` polls a started agent takes to come up.
@@ -96,6 +174,13 @@ struct Subscriber {
     subscriptions: Vec<Value>,
 }
 
+impl Drop for FakeHerdr {
+    /// Ends the panes' stand-in shells: none outlives its test.
+    fn drop(&mut self) {
+        end_panes(&mut self.shared.lock(), |_| true);
+    }
+}
+
 impl FakeHerdr {
     /// Starts a fake herdr on the socket herdr uses by default under the sandbox's config dir.
     pub fn start(sandbox: &Sandbox) -> FakeHerdr {
@@ -105,6 +190,18 @@ impl FakeHerdr {
         let listener = UnixListener::bind(&socket).expect("bind the fake herdr socket");
         let shared = Arc::new(Shared::default());
         shared.lock().protocol = PROTOCOL;
+        shared.lock().line_deadline = DEADLINE;
+        // A pane's shell runs what is typed into it, and finds systemd's stand-in there.
+        sandbox.fake("systemd-run", &format!("{MAKE_SCOPE}{RUN_IN_SCOPE}"));
+        shared.lock().pane_env = vec![
+            (
+                "PATH".to_owned(),
+                PathBuf::from(format!("{}:/usr/bin:/bin", sandbox.path("bin").display())),
+            ),
+            ("HOME".to_owned(), sandbox.path("home")),
+            ("DEVLAB_CGROUP_ROOT".to_owned(), sandbox.path("cgroup")),
+            ("SHELL".to_owned(), PathBuf::from("true")),
+        ];
         let serving = Arc::clone(&shared);
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -393,6 +490,7 @@ impl FakeHerdr {
     /// Closes `pane`: its agent leaves the list and subscribers to `pane.closed` hear of it.
     pub fn close(&self, pane: &str) {
         let mut state = self.shared.lock();
+        end_panes(&mut state, |p| p == pane);
         state.agents.retain(|agent| agent["pane_id"] != pane);
         let workspace = pane.split(':').next().unwrap_or(pane);
         let event = json!({
@@ -443,6 +541,46 @@ impl FakeHerdr {
             .entry(method.to_owned())
             .or_default()
             .push_back((code.to_owned(), message.to_owned()));
+    }
+
+    /// Makes herdr answer the next request for `method`, then no request at all: each is held
+    /// open, unanswered, as by a herdr that hangs.
+    pub fn silent_after(&self, method: &str) {
+        self.shared.lock().silent_after = Some(method.to_owned());
+    }
+
+    /// How many lines typed into panes have ended: the processes they started, not what those
+    /// left running.
+    pub fn lines_ended(&self) -> usize {
+        self.shared
+            .lock()
+            .lines_ended
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Types `text` into `pane` and presses enter, as a client of the socket does.
+    pub fn type_line(&self, pane: &str, text: &str) {
+        let answer = self.ask(
+            "pane.send_input",
+            &json!({"pane_id": pane, "text": text, "keys": ["enter"]}),
+        );
+        assert_eq!(answer["result"]["type"], "ok", "{answer}");
+    }
+
+    /// Makes a line typed into a pane that still runs after `deadline` be killed, with its
+    /// whole process group, rather than at [`DEADLINE`].
+    pub fn line_deadline(&self, deadline: Duration) {
+        self.shared.lock().line_deadline = deadline;
+    }
+
+    /// Makes `pane.process_info` name no process for `pane`.
+    pub fn nameless(&self, pane: &str) {
+        self.shared.lock().nameless.insert(pane.to_owned());
+    }
+
+    /// Makes `pane.process_info` give `pid` as the shell of `pane`.
+    pub fn shell_pid(&self, pane: &str, pid: u32) {
+        self.shared.lock().shell_pids.insert(pane.to_owned(), pid);
     }
 
     /// The params of every request for `method` the fake got, oldest first.
@@ -614,9 +752,16 @@ fn serve(shared: &Shared, stream: UnixStream) {
     let request: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
     let mut state = shared.lock();
     state.requests.push(request.clone());
+    if state.silent {
+        state.unanswered.push(stream);
+        return;
+    }
     let id = request["id"].clone();
     let mut cut = None;
     let method = request["method"].as_str().unwrap_or_default();
+    if state.silent_after.as_deref() == Some(method) {
+        state.silent = true;
+    }
     let refused = state.refusals.get_mut(method).and_then(VecDeque::pop_front);
     if let Some((code, message)) = refused {
         let error = json!({"id": id, "error": {"code": code, "message": message}});
@@ -668,6 +813,15 @@ fn serve(shared: &Shared, stream: UnixStream) {
         "agent.get" => agent_got(&mut state, &request["params"]),
         "agent.send_keys" => keys_sent(&mut state, &request["params"]),
         "agent.wait" => agent_answered(&state, &request["params"]),
+        "pane.send_input" => input_sent(&mut state, &request["params"]),
+        "pane.process_info" => {
+            let pane = request["params"]["pane_id"].as_str().unwrap_or_default();
+            json!({"type": "pane_process_info", "process_info": {
+                "pane_id": pane,
+                "shell_pid": shell_pid(&mut state, pane),
+                "foreground_processes": [],
+            }})
+        }
         "events.subscribe" => json!({"type": "subscription_started"}),
         other => {
             let error = json!({"id": id, "error": {
@@ -886,8 +1040,57 @@ fn cut_worktree(root: &Path, home: &Path, params: &Value) -> String {
 
 /// `workspace.close`: the workspace and the agents in its panes go, and whoever watches panes go
 /// hears of each.
+/// The pid `pane.process_info` gives as the shell of `pane`: one a test set, or the stand-in
+/// started for it the first time it is asked; none for a pane a test made nameless.
+fn shell_pid(state: &mut State, pane: &str) -> Option<u32> {
+    if state.nameless.contains(pane) {
+        return None;
+    }
+    if let Some(pid) = state.shell_pids.get(pane) {
+        return Some(*pid);
+    }
+    let child = state.pane_procs.entry(pane.to_owned()).or_insert_with(|| {
+        Command::new("sleep")
+            .arg("600")
+            .process_group(0)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("start a pane's stand-in shell")
+    });
+    Some(child.id())
+}
+
+/// Ends the stand-in shells of the panes `gone` picks.
+fn end_panes(state: &mut State, gone: impl Fn(&str) -> bool) {
+    let panes: Vec<String> = state
+        .pane_procs
+        .keys()
+        .filter(|pane| gone(pane))
+        .cloned()
+        .collect();
+    for pane in panes {
+        if let Some(mut child) = state.pane_procs.remove(&pane) {
+            // The pane's whole group goes, the lines typed into it with it. The stand-in is
+            // unreaped until after, so its group's number is still its own.
+            if let Some(group) = i32::try_from(child.id())
+                .ok()
+                .and_then(rustix::process::Pid::from_raw)
+            {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 fn workspace_closed(state: &mut State, params: &Value) -> Value {
     let id = params["workspace_id"].clone();
+    if let Some(workspace) = id.as_str() {
+        end_panes(state, |pane| pane.split(':').next() == Some(workspace));
+    }
     state
         .workspaces
         .retain(|workspace| workspace["workspace_id"] != id);
@@ -1027,4 +1230,58 @@ fn agent_answered(state: &State, params: &Value) -> Value {
         .cloned()
         .unwrap_or(Value::Null);
     json!({"type": "agent_info", "agent": agent})
+}
+
+/// Types `text` into the pane, and with an enter among the keys runs it as the pane's shell
+/// would, in the sandbox's environment.
+fn input_sent(state: &mut State, params: &Value) -> Value {
+    let entered = params["keys"]
+        .as_array()
+        .is_some_and(|keys| keys.iter().any(|key| key == "enter"));
+    if entered {
+        let text = params["text"].as_str().unwrap_or_default();
+        let pane = params["pane_id"].as_str().unwrap_or_default();
+        // The line runs as the pane's shell would run it: among the pane's processes, in its
+        // process group, while herdr answers. A line that fails ends the pane's shell, as an
+        // exec that fails does: nothing to say.
+        let group = shell_pid(state, pane).and_then(|pid| i32::try_from(pid).ok());
+        let line = |group: Option<i32>| {
+            let mut line = Command::new("sh");
+            line.args(["-c", text])
+                .env_clear()
+                .envs(state.pane_env.iter().map(|(k, v)| (k, v)))
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            // A pane with no process named runs the line in a group of its own, never the
+            // test's, so a kill of the line's group reaches the line alone.
+            line.process_group(group.unwrap_or(0));
+            line.spawn().map(|child| {
+                let own = i32::try_from(child.id()).unwrap_or(0);
+                (child, group.unwrap_or(own))
+            })
+        };
+        // A group whose leader ended takes no one: the line runs in a group of its own.
+        let (mut child, line_group) = line(group)
+            .or_else(|_| line(None))
+            .expect("run the pane's line");
+        let ended = Arc::clone(&state.lines_ended);
+        let deadline = Instant::now() + state.line_deadline;
+        thread::spawn(move || {
+            // A line still running at the deadline is killed with its whole process group, what
+            // it started too: no test leaves one behind.
+            while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(50));
+            }
+            if child.try_wait().ok().flatten().is_none()
+                && let Some(group) = rustix::process::Pid::from_raw(line_group)
+            {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            ended.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        });
+    }
+    json!({"type": "ok"})
 }

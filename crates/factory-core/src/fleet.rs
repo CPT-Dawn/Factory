@@ -22,8 +22,21 @@ pub const KVM_LABEL: &str = "kvm";
 /// The label of a job that asks for a web runner (an `e2e-web` browser).
 pub const WEB_LABEL: &str = "web";
 
-/// The label of every job that runs on the owner's own runners.
-pub const SELF_HOSTED_LABEL: &str = "self-hosted";
+/// The GitHub owner whose repos, checked out in `~/Kode`, the CI watcher reads.
+pub const OWNER: &str = "CPT-Dawn";
+
+/// The starts of the labels of GitHub's own runners (`ubuntu-latest`, `windows-2022`,
+/// `macos-14-xlarge`, `ubuntu-24.04-arm`): a job that asks for these alone runs off this PC.
+pub const GITHUB_HOSTED_PREFIXES: [&str; 3] = ["ubuntu-", "windows-", "macos-"];
+
+/// Whether `label` names one of GitHub's own runners, in any case.
+pub fn is_github_hosted_label(label: &str) -> bool {
+    GITHUB_HOSTED_PREFIXES.iter().any(|prefix| {
+        label
+            .get(..prefix.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(prefix))
+    })
+}
 
 /// What a kvm job books, in MB: ci-guard's `KVM_PEAK_MB`, about the class's measured peak.
 pub const KVM_BOOKING_MB: i64 = 8192;
@@ -33,6 +46,45 @@ pub const WEB_BOOKING_MB: i64 = 6144;
 
 /// What any other self-hosted job books, in MB: ci-guard's `SMALL_PEAK_MB`.
 pub const SMALL_BOOKING_MB: i64 = 2560;
+
+/// A class of job on the owner's runners: each books its own learned need (ADR 0006), measured
+/// from the CI slice's peaks while one of its jobs ran alone, its booking below until measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobClass {
+    /// Asks for a `kvm` runner: it runs an emulator.
+    Kvm,
+    /// Asks for a `web` runner: it runs a browser.
+    Web,
+    /// Any other self-hosted job.
+    Small,
+}
+
+impl JobClass {
+    pub const ALL: [JobClass; 3] = [JobClass::Kvm, JobClass::Web, JobClass::Small];
+
+    /// What a job of the class books, in MB, until one is measured: ci-guard's peaks.
+    pub fn booking_mb(self) -> i64 {
+        match self {
+            JobClass::Kvm => KVM_BOOKING_MB,
+            JobClass::Web => WEB_BOOKING_MB,
+            JobClass::Small => SMALL_BOOKING_MB,
+        }
+    }
+
+    /// The class as the ledger and `factory status` name it.
+    pub fn word(self) -> &'static str {
+        match self {
+            JobClass::Kvm => "kvm",
+            JobClass::Web => "web",
+            JobClass::Small => "small",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<JobClass> {
+        JobClass::ALL.into_iter().find(|class| class.word() == word)
+    }
+}
 
 /// What the daemon knows of the configured repos' CI.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +100,10 @@ pub struct Ci {
     /// watching, when only a `factory wait ci` on a watched repo wakes it.
     #[serde(default)]
     pub next: Option<i64>,
+    /// Whether the machine config names no CI slice (`ciSlice`), as the daemon read it with this
+    /// picture; false from a daemon from before it was said.
+    #[serde(default)]
+    pub no_slice: bool,
 }
 
 /// One repo's CI, as its last good answer showed it.
@@ -184,19 +240,34 @@ impl Job {
         self.status == "completed"
     }
 
-    /// The memory, in MB, the job's class books on the owner's runners while it waits or runs
-    /// (#176): kvm, then web, then any other self-hosted job; nothing for a job on GitHub's own
-    /// runners, which takes nothing from this PC.
-    pub fn booking_mb(&self) -> i64 {
-        if self.asks_for(KVM_LABEL) {
-            KVM_BOOKING_MB
+    /// Whether it runs on GitHub's own runners: every label it asks for is one of theirs
+    /// ([`is_github_hosted_label`]). Any other label (`self-hosted`, `kvm`, `linux`) puts it
+    /// on the owner's runners, whether or not it names `self-hosted`.
+    pub fn on_github_runners(&self) -> bool {
+        self.labels
+            .iter()
+            .all(|label| is_github_hosted_label(label))
+    }
+
+    /// The class of runner work the job is on the owner's runners (#176): kvm, then web, then
+    /// small; none for a job on GitHub's own runners ([`Job::on_github_runners`]), which takes
+    /// nothing from this PC.
+    pub fn class(&self) -> Option<JobClass> {
+        if self.on_github_runners() {
+            None
+        } else if self.asks_for(KVM_LABEL) {
+            Some(JobClass::Kvm)
         } else if self.asks_for(WEB_LABEL) {
-            WEB_BOOKING_MB
-        } else if self.asks_for(SELF_HOSTED_LABEL) {
-            SMALL_BOOKING_MB
+            Some(JobClass::Web)
         } else {
-            0
+            Some(JobClass::Small)
         }
+    }
+
+    /// The memory, in MB, the job's class books by default while it waits or runs: its class's
+    /// [`JobClass::booking_mb`], nothing for a job on GitHub's own runners.
+    pub fn booking_mb(&self) -> i64 {
+        self.class().map_or(0, JobClass::booking_mb)
     }
 
     /// Waiting for a runner: neither running nor completed.
@@ -384,14 +455,14 @@ impl Tally {
 }
 
 impl Ci {
-    /// The jobs waiting or running, across the repos, that ask for a kvm runner
+    /// The jobs waiting or running, across the repos, that ask for a self-hosted kvm runner
     /// ([`KVM_LABEL`]), as the last answers showed them.
     pub fn kvm_jobs(&self) -> u32 {
         let jobs = self
             .repos
             .iter()
             .flat_map(|repo| &repo.jobs)
-            .filter(|job| !job.completed() && job.asks_for(KVM_LABEL))
+            .filter(|job| !job.completed() && !job.on_github_runners() && job.asks_for(KVM_LABEL))
             .count();
         u32::try_from(jobs).unwrap_or(u32::MAX)
     }
@@ -401,6 +472,13 @@ impl Ci {
     /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
     /// has never answered or its latest read failed. Then the CI slice keeps its whole headroom.
     pub fn ci_booked_mb(&self) -> Option<i64> {
+        self.ci_booked_mb_by(|_, class| class.booking_mb())
+    }
+
+    /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running
+    /// at `need` of its repo and class: its learned need (ADR 0006). A kvm job is counted here
+    /// once, at its need, with no floor beside it.
+    pub fn ci_booked_mb_by(&self, need: impl Fn(&str, JobClass) -> i64) -> Option<i64> {
         let unknown = self.error.is_some()
             || self.repos.is_empty()
             || self
@@ -413,11 +491,28 @@ impl Ci {
         Some(
             self.repos
                 .iter()
-                .flat_map(|repo| &repo.jobs)
-                .filter(|job| !job.completed())
-                .map(Job::booking_mb)
+                .flat_map(|repo| repo.jobs.iter().map(move |job| (repo, job)))
+                .filter(|(_, job)| !job.completed())
+                .filter_map(|(repo, job)| Some(need(&repo.repo, job.class()?).max(0)))
                 .fold(0, i64::saturating_add),
         )
+    }
+
+    /// Whether self-hosted runners are watched: the config expects some (`[ci] expected`), or a
+    /// job of the watched repos, waiting, running or finished, asked for one.
+    pub fn self_hosted_watched(&self) -> bool {
+        self.expected > 0
+            || self
+                .repos
+                .iter()
+                .flat_map(|repo| repo.jobs.iter().chain(&repo.finished))
+                .any(|job| !job.on_github_runners())
+    }
+
+    /// Whether self-hosted runners are watched while the machine config names no CI slice: their
+    /// jobs are booked, but nothing guards their processes or bounds their memory.
+    pub fn slice_missing(&self) -> bool {
+        self.no_slice && self.self_hosted_watched()
     }
 
     /// Whether any repo has answered.

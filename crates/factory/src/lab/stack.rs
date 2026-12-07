@@ -7,17 +7,15 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use factory_adapters::docker::{Containers, Docker};
+use factory_adapters::docker::{Containers, Docker, container_cgroups};
 use factory_adapters::supabase::{Stacks, SupabaseCli};
 use factory_core::exit::Exit;
-use factory_core::lab::config::{MachineConfig, ProjectConfig};
-use factory_core::lab::memory::after_ci;
+use factory_core::lab::config::ProjectConfig;
 use factory_core::lab::slots::{
     Env, StackInfo, patch_supabase_config, project_id_of, read_supabase_ports, slot_project_id,
 };
 
 use super::context::{devlab_state, project_config};
-use super::host;
 use super::wire::SlotRow;
 use crate::output::Failure;
 
@@ -162,6 +160,48 @@ pub fn running(project_id: &str) -> bool {
     Docker.running(&format!("supabase_db_{project_id}"))
 }
 
+/// What the running containers of a stack hold, in MB, each the sum over its containers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StackMemory {
+    /// The most they have held: the sum of each one's cgroup `memory.peak` (#226), at or above
+    /// the peak of them together.
+    pub peak_mb: u64,
+    /// What they hold now: the sum of each one's `memory.current`; none unless every one's
+    /// can be read.
+    pub current_mb: Option<u64>,
+}
+
+/// What the running containers of the stack `project_id` hold. None unless every container's
+/// cgroup can be read: docker lists none, or puts a cgroup where none is looked for, and a part
+/// of the stack would pass for all of it.
+pub fn memory(project_id: &str) -> Option<StackMemory> {
+    let root = factory_adapters::scope::cgroup_root();
+    let ids = Docker.running_ids(project_id);
+    if ids.is_empty() {
+        return None;
+    }
+    let read = |id: &str, file: &str| {
+        container_cgroups(id)
+            .iter()
+            .find_map(|dir| fs::read_to_string(root.join(dir).join(file)).ok())
+            .and_then(|text| factory_core::lead::peak_mb(&text))
+    };
+    let sum = |file: &str| {
+        ids.iter()
+            .map(|id| read(id, file))
+            .try_fold(0u64, |sum, mb| Some(sum.saturating_add(mb?)))
+    };
+    Some(StackMemory {
+        peak_mb: sum("memory.peak")?,
+        current_mb: sum("memory.current"),
+    })
+}
+
+/// Whether docker answers at all: its daemon, not a container.
+pub fn docker_answers() -> bool {
+    Docker.answers()
+}
+
 /// Sets the stack's containers to restart never: docker's `unless-stopped` would bring a stack
 /// back after a reboot with no lease on it. When docker refuses, `warn` is told so.
 pub fn keep_down_after_reboot(project_id: &str, warn: &mut dyn FnMut(&str)) {
@@ -187,17 +227,15 @@ impl Up {
     }
 }
 
-/// Starts the slot's stack unless it runs; its output goes to the slot's log. Either way its
-/// containers are kept down after a reboot; a warning about that goes to `warn`. The host's
-/// memory counts CI's part as the CI booking `ci_booked_mb` (#176): a fresh grant's, so a CI
-/// job queued after it can't take its room back; none counts the CI slice's whole headroom.
+/// Starts the slot's stack unless it runs, once `admit` lets it (the daemon admits a stack on
+/// room, #226: a grant has, and `devlab stack up` asks); its output goes to the slot's log.
+/// Either way its containers are kept down after a reboot; a warning about that goes to `warn`.
 pub fn up(
     p: &ProjectConfig,
     worktree: &str,
     slot: u32,
     env: &Env,
-    cfg: &MachineConfig,
-    ci_booked_mb: Option<i64>,
+    admit: impl FnOnce() -> Result<(), Failure>,
     warn: &mut dyn FnMut(&str),
 ) -> Result<Up, Failure> {
     let Some(info) = info(p, worktree, slot)? else {
@@ -209,18 +247,7 @@ pub fn up(
         keep_down_after_reboot(&info.project_id, warn);
         return Ok(Up::Running);
     }
-    let memory = host::memory(&cfg.ci_slice).with_ci_booked(ci_booked_mb);
-    let free = memory.free_mb();
-    if free - cfg.stack_ram_mb < cfg.host_floor_mb {
-        return Err(Failure::new(
-            Exit::Stack,
-            format!(
-                "too little memory to start a stack ({free} MB free, need {}){}",
-                cfg.stack_ram_mb + cfg.host_floor_mb,
-                after_ci(memory.headroom_mb())
-            ),
-        ));
-    }
+    admit()?;
     let logs = devlab_state().join("logs");
     fs::create_dir_all(&logs).map_err(|e| io_failure(&logs, &e))?;
     let log = logs.join(format!("stack-{}-{slot}.log", p.name));

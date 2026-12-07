@@ -99,6 +99,11 @@ impl Sandbox {
         for sub in ["home", "state", "config", "bin", "calls"] {
             fs::create_dir(sandbox.path(sub)).expect("create a sandbox subdir");
         }
+        // A host with 64 GB available, so a lead is admitted unless a test says otherwise: the
+        // machine's own memory is never read.
+        sandbox.mem_available_mb(64 * 1024);
+        // An idle CPU: the machine's own load is never read.
+        sandbox.load_average(0.0);
         // An empty USB bus, as a machine with nothing plugged in shows it.
         fs::create_dir_all(sandbox.path("sysfs/bus/usb/devices")).expect("create the USB bus");
         fs::DirBuilder::new()
@@ -112,6 +117,29 @@ impl Sandbox {
             );
         }
         sandbox
+    }
+
+    /// Gives the sandbox's host `mb` of `MemAvailable`, in the meminfo `FACTORY_MEMINFO` names.
+    pub fn mem_available_mb(&self, mb: i64) {
+        let kb = mb * 1024;
+        // Written whole and renamed into place, so a reader never sees half of it.
+        let fresh = self.path("meminfo.new");
+        fs::write(
+            &fresh,
+            format!(
+                "MemTotal:       67108864 kB\nMemFree:        1024 kB\nMemAvailable:   {kb} kB\n"
+            ),
+        )
+        .expect("write the meminfo");
+        fs::rename(&fresh, self.path("meminfo")).expect("put the meminfo in place");
+    }
+
+    /// Gives the sandbox's host a 1-minute load average of `load`, in the loadavg
+    /// `FACTORY_LOADAVG` names.
+    pub fn load_average(&self, load: f64) {
+        let fresh = self.path("loadavg.new");
+        fs::write(&fresh, format!("{load:.2} 0.00 0.00 1/100 1\n")).expect("write the loadavg");
+        fs::rename(&fresh, self.path("loadavg")).expect("put the loadavg in place");
     }
 
     /// A path inside the sandbox.
@@ -198,6 +226,13 @@ impl Sandbox {
             // The USB bus of the sandbox, empty unless a test lays one out: the machine's own is
             // never read (#73). A test that removes it has a bus that can't be read.
             .env("FACTORY_SYSFS_ROOT", self.path("sysfs"))
+            // The host's memory as the sandbox's meminfo says it, read by the test build only.
+            .env("FACTORY_MEMINFO", self.path("meminfo"))
+            // The CPU load as the sandbox's loadavg says it, read by the test build only.
+            .env("FACTORY_LOADAVG", self.path("loadavg"))
+            // No daemon stats pass, which reads GitHub as the daemon starts, unless a test asks
+            // for it (`FACTORY_STATS_PASSES=on`).
+            .env("FACTORY_STATS_PASSES", "off")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.dir.path())
             .stdin(Stdio::null());
@@ -257,6 +292,16 @@ impl Sandbox {
         self.git(&repo, &["add", "."]);
         self.git(&repo, &["commit", "-q", "-m", "feat: add a"]);
         repo
+    }
+
+    /// A git checkout named `name` in the sandbox's `~/Kode`, on `main` with no commit, its
+    /// `origin` `origin`.
+    pub fn kode_repo(&self, name: &str, origin: &str) -> PathBuf {
+        let dir = self.path("home/Kode").join(name);
+        fs::create_dir_all(&dir).expect("create the Kode checkout");
+        self.git(&dir, &["init", "-q", "-b", "main"]);
+        self.git(&dir, &["remote", "add", "origin", origin]);
+        dir
     }
 
     /// Runs git in `dir` as the sandbox's committer, failing the test when it fails.

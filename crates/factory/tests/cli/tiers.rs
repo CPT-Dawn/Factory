@@ -15,6 +15,9 @@ use crate::support::{Run, Sandbox, finish, spawn, world};
 /// VERDICT lines and no JSON ledger.
 const REPORT: &str = "## Standards\nnone\n## Spec\nnone\nFINDINGS: standards_hard=0 standards_judgement=0 spec_findings=0 spec_advisory=0 questions=0 fixed=0 still_present=0 tags=\nVERDICT: clean\n";
 
+/// A report as [`REPORT`] with one blocking finding: a verdict no other harness is asked about.
+const FINDINGS: &str = "## Standards\na lacks a test\n## Spec\nnone\n## Findings ledger\n\n```json\n{\"findings\":[{\"severity\":\"blocking\",\"axis\":\"standards\",\"tag\":\"missing-test\",\"location\":\"a.txt:1\",\"summary\":\"a lacks a test\"}]}\n```\n\nFINDINGS: standards_hard=1 standards_judgement=0 spec_findings=0 spec_advisory=0 questions=0 fixed=0 still_present=0 tags=missing-test\nVERDICT: findings\n";
+
 /// The reviewer skill, as the one-session prompt carries it.
 const SKILL: &str = "---\nname: code-review\ndescription: the reviewer\n---\n# Code review\n\n## Severity and tags\n\nBlocking, advisory, question.\n";
 
@@ -43,7 +46,7 @@ gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n\
 claude-opus-5-5-high\tClaude Opus 5.5 (High)\n";
 
 /// review.sh's old hard chain, for the tests that follow an agy review through its pool.
-const AGY_FIRST_HARD: &str = "[review.chains]\nhard = [\"agy-gemini:gemini-4-neon-high:high\", \"agy-claude:claude-opus-5-5-high:high\", \"codex:gpt-6.2-sol:high\", \"claude:opus:high\"]\n";
+const AGY_FIRST_HARD: &str = "[review.chains]\nhard = [\"agy-gemini:gemini-4-neon-high:high\", \"codex:gpt-6.2-sol:high\", \"claude:opus:high\"]\n";
 
 /// A usage bucket over `window` with `left` of its quota, which resets far off, so an empty
 /// one holds.
@@ -58,7 +61,8 @@ const SANDBOX_STARTED: &str =
 /// A sandbox with fake agy, codex and claude that play the lines of `plan` in turn, one per
 /// review run: `ok` writes the report, `quota` is agy's exit 3 quota error, `limit` Codex's
 /// usage limit, `hold` (agy) waits for the file `release` before writing the report, and fails
-/// (exit 9) a minute on without it, so a failed test leaves no agy behind. Each
+/// (exit 9) a minute on without it, so a failed test leaves no agy behind, `findings` (agy)
+/// writes a report with a blocking finding, and `fail` (or any other word) exits 9. Each
 /// run appends a line to `runs`: `agy <model>`, or `codex`/`claude` and its arguments.
 struct Lab {
     sandbox: Sandbox,
@@ -155,6 +159,7 @@ impl Lab {
         let (plan, runs, release) = (plan.display(), runs.display(), release.display());
         let pop = format!("step=$(head -n1 '{plan}'); sed -i 1d '{plan}'");
         let agy_result = json!({"status": "SUCCESS", "response": REPORT, "usage": {"input_tokens": 100, "cache_read_tokens": 50, "output_tokens": 10}});
+        let agy_findings = json!({"status": "SUCCESS", "response": FINDINGS, "usage": {"input_tokens": 100, "cache_read_tokens": 50, "output_tokens": 10}});
         let agy_quota = json!({"status": "ERROR", "response": "", "error": "Individual quota reached. Resets in 2h0m0s"});
         self.sandbox.fake(
             "agy",
@@ -169,6 +174,7 @@ impl Lab {
                  case $step in\n\
                  hold) timeout 60 sh -c 'until [ -e \"$1\" ]; do sleep 0.05; done' hold '{release}' || exit 9; cat <<'R'\n{agy_result}\nR\n;;\n\
                  ok) cat <<'R'\n{agy_result}\nR\n;;\n\
+                 findings) cat <<'R'\n{agy_findings}\nR\n;;\n\
                  quota) cat <<'R'\n{agy_quota}\nR\n\
                  echo 'AGY_ERROR: Individual quota reached. Resets in 2h0m0s' >&2; exit 3;;\n\
                  *) exit 9;;\n\
@@ -189,6 +195,7 @@ impl Lab {
                  ok) cat > \"$out\" <<'R'\n{REPORT}R\n\
                  echo '{{\"type\":\"turn.completed\",\"usage\":{{\"input_tokens\":1000,\"cached_input_tokens\":900,\"output_tokens\":20}}}}';;\n\
                  limit) echo '{limit}'; exit 1;;\n\
+                 sleep) sleep 30;;\n\
                  *) exit 9;;\n\
                  esac"
             ),
@@ -197,7 +204,7 @@ impl Lab {
         self.sandbox.fake(
             "claude",
             &format!(
-                "echo \"claude $*\" >> '{runs}'\ncat > \"$0.stdin\"\n{pop}\ncat <<'R'\n{claude_result}\nR"
+                "echo \"claude $*\" >> '{runs}'\ncat > \"$0.stdin\"\n{pop}\n[ \"$step\" = fail ] && exit 9\ncat <<'R'\n{claude_result}\nR"
             ),
         );
         self.sandbox.fake("unshare", "exit 0");
@@ -262,18 +269,14 @@ fn read(path: &Path) -> String {
 }
 
 #[test]
-fn hard_runs_codex_high_first() {
+fn hard_runs_gemini_4_neon_high_first() {
     let lab = Lab::new("code", 0.9, 1.0, &["ok"]);
 
     let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who(), ["codex"]);
-    assert!(
-        lab.runs()[0].contains("-m gpt-6.2-sol -c model_reasoning_effort=\"high\""),
-        "{:?}",
-        lab.runs()
-    );
+    assert_eq!(lab.who(), ["agy gemini-4-neon-high"]);
+    assert!(lab.runs()[0].contains("--effort high"), "{:?}", lab.runs());
 }
 
 #[test]
@@ -353,21 +356,13 @@ fn status_names_the_tier_of_each_review_running_on_a_pool() {
 }
 
 #[test]
-fn a_spec_review_runs_neon_high_then_agys_opus_high_then_codex_high_then_claude_opus_high() {
-    let lab = Lab::new("code", 0.9, 1.0, &["quota", "quota", "limit", "ok"]);
+fn a_spec_review_runs_neon_high_then_codex_high_then_claude_opus_high() {
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "limit", "ok"]);
 
     let out = lab.review(&["base", "spec-x-r1"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        lab.who(),
-        [
-            "agy gemini-4-neon-high",
-            "agy claude-opus-5-5-high",
-            "codex",
-            "claude"
-        ]
-    );
+    assert_eq!(lab.who(), ["agy gemini-4-neon-high", "codex", "claude"]);
 }
 
 #[test]
@@ -384,10 +379,7 @@ fn the_spec_chain_is_configured_apart_from_the_hard_one() {
         runs[0].contains("model_reasoning_effort=\"medium\""),
         "{runs:?}"
     );
-    assert!(
-        runs[1].contains("model_reasoning_effort=\"high\""),
-        "{runs:?}"
-    );
+    assert_eq!(runs[1], "agy gemini-4-neon-high --effort high", "{runs:?}");
     assert_eq!(runs.len(), 2, "{runs:?}");
 }
 
@@ -585,13 +577,13 @@ fn standard_skips_gemini_under_the_20_percent_reserve_and_takes_codex_medium() {
 }
 
 #[test]
-fn standard_with_codex_at_its_limit_takes_agys_opus_high() {
+fn standard_with_codex_at_its_limit_and_gemini_under_its_reserve_takes_claude() {
     let lab = Lab::new("code", 0.15, 1.0, &["limit", "ok"]);
 
     let out = lab.review(&["base", "t2b-r1", "--json"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who(), ["codex", "agy claude-opus-5-5-high"]);
+    assert_eq!(lab.who(), ["codex", "claude"]);
     let shown: Value = serde_json::from_str(&out.stdout).unwrap();
     assert_eq!(shown["cooled"][0]["backend"], "codex", "{shown}");
 }
@@ -611,19 +603,12 @@ fn a_spec_review_is_hard_and_may_spend_the_reserve() {
 
 #[test]
 fn an_agy_quota_hit_cools_its_pool_and_the_next_review_skips_it() {
-    let lab = Lab::new("code", 0.9, 1.0, &["limit", "quota", "ok"]);
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "limit", "ok"]);
 
     let out = lab.review(&["--tier", "standard", "base", "t3-r1", "--json"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        lab.who(),
-        [
-            "codex",
-            "agy gemini-4-neon-medium",
-            "agy claude-opus-5-5-high"
-        ]
-    );
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex", "claude"]);
     let shown: Value = serde_json::from_str(&out.stdout).unwrap();
     let cooled: Vec<&str> = shown["cooled"]
         .as_array()
@@ -631,17 +616,13 @@ fn an_agy_quota_hit_cools_its_pool_and_the_next_review_skips_it() {
         .iter()
         .filter_map(|c| c["backend"].as_str())
         .collect();
-    assert_eq!(cooled, ["codex", "agy-gemini"], "{shown}");
+    assert_eq!(cooled, ["agy-gemini", "codex"], "{shown}");
 
     lab.plan(&["ok"]);
     let next = lab.review(&["base", "t3b-r1"]);
 
     assert_eq!(next.code, 0, "{next:?}");
-    assert_eq!(
-        lab.who(),
-        ["agy claude-opus-5-5-high"],
-        "the cooled pools are skipped"
-    );
+    assert_eq!(lab.who(), ["claude"], "the cooled pools are skipped");
 }
 
 #[test]
@@ -697,7 +678,7 @@ fn an_empty_bucket_skips_its_pool() {
     let out = lab.review(&["--tier", "hard", "base", "t4-r1", "--json"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who(), ["agy claude-opus-5-5-high"]);
+    assert_eq!(lab.who(), ["codex"]);
     let shown: Value = serde_json::from_str(&out.stdout).unwrap();
     let cooled: Vec<&str> = shown["cooled"]
         .as_array()
@@ -720,11 +701,7 @@ fn a_bucket_at_the_hold_mark_skips_its_pool_and_the_mark_is_the_configs() {
         let out = lab.review(&["--tier", "hard", "base", "t4-r1", "--json"]);
 
         assert_eq!(out.code, 0, "{left}: {out:?}");
-        assert_eq!(
-            lab.who(),
-            ["agy claude-opus-5-5-high"],
-            "{left}: Gemini held"
-        );
+        assert_eq!(lab.who(), ["codex"], "{left}: Gemini held");
     }
 }
 
@@ -919,7 +896,7 @@ fn a_6_line_diff_or_a_tests_only_diff_is_standard() {
         let out = lab.review(&["base", "t6b-r1"]);
 
         assert_eq!(out.code, 0, "{change}: {out:?}");
-        assert_eq!(lab.who(), ["codex"], "{change}");
+        assert_eq!(lab.who(), ["agy gemini-4-neon-medium"], "{change}");
         assert_eq!(lab.last_event()["tier"], "standard", "{change}");
     }
 }
@@ -936,7 +913,7 @@ fn the_callers_hard_tag_wins_over_detection_even_given_last() {
 }
 
 #[test]
-fn codex_at_its_limit_hands_a_standard_review_to_claude_sonnet_high() {
+fn codex_at_its_limit_hands_a_standard_review_to_claude_sonnet_medium() {
     let lab = Lab::new("code", 0.0, 0.0, &["limit", "ok"]);
 
     let out = lab.review(&["base", "t8-r1"]);
@@ -945,7 +922,7 @@ fn codex_at_its_limit_hands_a_standard_review_to_claude_sonnet_high() {
     let runs = lab.runs();
     assert_eq!(runs.len(), 2, "{runs:?}");
     assert!(
-        runs[1].starts_with("claude -p --model sonnet --effort high"),
+        runs[1].starts_with("claude -p --model sonnet --effort medium"),
         "{runs:?}"
     );
     assert_eq!(lab.last_event()["pool"], "claude");
@@ -977,25 +954,22 @@ fn a_pool_with_both_slots_taken_passes_to_the_next() {
     fs::write(lab.file("release"), "").unwrap();
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who()[2], "agy claude-opus-5-5-high", "{:?}", lab.who());
+    assert_eq!(lab.who()[2], "codex", "{:?}", lab.who());
     assert_eq!(finish(first).code, 0);
     assert_eq!(finish(second).code, 0);
 }
 
 #[test]
-fn with_both_agy_pools_full_a_spec_review_runs_on_codex_and_says_so() {
-    // The default spec chain leads with agy: Neon, agy's Opus, then Codex and Claude.
-    let lab = Lab::new("code", 0.9, 1.0, &["hold", "hold", "hold", "hold", "ok"]);
+fn with_the_agy_pool_full_a_spec_review_runs_on_codex_and_says_so() {
+    // The default spec chain leads with agy's Neon, then Codex and Claude.
+    let lab = Lab::new("code", 0.9, 1.0, &["hold", "hold", "ok"]);
     let holding = |label: &str| {
         let mut cmd = lab.sandbox.factory_command(&["review", "base", label]);
         cmd.current_dir(&lab.repo);
         spawn(cmd)
     };
     let mut held = Vec::new();
-    for (at, label) in ["spec-a-r1", "spec-b-r1", "spec-c-r1", "spec-d-r1"]
-        .into_iter()
-        .enumerate()
-    {
+    for (at, label) in ["spec-a-r1", "spec-b-r1"].into_iter().enumerate() {
         held.push(holding(label));
         assert!(
             world::poll_until(|| lab.runs().len() == at + 1),
@@ -1010,13 +984,7 @@ fn with_both_agy_pools_full_a_spec_review_runs_on_codex_and_says_so() {
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
         lab.who(),
-        [
-            "agy gemini-4-neon-high",
-            "agy gemini-4-neon-high",
-            "agy claude-opus-5-5-high",
-            "agy claude-opus-5-5-high",
-            "codex"
-        ]
+        ["agy gemini-4-neon-high", "agy gemini-4-neon-high", "codex"]
     );
     // The held reviews end as they are released, maybe after this one.
     let event = lab.review_event("spec-e-r1");
@@ -1031,7 +999,7 @@ fn with_both_agy_pools_full_a_spec_review_runs_on_codex_and_says_so() {
 /// One-slot agy pools that queue when full, with a review's wait on them cut to a second.
 const QUEUE_ON_AGY: &str = "[review]\nstep_over = \"1s\"\n\n\
     [[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"gemini-4-neon-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
-    [[review.backend]]\ncli = \"agy\"\nname = \"agy-claude\"\nmodel = \"claude-opus-5-5-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
+    [[review.backend]]\ncli = \"agy\"\nname = \"agy-hydrogen\"\nmodel = \"gemini-4-hydrogen-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
     [[review.backend]]\ncli = \"codex\"\nmodel = \"gpt-6.2-sol\"\nconcurrency = 1\n";
 
 #[test]
@@ -1047,8 +1015,8 @@ fn a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up() {
     };
     let gemini = review("t1-r1");
     assert!(world::poll_until(|| lab.runs().len() == 1), "t1 started");
-    // The agy-claude pool is full too: this review waits its second on agy-gemini first.
-    let claude = review("t2-r1");
+    // The agy-hydrogen pool is full too: this review waits its second on agy-gemini first.
+    let second = review("t2-r1");
     assert!(world::poll_until(|| lab.runs().len() == 2), "t2 started");
 
     let started = Instant::now();
@@ -1070,7 +1038,7 @@ fn a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up() {
         lab.who(),
         [
             "agy gemini-4-neon-high",
-            "agy claude-opus-5-5-high",
+            "agy gemini-4-hydrogen-high",
             "codex"
         ]
     );
@@ -1080,7 +1048,7 @@ fn a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up() {
     assert_eq!(event["pool"], "codex", "{event}");
     assert_eq!(event["model"], "gpt-6.2-sol", "{event}");
     assert_eq!(finish(gemini).code, 0);
-    assert_eq!(finish(claude).code, 0);
+    assert_eq!(finish(second).code, 0);
 }
 
 #[test]
@@ -1102,7 +1070,7 @@ fn with_every_pool_full_a_review_still_queues_past_its_wait() {
     lab.configure(
         "[review]\nstep_over = \"0s\"\n\n\
          [[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"gemini-4-neon-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
-         [[review.backend]]\ncli = \"agy\"\nname = \"agy-claude\"\nmodel = \"claude-opus-5-5-high\"\nconcurrency = 1\n",
+         [[review.backend]]\ncli = \"agy\"\nname = \"agy-hydrogen\"\nmodel = \"gemini-4-hydrogen-high\"\nconcurrency = 1\n",
     );
     let review = |label: &str| {
         let mut cmd = lab
@@ -1113,7 +1081,7 @@ fn with_every_pool_full_a_review_still_queues_past_its_wait() {
     };
     let gemini = review("t1-r1");
     assert!(world::poll_until(|| lab.runs().len() == 1), "t1 started");
-    let claude = review("t2-r1");
+    let second = review("t2-r1");
     assert!(world::poll_until(|| lab.runs().len() == 2), "t2 started");
 
     let queued = review("t3-r1");
@@ -1138,72 +1106,70 @@ fn with_every_pool_full_a_review_still_queues_past_its_wait() {
     assert_eq!(finish(queued).code, 0);
     assert_eq!(lab.runs().len(), 3, "{:?}", lab.runs());
     assert_eq!(finish(gemini).code, 0);
-    assert_eq!(finish(claude).code, 0);
+    assert_eq!(finish(second).code, 0);
 }
 
 #[test]
-fn hard_runs_codex_high_then_neon_high_then_agys_opus_high_then_claude_opus_high() {
-    let lab = Lab::new("code", 0.9, 1.0, &["limit", "quota", "quota", "ok"]);
+fn hard_runs_neon_high_then_codex_high_then_claude_opus_high() {
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "limit", "ok"]);
 
     let out = lab.review(&["--tier", "hard", "base", "t12-r1"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        lab.who(),
-        [
-            "codex",
-            "agy gemini-4-neon-high",
-            "agy claude-opus-5-5-high",
-            "claude"
-        ]
-    );
+    assert_eq!(lab.who(), ["agy gemini-4-neon-high", "codex", "claude"]);
     let runs = lab.runs();
+    assert!(runs[0].contains("--effort high"), "{runs:?}");
     assert!(
-        runs[0].contains("-m gpt-6.2-sol -c model_reasoning_effort=\"high\""),
+        runs[1].contains("-m gpt-6.2-sol -c model_reasoning_effort=\"high\""),
         "{runs:?}"
     );
     assert!(
-        runs[3].starts_with("claude -p --model opus --effort high"),
+        runs[2].starts_with("claude -p --model opus --effort high"),
         "{runs:?}"
     );
 }
 
 #[test]
-fn standard_runs_codex_medium_neon_medium_agys_opus_high_agys_sonnet_high_then_claude_sonnet_high()
-{
-    let lab = Lab::new(
-        "code",
-        0.9,
-        1.0,
-        &["limit", "quota", "quota", "quota", "ok"],
+fn a_spec_review_runs_neon_high_then_codex_high_then_claude_opus_high_too() {
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "limit", "ok"]);
+
+    let out = lab.review(&["base", "spec-y-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-high", "codex", "claude"]);
+    let runs = lab.runs();
+    assert!(
+        runs[1].contains("-m gpt-6.2-sol -c model_reasoning_effort=\"high\""),
+        "{runs:?}"
     );
+    assert!(
+        runs[2].starts_with("claude -p --model opus --effort high"),
+        "{runs:?}"
+    );
+}
+
+#[test]
+fn standard_runs_neon_medium_then_codex_medium_then_claude_sonnet_medium() {
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "limit", "ok"]);
 
     let out = lab.review(&["base", "t12b-r1"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        lab.who(),
-        [
-            "codex",
-            "agy gemini-4-neon-medium",
-            "agy claude-opus-5-5-high",
-            "agy claude-sonnet-5-5-high",
-            "claude"
-        ]
-    );
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex", "claude"]);
     let runs = lab.runs();
+    assert!(runs[0].contains("--effort medium"), "{runs:?}");
     assert!(
-        runs[0].contains("-m gpt-6.2-sol -c model_reasoning_effort=\"medium\""),
+        runs[1].contains("-m gpt-6.2-sol -c model_reasoning_effort=\"medium\""),
         "{runs:?}"
     );
     assert!(
-        runs[4].starts_with("claude -p --model sonnet --effort high"),
+        runs[2].starts_with("claude -p --model sonnet --effort medium"),
         "{runs:?}"
     );
 }
 
 #[test]
-fn trivial_runs_the_light_gemini_neon_low_codex_low_then_claude_sonnet_medium() {
+fn trivial_runs_the_light_gemini_neon_low_codex_low_then_claude_sonnet_low() {
     let lab = Lab::new("docs", 0.9, 1.0, &["quota", "quota", "limit", "ok"]);
 
     let out = lab.review(&["base", "t12c-r1"]);
@@ -1224,9 +1190,159 @@ fn trivial_runs_the_light_gemini_neon_low_codex_low_then_claude_sonnet_medium() 
         "{runs:?}"
     );
     assert!(
-        runs[3].starts_with("claude -p --model sonnet --effort medium"),
+        runs[3].starts_with("claude -p --model sonnet --effort low"),
         "{runs:?}"
     );
+}
+
+#[test]
+fn a_failed_run_moves_the_review_to_the_next_harness_and_says_so() {
+    let lab = Lab::new("code", 0.9, 1.0, &["fail", "ok"]);
+
+    let out = lab.review(&["base", "t13-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex"]);
+    assert!(
+        out.stderr
+            .starts_with("factory: agy-gemini failed: agy exited 9; see "),
+        "{out:?}"
+    );
+    let event = lab.review_event("t13-r1");
+    assert_eq!(event["failed"], "agy-gemini", "{event}");
+    assert_eq!(event["pool"], "codex", "{event}");
+    assert_eq!(event["outcome"], "ok", "{event}");
+}
+
+#[test]
+fn a_timed_out_run_moves_the_review_to_the_next_harness() {
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "sleep", "ok"]);
+
+    let out = lab.review(&["--timeout", "1", "base", "t13b-r1", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex", "claude"]);
+    let shown: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(shown["failed"][0]["backend"], "codex", "{shown}");
+    let reason = shown["failed"][0]["reason"].as_str().unwrap_or_default();
+    assert!(reason.starts_with("codex timed out after 1s"), "{shown}");
+    assert_eq!(lab.review_event("t13b-r1")["failed"], "codex");
+}
+
+#[test]
+fn a_run_that_writes_no_report_moves_the_review_to_the_next_harness() {
+    let lab = Lab::new("code", 0.9, 1.0, &["limit", "ok", "ok"]);
+    lab.sandbox.fake(
+        "codex",
+        &format!(
+            "echo \"codex $*\" >> '{}'; exit 0",
+            lab.file("runs").display()
+        ),
+    );
+    lab.plan(&["fail", "ok"]);
+
+    let out = lab.review(&["base", "t13c-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex", "claude"]);
+    assert_eq!(lab.review_event("t13c-r1")["failed"], "agy-gemini,codex");
+}
+
+#[test]
+fn a_review_with_findings_never_moves_on() {
+    let lab = Lab::new("code", 0.9, 1.0, &["findings", "ok", "ok"]);
+
+    let out = lab.review(&["base", "t13d-r1"]);
+
+    assert_eq!(out.code, 10, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium"]);
+    let event = lab.review_event("t13d-r1");
+    assert_eq!(event["verdict"], "findings", "{event}");
+    assert_eq!(event.get("failed"), None, "{event}");
+}
+
+#[test]
+fn a_review_every_harness_fails_ends_on_the_last_failure_after_trying_each() {
+    let lab = Lab::new("code", 0.9, 1.0, &["fail", "fail", "fail"]);
+
+    let out = lab.review(&["base", "t13e-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex", "claude"]);
+    assert!(
+        out.stderr
+            .starts_with("factory: code-review: claude exited 9"),
+        "{out:?}"
+    );
+    let event = lab.review_event("t13e-r1");
+    assert_eq!(event["outcome"], "error", "{event}");
+    assert_eq!(event["failed"], "agy-gemini,codex,claude", "{event}");
+}
+
+#[test]
+fn a_last_failure_keeps_every_other_harness_note_and_drops_only_its_own() {
+    let lab = Lab::new("code", 0.9, 1.0, &["fail"]);
+    lab.configure("[review.chains]\nstandard = [\"codex:gpt-6.2-sol:medium\", \"agy-gemini:gemini-4-neon-medium:medium\"]\n");
+    lab.usage_is(&json!({"command": {"data": {"groups": []}}}));
+
+    let out = lab.review(&["base", "t13f-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["codex"]);
+    assert!(
+        out.stderr
+            .starts_with("factory: code-review: codex exited 9"),
+        "{out:?}"
+    );
+    assert!(out.stderr.contains("; agy-gemini skipped: "), "{out:?}");
+    assert!(!out.stderr.contains("codex failed"), "said once: {out:?}");
+}
+
+#[test]
+fn a_harness_cooled_earlier_in_the_chain_is_not_tried_again_after_a_later_one_fails() {
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "fail", "fail", "ok"]);
+
+    let out = lab.review(&["base", "t13g-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex", "claude"]);
+    assert!(
+        out.stderr
+            .starts_with("factory: code-review: claude exited 9"),
+        "{out:?}"
+    );
+    let event = lab.review_event("t13g-r1");
+    assert_eq!(event["fallback_from"], "agy-gemini", "{event}");
+    assert_eq!(event["failed"], "codex,claude", "{event}");
+}
+
+#[test]
+fn a_review_claude_ran_is_flagged_same_vendor_in_its_event_and_report() {
+    let lab = Lab::new("code", 0.9, 1.0, &["quota", "limit", "ok"]);
+
+    let out = lab.review(&["base", "t14-r1", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(lab.who(), ["agy gemini-4-neon-medium", "codex", "claude"]);
+    let event = lab.review_event("t14-r1");
+    assert_eq!(event["same_vendor"], "true", "{event}");
+    let shown: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(shown["same_vendor"], true, "{shown}");
+    let report = read(&lab.reviews().join("t14-r1.md"));
+    assert!(
+        report.starts_with("> Same-vendor review: Claude reviewed this, not a second vendor."),
+        "{report}"
+    );
+    assert!(report.trim_end().ends_with("VERDICT: clean"), "{report}");
+
+    // agy's own review carries no flag.
+    let other = Lab::new("code", 0.9, 1.0, &["ok"]);
+    let out = other.review(&["base", "t14c-r1"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let event = other.review_event("t14c-r1");
+    assert_eq!(event.get("same_vendor"), None, "{event}");
+    let report = read(&other.reviews().join("t14c-r1.md"));
+    assert!(!report.contains("Same-vendor"), "{report}");
 }
 
 #[test]
@@ -1311,7 +1427,7 @@ fn a_pool_skipped_for_an_unreadable_usage_answer_says_so_on_stderr_and_in_status
     let out = lab.review(&["--tier", "hard", "base", "t16-r1"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who(), ["agy claude-opus-5-5-high"]);
+    assert_eq!(lab.who(), ["codex"]);
     assert_eq!(
         out.stderr_lines(),
         [format!("factory: agy-gemini skipped: {why}")],

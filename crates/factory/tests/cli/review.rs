@@ -352,6 +352,8 @@ fn a_spec_gh_cannot_fetch_fails_with_exit_2_before_codex_starts() {
 fn a_timeout_kills_the_reviewers_whole_process_group_and_exits_124() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
+    // The one harness: its failure is the review's, with none after it to take the review.
+    configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
     let child_pid = sandbox.path("child.pid");
     sandbox.fake(
         "codex",
@@ -471,6 +473,8 @@ fn each_run_logs_one_review_event_with_backend_model_round_outcome_and_counts() 
 fn a_failed_run_logs_its_event_with_outcome_error_and_the_reason() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
+    // The one harness: its failure is the review's, with none after it to take the review.
+    configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
     sandbox.fake("codex", "echo 'stream so far'; exit 1");
     let previous = sandbox.path("t1-r1.md");
     fs::write(&previous, "a lacks a test\nVERDICT: findings\n").unwrap();
@@ -548,7 +552,7 @@ fn the_findings_ledger_is_kept_as_json_beside_the_report_and_json_output_names_i
 }
 
 #[test]
-fn a_report_without_a_ledger_is_read_by_its_findings_and_verdict_lines() {
+fn a_report_without_a_ledger_is_read_by_its_findings_and_verdict_lines_and_exits_3() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
     sandbox.fake(
@@ -560,7 +564,8 @@ fn a_report_without_a_ledger_is_read_by_its_findings_and_verdict_lines() {
 
     let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
 
-    assert_eq!(out.code, 10, "{out:?}");
+    // A precondition, as docs/review-shim.md has it: the ledger the next round reads is missing.
+    assert_eq!(out.code, 3, "{out:?}");
     let report = sandbox.reviews().join("t1.md");
     assert_eq!(
         out.stdout_lines(),
@@ -581,6 +586,8 @@ fn a_report_without_a_ledger_is_read_by_its_findings_and_verdict_lines() {
 fn a_report_with_neither_ledger_nor_verdict_fails_with_exit_3_naming_it() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
+    // The one harness: its failure is the review's, with none after it to take the review.
+    configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
     sandbox.fake("codex", &codex_writes("I looked around.\n"));
 
     let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
@@ -599,6 +606,8 @@ fn a_report_with_neither_ledger_nor_verdict_fails_with_exit_3_naming_it() {
 fn a_rerun_under_the_same_label_does_not_read_the_last_runs_report() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
+    // The one harness: its failure is the review's, with none after it to take the review.
+    configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
     sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
     assert_eq!(
         sandbox
