@@ -80,6 +80,27 @@ pub fn request_cap(project: Option<&ProjectAsk>, existing: bool) -> Option<u32> 
 }
 
 /// Serves `ask` now, or says why it waits. `now` is seconds since the epoch.
+/// Why a stack is too big for room `room_mb`, which must be at least `at_least` for it.
+fn too_little(room_mb: i64, at_least: i64, ci_headroom_mb: i64) -> String {
+    format!(
+        "too little memory to start a stack ({room_mb} MB free, need {at_least}){}",
+        crate::lab::memory::after_ci(ci_headroom_mb)
+    )
+}
+
+/// Why the stack of a slot already held (a lease's, or a reservation's being redeemed) can't
+/// start on room `room_mb` (#226), or none: never while room is below zero, and when its stack
+/// is not `running`, so room already holds its need as promised, while room is below the floor.
+pub fn held_stack_wait(
+    running: bool,
+    room_mb: i64,
+    floor_mb: i64,
+    ci_headroom_mb: i64,
+) -> Option<String> {
+    let at_least = if running { 0 } else { floor_mb.max(0) };
+    (room_mb < at_least).then(|| too_little(room_mb, at_least, ci_headroom_mb))
+}
+
 pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
     if let Some(d) = &ask.devices
         && d.want > d.cap
@@ -118,6 +139,21 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
         return Decision::Wait(why.clone());
     }
     if let Some(slot) = ask.existing {
+        // A slot already held, asked for its stack, starts it on room as a new one does (#226).
+        if ask
+            .project
+            .as_ref()
+            .is_some_and(|p| p.stack_need_mb.is_some())
+        {
+            let running = slot
+                .and_then(|s| board.slots.get(s as usize))
+                .is_some_and(|view| view.stack_running);
+            if let Some(why) =
+                held_stack_wait(running, board.room_mb, board.floor_mb, board.ci_headroom_mb)
+            {
+                return Decision::Wait(why);
+            }
+        }
         return Decision::Grant { slot, new: false };
     }
     let Some(project) = &ask.project else {
@@ -143,11 +179,10 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
         })
         .collect();
     let short = |need: i64| {
-        format!(
-            "too little memory to start a stack ({} MB free, need {}){}",
+        too_little(
             board.room_mb,
             need.saturating_add(board.floor_mb),
-            crate::lab::memory::after_ci(board.ci_headroom_mb)
+            board.ci_headroom_mb,
         )
     };
     // While room is below zero no stack is granted, not even a slot whose stack runs (#226).
@@ -310,6 +345,47 @@ mod tests {
                 new: true
             }
         );
+    }
+
+    #[test]
+    fn a_held_slot_asked_for_its_stack_waits_on_room_as_a_new_one_does() {
+        let mut a = ask(1, 2, 2, None);
+        if let Some(p) = a.project.as_mut() {
+            p.has_stack = true;
+            p.stack_need_mb = Some(1024);
+        }
+        a.existing = Some(Some(1));
+        let mut b = board(vec![], vec![entry(1, 0, 0, 1, 2)], 2);
+        b.floor_mb = 2048;
+        // Its stack is not up: room already holds its need as promised, and must be at the floor.
+        b.room_mb = 2047;
+        assert_eq!(
+            decide(&a, &b, 0),
+            Decision::Wait(
+                "too little memory to start a stack (2047 MB free, need 2048)".to_owned()
+            )
+        );
+        b.room_mb = 2048;
+        let held = Decision::Grant {
+            slot: Some(1),
+            new: false,
+        };
+        assert_eq!(decide(&a, &b, 0), held);
+        // Its stack runs: below zero it still waits, at zero it is granted.
+        b.slots[1].stack_running = true;
+        b.room_mb = -1;
+        assert_eq!(
+            decide(&a, &b, 0),
+            Decision::Wait("too little memory to start a stack (-1 MB free, need 0)".to_owned())
+        );
+        b.room_mb = 0;
+        assert_eq!(decide(&a, &b, 0), held);
+        // A held slot asked for without its stack claims no memory.
+        if let Some(p) = a.project.as_mut() {
+            p.stack_need_mb = None;
+        }
+        b.room_mb = -1;
+        assert_eq!(decide(&a, &b, 0), held);
     }
 
     #[test]

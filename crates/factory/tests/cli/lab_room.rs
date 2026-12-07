@@ -222,15 +222,71 @@ fn devlab_stack_up_is_admitted_on_room_as_a_grant_is() {
             .contains("too little memory to start a stack (3071 MB free, need 3072)"),
         "{short:?}"
     );
-    assert!(
-        !fs::read_to_string(sandbox.path("world/containers"))
-            .unwrap_or_default()
-            .contains("supabase_db_demo"),
-        "a refused stack started"
+    let stack = owned(&sandbox, &wt, &["stack", "status"]);
+    assert_eq!(
+        stack.stdout, "demo down\n",
+        "a refused stack started: {stack:?}"
     );
     sandbox.mem_available_mb(3072);
     let up = owned(&sandbox, &wt, &["stack", "up"]);
     assert_eq!(up.code, 0, "{up:?}");
+}
+
+#[test]
+fn a_held_slot_asked_again_for_its_stack_waits_until_room_is_at_the_floor() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""hostFloorMB": 2048, "stackRamMB": 1024"#);
+    let wt = world.worktree("demo-held");
+    sandbox.mem_available_mb(8 * 1024);
+    let held = owned(&sandbox, &wt, &["acquire", "--no-device"]);
+    assert_eq!(held.code, 0, "{held:?}");
+
+    // Room already holds the slot's 1 GB as promised: 3071 MB available leaves 2047, a MB short.
+    sandbox.mem_available_mb(3071);
+    let short = acquire_stack(&sandbox, &wt);
+
+    assert_eq!(short.code, 75, "{short:?}");
+    assert!(
+        short
+            .stderr
+            .contains("too little memory to start a stack (2047 MB free, need 2048)"),
+        "{short:?}"
+    );
+    sandbox.mem_available_mb(3072);
+    let fits = acquire_stack(&sandbox, &wt);
+    assert_eq!(fits.code, 0, "{fits:?}");
+}
+
+#[test]
+fn needs_learned_under_a_name_written_as_a_number_show_under_that_name() {
+    let (sandbox, _world) = lab();
+    for args in [
+        &["log", "lead-end", "repo=2048", "peak_mb=3000"][..],
+        &["log", "stack-end", "project=7", "slot=0", "peak_mb=1500"],
+        &[
+            "log",
+            "ci-job-end",
+            "repo=9",
+            "class=web",
+            "job=1",
+            "peak_mb=5000",
+        ],
+    ] {
+        let out = sandbox.factory(args);
+        assert_eq!(out.code, 0, "{out:?}");
+    }
+
+    let needs = status(&sandbox)["lab"]["needs"]["needs"].clone();
+
+    let need = |of: &str| {
+        needs
+            .as_array()
+            .and_then(|all| all.iter().find(|n| n["of"] == of))
+            .map(|n| n["need_mb"].clone())
+    };
+    assert_eq!(need("2048"), Some(json!(3000)), "{needs}");
+    assert_eq!(need("7"), Some(json!(1500)), "{needs}");
+    assert_eq!(need("9"), Some(json!(5000)), "{needs}");
 }
 
 #[test]

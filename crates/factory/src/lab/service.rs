@@ -1816,10 +1816,36 @@ fn try_grant(
             lease = Some(made);
             claimed = Some(from);
         }
+        let stopping = lock_ignoring_poison(&lab.stopping).clone();
+        let room = if claims_memory {
+            room::granted(c, facts.memory, &facts.cfg, &facts.seen, &facts.peaks)?
+                .with_leads(owed.0, owed.1)
+        } else {
+            Room::default()
+        };
         if claimed.is_some()
             && p.devices.is_none()
             && let (Some(lease), Some(project)) = (&lease, &p.project)
         {
+            // Its stack starts on room as any held slot's does (#226).
+            let running = lease
+                .slot
+                .and_then(|slot| facts.running.get(slot as usize).copied())
+                .unwrap_or(false);
+            let free = Free::of(room, 0);
+            if starts_stack(p)
+                && let Some(why) = grant::held_stack_wait(
+                    running,
+                    free.room_mb,
+                    facts.cfg.host_floor_mb,
+                    free.ci_headroom_mb,
+                )
+            {
+                c.execute_batch("ROLLBACK TO claim")?;
+                c.execute_batch("RELEASE claim")?;
+                events::waiting(c, waiter, &why)?;
+                return Ok(Err(Refused::Wait(why)));
+            }
             c.execute_batch("RELEASE claim")?;
             let previous = match lease.slot {
                 Some(slot) => store::claim_slot(c, &project.name, slot, &p.worktree)?,
@@ -1851,13 +1877,6 @@ fn try_grant(
                 waited,
             }));
         }
-        let stopping = lock_ignoring_poison(&lab.stopping).clone();
-        let room = if claims_memory {
-            room::granted(c, facts.memory, &facts.cfg, &facts.seen, &facts.peaks)?
-                .with_leads(owed.0, owed.1)
-        } else {
-            Room::default()
-        };
         // A request that starts a stack and boots emulators claims both from one room: its
         // emulators are planned on room less the stack's need (none when a slot's stack already
         // runs, which it would take), and its stack on room less the emulators' RAM.
