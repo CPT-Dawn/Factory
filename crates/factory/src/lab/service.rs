@@ -35,7 +35,7 @@ use factory_core::lab::emulator::{
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
-use factory_core::lab::memory::{DEFAULT_CI_SLICE, Memory};
+use factory_core::lab::memory::{Memory, ci_booking};
 use factory_core::lab::queue::{DeviceNeed, QueueEntry, devices_held_by, over_device_cap};
 use factory_core::lab::ready::{Readiness, for_grant};
 use factory_core::lab::run::{End, Phase};
@@ -271,14 +271,20 @@ impl Lab {
     }
 
     /// What the watched CI books now, in MB; none while it isn't known.
-    fn ci_booked_mb(&self) -> Option<i64> {
+    fn watched_booking(&self) -> Option<i64> {
         self.ci.get().and_then(|booked| booked())
+    }
+
+    /// The CI booking a grant counts now: the watched CI's, or 0 when the machine config names
+    /// no CI slice.
+    fn ci_booked_mb(&self) -> Option<i64> {
+        ci_booking(&context::ci_slice(), || self.watched_booking())
     }
 
     /// The host's memory for a grant: `MemAvailable`, and CI's part of the slice `ci_slice`
     /// cut to what the watched CI books.
     pub(crate) fn memory(&self, ci_slice: &str) -> Memory {
-        host::memory(ci_slice).with_ci_booked(self.ci_booked_mb())
+        host::memory(ci_slice).with_ci_booked(ci_booking(ci_slice, || self.watched_booking()))
     }
 
     /// Settles the emulators an earlier daemon left booting: their booter died with it, so
@@ -1094,9 +1100,8 @@ fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Inst
         .as_ref()
         .is_some_and(|project| project.stack_need_mb.is_some());
     let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack {
-        let slice = context::machine_config()
-            .map_or_else(|_| DEFAULT_CI_SLICE.to_owned(), |cfg| cfg.ci_slice);
-        let booked = lab.ci_booked_mb();
+        let slice = context::machine_config().map_or_else(|_| String::new(), |cfg| cfg.ci_slice);
+        let booked = ci_booking(&slice, || lab.watched_booking());
         (host::memory(&slice).with_ci_booked(booked), booked)
     } else {
         (Memory::default(), None)

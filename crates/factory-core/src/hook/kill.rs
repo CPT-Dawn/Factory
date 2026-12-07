@@ -1,5 +1,6 @@
-//! The kill guard: a `kill`, `pkill` or `killall` that would reach a PeekaBus CI job's
-//! process is refused before it runs. The rootless CI daemon runs as the owner, so every agent may
+//! The kill guard: a `kill`, `pkill` or `killall` that would reach a CI job's process is
+//! refused before it runs. A CI job is one the machine config's CI slice (`ciSlice`) names; with
+//! no slice set, nothing is a CI job and the guard blocks nothing. The rootless CI daemon runs as the owner, so every agent may
 //! signal a job's processes; a kill of PIDs read from `ps` once ended two of main's CI jobs.
 //!
 //! The rule reads the command line; what each PID is comes from a [`Processes`] table the caller
@@ -13,9 +14,6 @@ use super::shell;
 
 /// The first sub-UID: a process owned by this uid or above runs in a rootless container.
 pub const SUB_UID_FLOOR: u32 = 100_000;
-
-/// The systemd slice the PeekaBus CI daemon runs its jobs under.
-pub const CI_SLICE: &str = "peekabus-ci.slice";
 
 /// One process, as /proc tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,17 +36,20 @@ pub struct Process {
 }
 
 impl Process {
-    /// Why it is a CI job's process: a sub-UID, or a cgroup under the CI slice. None for one that
-    /// is not.
-    pub fn ci_job(&self) -> Option<String> {
+    /// Why it is a CI job's process: a sub-UID, or a cgroup under the CI slice `ci_slice`. None
+    /// for one that is not, and for every process when `ci_slice` is empty: no CI is set up.
+    pub fn ci_job(&self, ci_slice: &str) -> Option<String> {
+        if ci_slice.is_empty() {
+            return None;
+        }
         if self.uid >= SUB_UID_FLOOR {
             return Some(format!("sub-UID {}", self.uid));
         }
         self.cgroup
             .lines()
             .filter_map(|line| line.splitn(3, ':').nth(2))
-            .any(|path| path.split('/').any(|dir| dir == CI_SLICE))
-            .then(|| format!("in {CI_SLICE}"))
+            .any(|path| path.split('/').any(|dir| dir == ci_slice))
+            .then(|| format!("in {ci_slice}"))
     }
 }
 
@@ -60,10 +61,13 @@ pub trait Processes {
     fn all(&self) -> Vec<Process>;
 }
 
-/// The refusal for a Bash command or REPL script whose `kill`, `pkill` or `killall` reaches a CI
-/// job's process. Other tools, and lines that kill nothing, are let through without a look at
-/// `processes`.
-pub fn ci_job_kill(input: &Value, processes: &impl Processes) -> Option<String> {
+/// The refusal for a Bash command or REPL script whose `kill`, `pkill` or `killall` reaches a
+/// process of a CI job in the slice `ci_slice`. Other tools, lines that kill nothing, and every
+/// line when `ci_slice` is empty are let through without a look at `processes`.
+pub fn ci_job_kill(input: &Value, processes: &impl Processes, ci_slice: &str) -> Option<String> {
+    if ci_slice.is_empty() {
+        return None;
+    }
     let params = input.get("tool_input");
     let text = |key: &str| params?.get(key)?.as_str();
     let lines: Vec<String> = match input.get("tool_name").and_then(Value::as_str) {
@@ -85,17 +89,17 @@ pub fn ci_job_kill(input: &Value, processes: &impl Processes) -> Option<String> 
     let mut table: Option<Vec<Process>> = None;
     kills.into_iter().find_map(|(program, target)| {
         let hit = match &target {
-            Target::Pid(pid) => processes.get(*pid).filter(|p| p.ci_job().is_some()),
+            Target::Pid(pid) => processes.get(*pid).filter(|p| p.ci_job(ci_slice).is_some()),
             other => table
                 .get_or_insert_with(|| processes.all())
                 .iter()
-                .find(|p| p.ci_job().is_some() && other.reaches(p))
+                .find(|p| p.ci_job(ci_slice).is_some() && other.reaches(p))
                 .cloned(),
         }?;
-        let why = hit.ci_job()?;
+        let why = hit.ci_job(ci_slice)?;
         let name: String = hit.name.chars().take(16).collect();
         Some(format!(
-            "{program} reaches PID {} ({name}), a PeekaBus CI job's process ({why}): it would end a CI run. Kill only processes you started; note $! when you start one.",
+            "{program} reaches PID {} ({name}), a CI job's process ({why}): it would end a CI run. Kill only processes you started; note $! when you start one.",
             hit.pid
         ))
     })

@@ -4,9 +4,6 @@
 //! While the watched CI is known, the headroom is cut to its **CI booking**, what its jobs queued
 //! or running book (#176): idle CI holds nothing against stacks and leads.
 
-/// The CI runners' slice when the machine config names none (`ciSlice`).
-pub const DEFAULT_CI_SLICE: &str = "peekabus-ci.slice";
-
 /// How far, in MB, a cgroup v2 slice may still grow: its `memory.max` less its
 /// `memory.current`, as those files read (bytes; `max` for no limit). None when either is
 /// unread: the slice doesn't exist, which counts as no headroom. A slice with no limit gives no
@@ -19,6 +16,17 @@ pub fn ci_headroom_mb(max: Option<&str>, current: Option<&str>) -> Option<i64> {
     }
     let max: i64 = max.parse().ok()?;
     Some((max - current).max(0) / (1024 * 1024))
+}
+
+/// The CI booking a grant counts, in MB: what the watched CI books (`booked`, asked only when
+/// needed; none while it isn't known), or 0 when the machine config names no CI slice
+/// (`ci_slice` empty): no CI runs here to book anything.
+pub fn ci_booking(ci_slice: &str, booked: impl FnOnce() -> Option<i64>) -> Option<i64> {
+    if ci_slice.is_empty() {
+        Some(0)
+    } else {
+        booked()
+    }
 }
 
 /// The host's memory for a grant.
@@ -122,6 +130,19 @@ mod tests {
     }
 
     #[test]
+    fn ci_books_nothing_without_a_ci_slice_and_what_it_says_with_one() {
+        let asked = std::cell::Cell::new(false);
+        let booked = || {
+            asked.set(true);
+            Some(8192)
+        };
+        assert_eq!(ci_booking("", booked), Some(0));
+        assert!(!asked.get(), "no slice, no question");
+        assert_eq!(ci_booking("ci.slice", booked), Some(8192));
+        assert_eq!(ci_booking("ci.slice", || None), None);
+    }
+
+    #[test]
     fn free_memory_is_what_is_available_after_ci() {
         let m = Memory {
             available_mb: 12 * 1024,
@@ -138,7 +159,7 @@ mod tests {
     #[test]
     fn a_slice_nests_in_the_slices_its_dashes_name() {
         for (slice, path) in [
-            ("peekabus-ci.slice", "peekabus.slice/peekabus-ci.slice"),
+            ("runners-ci.slice", "runners.slice/runners-ci.slice"),
             ("a-b-c.slice", "a.slice/a-b.slice/a-b-c.slice"),
             ("ci.slice", "ci.slice"),
             ("-.slice", "-.slice"),
