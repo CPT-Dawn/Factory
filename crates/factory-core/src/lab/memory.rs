@@ -4,9 +4,6 @@
 //! While the watched CI is known, the headroom is cut to its **CI booking**, what its jobs queued
 //! or running book (#176): idle CI holds nothing against stacks and leads.
 
-/// The CI runners' slice when the machine config names none (`ciSlice`).
-pub const DEFAULT_CI_SLICE: &str = "peekabus-ci.slice";
-
 /// How far, in MB, a cgroup v2 slice may still grow: its `memory.max` less its
 /// `memory.current`, as those files read (bytes; `max` for no limit). None when either is
 /// unread: the slice doesn't exist, which counts as no headroom. A slice with no limit gives no
@@ -138,7 +135,7 @@ mod tests {
     #[test]
     fn a_slice_nests_in_the_slices_its_dashes_name() {
         for (slice, path) in [
-            ("peekabus-ci.slice", "peekabus.slice/peekabus-ci.slice"),
+            ("runners-ci.slice", "runners.slice/runners-ci.slice"),
             ("a-b-c.slice", "a.slice/a-b.slice/a-b-c.slice"),
             ("ci.slice", "ci.slice"),
             ("-.slice", "-.slice"),

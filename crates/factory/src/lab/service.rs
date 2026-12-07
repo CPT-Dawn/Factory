@@ -35,7 +35,7 @@ use factory_core::lab::emulator::{
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
-use factory_core::lab::memory::{DEFAULT_CI_SLICE, Memory};
+use factory_core::lab::memory::Memory;
 use factory_core::lab::queue::{DeviceNeed, QueueEntry, devices_held_by, over_device_cap};
 use factory_core::lab::ready::{Readiness, for_grant};
 use factory_core::lab::run::{End, Phase};
@@ -1094,8 +1094,7 @@ fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Inst
         .as_ref()
         .is_some_and(|project| project.stack_need_mb.is_some());
     let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack {
-        let slice = context::machine_config()
-            .map_or_else(|_| DEFAULT_CI_SLICE.to_owned(), |cfg| cfg.ci_slice);
+        let slice = context::machine_config().map_or_else(|_| String::new(), |cfg| cfg.ci_slice);
         let booked = lab.ci_booked_mb();
         (host::memory(&slice).with_ci_booked(booked), booked)
     } else {

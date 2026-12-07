@@ -1212,6 +1212,33 @@ fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
 }
 
 #[test]
+fn with_no_ci_slice_configured_queued_ci_books_nothing() {
+    // The runners' slice could grow by 20 GB, but the machine config names no CI slice.
+    let sandbox = watching_kvm(0);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let mobile = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[mobile]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 0, "{queued}");
+}
+
+#[test]
 fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
     // The CI slice may grow by 20 GB, as on 2026-12-04 when idle CI held it all.
     let sandbox = watching_kvm(0);

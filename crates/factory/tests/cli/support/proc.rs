@@ -4,9 +4,20 @@ use std::path::{Path, PathBuf};
 
 use super::Sandbox;
 
-/// The cgroup of a PeekaBus CI job's process.
-pub const CI_JOB_CGROUP: &str =
-    "0::/user.slice/user@1000.service/peekabus-ci.slice/job-710.scope\n";
+/// The cgroup of a CI job's process, under the CI slice the tests' machine config names.
+pub const CI_JOB_CGROUP: &str = "0::/user.slice/user@1000.service/ci.slice/job-710.scope\n";
+
+/// Names `slice` as the machine's CI slice (`ciSlice`) in the sandbox's machine config, which
+/// it replaces: the kill guard protects only the processes of a configured slice.
+pub fn configure_ci_slice(sandbox: &Sandbox, slice: &str) {
+    let dir = sandbox.path("config/devlab");
+    std::fs::create_dir_all(&dir).expect("make the devlab config folder");
+    std::fs::write(
+        dir.join("config.json"),
+        serde_json::json!({ "ciSlice": slice }).to_string(),
+    )
+    .expect("write the machine config");
+}
 
 /// The cgroup of one of the agent's own processes.
 pub const AGENT_CGROUP: &str = "0::/user.slice/user@1000.service/app.slice/agent.scope\n";
