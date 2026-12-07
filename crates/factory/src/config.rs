@@ -148,7 +148,7 @@
 //!
 //! ```toml
 //! [prune]
-//! keep_days = 30   # days nothing in a folder may change before it goes; default: 30
+//! keep_days = 30   # days nothing in a folder may change before it goes; default and least: 30
 //! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -280,13 +280,12 @@ struct PruneSection {
 }
 
 /// How many days nothing in a folder of working state may change before the prune removes it:
-/// `[prune] keep_days`, 30 by default.
+/// `[prune] keep_days`, 30 by default. It can keep things longer, never shorter: a smaller value
+/// counts as 30.
 pub fn prune_keep_days(paths: &Paths) -> Result<u32, Failure> {
     let (_, file) = load_config(paths)?;
-    Ok(file
-        .prune
-        .keep_days
-        .unwrap_or(factory_core::prune::KEEP_DAYS))
+    let least = factory_core::prune::KEEP_DAYS;
+    Ok(file.prune.keep_days.map_or(least, |days| days.max(least)))
 }
 
 /// `[stats]`: where a stats pass looks, factory-stats' `config.json` moved into the factory's.

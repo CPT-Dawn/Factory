@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use serde_json::{Value, json};
 
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, stop_daemon};
+use crate::support::{Sandbox, seed, stop_daemon};
 
 const DAY: u64 = 86_400;
 
@@ -184,40 +184,105 @@ fn loose_agent_logs_beside_worktrees_go_and_the_worktrees_stay() {
 #[test]
 fn the_wiki_the_ledger_and_the_stores_are_never_touched() {
     let sandbox = Sandbox::new();
-    let kept = [
-        "home/.local/share/factory/wiki/App/index.md",
-        "state/factory/metrics.db",
-        "state/factory/factory.db",
-        "state/factory/lab.db",
-    ];
-    for file in kept {
-        put(&sandbox, file, "");
-    }
-    put(&sandbox, &state("notes/App/sweep/a.log"), "1");
-    // An old line, as an earlier factory wrote it.
-    put(
+    let wiki = put(
         &sandbox,
-        "state/factory/events.jsonl",
-        "{\"ts\":\"2026-01-01T00:00:00.000Z\",\"type\":\"note\"}\n",
+        "home/.local/share/factory/wiki/App/index.md",
+        "# App\n",
     );
-    for file in kept {
-        age(&sandbox.path(file), 400);
+    let stores = ["metrics.db", "factory.db", "lab.db"].map(|db| sandbox.path(state(db)));
+    for db in &stores {
+        // Stands in for the stores an earlier factory left, with a row of its own in each.
+        seed::write(
+            db,
+            "CREATE TABLE kept (row TEXT); INSERT INTO kept VALUES ('old');",
+        );
     }
-    age(&sandbox.path("state/factory/events.jsonl"), 400);
+    // Stands in for the ledger an earlier factory wrote, a year ago.
+    let old = r#"{"ts":"2025-12-01T00:00:00.000Z","type":"note"}"#;
+    seed::rewrite_ledger(&sandbox.ledger(), |_| format!("{old}\n"));
+    put(&sandbox, &state("notes/App/sweep/a.log"), "1");
+    for path in stores.iter().chain([&wiki, &sandbox.ledger()]) {
+        age(path, 400);
+    }
+    age(&sandbox.path("home/.local/share/factory/wiki"), 400);
     age(&sandbox.path(state("notes")), 400);
 
     start(&sandbox);
     let event = prunes(&sandbox, 1).remove(0);
 
     assert_eq!(event["count"], 1, "{event}");
-    for file in kept {
-        assert!(sandbox.path(file).exists(), "{file} went");
+    assert_eq!(fs::read_to_string(&wiki).unwrap(), "# App\n");
+    for db in &stores {
+        let row: String = rusqlite::Connection::open(db)
+            .and_then(|c| c.query_row("SELECT row FROM kept", [], |r| r.get(0)))
+            .unwrap_or_else(|e| panic!("{}: {e}", db.display()));
+        assert_eq!(row, "old");
     }
-    let ledger = sandbox.ledger_lines();
-    assert_eq!(
-        ledger[0],
-        r#"{"ts":"2026-01-01T00:00:00.000Z","type":"note"}"#
-    );
+    assert_eq!(sandbox.ledger_lines()[0], old);
+}
+
+#[test]
+fn links_are_never_followed_out_of_the_folders() {
+    let sandbox = Sandbox::new();
+    // Stand in for the wiki and a repo checkout a link might lead to.
+    let elsewhere = sandbox.path("elsewhere");
+    put(&sandbox, "elsewhere/App/page/a.md", "1");
+    put(&sandbox, "elsewhere/push.log", "1");
+    age(&elsewhere, 400);
+    // The notes folder itself, a repo's reviews and a worktree repo folder, each a link.
+    fs::create_dir_all(sandbox.path("state/factory/reviews")).unwrap();
+    fs::create_dir_all(sandbox.path("home/.herdr/worktrees")).unwrap();
+    for link in [
+        "state/factory/notes",
+        "state/factory/reviews/App",
+        "home/.herdr/worktrees/App",
+    ] {
+        std::os::unix::fs::symlink(&elsewhere, sandbox.path(link)).unwrap();
+    }
+
+    // A real folder beside them, so the pass has something to say.
+    put(&sandbox, &state("leads/App/old/a.md"), "1");
+    age(&sandbox.path(state("leads/App/old")), 400);
+
+    start(&sandbox);
+    let event = prunes(&sandbox, 1).remove(0);
+
+    assert_eq!(event["count"], 1, "{event}");
+    assert!(sandbox.path("elsewhere/App/page/a.md").exists());
+    assert!(sandbox.path("elsewhere/push.log").exists());
+}
+
+#[test]
+fn keep_days_can_keep_things_longer_but_never_shorter() {
+    for (keep_days, gone, kept) in [(1, "d31", "d2"), (40, "d41", "d31")] {
+        let sandbox = Sandbox::new();
+        put(
+            &sandbox,
+            "config/factory/config.toml",
+            &format!("[prune]\nkeep_days = {keep_days}\n"),
+        );
+        for (name, days) in [("d2", 2), ("d31", 31), ("d41", 41)] {
+            put(&sandbox, &state(&format!("notes/App/{name}/a.log")), "1");
+            age(&sandbox.path(state(&format!("notes/App/{name}"))), days);
+        }
+
+        start(&sandbox);
+        prunes(&sandbox, 1);
+
+        assert!(
+            !sandbox.path(state(&format!("notes/App/{gone}"))).exists(),
+            "keep_days {keep_days}: {gone} stayed"
+        );
+        assert!(
+            sandbox.path(state(&format!("notes/App/{kept}"))).exists(),
+            "keep_days {keep_days}: {kept} went"
+        );
+    }
+}
+
+/// When the event `event` landed.
+fn landed(event: &Value) -> jiff::Timestamp {
+    event["ts"].as_str().unwrap().parse().unwrap()
 }
 
 #[test]
@@ -233,16 +298,41 @@ fn a_pass_runs_once_a_day_and_a_restart_does_not_run_it_again() {
     put(&sandbox, &state("notes/App/second/a.log"), "1");
     age(&sandbox.path(state("notes/App/second")), 31);
     start(&sandbox);
-    // A few of the daemon's looks: none of them may find a pass due.
-    std::thread::sleep(Duration::from_secs(3));
-    assert!(
-        sandbox.path(state("notes/App/second")).exists(),
-        "a second pass ran within the day"
-    );
-    assert_eq!(sandbox.events("prune").len(), 1);
-
     fs::write(&skew, (DAY + 60).to_string()).unwrap();
     let events = prunes(&sandbox, 2);
-    assert_eq!(events.len(), 2, "{events:?}");
-    assert!(!sandbox.path(state("notes/App/second")).exists());
+
+    // The second pass is the day-later one: a pass on the restart would have landed first.
+    let apart = landed(&events[1]).duration_since(landed(&events[0]));
+    assert!(apart.as_secs() >= DAY as i64, "{events:?}");
+    assert_eq!(
+        events[1]["removed"],
+        json!([sandbox.path(state("notes/App/second")).to_string_lossy()])
+    );
+}
+
+#[test]
+fn no_pass_runs_until_its_start_can_be_recorded() {
+    let (sandbox, skew) = skewed();
+    put(&sandbox, &state("notes/App/first/a.log"), "1");
+    age(&sandbox.path(state("notes/App/first")), 31);
+    start(&sandbox);
+    prunes(&sandbox, 1);
+    put(&sandbox, &state("notes/App/sweep/a.log"), "1");
+    age(&sandbox.path(state("notes/App/sweep")), 31);
+    // Stands in for another writer holding the daemon's database when the next pass falls due.
+    let lock = seed::hold_write_lock(&sandbox.path(state("factory.db")));
+    fs::write(&skew, (DAY + 60).to_string()).unwrap();
+    let log = || fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+    assert!(
+        poll_until(|| log().contains("cannot record the pass")),
+        "{}",
+        log()
+    );
+    assert!(sandbox.path(state("notes/App/sweep")).exists());
+    assert_eq!(sandbox.events("prune").len(), 1);
+
+    drop(lock);
+    let events = prunes(&sandbox, 2);
+    assert_eq!(events[1]["count"], 1, "{events:?}");
+    assert!(!sandbox.path(state("notes/App/sweep")).exists());
 }

@@ -1,10 +1,10 @@
 //! The daemon's daily prune of Factory's working state. Once a day (the start of the last pass
 //! is kept in the daemon's database, so a restart doesn't run another) it removes each entry of
 //! a repo's folder in notes, reviews, leads and scratch, whole, once nothing in it has changed for
-//! `[prune] keep_days` (30 by default), and the agents' loose logs beside the herdr worktrees by
-//! the same rule. It touches nothing else: not the worktrees, the wiki, the ledger, the metrics
-//! store or the databases. A pass that removes anything says what and how many bytes in one
-//! `prune` event.
+//! `[prune] keep_days` (30, the least it can be), and the agents' loose logs beside the herdr
+//! worktrees by the same rule. It follows no link and removes nothing else: not the worktrees,
+//! the wiki, the ledger, the metrics store or the databases. Each pass that removes anything
+//! says what and how many bytes in one `prune` event.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -32,28 +32,38 @@ struct Removed {
 }
 
 /// Starts the daemon's keeper of the prune on a thread of its own: a pass when it starts if one
-/// is due, then one a day.
+/// is due, then one a day. A pass runs only once its start is recorded, so a restart can never
+/// run a second one the same day; one that can't be recorded is tried again on the next look.
 pub fn keep(paths: Paths, ledger: Arc<Ledger>, store: Store) {
     std::thread::spawn(move || {
         let mut last = store.last_prune().unwrap_or_else(|e| {
             eprintln!("factory: prune: cannot read when the last pass ran: {e}");
             None
         });
+        let mut said = false;
         loop {
             let now = clock::now().unix_millis();
             if prune::is_due(last, now) {
-                last = Some(now);
-                if let Err(e) = store.pruned(now) {
-                    eprintln!("factory: prune: cannot record the pass: {e}");
+                match store.pruned(now) {
+                    Ok(()) => {
+                        last = Some(now);
+                        said = false;
+                        run(&paths, &ledger, now);
+                    }
+                    Err(e) if !said => {
+                        eprintln!("factory: prune: cannot record the pass, so none runs yet: {e}");
+                        said = true;
+                    }
+                    Err(_) => {}
                 }
-                run(&paths, &ledger, now);
             }
             std::thread::sleep(LOOK);
         }
     });
 }
 
-/// One pass at `now` (ms since the epoch), and its event when it removed anything.
+/// One pass at `now` (ms since the epoch), and its event when it removed anything: a pass that
+/// removed nothing has nothing to name, and leaves the ledger as a quiet daemon start leaves it.
 fn run(paths: &Paths, ledger: &Ledger, now: i64) {
     let keep_days = match config::prune_keep_days(paths) {
         Ok(days) => days,
@@ -83,17 +93,17 @@ fn run(paths: &Paths, ledger: &Ledger, now: i64) {
     }
 }
 
-/// Removes what has gone unchanged for `keep_days` by `now`; what went, in path order.
+/// Removes what has gone unchanged for `keep_days` by `now`; what went, in path order. Each
+/// candidate's age is read just before it goes, so a file written meanwhile keeps its folder.
 fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
     let stale = |path: &Path| newest(path).is_some_and(|at| prune::is_stale(at, now, keep_days));
-    let mut doomed: Vec<PathBuf> = paths
+    let mut candidates: Vec<PathBuf> = paths
         .working()
         .iter()
         .flat_map(|root| real_dirs(root))
         .flat_map(|repo| entries(&repo))
-        .filter(|path| stale(path))
         .collect();
-    doomed.extend(
+    candidates.extend(
         real_dirs(&paths.worktrees)
             .into_iter()
             .flat_map(|repo| entries(&repo))
@@ -102,12 +112,13 @@ fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .is_some_and(prune::is_loose_log);
-                is_log && fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) && stale(path)
+                is_log && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
             }),
     );
-    doomed.sort();
-    doomed
+    candidates.sort();
+    candidates
         .into_iter()
+        .filter(|path| stale(path))
         .filter_map(|path| {
             let bytes = size(&path);
             let gone = if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
@@ -126,16 +137,25 @@ fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
         .collect()
 }
 
-/// The folders (not links to them) directly in `dir`; none when it can't be read.
+/// Whether `path` is a folder itself, not a link to one: the only kind the prune looks into,
+/// so a link can't lead it into the wiki or anywhere else outside its folders.
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+/// The folders (not links to them) directly in the folder `dir`.
 fn real_dirs(dir: &Path) -> Vec<PathBuf> {
     entries(dir)
         .into_iter()
-        .filter(|path| fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()))
+        .filter(|path| is_real_dir(path))
         .collect()
 }
 
-/// Everything directly in `dir`; nothing when it can't be read.
+/// Everything directly in `dir`; nothing when it is a link, no folder, or can't be read.
 fn entries(dir: &Path) -> Vec<PathBuf> {
+    if !is_real_dir(dir) {
+        return Vec::new();
+    }
     fs::read_dir(dir).map_or_else(
         |_| Vec::new(),
         |read| read.filter_map(Result::ok).map(|e| e.path()).collect(),
