@@ -22,6 +22,9 @@ pub const KVM_LABEL: &str = "kvm";
 /// The label of a job that asks for a web runner (an `e2e-web` browser).
 pub const WEB_LABEL: &str = "web";
 
+/// The GitHub owner whose repos, checked out in `~/Kode`, the CI watcher reads.
+pub const OWNER: &str = "CPT-Dawn";
+
 /// The label of every job that runs on the owner's own runners.
 pub const SELF_HOSTED_LABEL: &str = "self-hosted";
 

@@ -24,6 +24,19 @@ pub(super) fn lab() -> (Sandbox, World) {
     (sandbox, world)
 }
 
+/// CPT-Dawn/shop checked out in the sandbox's `~/Kode`, for the CI watcher to find: the world's
+/// git, which takes no folder for a repository, names its origin to that one question alone.
+fn kode_shop(sandbox: &Sandbox) {
+    fs::create_dir_all(sandbox.path("home/Kode/shop/.git")).expect("make the Kode checkout");
+    sandbox.fake(
+        "git",
+        "case \"$*\" in\n\
+         'remote get-url origin') echo https://github.com/CPT-Dawn/shop.git ;;\n\
+         *) echo 'fatal: not a git repository (or any of the parent directories): .git' >&2; exit 128 ;;\n\
+         esac",
+    );
+}
+
 pub(super) fn devlab(sandbox: &Sandbox, dir: &Path, args: &[&str]) -> Command {
     let mut cmd = sandbox.command(sandbox.path("bin/devlab"), args);
     cmd.current_dir(dir);
@@ -1870,9 +1883,10 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
     fs::create_dir_all(&config).expect("make the config folder");
     fs::write(
         config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"CPT-Dawn/shop\"]\n",
+        "[ci]\npoll = \"1s\"\n",
     )
     .expect("write the config");
+    kode_shop(&sandbox);
     let github = crate::support::github::FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     assert!(
@@ -2633,9 +2647,10 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
     fs::create_dir_all(&config).expect("make the config folder");
     fs::write(
         config.join("config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"CPT-Dawn/shop\"]\n",
+        "[ci]\npoll = \"1s\"\n",
     )
     .expect("write the config");
+    kode_shop(&sandbox);
     let github = crate::support::github::FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     assert!(

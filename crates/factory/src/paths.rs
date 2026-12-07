@@ -39,6 +39,9 @@ pub struct Paths {
     pub bin: PathBuf,
     /// systemd's user unit dir: `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`.
     pub units: PathBuf,
+    /// The folder of the owner's checkouts, `$HOME/Kode`, whose `CPT-Dawn` repos' CI the daemon
+    /// watches.
+    pub kode: PathBuf,
 }
 
 /// The config dir, `${XDG_CONFIG_HOME:-$HOME/.config}/factory`: all a hook needs of the paths, since
@@ -138,6 +141,7 @@ impl Paths {
             claude,
             bin: Path::new(&home()).join(".local/bin"),
             units: config_home.join("systemd/user"),
+            kode: Path::new(&home()).join("Kode"),
         })
     }
 

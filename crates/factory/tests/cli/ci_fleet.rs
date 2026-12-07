@@ -13,7 +13,7 @@ use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, seed, spawn, stop_daemon};
 
-/// A sandbox whose config watches CPT-Dawn/shop's CI, with `expected` runners, on a clock a test
+/// A sandbox whose `~/Kode` holds CPT-Dawn/shop, its CI watched with `expected` runners, on a clock a test
 /// moves with [`move_clock`].
 fn watching(expected: u32) -> Sandbox {
     let sandbox = Sandbox::new();
@@ -23,9 +23,10 @@ fn watching(expected: u32) -> Sandbox {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(
         config.join("config.toml"),
-        format!("[ci]\npoll = \"1s\"\nrepos = [\"CPT-Dawn/shop\"]\nexpected = {expected}\n"),
+        format!("[ci]\npoll = \"1s\"\nexpected = {expected}\n"),
     )
     .unwrap();
+    sandbox.kode_repo("shop", "https://github.com/CPT-Dawn/shop.git");
     sandbox
 }
 
@@ -862,11 +863,7 @@ fn a_repo_gone_by_the_time_main_is_read_is_an_error_not_a_repo_without_main() {
 #[test]
 fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
     let sandbox = watching(2);
-    std::fs::write(
-        sandbox.path("config/factory/config.toml"),
-        "[ci]\npoll = \"1s\"\nrepos = [\"CPT-Dawn/shop\", \"CPT-Dawn/cart\"]\nexpected = 2\n",
-    )
-    .unwrap();
+    sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
     let github = FakeGitHub::install(&sandbox);
     // The read at start holds on the runners while a wait on each repo's main starts.
     github.hold_runners();
@@ -884,7 +881,7 @@ fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
             .any(|call| call.iter().any(|arg| arg.starts_with(path)))
     };
     assert!(
-        poll_until(|| asked("repos/CPT-Dawn/shop/actions/runners")
+        poll_until(|| asked("repos/CPT-Dawn/cart/actions/runners")
             && asked("repos/CPT-Dawn/shop/branches/main")
             && asked("repos/CPT-Dawn/cart/branches/main")),
         "the waits never started during the read: {:?}",
@@ -913,6 +910,33 @@ fn checkout(sandbox: &Sandbox, dir: &std::path::Path, branch: &str, origin: &str
     std::fs::create_dir_all(dir).unwrap();
     sandbox.git(dir, &["init", "-q", "-b", branch]);
     sandbox.git(dir, &["remote", "add", "origin", origin]);
+}
+
+/// The names of the repos `factory status --json` shows CI for.
+fn watched(sandbox: &Sandbox) -> Vec<String> {
+    status(sandbox)["ci"]["repos"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no CI repos: {}", status(sandbox)))
+        .iter()
+        .map(|repo| repo["repo"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_kode_repo_with_a_cpt_dawn_remote_is_watched_with_no_config() {
+    let sandbox = Sandbox::new();
+    sandbox.kode_repo("shop", "git@github.com:CPT-Dawn/shop.git");
+    sandbox.kode_repo("cart", "https://github.com/cpt-dawn/cart");
+    sandbox.kode_repo("fork", "https://github.com/someone/fork.git");
+    sandbox.kode_repo("mirror", "https://gitlab.com/CPT-Dawn/mirror.git");
+    std::fs::create_dir_all(sandbox.path("home/Kode/notes")).unwrap();
+    FakeGitHub::install(&sandbox);
+
+    assert_eq!(watched(&sandbox), ["cpt-dawn/cart", "CPT-Dawn/shop"]);
+    assert!(
+        poll_until(|| !status(&sandbox)["ci"]["repos"][1]["seen"].is_null()),
+        "CPT-Dawn/shop never read"
+    );
 }
 
 /// A herdr with the lead `lead-<slug>` in workspace `w<n>`, at work in `cwd`.

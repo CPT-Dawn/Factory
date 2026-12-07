@@ -23,7 +23,7 @@ use factory_adapters::gh::{Actions, GhActions, GhError, HOST};
 use factory_adapters::git::GitRepo;
 use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{
-    Ci, Job, MAIN, Main, Pull, PullState, RepoCi, github_repo, is_factory_branch,
+    Ci, Job, MAIN, Main, OWNER, Pull, PullState, RepoCi, github_repo, is_factory_branch,
 };
 use tokio::sync::broadcast::{
     self,
@@ -51,7 +51,7 @@ const LIVE_LOOK: Duration = Duration::from_secs(60);
 /// How far back the first read of a repo looks for runs updated since.
 const LOOKBACK_MS: i64 = 3_600_000;
 /// What a failed GitHub read tells the owner to do.
-const RETRY: &str = "the last good answer stays shown; check `gh auth status` and the [ci] repos";
+const RETRY: &str = "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
 
 pub struct Fleet<A: Actions = GhActions> {
     actions: Arc<A>,
@@ -370,6 +370,34 @@ async fn changed(leads: &mut Option<watch::Receiver<u64>>) {
     }
     *leads = None;
     std::future::pending::<()>().await;
+}
+
+/// The repos (`owner/name`, as each `origin` names it) of the git checkouts directly in `kode`
+/// whose `origin` is one of [`OWNER`]'s repos on github.com, in the order of their folder names,
+/// each once. Asks git only; none when `kode` can't be listed.
+pub fn kode_repos(kode: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(kode) else {
+        return Vec::new();
+    };
+    let mut checkouts: Vec<std::path::PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join(".git").exists())
+        .collect();
+    checkouts.sort();
+    let mut repos: Vec<String> = Vec::new();
+    for dir in checkouts {
+        let Some(repo) = GitRepo::at(&dir).origin_url().as_deref().and_then(github_repo) else {
+            continue;
+        };
+        let owners = repo
+            .split_once('/')
+            .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OWNER));
+        if owners && !repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)) {
+            repos.push(repo);
+        }
+    }
+    repos
 }
 
 /// The repos among `repos` (`owner/name`, any case) that a checkout at one of `cwds` works

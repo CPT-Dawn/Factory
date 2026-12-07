@@ -32,8 +32,9 @@
 //! a slot frees.
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
-//! and which repos' runner fleets, jobs and open `factory/*` pull requests the daemon watches
-//! for the status screen and the bar; its `[monitor]` table the context steward's thresholds.
+//! and which repos the daemon leaves out of the CI it watches for the status screen and the bar:
+//! it watches the runner fleets, jobs and open `factory/*` pull requests of every git checkout
+//! directly in `~/Kode` whose `origin` is a `CPT-Dawn` repo on github.com, found as it starts; its `[monitor]` table the context steward's thresholds.
 //! Its `[codex]` table sets `hold_at_percent` (default 90), the share of Codex's 5-hour or weekly
 //! window from which reviews hold off Codex (with what the review will spend of it counted), and `timeout_seconds` (default 20, at most 20), how
 //! long its `app-server` may take to give the windows. Its `[agy]` table sets `hold_at_percent`
@@ -45,8 +46,9 @@
 //! ```toml
 //! [ci]
 //! poll = "30s"             # a duration: 90s, 9m, 2h
-//! repos = ["owner/name"]   # on github.com; read once at start, then every 60s while something needs watching
-//! expected = 7             # self-hosted runners the owner runs across those repos
+//! repos = ["owner/name"]   # on github.com, left unwatched; the rest are read once at start, then
+//!                          # every 60s while something needs watching
+//! expected = 7             # self-hosted runners the owner runs across the watched repos
 //! kvm_floor_mb = 9728      # host MB a kvm runner needs free to take a job (default 9728; 0 keeps
 //!                          # none): while a job asking for the `kvm` label waits or runs, a lead
 //!                          # may not count on it
@@ -359,10 +361,11 @@ pub struct CiWatch {
     pub expected: u32,
 }
 
-/// The `[ci]` repos to watch; none without the file.
+/// The repos to watch: those of `~/Kode`'s checkouts ([`crate::fleet::kode_repos`]) that `[ci]
+/// repos` doesn't name, in any case.
 pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
     let (path, file) = load_config(paths)?;
-    let mut repos: Vec<String> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
     for repo in file.ci.repos {
         if !factory_core::fleet::is_repo(&repo) {
             return Err(Failure::precondition(format!(
@@ -370,10 +373,12 @@ pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
                 path.display()
             )));
         }
-        if !repos.contains(&repo) {
-            repos.push(repo);
-        }
+        excluded.push(repo);
     }
+    let repos = crate::fleet::kode_repos(&paths.kode)
+        .into_iter()
+        .filter(|repo| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)))
+        .collect();
     Ok(CiWatch {
         repos,
         expected: file.ci.expected.unwrap_or(0),

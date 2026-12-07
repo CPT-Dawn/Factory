@@ -259,6 +259,16 @@ impl Sandbox {
         repo
     }
 
+    /// A git checkout named `name` in the sandbox's `~/Kode`, on `main` with no commit, its
+    /// `origin` `origin`.
+    pub fn kode_repo(&self, name: &str, origin: &str) -> PathBuf {
+        let dir = self.path("home/Kode").join(name);
+        fs::create_dir_all(&dir).expect("create the Kode checkout");
+        self.git(&dir, &["init", "-q", "-b", "main"]);
+        self.git(&dir, &["remote", "add", "origin", origin]);
+        dir
+    }
+
     /// Runs git in `dir` as the sandbox's committer, failing the test when it fails.
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {
         let mut cmd = self.command("git", &COMMITTER);
