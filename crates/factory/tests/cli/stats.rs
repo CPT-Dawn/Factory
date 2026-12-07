@@ -445,22 +445,52 @@ fn no_gh_leaves_github_alone() {
 
 #[test]
 fn a_daemon_in_a_test_sandbox_runs_no_stats_pass_unless_the_test_asks_for_one() {
-    // The machine has what a pass reads, but the test asks for no pass.
-    let sandbox = Sandbox::new();
-    machine(&sandbox);
+    // Both machines have what a pass reads; only the second asks for passes.
+    let off = Sandbox::new();
+    let on = Sandbox::new().env("FACTORY_STATS_PASSES", "on");
+    // Thursday 2026-11-26: the last finished week, 2026-W47, holds the machine's sessions.
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let skew = |sandbox: Sandbox| {
+        let file = sandbox.path("clock-skew");
+        fs::write(&file, format!("{}", 1_795_464_000.0 - now)).unwrap();
+        sandbox.env("FACTORY_CLOCK_SKEW_FILE", &file)
+    };
+    let (off, on) = (skew(off), skew(on));
+    for sandbox in [&off, &on] {
+        machine(sandbox);
+        // A pass ends by posting that week's scorecard.
+        sandbox.fake("notify-send", "exit 0");
+    }
 
-    let out = sandbox.factory(&["status"]);
-    assert_eq!(out.code, 0, "{out:?}");
-
-    // The daemon says, as it starts, that it runs no pass; one it ran would have begun by then.
-    let log = || fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+    // A status answered is the daemon's readiness: its passes are spawned before it answers.
+    for sandbox in [&off, &on] {
+        let out = sandbox.factory(&["status"]);
+        assert_eq!(out.code, 0, "{out:?}");
+    }
+    // The pass the second daemon ran is over; the first one's would have ended about as soon.
     assert!(
-        poll_until(|| log().contains("factory: stats: no passes: FACTORY_STATS_PASSES is off")),
-        "{}",
-        log()
+        poll_until(|| on.calls("notify-send").len() == 1),
+        "the daemon asked for passes ran none"
     );
-    assert!(!metrics(&sandbox).exists(), "a stats pass ran");
-    assert!(sandbox.calls("gh").is_empty(), "{:?}", sandbox.calls("gh"));
+
+    assert!(off.calls("notify-send").is_empty(), "a stats pass ran");
+    assert!(!metrics(&off).exists(), "a stats pass ran");
+    assert!(off.calls("gh").is_empty(), "{:?}", off.calls("gh"));
+    // With passes on or off, the daemon says the same about them as it starts: nothing. Its
+    // other lines (herdr, adb) come on their own clocks, so only the stats lines are compared.
+    let said = |sandbox: &Sandbox| -> Vec<String> {
+        fs::read_to_string(sandbox.path("run/factory/daemon.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("factory: stats"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(said(&off), said(&on));
+    assert_eq!(said(&off), Vec::<String>::new());
 }
 
 #[test]
