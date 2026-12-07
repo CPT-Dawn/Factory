@@ -92,8 +92,34 @@ impl Mode {
 pub struct Digest {
     pub mode: Mode,
     pub text: String,
+    /// What [`Digest::json`] writes, a cut surrogate pair's first half as [`LONE`] has it.
     pub data: Value,
     pub headline: String,
+}
+
+impl Digest {
+    /// `JSON.stringify(data, null, 2)` of the bun tool, on one line: a lone surrogate written
+    /// as its escape.
+    pub fn json(&self) -> String {
+        let mut out = String::new();
+        for c in self.data.to_string().chars() {
+            match lone(c) {
+                Some(u) => out.push_str(&format!("\\u{u:04x}")),
+                None => out.push(c),
+            }
+        }
+        out
+    }
+}
+
+/// The text as it prints: a lone surrogate as U+FFFD.
+fn printed(text: String) -> String {
+    if !text.chars().any(|c| lone(c).is_some()) {
+        return text;
+    }
+    text.chars()
+        .map(|c| if lone(c).is_some() { '\u{fffd}' } else { c })
+        .collect()
 }
 
 impl Options {
@@ -198,20 +224,31 @@ fn units(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-/// `s.slice(0, n)` as it prints: a cut between the two halves of a surrogate pair leaves the
-/// first half, which prints as U+FFFD.
+/// Where a lone high surrogate stands in a digest's strings: U+F0000 and the surrogate's offset
+/// from U+D800, in the Supplementary Private Use Area-A, which no log is expected to hold. The
+/// text prints it as U+FFFD and the JSON as its \uXXXX escape, as the bun tool did.
+const LONE: u32 = 0xF_0000;
+
+/// `s.slice(0, n)`: a cut between the two halves of a surrogate pair keeps the first half.
 fn slice(s: &str, n: usize) -> String {
     let kept = js::slice16(s, n);
     let mut out = kept.to_owned();
-    if units(kept) < n
-        && s[kept.len()..]
-            .chars()
-            .next()
-            .is_some_and(|c| c.len_utf16() == 2)
-    {
-        out.push('\u{fffd}');
+    let split = s[kept.len()..]
+        .chars()
+        .next()
+        .filter(|c| c.len_utf16() == 2);
+    if let Some(c) = split.filter(|_| units(kept) < n) {
+        let high = (u32::from(c) - 0x1_0000) >> 10;
+        out.push(char::from_u32(LONE + high).unwrap_or('\u{fffd}'));
     }
     out
+}
+
+/// The lone high surrogate [`LONE`] stands for, if `c` is one.
+fn lone(c: char) -> Option<u32> {
+    (LONE..LONE + 0x400)
+        .contains(&u32::from(c))
+        .then(|| 0xD800 + u32::from(c) - LONE)
 }
 
 fn pad_end(s: &str, width: usize) -> String {
@@ -1202,6 +1239,12 @@ fn summary(s: &Session, main: &Log, subs: &[Log], only_subagents: bool) -> Diges
 
 /// The digest a query asks for of one session. The error is a usage error's message.
 pub fn digest(q: &Query, s: &Session) -> Result<Digest, String> {
+    let mut d = digest_raw(q, s)?;
+    d.text = printed(d.text);
+    Ok(d)
+}
+
+fn digest_raw(q: &Query, s: &Session) -> Result<Digest, String> {
     let o = &q.opts;
     let main = scan("main", read_log(&s.log), String::new());
     let subs = subagents_of(&s.subagents);
@@ -1644,6 +1687,16 @@ mod tests {
             (r"^[\x41-\x43]$", "B", true),
             (r"\x41", "A", true),
             (r"\xZZ", "xZZ", true),
+            (r"[\q]", "q", true),
+            (r"^\q$", "q", true),
+            (r"^\a$", "a", true),
+            (r"^\p$", "p", true),
+            (r"^\A$", "A", true),
+            (r"^[\B]$", "B", true),
+            (r"^[\1]$", "\u{1}", true),
+            (r"^\cJ$", "\n", true),
+            (r"^\c1$", "\\c1", true),
+            (r"^\u00e9$", "\u{e9}", true),
         ] {
             assert_eq!(greps(re, cmd), hit, "{re} on {cmd:?}");
         }

@@ -48,10 +48,12 @@ pub fn run(opts: Options) -> Result<Done, Failure> {
     let name = format!("digest_{}_{}.txt", name_part(&stem), d.mode.as_str());
     dir.write(&name, &format!("{}\n", d.text))?;
     let path = dir.path.join(&name);
+    let json_text = d.json();
     let mut done = Done::new(
         format!("stats digest {stem}: {} → {}", d.headline, path.display()),
         d.data,
     );
+    done.json_text = Some(json_text);
     done.whole = true;
     Ok(done)
 }

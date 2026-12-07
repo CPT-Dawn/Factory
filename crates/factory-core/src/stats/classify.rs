@@ -65,6 +65,7 @@ pub fn js_regex(source: &str, flags: &str) -> Regex {
 /// back-references).
 pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
     let fold = flags.contains('i');
+    let named = source.contains("(?<") && !source.contains("(?<=") && !source.contains("(?<!");
     let mut out = String::with_capacity(source.len() * 2);
     let chars: Vec<char> = source.chars().collect();
     let mut i = 0;
@@ -72,37 +73,11 @@ pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
         let c = chars[i];
         i += 1;
         match c {
-            '\\' => {
-                let Some(&next) = chars.get(i) else {
-                    out.push_str("\\\\");
-                    break;
-                };
-                i += 1;
-                match next {
-                    'd' => out.push_str("[0-9]"),
-                    'D' => out.push_str("[^0-9]"),
-                    'w' => out.push_str("[0-9A-Za-z_]"),
-                    'W' => out.push_str("[^0-9A-Za-z_]"),
-                    'b' => out.push_str("(?-u:\\b)"),
-                    'B' => out.push_str("(?-u:\\B)"),
-                    's' => out.push_str(&format!("[{JS_SPACE}]")),
-                    'S' => out.push_str(&format!("[^{JS_SPACE}]")),
-                    p if p.is_ascii_punctuation() => {
-                        if "\\.+*?()|[]{}^$#&-~".contains(p) {
-                            out.push('\\');
-                        }
-                        out.push(p);
-                    }
-                    other => match escaped_char(other, &chars, &mut i) {
-                        Some(ch) => push_class_char(&mut out, ch, false),
-                        None => {
-                            out.push('\\');
-                            out.push(other);
-                        }
-                    },
-                }
-            }
-            '[' => out.push_str(&js_class(&chars, &mut i, fold)),
+            '\\' => match escape(&chars, &mut i, false, named) {
+                Escape::Char(ch) => push_class_char(&mut out, ch, fold),
+                Escape::Set(set) | Escape::Raw(set) => out.push_str(&set),
+            },
+            '[' => out.push_str(&js_class(&chars, &mut i, fold, named)),
             c if fold && c.is_ascii_alphabetic() => {
                 out.push('[');
                 out.push(c.to_ascii_lowercase());
@@ -115,15 +90,24 @@ pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
     Regex::new(&out)
 }
 
-/// One member of a JavaScript class: a character, or a set such as \d that can't end a range.
-enum ClassAtom {
+/// What an escape stands for in JavaScript without the u flag.
+enum Escape {
+    /// One character, which a range can start or end at.
     Char(char),
+    /// A class of characters, written as a Rust class (a class inside a class is the union of
+    /// the two in Rust).
     Set(String),
+    /// Rust's syntax as it is: an assertion, or what Rust refuses (a back-reference).
+    Raw(String),
 }
 
-/// The character an escape such as \n, \x41, \u0041, \cJ or \0 stands for, read past it;
-/// None for one written through to Rust as it is.
-fn escaped_char(c: char, chars: &[char], i: &mut usize) -> Option<char> {
+/// The escape whose backslash is just before chars[i], read past it.
+fn escape(chars: &[char], i: &mut usize, in_class: bool, named: bool) -> Escape {
+    let Some(&c) = chars.get(*i) else {
+        return Escape::Char('\\');
+    };
+    *i += 1;
+    let set = |s: &str| Escape::Set(s.to_owned());
     let hex = |n: usize, i: &mut usize| {
         let digits: String = chars.get(*i..*i + n)?.iter().collect();
         if !digits.chars().all(|d| d.is_ascii_hexdigit()) {
@@ -135,22 +119,57 @@ fn escaped_char(c: char, chars: &[char], i: &mut usize) -> Option<char> {
         *i += n;
         Some(ch)
     };
-    match c {
-        'n' => Some('\n'),
-        't' => Some('\t'),
-        'r' => Some('\r'),
-        'f' => Some('\u{c}'),
-        'v' => Some('\u{b}'),
-        '0' if !chars.get(*i).is_some_and(char::is_ascii_digit) => Some('\0'),
-        // One that isn't followed by its digits is the letter itself.
-        'x' => hex(2, i).or(Some('x')),
-        'u' => hex(4, i).or(Some('u')),
-        'c' => {
-            let letter = *chars.get(*i).filter(|l| l.is_ascii_alphabetic())?;
+    // A legacy octal escape: up to three octal digits, at most \377.
+    let octal = |first: char, i: &mut usize| {
+        let mut n = first.to_digit(8).unwrap_or(0);
+        let mut taken = 0;
+        while let Some(d) = chars.get(*i).and_then(|d| d.to_digit(8)) {
+            if taken == 2 || n * 8 + d > 0o377 {
+                break;
+            }
+            n = n * 8 + d;
             *i += 1;
-            char::from_u32(u32::from(letter) % 32)
+            taken += 1;
         }
-        _ => None,
+        Escape::Char(char::from_u32(n).unwrap_or('\0'))
+    };
+    match c {
+        'd' => set("[0-9]"),
+        'D' => set("[^0-9]"),
+        'w' => set("[0-9A-Za-z_]"),
+        'W' => set("[^0-9A-Za-z_]"),
+        's' => Escape::Set(format!("[{JS_SPACE}]")),
+        'S' => Escape::Set(format!("[^{JS_SPACE}]")),
+        // In a class, \b is a backspace; out of one, an ASCII word boundary.
+        'b' if in_class => Escape::Char('\u{8}'),
+        'b' => Escape::Raw("(?-u:\\b)".into()),
+        'B' if !in_class => Escape::Raw("(?-u:\\B)".into()),
+        'n' => Escape::Char('\n'),
+        't' => Escape::Char('\t'),
+        'r' => Escape::Char('\r'),
+        'f' => Escape::Char('\u{c}'),
+        'v' => Escape::Char('\u{b}'),
+        // Not followed by its digits, it is the letter itself.
+        'x' => Escape::Char(hex(2, i).unwrap_or('x')),
+        'u' => Escape::Char(hex(4, i).unwrap_or('u')),
+        'c' => match chars.get(*i).filter(|l| l.is_ascii_alphabetic()) {
+            Some(letter) => {
+                *i += 1;
+                Escape::Char(char::from_u32(u32::from(*letter) % 32).unwrap_or('\0'))
+            }
+            // Without its letter, \c is a backslash, and the c is read again as itself.
+            None => {
+                *i -= 1;
+                Escape::Char('\\')
+            }
+        },
+        '0' if !chars.get(*i).is_some_and(char::is_ascii_digit) => Escape::Char('\0'),
+        '0'..='7' if in_class || c == '0' => octal(c, i),
+        // A back-reference, which Rust has none of.
+        '1'..='9' if !in_class => Escape::Raw(format!("\\{c}")),
+        'k' if named && !in_class => Escape::Raw("\\k".into()),
+        // Any other escaped character is that character.
+        other => Escape::Char(other),
     }
 }
 
@@ -159,8 +178,10 @@ fn escaped_char(c: char, chars: &[char], i: &mut usize) -> Option<char> {
 /// a nested class), and both cases of an ASCII letter under fold.
 fn push_class_char(out: &mut String, c: char, fold: bool) {
     if fold && c.is_ascii_alphabetic() {
+        out.push('[');
         out.push(c.to_ascii_lowercase());
         out.push(c.to_ascii_uppercase());
+        out.push(']');
     } else if c.is_ascii_punctuation() || c.is_ascii_whitespace() || c.is_ascii_control() {
         out.push_str(&format!("\\x{{{:X}}}", u32::from(c)));
     } else {
@@ -168,43 +189,23 @@ fn push_class_char(out: &mut String, c: char, fold: bool) {
     }
 }
 
-fn class_atom(chars: &[char], i: &mut usize) -> ClassAtom {
-    let c = chars[*i];
-    *i += 1;
-    if c != '\\' {
-        return ClassAtom::Char(c);
-    }
-    let Some(&next) = chars.get(*i) else {
-        return ClassAtom::Char('\\');
-    };
-    *i += 1;
-    let set = |s: &str| ClassAtom::Set(s.to_owned());
-    match next {
-        'd' => set("0-9"),
-        'D' => set("[^0-9]"),
-        'w' => set("0-9A-Za-z_"),
-        'W' => set("[^0-9A-Za-z_]"),
-        // A class inside a class is the union of the two in Rust.
-        's' => ClassAtom::Set(format!("[{JS_SPACE}]")),
-        'S' => ClassAtom::Set(format!("[^{JS_SPACE}]")),
-        // In a class, \b is a backspace.
-        'b' => ClassAtom::Char('\u{8}'),
-        p if p.is_ascii_punctuation() => ClassAtom::Char(p),
-        other => match escaped_char(other, chars, i) {
-            Some(ch) => ClassAtom::Char(ch),
-            None => ClassAtom::Set(format!("\\{other}")),
-        },
-    }
-}
-
 /// A JavaScript class, from just past its "[" to just past its "]", as a Rust class that means
 /// the same: a "-" makes a range only between two characters, as JavaScript reads it, "[]"
 /// matches nothing and "[^]" anything.
-fn js_class(chars: &[char], i: &mut usize, fold: bool) -> String {
+fn js_class(chars: &[char], i: &mut usize, fold: bool, named: bool) -> String {
     let negate = chars.get(*i) == Some(&'^');
     if negate {
         *i += 1;
     }
+    let atom = |i: &mut usize| {
+        let c = chars[*i];
+        *i += 1;
+        if c == '\\' {
+            escape(chars, i, true, named)
+        } else {
+            Escape::Char(c)
+        }
+    };
     let mut body = String::new();
     let mut closed = false;
     while *i < chars.len() {
@@ -213,13 +214,13 @@ fn js_class(chars: &[char], i: &mut usize, fold: bool) -> String {
             closed = true;
             break;
         }
-        let atom = class_atom(chars, i);
+        let first = atom(i);
         let range = chars.get(*i) == Some(&'-') && chars.get(*i + 1).is_some_and(|c| *c != ']');
-        match atom {
-            ClassAtom::Char(lo) if range => {
+        match first {
+            Escape::Char(lo) if range => {
                 *i += 1;
-                match class_atom(chars, i) {
-                    ClassAtom::Char(hi)
+                match atom(i) {
+                    Escape::Char(hi)
                         if fold && lo.is_ascii_alphabetic() && hi.is_ascii_alphabetic() =>
                     {
                         // A range of letters folds as a range of each case.
@@ -227,20 +228,20 @@ fn js_class(chars: &[char], i: &mut usize, fold: bool) -> String {
                         let (lo_up, hi_up) = (lo.to_ascii_uppercase(), hi.to_ascii_uppercase());
                         body.push_str(&format!("{lo}-{hi}{lo_up}-{hi_up}"));
                     }
-                    ClassAtom::Char(hi) => {
+                    Escape::Char(hi) => {
                         push_class_char(&mut body, lo, false);
                         body.push('-');
                         push_class_char(&mut body, hi, false);
                     }
-                    ClassAtom::Set(hi) => {
+                    Escape::Set(hi) | Escape::Raw(hi) => {
                         push_class_char(&mut body, lo, fold);
                         push_class_char(&mut body, '-', false);
                         body.push_str(&hi);
                     }
                 }
             }
-            ClassAtom::Char(c) => push_class_char(&mut body, c, fold),
-            ClassAtom::Set(s) => body.push_str(&s),
+            Escape::Char(c) => push_class_char(&mut body, c, fold),
+            Escape::Set(s) | Escape::Raw(s) => body.push_str(&s),
         }
     }
     if !closed {

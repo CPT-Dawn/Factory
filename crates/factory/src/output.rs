@@ -29,6 +29,9 @@ pub struct Done {
     /// Shows the line whole even past [`LINE_LIMIT`]: for a line whose point is the file it
     /// names, which a cut would leave naming nothing.
     pub whole: bool,
+    /// The JSON as text, printed with --json in place of `json`: for JSON a `Value` can't
+    /// hold, such as the lone surrogate escape the bun tool's digest wrote.
+    pub json_text: Option<String>,
 }
 
 impl Done {
@@ -40,6 +43,7 @@ impl Done {
             notes: Vec::new(),
             exit: Exit::Ok,
             whole: false,
+            json_text: None,
         }
     }
 }
@@ -72,7 +76,14 @@ impl Failure {
 pub fn print(done: &Done, json: bool) {
     let mut out = io::stdout().lock();
     if json {
-        let _ = writeln!(out, "{}", done.json);
+        match &done.json_text {
+            Some(text) => {
+                let _ = writeln!(out, "{text}");
+            }
+            None => {
+                let _ = writeln!(out, "{}", done.json);
+            }
+        }
         return;
     }
     let first = if done.whole {
