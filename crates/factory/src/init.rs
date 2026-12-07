@@ -2,8 +2,10 @@
 //! section in the repo's CLAUDE.md and AGENTS.md, writes a `devlab.json` only when asked to
 //! declare a stack or devices, and makes the repo's wiki folder. Run twice, it changes nothing.
 
-use std::fs;
-use std::io::ErrorKind;
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use factory_adapters::git::{GitRepo, Repo};
@@ -103,20 +105,26 @@ pub fn run(dir: &Path, args: &Args) -> Result<Done, Failure> {
     }
 
     let wiki = paths::wiki_dir(&repo);
-    if wiki.exists() && !wiki.is_dir() {
+    // The nearest of the wiki and the folders above it that exists must be a folder.
+    if let Some(blocker) = wiki
+        .ancestors()
+        .find(|at| at.exists())
+        .filter(|at| !at.is_dir())
+    {
         return Err(Failure::precondition(format!(
-            "{} is where the wiki goes, and it is not a folder: move it aside and rerun factory init",
+            "{} stands where the wiki {} goes, and it is not a folder: move it aside and rerun factory init",
+            blocker.display(),
             wiki.display()
         )));
     }
 
     let mut changed: Vec<String> = Vec::new();
     if let Some(text) = devlab_text {
-        write(&devlab, &text)?;
+        create(&devlab, &text)?;
         changed.push(DEVLAB.to_owned());
     }
     for (path, text) in &writes {
-        write(path, text)?;
+        replace(path, text)?;
     }
     for (path, real, text) in &guides {
         if writes
@@ -194,20 +202,60 @@ fn inside(real_root: &Path, path: &Path) -> Result<PathBuf, Failure> {
         ))
     };
     let real = resolve(path).ok_or_else(|| refuse("nowhere"))?;
-    if real.starts_with(real_root) {
-        Ok(real)
-    } else {
-        Err(refuse(&format!("to {}", real.display())))
+    if !real.starts_with(real_root) {
+        return Err(refuse(&format!("to {}", real.display())));
     }
+    // A hard link shares its text with a file that may be anywhere.
+    if fs::metadata(&real).is_ok_and(|meta| meta.nlink() > 1) {
+        return Err(refuse("to a file with other hard links"));
+    }
+    Ok(real)
 }
 
-fn write(path: &Path, text: &str) -> Result<(), Failure> {
-    fs::write(path, text).map_err(|e| {
+/// Writes `text` as a new file at `path`, refusing one there already, a link included, so a
+/// link planted after the checks is never followed.
+fn create(path: &Path, text: &str) -> Result<(), Failure> {
+    let cannot = |e: std::io::Error| {
         Failure::precondition(format!(
-            "cannot write {}: {e}; make it writable and rerun factory init",
+            "cannot write {}: {e}; move aside what is there and rerun factory init",
             path.display()
         ))
-    })
+    };
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(cannot)?;
+    file.write_all(text.as_bytes()).map_err(cannot)
+}
+
+/// Replaces the file at `path` with `text`: written beside it, then renamed over it, so a link
+/// planted at `path` after the checks is replaced, never followed. The file keeps its mode.
+fn replace(path: &Path, text: &str) -> Result<(), Failure> {
+    let cannot = |e: std::io::Error| {
+        Failure::precondition(format!(
+            "cannot write {}: {e}; make it and its folder writable and rerun factory init",
+            path.display()
+        ))
+    };
+    let mut temp_name = OsString::from(".");
+    temp_name.push(path.file_name().unwrap_or_default());
+    temp_name.push(format!(".factory-init-{}", std::process::id()));
+    let temp = path.with_file_name(temp_name);
+    let mode = fs::metadata(path).map_or(0o644, |meta| meta.permissions().mode());
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&temp)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .and_then(|()| fs::set_permissions(&temp, fs::Permissions::from_mode(mode)))
+        .and_then(|()| fs::rename(&temp, path));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&temp);
+        return Err(cannot(e));
+    }
+    Ok(())
 }
 
 /// `path`'s text, or none when it doesn't exist yet.

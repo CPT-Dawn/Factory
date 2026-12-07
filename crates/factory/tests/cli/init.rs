@@ -350,3 +350,35 @@ fn a_devlab_json_the_lab_cannot_read_is_refused() {
     assert!(out.stderr.contains("rerun"), "{out:?}");
     assert!(!repo.join("CLAUDE.md").exists());
 }
+
+#[test]
+fn a_file_where_the_wiki_root_goes_is_refused_before_any_write() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let root = sandbox.path("home/.local/share/factory/wiki");
+    fs::create_dir_all(root.parent().expect("a parent")).expect("make the factory data dir");
+    fs::write(&root, "not a folder\n").expect("write a file where the wiki root goes");
+
+    let out = sandbox.factory_in(&repo, &["init"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(out.stderr.contains(&root.display().to_string()), "{out:?}");
+    assert!(out.stderr.contains("move it aside and rerun"), "{out:?}");
+    assert!(!repo.join("CLAUDE.md").exists(), "{out:?}");
+}
+
+#[test]
+fn a_guide_hard_linked_to_another_file_is_refused_and_left_alone() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let outside = sandbox.path("neighbour-AGENTS.md");
+    fs::write(&outside, "# Theirs\n").expect("write the neighbour's guide");
+    fs::hard_link(&outside, repo.join("AGENTS.md")).expect("hard-link AGENTS.md");
+
+    let out = sandbox.factory_in(&repo, &["init", "--gate", "make"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(out.stderr.contains("AGENTS.md"), "{out:?}");
+    assert_eq!(read(&outside), "# Theirs\n");
+    assert!(!repo.join("CLAUDE.md").exists(), "{out:?}");
+}
