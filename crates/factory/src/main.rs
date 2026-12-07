@@ -12,7 +12,6 @@ mod clock;
 mod close;
 mod codex;
 mod config;
-mod cutover;
 mod daemon;
 mod fleet;
 mod history;
@@ -252,13 +251,6 @@ fn run(command: Command, json: bool) -> ExitCode {
                     },
                 )
             }),
-        Command::Cutover {
-            rollback: false, ..
-        } => cutover::cutover(),
-        Command::Cutover {
-            rollback: true,
-            force,
-        } => cutover::rollback(force),
         Command::Worktree {
             command: WorktreeCommand::Setup { path },
         } => worktree_setup::setup(&path),
