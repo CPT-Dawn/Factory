@@ -29,81 +29,109 @@ pub struct Args {
 const GUIDES: [&str; 2] = ["CLAUDE.md", "AGENTS.md"];
 const DEVLAB: &str = "devlab.json";
 
-/// `factory init`, in the repo holding `dir`.
+/// `factory init`, in the repo holding `dir`. It checks everything it would write before it
+/// writes anything, so a refusal leaves the repo as it was.
 pub fn run(dir: &Path, args: &Args) -> Result<Done, Failure> {
-    for (flag, value) in [("--gate", &args.gate), ("--verify", &args.verify)] {
-        if value
-            .as_deref()
-            .is_some_and(|v| v.contains(['`', '\n', '\r']))
-        {
-            return Err(Failure::usage(format!(
-                "{flag} takes one line with no backtick; see factory --help"
-            )));
-        }
-    }
+    let gate = one_line("--gate", args.gate.as_deref())?;
+    let verify = one_line("--verify", args.verify.as_deref())?;
     let not_repo = |why: &dyn std::fmt::Display| {
         Failure::precondition(format!(
-            "{} is not in a git repo ({why}); run factory init inside the repo to ready",
+            "{} is not in a git repo ({why}); cd into the repo to ready and rerun factory init",
             dir.display()
         ))
     };
     let git = GitRepo::at(dir).found_from_dir();
     let root = git.toplevel().map_err(|e| not_repo(&e))?;
     let repo = git.name().map_err(|e| not_repo(&e))?;
-    let mut changed: Vec<String> = Vec::new();
+    let real_root = fs::canonicalize(&root).map_err(|e| {
+        Failure::precondition(format!(
+            "cannot resolve {}: {e}; check the repo is reachable and rerun",
+            root.display()
+        ))
+    })?;
 
+    // devlab.json: the one there is, read as the lab reads it, or the one asked for.
     let devlab = root.join(DEVLAB);
-    let devlab_state = if devlab.exists() {
-        "kept"
-    } else if args.stack.is_some() || args.devices.is_some() {
-        write_devlab(&devlab, &repo, args)?;
-        changed.push(DEVLAB.to_owned());
-        "written"
-    } else {
-        "none"
+    inside(&real_root, &devlab)?;
+    let (devlab_state, devlab_text, lab) = match read(&devlab)? {
+        Some(text) => {
+            let project = project_config(&devlab.display().to_string(), &text).map_err(|e| {
+                Failure::precondition(format!("{}; mend it and rerun factory init", e.0))
+            })?;
+            ("kept", None, init::declares_lab(&project))
+        }
+        None if args.stack.is_some() || args.devices.is_some() => {
+            ("written", Some(devlab_json(&devlab, &repo, args)?), true)
+        }
+        None => ("none", None, false),
     };
 
-    let guides: Vec<(PathBuf, String)> = GUIDES
+    let guides: Vec<(PathBuf, PathBuf, String)> = GUIDES
         .iter()
         .map(|name| {
             let path = root.join(name);
-            read(&path).map(|text| (path, text))
+            let real = inside(&real_root, &path)?;
+            Ok((path.clone(), real, read(&path)?.unwrap_or_default()))
         })
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, Failure>>()?;
     let recorded =
-        |pick: fn(&str) -> Option<String>| guides.iter().find_map(|(_, text)| pick(text));
+        |pick: fn(&str) -> Option<String>| guides.iter().find_map(|(_, _, text)| pick(text));
     let section = Section {
-        gate: args.gate.clone().or_else(|| recorded(init::recorded_gate)),
-        verify: args
-            .verify
-            .clone()
-            .or_else(|| recorded(init::recorded_verify)),
+        gate: gate.or_else(|| recorded(init::recorded_gate)),
+        verify: verify.or_else(|| recorded(init::recorded_verify)),
         pre_push_hook: root.join(".githooks/pre-push").is_file(),
-        lab: devlab.exists(),
+        lab,
     }
     .render();
-    for (path, _) in &guides {
-        // Read again: AGENTS.md may be a link to CLAUDE.md, written a moment ago.
-        let text = read(path)?;
-        let next = init::splice(&text, &section).map_err(|why| {
+    // Each guide's new text, checked before any is written. AGENTS.md may be a link to
+    // CLAUDE.md: the same file, written once.
+    let mut writes: Vec<(PathBuf, String)> = Vec::new();
+    for (path, real, text) in &guides {
+        if writes.iter().any(|(seen, _)| seen == real) {
+            continue;
+        }
+        let next = init::splice(text, &section).map_err(|why| {
             Failure::precondition(format!(
-                "{} was left as it was: {}; mend its markers and rerun",
+                "{} was left as it was: {}; mend its markers and rerun factory init",
                 path.display(),
                 why.0
             ))
         })?;
-        if next != text {
-            fs::write(path, next).map_err(|e| {
-                Failure::precondition(format!("cannot write {}: {e}", path.display()))
-            })?;
-            changed.push(file_name(path));
+        if next != *text {
+            writes.push((real.clone(), next));
         }
     }
 
     let wiki = paths::wiki_dir(&repo);
+    if wiki.exists() && !wiki.is_dir() {
+        return Err(Failure::precondition(format!(
+            "{} is where the wiki goes, and it is not a folder: move it aside and rerun factory init",
+            wiki.display()
+        )));
+    }
+
+    let mut changed: Vec<String> = Vec::new();
+    if let Some(text) = devlab_text {
+        write(&devlab, &text)?;
+        changed.push(DEVLAB.to_owned());
+    }
+    for (path, text) in &writes {
+        write(path, text)?;
+    }
+    for (path, real, text) in &guides {
+        if writes
+            .iter()
+            .any(|(written, next)| written == real && next != text)
+        {
+            changed.push(file_name(path));
+        }
+    }
     if !wiki.is_dir() {
         fs::create_dir_all(&wiki).map_err(|e| {
-            Failure::precondition(format!("cannot make the wiki {}: {e}", wiki.display()))
+            Failure::precondition(format!(
+                "cannot make the wiki {}: {e}; make that folder writable and rerun factory init",
+                wiki.display()
+            ))
         })?;
         changed.push("wiki".to_owned());
     }
@@ -127,13 +155,68 @@ pub fn run(dir: &Path, args: &Args) -> Result<Done, Failure> {
     Ok(Done::new(line, body))
 }
 
+/// `value` trimmed, refused unless it is one line: the section names it on one.
+fn one_line(flag: &str, value: Option<&str>) -> Result<Option<String>, Failure> {
+    let Some(value) = value.map(str::trim) else {
+        return Ok(None);
+    };
+    if value.is_empty() || value.contains(['\n', '\r']) {
+        return Err(Failure::usage(format!(
+            "{flag} takes a command on one line; see factory --help"
+        )));
+    }
+    Ok(Some(value.to_owned()))
+}
+
+/// Where writing `path` lands, links followed, even to a file not made yet; none for a link
+/// that loops or leads into a folder that isn't there.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    let mut at = path.to_path_buf();
+    for _ in 0..40 {
+        let linked = fs::symlink_metadata(&at).is_ok_and(|meta| meta.file_type().is_symlink());
+        if !linked {
+            let real_dir = fs::canonicalize(at.parent()?).ok()?;
+            return Some(real_dir.join(at.file_name()?));
+        }
+        let target = fs::read_link(&at).ok()?;
+        at = at.parent()?.join(target);
+    }
+    None
+}
+
+/// Where writing `path` lands, refused when that is outside the repo at `real_root`: init
+/// writes only inside the repo it readies.
+fn inside(real_root: &Path, path: &Path) -> Result<PathBuf, Failure> {
+    let refuse = |why: &str| {
+        Failure::precondition(format!(
+            "{} leads {why}, and init writes only inside the repo: make it a file of the repo and rerun factory init",
+            path.display()
+        ))
+    };
+    let real = resolve(path).ok_or_else(|| refuse("nowhere"))?;
+    if real.starts_with(real_root) {
+        Ok(real)
+    } else {
+        Err(refuse(&format!("to {}", real.display())))
+    }
+}
+
+fn write(path: &Path, text: &str) -> Result<(), Failure> {
+    fs::write(path, text).map_err(|e| {
+        Failure::precondition(format!(
+            "cannot write {}: {e}; make it writable and rerun factory init",
+            path.display()
+        ))
+    })
+}
+
 /// `path`'s text, or none when it doesn't exist yet.
-fn read(path: &Path) -> Result<String, Failure> {
+fn read(path: &Path) -> Result<Option<String>, Failure> {
     match fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(Failure::precondition(format!(
-            "cannot read {}: {e}",
+            "cannot read {}: {e}; make it a readable file and rerun factory init",
             path.display()
         ))),
     }
@@ -145,8 +228,8 @@ fn file_name(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Writes a `devlab.json` at `path` declaring what `args` asks for, checked as the lab reads it.
-fn write_devlab(path: &Path, repo: &str, args: &Args) -> Result<(), Failure> {
+/// The `devlab.json` for `path` declaring what `args` asks for, checked as the lab reads it.
+fn devlab_json(path: &Path, repo: &str, args: &Args) -> Result<String, Failure> {
     let mut doc = Map::new();
     doc.insert("name".to_owned(), Value::from(init::project_name(repo)));
     if let Some(dir) = &args.stack {
@@ -155,10 +238,11 @@ fn write_devlab(path: &Path, repo: &str, args: &Args) -> Result<(), Failure> {
     if let Some(devices) = args.devices {
         doc.insert("maxDevicesPerOwner".to_owned(), Value::from(devices));
     }
-    let mut text = serde_json::to_string_pretty(&Value::Object(doc))
-        .map_err(|e| Failure::precondition(format!("cannot render {DEVLAB}: {e}")))?;
+    let mut text = serde_json::to_string_pretty(&Value::Object(doc)).map_err(|e| {
+        Failure::precondition(format!("cannot render {DEVLAB}: {e}; report it as a bug"))
+    })?;
     text.push('\n');
-    let shown = path.display().to_string();
-    project_config(&shown, &text).map_err(|e| Failure::usage(e.0))?;
-    fs::write(path, text).map_err(|e| Failure::precondition(format!("cannot write {shown}: {e}")))
+    project_config(&path.display().to_string(), &text)
+        .map_err(|e| Failure::usage(format!("{}; pass another --stack and rerun", e.0)))?;
+    Ok(text)
 }

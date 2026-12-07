@@ -4,13 +4,12 @@
 //! never changes it: it replaces what is between the markers, or appends the section when there
 //! are none.
 
-/// The line that opens the factory section; a line starting with it counts as the marker.
+use crate::lab::config::ProjectConfig;
+
+/// The line that opens the factory section.
 pub const BEGIN: &str = "<!-- factory:begin: factory init writes this section; edit outside it -->";
 /// The line that closes the factory section.
 pub const END: &str = "<!-- factory:end -->";
-
-/// What a marker line starts with, so a reworded opening line still counts as the marker.
-const BEGIN_PREFIX: &str = "<!-- factory:begin";
 
 /// What the factory section says about a repo.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -19,7 +18,7 @@ pub struct Section {
     pub gate: Option<String>,
     /// The full verify, run once before a branch is pushed for review.
     pub verify: Option<String>,
-    /// Whether the repo has a pre-push hook in `.githooks`.
+    /// Whether the repo keeps a pre-push hook in `.githooks`.
     pub pre_push_hook: bool,
     /// Whether the repo declares stacks or devices in its `devlab.json`.
     pub lab: bool,
@@ -29,7 +28,7 @@ impl Section {
     /// The section's text, markers included, ending in a newline.
     pub fn render(&self) -> String {
         let command = |label: &str, value: &Option<String>, flag: &str| match value {
-            Some(cmd) => format!("- {label}: `{cmd}`"),
+            Some(cmd) => format!("- {label}: {}", code_span(cmd)),
             None => format!("- {label}: not named yet; name it with `factory init {flag} <cmd>`"),
         };
         let mut lines = vec![
@@ -43,7 +42,7 @@ impl Section {
         ];
         if self.pre_push_hook {
             lines.push(
-                "- The pre-push hook in `.githooks` runs the gate before every push; enable it with `git config core.hooksPath .githooks`.".to_owned(),
+                "- The repo keeps a pre-push hook in `.githooks`; enable it with `git config core.hooksPath .githooks`.".to_owned(),
             );
         }
         lines.push(if self.lab {
@@ -58,22 +57,58 @@ impl Section {
     }
 }
 
+/// `cmd` as a Markdown code span that holds it whole: fenced by one more backtick than its
+/// longest run of them, and padded with a space on each side when it has any.
+fn code_span(cmd: &str) -> String {
+    let longest = cmd
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    if longest == 0 {
+        return format!("`{cmd}`");
+    }
+    let fence = "`".repeat(longest + 1);
+    format!("{fence} {cmd} {fence}")
+}
+
+/// The command a code span from [`code_span`] holds.
+fn from_code_span(span: &str) -> Option<&str> {
+    let ticks = span.len() - span.trim_start_matches('`').len();
+    if ticks == 0 || span.len() < 2 * ticks {
+        return None;
+    }
+    let inner = span[ticks..].strip_suffix(&span[..ticks])?;
+    if ticks == 1 {
+        return Some(inner);
+    }
+    inner.strip_prefix(' ')?.strip_suffix(' ')
+}
+
 /// The gate `text`'s factory section names, if it has a section that names one.
 pub fn recorded_gate(text: &str) -> Option<String> {
-    recorded(text, "- Gate: `")
+    recorded(text, "- Gate: ")
 }
 
 /// The verify `text`'s factory section names, if it has a section that names one.
 pub fn recorded_verify(text: &str) -> Option<String> {
-    recorded(text, "- Verify: `")
+    recorded(text, "- Verify: ")
 }
 
 fn recorded(text: &str, prefix: &str) -> Option<String> {
     let (start, end) = bounds(text).ok()??;
     text[start..end]
         .lines()
-        .find_map(|line| line.strip_prefix(prefix)?.strip_suffix('`'))
+        .find_map(|line| from_code_span(line.strip_prefix(prefix)?))
         .map(str::to_owned)
+}
+
+/// Whether a `devlab.json` declares something the lab lends: a stack, or devices (a device cap,
+/// or ports reversed onto a device).
+pub fn declares_lab(project: &ProjectConfig) -> bool {
+    project.supabase.is_some()
+        || project.max_devices_per_owner.is_some()
+        || !project.reverse.is_empty()
 }
 
 /// The lab's name for the repo named `repo`: lowercase letters, digits and `-`, starting with a
@@ -97,6 +132,19 @@ pub fn project_name(repo: &str) -> String {
     } else {
         trimmed.to_owned()
     }
+}
+
+/// The fence character and length a line opens or closes a fenced code block with: three or more
+/// backticks or tildes, indented by at most three spaces.
+fn fence_of(line: &str) -> Option<(char, usize)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    if indent > 3 {
+        return None;
+    }
+    let rest = &line[indent..];
+    let mark = rest.chars().next().filter(|c| *c == '`' || *c == '~')?;
+    let len = rest.len() - rest.trim_start_matches(mark).len();
+    (len >= 3).then_some((mark, len))
 }
 
 /// Why a file's factory section can't be replaced safely.
@@ -126,16 +174,28 @@ pub fn splice(text: &str, section: &str) -> Result<String, Malformed> {
 }
 
 /// The byte range of `text`'s factory section, its closing marker's line end included; none
-/// when it has no markers.
+/// when it has no markers. A marker is a line that is exactly [`BEGIN`] or [`END`], outside any
+/// fenced code block, so an example of the markers in the owner's text is never taken for one.
 fn bounds(text: &str) -> Result<Option<(usize, usize)>, Malformed> {
     let mut begins = Vec::new();
     let mut ends = Vec::new();
+    let mut fence: Option<(char, usize)> = None;
     let mut at = 0;
     for line in text.split_inclusive('\n') {
-        let bare = line.trim_end_matches(['\n', '\r']).trim();
-        if bare.starts_with(BEGIN_PREFIX) {
+        let bare = line.trim_end_matches(['\n', '\r']);
+        if let Some((mark, len)) = fence_of(bare) {
+            fence = match fence {
+                None => Some((mark, len)),
+                Some((open, need))
+                    if open == mark && len >= need && bare.trim().chars().all(|c| c == mark) =>
+                {
+                    None
+                }
+                open => open,
+            };
+        } else if fence.is_none() && bare == BEGIN {
             begins.push(at);
-        } else if bare == END {
+        } else if fence.is_none() && bare == END {
             ends.push(at + line.len());
         }
         at += line.len();
@@ -155,5 +215,52 @@ fn bounds(text: &str) -> Result<Option<(usize, usize)>, Malformed> {
         _ => Err(Malformed(
             "it has a factory:begin marker and no factory:end".to_owned(),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn section() -> String {
+        Section {
+            gate: Some("make".to_owned()),
+            ..Section::default()
+        }
+        .render()
+    }
+
+    #[test]
+    fn markers_in_a_fenced_example_are_the_owners_text() {
+        let text = format!("# Mine\n\n```md\n{BEGIN}\nexample\n{END}\n```\n");
+
+        let out = splice(&text, &section()).expect("a fenced example is no section");
+
+        assert_eq!(out, format!("{text}\n{}", section()));
+    }
+
+    #[test]
+    fn a_line_that_only_starts_like_a_marker_is_not_one() {
+        let text = "<!-- factory:beginning -->\nnotes\n<!-- factory:end -->\n";
+
+        assert_eq!(
+            splice(text, &section()),
+            Err(Malformed(
+                "it has a factory:end marker and no factory:begin".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn a_command_with_backticks_reads_back_as_written() {
+        for cmd in ["make", "echo `date`", "``x`", "a `` b"] {
+            let text = Section {
+                gate: Some(cmd.to_owned()),
+                ..Section::default()
+            }
+            .render();
+
+            assert_eq!(recorded_gate(&text).as_deref(), Some(cmd), "{text}");
+        }
     }
 }
