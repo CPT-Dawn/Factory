@@ -78,6 +78,7 @@ mod lead_close;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lead_compact;
+mod lead_oomd;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lead_room;

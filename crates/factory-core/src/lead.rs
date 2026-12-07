@@ -239,7 +239,8 @@ pub fn scope_stamp(unit: &str) -> Option<u64> {
 
 /// What a lead's fresh pane is told before its lead starts: its shell replaces itself, through
 /// `systemd-run`, with a shell in the scope `unit` under [`LEADS_SLICE`], so the lead and
-/// all it starts are measured as one. The shell keeps its pid, as herdr knows it. A pane without
+/// all it starts are measured as one. The scope is not collected when it fails: one systemd-oomd
+/// killed stays loaded, its result `oom-kill`, until the factory has read that and forgets it. The shell keeps its pid, as herdr knows it. A pane without
 /// `systemd-run` keeps its shell. The leading space keeps the line out of the shell's history.
 ///
 /// Before the shell, a holder starts in the scope, in a session of its own so the pane's hangup
@@ -250,7 +251,7 @@ pub fn scope_stamp(unit: &str) -> Option<u64> {
 pub fn scope_command(unit: &str, hold: &str) -> String {
     let hold = hold.replace('\'', r"'\''");
     format!(
-        " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet --collect \
+        " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet \
          --slice={LEADS_SLICE} --unit={unit} -- /bin/sh -c '{HOLDER}; exec \"$1\"' '{hold}' \"$SHELL\""
     )
 }

@@ -116,6 +116,30 @@ fn install_puts_the_leads_slice_in_place_below_the_desktops_cpu_weight() {
 }
 
 #[test]
+fn install_has_systemd_oomd_kill_a_lead_under_sustained_memory_pressure() {
+    let sandbox = installed();
+
+    let text = fs::read_to_string(sandbox.path("config/systemd/user/factory-leads.slice")).unwrap();
+
+    // Pressure, not swap, is the trigger: oomd kills a scope in the slice, a lead, and leaves
+    // the desktop and CI alone. Each setting on a line of its own, in the [Slice] section.
+    let section = text.split_once("[Slice]").map_or("", |(_, slice)| slice);
+    let settings: Vec<&str> = section.lines().map(str::trim).collect();
+    assert!(
+        settings.contains(&"ManagedOOMMemoryPressure=kill"),
+        "{text}"
+    );
+    assert!(
+        settings.contains(&"ManagedOOMMemoryPressureLimit=60%"),
+        "{text}"
+    );
+    assert!(
+        !settings.iter().any(|s| s.starts_with("ManagedOOMSwap=")),
+        "{text}"
+    );
+}
+
+#[test]
 fn uninstall_removes_the_leads_slice() {
     let sandbox = installed();
 
