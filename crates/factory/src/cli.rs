@@ -282,6 +282,15 @@ pub enum WaitCommand {
         #[arg(long, default_value = "9m", value_parser = duration)]
         timeout: Duration,
     },
+    /// Until a lead of the repo would be admitted: room less its learned need stays at or above
+    /// the host floor (exit 0)
+    Room {
+        /// The repo, by the name factory lead spawn gives it (its checkout's folder)
+        repo: String,
+        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
+        #[arg(long, default_value = "9m", value_parser = duration)]
+        timeout: Duration,
+    },
     /// Until a lab lease is held no more: released, its owner exited, or expired (exit 0)
     Lease {
         /// The lease's id, as factory lab acquire and status name it

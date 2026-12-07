@@ -78,6 +78,9 @@ pub const AGY_QUOTA: &str = "agy.quota";
 /// Answered once a lead may dispatch: [`WaitClaudeParams`] in, [`ClaudeVerdict`] out; an error
 /// with exit 124 when the time runs out first.
 pub const WAIT_CLAUDE: &str = "wait.claude";
+/// Answered once a lead of a repo would be admitted (#225): [`WaitRoomParams`] in,
+/// [`crate::admission::Verdict`] out; an error with exit 124 when the time runs out first.
+pub const WAIT_ROOM: &str = "wait.room";
 
 /// What the daemon holds, as one record, read from its own state; it runs no command but, when
 /// agy's reading is stale, the one usage query the quota keeper makes in the background:
@@ -460,6 +463,10 @@ pub struct SpawnParams {
     /// The spec branch an implement-spec lead works on; none for a lead on `factory/<slug>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_lead: Option<SpecLead>,
+    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB, as room counts
+    /// it when the lead is admitted; none keeps the default (`Room::with_kvm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kvm_floor_mb: Option<i64>,
 }
 
 /// What the CLI found of the spec branch a lead is to work on.
@@ -563,6 +570,23 @@ pub struct WaitReviewParams {
     /// The repo the caller works in; none when its working directory is no repo, which waits
     /// for the label in any.
     pub repo: Option<String>,
+    /// The herdr pane the wait comes from, so the lead in it shows as waiting.
+    pub waiter: Option<String>,
+    pub timeout_secs: u64,
+    /// The wait an earlier daemon held for this CLI, by the id its `queued` line gave: the
+    /// wait carries on with what is left of its time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct WaitRoomParams {
+    /// The repo whose lead is to fit, as `factory lead spawn` names it.
+    pub repo: String,
+    /// The config's host floor for the kvm runners (`[ci] kvm_floor_mb`), in MB; none when the
+    /// config names none or the caller sends none, which keeps the default (`Room::with_kvm`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kvm_floor_mb: Option<i64>,
     /// The herdr pane the wait comes from, so the lead in it shows as waiting.
     pub waiter: Option<String>,
     pub timeout_secs: u64,

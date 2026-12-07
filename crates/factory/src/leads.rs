@@ -48,6 +48,7 @@ use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::admission::Admission;
 use crate::buildinfo;
 use crate::clock;
 use crate::close::{self, Checkout};
@@ -552,8 +553,14 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Starts a lead in a new herdr workspace, writes its `lead-start` event and keeps watch
-    /// for its end. Nothing is asked of herdr until it is known to be there.
-    pub async fn spawn(self: &Arc<Self>, params: SpawnParams) -> Result<SpawnResult, Failure> {
+    /// for its end. Nothing is asked of herdr until it is known to be there, nor until
+    /// `admission` lets the lead in: refused with exit 75 when room less its learned need would
+    /// fall below the host floor (#225).
+    pub async fn spawn(
+        self: &Arc<Self>,
+        params: SpawnParams,
+        admission: &Arc<Admission>,
+    ) -> Result<SpawnResult, Failure> {
         let name = lead::lead_name(&params.lead).map_err(|e| Failure::usage(e.to_string()))?;
         self.check().await?;
         let slug = lead::slug(&name);
@@ -569,6 +576,18 @@ impl<H: HerdrApi> Leads<H> {
             let exit = Exit::from_code(refused.exit).unwrap_or(Exit::Precondition);
             return Err(Failure::new(exit, refused.message.clone()));
         }
+        // Promised its need from here: a spawn that fails gives it back as the ticket drops.
+        let admitted = {
+            let (admission, repo) = (Arc::clone(admission), params.repo_name.clone());
+            let kvm_floor_mb = params.kvm_floor_mb;
+            tokio::task::spawn_blocking(move || admission.admit(&repo, kvm_floor_mb))
+                .await
+                .map_err(|e| {
+                    Failure::precondition(format!(
+                        "admitting {name} failed in the daemon: {e}; retry"
+                    ))
+                })??
+        };
         if let Some(worktree) = worktree {
             self.make_way(Path::new(worktree), &branch).await?;
         }
@@ -697,6 +716,8 @@ impl<H: HerdrApi> Leads<H> {
                 return Err(Failure::precondition(failed.message));
             }
         };
+        // The lead runs, whatever becomes of its bookkeeping: its need stays promised.
+        admitted.started();
         let checkout = cut.map(|start| Checkout {
             repo: PathBuf::from(&params.repo_path),
             base: params.base.clone(),

@@ -2,6 +2,7 @@
 //! room for a lead from the host's memory, the stack sweep's last look and each project's
 //! `devlab.json`. Unlike the lab's own status table it never asks adb, so a call runs no command.
 
+use factory_core::lab::room::Room;
 use factory_core::status::{self, Queued};
 
 use super::{Answer, Lab, store};
@@ -15,6 +16,21 @@ impl Lab {
         tokio::task::spawn_blocking(move || lab.overview_now())
             .await
             .unwrap_or_else(|e| Err(super::failed(&e)))
+    }
+
+    /// The room for one more claim now, before the leads just admitted are taken from it, and
+    /// the host floor: the lab's part of admitting a lead (#225). Blocks on the lease store.
+    pub fn room_now(&self) -> Answer<(Room, i64)> {
+        let cfg = crate::lab::context::machine_config().unwrap_or_default();
+        let memory = self.memory(&cfg.ci_slice);
+        let seen = super::lock_ignoring_poison(&self.stacks).clone();
+        let claims = self.write(|c, _| {
+            let leases = store::leases(c)?;
+            let held = reservations::all(c)?;
+            let waiters = store::waiters(c)?;
+            Ok(super::room::claims(&leases, &held, &waiters))
+        })?;
+        Ok((claims.room(memory, &cfg, &seen), cfg.host_floor_mb))
     }
 
     fn overview_now(&self) -> Answer<status::Lab> {

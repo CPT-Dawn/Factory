@@ -365,7 +365,11 @@ fn room(sandbox: &Sandbox) -> Value {
     };
     assert_eq!(
         part("free_mb"),
-        part("available_mb") - part("ci_headroom_mb") - part("kvm_floor_mb") - part("stacks_mb"),
+        part("available_mb")
+            - part("ci_headroom_mb")
+            - part("kvm_floor_mb")
+            - part("stacks_mb")
+            - part("leads_mb"),
         "{room}"
     );
     room
