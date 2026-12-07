@@ -18,6 +18,17 @@ pub fn ci_headroom_mb(max: Option<&str>, current: Option<&str>) -> Option<i64> {
     Some((max - current).max(0) / (1024 * 1024))
 }
 
+/// The CI booking a grant counts, in MB: what the watched CI books (`booked`, asked only when
+/// needed; none while it isn't known), or 0 when the machine config names no CI slice
+/// (`ci_slice` empty): no CI runs here to book anything.
+pub fn ci_booking(ci_slice: &str, booked: impl FnOnce() -> Option<i64>) -> Option<i64> {
+    if ci_slice.is_empty() {
+        Some(0)
+    } else {
+        booked()
+    }
+}
+
 /// The host's memory for a grant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Memory {
@@ -116,6 +127,19 @@ mod tests {
         assert_eq!(ci_headroom_mb(Some("max\n"), None), None);
         assert_eq!(ci_headroom_mb(Some("max\n"), Some("4096\n")), Some(0));
         assert_eq!(ci_headroom_mb(Some("1048576"), Some("9999999")), Some(0));
+    }
+
+    #[test]
+    fn ci_books_nothing_without_a_ci_slice_and_what_it_says_with_one() {
+        let asked = std::cell::Cell::new(false);
+        let booked = || {
+            asked.set(true);
+            Some(8192)
+        };
+        assert_eq!(ci_booking("", booked), Some(0));
+        assert!(!asked.get(), "no slice, no question");
+        assert_eq!(ci_booking("ci.slice", booked), Some(8192));
+        assert_eq!(ci_booking("ci.slice", || None), None);
     }
 
     #[test]
