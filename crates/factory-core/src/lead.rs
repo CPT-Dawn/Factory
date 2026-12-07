@@ -36,6 +36,12 @@ pub const TRIES: u32 = 5;
 pub const BUN_SETUP: &str = "bun install --frozen-lockfile";
 /// How long a new worktree's setup may run before it is killed and the lead starts without it.
 pub const SETUP_TIMEOUT: Duration = Duration::from_secs(600);
+/// The systemd user slice each lead's scope sits in, so its CPU weight and memory are the
+/// leads' together. systemd nests it in `factory.slice`, after the dash in its name.
+pub const LEADS_SLICE: &str = "factory-leads.slice";
+/// How long a fresh pane's shell has to put itself in its lead's scope before the lead starts
+/// without one.
+pub const SCOPE_TIMEOUT: Duration = Duration::from_secs(10);
 /// What herdr's adapter adds to each call's own wait: 5 s to connect and 5 s to answer.
 const CALL_SLACK: Duration = Duration::from_secs(10);
 
@@ -44,7 +50,7 @@ const CALL_SLACK: Duration = Duration::from_secs(10);
 /// trust dialog, then every try typed again), so a caller that waits this long always hears how
 /// the spawn ended.
 pub fn spawn_longest(pause: Duration) -> Duration {
-    let worktree = CALL_SLACK + SETUP_TIMEOUT;
+    let worktree = CALL_SLACK + SETUP_TIMEOUT + CALL_SLACK + SCOPE_TIMEOUT;
     // A busy pane is asked again until BUSY_TIMEOUT has gone by on the clock, so the longest is
     // that, plus one last attempt that can start just past it.
     let start = START_TIMEOUT + CALL_SLACK + BUSY_TIMEOUT + CALL_SLACK;
@@ -194,6 +200,48 @@ pub fn lead_name(arg: &str) -> Result<String, BadLeadName> {
     } else {
         Err(BadLeadName(arg.to_owned()))
     }
+}
+
+/// The transient scope unit a lead runs in, `factory-lead-<repo>-<slug>-<stamp>.scope`. The
+/// stamp, from [`next_stamp`], makes the name unique; the repo and slug are for people reading
+/// systemd's units. A character of the repo's name that a unit name can't hold is `_`.
+pub fn scope_unit(repo: &str, slug: &str, stamp_ms: u64) -> String {
+    let repo: String = repo
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("factory-lead-{repo}-{slug}-{stamp_ms}.scope")
+}
+
+/// The stamp of the next lead scope, given the last one handed out and the clock's `now_ms`: the
+/// clock's, unless that would repeat or go back on the last, so no two scopes share a name,
+/// whatever their repos and slugs.
+pub fn next_stamp(last: u64, now_ms: u64) -> u64 {
+    now_ms.max(last.saturating_add(1))
+}
+
+/// What a lead's fresh pane is told before its lead starts: its shell replaces itself, through
+/// `systemd-run`, with a shell in the scope `unit` under [`LEADS_SLICE`], so the lead and
+/// all it starts are measured as one. The shell keeps its pid, as herdr knows it. A pane without
+/// `systemd-run` keeps its shell. The leading space keeps the line out of the shell's history.
+pub fn scope_command(unit: &str) -> String {
+    format!(
+        " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet --collect \
+         --slice={LEADS_SLICE} --unit={unit} -- \"$SHELL\""
+    )
+}
+
+/// A cgroup's `memory.peak` (bytes) in whole MB, rounded up; none when it doesn't read as a
+/// number.
+pub fn peak_mb(memory_peak: &str) -> Option<u64> {
+    let bytes: u64 = memory_peak.trim().parse().ok()?;
+    Some(bytes.div_ceil(1024 * 1024))
 }
 
 /// The integration branch a lead's worktree is cut on, for a lead that works no spec.

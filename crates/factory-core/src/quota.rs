@@ -277,8 +277,11 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
     until.map_or(AgyUsage::Left, |until| AgyUsage::Empty { until })
 }
 
-/// Every quota group agy's usage answer lists, each with its 5-hour and weekly windows as the
-/// answer reads them, or why the answer can't be read at all.
+/// agy's one quota, its Gemini group, with its 5-hour and weekly windows as the answer reads
+/// them, or why the answer can't be read at all. agy runs Gemini only (ADR 0007): the group
+/// shown is [`agy_group`]'s, `Gemini Models` else the first Gemini group, and every other
+/// group, `Claude and GPT models` or a Gemini group listed apart, is passed over whatever its
+/// shape. An answer with no Gemini group can't be read.
 ///
 /// A bucket that agy reports with the Unix epoch as its reset has no clock running: it is an
 /// unused window when its remaining fraction is 1, and unknown otherwise. It is never read as
@@ -290,40 +293,35 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
     let listed = usage
         .pointer("/command/data/groups")
         .and_then(Value::as_array)
-        .filter(|groups| !groups.is_empty())
         .ok_or_else(|| "its answer lists no quota groups".to_owned())?;
+    // agy has one quota (ADR 0007), the one routing holds on. Every other group, another
+    // vendor's or a Gemini group listed apart (as its older answer listed Argon's), is passed
+    // over whatever its shape.
+    let Some((name, group)) = gemini_quota_group(listed) else {
+        return Err("its answer lists no Gemini quota group".to_owned());
+    };
+    let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
+        return Err(format!("its {name} quota group has no buckets"));
+    };
+    // Both windows, so a bucket the answer leaves out is an unknown window on the screen and
+    // not a window that is not there.
+    let mut windows = [WindowKind::FiveHour, WindowKind::Weekly].map(|window| GroupWindow {
+        window,
+        state: WindowState::Unknown,
+    });
     let (mut placed, mut read) = (false, false);
-    let mut groups = Vec::new();
-    for group in listed {
-        let (Some(name), Some(buckets)) = (
-            group.get("name").and_then(Value::as_str),
-            group.get("buckets").and_then(Value::as_array),
-        ) else {
-            return Err("a quota group of its answer has no name or buckets".to_owned());
+    let mut seen = [false; 2];
+    for bucket in buckets {
+        let Some(kind) = bucket_window(bucket) else {
+            continue;
         };
-        // Both windows of every group, so a bucket the answer leaves out is an unknown window
-        // on the screen and not a window that is not there.
-        let mut windows = [WindowKind::FiveHour, WindowKind::Weekly].map(|window| GroupWindow {
-            window,
-            state: WindowState::Unknown,
-        });
-        let mut seen = [false; 2];
-        for bucket in buckets {
-            let Some(kind) = bucket_window(bucket) else {
-                continue;
-            };
-            let at = usize::from(kind == WindowKind::Weekly);
-            if !std::mem::replace(&mut seen[at], true) {
-                placed = true;
-                let reading = read_bucket(bucket);
-                read |= reading.is_some();
-                windows[at].state = bucket_state(reading);
-            }
+        let at = usize::from(kind == WindowKind::Weekly);
+        if !std::mem::replace(&mut seen[at], true) {
+            placed = true;
+            let reading = read_bucket(bucket);
+            read |= reading.is_some();
+            windows[at].state = bucket_state(reading);
         }
-        groups.push(QuotaGroup {
-            name: name.to_owned(),
-            windows: windows.to_vec(),
-        });
     }
     if !placed {
         return Err("its answer lists no 5-hour or weekly window".to_owned());
@@ -331,7 +329,41 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
     if !read {
         return Err("its answer has no bucket it can read".to_owned());
     }
-    Ok(groups)
+    Ok(vec![QuotaGroup {
+        name: name.to_owned(),
+        windows: windows.to_vec(),
+    }])
+}
+
+/// agy's usage `answer` with only its Gemini groups: the other groups of its `groups`, and the
+/// lines of its `response` text that name another group, are left out, so nothing that reads
+/// or keeps it sees another vendor's quota (ADR 0007). A group with no name is kept: it is no
+/// Gemini group, so nothing reads it. An answer that is not JSON is given back as it is.
+pub fn agy_gemini_only(answer: &str) -> String {
+    let Ok(mut usage) = serde_json::from_str::<Value>(answer) else {
+        return answer.to_owned();
+    };
+    if let Some(groups) = usage
+        .pointer_mut("/command/data/groups")
+        .and_then(Value::as_array_mut)
+    {
+        groups.retain(|group| {
+            group
+                .get("name")
+                .and_then(Value::as_str)
+                .is_none_or(crate::agy::gemini)
+        });
+    }
+    if let Some(response) = usage.get_mut("response")
+        && let Some(text) = response.as_str()
+    {
+        let kept: String = text
+            .split_inclusive('\n')
+            .filter(|line| crate::agy::gemini(line.split('\t').next().unwrap_or_default()))
+            .collect();
+        *response = Value::String(kept);
+    }
+    usage.to_string()
 }
 
 /// Whether a bucket with the epoch as its reset, which has no clock running, is untouched: only
@@ -435,71 +467,36 @@ fn agy_buckets<'a>(usage: &'a Value, group: &'a str) -> impl Iterator<Item = &'a
 /// `Gemini 4 Neon (High)` (agy 1.5).
 pub const AGY_DEFAULT_MODEL: &str = "gemini-4-neon";
 
-/// What a group's description says before the labels of the models that share its quota.
-const AGY_MODELS_LISTED: &str = "Models within this group:";
+/// The name of agy's Gemini quota group, which every Gemini model draws on.
+pub const AGY_GEMINI_GROUP: &str = "Gemini Models";
 
-/// The group of agy's models whose quota `model` draws on, by agy's `usage` answer: the group
-/// whose "Models within this group" list names the model's family (`Gemini 4 Argon`,
-/// `Claude Opus 5.5`), else a group named for it (the old answer's `Gemini 4 Argon`), else
-/// the static map: Claude and GPT models share one group and every Gemini model the other.
-/// `model` is an ID such as `claude-opus-5-5-high` or a label as agy's `/model` saves it,
-/// such as `Claude Opus 5.5 (Thinking)`; the longest family that begins it wins.
-pub fn agy_group(usage: &str, model: &str) -> String {
-    let model = words(model);
-    let groups: Vec<Value> = serde_json::from_str::<Value>(usage)
-        .ok()
-        .and_then(|usage| usage.pointer("/command/data/groups")?.as_array().cloned())
-        .unwrap_or_default();
-    let named = |group: &Value| group.get("name").and_then(Value::as_str).map(str::to_owned);
-    // The longest of `families` that begins the model, with its group.
-    let longest = |families: Vec<(String, String)>| {
-        families
-            .into_iter()
-            .filter_map(|(family, group)| {
-                let family = words(&family);
-                (!family.is_empty() && model.starts_with(&family)).then_some((family.len(), group))
-            })
-            .max_by_key(|(len, _)| *len)
-            .map(|(_, group)| group)
-    };
-    let listed = groups
-        .iter()
-        .filter_map(|group| {
-            let name = named(group)?;
-            let description = group.get("description")?.as_str()?;
-            let (_, models) = description.split_once(AGY_MODELS_LISTED)?;
-            Some(
-                models
-                    .split(',')
-                    .map(|family| (family.trim().trim_end_matches('.').to_owned(), name.clone()))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .flatten()
-        .collect();
-    let by_name = groups
-        .iter()
-        .filter_map(|group| named(group).map(|name| (name.clone(), name)))
-        .collect();
-    longest(listed)
-        .or_else(|| longest(by_name))
-        .unwrap_or_else(|| {
-            match model.first().map(String::as_str) {
-                Some("claude" | "gpt") => "Claude and GPT models",
-                _ => "Gemini Models",
-            }
-            .to_owned()
-        })
+/// agy's one quota group in its `usage` answer, which routing holds on and the bar shows: its
+/// `Gemini Models` group, else the first Gemini group it lists (as its older answer listed
+/// Argon's apart), whichever model a review runs. agy runs Gemini only (ADR 0007), so it has
+/// one quota. An answer that lists no Gemini group names `Gemini Models`, of which it then
+/// shows no quota.
+pub fn agy_group(usage: &str) -> String {
+    let usage = serde_json::from_str::<Value>(usage).unwrap_or_default();
+    usage
+        .pointer("/command/data/groups")
+        .and_then(Value::as_array)
+        .and_then(|listed| gemini_quota_group(listed))
+        .map_or(AGY_GEMINI_GROUP, |(name, _)| name)
+        .to_owned()
 }
 
-/// The lowercase words of a model's ID or label, split at anything not a letter or digit:
-/// `claude-opus-5-5-high` and `Claude Opus 5.5` both begin `claude opus 5 5`.
-fn words(text: &str) -> Vec<String> {
-    text.to_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// Of the groups an agy answer `listed`, its one quota with its name: the group named
+/// `Gemini Models`, else the first Gemini group by name. Groups with no name are no Gemini
+/// group.
+fn gemini_quota_group(listed: &[Value]) -> Option<(&str, &Value)> {
+    let mut gemini = listed.iter().filter_map(|group| {
+        let name = group.get("name")?.as_str()?;
+        crate::agy::gemini(name).then_some((name, group))
+    });
+    gemini
+        .clone()
+        .find(|(name, _)| *name == AGY_GEMINI_GROUP)
+        .or_else(|| gemini.next())
 }
 
 /// The model a review draws on when the factory's config names none: the one chosen with

@@ -349,7 +349,7 @@ pub fn daemon_down(reason: &str, now: i64) -> Feed {
 }
 
 /// `claude 12/40 · codex 8/30 · agy 30/63 · 2 leads · lab 2/2 · CI ✓`: each plan's windows'
-/// shares (5-hour/weekly, `?` while unknown; agy's the worst of its quota groups, or
+/// shares (5-hour/weekly, `?` while unknown; agy's the worst window of its one quota group, or
 /// `unreadable` while its usage is), the live leads (`? leads` while herdr can't tell), the
 /// phones ready out of plugged in, then CI's mark when repos are watched.
 pub fn line(snapshot: &Snapshot) -> String {
@@ -633,7 +633,7 @@ fn codex_section(snapshot: &Snapshot) -> Section {
     }
 }
 
-/// The worst window across agy's quota groups, toned by its share, and critical once it is at
+/// The worst window of agy's quota group, toned by its share, and critical once it is at
 /// the config's hold mark, where routing holds its pool; muted while agy's usage is unreadable
 /// or no window stands. Whole percents are rounded down, so a fractional mark counts as reached
 /// at the next whole percent.

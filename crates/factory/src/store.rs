@@ -10,6 +10,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
+use factory_core::agy;
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
 use factory_core::fleet::{Job, Main, Pull, PullState, RepoCi, Runner, RunnerState};
@@ -248,6 +249,7 @@ impl Store {
             .map_err(cannot)?;
         add_late_columns(&migration).map_err(cannot)?;
         move_pending_runs(&migration).map_err(cannot)?;
+        drop_other_vendors_agy_history(&migration).map_err(cannot)?;
         if version < VERSION {
             add_weekly_columns(&migration).map_err(cannot)?;
             migration
@@ -267,12 +269,33 @@ impl Store {
         repo: &str,
         report: &str,
         checkout: Option<&str>,
+        scope: Option<&str>,
     ) -> rusqlite::Result<()> {
         self.db.execute(
-            "INSERT INTO lead (name, repo, report, ended, checkout) VALUES (?1, ?2, ?3, 0, ?4)
+            "INSERT INTO lead (name, repo, report, ended, checkout, scope)
+             VALUES (?1, ?2, ?3, 0, ?4, ?5)
              ON CONFLICT (name) DO UPDATE
-             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL",
-            params![name, repo, report, checkout],
+             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL, scope = ?5,
+                 peak_mb = NULL",
+            params![name, repo, report, checkout, scope],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps `peak_mb` as the peak of the lead `name` of `repo` running in the scope `scope`,
+    /// unless it has a higher one already; a respawn of the name, in another scope, keeps its own.
+    pub fn lead_peak(
+        &self,
+        name: &str,
+        repo: &str,
+        scope: &str,
+        peak_mb: u64,
+    ) -> rusqlite::Result<()> {
+        let peak = i64::try_from(peak_mb).unwrap_or(i64::MAX);
+        self.db.execute(
+            "UPDATE lead SET peak_mb = MAX(COALESCE(peak_mb, 0), ?4)
+             WHERE name = ?1 AND repo = ?2 AND scope = ?3",
+            params![name, repo, scope, peak],
         )?;
         Ok(())
     }
@@ -343,7 +366,8 @@ impl Store {
     /// The leads spawned whose end is not in the ledger yet.
     pub fn leads_running(&self) -> rusqlite::Result<Vec<LeadRow>> {
         let mut rows = self.db.prepare(
-            "SELECT name, repo, report, checkout, closing FROM lead WHERE ended = 0 ORDER BY name",
+            "SELECT name, repo, report, checkout, closing, scope, peak_mb FROM lead
+             WHERE ended = 0 ORDER BY name",
         )?;
         rows.query_map([], |row| {
             Ok(LeadRow {
@@ -352,6 +376,10 @@ impl Store {
                 report: row.get(2)?,
                 checkout: row.get(3)?,
                 closing: row.get(4)?,
+                scope: row.get(5)?,
+                peak_mb: row
+                    .get::<_, Option<i64>>(6)?
+                    .and_then(|peak| u64::try_from(peak).ok()),
             })
         })?
         .collect()
@@ -944,6 +972,25 @@ fn move_pending_runs(db: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Drops the usage history an earlier build kept of agy's groups other than Gemini, such as
+/// `Claude and GPT models`: agy runs Gemini only (ADR 0007), and those rows are no longer kept.
+fn drop_other_vendors_agy_history(db: &Connection) -> rusqlite::Result<()> {
+    let groups = db
+        .prepare(
+            "SELECT DISTINCT quota_group FROM usage_history
+             WHERE harness = 'agy' AND quota_group IS NOT NULL",
+        )?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for group in groups.iter().filter(|group| !agy::gemini(group)) {
+        db.execute(
+            "DELETE FROM usage_history WHERE harness = 'agy' AND quota_group = ?1",
+            [group],
+        )?;
+    }
+    Ok(())
+}
+
 /// Whether `table` has the column `column`.
 fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
     db.query_row(
@@ -970,6 +1017,8 @@ fn add_column(db: &Connection, table: &str, column: &str, decl: &str) -> rusqlit
 /// - `ci_job.labels`: a job kept without them asks for no label until the next read of it (#166).
 /// - `lead.checkout`, which a lead spawned before then lacks and is never closed for, and
 ///   `lead.closing`, which nothing was being closed before.
+/// - `lead.scope` and `lead.peak_mb`: a lead spawned before then ran in no scope, and ends with
+///   no peak (#224).
 /// - `monitor.chief` and `monitor.chief_session`: no chief of staff watched until a
 ///   `monitor start` names one.
 /// - `review_queue.told`: a review queued before then was never told its place's id, so it
@@ -986,6 +1035,8 @@ fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
         ("ci_job", "labels", "TEXT"),
         ("lead", "checkout", "TEXT"),
         ("lead", "closing", "TEXT"),
+        ("lead", "scope", "TEXT"),
+        ("lead", "peak_mb", "INTEGER"),
         ("monitor", "chief", "TEXT"),
         ("monitor", "chief_session", "TEXT"),
         ("review_queue", "told", "INTEGER NOT NULL DEFAULT 0"),
@@ -1005,6 +1056,10 @@ pub struct LeadRow {
     /// The parts of it a daemon was about to have removed, as a `lead-end` lists parts; none
     /// before any.
     pub closing: Option<String>,
+    /// The systemd scope it runs in; none for one that runs in none.
+    pub scope: Option<String>,
+    /// The most memory its scope was seen to hold, in MB; none before any was.
+    pub peak_mb: Option<u64>,
 }
 
 /// An ended lead whose branch is not settled yet, as the database keeps it.
