@@ -3,14 +3,16 @@
 //! declare a stack or devices, and makes the repo's wiki folder. Run twice, it changes nothing.
 
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{ErrorKind, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use factory_adapters::git::{GitRepo, Repo};
 use factory_core::init::{self, Section};
 use factory_core::lab::config::project_config;
+use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, renameat, statat, unlinkat};
 use serde_json::{Map, Value, json};
 
 use crate::output::{Done, Failure};
@@ -54,7 +56,7 @@ pub fn run(dir: &Path, args: &Args) -> Result<Done, Failure> {
 
     // devlab.json: the one there is, read as the lab reads it, or the one asked for.
     let devlab = root.join(DEVLAB);
-    inside(&real_root, &devlab)?;
+    let devlab_real = inside(&real_root, &devlab)?;
     let (devlab_state, devlab_text, lab) = match read(&devlab)? {
         Some(text) => {
             let project = project_config(&devlab.display().to_string(), &text).map_err(|e| {
@@ -118,13 +120,14 @@ pub fn run(dir: &Path, args: &Args) -> Result<Done, Failure> {
         )));
     }
 
+    hold();
     let mut changed: Vec<String> = Vec::new();
     if let Some(text) = devlab_text {
-        create(&devlab, &text)?;
+        create(&real_root, &devlab_real, &text)?;
         changed.push(DEVLAB.to_owned());
     }
     for (path, text) in &writes {
-        replace(path, text)?;
+        replace(&real_root, path, text)?;
     }
     for (path, real, text) in &guides {
         if writes
@@ -212,9 +215,28 @@ fn inside(real_root: &Path, path: &Path) -> Result<PathBuf, Failure> {
     Ok(real)
 }
 
-/// Writes `text` as a new file at `path`, refusing one there already, a link included, so a
-/// link planted after the checks is never followed.
-fn create(path: &Path, text: &str) -> Result<(), Failure> {
+/// The folder `dir` of the repo at `real_root` (both resolved, `dir` at or under the root),
+/// opened by walking down from the root one name at a time and following no link: a folder
+/// swapped for a link after the checks is refused, never followed out of the repo.
+fn open_dir(real_root: &Path, dir: &Path) -> std::io::Result<OwnedFd> {
+    let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
+    let mut at = openat(CWD, real_root, flags, Mode::empty())?;
+    let below = dir
+        .strip_prefix(real_root)
+        .map_err(|_| std::io::Error::other("it is outside the repo"))?;
+    for part in below.components() {
+        let Component::Normal(name) = part else {
+            return Err(std::io::Error::other("its path is not plain"));
+        };
+        at = openat(&at, name, flags | OFlags::NOFOLLOW, Mode::empty())?;
+    }
+    Ok(at)
+}
+
+/// Writes `text` as a new file at `path` (resolved, inside the repo at `real_root`), refusing
+/// one there already, a link included, and a folder on the way swapped for a link, so a link
+/// planted after the checks is never followed.
+fn create(real_root: &Path, path: &Path, text: &str) -> Result<(), Failure> {
     let cannot = |e: std::io::Error| {
         let todo = if e.kind() == ErrorKind::AlreadyExists {
             "move aside what is there"
@@ -226,57 +248,93 @@ fn create(path: &Path, text: &str) -> Result<(), Failure> {
             path.display()
         ))
     };
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(cannot)?;
-    file.write_all(text.as_bytes()).map_err(cannot)
+    let (dir, name) = parent_and_name(real_root, path).map_err(cannot)?;
+    let made = openat(
+        &dir,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o666),
+    )
+    .map_err(|e| cannot(e.into()))?;
+    fs::File::from(made)
+        .write_all(text.as_bytes())
+        .map_err(cannot)
 }
 
-/// Replaces the file at `path` with `text`: written beside it, then renamed over it, so a link
-/// planted at `path` after the checks is replaced, never followed. A file that was there keeps
-/// its mode; a new one gets the umask's.
-fn replace(path: &Path, text: &str) -> Result<(), Failure> {
-    let mut temp_name = OsString::from(".");
-    temp_name.push(path.file_name().unwrap_or_default());
-    temp_name.push(format!(".factory-init-{}", std::process::id()));
-    let temp = path.with_file_name(temp_name);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)
-        .map_err(|e| {
-            let todo = if e.kind() == ErrorKind::AlreadyExists {
-                "move it aside"
-            } else {
-                "make its folder writable"
-            };
-            Failure::precondition(format!(
-                "cannot make {}: {e}; {todo} and rerun factory init",
-                temp.display()
-            ))
-        })?;
+/// The open folder `path` is in, inside the repo at `real_root` ([`open_dir`]), and its name.
+fn parent_and_name<'a>(
+    real_root: &Path,
+    path: &'a Path,
+) -> std::io::Result<(OwnedFd, &'a std::ffi::OsStr)> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(std::io::Error::other("it names no file"));
+    };
+    Ok((open_dir(real_root, dir)?, name))
+}
+
+/// Replaces the file at `path` (resolved, inside the repo at `real_root`) with `text`: written
+/// beside it, then renamed over it, both through its folder opened as [`open_dir`] opens it, so a
+/// link planted at `path` or swapped in for a folder on the way after the checks is replaced or
+/// refused, never followed. A file that was there keeps its mode; a new one gets the umask's.
+fn replace(real_root: &Path, path: &Path, text: &str) -> Result<(), Failure> {
+    let failed = |e: std::io::Error| {
+        Failure::precondition(format!(
+            "cannot write {}: {e}; make it and its folder writable and rerun factory init",
+            path.display()
+        ))
+    };
+    let (dir, name) = parent_and_name(real_root, path).map_err(failed)?;
+    let mut temp = OsString::from(".");
+    temp.push(name);
+    temp.push(format!(".factory-init-{}", std::process::id()));
+    let made = openat(
+        &dir,
+        &temp,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o666),
+    )
+    .map_err(|e| {
+        let e = std::io::Error::from(e);
+        let todo = if e.kind() == ErrorKind::AlreadyExists {
+            "move it aside"
+        } else {
+            "make its folder writable"
+        };
+        Failure::precondition(format!(
+            "cannot make {}: {e}; {todo} and rerun factory init",
+            path.with_file_name(&temp).display()
+        ))
+    })?;
+    let mut file = fs::File::from(made);
     // Only the file made here is set and renamed, through its own handle where it can be.
-    let mode = fs::symlink_metadata(path)
+    let mode = statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)
         .ok()
-        .filter(fs::Metadata::is_file)
-        .map(|meta| meta.permissions().mode());
+        .filter(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile)
+        .map(|stat| stat.st_mode & 0o7777);
     let written = file
         .write_all(text.as_bytes())
         .and_then(|()| match mode {
             Some(mode) => file.set_permissions(fs::Permissions::from_mode(mode)),
             None => Ok(()),
         })
-        .and_then(|()| fs::rename(&temp, path));
+        .and_then(|()| renameat(&dir, &temp, &dir, name).map_err(std::io::Error::from));
     if let Err(e) = written {
-        let _ = fs::remove_file(&temp);
-        return Err(Failure::precondition(format!(
-            "cannot write {}: {e}; make it and its folder writable and rerun factory init",
-            path.display()
-        )));
+        let _ = unlinkat(&dir, &temp, AtFlags::empty());
+        return Err(failed(e));
     }
     Ok(())
+}
+
+/// Where the test build waits once every check has passed and before the first write, so a test
+/// can swap a folder in that moment ([`paths::init_hold`]). Every other build goes on at once.
+fn hold() {
+    if let Some(fifo) = paths::init_hold() {
+        let waited =
+            fs::File::open(fifo).and_then(|mut f| std::io::copy(&mut f, &mut std::io::sink()));
+        if let Err(e) = waited {
+            eprintln!("factory: init: cannot wait at the test hold: {e}");
+        }
+    }
 }
 
 /// `path`'s text, or none when it doesn't exist yet.
