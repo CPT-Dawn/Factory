@@ -11,10 +11,12 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use factory_adapters::herdr::{HerdrApi, HerdrError, NewWorktree};
+use factory_adapters::scope::LeadScopes;
 use factory_core::lead::{
-    self, BUSY_PAUSE, BUSY_PAUSE_MAX, KEY_PAUSE, PROMPT_TIMEOUT, SCOPE_TIMEOUT, START_TIMEOUT,
+    BUSY_PAUSE, BUSY_PAUSE_MAX, KEY_PAUSE, PROMPT_TIMEOUT, SCOPE_TIMEOUT, START_TIMEOUT,
     SUBMIT_TIMEOUT, TRIES, TRUST_TIMEOUT,
 };
+use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::time::sleep;
 
 /// How many characters of the prompt identify it on the screen.
@@ -102,28 +104,27 @@ pub async fn open<H: HerdrApi>(herdr: &H, plan: &Plan<'_>) -> Result<NewWorktree
 /// How often the scope's cgroup is looked for while the pane's shell moves into it.
 const SCOPE_LOOK: Duration = Duration::from_millis(50);
 
-/// Puts the shell of the fresh pane `made` opened in the systemd scope `unit`, whose cgroup is
-/// `cgroup`, before anything is started in it: the shell replaces itself with one in the scope
-/// (see [`lead::scope_command`]), and the scope is waited for, so herdr types Claude's command
-/// into the shell in the scope. A scope that does not come up within [`SCOPE_TIMEOUT`] fails
-/// the spawn, so no lead runs unmeasured, and the workspace is closed, which ends whatever its
-/// pane still runs, `systemd-run` included.
-pub async fn scope<H: HerdrApi>(
+/// Puts the shell of the fresh pane `made` opened in the systemd scope `unit` before anything
+/// is started in it: the shell replaces itself with one in the scope (see
+/// [`LeadScopes::enter_line`]), and the scope is waited for, so herdr types Claude's command into
+/// the shell in the scope. A scope that does not come up within [`SCOPE_TIMEOUT`] fails the
+/// spawn, so no lead runs unmeasured, and what the pane runs is ended: see [`end_pane`].
+pub async fn scope<H: HerdrApi, S: LeadScopes>(
     herdr: &H,
+    scopes: &S,
     name: &str,
     made: &NewWorktree,
     unit: &str,
-    cgroup: &Path,
 ) -> Result<(), Failed> {
     let why = match herdr
-        .run_in_pane(&made.pane_id, &lead::scope_command(unit))
+        .run_in_pane(&made.pane_id, &scopes.enter_line(unit))
         .await
     {
         Err(e) => said(&e),
         Ok(()) => {
             let began = Instant::now();
             loop {
-                if cgroup.is_dir() {
+                if scopes.is_up(unit) {
                     return Ok(());
                 }
                 if began.elapsed() >= SCOPE_TIMEOUT {
@@ -133,21 +134,49 @@ pub async fn scope<H: HerdrApi>(
             }
         }
     };
-    let closed = match herdr.close_workspace(&made.workspace_id).await {
-        Ok(()) => format!("closed workspace {}", made.workspace_id),
-        Err(e) => format!(
-            "workspace {} could not be closed ({}), close it",
-            made.workspace_id,
-            said(&e)
-        ),
-    };
+    let ended = end_pane(herdr, made).await;
     Err(Failed::at(
         format!(
-            "{name} could not be put in its scope {unit} ({why}); {closed}; check systemd --user, then retry"
+            "{name} could not be put in its scope {unit} ({why}); {ended}; check systemd --user, then retry"
         ),
         0,
         0,
     ))
+}
+
+/// Ends what the pane of `made` runs, `systemd-run` included: herdr closes its workspace, and
+/// one herdr won't close has its pane's process group killed. What was done, in words for a
+/// failure line.
+async fn end_pane<H: HerdrApi>(herdr: &H, made: &NewWorktree) -> String {
+    let workspace = &made.workspace_id;
+    let refused = match herdr.close_workspace(workspace).await {
+        Ok(()) => return format!("closed workspace {workspace}"),
+        Err(e) => said(&e),
+    };
+    match kill_pane(herdr, &made.pane_id).await {
+        Ok(pid) => format!(
+            "workspace {workspace} could not be closed ({refused}), so its pane's process group {pid} was killed"
+        ),
+        Err(why) => format!(
+            "workspace {workspace} could not be closed ({refused}) nor its pane's processes killed ({why}); close it"
+        ),
+    }
+}
+
+/// Kills the process group of the process herdr started in `pane`: its shell, which leads its
+/// group, or what that became by exec. The group's pid.
+async fn kill_pane<H: HerdrApi>(herdr: &H, pane: &str) -> Result<u32, String> {
+    let pid = herdr
+        .pane_pid(pane)
+        .await
+        .map_err(|e| said(&e))?
+        .ok_or_else(|| "herdr names no process in it".to_owned())?;
+    let group = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| format!("{pid} is no pid"))?;
+    kill_process_group(group, Signal::KILL).map_err(|e| format!("pid {pid}: {e}"))?;
+    Ok(pid)
 }
 
 /// Starts Claude in the workspace [`open`] made and gets the prompt submitted.

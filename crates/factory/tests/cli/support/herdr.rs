@@ -71,6 +71,8 @@ struct State {
     worktrees: Option<(PathBuf, PathBuf)>,
     /// What becomes of the next `workspace.close` in place of an answer.
     cut_off: Option<(bool, Box<dyn FnOnce() + Send>)>,
+    /// The pid of each pane's shell, as `pane.process_info` gives it; none unless a test set one.
+    shell_pids: HashMap<String, u32>,
     /// The environment a line typed into a pane runs in: the sandbox's, with `SHELL` a shell
     /// that exits at once.
     pane_env: Vec<(String, PathBuf)>,
@@ -480,6 +482,11 @@ impl FakeHerdr {
             .push_back((code.to_owned(), message.to_owned()));
     }
 
+    /// Makes `pane.process_info` give `pid` as the shell of `pane`.
+    pub fn shell_pid(&self, pane: &str, pid: u32) {
+        self.shared.lock().shell_pids.insert(pane.to_owned(), pid);
+    }
+
     /// The params of every request for `method` the fake got, oldest first.
     pub fn requests(&self, method: &str) -> Vec<Value> {
         let state = self.shared.lock();
@@ -704,6 +711,14 @@ fn serve(shared: &Shared, stream: UnixStream) {
         "agent.send_keys" => keys_sent(&mut state, &request["params"]),
         "agent.wait" => agent_answered(&state, &request["params"]),
         "pane.send_input" => input_sent(&state, &request["params"]),
+        "pane.process_info" => {
+            let pane = request["params"]["pane_id"].as_str().unwrap_or_default();
+            json!({"type": "pane_process_info", "process_info": {
+                "pane_id": pane,
+                "shell_pid": state.shell_pids.get(pane),
+                "foreground_processes": [],
+            }})
+        }
         "events.subscribe" => json!({"type": "subscription_started"}),
         other => {
             let error = json!({"id": id, "error": {

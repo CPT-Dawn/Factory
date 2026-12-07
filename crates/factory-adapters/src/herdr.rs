@@ -120,6 +120,13 @@ pub trait HerdrApi: Send + Sync + 'static {
         line: &str,
     ) -> impl Future<Output = Result<(), HerdrError>> + Send;
 
+    /// The pid of the process herdr started in the pane `pane_id`, its shell or what that
+    /// became by exec; none when herdr can't say.
+    fn pane_pid(
+        &self,
+        pane_id: &str,
+    ) -> impl Future<Output = Result<Option<u32>, HerdrError>> + Send;
+
     /// Closes a workspace: its panes and the agents in them go. Its worktree stays on disk.
     fn close_workspace(
         &self,
@@ -452,6 +459,21 @@ impl HerdrApi for Herdr {
         self.call::<Value>("pane.send_input", params)
             .await
             .map(drop)
+    }
+
+    async fn pane_pid(&self, pane_id: &str) -> Result<Option<u32>, HerdrError> {
+        #[derive(Deserialize)]
+        struct Info {
+            process_info: Process,
+        }
+        #[derive(Deserialize)]
+        struct Process {
+            shell_pid: Option<u32>,
+        }
+        let info: Info = self
+            .call("pane.process_info", json!({"pane_id": pane_id}))
+            .await?;
+        Ok(info.process_info.shell_pid)
     }
 
     async fn close_workspace(&self, workspace_id: &str) -> Result<(), HerdrError> {

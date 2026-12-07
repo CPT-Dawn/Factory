@@ -36,6 +36,7 @@ use factory_adapters::git::{GitRepo, Repo};
 use factory_adapters::herdr::{
     Agent, AgentSession, Event, Events, Herdr, HerdrApi, HerdrError, PROTOCOL, PromptWait, Watch,
 };
+use factory_adapters::scope::{LeadScopes, SystemdScopes};
 use factory_core::close::Closed;
 use factory_core::duration;
 use factory_core::event;
@@ -48,7 +49,6 @@ use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
 use crate::buildinfo;
-use crate::cgroup;
 use crate::clock;
 use crate::close::{self, Checkout};
 use crate::config;
@@ -76,7 +76,7 @@ fn mark_ended(store: &Store, name: &str, repo: &str, standing: &Standing) {
 }
 
 /// How often the running leads' peaks are read.
-const PEAK_EVERY: Duration = Duration::from_secs(30);
+const PEAK_EVERY: Duration = Duration::from_secs(10);
 
 /// How long a wait the last daemon held stays registered for its CLI to come back for it.
 const UNCLAIMED_GRACE: Duration = Duration::from_secs(60);
@@ -104,6 +104,8 @@ pub struct Leads<H: HerdrApi = Herdr> {
     stopping: AtomicBool,
     /// The stamp of the last lead scope named: see [`lead::next_stamp`].
     last_stamp: Mutex<u64>,
+    /// The leads' systemd scopes.
+    scopes: SystemdScopes,
 }
 
 struct Inner {
@@ -378,6 +380,7 @@ impl<H: HerdrApi> Leads<H> {
             changed: watch::channel(0).0,
             stopping: AtomicBool::new(false),
             last_stamp: Mutex::new(0),
+            scopes: SystemdScopes::new(),
         }))
     }
 
@@ -637,10 +640,8 @@ impl<H: HerdrApi> Leads<H> {
                     }
                     None => plan,
                 };
-                let unit = lead::scope_unit(&params.repo_name, slug, self.stamp());
-                match spawn::scope(&self.herdr, &name, &made, &unit, &cgroup::lead_scope(&unit))
-                    .await
-                {
+                let unit = self.scope_unit(&params.repo_name, slug);
+                match spawn::scope(&self.herdr, &self.scopes, &name, &made, &unit).await {
                     Err(failed) => Err(failed),
                     Ok(()) => {
                         scope = Some(unit);
@@ -902,6 +903,17 @@ impl<H: HerdrApi> Leads<H> {
         *last
     }
 
+    /// A name for a new lead scope of `slug` in `repo` that no scope up now has: one an earlier
+    /// daemon handed out may still be up, and its cgroup would pass for the new one's.
+    fn scope_unit(&self, repo: &str, slug: &str) -> String {
+        loop {
+            let unit = lead::scope_unit(repo, slug, self.stamp());
+            if !self.scopes.is_up(&unit) {
+                return unit;
+            }
+        }
+    }
+
     /// Reads, every [`PEAK_EVERY`], the peak of each running lead's scope.
     async fn peak_loop(self: Arc<Self>) {
         loop {
@@ -924,10 +936,17 @@ impl<H: HerdrApi> Leads<H> {
             })
             .collect();
         for (name, repo, scope, known) in scoped {
-            let Some(peak) = cgroup::lead_peak_mb(&scope) else {
+            let Some(peak) = self.scopes.peak_mb(&scope) else {
                 continue;
             };
             if known.is_some_and(|known| known >= peak) {
+                continue;
+            }
+            // Kept in the database first: one that can't be is read again at the next look.
+            if let Err(e) = self.store().lead_peak(&name, &repo, &scope, peak) {
+                eprintln!(
+                    "factory: cannot keep the peak of {name} in the database: {e}; check FACTORY_STATE, it is kept at the next look"
+                );
                 continue;
             }
             if let Some(lead) = self
@@ -937,11 +956,6 @@ impl<H: HerdrApi> Leads<H> {
                 .filter(|lead| lead.scope.as_deref() == Some(scope.as_str()))
             {
                 lead.peak_mb = Some(lead.peak_mb.map_or(peak, |was| was.max(peak)));
-            }
-            if let Err(e) = self.store().lead_peak(&name, &repo, &scope, peak) {
-                eprintln!(
-                    "factory: cannot keep the peak of {name} in the database: {e}; check FACTORY_STATE, it is kept at the next look"
-                );
             }
         }
     }

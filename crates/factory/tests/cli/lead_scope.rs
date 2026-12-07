@@ -305,3 +305,55 @@ fn a_peak_read_before_a_crash_outlives_the_scope_and_the_daemon() {
     let end = end_among(&sandbox, "cart");
     assert_eq!(end["peak_mb"], 2048, "{end}");
 }
+
+#[test]
+fn a_scope_name_already_up_is_passed_over_for_the_next() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // Scopes left up by an earlier daemon, of a repo and slug that print the same name, over
+    // the next five seconds of stamps.
+    let now = u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock")
+            .as_millis(),
+    )
+    .expect("ms fit");
+    let taken: Vec<String> = (now..now + 5000)
+        .map(|stamp| format!("factory-lead-repo-cart-{stamp}.scope"))
+        .collect();
+    for unit in &taken {
+        fs::create_dir_all(scope_dir(&sandbox, unit)).expect("make a scope's cgroup");
+    }
+
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+
+    let unit = scope_of(&sandbox, "cart");
+    assert!(!taken.contains(&unit), "{unit} was already up");
+    let asked = sandbox.calls("systemd-run");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(asked[0].contains(&format!("--unit={unit}")), "{asked:?}");
+}
+
+#[test]
+fn a_workspace_herdr_will_not_close_has_its_panes_process_group_killed() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // systemd-run hangs in the pane, as one waiting on a stuck user manager would.
+    let mut stuck = std::process::Command::new("sleep");
+    std::os::unix::process::CommandExt::process_group(stuck.arg("60"), 0);
+    let mut stuck = stuck.spawn().expect("start the stuck process");
+    herdr.shell_pid("w1:p1", stuck.id());
+    herdr.refuse("pane.send_input", "pane_not_found", "no pane w1:p1");
+    herdr.refuse("workspace.close", "workspace_not_found", "no workspace w1");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    assert!(out.stderr.contains("killed"), "{out:?}");
+    let ended = poll_until(|| stuck.try_wait().ok().flatten().is_some());
+    assert!(ended, "the pane's process still runs");
+    assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
+}
