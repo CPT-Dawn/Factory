@@ -2,7 +2,7 @@
 
 ## The cockpit feed
 
-`cockpit-feed.v2.schema.json` is a pinned copy of the CockPit repo's `contract/cockpit-feed.v2.schema.json` (ADR 0005): the schema of the v2 document `factory cockpit --json` is to print for the CockPit tablet. CockPit owns it.
+`cockpit-feed.v2.schema.json` is a pinned copy of the CockPit repo's `contract/cockpit-feed.v2.schema.json` (ADR 0005): the schema of the v2 document `factory cockpit --json` prints for the CockPit tablet. CockPit owns it.
 
 - The copy is byte for byte CockPit's. `crates/factory/tests/cli/cockpit_contract.rs` holds its SHA-256 and refuses to check anything against a copy that differs.
 - That test drives the binary and checks what `factory cockpit --json` prints against the copy, and every other cockpit test checks its feed there too.

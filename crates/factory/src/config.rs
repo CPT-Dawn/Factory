@@ -33,7 +33,7 @@
 //! a slot frees.
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
-//! and which repos the daemon leaves out of the CI it watches for the status screen and the bar:
+//! and which repos the daemon leaves out of the CI it watches for the status screen and the cockpit:
 //! it watches the runner fleets, jobs and open `factory/*` pull requests of every git checkout
 //! directly in `~/Kode` with a remote on a `CPT-Dawn` repo on github.com, looked for again (with
 //! this table) every minute and on each change to the leads, so a repo cloned meanwhile is

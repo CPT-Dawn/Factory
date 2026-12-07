@@ -337,7 +337,11 @@ fn github(ci: &Ci) -> Option<State> {
 }
 
 fn known(seen: Option<bool>) -> Option<State> {
-    seen.map(|up| if up { State::Up } else { State::Down })
+    Some(match seen {
+        Some(true) => State::Up,
+        Some(false) => State::Down,
+        None => State::Unknown,
+    })
 }
 
 /// What the factory runs on: a row for each system down or unknown, none for one that is up,

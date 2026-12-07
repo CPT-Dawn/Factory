@@ -143,12 +143,8 @@ fn slots_count_active_out_of_known_and_systems_counts_the_stacks_up() {
     });
     assert!(up, "{last}");
     assert_eq!(row(&last, "systems", "stacks")["value"], 0.5, "{last}");
-    assert!(
-        row(&last, "lab", "stacks memory")["text"]
-            .as_str()
-            .is_some_and(|t| t.ends_with(" GiB")),
-        "{last}"
-    );
+    // The world's containers have no cgroup to read: what they hold is not shown as nothing.
+    assert!(row(&last, "lab", "stacks memory").is_null(), "{last}");
 
     world.apply("container supabase_db_demo_s1").unwrap();
     let (all, last) = feed_until(&sandbox, |f| row(f, "systems", "stacks").is_null());

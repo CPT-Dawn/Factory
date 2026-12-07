@@ -107,7 +107,8 @@ fn start(sandbox: &Sandbox) {
 
 #[test]
 fn the_line_is_each_sections_chip_and_counts_leads_without_naming_them() {
-    let sandbox = Sandbox::new();
+    // The lab's world: adb and docker answer, so every system is up.
+    let (sandbox, _world) = lab();
     let herdr = FakeHerdr::start(&sandbox);
     monitor::lead(&sandbox, &herdr, 1, "cart", "working");
     monitor::lead(&sandbox, &herdr, 2, "pay", "working");
@@ -301,9 +302,31 @@ fn herdr_down_is_a_system_down_and_leaves_the_leads_unread() {
         (Some("down"), Some("critical")),
         "{document}"
     );
-    assert_eq!(chip(&document, "systems")["text"], "1 down", "{document}");
     assert_eq!(chip(&document, "systems")["tone"], "critical", "{document}");
     assert!(chip(&document, "leads").is_null(), "{document}");
+}
+
+#[test]
+fn adb_and_docker_that_never_answer_are_systems_down_with_no_slot_or_phone() {
+    // A sandbox's adb and docker refuse every call, and the lab has never been used.
+    let sandbox = Sandbox::new();
+    start(&sandbox);
+
+    let (down, document) = feed_until(&sandbox, |f| {
+        row(f, "systems", "adb")["text"] == "down" && row(f, "systems", "docker")["text"] == "down"
+    });
+
+    assert!(down, "{document}");
+    assert_eq!(
+        row(&document, "systems", "adb")["tone"],
+        "critical",
+        "{document}"
+    );
+    assert_eq!(
+        row(&document, "systems", "docker")["tone"],
+        "critical",
+        "{document}"
+    );
 }
 
 #[test]

@@ -25,14 +25,15 @@ pub struct Lab {
     /// Room, part by part, once the daemon has counted it.
     #[serde(default)]
     pub room: Option<crate::lab::room::Room>,
-    /// The memory the running stacks use now, in MB; none before the sweep has read it.
+    /// The memory the running stacks use now, in MB; none before the sweep has read it, and
+    /// while a running stack's can't be read.
     #[serde(default)]
     pub stacks_mb: Option<i64>,
-    /// Whether docker answered the stack sweep's last look; none while the lab has no slot to
-    /// look at.
+    /// Whether docker answered the stack sweep's last look; unknown before its first.
     #[serde(default)]
     pub docker: Option<bool>,
-    /// Whether adb's device stream follows the phones; none before the lab has asked it.
+    /// Whether adb's device stream follows the phones: down once a stream ended with none
+    /// following; unknown before its first list.
     #[serde(default)]
     pub adb: Option<bool>,
     /// While the USB bus can't be read, when it was last read: the phones counted with their USB

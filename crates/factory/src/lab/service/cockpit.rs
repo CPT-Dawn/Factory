@@ -37,9 +37,13 @@ impl Lab {
             let list = self.attached.borrow();
             (list.shown.clone(), list.stale, list.lists)
         };
-        // adb answers while its stream follows the list. Until its stream has shown a list, adb
-        // is no system of this machine's: none is installed, or it never answered.
-        let adb = (lists > 0).then_some(!stale);
+        // adb is down once its stream ended with none following (one that never starts ends at
+        // once), up while a stream follows the list, and unknown before the first list.
+        let adb = if stale {
+            Some(false)
+        } else {
+            (lists > 0).then_some(true)
+        };
         let stacks_seen = lock_ignoring_poison(&self.stacks).clone();
         let hidden = self.hidden_phones(shown.as_deref().unwrap_or_default());
         let (mut lab, claims) = self.read(|c| {
@@ -115,7 +119,7 @@ impl Lab {
         Ok(lab)
     }
 
-    /// Starts the stack sweep: whether each slot's stack runs, kept for the bar, looked at again
+    /// Starts the stack sweep: whether each slot's stack runs, kept for the cockpit feed, looked at again
     /// every `readinessCheckSec` and on each change to a slot or a lease ([`Lab::notify`]; not
     /// a phone's or a queued request's), so a slot just leased is known at once. It asks docker
     /// on its own thread, so no bar call waits on it.
@@ -133,7 +137,6 @@ impl Lab {
                     // Every change asked for by now is in the store this look reads.
                     let seen = lock_ignoring_poison(&lab.sweeps).begin();
                     let looked = lab.read(every_slot).is_ok_and(|slots| {
-                        let any = !slots.is_empty();
                         let looks: Vec<((String, u32), String, bool)> = slots
                             .into_iter()
                             .map(|row| {
@@ -145,7 +148,8 @@ impl Lab {
                         lab.measure_stacks(&looks);
                         *lock_ignoring_poison(&lab.stacks) =
                             looks.into_iter().map(|(slot, _, up)| (slot, up)).collect();
-                        *lock_ignoring_poison(&lab.docker) = any.then(stack::docker_answers);
+                        // Asked on every look, slot or none: docker is a system the cockpit shows.
+                        *lock_ignoring_poison(&lab.docker) = Some(stack::docker_answers());
                         true
                     });
                     let every =
@@ -178,15 +182,20 @@ impl Lab {
     fn measure_stacks(&self, looks: &[((String, u32), String, bool)]) {
         let ended: Vec<((String, u32), u64)> = {
             let mut peaks = lock_ignoring_poison(&self.stack_peaks);
-            let mut now_mb = 0u64;
-            for (slot, id, up) in looks {
-                if *up && let Some(memory) = stack::memory(id) {
+            // What the running stacks hold now: none unless every one of them could be read, so a
+            // stack that can't be is never shown as holding nothing.
+            let mut now_mb = Some(0u64);
+            for (slot, id, _) in looks.iter().filter(|(_, _, up)| *up) {
+                let memory = stack::memory(id);
+                if let Some(memory) = memory {
                     let most = peaks.entry(slot.clone()).or_insert(0);
                     *most = (*most).max(memory.peak_mb);
-                    now_mb = now_mb.saturating_add(memory.current_mb.unwrap_or(0));
                 }
+                now_mb = now_mb
+                    .zip(memory.and_then(|m| m.current_mb))
+                    .map(|(sum, mb)| sum.saturating_add(mb));
             }
-            *lock_ignoring_poison(&self.stacks_mb) = Some(now_mb);
+            *lock_ignoring_poison(&self.stacks_mb) = now_mb;
             let stopped: Vec<(String, u32)> = peaks
                 .keys()
                 .filter(|slot| !looks.iter().any(|(s, _, up)| s == *slot && *up))

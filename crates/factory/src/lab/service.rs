@@ -97,7 +97,7 @@ pub use reserve::reserve;
 pub struct Lab {
     path: PathBuf,
     store: Mutex<Store>,
-    /// Reads that change nothing, beside the writes: what the bar and the sweeps look at.
+    /// Reads that change nothing, beside the writes: what the cockpit and the sweeps look at.
     reader: Mutex<store::Reader>,
     /// Bumped on every change a waiter could be waiting for.
     changed: watch::Sender<u64>,
@@ -130,7 +130,7 @@ pub struct Lab {
     /// What the keeper is stopping because it idled; no grant hands it out meanwhile.
     stopping: Mutex<keeper::Stopping>,
     /// Whether each slot's stack ran at the stack sweep's last look, by project and slot
-    /// ([`Lab::sweep_stacks`]): what the bar says of the stacks.
+    /// ([`Lab::sweep_stacks`]): what the cockpit says of the stacks.
     stacks: Mutex<BTreeMap<(String, u32), bool>>,
     /// Wakes the stack sweep, once it runs: a change to the lab may have made or ended a slot.
     sweep: OnceLock<mpsc::Sender<()>>,
@@ -528,7 +528,7 @@ impl Lab {
     }
 
     /// One read transaction, on a connection of its own: it waits for no write and drops
-    /// nothing, so what only looks at the lab (the bar, the sweeps) changes none of it.
+    /// nothing, so what only looks at the lab (the cockpit, the sweeps) changes none of it.
     fn read<T>(&self, work: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Answer<T> {
         lock_ignoring_poison(&self.reader)
             .read(work)
@@ -659,7 +659,7 @@ impl Lab {
         }
     }
 
-    /// Whether the stack sweep has a change to the lab still to look at: what the bar says of
+    /// Whether the stack sweep has a change to the lab still to look at: what the cockpit says of
     /// the stacks may be about to change, and docker is about to be asked.
     pub fn stacks_checking(&self) -> bool {
         lock_ignoring_poison(&self.sweeps).checking()
@@ -667,7 +667,7 @@ impl Lab {
 
     /// Something changed that no slot did (a list from adb, a probe, a stream that ended, a
     /// request queued): waiters look again, and no stack sweep runs, since no stack is one
-    /// phone's or one queued request's (#67 story 47: the bar's stack numbers don't move, nor
+    /// phone's or one queued request's (#67 story 47: the cockpit's stack numbers don't move, nor
     /// docker get asked, on their account).
     fn notify_waiters(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));

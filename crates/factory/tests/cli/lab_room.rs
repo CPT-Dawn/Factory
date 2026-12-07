@@ -321,6 +321,36 @@ fn a_booting_emulator_takes_its_ram_from_the_room_a_stack_grant_sees() {
 }
 
 #[test]
+fn the_cockpit_shows_what_the_stacks_hold_only_once_every_running_one_is_read() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""readinessCheckSec": 0.1"#);
+    // The stack's db has a peak on record but no memory.current yet: it can't be read whole.
+    container_peak(&sandbox, "supabase_db_demo", 1536);
+    let wt = world.worktree("demo-held");
+    let held = owned(&sandbox, &wt, &["acquire", "--no-device", "--quiet"]);
+    assert_eq!(held.code, 0, "{held:?}");
+    world.apply("container supabase_db_demo").unwrap();
+    let (up, last) = crate::cockpit::feed_until(&sandbox, |f| {
+        crate::cockpit::row(f, "systems", "stacks")["text"] == "1/2 up"
+    });
+    assert!(up, "{last}");
+    assert!(
+        crate::cockpit::row(&last, "lab", "stacks memory").is_null(),
+        "a stack not read is no 0 GiB: {last}"
+    );
+
+    fs::write(
+        sandbox.path("cgroup/system.slice/docker-supabase_db_demo.scope/memory.current"),
+        format!("{}\n", 1024 * 1024 * 1024),
+    )
+    .expect("write memory.current");
+    let (read, last) = crate::cockpit::feed_until(&sandbox, |f| {
+        crate::cockpit::row(f, "lab", "stacks memory")["text"] == "1.0 GiB"
+    });
+    assert!(read, "{last}");
+}
+
+#[test]
 fn a_stack_with_a_container_whose_cgroup_cannot_be_read_is_not_measured_at_its_other_ones() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);
