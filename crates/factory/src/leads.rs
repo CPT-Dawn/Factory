@@ -103,8 +103,6 @@ pub struct Leads<H: HerdrApi = Herdr> {
     changed: watch::Sender<u64>,
     /// Set once the daemon stops: the waits it holds stay in the database for the next one.
     stopping: AtomicBool,
-    /// The stamp of the last lead scope named: see [`lead::next_stamp`].
-    last_stamp: Mutex<u64>,
     /// The leads' systemd scopes.
     scopes: SystemdScopes,
 }
@@ -380,7 +378,6 @@ impl<H: HerdrApi> Leads<H> {
             closing: tokio::sync::Mutex::new(()),
             changed: watch::channel(0).0,
             stopping: AtomicBool::new(false),
-            last_stamp: Mutex::new(0),
             scopes: SystemdScopes::new(),
         }))
     }
@@ -630,6 +627,8 @@ impl<H: HerdrApi> Leads<H> {
             .ok()
             .and_then(|commit| commit.ok().flatten())
         };
+        // Named before anything is opened: a name that can't be kept unique fails the spawn.
+        let unit = self.scope_unit(&params.repo_name, slug)?;
         let mut setup = None;
         let mut scope = None;
         let started = match spawn::open(&self.herdr, &plan).await {
@@ -658,7 +657,6 @@ impl<H: HerdrApi> Leads<H> {
                     }
                     None => plan,
                 };
-                let unit = self.scope_unit(&params.repo_name, slug);
                 match spawn::scope(&self.herdr, &self.scopes, &name, &made, &unit).await {
                     Err(failed) => Err(failed),
                     Ok(()) => {
@@ -912,24 +910,20 @@ impl<H: HerdrApi> Leads<H> {
         Ok(())
     }
 
-    /// The stamp of the next lead scope: never one handed out before.
-    fn stamp(&self) -> u64 {
-        let now = u64::try_from(clock::lab_now_ms()).unwrap_or_default();
-        let mut last = self
-            .last_stamp
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        *last = lead::next_stamp(*last, now);
-        *last
-    }
-
-    /// A name for a new lead scope of `slug` in `repo` that no scope up now has: one an earlier
-    /// daemon handed out may still be up, and its cgroup would pass for the new one's.
-    fn scope_unit(&self, repo: &str, slug: &str) -> String {
+    /// A name for a new lead scope of `slug` in `repo` that no scope has had: its stamp, kept in
+    /// the database before it is handed out, is never handed out again, even by a later daemon
+    /// whose clock went back, and one up now (of a database moved aside, say) is passed over.
+    fn scope_unit(&self, repo: &str, slug: &str) -> Result<String, Failure> {
         loop {
-            let unit = lead::scope_unit(repo, slug, self.stamp());
+            let now = u64::try_from(clock::lab_now_ms()).unwrap_or_default();
+            let stamp = self.store().next_scope_stamp(now).map_err(|e| {
+                Failure::precondition(format!(
+                    "cannot keep the stamp of a new lead scope in the database: {e}; check FACTORY_STATE, then retry"
+                ))
+            })?;
+            let unit = lead::scope_unit(repo, slug, stamp);
             if !self.scopes.is_up(&unit) {
-                return unit;
+                return Ok(unit);
             }
         }
     }

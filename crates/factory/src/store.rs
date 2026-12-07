@@ -15,6 +15,7 @@ use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
 use factory_core::fleet::{Job, Main, Pull, PullState, RepoCi, Runner, RunnerState};
 use factory_core::history::{self, HistoryRow};
+use factory_core::lead;
 use factory_core::quota::Quota;
 use factory_core::status::QueuedReview;
 use factory_core::timestamp::Timestamp;
@@ -233,6 +234,10 @@ impl Store {
                  start TEXT,
                  told INTEGER NOT NULL DEFAULT 0
              );
+             CREATE TABLE IF NOT EXISTS scope_stamp (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 last INTEGER NOT NULL
+             );
              CREATE TABLE IF NOT EXISTS lead_promise (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  need_mb INTEGER NOT NULL,
@@ -285,6 +290,28 @@ impl Store {
             params![name, repo, report, checkout, scope],
         )?;
         Ok(())
+    }
+
+    /// The stamp of the next lead scope with the clock at `now_ms` (see [`lead::next_stamp`]), kept
+    /// as the last one handed out before it is: no daemon hands it out again, whatever the clock
+    /// does after.
+    pub fn next_scope_stamp(&self, now_ms: u64) -> rusqlite::Result<u64> {
+        self.atomically(|store| {
+            let last: Option<i64> = store
+                .db
+                .query_row("SELECT last FROM scope_stamp WHERE id = 1", [], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let last = last.and_then(|last| u64::try_from(last).ok()).unwrap_or(0);
+            let next = lead::next_stamp(last, now_ms);
+            store.db.execute(
+                "INSERT INTO scope_stamp (id, last) VALUES (1, ?1)
+                 ON CONFLICT (id) DO UPDATE SET last = ?1",
+                params![i64::try_from(next).unwrap_or(i64::MAX)],
+            )?;
+            Ok(next)
+        })
     }
 
     /// Keeps `peak_mb` as the peak of the lead `name` of `repo` running in the scope `scope`,

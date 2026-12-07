@@ -405,3 +405,51 @@ fn a_pane_whose_process_herdr_will_not_name_is_never_typed_into() {
     assert_eq!(herdr.count("agent.start"), 0, "{:?}", herdr.methods());
     assert_eq!(herdr.count("workspace.close"), 1, "{:?}", herdr.methods());
 }
+
+/// The stamp of the scope unit a `systemd-run` call asked for.
+fn stamp_of(call: &[String]) -> u64 {
+    let unit = call
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--unit="))
+        .unwrap_or_else(|| panic!("no unit in {call:?}"));
+    unit.strip_suffix(".scope")
+        .and_then(|rest| rest.rsplit('-').next())
+        .and_then(|stamp| stamp.parse().ok())
+        .unwrap_or_else(|| panic!("no stamp in {unit}"))
+}
+
+#[test]
+fn a_scope_name_is_never_picked_again_after_a_crash_and_the_clock_going_back() {
+    let sandbox = Sandbox::new();
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // systemd's user manager is slow: no scope shows while the daemon waits for one.
+    sandbox.fake("systemd-run", "exit 1");
+    let mut first = sandbox
+        .factory_command(&["lead", "spawn", "cart", "#12"])
+        .current_dir(&repo)
+        .spawn()
+        .expect("start the first spawn");
+    assert!(
+        poll_until(|| herdr.count("pane.send_input") == 1),
+        "{:?}",
+        herdr.methods()
+    );
+    // The daemon dies with the scope line typed and its scope not yet up.
+    crate::router::kill_daemon(&sandbox);
+    let _ = first.wait();
+    // The clock goes back an hour.
+    fs::write(&skew, "-3600").expect("write the clock's skew");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "pay", "#13"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    let asked = sandbox.calls("systemd-run");
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert!(
+        stamp_of(&asked[1]) > stamp_of(&asked[0]),
+        "a later scope's stamp went back: {asked:?}"
+    );
+}
