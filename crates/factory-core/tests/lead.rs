@@ -5,8 +5,8 @@ use std::time::Duration;
 use factory_core::exit::Exit;
 use factory_core::lead::{
     AgentStatus, LEADS_SLICE, LeadFacts, LeadState, branch, claude_args, lead_name, next_stamp,
-    peak_mb, prompt, scope_command, scope_unit, setup_command, setup_note, slug, spawn_longest,
-    spec_ref,
+    peak_mb, prompt, scope_command, scope_stamp, scope_unit, setup_command, setup_note, slug,
+    spawn_longest, spec_ref,
 };
 use factory_core::wait::{Wait, WaitOn, Waits};
 
@@ -217,13 +217,14 @@ fn claude_gets_no_settings_when_no_plugin_is_disabled() {
 /// Every herdr call at its limit: the worktree, Claude's two minutes to come up, the trust
 /// dialog's minute, the prompt's minute, then five stalled tries of the pause and a minute
 /// each, a busy pane's 10 s of asking again, with its last refused call, and 10 s of connect and
-/// answer on each of the 18 calls.
+/// answer on each of the 20 calls.
 #[test]
 fn a_spawns_longest_run_is_every_herdr_call_at_its_limit() {
-    // 20 s of it put the pane's shell in the lead's scope: herdr's call, then the wait for it.
+    // 30 s of it put the pane's shell in the lead's scope: herdr's calls for the pane's pid and
+    // for the line, then the wait for the scope.
     assert_eq!(
         spawn_longest(Duration::from_secs(2)),
-        Duration::from_millis(1_360_300)
+        Duration::from_millis(1_370_300)
     );
 }
 
@@ -308,11 +309,30 @@ fn a_repo_name_a_unit_name_cannot_hold_is_kept_to_the_characters_it_can() {
 #[test]
 fn a_fresh_pane_execs_its_shell_into_the_leads_scope_under_the_leads_slice() {
     assert_eq!(
-        scope_command("factory-lead-Factory-cart-7.scope"),
+        scope_command(
+            "factory-lead-Factory-cart-7.scope",
+            "/run/factory/holds/factory-lead-Factory-cart-7.scope"
+        ),
         " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet --collect \
-         --slice=factory-leads.slice --unit=factory-lead-Factory-cart-7.scope -- \"$SHELL\""
+         --slice=factory-leads.slice --unit=factory-lead-Factory-cart-7.scope -- /bin/sh -c \
+         'setsid -f timeout -s KILL 604800 /bin/sh -c \"[ -e \\\"\\$0\\\" ] && : > \\\"\\$0.up\\\"; \
+         while [ -e \\\"\\$0\\\" ]; do sleep 1; done\" \"$0\" \
+         </dev/null >/dev/null 2>&1; exec \"$1\"' \
+         '/run/factory/holds/factory-lead-Factory-cart-7.scope' \"$SHELL\""
     );
     assert_eq!(LEADS_SLICE, "factory-leads.slice");
+}
+
+#[test]
+fn a_hold_file_with_a_quote_in_its_path_is_quoted_for_the_shell() {
+    let line = scope_command(
+        "factory-lead-r-c-7.scope",
+        "/run/it's/factory-lead-r-c-7.scope",
+    );
+    assert!(
+        line.ends_with(" '/run/it'\\''s/factory-lead-r-c-7.scope' \"$SHELL\""),
+        "{line}"
+    );
 }
 
 #[test]
@@ -327,10 +347,24 @@ fn a_memory_peak_reads_in_whole_mb_rounded_up() {
 
 #[test]
 fn each_scope_stamp_follows_the_clock_but_never_repeats_or_goes_back() {
-    assert_eq!(next_stamp(5, 10), 10);
+    assert_eq!(next_stamp(5, 10), Some(10));
     // Two spawns in one millisecond, whatever their repos and slugs.
-    assert_eq!(next_stamp(10, 10), 11);
+    assert_eq!(next_stamp(10, 10), Some(11));
     // A clock set back.
-    assert_eq!(next_stamp(12, 10), 13);
-    assert_eq!(next_stamp(0, 0), 1);
+    assert_eq!(next_stamp(12, 10), Some(13));
+    assert_eq!(next_stamp(0, 0), Some(1));
+}
+
+#[test]
+fn no_stamp_follows_the_last_one_there_is() {
+    assert_eq!(next_stamp(u64::MAX, 10), None);
+    assert_eq!(next_stamp(u64::MAX - 1, 10), Some(u64::MAX));
+}
+
+#[test]
+fn a_scope_units_stamp_reads_back_from_its_name() {
+    assert_eq!(scope_stamp("factory-lead-a-b-c-17.scope"), Some(17));
+    assert_eq!(scope_stamp(&scope_unit("my repo", "cart", 7)), Some(7));
+    assert_eq!(scope_stamp("factory-lead-a-b.scope"), None);
+    assert_eq!(scope_stamp("other-7.service"), None);
 }
