@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v2.schema.json",
   "title": "Cockpit feed, version 2",
-  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, how loaded the PC is, each harness's quota, and the work in counts. The Host relays it as a Snapshot's bar_feed.feed. It is closed, so there is no place for a holder, slot owner or waiter: no object takes a member the schema does not name, every row label comes from its section's fixed set, chips are labelled by a glyph, and every text is figures and a fixed vocabulary of words. A new member, label or word is a contract change.",
+  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, how loaded the PC is, each harness's quota, and the work in counts. The Host relays it as a Snapshot's bar_feed.feed. It is closed, so there is no place for a holder, slot owner or waiter: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
   "type": "object",
   "required": [
     "version",
@@ -21,10 +21,89 @@
       "format": "date-time"
     },
     "glance": {
-      "description": "The chips, at most one per section, named by the section's id. A section that is fine shows as its chip's one tone.",
+      "description": "The chips, at most one per section, with the section's id. A section that is fine shows as its chip's one tone. Each chip's text has its section's own form: systems \"all up\", \"daemon down\" or \"<n> down\"; leads \"<n> running\"; queue \"<n> waiting\" or \"empty\"; harnesses and host \"<n>%\"; lab \"<n>/<n>\"; ci \"all green\", \"<n> red\" or \"unknown\".",
       "type": "array",
       "items": {
-        "$ref": "#/$defs/chip"
+        "$ref": "#/$defs/chip",
+        "oneOf": [
+          {
+            "properties": {
+              "id": {
+                "const": "systems"
+              },
+              "text": {
+                "type": "string",
+                "pattern": "^(all up|daemon down|(0|[1-9][0-9]*) down)$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "id": {
+                "const": "leads"
+              },
+              "text": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*) running$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "id": {
+                "const": "queue"
+              },
+              "text": {
+                "type": "string",
+                "pattern": "^((0|[1-9][0-9]*) waiting|empty)$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "id": {
+                "const": "harnesses"
+              },
+              "text": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)%$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "id": {
+                "const": "host"
+              },
+              "text": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)%$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "id": {
+                "const": "lab"
+              },
+              "text": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)/(0|[1-9][0-9]*)$"
+              }
+            }
+          },
+          {
+            "properties": {
+              "id": {
+                "const": "ci"
+              },
+              "text": {
+                "type": "string",
+                "pattern": "^(all green|(0|[1-9][0-9]*) red|unknown)$"
+              }
+            }
+          }
+        ]
       },
       "allOf": [
         {
@@ -203,11 +282,6 @@
     }
   },
   "$defs": {
-    "words": {
-      "description": "Text the app shows, made only of figures (such as 3, 2/4, 81%, 6.2, -1.5 or 14m) and these words, one space apart: up, down, unknown, unreachable, stale, failed, running, waiting, on, owner, idle, oldest, red, green, active, ready, busy, free, used, in, of, all, ok, none, daemon, herdr, docker, adb, github, stacks, runners, pc, vps, ci, main, slots, phones, memory, room, cpu, claude, codex, agy, weekly, GiB, MiB. So no text can carry a name: a new word is a contract change.",
-      "type": "string",
-      "pattern": "^(-?(0|[1-9][0-9]*)(\\.[0-9]+)?(/(0|[1-9][0-9]*)(\\.[0-9]+)?)?(%|[smhd])?|up|down|unknown|unreachable|stale|failed|running|waiting|on|owner|idle|oldest|red|green|active|ready|busy|free|used|in|of|all|ok|none|daemon|herdr|docker|adb|github|stacks|runners|pc|vps|ci|main|slots|phones|memory|room|cpu|claude|codex|agy|weekly|GiB|MiB)( (-?(0|[1-9][0-9]*)(\\.[0-9]+)?(/(0|[1-9][0-9]*)(\\.[0-9]+)?)?(%|[smhd])?|up|down|unknown|unreachable|stale|failed|running|waiting|on|owner|idle|oldest|red|green|active|ready|busy|free|used|in|of|all|ok|none|daemon|herdr|docker|adb|github|stacks|runners|pc|vps|ci|main|slots|phones|memory|room|cpu|claude|codex|agy|weekly|GiB|MiB))*$"
-    },
     "tone": {
       "description": "ok: fine; busy: working; warn: needs a look; critical: down or out; muted: idle or unknown. A reader shows a tone it does not know as muted.",
       "enum": [
@@ -246,8 +320,8 @@
           "pattern": "^[-󰀀-󿿽􀀀-􏿽]$"
         },
         "text": {
-          "description": "A figure or a state, such as \"2 down\" or \"71%\".",
-          "$ref": "#/$defs/words"
+          "description": "A figure or a state, in its section's own form (see glance).",
+          "type": "string"
         },
         "tone": {
           "$ref": "#/$defs/tone"
@@ -270,8 +344,9 @@
           "type": "string"
         },
         "error": {
-          "description": "Why the section could not be read, such as \"daemon down\".",
-          "$ref": "#/$defs/words"
+          "description": "Why the section could not be read: a system down or unreachable, such as \"daemon down\", or \"read failed\".",
+          "type": "string",
+          "pattern": "^((daemon|herdr|docker|adb|github|pc runners|vps runners) (down|unreachable)|read failed)$"
         },
         "stale_since": {
           "description": "Since when the rows are the last known ones, RFC 3339 in UTC. Only with an error, and required when a section with an error still carries rows.",
@@ -340,8 +415,8 @@
           "maximum": 1
         },
         "text": {
-          "description": "The share as words, such as \"32%\" or \"2/4 active\".",
-          "$ref": "#/$defs/words"
+          "description": "The share as text, in its row's own form, such as \"32%\" or \"2/4 active\".",
+          "type": "string"
         },
         "tone": {
           "$ref": "#/$defs/tone"
@@ -371,7 +446,8 @@
           "type": "string"
         },
         "text": {
-          "$ref": "#/$defs/words"
+          "description": "In its row's own form.",
+          "type": "string"
         },
         "tone": {
           "$ref": "#/$defs/tone"
@@ -379,7 +455,7 @@
       }
     },
     "systems": {
-      "description": "What the factory runs on. A system that is up has no row: a row is a system down or unknown, or the stacks while not all of them are up, as a count up out of the total.",
+      "description": "What the factory runs on. A system that is up has no row. A row is a system down or unknown, never in the ok tone, or the stacks while not all of them are up: a meter below 1 whose text counts those up out of the total, the two counts differing.",
       "allOf": [
         {
           "$ref": "#/$defs/section"
@@ -430,7 +506,13 @@
                   },
                   "text": {
                     "type": "string",
-                    "pattern": "^(0|[1-9][0-9]*)/(0|[1-9][0-9]*) up$"
+                    "pattern": "^(0|[1-9][0-9]*)/(?!\\1 up$)(0|[1-9][0-9]*) up$"
+                  },
+                  "kind": {
+                    "const": "meter"
+                  },
+                  "value": {
+                    "exclusiveMaximum": 1
                   },
                   "tone": {
                     "enum": [
@@ -518,7 +600,7 @@
                   "text": {
                     "description": "An age, such as \"45s\", \"14m\" or \"2h 5m\".",
                     "type": "string",
-                    "pattern": "^[1-9][0-9]*[smhd]( [1-9][0-9]*[smhd])?$|^0s$"
+                    "pattern": "^([1-9][0-9]*[smhd]( [1-9][0-9]*[smhd])?|0s)$"
                   }
                 }
               }
@@ -546,6 +628,11 @@
             "properties": {
               "label": {
                 "pattern": "^(claude|codex|agy) (5h|weekly)$"
+              },
+              "text": {
+                "description": "The share used, as a percentage.",
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)%$"
               }
             }
           }
@@ -553,7 +640,7 @@
       }
     },
     "host": {
-      "description": "The PC's memory used, the room left for one more claim, and the CPU load.",
+      "description": "The PC's memory used out of the total in GiB, the room left for one more claim in GiB (below 0 when more is promised than there is), and the CPU load.",
       "allOf": [
         {
           "$ref": "#/$defs/section"
@@ -568,21 +655,47 @@
         },
         "rows": {
           "items": {
-            "properties": {
-              "label": {
-                "enum": [
-                  "memory",
-                  "room",
-                  "cpu"
-                ]
+            "oneOf": [
+              {
+                "properties": {
+                  "label": {
+                    "const": "memory"
+                  },
+                  "text": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?/(0|[1-9][0-9]*)(\\.[0-9]+)? GiB$"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "label": {
+                    "const": "room"
+                  },
+                  "text": {
+                    "type": "string",
+                    "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)? GiB$"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "label": {
+                    "const": "cpu"
+                  },
+                  "text": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)%$"
+                  }
+                }
               }
-            }
+            ]
           }
         }
       }
     },
     "lab": {
-      "description": "Slots active out of total, phones ready, and the memory the stacks use.",
+      "description": "Slots active out of total, phones ready out of total, and the memory the stacks use in GiB.",
       "allOf": [
         {
           "$ref": "#/$defs/section"
@@ -597,21 +710,47 @@
         },
         "rows": {
           "items": {
-            "properties": {
-              "label": {
-                "enum": [
-                  "slots",
-                  "phones",
-                  "stacks memory"
-                ]
+            "oneOf": [
+              {
+                "properties": {
+                  "label": {
+                    "const": "slots"
+                  },
+                  "text": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)/(0|[1-9][0-9]*) active$"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "label": {
+                    "const": "phones"
+                  },
+                  "text": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)/(0|[1-9][0-9]*) ready$"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "label": {
+                    "const": "stacks memory"
+                  },
+                  "text": {
+                    "type": "string",
+                    "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)? GiB$"
+                  }
+                }
               }
-            }
+            ]
           }
         }
       }
     },
     "ci": {
-      "description": "Main green or red for each watched repo, labelled owner/name.",
+      "description": "Main green or red for each watched repo, labelled owner/name; unknown while its read fails.",
       "allOf": [
         {
           "$ref": "#/$defs/section"
@@ -629,6 +768,13 @@
             "properties": {
               "label": {
                 "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+              },
+              "text": {
+                "enum": [
+                  "green",
+                  "red",
+                  "unknown"
+                ]
               }
             }
           }

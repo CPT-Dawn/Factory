@@ -347,11 +347,13 @@ dependencies = [
  "factory-adapters",
  "factory-core",
  "jiff",
+ "jsonschema",
  "listenfd",
  "rusqlite",
  "rustix",
  "serde",
  "serde_json",
+ "sha2",
  "signal-hook",
  "tempfile",
  "tokio",
@@ -374,7 +376,6 @@ dependencies = [
 name = "factory-core"
 version = "0.1.0"
 dependencies = [
- "jsonschema",
  "proptest",
  "regex",
  "serde",
