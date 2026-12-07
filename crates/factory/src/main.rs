@@ -1,5 +1,6 @@
 //! `factory`: the CLI and the daemon of the agent software factory (spec #1).
 
+mod admission;
 mod agy;
 mod bar;
 mod buildinfo;
@@ -11,11 +12,11 @@ mod clock;
 mod close;
 mod codex;
 mod config;
-mod cutover;
 mod daemon;
 mod fleet;
 mod history;
 mod hook;
+mod init;
 mod install;
 mod lab;
 mod lead;
@@ -234,6 +235,9 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Wait {
             command: WaitCommand::Lease { lease, timeout },
         } => lab::wait_lease(lease, timeout),
+        Command::Wait {
+            command: WaitCommand::Room { repo, timeout },
+        } => lead::wait_room(&repo, timeout),
         Command::Review {
             base,
             label,
@@ -263,13 +267,24 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Hook { .. } => unreachable!("main answers hooks before it gets here"),
         Command::Install { units } => install::install(units.as_deref()),
         Command::Uninstall => install::uninstall(),
-        Command::Cutover {
-            rollback: false, ..
-        } => cutover::cutover(),
-        Command::Cutover {
-            rollback: true,
-            force,
-        } => cutover::rollback(force),
+        Command::Init {
+            gate,
+            verify,
+            stack,
+            devices,
+        } => std::env::current_dir()
+            .map_err(|e| Failure::precondition(format!("no working directory: {e}")))
+            .and_then(|dir| {
+                init::run(
+                    &dir,
+                    &init::Args {
+                        gate,
+                        verify,
+                        stack,
+                        devices,
+                    },
+                )
+            }),
         Command::Worktree {
             command: WorktreeCommand::Setup { path },
         } => worktree_setup::setup(&path),

@@ -1153,6 +1153,12 @@ pub struct Record<'a> {
     /// The backends passed over without a try (agy with no usage answer or no active
     /// sandbox), comma-joined.
     pub skipped: &'a str,
+    /// The backends whose run failed or timed out before the next one took the review,
+    /// comma-joined.
+    pub failed: &'a str,
+    /// The review ran on Claude, the vendor whose agents write the work: no second vendor's
+    /// eyes, logged as `same_vendor=true`.
+    pub same_vendor: bool,
     pub report: &'a str,
     pub stream: &'a str,
     /// The run's findings ledger file.
@@ -1208,6 +1214,8 @@ impl Record<'_> {
             format!("files={}", self.files),
             format!("fallback_from={}", self.fallback_from),
             format!("skipped={}", self.skipped),
+            format!("failed={}", self.failed),
+            format!("same_vendor={}", if self.same_vendor { "true" } else { "" }),
             format!("model={}", self.model.unwrap_or_default()),
             format!("effort={}", self.effort.unwrap_or_default()),
             format!("report={}", self.report),
@@ -2137,6 +2145,8 @@ diff --git a/README.md b/README.md
             duration_s: 7,
             fallback_from: "",
             skipped: "agy",
+            failed: "",
+            same_vendor: false,
             report: "r.md",
             stream: "r.jsonl",
             findings: "r.findings.json",

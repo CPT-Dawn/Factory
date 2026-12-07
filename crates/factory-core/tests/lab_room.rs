@@ -110,10 +110,14 @@ fn kvm_jobs_are_the_queued_and_running_jobs_that_ask_for_kvm() {
         job(2, "in_progress", &["self-hosted", "KVM"]),
         job(3, "completed", &["self-hosted", "kvm"]),
         job(4, "queued", &["self-hosted", "small"]),
-        job(5, "waiting", &["kvm"]),
+        job(5, "waiting", &["self-hosted", "kvm"]),
+        // A self-hosted job that leaves out the "self-hosted" label still runs here.
+        job(6, "queued", &["kvm"]),
+        // One on GitHub's own runners takes nothing from this PC.
+        job(7, "queued", &["ubuntu-latest"]),
     ]);
 
-    assert_eq!(ci.kvm_jobs(), 3);
+    assert_eq!(ci.kvm_jobs(), 4);
     assert_eq!(Ci::default().kvm_jobs(), 0);
 }
 
@@ -136,6 +140,23 @@ fn a_count_of_stacks_past_the_range_stops_at_its_most() {
 }
 
 #[test]
+fn the_leads_just_spawned_are_taken_from_the_room_at_their_needs() {
+    // 20 GB available, 2 GB of CI headroom, one 1 GB stack to start, and two leads spawned in
+    // the last five minutes that need 4 GB and 3 GB.
+    let room = Room::new(memory(20_480, Some(2_048)), 1_024, 1).with_leads(2, 7_168);
+
+    assert_eq!((room.leads, room.leads_mb), (2, 7_168));
+    assert_eq!(room.free_mb, 20_480 - 2_048 - 1_024 - 7_168);
+    // The kvm part and the leads' part both stay when either is added after the other.
+    let busy = room.with_kvm(Some(1_000), 1);
+    assert_eq!(busy.free_mb, 20_480 - 2_048 - 1_024 - 7_168 - 1_000);
+    assert_eq!(
+        busy.with_leads(0, 0).free_mb,
+        20_480 - 2_048 - 1_024 - 1_000
+    );
+}
+
+#[test]
 fn the_record_names_each_part() {
     let room = Room::new(memory(20_000, Some(2_048)), 1_024, 1).with_kvm(Some(9_728), 1);
 
@@ -155,6 +176,8 @@ fn the_record_names_each_part() {
             "free_mb",
             "kvm_floor_mb",
             "kvm_jobs",
+            "leads",
+            "leads_mb",
             "stacks",
             "stacks_mb"
         ]
@@ -193,7 +216,17 @@ fn each_queued_or_running_job_books_its_class() {
         (&["self-hosted", "web"][..], 6_144),
         (&["self-hosted", "small"][..], 2_560),
         (&["self-hosted", "cpu"][..], 2_560),
+        // A self-hosted job books its class whether or not it names "self-hosted".
+        (&["kvm"][..], 8_192),
+        (&["linux", "web"][..], 6_144),
+        (&["cpu"][..], 2_560),
+        // A label no GitHub-hosted runner has puts the job on the owner's runners.
+        (&["ubuntu-latest", "web"][..], 6_144),
+        // Only GitHub's own runner labels: the job takes nothing from this PC.
         (&["ubuntu-latest"][..], 0),
+        (&["Ubuntu-24.04-arm"][..], 0),
+        (&["windows-2022"][..], 0),
+        (&["macos-14", "macos-latest-xlarge"][..], 0),
     ] {
         for status in ["queued", "in_progress", "waiting"] {
             let ci = answered(vec![job(1, status, labels)]);

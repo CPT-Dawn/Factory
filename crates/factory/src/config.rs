@@ -8,12 +8,13 @@
 //!
 //! - pools `agy-gemini` (with a 20% reserve; every Gemini model, Argon too, draws on agy's one
 //!   Gemini group), `codex` and `claude`, each with 2 slots;
-//! - hard: Codex high, Gemini 4 Neon high, Claude Opus high;
-//! - spec (reviews labelled `spec-*`): Gemini 4 Neon high, Codex high, Claude Opus high;
-//! - standard: Codex medium, Neon medium, Claude Sonnet high;
+//! - every tier walks agy's Gemini, then Codex, then local Claude, at the tier's effort
+//!   (spec #215, ADR 0007);
+//! - hard, and spec (reviews labelled `spec-*`): Gemini 4 Neon high, Codex high, Claude Opus high;
+//! - standard: Neon medium, Codex medium, Claude Sonnet medium;
 //! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, else
 //!   the first Gemini family it lists, at high, else medium, else low), Neon low, Codex low, Claude Sonnet
-//!   medium.
+//!   low.
 //!
 //! A review checks the models the config names for agy against `agy models` when it loads the
 //! config, and refuses one agy doesn't list before any review runs (#174). agy runs Gemini only
@@ -32,8 +33,11 @@
 //! a slot frees.
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
-//! and which repos' runner fleets, jobs and open `factory/*` pull requests the daemon watches
-//! for the status screen and the bar; its `[monitor]` table the context steward's thresholds.
+//! and which repos the daemon leaves out of the CI it watches for the status screen and the bar:
+//! it watches the runner fleets, jobs and open `factory/*` pull requests of every git checkout
+//! directly in `~/Kode` with a remote on a `CPT-Dawn` repo on github.com, looked for again (with
+//! this table) every minute and on each change to the leads, so a repo cloned meanwhile is
+//! watched without a restart; its `[monitor]` table the context steward's thresholds.
 //! Its `[codex]` table sets `hold_at_percent` (default 90), the share of Codex's 5-hour or weekly
 //! window from which reviews hold off Codex (with what the review will spend of it counted), and `timeout_seconds` (default 20, at most 20), how
 //! long its `app-server` may take to give the windows. Its `[agy]` table sets `hold_at_percent`
@@ -45,8 +49,9 @@
 //! ```toml
 //! [ci]
 //! poll = "30s"             # a duration: 90s, 9m, 2h
-//! repos = ["owner/name"]   # on github.com; read once at start, then every 60s while something needs watching
-//! expected = 7             # self-hosted runners the owner runs across those repos
+//! repos = ["owner/name"]   # on github.com, left unwatched; the rest are read once when found, then
+//!                          # every 60s while something needs watching
+//! expected = 7             # self-hosted runners the owner runs across the watched repos
 //! kvm_floor_mb = 9728      # host MB a kvm runner needs free to take a job (default 9728; 0 keeps
 //!                          # none): while a job asking for the `kvm` label waits or runs, a lead
 //!                          # may not count on it
@@ -410,10 +415,11 @@ pub struct CiWatch {
     pub expected: u32,
 }
 
-/// The `[ci]` repos to watch; none without the file.
+/// The repos to watch: those of `~/Kode`'s checkouts ([`crate::fleet::kode_repos`]) that `[ci]
+/// repos` doesn't name, in any case.
 pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
     let (path, file) = load_config(paths)?;
-    let mut repos: Vec<String> = Vec::new();
+    let mut excluded: Vec<String> = Vec::new();
     for repo in file.ci.repos {
         if !factory_core::fleet::is_repo(&repo) {
             return Err(Failure::precondition(format!(
@@ -421,10 +427,12 @@ pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
                 path.display()
             )));
         }
-        if !repos.contains(&repo) {
-            repos.push(repo);
-        }
+        excluded.push(repo);
     }
+    let repos = crate::fleet::kode_repos(&factory_adapters::git::Git, &paths.kode)
+        .into_iter()
+        .filter(|repo| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)))
+        .collect();
     Ok(CiWatch {
         repos,
         expected: file.ci.expected.unwrap_or(0),
@@ -1096,26 +1104,21 @@ const DEFAULT_SPEC: [&str; 3] = [
     "codex:gpt-6.2-sol:high",
     "claude:opus:high",
 ];
-/// A ticket's hard review leads with Codex (spec #67, story 23): 16 agy hard reviews used 16M
-/// tokens, against 3M for 8 Codex ones.
-const DEFAULT_HARD: [&str; 3] = [
-    "codex:gpt-6.2-sol:high",
-    "agy-gemini:gemini-4-neon-high:high",
-    "claude:opus:high",
-];
-/// Standard (owner, 2026-11-23): Codex medium leads, because Neon medium and Argon high missed
-/// known hard findings in replays that Codex caught.
+/// Every tier walks agy's Gemini, then Codex, then local Claude, each at the tier's effort
+/// (spec #215, ADR 0007): Gemini reviews first, and each vendor through its own harness.
+const DEFAULT_HARD: [&str; 3] = DEFAULT_SPEC;
+/// Standard: as hard, at medium.
 const DEFAULT_STANDARD: [&str; 3] = [
-    "codex:gpt-6.2-sol:medium",
     "agy-gemini:gemini-4-neon-medium:medium",
-    "claude:sonnet:high",
+    "codex:gpt-6.2-sol:medium",
+    "claude:sonnet:medium",
 ];
 /// Trivial leads with the light Gemini model agy lists ([`factory_core::agy::light`]), read
 /// from agy and put before these: `gemini-3.8-flash-high` left agy's list (#174).
 const DEFAULT_TRIVIAL: [&str; 3] = [
     "agy-gemini:gemini-4-neon-low:low",
     "codex:gpt-6.2-sol:low",
-    "claude:sonnet:medium",
+    "claude:sonnet:low",
 ];
 /// The pool the light model runs on.
 const LIGHT_POOL: &str = "agy-gemini";

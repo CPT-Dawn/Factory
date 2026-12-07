@@ -1,8 +1,9 @@
 //! The **room for a lead** (#166): what `factory status` and the bar report as free for one more
 //! lead. It is the host's `MemAvailable` less what is already promised elsewhere: the CI slice's
 //! headroom (cut to the CI booking, #176), the host floor the kvm runners need before they take a job while one waits or runs,
-//! and the stacks devlab has granted or queued that don't run yet (a running stack's memory is in
-//! `MemAvailable` already).
+//! the stacks devlab has granted or queued that don't run yet (a running stack's memory is in
+//! `MemAvailable` already), and the leads admitted in the last five minutes, at their learned
+//! needs (#225).
 
 use serde::{Deserialize, Serialize};
 
@@ -30,7 +31,14 @@ pub struct Room {
     /// The stacks to start: one per slot leased or reserved whose stack isn't seen running, and
     /// one per request queued for a slot.
     pub stacks: u32,
-    /// What a lead may use: the available memory less the three parts. Below 0 when they are
+    /// The learned needs of the leads admitted in the last five minutes, whose memory may not
+    /// be out of `MemAvailable` yet (ADR 0006): 0 when none was.
+    #[serde(default)]
+    pub leads_mb: i64,
+    /// The leads admitted in the last five minutes.
+    #[serde(default)]
+    pub leads: u32,
+    /// What a lead may use: the available memory less the other parts. Below 0 when they are
     /// promised more than there is.
     pub free_mb: i64,
 }
@@ -46,7 +54,21 @@ impl Room {
             kvm_jobs: 0,
             stacks_mb: stack_ram_mb.max(0).saturating_mul(i64::from(stacks)),
             stacks,
+            leads_mb: 0,
+            leads: 0,
             free_mb: 0,
+        }
+        .counted()
+    }
+
+    /// The room with `leads` leads admitted in the last five minutes still promised, at
+    /// `leads_mb` together ([`crate::admission::promised`]).
+    #[must_use]
+    pub fn with_leads(self, leads: u32, leads_mb: i64) -> Room {
+        Room {
+            leads_mb: leads_mb.max(0),
+            leads,
+            ..self
         }
         .counted()
     }
@@ -73,7 +95,8 @@ impl Room {
                 .available_mb
                 .saturating_sub(self.ci_headroom_mb)
                 .saturating_sub(self.kvm_floor_mb)
-                .saturating_sub(self.stacks_mb),
+                .saturating_sub(self.stacks_mb)
+                .saturating_sub(self.leads_mb),
             ..self
         }
     }

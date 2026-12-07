@@ -82,6 +82,15 @@ fn new_slots(w: &Waiter, leases: &[Lease], reserved: &[Reservation]) -> u32 {
 }
 
 impl Claims {
+    /// The slots granted alone: a request still queued has no stack promised yet, so admission
+    /// (#225) leaves it out of room.
+    pub(super) fn granted(self) -> Claims {
+        Claims {
+            queued: Vec::new(),
+            ..self
+        }
+    }
+
     /// The room for a lead with `memory` on the host: a stack to start for each slot held whose
     /// stack the sweep (`seen`: whether each slot's stack ran at its last look) hasn't seen
     /// running, and for each slot a queued request takes, where the worktree that holds or asks

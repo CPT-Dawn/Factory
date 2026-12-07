@@ -101,7 +101,7 @@ pub fn wait_exit(pid: i64, start: &str) -> bool {
 
 /// `MemAvailable` in MB; 0 when it can't be read.
 pub fn mem_available_mb() -> i64 {
-    let text = fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let text = fs::read_to_string(crate::paths::meminfo()).unwrap_or_default();
     text.lines()
         .find_map(|line| line.strip_prefix("MemAvailable:"))
         .and_then(|rest| rest.split_whitespace().next())

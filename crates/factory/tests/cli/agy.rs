@@ -454,7 +454,7 @@ fn agys_individual_quota_error_cools_it_down_until_its_reset_and_codex_reruns_th
 }
 
 #[test]
-fn any_other_agy_exit_3_is_a_failed_review() {
+fn any_other_agy_exit_3_is_a_failed_run_and_codex_takes_the_review() {
     let sandbox = sandboxed();
     let repo = sandbox.repo();
     let failed = agy_fails(
@@ -466,15 +466,22 @@ fn any_other_agy_exit_3_is_a_failed_review() {
 
     let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
 
-    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(out.stderr_lines().len(), 1, "{out:?}");
     assert!(
         out.stderr
-            .starts_with("factory: code-review: agy exited 3; see "),
+            .starts_with("factory: agy-gemini failed: agy exited 3; see "),
         "{out:?}"
     );
-    assert!(sandbox.calls("codex").is_empty(), "no fallback");
-    assert_eq!(event(&sandbox, 0)["outcome"], "error");
+    assert_eq!(sandbox.calls("codex").len(), 1, "the next harness reviews");
+    let event = event(&sandbox, 0);
+    assert_eq!(event["outcome"], "ok", "{event}");
+    assert_eq!(event["failed"], "agy-gemini", "{event}");
+    assert_eq!(
+        event["fallback_from"],
+        Value::Null,
+        "no quota ran out: {event}"
+    );
 }
 
 #[test]
@@ -934,6 +941,8 @@ fn agy_reviews_from_the_same_subdirectory_of_its_checkout() {
 fn agys_checkout_is_removed_after_a_print_timeout() {
     let sandbox = sandboxed();
     let repo = sandbox.repo();
+    // The one harness: its failure is the review's, with none after it to take the review.
+    configure(&sandbox, "[[review.backend]]\ncli = \"agy\"\n");
     let timed_out = agy_fails("print timeout after 1800s", "print_timeout");
     sandbox.fake("agy", &agy(&usage_left(), &agy_scribbles(&timed_out)));
     let before = status(&sandbox, &repo);
@@ -1319,6 +1328,8 @@ fn died(pid: &str) -> bool {
 fn what_agy_leaves_running_at_its_print_timeout_is_killed() {
     let sandbox = sandboxed();
     let repo = sandbox.repo();
+    // The one harness: its failure is the review's, with none after it to take the review.
+    configure(&sandbox, "[[review.backend]]\ncli = \"agy\"\n");
     let straggler = "sleep 300 </dev/null >/dev/null 2>&1 &\necho $! > \"$0.straggler\"\n";
     let timed_out = agy_fails("print timeout after 1800s", "print_timeout");
     sandbox.fake(
