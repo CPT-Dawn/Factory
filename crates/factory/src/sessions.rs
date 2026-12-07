@@ -51,7 +51,7 @@ pub fn lead_log(projects: &Path, cwd: Option<&str>, session: &AgentSession) -> O
 }
 
 /// The project directory Claude Code names after `cwd`.
-fn project(cwd: &str) -> String {
+pub fn project(cwd: &str) -> String {
     cwd.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()

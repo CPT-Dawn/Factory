@@ -1,0 +1,17 @@
+{
+  "file": "{projects}/-tmp-demo/sess0001-aaaa.jsonl",
+  "grep": "devlab",
+  "matches": {
+    "total": 1,
+    "items": [
+      {
+        "time": "10:01:31",
+        "agent": "b2y",
+        "tool": "Bash",
+        "command": "devlab release",
+        "result": "released b"
+      }
+    ],
+    "more": 0
+  }
+}

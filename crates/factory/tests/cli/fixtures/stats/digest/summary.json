@@ -1,0 +1,130 @@
+{
+  "file": "{projects}/-tmp-demo/sess0001-aaaa.jsonl",
+  "size": 8814,
+  "tokens": {
+    "requests": 3,
+    "input": 16,
+    "cacheRead": 900,
+    "cacheWrite": 90,
+    "output": 56
+  },
+  "prompts": {
+    "total": 2,
+    "items": [
+      "ship the widget",
+      "thanks, now wrap up"
+    ],
+    "more": 0
+  },
+  "tools": {
+    "total": 4,
+    "items": [
+      {
+        "name": "Bash",
+        "calls": 8
+      },
+      {
+        "name": "Poll",
+        "calls": 2
+      },
+      {
+        "name": "Agent",
+        "calls": 1
+      },
+      {
+        "name": "REPL",
+        "calls": 1
+      }
+    ],
+    "more": 0
+  },
+  "errors": {
+    "total": 1,
+    "items": [
+      "Exit code 1 boom: run 123 failed"
+    ],
+    "more": 0
+  },
+  "largest": [
+    {
+      "chars": 5000,
+      "images": 0,
+      "tool": "Bash",
+      "input": "{\"command\":\"gh run view 123 --log\"}"
+    },
+    {
+      "chars": 34,
+      "images": 0,
+      "tool": "Poll",
+      "input": "{}"
+    },
+    {
+      "chars": 32,
+      "images": 0,
+      "tool": "Bash",
+      "input": "{\"command\":\"gh run watch 123\"}"
+    },
+    {
+      "chars": 29,
+      "images": 0,
+      "tool": "Bash",
+      "input": "{\"command\":\"devlab run phone\"}"
+    },
+    {
+      "chars": 19,
+      "images": 0,
+      "tool": "Poll",
+      "input": "{}"
+    },
+    {
+      "chars": 15,
+      "images": 0,
+      "tool": "REPL",
+      "input": "{\"code\":\"const a = await $`devlab run phone`;\\nawait $`sleep 30`;\"}"
+    },
+    {
+      "chars": 9,
+      "images": 0,
+      "tool": "Bash",
+      "input": "{\"command\":\"gh pr checks 5\"}"
+    },
+    {
+      "chars": 8,
+      "images": 0,
+      "tool": "Bash",
+      "input": "{\"command\":\"devlab release\"}"
+    },
+    {
+      "chars": 4,
+      "images": 0,
+      "tool": "Bash",
+      "input": "{\"command\":\"factory wait ci 5 > /tmp/w\"}"
+    },
+    {
+      "chars": 0,
+      "images": 0,
+      "tool": "Bash",
+      "input": "{\"command\":\"sleep 30\"}"
+    }
+  ],
+  "subagents": {
+    "total": 2,
+    "items": [
+      {
+        "id": "a1x",
+        "description": "Audit tickets vs PRD",
+        "tokens": 122,
+        "toolCalls": 4,
+        "errors": 1
+      },
+      {
+        "id": "b2y",
+        "description": "Say hi.",
+        "tokens": 3,
+        "toolCalls": 2,
+        "errors": 0
+      }
+    ],
+    "more": 0
+  }
+}

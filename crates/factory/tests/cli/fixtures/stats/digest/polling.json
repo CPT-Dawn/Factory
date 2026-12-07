@@ -1,0 +1,45 @@
+{
+  "file": "{projects}/-tmp-demo/sess0001-aaaa.jsonl",
+  "agents": {
+    "total": 3,
+    "items": [
+      {
+        "agent": "main",
+        "sleep": 1,
+        "ghRun": 1,
+        "ghChecks": 1,
+        "factoryWait": 1,
+        "pollEmpty": 1,
+        "total": 5
+      },
+      {
+        "agent": "a1x",
+        "sleep": 2,
+        "ghRun": 1,
+        "ghChecks": 0,
+        "factoryWait": 0,
+        "pollEmpty": 1,
+        "total": 4
+      },
+      {
+        "agent": "b2y",
+        "sleep": 0,
+        "ghRun": 0,
+        "ghChecks": 0,
+        "factoryWait": 0,
+        "pollEmpty": 0,
+        "total": 0
+      }
+    ],
+    "more": 0
+  },
+  "total": {
+    "agent": "total",
+    "sleep": 3,
+    "ghRun": 2,
+    "ghChecks": 1,
+    "factoryWait": 1,
+    "pollEmpty": 2,
+    "total": 9
+  }
+}

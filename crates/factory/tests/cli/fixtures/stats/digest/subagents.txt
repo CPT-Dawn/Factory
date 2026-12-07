@@ -1,0 +1,3 @@
+## Subagents (2)
+a1x                       122 tokens      4 calls    1 errors  Audit tickets vs PRD
+b2y                         3 tokens      2 calls    0 errors  Say hi.

@@ -1,0 +1,5 @@
+agent               sleep  gh run  gh pr checks  factory wait  empty Poll  total
+main                    1       1             1             1           1      5
+a1x                     2       1             0             0           1      4
+b2y                     0       0             0             0           0      0
+total                   3       2             1             1           2      9

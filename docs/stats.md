@@ -73,3 +73,31 @@ the window's sessions with their tokens, alone and with their subagents', calls,
 interrupts and skills. Each writes the bun tool's lines to `<state>/stats/errors_…` or
 `sessions_…` and names the file. The report's hint, "drill in with `factory-stats errors`", keeps
 the bun tool's words, so its scorecards read the same.
+
+## Session digests
+
+`factory stats digest` boils one Claude Code session log and its subagents' logs down for a
+retro, as the bun tool's `factory-stats digest` did, byte for byte on its fixtures (#255). It
+reads the logs, not the store. The session is a log's path, a session id or id prefix (the newest
+match under `~/.claude/projects`), or by default the newest session of the working directory.
+The digest goes to `<state>/stats/digest_<session>_<mode>.txt` and the line names it:
+
+```
+stats digest 7f3c…: 412 requests, 388 tool calls, 6 errors, 3 subagents → ~/.local/state/factory/stats/digest_7f3c…_summary.txt
+```
+
+One mode at a time:
+
+- none: tokens per API request, user prompts, tool calls by tool, errors, the largest tool
+  results and a line per subagent; `--subagents` is that last section alone.
+- `--grep <RE>`: the Bash and REPL calls whose command matches a JavaScript regular expression
+  (no lookaround or back-references), one line each with its result; a REPL script's result is
+  read from the repl-eval event that delivered it, and a command it ran points at it (`(in #N)`).
+- `--polling`: per agent, the waits that poll: sleeps of 5 s or more or in a loop, `gh run
+  view|watch`, `gh pr checks`, `factory wait` and Polls that came back empty.
+- `--from` and `--to` (`HH:MM[:SS]`, UTC as in the log): the transcript in that time, a line per
+  block; `--agent <id>` reads a subagent's log instead (`main`, an id or a prefix), alone its
+  whole transcript, and narrows `--grep` and `--polling` to it.
+
+Each section stops at 40 lines and says how many more there were. `--json` prints the bun tool's
+JSON.

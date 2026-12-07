@@ -1,0 +1,45 @@
+{
+  "file": "{projects}/-tmp-demo/sess0001-aaaa.jsonl",
+  "grep": "devlab (run|release)",
+  "matches": {
+    "total": 5,
+    "items": [
+      {
+        "time": "10:00:01",
+        "agent": "main",
+        "tool": "REPL",
+        "command": "const a = await $`devlab run phone`;",
+        "result": "(dispatched #1)"
+      },
+      {
+        "time": "10:00:02",
+        "agent": "main",
+        "tool": "Bash",
+        "command": "devlab run phone",
+        "result": "ok devlab leased phone-a"
+      },
+      {
+        "time": "10:01:01",
+        "agent": "a1x",
+        "tool": "Bash",
+        "command": "devlab run phone-b --seed 1",
+        "result": "leased phone-b"
+      },
+      {
+        "time": "10:01:31",
+        "agent": "b2y",
+        "tool": "Bash",
+        "command": "devlab release",
+        "result": "released b"
+      },
+      {
+        "time": "10:02:00",
+        "agent": "main",
+        "tool": "Bash",
+        "command": "devlab release",
+        "result": "released"
+      }
+    ],
+    "more": 0
+  }
+}

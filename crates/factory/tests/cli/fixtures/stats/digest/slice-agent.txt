@@ -1,0 +1,7 @@
+10:01:00  user       text: Audit the tickets against the PRD. Second line.
+10:01:01  assistant  tool_use Bash: {"command":"devlab run phone-b --seed 1"}
+10:01:01  assistant  tool_use Bash: {"command":"until gh run view 9; do sleep 10; done"}
+10:01:01  assistant  tool_use Poll: {}
+10:01:02  user       tool_result(Bash): leased phone-b
+10:01:02  user       tool_result(Bash, error): run 9 complete
+10:01:02  user       tool_result(Poll): (no pending events)
