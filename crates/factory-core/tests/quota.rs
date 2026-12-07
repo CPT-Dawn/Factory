@@ -744,17 +744,47 @@ fn agys_one_quota_is_its_gemini_models_group_else_its_first_gemini_group() {
 }
 
 #[test]
-fn a_group_with_no_name_or_no_buckets_list_makes_the_answer_unreadable() {
+fn the_one_quota_group_with_no_buckets_list_makes_the_answer_unreadable() {
+    assert_eq!(
+        quota::agy_groups(r#"{"command":{"data":{"groups":[{"name":"Gemini G"}]}}}"#),
+        Err("its Gemini G quota group has no buckets".to_owned())
+    );
+    // A group with no name is no Gemini group: there is none to read.
     for usage in [
         r#"{"command":{"data":{"groups":[{"buckets":[]}]}}}"#,
-        r#"{"command":{"data":{"groups":[{"name":"Gemini G"}]}}}"#,
         r#"{"command":{"data":{"groups":["G"]}}}"#,
     ] {
         assert_eq!(
             quota::agy_groups(usage),
-            Err("a quota group of its answer has no name or buckets".to_owned()),
+            Err("its answer lists no Gemini quota group".to_owned()),
             "{usage}"
         );
+    }
+}
+
+#[test]
+fn a_group_other_than_the_one_quota_is_passed_over_whatever_its_shape() {
+    let gemini = r#"{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2099-01-01T00:00:00Z"}]}"#;
+    for other in [
+        r#"{"name":"Gemini 4 Argon"}"#,
+        r#"{"name":"Gemini 4 Argon","buckets":"none"}"#,
+        r#"{"buckets":[]}"#,
+        r#""G""#,
+        r#"{"name":"Claude and GPT models"}"#,
+    ] {
+        for usage in [
+            format!(r#"{{"command":{{"data":{{"groups":[{other},{gemini}]}}}}}}"#),
+            format!(r#"{{"command":{{"data":{{"groups":[{gemini},{other}]}}}}}}"#),
+        ] {
+            let shown = quota::agy_groups(&usage).map(|groups| {
+                groups
+                    .into_iter()
+                    .map(|group| group.name)
+                    .collect::<Vec<_>>()
+            });
+            assert_eq!(shown, Ok(vec!["Gemini Models".to_owned()]), "{usage}");
+            assert_eq!(quota::agy_group(&usage), "Gemini Models", "{usage}");
+        }
     }
 }
 

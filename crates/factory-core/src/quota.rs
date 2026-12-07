@@ -278,9 +278,10 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
 }
 
 /// agy's one quota, its Gemini group, with its 5-hour and weekly windows as the answer reads
-/// them, or why the answer can't be read at all. agy runs Gemini only (ADR 0007): its other
-/// groups, such as `Claude and GPT models`, are passed over, and an answer with no Gemini group
-/// can't be read. Of several Gemini groups, the one shown is `Gemini Models`, else the first.
+/// them, or why the answer can't be read at all. agy runs Gemini only (ADR 0007): the group
+/// shown is [`agy_group`]'s, `Gemini Models` else the first Gemini group, and every other
+/// group, `Claude and GPT models` or a Gemini group listed apart, is passed over whatever its
+/// shape. An answer with no Gemini group can't be read.
 ///
 /// A bucket that agy reports with the Unix epoch as its reset has no clock running: it is an
 /// unused window when its remaining fraction is 1, and unknown otherwise. It is never read as
@@ -293,26 +294,14 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
         .pointer("/command/data/groups")
         .and_then(Value::as_array)
         .ok_or_else(|| "its answer lists no quota groups".to_owned())?;
-    let mut gemini = Vec::new();
-    for group in listed {
-        let named = group.get("name").and_then(Value::as_str);
-        // Another vendor's group is passed over whatever its shape: it is not the factory's.
-        if named.is_some_and(|name| !crate::agy::gemini(name)) {
-            continue;
-        }
-        let (Some(name), Some(buckets)) = (named, group.get("buckets").and_then(Value::as_array))
-        else {
-            return Err("a quota group of its answer has no name or buckets".to_owned());
-        };
-        gemini.push((name, buckets));
-    }
-    // agy has one quota (ADR 0007), the one routing holds on: a group it lists apart, as its
-    // older answer listed Argon's, is not shown.
-    let shown = the_one(gemini.iter().map(|(name, _)| *name));
-    let Some(&(name, buckets)) =
-        shown.and_then(|shown| gemini.iter().find(|(name, _)| *name == shown))
-    else {
+    // agy has one quota (ADR 0007), the one routing holds on. Every other group, another
+    // vendor's or a Gemini group listed apart (as its older answer listed Argon's), is passed
+    // over whatever its shape.
+    let Some((name, group)) = gemini_quota_group(listed) else {
         return Err("its answer lists no Gemini quota group".to_owned());
+    };
+    let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
+        return Err(format!("its {name} quota group has no buckets"));
     };
     // Both windows, so a bucket the answer leaves out is an unknown window on the screen and
     // not a window that is not there.
@@ -348,8 +337,8 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
 
 /// agy's usage `answer` with only its Gemini groups: the other groups of its `groups`, and the
 /// lines of its `response` text that name another group, are left out, so nothing that reads
-/// or keeps it sees another vendor's quota (ADR 0007). A group with no name is kept, for
-/// [`agy_groups`] to refuse. An answer that is not JSON is given back as it is.
+/// or keeps it sees another vendor's quota (ADR 0007). A group with no name is kept: it is no
+/// Gemini group, so nothing reads it. An answer that is not JSON is given back as it is.
 pub fn agy_gemini_only(answer: &str) -> String {
     let Ok(mut usage) = serde_json::from_str::<Value>(answer) else {
         return answer.to_owned();
@@ -487,27 +476,27 @@ pub const AGY_GEMINI_GROUP: &str = "Gemini Models";
 /// one quota. An answer that lists no Gemini group names `Gemini Models`, of which it then
 /// shows no quota.
 pub fn agy_group(usage: &str) -> String {
-    let groups: Vec<Value> = serde_json::from_str::<Value>(usage)
-        .ok()
-        .and_then(|usage| usage.pointer("/command/data/groups")?.as_array().cloned())
-        .unwrap_or_default();
-    the_one(
-        groups
-            .iter()
-            .filter_map(|group| group.get("name")?.as_str())
-            .filter(|name| crate::agy::gemini(name)),
-    )
-    .unwrap_or(AGY_GEMINI_GROUP)
-    .to_owned()
+    let usage = serde_json::from_str::<Value>(usage).unwrap_or_default();
+    usage
+        .pointer("/command/data/groups")
+        .and_then(Value::as_array)
+        .and_then(|listed| gemini_quota_group(listed))
+        .map_or(AGY_GEMINI_GROUP, |(name, _)| name)
+        .to_owned()
 }
 
-/// Of the Gemini groups an answer lists, by name in its order, agy's one quota: `Gemini
-/// Models`, else the first.
-fn the_one<'a>(mut names: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
-    names
+/// Of the groups an agy answer `listed`, its one quota with its name: the group named
+/// `Gemini Models`, else the first Gemini group by name. Groups with no name are no Gemini
+/// group.
+fn gemini_quota_group(listed: &[Value]) -> Option<(&str, &Value)> {
+    let mut gemini = listed.iter().filter_map(|group| {
+        let name = group.get("name")?.as_str()?;
+        crate::agy::gemini(name).then_some((name, group))
+    });
+    gemini
         .clone()
-        .find(|name| *name == AGY_GEMINI_GROUP)
-        .or_else(|| names.next())
+        .find(|(name, _)| *name == AGY_GEMINI_GROUP)
+        .or_else(|| gemini.next())
 }
 
 /// The model a review draws on when the factory's config names none: the one chosen with
