@@ -200,7 +200,7 @@ fn only_factory_branches_and_owner_name_repos_count() {
 }
 
 #[test]
-fn each_watched_repo_is_one_row_main_green_red_or_unknown() {
+fn each_watched_repo_with_ci_on_main_is_one_row_green_red_or_unknown() {
     let repos = vec![
         RepoCi {
             repo: "acme/web".to_owned(),
@@ -227,9 +227,8 @@ fn each_watched_repo_is_one_row_main_green_red_or_unknown() {
             {"kind": "text", "label": "acme/web", "text": "green", "tone": "ok"},
             {"kind": "text", "label": "acme/shop", "text": "red", "tone": "critical"},
             {"kind": "text", "label": "acme/api", "text": "unknown", "tone": "busy"},
-            {"kind": "text", "label": "acme/docs", "text": "unknown", "tone": "muted"},
         ]),
-        "{feed}"
+        "acme/docs answered with no CI on main, and is fine: {feed}"
     );
     let chip = find(&feed, "glance", "ci");
     assert_eq!(

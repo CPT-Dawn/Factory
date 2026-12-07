@@ -217,7 +217,7 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
         "{first}"
     );
     let (_, card) = bar_ci(&sandbox);
-    assert_eq!(card["rows"][0]["label"], "CPT-Dawn/shop", "{card}");
+    assert_eq!(card["rows"], json!([]), "a main not read is no row: {card}");
     let at_start = github.watcher_reads(&sandbox);
     assert!(!at_start.is_empty());
     assert!(
@@ -838,11 +838,7 @@ fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
     assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
     assert_eq!(shop["jobs"][0]["id"], 70, "{shop}");
     let (_, card) = bar_ci(&sandbox);
-    assert_eq!(
-        shop_row(&card)["text"],
-        "unknown",
-        "no main is no colour: {card}"
-    );
+    assert_eq!(shop_row(&card), Value::Null, "no main is no row: {card}");
     assert!(card["stale_since"].is_null(), "{card}");
 }
 
@@ -1104,6 +1100,58 @@ fn a_lead_on_another_repo_or_off_the_factory_branches_wakes_no_read_past_the_one
         assert!(status(&sandbox)["ci"]["next"].is_null());
     }
     assert_eq!(github.watcher_reads(&sandbox), at_start);
+}
+
+#[test]
+fn a_repo_that_answered_with_no_main_read_shows_no_ci_row_and_no_unknown_chip() {
+    let sandbox = watching(2);
+    let _github = FakeGitHub::install(&sandbox);
+
+    // The read at start of an idle factory answers, and leaves main be.
+    assert!(idle(&sandbox)["repos"][0]["main"].is_null());
+
+    let (chip, card) = bar_ci(&sandbox);
+    assert_eq!(shop_row(&card), Value::Null, "fine is no row: {card}");
+    assert_eq!(chip, Value::Null, "no repo with CI is no chip: {chip}");
+    let line = sandbox.factory(&["status"]);
+    assert!(
+        line.stdout
+            .lines()
+            .filter(|row| row.starts_with("ci:"))
+            .all(|row| !row.contains("unknown")),
+        "{line:?}"
+    );
+}
+
+#[test]
+fn a_main_with_no_check_or_workflow_run_is_no_main_on_status_and_no_row_on_the_cockpit() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    // A repo with no CI: main's head has no check runs, and no workflow runs.
+    github.main_checks(&[]);
+
+    let before = idle(&sandbox)["repos"][0]["seen"].clone();
+    move_clock(&sandbox, 60);
+    sandbox.factory(&["wait", "ci", "main", "--timeout", "1s"]);
+    let shop = shop_when(&sandbox, |shop| shop["seen"] != before);
+    assert!(
+        github
+            .watcher_reads(&sandbox)
+            .iter()
+            .any(|path| path.contains("/branches/main")),
+        "the wait woke a read of main"
+    );
+
+    assert_eq!(
+        shop["main"],
+        Value::Null,
+        "no CI on main is no main: {shop}"
+    );
+    let line = sandbox.factory(&["status"]);
+    assert!(!line.stdout.contains("main pending"), "{line:?}");
+    let (chip, card) = bar_ci(&sandbox);
+    assert_eq!(shop_row(&card), Value::Null, "{card}");
+    assert_eq!(chip, Value::Null, "{chip}");
 }
 
 #[test]

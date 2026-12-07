@@ -710,6 +710,8 @@ fn lab_part(lab: &lab::Lab) -> Part {
 }
 
 /// Main green or red for each watched repo; unknown while its read fails or its head is checked.
+/// A repo that answered with no CI run on main is fine, and shows nothing: no row, and no say in
+/// the chip, which no repo has once none has CI.
 fn ci(snapshot: &Snapshot) -> Part {
     let ci = &snapshot.ci;
     if ci.error.is_some() {
@@ -724,21 +726,21 @@ fn ci(snapshot: &Snapshot) -> Part {
         (None, Some(_)) => ("unknown", Tone::Busy),
         _ => ("unknown", Tone::Muted),
     };
-    let rows: Vec<Row> = ci
-        .repos
+    let repos: Vec<&RepoCi> = ci.repos.iter().filter(|repo| !repo.without_ci()).collect();
+    let rows: Vec<Row> = repos
         .iter()
         .map(|repo| {
             let (word, tone) = state(repo);
             text(&repo.repo, word, tone)
         })
         .collect();
-    let red = ci.repos.iter().filter(|r| state(r).0 == "red").count();
-    let green = ci.repos.iter().filter(|r| state(r).0 == "green").count();
-    let chip = if ci.repos.is_empty() {
+    let red = repos.iter().filter(|r| state(r).0 == "red").count();
+    let green = repos.iter().filter(|r| state(r).0 == "green").count();
+    let chip = if repos.is_empty() {
         None
     } else if red > 0 {
         Some((format!("{red} red"), Tone::Critical))
-    } else if green == ci.repos.len() {
+    } else if green == repos.len() {
         Some(("all green".to_owned(), Tone::Ok))
     } else {
         Some(("unknown".to_owned(), Tone::Muted))

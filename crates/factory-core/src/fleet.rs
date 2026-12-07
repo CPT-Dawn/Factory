@@ -124,7 +124,8 @@ pub struct RepoCi {
     /// The latest completed jobs, newest first, with the times the database keeps.
     #[serde(default)]
     pub finished: Vec<Job>,
-    /// Where [`MAIN`]'s latest head stands; none before it was ever read.
+    /// Where [`MAIN`]'s latest head stands; none before it was ever read, and none while no
+    /// check or workflow ran on that head (a repo with no CI).
     #[serde(default)]
     pub main: Option<Main>,
 }
@@ -380,6 +381,11 @@ pub fn is_repo(repo: &str) -> bool {
 impl RepoCi {
     /// An open factory pull request, a job not yet completed or an unfinished workflow run on
     /// main's head, as its last answer showed.
+    /// Whether it answered with no CI run on [`MAIN`]: nothing of its CI to show.
+    pub fn without_ci(&self) -> bool {
+        self.seen.is_some() && self.error.is_none() && self.main.is_none()
+    }
+
     pub fn needs_watching(&self) -> bool {
         !self.pulls.is_empty()
             || self.jobs.iter().any(|job| !job.completed())

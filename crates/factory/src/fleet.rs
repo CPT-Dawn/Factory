@@ -332,17 +332,19 @@ impl<A: Actions> Fleet<A> {
     }
 }
 
-/// The state of commit `head`'s checks, and the workflow runs on it. The workflow runs are read
-/// first: a run seen completed has made all its check runs, so the checks read after it hold
-/// them.
+/// The state of commit `head`'s checks, the workflow runs on it, and whether any check or
+/// workflow ran on it at all. The workflow runs are read first: a run seen completed has made
+/// all its check runs, so the checks read after it hold them.
 fn head_state<A: Actions>(
     actions: &A,
     repo: &str,
     head: &str,
-) -> Result<(PullState, Vec<WorkflowRun>), GhError> {
+) -> Result<(PullState, Vec<WorkflowRun>, bool), GhError> {
     let workflows = actions.head_runs(repo, head)?;
-    let state = PullState::of_head(&actions.checks(repo, head)?, &workflows);
-    Ok((state, workflows))
+    let checks = actions.checks(repo, head)?;
+    let state = PullState::of_head(&checks, &workflows);
+    let ran = !checks.is_empty() || !workflows.is_empty();
+    Ok((state, workflows, ran))
 }
 
 /// One read of `before`'s repo: its runners, the jobs of its active runs, of the latest runs
@@ -377,7 +379,7 @@ fn read<A: Actions>(
         if !is_factory_branch(&open.branch) {
             continue;
         }
-        let (state, _) = head_state(actions, repo, &open.head)?;
+        let (state, _, _) = head_state(actions, repo, &open.head)?;
         pulls.push(Pull {
             number: open.number,
             branch: open.branch,
@@ -393,12 +395,13 @@ fn read<A: Actions>(
         .collect();
     jobs.sort_by_key(|job| job.id);
     let main = if watched || !pulls.is_empty() || !jobs.is_empty() {
-        // A repo without main shows no main, and keeps the rest of its read.
+        // A repo without main, or with no CI run on its head, shows no main, and keeps the rest
+        // of its read.
         match actions.branch_head(repo, MAIN)? {
             Some(sha) => {
-                let (state, workflows) = head_state(actions, repo, &sha)?;
+                let (state, workflows, ran) = head_state(actions, repo, &sha)?;
                 let unfinished = workflows.iter().any(WorkflowRun::active);
-                Some(Main {
+                ran.then_some(Main {
                     sha,
                     state,
                     unfinished,

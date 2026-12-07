@@ -2,6 +2,7 @@
 //! cheaply. The binary's tests check whole feeds against the pinned schema.
 
 use factory_core::cockpit::{self, Feed, Row, Snapshot, Tone, age};
+use factory_core::fleet::{Ci, Main, PullState, RepoCi};
 use factory_core::lab::room::Room;
 use factory_core::status::{Lead, Leads};
 
@@ -162,4 +163,75 @@ fn the_daemon_down_feed_has_every_section_and_only_the_systems_chip() {
         ]
     );
     assert_eq!(cockpit::line(&feed), "systems daemon down");
+}
+
+/// A watched repo as the watcher last read it: answered, failing with `error`, and with `main`.
+fn repo(name: &str, error: Option<&str>, main: Option<PullState>) -> RepoCi {
+    RepoCi {
+        repo: name.to_owned(),
+        seen: Some(1_799_999_990_000),
+        error: error.map(str::to_owned),
+        main: main.map(|state| Main {
+            sha: "42fdcd84aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d".to_owned(),
+            state,
+            unfinished: false,
+        }),
+        ..RepoCi::default()
+    }
+}
+
+fn chip(feed: &Feed, id: &str) -> Option<(String, Tone)> {
+    feed.glance
+        .iter()
+        .find(|chip| chip.id == id)
+        .map(|chip| (chip.text.clone(), chip.tone))
+}
+
+#[test]
+fn a_repo_that_answered_with_no_ci_on_main_gets_no_row_and_leaves_the_chip_green() {
+    let mut snapshot = snapshot();
+    snapshot.ci = Ci {
+        repos: vec![
+            repo("CPT-Dawn/shop", None, Some(PullState::Passing)),
+            repo("CPT-Dawn/notes", None, None),
+        ],
+        ..Ci::default()
+    };
+    snapshot.lab.docker = Some(true);
+    snapshot.lab.adb = Some(true);
+
+    let feed = cockpit::feed(&snapshot);
+
+    assert_eq!(texts(&feed, "ci"), pairs(&[("CPT-Dawn/shop", "green")]));
+    assert_eq!(chip(&feed, "ci"), Some(("all green".to_owned(), Tone::Ok)));
+    assert_eq!(texts(&feed, "systems"), pairs(&[]));
+    assert_eq!(
+        chip(&feed, "systems"),
+        Some(("all up".to_owned(), Tone::Ok))
+    );
+}
+
+#[test]
+fn a_repo_whose_read_failed_still_shows_unknown_and_none_with_ci_is_no_chip() {
+    let mut snapshot = snapshot();
+    snapshot.ci = Ci {
+        repos: vec![
+            repo("CPT-Dawn/shop", Some("HTTP 403"), None),
+            repo("CPT-Dawn/notes", None, None),
+        ],
+        ..Ci::default()
+    };
+    let feed = cockpit::feed(&snapshot);
+    assert_eq!(texts(&feed, "ci"), pairs(&[("CPT-Dawn/shop", "unknown")]));
+    assert_eq!(chip(&feed, "ci"), Some(("unknown".to_owned(), Tone::Muted)));
+
+    snapshot.ci.repos.remove(0);
+    let feed = cockpit::feed(&snapshot);
+    assert_eq!(texts(&feed, "ci"), pairs(&[]));
+    assert_eq!(chip(&feed, "ci"), None);
+    assert!(
+        !cockpit::line(&feed).contains("ci "),
+        "{}",
+        cockpit::line(&feed)
+    );
 }
