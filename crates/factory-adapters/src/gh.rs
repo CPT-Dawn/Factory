@@ -605,7 +605,7 @@ impl PullRequests for Gh {
 
 /// The status, ETag and body of what `gh api -i` printed: a status line, headers, a blank
 /// line, then the body. None when it printed no response.
-fn http_response(text: &str) -> Option<(u16, Option<String>, &str)> {
+pub(crate) fn http_response(text: &str) -> Option<(u16, Option<String>, &str)> {
     let (head, body) = text
         .split_once("\r\n\r\n")
         .or_else(|| text.split_once("\n\n"))
@@ -676,7 +676,7 @@ fn entries(page: &Value, list: &str) -> Vec<Value> {
 }
 
 /// gh's first line on stderr.
-fn failed(stderr: &[u8]) -> GhError {
+pub(crate) fn failed(stderr: &[u8]) -> GhError {
     GhError(
         String::from_utf8_lossy(stderr)
             .lines()

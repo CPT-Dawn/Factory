@@ -150,6 +150,16 @@ impl Paths {
         self.state.join("events.jsonl")
     }
 
+    /// The metrics store factory-stats made, which a stats pass writes.
+    pub fn metrics(&self) -> PathBuf {
+        self.state.join("metrics.db")
+    }
+
+    /// Where review.sh and `factory review` keep each review's files, one dir per repo.
+    pub fn reviews(&self) -> PathBuf {
+        self.state.join("reviews")
+    }
+
     /// The lab's lease store, which the daemon alone writes.
     pub fn lab_db(&self) -> PathBuf {
         self.state.join("lab.db")

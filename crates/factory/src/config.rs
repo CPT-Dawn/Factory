@@ -134,6 +134,17 @@
 //! settle_every = "10m"                          # how often the daemon asks origin again after
 //!                                               # a branch a lead-end left pending; default: 10m
 //! ```
+//!
+//! Its `[stats]` table says where a stats pass (`factory stats collect`, and the daemon's own
+//! hourly pass) reads commits, CI and the harness versions:
+//!
+//! ```toml
+//! [stats]
+//! repos = ["~/Kode/App"]        # default: every git repo directly under kode_dir
+//! kode_dir = "~/Kode"           # default: ~/Kode
+//! git_days = 120                # how far back commits are read; default: 120
+//! dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; default: ~/Kode/DotFiles
+//! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -250,6 +261,46 @@ struct ConfigFile {
     codex: CodexSection,
     #[serde(default)]
     agy: AgySection,
+    #[serde(default)]
+    stats: StatsSection,
+}
+
+/// `[stats]`: where a stats pass looks, factory-stats' `config.json` moved into the factory's.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct StatsSection {
+    #[serde(default)]
+    repos: Vec<String>,
+    kode_dir: Option<String>,
+    git_days: Option<u32>,
+    dotfiles: Option<String>,
+}
+
+/// Where a stats pass reads repos and the harness versions from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatsSources {
+    /// `[stats] repos`: the repos whose commits and CI a pass reads; none to read every git
+    /// repo directly under `kode_dir`.
+    pub repos: Vec<PathBuf>,
+    /// `[stats] kode_dir`, `~/Kode` by default.
+    pub kode_dir: PathBuf,
+    /// `[stats] git_days`: how far back a pass reads commits, 120 days by default.
+    pub git_days: u32,
+    /// `[stats] dotfiles`: the DotFiles checkout whose harness commits version each session,
+    /// `~/Kode/DotFiles` by default.
+    pub dotfiles: PathBuf,
+}
+
+/// The `[stats]` section, its defaults filled in.
+pub fn stats_sources(paths: &Paths) -> Result<StatsSources, Failure> {
+    let (_, file) = load_config(paths)?;
+    let stats = file.stats;
+    Ok(StatsSources {
+        repos: stats.repos.iter().map(|r| expand_home(r)).collect(),
+        kode_dir: expand_home(stats.kode_dir.as_deref().unwrap_or("~/Kode")),
+        git_days: stats.git_days.unwrap_or(120),
+        dotfiles: expand_home(stats.dotfiles.as_deref().unwrap_or("~/Kode/DotFiles")),
+    })
 }
 
 #[derive(Deserialize, Default)]

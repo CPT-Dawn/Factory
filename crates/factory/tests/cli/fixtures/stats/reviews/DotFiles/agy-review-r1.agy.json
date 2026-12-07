@@ -1,0 +1,14 @@
+{
+  "conversation_id": "9b0086e6-0ec5-47b7-b70c-7206e5a1f340",
+  "status": "SUCCESS",
+  "response": "Running Standards and Spec reviews in parallel.\nWaiting for the Spec review to complete.\n…(trimmed for the fixture)\nVERDICT: clean",
+  "duration_seconds": 417.524331305,
+  "num_turns": 1,
+  "usage": {
+    "input_tokens": 36134,
+    "output_tokens": 12225,
+    "thinking_tokens": 5026,
+    "cache_read_tokens": 174733,
+    "total_tokens": 48359
+  }
+}

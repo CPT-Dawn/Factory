@@ -1,0 +1,11 @@
+{"type":"assistant","timestamp":"2026-11-20T10:00:01.000Z","requestId":"x1","message":{"content":[{"type":"tool_use","id":"x1","name":"Bash","input":{"command":"bash review.sh abc t3-r1"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:02.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"x1","content":"code-review: agy reviews\nreviewer: agy\nreport: /h/.local/state/factory/reviews/App/t3-r1.md\nVERDICT: findings"}]}}
+{"type":"assistant","timestamp":"2026-11-20T10:00:01.000Z","requestId":"x2","message":{"content":[{"type":"tool_use","id":"x2","name":"Bash","input":{"command":"bash review.sh abc t3-r1"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:02.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"x2","content":"<event kind=\"repl-eval\"><result>{ out: 'reviewer: codex\\nreport: /h/.local/state/factory/reviews/App/t3-r2.md\\n' }</result></event>"}]}}
+{"type":"assistant","timestamp":"2026-11-20T10:00:01.000Z","requestId":"x3","message":{"content":[{"type":"tool_use","id":"x3","name":"Bash","input":{"command":"bash review.sh abc t3-r1"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:02.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"x3","content":"/h/.local/state/factory/reviews/App/t4-r1.md (reviewer: claude)\n# Review of #4"}]}}
+{"type":"assistant","timestamp":"2026-11-20T10:00:01.000Z","requestId":"x4","message":{"content":[{"type":"tool_use","id":"x4","name":"Bash","input":{"command":"bash review.sh abc t3-r1"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:02.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"x4","content":"<event kind=\"repl-eval\"><result>10\nreview t290-r1: findings (2 blocking, 1 advisory, 0 question) → /h/.local/state/factory/reviews/App/t290-r1.md</result></event>"}]}}
+{"type":"assistant","timestamp":"2026-11-20T10:00:01.000Z","requestId":"x5","message":{"content":[{"type":"tool_use","id":"x5","name":"Bash","input":{"command":"bash review.sh abc t3-r1"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:02.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"x5","content":"review s7w2-t143-r2: clean (0 blocking; 2 fixed) → /h/.local/state/factory/reviews/App/s7w2-t143-r2.md"}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:03.000Z","message":{"content":"reviews: r1 findings /h/.local/state/factory/reviews/App/t9-r1.md"}}

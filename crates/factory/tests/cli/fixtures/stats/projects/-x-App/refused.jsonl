@@ -1,0 +1,9 @@
+{"type":"assistant","cwd":"/home/u/.herdr/worktrees/App/t1","timestamp":"2026-11-20T10:00:30.000Z","requestId":"n30","message":{"content":[{"type":"tool_use","id":"repl_30","name":"Bash","input":{"command":"rg 'a$' x"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:30.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"repl_30","is_error":true,"content":"Permission denied for Bash: A $ inside a quoted grep or rg pattern (1)"}]}}
+{"type":"assistant","timestamp":"2026-11-20T10:00:30.000Z","requestId":"n30","message":{"content":[{"type":"tool_use","id":"repl_30b","name":"Bash","input":{"command":"rg 'b$' x"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:30.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"repl_30b","is_error":true,"content":"Permission denied for Bash: A $ inside a quoted grep or rg pattern (2)"}]}}
+{"type":"assistant","timestamp":"2026-11-20T10:00:30.000Z","requestId":"n30","message":{"content":[{"type":"tool_use","id":"repl_30c","name":"Bash","input":{"command":"rg 'c$' x"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:30.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"repl_30c","is_error":true,"content":"Permission denied for Bash: A $ inside a quoted grep or rg pattern (3)"}]}}
+{"type":"assistant","timestamp":"2026-11-20T10:00:35.000Z","requestId":"r35","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"again"}]}}
+{"type":"assistant","timestamp":"2026-11-20T10:00:40.000Z","requestId":"n40","message":{"content":[{"type":"tool_use","id":"repl_40","name":"Bash","input":{"command":"rg 'd$' x"}}]}}
+{"type":"user","timestamp":"2026-11-20T10:00:40.000Z","message":{"content":[{"type":"tool_result","tool_use_id":"repl_40","is_error":true,"content":"Permission denied for Bash: A $ inside a quoted grep or rg pattern (4)"}]}}
