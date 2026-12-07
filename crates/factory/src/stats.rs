@@ -1,0 +1,798 @@
+//! factory-stats' collection, in the factory: a pass reads Claude's session logs, the Codex and
+//! agy review records, the event ledger, each repo's commits and, through gh, its CI runs and
+//! PRs into the metrics store, `<state>/metrics.db`, the store and the rows the bun tool wrote.
+//! `factory stats collect` runs a pass by hand; the daemon runs one when it starts and once an
+//! hour after.
+//!
+//! The store can always be rebuilt: delete it and run a pass (the ledger and the logs are the
+//! sources). A log is read again only when its size or mtime changed since the pass that read it.
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use factory_adapters::gh::Fetched;
+use factory_adapters::stats::{GhListings, GitHistory, History, Listing, Listings, PER_PAGE};
+use factory_core::stats::git::{self as stats_git, HarnessCommit};
+use factory_core::stats::ledger::event_row;
+use factory_core::stats::review::{ReviewMeta, Reviewer};
+use factory_core::stats::session::{Parsed, SessionMeta, parse_session};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Value, json};
+
+use crate::clock;
+use crate::config::{self, StatsSources};
+use crate::output::{Done, Failure};
+use crate::paths::Paths;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, parent TEXT, file TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+  kind TEXT NOT NULL, repo TEXT, cwd TEXT, branch TEXT, cc_version TEXT, model TEXT, effort TEXT, harness TEXT,
+  started INTEGER, ended INTEGER, requests INTEGER, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
+  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, reviews TEXT);
+CREATE TABLE IF NOT EXISTS tool_stats (session TEXT NOT NULL, tool TEXT NOT NULL, calls INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (session, tool));
+CREATE TABLE IF NOT EXISTS tool_errors (session TEXT NOT NULL, ts INTEGER, tool TEXT NOT NULL, cls TEXT NOT NULL, kind TEXT NOT NULL, snippet TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS tool_errors_session ON tool_errors(session);
+CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, type TEXT NOT NULL, repo TEXT, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS events_type_ts ON events(type, ts);
+CREATE TABLE IF NOT EXISTS commits (repo TEXT NOT NULL, sha TEXT NOT NULL, ts INTEGER NOT NULL, subject TEXT NOT NULL, type TEXT, files TEXT NOT NULL, PRIMARY KEY (repo, sha));
+CREATE TABLE IF NOT EXISTS ci_runs (repo TEXT NOT NULL, id INTEGER NOT NULL, branch TEXT, sha TEXT, workflow TEXT, event TEXT, conclusion TEXT, attempt INTEGER, ts INTEGER NOT NULL, PRIMARY KEY (repo, id));
+CREATE TABLE IF NOT EXISTS prs (repo TEXT NOT NULL, number INTEGER NOT NULL, branch TEXT, state TEXT, created INTEGER NOT NULL, merged INTEGER, closed INTEGER, PRIMARY KEY (repo, number));
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+";
+
+/// Columns added since the first schema. A store that lacks one gains it, and its Claude
+/// session logs are read again on the next pass (a size of -1 never matches).
+const ADDED: [(&str, &str); 2] = [("sessions", "agent"), ("sessions", "reviews")];
+
+/// The parser's version, the bun tool's `PARSER`: a store an older parser wrote has its Claude
+/// sessions read again. Bump it when the session parser or the classifier reads an unchanged
+/// log differently.
+const PARSER: u32 = 5;
+
+const SESSION_COLUMNS: [&str; 29] = [
+    "id",
+    "parent",
+    "file",
+    "size",
+    "mtime",
+    "kind",
+    "repo",
+    "cwd",
+    "branch",
+    "cc_version",
+    "model",
+    "effort",
+    "harness",
+    "started",
+    "ended",
+    "requests",
+    "input",
+    "cache_read",
+    "cache_write",
+    "output",
+    "prompts",
+    "interrupts",
+    "rejections",
+    "compactions",
+    "tool_calls",
+    "turn_ms",
+    "skills",
+    "agent",
+    "reviews",
+];
+
+/// How often the daemon runs a pass.
+pub const PERIOD_SECS: i64 = 3600;
+/// How often the daemon looks whether a pass is due.
+const LOOK: Duration = Duration::from_secs(5);
+
+/// The metrics store, open.
+pub struct Metrics {
+    db: Connection,
+}
+
+impl Metrics {
+    pub fn open(path: &Path) -> rusqlite::Result<Metrics> {
+        let db = Connection::open(path)?;
+        db.busy_timeout(Duration::from_secs(5))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.execute_batch(SCHEMA)?;
+        migrate(&db)?;
+        Ok(Metrics { db })
+    }
+
+    /// When the last pass ended, in unix seconds; None before the first.
+    pub fn last_collect(&self) -> rusqlite::Result<Option<i64>> {
+        let value: Option<String> = self
+            .db
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'last_collect'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value.and_then(|v| v.parse().ok()))
+    }
+}
+
+/// Brings a store an older schema or parser wrote up to date.
+fn migrate(db: &Connection) -> rusqlite::Result<()> {
+    let parser: Option<String> = db
+        .query_row("SELECT value FROM meta WHERE key = 'parser'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    let stale = parser.and_then(|p| p.parse::<f64>().ok()).unwrap_or(1.0) < f64::from(PARSER);
+    let reread = "UPDATE sessions SET size = -1 WHERE kind NOT IN ('codex', 'agy')";
+    for (table, column) in ADDED {
+        let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
+        let has = stmt
+            .query_map([], |r| r.get::<_, String>(1))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .iter()
+            .any(|c| c == column);
+        if has {
+            continue;
+        }
+        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+        db.execute(reread, [])?;
+    }
+    if stale {
+        db.execute(reread, [])?;
+        db.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('parser', ?1)",
+            [PARSER.to_string()],
+        )?;
+    }
+    Ok(())
+}
+
+/// What one repo gave a pass: its commits, and its CI runs and PRs when gh read them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepoPass {
+    pub name: String,
+    pub commits: usize,
+    pub github: Option<(usize, usize)>,
+}
+
+/// What a pass read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pass {
+    pub sessions: usize,
+    pub codex: usize,
+    pub agy: usize,
+    pub events: usize,
+    pub repos: Vec<RepoPass>,
+}
+
+impl Pass {
+    fn done(&self) -> Done {
+        let commits: usize = self.repos.iter().map(|r| r.commits).sum();
+        let runs: usize = self
+            .repos
+            .iter()
+            .filter_map(|r| r.github)
+            .map(|(runs, _)| runs)
+            .sum();
+        let prs: usize = self
+            .repos
+            .iter()
+            .filter_map(|r| r.github)
+            .map(|(_, prs)| prs)
+            .sum();
+        let line = format!(
+            "stats collected: {} session logs, {} Codex reviews, {} agy reviews, {} new events; {} repos: {commits} commits, {runs} CI runs, {prs} PRs",
+            self.sessions,
+            self.codex,
+            self.agy,
+            self.events,
+            self.repos.len(),
+        );
+        let repos: Vec<Value> = self
+            .repos
+            .iter()
+            .map(|r| json!({"name": r.name, "commits": r.commits, "runs": r.github.map(|g| g.0), "prs": r.github.map(|g| g.1)}))
+            .collect();
+        Done::new(
+            line,
+            json!({"sessions": self.sessions, "codex": self.codex, "agy": self.agy, "events": self.events, "repos": repos}),
+        )
+    }
+}
+
+/// `factory stats collect`: one pass, here and now.
+pub fn run(github: bool) -> Result<Done, Failure> {
+    let paths = Paths::from_env()?;
+    collect(&paths, github, &Tools::real()).map(|pass| pass.done())
+}
+
+/// The tools a pass reads git and GitHub through.
+pub struct Tools<'a> {
+    pub history: &'a dyn History,
+    pub listings: &'a dyn Listings,
+}
+
+impl Tools<'static> {
+    /// git and gh themselves.
+    pub fn real() -> Tools<'static> {
+        Tools {
+            history: &GitHistory,
+            listings: &GhListings,
+        }
+    }
+}
+
+fn cannot(paths: &Paths) -> impl Fn(rusqlite::Error) -> Failure + '_ {
+    move |e| {
+        Failure::precondition(format!(
+            "cannot write the metrics store {}: {e}; check FACTORY_STATE and XDG_STATE_HOME",
+            paths.metrics().display()
+        ))
+    }
+}
+
+/// One pass over every source into the metrics store.
+pub fn collect(paths: &Paths, github: bool, tools: &Tools) -> Result<Pass, Failure> {
+    let sources = config::stats_sources(paths)?;
+    fs::create_dir_all(&paths.state).map_err(|e| {
+        Failure::precondition(format!(
+            "cannot create the state dir {}: {e}; check FACTORY_STATE and XDG_STATE_HOME",
+            paths.state.display()
+        ))
+    })?;
+    let mut metrics = Metrics::open(&paths.metrics()).map_err(cannot(paths))?;
+    let harness = tools
+        .history
+        .harness_log(&sources.dotfiles)
+        .map(|log| stats_git::harness_commits(&log))
+        .unwrap_or_default();
+    let mut pass = Pass {
+        sessions: ingest_sessions(
+            &mut metrics,
+            tools.history,
+            &paths.claude_projects(),
+            &harness,
+        )
+        .map_err(cannot(paths))?,
+        codex: ingest_reviews(&mut metrics, Reviewer::Codex, &paths.reviews(), &harness)
+            .map_err(cannot(paths))?,
+        agy: ingest_reviews(&mut metrics, Reviewer::Agy, &paths.reviews(), &harness)
+            .map_err(cannot(paths))?,
+        events: ingest_events(&mut metrics, &paths.ledger()).map_err(cannot(paths))?,
+        repos: Vec::new(),
+    };
+    let now = clock::now().unix_millis().div_euclid(1000);
+    for (name, path) in repos(&sources) {
+        let commits = ingest_commits(&mut metrics, tools.history, &name, &path, sources.git_days)
+            .map_err(cannot(paths))?;
+        let github = if github {
+            ingest_github(&mut metrics, tools.listings, &name, &path, now).map_err(cannot(paths))?
+        } else {
+            None
+        };
+        pass.repos.push(RepoPass {
+            name,
+            commits,
+            github,
+        });
+    }
+    metrics
+        .db
+        .execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('last_collect', ?1)",
+            [now.to_string()],
+        )
+        .map_err(cannot(paths))?;
+    Ok(pass)
+}
+
+/// The daemon's passes: one when it starts, then one each [`PERIOD_SECS`] after the last
+/// pass ended, whoever ran it. The daemon's log hears of a failing pass once, not at every look
+/// until it is mended.
+pub async fn keep(paths: Arc<Paths>) {
+    let mut failing = false;
+    loop {
+        let due = {
+            let paths = Arc::clone(&paths);
+            tokio::task::spawn_blocking(move || due(&paths))
+                .await
+                .unwrap_or(false)
+        };
+        if due {
+            let run = Arc::clone(&paths);
+            let passed = tokio::task::spawn_blocking(move || {
+                collect(&run, true, &Tools::real()).map(|_| ())
+            })
+            .await
+            .unwrap_or_else(|e| Err(Failure::precondition(format!("a stats pass stopped: {e}"))));
+            if let (Err(failure), false) = (&passed, failing) {
+                eprintln!("factory: stats: {}", failure.message);
+            }
+            failing = passed.is_err();
+        }
+        tokio::time::sleep(LOOK).await;
+    }
+}
+
+/// Whether a pass is due: none ran yet, or the last ended [`PERIOD_SECS`] ago or more. A store
+/// that can't be read is due, so the pass says why.
+fn due(paths: &Paths) -> bool {
+    let now = clock::now().unix_millis().div_euclid(1000);
+    let Ok(metrics) = Metrics::open(&paths.metrics()) else {
+        return true;
+    };
+    metrics
+        .last_collect()
+        .ok()
+        .flatten()
+        .is_none_or(|last| now - last >= PERIOD_SECS)
+}
+
+/// `[stats] repos`, else every git repo directly under `kode_dir`.
+fn repos(sources: &StatsSources) -> Vec<(String, PathBuf)> {
+    let name = |p: &Path| {
+        p.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    };
+    if !sources.repos.is_empty() {
+        return sources.repos.iter().map(|p| (name(p), p.clone())).collect();
+    }
+    let Ok(entries) = fs::read_dir(&sources.kode_dir) else {
+        return Vec::new();
+    };
+    entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.join(".git").exists())
+        .map(|p| (name(&p), p))
+        .collect()
+}
+
+/// A file's size and mtime in whole seconds.
+fn stat(path: &Path) -> Option<(i64, i64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?;
+    let secs = match mtime.duration_since(std::time::UNIX_EPOCH) {
+        Ok(d) => i64::try_from(d.as_secs()).ok()?,
+        Err(e) => -i64::try_from(e.duration().as_secs_f64().ceil() as u64).ok()?,
+    };
+    Some((i64::try_from(meta.len()).ok()?, secs))
+}
+
+fn read_lossy(path: &Path) -> Option<String> {
+    fs::read(path)
+        .ok()
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn names(dir: &Path) -> Option<Vec<String>> {
+    Some(
+        fs::read_dir(dir)
+            .ok()?
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+    )
+}
+
+/// The session logs under Claude's projects dir: each top-level log, and each subagent's under
+/// `<session>/subagents/`.
+fn log_files(dir: &Path) -> Vec<(PathBuf, String, Option<String>)> {
+    let mut found = Vec::new();
+    for slug in names(dir).unwrap_or_default() {
+        let project = dir.join(&slug);
+        let Some(entries) = names(&project) else {
+            continue;
+        };
+        for n in entries {
+            if let Some(id) = n.strip_suffix(".jsonl") {
+                found.push((project.join(&n), id.to_owned(), None));
+                continue;
+            }
+            let subs = project.join(&n).join("subagents");
+            for s in names(&subs).unwrap_or_default() {
+                if let Some(sub) = s.strip_suffix(".jsonl") {
+                    found.push((subs.join(&s), format!("{n}/{sub}"), Some(n.clone())));
+                }
+            }
+        }
+    }
+    found
+}
+
+/// A subagent's type, from the `<agent>.meta.json` Claude Code writes beside its log.
+fn agent_type(file: &Path) -> Option<String> {
+    let meta = file.with_extension("meta.json");
+    let value: Value = serde_json::from_str(&read_lossy(&meta)?).ok()?;
+    value
+        .get("agentType")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// The repo a directory belongs to (a worktree names its main repo); the folder's name when
+/// git can't say.
+fn repo_of(history: &dyn History, cwd: &str, cache: &mut HashMap<String, String>) -> String {
+    if let Some(repo) = cache.get(cwd) {
+        return repo.clone();
+    }
+    let base = |p: &Path| {
+        p.file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+    };
+    let repo = match history.common_dir(Path::new(cwd)) {
+        Some(common) => common.parent().map_or_else(String::new, base),
+        None => base(Path::new(cwd)),
+    };
+    cache.insert(cwd.to_owned(), repo.clone());
+    repo
+}
+
+/// Reads every session log whose size or mtime changed since the pass that read it.
+fn ingest_sessions(
+    metrics: &mut Metrics,
+    history: &dyn History,
+    dir: &Path,
+    harness: &[HarnessCommit],
+) -> rusqlite::Result<usize> {
+    let known = known(&metrics.db, "SELECT id, size, mtime FROM sessions", [])?;
+    let mut repos = HashMap::new();
+    let mut n = 0;
+    for (file, id, parent) in log_files(dir) {
+        let Some((size, mtime)) = stat(&file) else {
+            continue;
+        };
+        if known.get(&id) == Some(&(size, mtime)) {
+            continue;
+        }
+        let Some(text) = read_lossy(&file) else {
+            continue;
+        };
+        let meta = SessionMeta {
+            id,
+            parent,
+            file: file.to_string_lossy().into_owned(),
+            size,
+            mtime,
+        };
+        let mut parsed = parse_session(&text, &meta);
+        if meta.parent.is_some() {
+            parsed.row.agent = agent_type(&file);
+        }
+        parsed.row.repo = parsed
+            .row
+            .cwd
+            .clone()
+            .map(|cwd| repo_of(history, &cwd, &mut repos));
+        parsed.row.harness = parsed
+            .row
+            .started
+            .and_then(|s| stats_git::harness_at(harness, s));
+        save(&mut metrics.db, &parsed, &[])?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// Reads every `<label><suffix>` record under `dir/<repo>/` that is new or changed.
+fn ingest_reviews(
+    metrics: &mut Metrics,
+    reviewer: Reviewer,
+    dir: &Path,
+    harness: &[HarnessCommit],
+) -> rusqlite::Result<usize> {
+    let Some(repos) = names(dir) else {
+        return Ok(0);
+    };
+    let known = known(
+        &metrics.db,
+        "SELECT file, size, mtime FROM sessions WHERE kind = ?1",
+        [reviewer.kind()],
+    )?;
+    let mut n = 0;
+    for repo in repos {
+        let Some(files) = names(&dir.join(&repo)) else {
+            continue;
+        };
+        for name in files {
+            let Some(label) = name.strip_suffix(reviewer.suffix()) else {
+                continue;
+            };
+            let file = dir.join(&repo).join(&name);
+            let Some((size, mtime)) = stat(&file) else {
+                continue;
+            };
+            let shown = file.to_string_lossy().into_owned();
+            if known.get(&shown) == Some(&(size, mtime)) {
+                continue;
+            }
+            let Some(text) = read_lossy(&file) else {
+                continue;
+            };
+            let started =
+                stat(&dir.join(&repo).join(format!("{label}.prompt"))).map_or(mtime, |(_, m)| m);
+            let meta = ReviewMeta {
+                id: format!("{}/{repo}/{label}@{started}", reviewer.kind()),
+                file: shown.clone(),
+                size,
+                mtime,
+                repo: repo.clone(),
+                started: Some(started),
+            };
+            let mut parsed = reviewer.parse(&text, &meta);
+            parsed.row.harness = stats_git::harness_at(harness, started);
+            let old: Vec<String> = {
+                let mut stmt = metrics
+                    .db
+                    .prepare("SELECT id FROM sessions WHERE file = ?1")?;
+                stmt.query_map([&shown], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?
+            };
+            save(&mut metrics.db, &parsed, &old)?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// The size and mtime of each row the query names by its first column.
+fn known<P: rusqlite::Params>(
+    db: &Connection,
+    sql: &str,
+    params: P,
+) -> rusqlite::Result<HashMap<String, (i64, i64)>> {
+    let mut stmt = db.prepare(sql)?;
+    let rows = stmt.query_map(params, |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            (r.get::<_, i64>(1)?, r.get::<_, i64>(2)?),
+        ))
+    })?;
+    rows.collect()
+}
+
+/// Replaces a session's rows, and any rows under the old ids given, with a fresh parse.
+fn save(db: &mut Connection, p: &Parsed, old: &[String]) -> rusqlite::Result<()> {
+    let tx = db.transaction()?;
+    let mut ids: Vec<&str> = old.iter().map(String::as_str).collect();
+    if !ids.contains(&p.row.id.as_str()) {
+        ids.push(&p.row.id);
+    }
+    for id in ids {
+        tx.execute("DELETE FROM sessions WHERE id = ?1", [id])?;
+        tx.execute("DELETE FROM tool_stats WHERE session = ?1", [id])?;
+        tx.execute("DELETE FROM tool_errors WHERE session = ?1", [id])?;
+    }
+    let r = &p.row;
+    let marks: Vec<String> = (1..=SESSION_COLUMNS.len())
+        .map(|i| format!("?{i}"))
+        .collect();
+    tx.execute(
+        &format!(
+            "INSERT INTO sessions ({}) VALUES ({})",
+            SESSION_COLUMNS.join(","),
+            marks.join(",")
+        ),
+        params![
+            r.id,
+            r.parent,
+            r.file,
+            r.size,
+            r.mtime,
+            r.kind,
+            r.repo,
+            r.cwd,
+            r.branch,
+            r.cc_version,
+            r.model,
+            r.effort,
+            r.harness,
+            r.started,
+            r.ended,
+            r.requests,
+            r.input,
+            r.cache_read,
+            r.cache_write,
+            r.output,
+            r.prompts,
+            r.interrupts,
+            r.rejections,
+            r.compactions,
+            r.tool_calls,
+            r.turn_ms,
+            r.skills,
+            r.agent,
+            r.reviews
+        ],
+    )?;
+    for (name, t) in &p.tools {
+        tx.execute(
+            "INSERT INTO tool_stats (session, tool, calls, errors) VALUES (?1, ?2, ?3, ?4)",
+            params![r.id, name, t.calls, t.errors],
+        )?;
+    }
+    for e in &p.errors {
+        tx.execute(
+            "INSERT INTO tool_errors (session, ts, tool, cls, kind, snippet) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![r.id, e.ts, e.tool, e.cls, e.kind, e.snippet],
+        )?;
+    }
+    tx.commit()
+}
+
+/// Copies new ledger lines (a line's hash is its id, so reading one again adds nothing).
+fn ingest_events(metrics: &mut Metrics, ledger: &Path) -> rusqlite::Result<usize> {
+    let Some(text) = read_lossy(ledger) else {
+        return Ok(0);
+    };
+    let tx = metrics.db.transaction()?;
+    let mut n = 0;
+    for row in text.split('\n').filter_map(event_row) {
+        n += tx.execute(
+            "INSERT OR IGNORE INTO events (id, ts, type, repo, data) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![row.id, row.ts, row.kind, row.repo, row.data],
+        )?;
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+fn ingest_commits(
+    metrics: &mut Metrics,
+    history: &dyn History,
+    repo: &str,
+    path: &Path,
+    days: u32,
+) -> rusqlite::Result<usize> {
+    let Some(out) = history.commit_log(path, days) else {
+        return Ok(0);
+    };
+    let commits = stats_git::commits(&out);
+    let tx = metrics.db.transaction()?;
+    for c in &commits {
+        tx.execute(
+            "INSERT OR REPLACE INTO commits (repo, sha, ts, subject, type, files) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![repo, c.sha, c.ts, c.subject, c.kind, c.files],
+        )?;
+    }
+    tx.commit()?;
+    Ok(commits.len())
+}
+
+/// A JSON number or text as SQLite keeps it.
+fn sql(value: &Value) -> rusqlite::types::Value {
+    use rusqlite::types::Value as Sql;
+    match value {
+        Value::Number(n) => n
+            .as_i64()
+            .map_or_else(|| n.as_f64().map_or(Sql::Null, Sql::Real), Sql::Integer),
+        Value::String(s) => Sql::Text(s.clone()),
+        Value::Bool(b) => Sql::Integer(i64::from(*b)),
+        _ => Sql::Null,
+    }
+}
+
+/// The meta key that keeps the ETag of the last answer to one page of a repo's listing. It
+/// names the checkout, not the repo's name the rows are kept under: two checkouts of one name
+/// can be two GitHub repos, each with its own ETags.
+fn etag_key(checkout: &Path, listing: Listing, page: usize) -> String {
+    format!("etag:{}:{}:{page}", checkout.display(), listing.name())
+}
+
+/// A page of a listing that changed: its number, the ETag GitHub gave it, and what it holds.
+type Page = (usize, Option<String>, Value);
+
+/// The pages of a listing that changed since the last pass read them, each with its ETag:
+/// page 1 always asked, each page after it while the one before was full, or unchanged with a
+/// next page on record. None when page 1 can't be read (no GitHub remote, gh failing).
+fn changed_pages(
+    db: &Connection,
+    listings: &dyn Listings,
+    path: &Path,
+    listing: Listing,
+    pages: usize,
+) -> rusqlite::Result<Option<Vec<Page>>> {
+    let etag = |page: usize| -> rusqlite::Result<Option<String>> {
+        db.query_row(
+            "SELECT value FROM meta WHERE key = ?1",
+            [etag_key(path, listing, page)],
+            |r| r.get(0),
+        )
+        .optional()
+    };
+    let mut changed = Vec::new();
+    for page in 1..=pages {
+        let sent = etag(page)?;
+        match listings.page(path, listing, page, sent.as_deref()) {
+            Err(_) if page == 1 => return Ok(None),
+            Err(_) => break,
+            Ok(Fetched::NotModified) => {
+                if etag(page + 1)?.is_none() {
+                    break;
+                }
+            }
+            Ok(Fetched::Fresh { etag, value }) => {
+                let entries = match listing {
+                    Listing::Runs => value["workflow_runs"].as_array().map_or(0, Vec::len),
+                    Listing::Pulls => value.as_array().map_or(0, Vec::len),
+                };
+                changed.push((page, etag, value));
+                if entries < PER_PAGE {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(Some(changed))
+}
+
+/// CI runs and PRs from GitHub, each page read only when it changed since the last pass read
+/// it: its ETag is kept in the store's meta, and GitHub answers an unchanged page with a 304
+/// that costs no rate limit. The counts are of the rows the changed pages held; None when the
+/// repo has no GitHub remote or gh fails.
+fn ingest_github(
+    metrics: &mut Metrics,
+    listings: &dyn Listings,
+    repo: &str,
+    path: &Path,
+    now: i64,
+) -> rusqlite::Result<Option<(usize, usize)>> {
+    let Some(runs) = changed_pages(
+        &metrics.db,
+        listings,
+        path,
+        Listing::Runs,
+        stats_git::RUN_PAGES,
+    )?
+    else {
+        return Ok(None);
+    };
+    let pulls = changed_pages(
+        &metrics.db,
+        listings,
+        path,
+        Listing::Pulls,
+        stats_git::PR_PAGES,
+    )?
+    .unwrap_or_default();
+    let tx = metrics.db.transaction()?;
+    let (mut run_count, mut pr_count) = (0, 0);
+    for (_, _, value) in &runs {
+        let (rows, _) = stats_git::run_rows(value, now);
+        for r in &rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO ci_runs (repo, id, branch, sha, workflow, event, conclusion, attempt, ts) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![repo, sql(&r.id), r.branch, r.sha, r.workflow, r.event, r.conclusion, sql(&r.attempt), r.ts],
+            )?;
+        }
+        run_count += rows.len();
+    }
+    for (_, _, value) in &pulls {
+        let rows = stats_git::pr_rows(value, now);
+        for p in &rows {
+            tx.execute(
+                "INSERT OR REPLACE INTO prs (repo, number, branch, state, created, merged, closed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![repo, sql(&p.number), p.branch, p.state, p.created, p.merged, p.closed],
+            )?;
+        }
+        pr_count += rows.len();
+    }
+    for (listing, pages) in [(Listing::Runs, &runs), (Listing::Pulls, &pulls)] {
+        for (page, etag, _) in pages {
+            let key = etag_key(path, listing, *page);
+            match etag {
+                Some(etag) => tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                    params![key, etag],
+                )?,
+                None => tx.execute("DELETE FROM meta WHERE key = ?1", [key])?,
+            };
+        }
+    }
+    tx.commit()?;
+    Ok(Some((run_count, pr_count)))
+}

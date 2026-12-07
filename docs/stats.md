@@ -1,0 +1,42 @@
+# Stats collection
+
+The daemon collects what factory-stats collected, into the same metrics store,
+`<state>/metrics.db` (`$FACTORY_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/factory`), with the
+same tables and the same rows (#231):
+
+- Claude sessions: every log under `~/.claude/projects/<slug>/` (`$CLAUDE_CONFIG_DIR` moves it),
+  subagents under `<session>/subagents/`, read again only when its size or mtime changed.
+- Codex and agy reviews: `<state>/reviews/<repo>/<label>.jsonl` and `<label>.agy.json`.
+- The event ledger, `<state>/events.jsonl`: each line keeps the id the bun tool gave it,
+  `Bun.hash(line)`, so a line either tool copied is never copied twice.
+- Commits of each repo's main, and through `gh api` its completed CI runs (the last 300) and
+  PRs (the last 200). Each page is a conditional read: its ETag is kept in the store's `meta`
+  under the checkout's path (`etag:<checkout>:<runs|pulls>:<page>`), and GitHub answers an
+  unchanged page with a 304 that costs no rate limit, so an hourly pass on a quiet repo reads
+  nothing.
+
+The classifier that sorts each tool error into a class and a kind (noise, red, fail) matches the
+bun tool's text byte for byte: its patterns are `classify.ts`'s JavaScript sources, read with
+JavaScript's meaning of `\d`, `\w`, `\b`, `\s` and the `i` flag.
+
+## When a pass runs
+
+- The daemon runs one when it starts, then once an hour after the last pass ended, whoever ran
+  it. A failing pass is said once in the daemon's log.
+- `factory stats collect` runs one by hand (`--no-gh` leaves GitHub alone) and prints what it
+  read: `stats collected: 3 session logs, 1 Codex reviews, 0 agy reviews, 12 new events; 4 repos:
+  9 commits, 6 CI runs, 2 PRs`. `--json` has the counts per repo.
+
+## Where it looks
+
+`[stats]` in `config.toml`, factory-stats' `config.json` moved in:
+
+```toml
+[stats]
+repos = ["~/Kode/App"]        # default: every git repo directly under kode_dir
+kode_dir = "~/Kode"           # default: ~/Kode
+git_days = 120                # how far back commits are read; default: 120
+dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; default: ~/Kode/DotFiles
+```
+
+Reports and scorecards stay with the bun tool until #232 moves them and retires it.

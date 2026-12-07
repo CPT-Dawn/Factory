@@ -1,0 +1,8 @@
+{"ts":"2026-11-23T05:00:00.000Z","type":"review","label":"t1-r1","harness":"0123456","round":1}
+{"ts":"2026-11-23T05:01:00.000Z","type":"lead-start","repo":"App","slug":"t1"}
+not json
+
+{"ts":"2026-11-23T05:00:00.000Z","type":"review","label":"t1-r1","harness":"0123456","round":1}
+{"ts":"later","type":"review"}
+{"ts":"2026-11-24T08:00:00.5Z","type":"lead-end","repo":"App","slug":"t1","reason":"naïve café ✓"}
+{"ts":"2026-11-24T09:00:00Z","type":"lab-lease","lease":7,"repo":42}
