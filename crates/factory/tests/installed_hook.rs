@@ -20,7 +20,7 @@ mod installed {
 
     use serde_json::json;
 
-    use crate::support::proc::{CI_JOB_CGROUP, FakeProc};
+    use crate::support::proc::{CI_JOB_CGROUP, FakeProc, configure_ci_slice};
     use crate::support::{Run, Sandbox, finish, finish_within, spawn};
 
     /// A PID past the kernel's limit (2^22), which no real process has.
@@ -44,8 +44,10 @@ mod installed {
         target.join("debug/factory")
     }
 
-    /// A fake /proc whose one process is a CI job's.
+    /// A fake /proc whose one process is a CI job's, in a sandbox whose machine config names the
+    /// CI slice.
     fn fake_proc(sandbox: &Sandbox) -> PathBuf {
+        configure_ci_slice(sandbox, "ci.slice");
         let proc = FakeProc::new(sandbox);
         let stat = format!("{FAKE_PID} (job) S 1999 2000 2000");
         proc.process(FAKE_PID, stat.as_bytes(), CI_JOB_CGROUP);

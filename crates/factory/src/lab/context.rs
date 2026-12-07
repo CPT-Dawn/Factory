@@ -121,6 +121,17 @@ pub fn reserved_devices() -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// The CI slice the machine config names (`ciSlice`), read alone for the kill guard: empty when
+/// there is no config, it names none or it can't be read, and then nothing is guarded.
+pub fn ci_slice() -> String {
+    let file = var("XDG_CONFIG_HOME")
+        .map_or_else(|| home().join(".config"), PathBuf::from)
+        .join("devlab/config.json");
+    std::fs::read_to_string(file)
+        .map(|text| config::ci_slice(&text))
+        .unwrap_or_default()
+}
+
 /// The project whose `devlab.json` is at the root of `worktree`, if any.
 pub fn project_config(worktree: &str) -> Result<Option<ProjectConfig>, Failure> {
     let file = Path::new(worktree).join("devlab.json");
