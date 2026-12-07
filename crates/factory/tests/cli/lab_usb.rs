@@ -36,26 +36,15 @@ fn unplug_usb(sandbox: &Sandbox, name: &str) {
 }
 
 fn feed(sandbox: &Sandbox) -> Value {
-    let out = sandbox.factory(&["bar", "--json"]);
-    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-    serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+    crate::cockpit::feed(sandbox)
 }
 
-/// The Lab card's rows.
-fn rows(feed: &Value) -> Vec<Value> {
-    feed["sections"]
-        .as_array()
-        .and_then(|s| s.iter().find(|s| s["id"] == "lab"))
-        .and_then(|lab| lab["rows"].as_array())
-        .cloned()
+/// The cockpit's phones: ready out of plugged in, those with USB debugging off counted.
+fn phones(feed: &Value) -> String {
+    crate::cockpit::row(feed, "lab", "phones")["text"]
+        .as_str()
         .unwrap_or_default()
-}
-
-fn row(feed: &Value, label: &str) -> Value {
-    rows(feed)
-        .into_iter()
-        .find(|row| row["label"] == label)
-        .unwrap_or(Value::Null)
+        .to_owned()
 }
 
 fn feed_until(sandbox: &Sandbox, mut done: impl FnMut(&Value) -> bool) -> (bool, Value) {
@@ -74,25 +63,15 @@ fn status_text(sandbox: &Sandbox, world: &World) -> String {
 }
 
 #[test]
-fn a_known_vendor_device_adb_does_not_list_shows_on_the_bar_and_in_status() {
+fn a_known_vendor_device_adb_does_not_list_counts_as_a_phone_not_ready_and_shows_in_status() {
     let (sandbox, world) = watching();
     plug_usb(&sandbox, "1-2", "04e8", "SAMSUNG0001");
 
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "Samsung")["text"] == "turn on USB debugging"
-    });
+    let (shown, last) = feed_until(&sandbox, |f| phones(f) == "0/1 ready");
     assert!(shown, "{last}");
-    assert_eq!(row(&last, "Samsung")["tone"], "warn", "{last}");
-    let chip = last["glance"]
-        .as_array()
-        .and_then(|g| g.iter().find(|c| c["id"] == "lab"))
-        .cloned()
-        .unwrap_or(Value::Null);
-    assert_eq!(chip["tone"], "warn", "{last}");
-    assert!(
-        chip["tooltip"]
-            .as_str()
-            .is_some_and(|t| t.contains("Samsung: turn on USB debugging")),
+    assert_eq!(
+        crate::cockpit::row(&last, "lab", "phones")["tone"],
+        "warn",
         "{last}"
     );
 
@@ -113,18 +92,10 @@ fn a_known_vendor_device_adb_does_not_list_shows_on_the_bar_and_in_status() {
         .unwrap();
     let mut doubled = Vec::new();
     let (cleared, last) = feed_until(&sandbox, |f| {
-        let samsungs = rows(f)
-            .into_iter()
-            .filter(|r| {
-                r["label"]
-                    .as_str()
-                    .is_some_and(|l| l.starts_with("Samsung"))
-            })
-            .count();
-        if samsungs > 1 {
+        if !phones(f).ends_with("/1 ready") {
             doubled.push(f.clone());
         }
-        row(f, "Samsung")["text"] == "ready"
+        phones(f) == "1/1 ready"
     });
     assert!(cleared, "{last}");
     assert!(doubled.is_empty(), "{doubled:?}");
@@ -146,26 +117,9 @@ fn devices_that_are_no_hidden_phone_are_left_out() {
     std::fs::create_dir_all(&bare).unwrap();
     std::fs::write(bare.join("idVendor"), "22b8\n").unwrap();
 
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "Xiaomi")["text"] == "turn on USB debugging"
-    });
-    assert!(shown, "{last}");
-    let (ready, last) = feed_until(&sandbox, |f| row(f, "Pixel 8")["text"] == "ready");
-    assert!(ready, "{last}");
-    let labels: Vec<Value> = rows(&last).iter().map(|r| r["label"].clone()).collect();
-    for absent in [
-        "FAKEPHONE01",
-        "KEYBOARD01",
-        "Google",
-        "Logitech",
-        "vivo",
-        "Motorola",
-    ] {
-        assert!(
-            !labels.iter().any(|l| l == absent),
-            "{absent} in {labels:?}"
-        );
-    }
+    // The Pixel ready, and the Xiaomi alone with its USB debugging off.
+    let (counted, last) = feed_until(&sandbox, |f| phones(f) == "1/2 ready");
+    assert!(counted, "{last}");
     let text = status_text(&sandbox, &world);
     assert!(!text.contains("KEYBOARD01"), "{text}");
     assert_eq!(text.matches("turn on USB debugging").count(), 1, "{text}");
@@ -176,7 +130,7 @@ fn a_phone_adb_lists_is_not_flagged_while_adb_s_stream_comes_back() {
     let (sandbox, world) = watching();
     world.apply(PIXEL).unwrap();
     plug_usb(&sandbox, "1-1", "18d1", "FAKEPHONE01");
-    let (ready, last) = feed_until(&sandbox, |f| row(f, "Pixel 8")["text"] == "ready");
+    let (ready, last) = feed_until(&sandbox, |f| phones(f) == "1/1 ready");
     assert!(ready, "{last}");
 
     // With no list to go by, no phone is said to be missing from it.
@@ -184,16 +138,15 @@ fn a_phone_adb_lists_is_not_flagged_while_adb_s_stream_comes_back() {
     let before = sandbox.calls("adb").len();
     assert!(poll_until(|| sandbox.calls("adb").len() >= before + 10));
     let last = feed(&sandbox);
-    assert_eq!(row(&last, "Pixel 8")["text"], "ready", "{last}");
-    assert!(row(&last, "Google")["text"].is_null(), "{last}");
+    assert_eq!(phones(&last), "1/1 ready", "{last}");
     assert!(!status_text(&sandbox, &world).contains("turn on USB debugging"));
 }
 
 #[test]
-fn a_leased_phone_that_left_adb_but_not_the_bus_is_one_row_and_keeps_its_holder() {
+fn a_leased_phone_that_left_adb_but_not_the_bus_is_one_phone_and_keeps_its_holder() {
     let (sandbox, world) = watching();
     world.apply(PIXEL).unwrap();
-    let (ready, last) = feed_until(&sandbox, |f| row(f, "Pixel 8")["text"] == "ready");
+    let (ready, last) = feed_until(&sandbox, |f| phones(f) == "1/1 ready");
     assert!(ready, "{last}");
     let wt = world.worktree("plain-held");
     let held = owned(&sandbox, &wt, &["acquire", "--phone"]);
@@ -212,23 +165,20 @@ fn a_leased_phone_that_left_adb_but_not_the_bus_is_one_row_and_keeps_its_holder(
         lines[0].contains("turn on USB debugging") && lines[0].contains("lease 1 plain-held"),
         "{text}"
     );
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "Google")["text"] == "turn on USB debugging, leased to plain-held"
-    });
+    let (shown, last) = feed_until(&sandbox, |f| phones(f) == "0/1 ready");
     assert!(shown, "{last}");
+    assert!(!last.to_string().contains("plain-held"), "{last}");
 }
 
 #[test]
 fn a_phone_said_to_have_its_debugging_off_is_forgotten_when_unplugged_while_adb_is_away() {
     let (sandbox, world) = watching();
     plug_usb(&sandbox, "1-2", "04e8", "SAMSUNG0001");
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "Samsung")["text"] == "turn on USB debugging"
-    });
+    let (shown, last) = feed_until(&sandbox, |f| phones(f) == "0/1 ready");
     assert!(shown, "{last}");
 
     world.restart_trackers(|| unplug_usb(&sandbox, "1-2"));
-    let (gone, last) = feed_until(&sandbox, |f| row(f, "Samsung")["text"].is_null());
+    let (gone, last) = feed_until(&sandbox, |f| phones(f) == "0/0 ready");
     assert!(gone, "{last}");
 }
 
@@ -236,9 +186,7 @@ fn a_phone_said_to_have_its_debugging_off_is_forgotten_when_unplugged_while_adb_
 fn a_device_that_is_no_phone_does_not_keep_an_unplugged_phones_warning_while_adb_is_away() {
     let (sandbox, world) = watching();
     plug_usb(&sandbox, "1-2", "04e8", "SHARED0001");
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "Samsung")["text"] == "turn on USB debugging"
-    });
+    let (shown, last) = feed_until(&sandbox, |f| phones(f) == "0/1 ready");
     assert!(shown, "{last}");
 
     // The phone goes and a keyboard with its serial takes its port.
@@ -246,7 +194,7 @@ fn a_device_that_is_no_phone_does_not_keep_an_unplugged_phones_warning_while_adb
         unplug_usb(&sandbox, "1-2");
         plug_usb(&sandbox, "1-2", "046d", "SHARED0001");
     });
-    let (gone, last) = feed_until(&sandbox, |f| row(f, "Samsung")["text"].is_null());
+    let (gone, last) = feed_until(&sandbox, |f| phones(f) == "0/0 ready");
     assert!(gone, "{last}");
 }
 
@@ -254,9 +202,7 @@ fn a_device_that_is_no_phone_does_not_keep_an_unplugged_phones_warning_while_adb
 fn no_grant_takes_a_phone_with_usb_debugging_off() {
     let (sandbox, world) = watching();
     plug_usb(&sandbox, "1-2", "04e8", "SAMSUNG0001");
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "Samsung")["text"] == "turn on USB debugging"
-    });
+    let (shown, last) = feed_until(&sandbox, |f| phones(f) == "0/1 ready");
     assert!(shown, "{last}");
 
     let refused = owned(
@@ -272,20 +218,16 @@ fn no_grant_takes_a_phone_with_usb_debugging_off() {
 fn the_sweep_runs_no_process() {
     let (sandbox, _world) = watching();
     plug_usb(&sandbox, "1-2", "04e8", "SAMSUNG0001");
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "Samsung")["text"] == "turn on USB debugging"
-    });
+    let (shown, last) = feed_until(&sandbox, |f| phones(f) == "0/1 ready");
     assert!(shown, "{last}");
     let before = sandbox.calls("adb").len();
 
     // Several sweeps later (it looks every tenth of a second), one more appears and goes.
     plug_usb(&sandbox, "1-5", "2d95", "VIVO0001");
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "vivo")["text"] == "turn on USB debugging"
-    });
+    let (shown, last) = feed_until(&sandbox, |f| phones(f) == "0/2 ready");
     assert!(shown, "{last}");
     unplug_usb(&sandbox, "1-5");
-    let (gone, last) = feed_until(&sandbox, |f| row(f, "vivo")["text"].is_null());
+    let (gone, last) = feed_until(&sandbox, |f| phones(f) == "0/1 ready");
     assert!(gone, "{last}");
 
     assert_eq!(
@@ -298,12 +240,10 @@ fn the_sweep_runs_no_process() {
 }
 
 #[test]
-fn a_usb_bus_that_cannot_be_read_keeps_the_last_phones_and_says_why() {
+fn a_usb_bus_that_cannot_be_read_keeps_the_last_phones_stale_since_its_last_read() {
     let (sandbox, _world) = watching();
     plug_usb(&sandbox, "1-2", "04e8", "SAMSUNG0001");
-    let (shown, last) = feed_until(&sandbox, |f| {
-        row(f, "Samsung")["text"] == "turn on USB debugging"
-    });
+    let (shown, last) = feed_until(&sandbox, |f| phones(f) == "0/1 ready");
     assert!(shown, "{last}");
 
     // The bus goes unreadable: a file where its directory was.
@@ -318,22 +258,19 @@ fn a_usb_bus_that_cannot_be_read_keeps_the_last_phones_and_says_why() {
             .unwrap_or_default()
             .to_owned()
     };
-    let (said, last) = feed_until(&sandbox, |f| {
-        lab_error(f).contains("the USB bus could not be read")
-    });
+    let (said, last) = feed_until(&sandbox, |f| lab_error(f) == "read failed");
     assert!(said, "{last}");
-    assert_eq!(
-        row(&last, "Samsung")["text"],
-        "turn on USB debugging",
+    assert_eq!(phones(&last), "0/1 ready", "the last phones found: {last}");
+    assert!(
+        crate::cockpit::section(&last, "lab")["stale_since"].is_string(),
         "{last}"
     );
-    assert_eq!(row(&last, "phones"), Value::Null, "{last}");
 
     // Read again, empty: the phone is gone and so is the error.
     std::fs::remove_file(&bus).expect("remove the file");
     std::fs::create_dir_all(&bus).expect("bring the bus back");
     let (cleared, last) = feed_until(&sandbox, |f| {
-        lab_error(f).is_empty() && row(f, "Samsung").is_null()
+        lab_error(f).is_empty() && phones(f) == "0/0 ready"
     });
     assert!(cleared, "{last}");
 }

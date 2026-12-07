@@ -28,5 +28,14 @@ if [ "$1" = update ] && [ "$2" = --restart=no ]; then
   fi
   exit 0
 fi
+# version --format {{.Server.Version}}: whether docker answers, unless the world broke docker.
+if [ "$1" = version ]; then
+  if grep -qxF 'docker' "$w/broken"; then
+    echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock" >&2
+    exit 1
+  fi
+  echo 27.0.0
+  exit 0
+fi
 echo "fake docker: no script for: $*" >&2
 exit 127

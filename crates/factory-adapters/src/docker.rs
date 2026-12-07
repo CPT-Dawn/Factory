@@ -23,6 +23,8 @@ pub trait Containers {
     /// The full ids of the running containers of the Supabase stack `project_id`; none when
     /// docker can't say.
     fn running_ids(&self, project_id: &str) -> Vec<String>;
+    /// Whether the docker daemon answers.
+    fn answers(&self) -> bool;
 }
 
 /// The `docker` on PATH.
@@ -66,6 +68,10 @@ impl Containers for Docker {
             .map(|listed| listed.split_whitespace().map(str::to_owned).collect())
             .unwrap_or_default()
     }
+
+    fn answers(&self) -> bool {
+        docker(&["version", "--format", "{{.Server.Version}}"]).is_some()
+    }
 }
 
 /// Where a container's cgroup is, relative to the cgroup root, for each way docker places it:
@@ -102,5 +108,9 @@ impl Containers for FakeContainers {
             .filter(|name| name.starts_with("supabase_") && name.ends_with(&suffix))
             .cloned()
             .collect()
+    }
+
+    fn answers(&self) -> bool {
+        true
     }
 }

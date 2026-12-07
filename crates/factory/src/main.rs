@@ -2,7 +2,6 @@
 
 mod admission;
 mod agy;
-mod bar;
 mod buildinfo;
 mod ci;
 mod ci_meter;
@@ -11,6 +10,7 @@ mod cli;
 mod client;
 mod clock;
 mod close;
+mod cockpit;
 mod codex;
 mod config;
 mod daemon;
@@ -154,7 +154,7 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Quota {
             command: QuotaCommand::Agy,
         } => agy::quota(json),
-        Command::Bar => return bar::run(json),
+        Command::Cockpit => return cockpit::run(json),
         Command::Stats {
             command: StatsCommand::Collect { no_gh },
         } => stats::run(!no_gh),

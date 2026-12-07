@@ -470,13 +470,13 @@ pub enum Unanswered {
 
 /// Sends a request to a daemon that is already running, and never starts one, giving up with exit
 /// 3 once `patience` has passed: for the callers that must stay fast and leave nothing behind,
-/// the status-line hook and the bar. It calls on the live socket, the one the running daemon
+/// the status-line hook and the cockpit. It calls on the live socket, the one the running daemon
 /// binds itself: a call on systemd's, with the service stopped, would start the daemon.
 ///
 /// The whole call, connect to answer, runs on a thread of its own, and the caller waits for it
 /// only until the patience is up: a daemon too busy to accept, or one that answers a byte at a
 /// time, holds the caller no longer. A call given up on is left to its thread, which goes with
-/// the process: the hook and the bar exit straight after.
+/// the process: the hook and the cockpit exit straight after.
 pub fn call_running<P: Serialize, R: DeserializeOwned + Send + 'static>(
     paths: &Paths,
     method: &str,

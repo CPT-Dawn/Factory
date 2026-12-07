@@ -85,6 +85,12 @@ pub fn meminfo() -> PathBuf {
     test_path("FACTORY_MEMINFO").unwrap_or_else(|| PathBuf::from("/proc/meminfo"))
 }
 
+/// The CPU load the cockpit feed shows: /proc/loadavg; the test build reads `$FACTORY_LOADAVG`
+/// instead, as with [`meminfo`].
+pub fn loadavg() -> PathBuf {
+    test_path("FACTORY_LOADAVG").unwrap_or_else(|| PathBuf::from("/proc/loadavg"))
+}
+
 /// The FIFO the prune waits at just before it unlinks each file, so a test can write there in
 /// the moment an agent's write would race it. Only the test build reads `$FACTORY_PRUNE_HOLD`, as
 /// with [`proc_dir`]; every other build never waits.

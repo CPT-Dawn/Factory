@@ -1,7 +1,7 @@
 //! The daemon's CI watcher (spec #67, stories 25 to 29 and 42): it reads each `[ci]` repo's
 //! self-hosted runners, its queued and running workflow jobs, the checks of its open
 //! `factory/*` pull requests, and the checks and workflow runs of its main's latest head, for
-//! the status screen and the bar. Main is read with the rest of the repo, so it adds no read
+//! the status screen and the cockpit. Main is read with the rest of the repo, so it adds no read
 //! while nothing needs watching.
 //!
 //! It reads every repo once as the daemon starts, so the runner fleet shows even when nothing

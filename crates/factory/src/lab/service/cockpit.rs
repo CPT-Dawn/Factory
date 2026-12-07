@@ -1,14 +1,13 @@
-//! The lab as the bar shows it (#72): each phone's last readiness, the emulators, every stack
-//! slot and the queue, from the lease store and the daemon's own checks. Like the overview it
+//! The lab as the cockpit feed counts it: slots held out of known, phones ready out of plugged
+//! in, the queue and its oldest request, what the stacks hold, and whether docker and adb answer,
+//! from the lease store and the daemon's own checks. It names no holder. Like the overview it
 //! runs no command: the phone watcher and the stack sweep do the asking, on their own time.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, mpsc};
 use std::time::Instant;
 
-use factory_core::bar::lab::{Emulator, Lab as BarLab, Phone, Stack};
-use factory_core::lab::base_name;
-use factory_core::lab::emulator::State;
+use factory_core::cockpit::lab::{Lab as CockpitLab, Stack};
 use factory_core::lab::ready::Readiness;
 
 use super::super::wire::{SlotRow, slot_inventory};
@@ -18,132 +17,101 @@ use crate::needs::STACK_END;
 use factory_core::event::Fields;
 
 impl Lab {
-    /// The lab for the bar: its error when the store can't be read.
-    pub async fn bar(self: &Arc<Self>) -> BarLab {
+    /// The lab for the cockpit feed: its error when the store can't be read.
+    pub async fn cockpit(self: &Arc<Self>) -> CockpitLab {
         let lab = Arc::clone(self);
-        let read = tokio::task::spawn_blocking(move || lab.bar_now())
+        let read = tokio::task::spawn_blocking(move || lab.cockpit_now())
             .await
             .unwrap_or_else(|e| Err(super::failed(&e)));
-        read.unwrap_or_else(|failure| BarLab {
+        read.unwrap_or_else(|failure| CockpitLab {
             now: now_ms(),
             error: Some(failure.message),
-            ..BarLab::default()
+            ..CockpitLab::default()
         })
     }
 
-    fn bar_now(&self) -> Answer<BarLab> {
+    fn cockpit_now(&self) -> Answer<CockpitLab> {
         let cfg = context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
-        let shown = self.attached.borrow().shown.clone();
+        let (shown, stale, lists) = {
+            let list = self.attached.borrow();
+            (list.shown.clone(), list.stale, list.lists)
+        };
+        // adb is down once its stream ended with none following (one that never starts ends at
+        // once), up while a stream follows the list, and unknown before the first list.
+        let adb = if stale {
+            Some(false)
+        } else {
+            (lists > 0).then_some(true)
+        };
         let stacks_seen = lock_ignoring_poison(&self.stacks).clone();
         let hidden = self.hidden_phones(shown.as_deref().unwrap_or_default());
-        let (swept, usb_error) = (hidden.at, hidden.error);
         let (mut lab, claims) = self.read(|c| {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
             let claims = super::room::claims(&leases, &held, &waiters, &store::emulators(c)?);
-            let holder = |serial: &str| {
-                leases
-                    .iter()
-                    .find(|lease| lease.devices.iter().any(|d| d.serial == serial))
-                    .map(|lease| base_name(&lease.worktree).to_owned())
-            };
             let rows = readiness::all(c)?;
             // The phones adb shows, each with its last probe; the probed ones while no list
-            // has come yet.
-            let serials: Vec<(String, String)> = match &shown {
+            // has come yet. A reserved device is no phone of the lab's, though a list or probe
+            // from before it was reserved still names it (#212).
+            let reserved = context::reserved_devices();
+            let serials: Vec<String> = match &shown {
                 Some(list) => list
                     .iter()
                     .filter(|a| a.kind == "phone")
-                    .map(|a| (a.serial.clone(), a.model.clone()))
+                    .map(|a| a.serial.clone())
                     .collect(),
-                None => rows
-                    .iter()
-                    .map(|r| (r.serial.clone(), r.model.clone()))
-                    .collect(),
+                None => rows.iter().map(|r| r.serial.clone()).collect(),
             };
-            // A reserved device is no phone of the lab's, though a list or probe from before it
-            // was reserved still names it (#212).
-            let reserved = context::reserved_devices();
-            let mut phones: Vec<Phone> = serials
-                .into_iter()
-                .filter(|(serial, _)| !reserved.contains(serial))
-                .map(|(serial, model)| {
-                    let row = rows.iter().find(|r| r.serial == serial);
-                    Phone {
-                        model: row
-                            .map(|r| r.model.clone())
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or(model),
-                        readiness: row.map(|r| r.known.readiness),
-                        probed: row.map(|r| r.probed_ms.0),
-                        holder: holder(&serial),
-                        serial,
-                    }
+            let mut phones: Vec<Option<Readiness>> = serials
+                .iter()
+                .filter(|serial| !reserved.contains(serial))
+                .map(|serial| {
+                    rows.iter()
+                        .find(|r| &r.serial == serial)
+                        .map(|r| r.known.readiness)
                 })
                 .collect();
             // A phone adb doesn't list, but the USB bus shows: its USB debugging is off.
-            phones.extend(hidden.phones.into_iter().map(|h| Phone {
-                model: h.vendor.to_owned(),
-                readiness: Some(Readiness::UsbDebuggingOff),
-                probed: Some(swept),
-                // A leased phone is its holder's, and says so whatever adb shows of it.
-                holder: holder(&h.serial),
-                serial: h.serial,
-            }));
-            let emulators = store::emulators(c)?
-                .into_iter()
-                .map(|e| Emulator {
-                    ready: State::from_word(&e.state) == State::Ready,
-                    holder: holder(&e.serial),
-                    serial: e.serial,
-                })
-                .collect();
+            phones.extend(hidden.iter().map(|_| Some(Readiness::UsbDebuggingOff)));
             // The slots the store knows, and those only the sweep found a stack on.
-            let mut rows = slot_inventory(&store::slots(c)?, &held);
+            let mut slots = slot_inventory(&store::slots(c)?, &held);
             for (project, slot) in stacks_seen.keys() {
-                if !rows
+                if !slots
                     .iter()
                     .any(|r| &r.project == project && r.slot == *slot)
                 {
-                    rows.push(unrecorded(project, *slot));
+                    slots.push(unrecorded(project, *slot));
                 }
             }
-            rows.sort_by(|a, b| (&a.project, a.slot).cmp(&(&b.project, b.slot)));
-            let stacks = rows
+            let stacks = slots
                 .into_iter()
-                .map(|row| {
-                    let lease = leases.iter().find(|lease| {
+                .map(|row| Stack {
+                    up: stacks_seen.get(&(row.project.clone(), row.slot)).copied(),
+                    held: leases.iter().any(|lease| {
                         lease.project.as_deref() == Some(row.project.as_str())
                             && lease.slot == Some(row.slot)
-                    });
-                    let reserved = held
-                        .iter()
-                        .find(|r| r.project == row.project && r.slot == row.slot);
-                    Stack {
-                        up: stacks_seen.get(&(row.project.clone(), row.slot)).copied(),
-                        ours: row.stack_ours,
-                        holder: lease
-                            .map(|lease| base_name(&lease.worktree).to_owned())
-                            .or_else(|| reserved.map(|r| format!("reserved by {}", r.owner_label))),
-                        project: row.project,
-                        slot: row.slot,
-                    }
+                    }),
+                    project: row.project,
+                    slot: row.slot,
                 })
                 .collect();
-            let lab = BarLab {
+            let lab = CockpitLab {
                 now: now_ms(),
                 phones,
-                emulators,
                 stacks,
                 queue: waiters.len(),
-                max_emulators: cfg.max_emulators,
+                // A request's `created` is in seconds since the epoch.
+                oldest_wait: waiters.iter().map(|w| w.created).min().map(|s| s * 1000),
                 mem_available_mb: memory.available_mb,
-                mem_after_ci_mb: Some(memory.free_mb()),
                 room: None,
+                stacks_mb: lock_ignoring_poison(&self.stacks_mb)
+                    .map(|mb| i64::try_from(mb).unwrap_or(i64::MAX)),
+                docker: *lock_ignoring_poison(&self.docker),
+                adb,
+                usb_unread_since: self.usb_unread_since(),
                 error: None,
-                usb_error,
             };
             Ok((lab, claims))
         })?;
@@ -151,7 +119,7 @@ impl Lab {
         Ok(lab)
     }
 
-    /// Starts the stack sweep: whether each slot's stack runs, kept for the bar, looked at again
+    /// Starts the stack sweep: whether each slot's stack runs, kept for the cockpit feed, looked at again
     /// every `readinessCheckSec` and on each change to a slot or a lease ([`Lab::notify`]; not
     /// a phone's or a queued request's), so a slot just leased is known at once. It asks docker
     /// on its own thread, so no bar call waits on it.
@@ -180,6 +148,8 @@ impl Lab {
                         lab.measure_stacks(&looks);
                         *lock_ignoring_poison(&lab.stacks) =
                             looks.into_iter().map(|(slot, _, up)| (slot, up)).collect();
+                        // Asked on every look, slot or none: docker is a system the cockpit shows.
+                        *lock_ignoring_poison(&lab.docker) = Some(stack::docker_answers());
                         true
                     });
                     let every =
@@ -206,17 +176,26 @@ impl Lab {
 
 impl Lab {
     /// Keeps the most memory each running stack of `looks` (each slot, its stack's project id,
-    /// and whether it runs) has held, and writes a `stack-end` with it for each stack seen to
-    /// stop since: a measured stack its project's learned need is read from (#226).
+    /// and whether it runs) has held, and what they all hold now, and writes a `stack-end` with
+    /// its peak for each stack seen to stop since: a measured stack its project's learned need is
+    /// read from (#226).
     fn measure_stacks(&self, looks: &[((String, u32), String, bool)]) {
         let ended: Vec<((String, u32), u64)> = {
             let mut peaks = lock_ignoring_poison(&self.stack_peaks);
-            for (slot, id, up) in looks {
-                if *up && let Some(peak) = stack::peak_mb(id) {
+            // What the running stacks hold now: none unless every one of them could be read, so a
+            // stack that can't be is never shown as holding nothing.
+            let mut now_mb = Some(0u64);
+            for (slot, id, _) in looks.iter().filter(|(_, _, up)| *up) {
+                let memory = stack::memory(id);
+                if let Some(memory) = memory {
                     let most = peaks.entry(slot.clone()).or_insert(0);
-                    *most = (*most).max(peak);
+                    *most = (*most).max(memory.peak_mb);
                 }
+                now_mb = now_mb
+                    .zip(memory.and_then(|m| m.current_mb))
+                    .map(|(sum, mb)| sum.saturating_add(mb));
             }
+            *lock_ignoring_poison(&self.stacks_mb) = now_mb;
             let stopped: Vec<(String, u32)> = peaks
                 .keys()
                 .filter(|slot| !looks.iter().any(|(s, _, up)| s == *slot && *up))

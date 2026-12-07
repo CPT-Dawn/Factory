@@ -146,10 +146,15 @@ fn a_reserved_device_with_usb_debugging_off_raises_no_alert() {
     });
     assert!(shown, "{text}");
     assert!(!text.contains(TABLET), "{text}");
-    let bar = sandbox.factory(&["bar", "--json"]);
-    assert_eq!(bar.code, 0, "{bar:?}");
-    assert!(bar.stdout.contains("Samsung"), "{bar:?}");
-    assert!(!bar.stdout.contains("Google"), "{bar:?}");
+    // The Samsung is counted with its USB debugging off; the reserved tablet is not counted.
+    let mut feed = serde_json::Value::Null;
+    assert!(
+        poll_until(|| {
+            feed = crate::cockpit::feed(&sandbox);
+            crate::cockpit::row(&feed, "lab", "phones")["text"] == "0/1 ready"
+        }),
+        "{feed}"
+    );
 }
 
 #[test]
@@ -194,8 +199,12 @@ fn a_lease_that_held_a_device_before_it_was_reserved_lets_it_go_with_no_new_list
     assert!(!text.stdout.contains(TABLET), "{text:?}");
     let json = run(devlab(&sandbox, &wt, &["status", "--json"]));
     assert!(!json.stdout.contains(TABLET), "{json:?}");
-    let bar = sandbox.factory(&["bar", "--json"]);
-    assert!(!bar.stdout.contains("Tab A"), "{bar:?}");
+    let feed = crate::cockpit::feed(&sandbox);
+    assert_eq!(
+        crate::cockpit::row(&feed, "lab", "phones")["text"],
+        "1/1 ready",
+        "the Pixel alone: {feed}"
+    );
     let more = owned(
         &sandbox,
         &world.worktree("plain-reserved-b"),

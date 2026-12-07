@@ -63,11 +63,11 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   trivial reviews leave the Gemini pool alone while its 5-hour bucket is under 20%. An agy pool holds, as Claude and
   Codex do, once `[agy] hold_at_percent` (default 90, more than 0 and at most 100) of either bucket of its group is
   spent, until that bucket resets: it cools down and the chain's next takes the review. Each reading the daemon takes
-  of agy's usage (`factory status`, `factory bar`, `factory quota agy`) joins the usage history as harness `agy`,
+  of agy's usage (`factory status`, `factory cockpit`, `factory quota agy`) joins the usage history as harness `agy`,
   one row per touched window of its one quota group, as its whole percent; a review's own usage query runs in the review's
   process and is not the daemon's reading.
 - The default pools are `agy-gemini` (agy's one quota group: agy runs Gemini only, ADR 0007), `codex` and `claude`. Every model
-  draws on agy's one quota group, the one `factory quota agy` and the bar show: `Gemini Models` in agy's `/usage`,
+  draws on agy's one quota group, the one `factory quota agy` and the cockpit show: `Gemini Models` in agy's `/usage`,
   else the first Gemini group it lists (its older answer listed Argon's apart), so Argon, Carbon and Hydrogen are
   held with Neon and Flash, and the 20% reserve covers them all. Every default chain walks agy (Gemini), then Codex, then local Claude, at the tier's effort (ADR 0007): hard and spec (`[review.chains] spec`) are Neon high, Codex high, Claude Opus high; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
   standard is Neon medium, Codex medium, Claude Sonnet medium; trivial is the light Gemini

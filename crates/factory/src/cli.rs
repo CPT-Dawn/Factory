@@ -98,8 +98,9 @@ pub enum Command {
         #[command(subcommand)]
         command: QuotaCommand,
     },
-    /// The bar feed: one line of each harness's windows and the leads; --json, Zenith's cockpit v1 document
-    Bar,
+    /// The cockpit feed: one line of each section's chip; --json, the v2 document the CockPit tablet shows
+    #[command(alias = "bar")]
+    Cockpit,
     /// Measure the agent harness: sessions, reviews, the ledger, commits and CI, in the metrics store
     Stats {
         #[command(subcommand)]

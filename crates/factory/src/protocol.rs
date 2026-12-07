@@ -86,9 +86,9 @@ pub const WAIT_ROOM: &str = "wait.room";
 /// agy's reading is stale, the one usage query the quota keeper makes in the background:
 /// [`StatusParams`] in, [`factory_core::status::Status`] out.
 pub const STATUS: &str = "status";
-/// Everything the bar shows, in one answer: [`BarParams`] in,
-/// [`factory_core::bar::Snapshot`] out.
-pub const BAR: &str = "bar";
+/// Everything the cockpit feed shows, in one answer: [`CockpitParams`] in,
+/// [`factory_core::cockpit::Snapshot`] out.
+pub const COCKPIT: &str = "cockpit";
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Request {
@@ -185,7 +185,7 @@ pub struct HistoryRows {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct BarParams {
+pub struct CockpitParams {
     /// The config's mark for holding Claude dispatches, in percent of either window.
     #[serde(default = "hold_at_default")]
     pub claude_hold_at: f64,
@@ -195,6 +195,9 @@ pub struct BarParams {
     /// The config's mark for holding a quota group of agy's, in percent of either window.
     #[serde(default = "agy_hold_at_default")]
     pub agy_hold_at: f64,
+    /// `[ci] vps_runners`: the name prefixes of the self-hosted runners on the VPS.
+    #[serde(default)]
+    pub vps_runners: Vec<String>,
 }
 
 fn hold_at_default() -> f64 {

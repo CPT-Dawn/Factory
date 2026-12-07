@@ -4,7 +4,7 @@
 use rustix::process::Signal;
 use serde_json::{Value, json};
 
-use crate::bar::{slot_checked, sweep_over};
+use crate::cockpit::{slot_checked, sweep_over};
 use crate::lab::{Agent, for_owner, lab, waiting, write_machine_config};
 use crate::monitor::{self, append, subagent_log, usage};
 use crate::router::{
@@ -466,8 +466,13 @@ fn the_room_for_a_lead_sets_aside_each_stack_granted_or_queued_that_does_not_run
                 && line.ends_with(" GB free for a lead")),
         "{out:?}"
     );
-    let feed = sandbox.factory(&["bar", "--json"]);
-    assert!(feed.stdout.contains(" GB free for a lead\""), "{feed:?}");
+    let feed = crate::cockpit::feed(&sandbox);
+    assert!(
+        crate::cockpit::row(&feed, "host", "room")["text"]
+            .as_str()
+            .is_some_and(|room| room.ends_with(" GiB")),
+        "{feed}"
+    );
 
     // A stack that runs is in the host's available memory already.
     world.apply("container supabase_db_demo").unwrap();
@@ -958,7 +963,7 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
     ));
     assert_eq!(held.code, 0, "{held:?}");
     // The daemon's first look at herdr is its own, at its start; so is its stacks' sweep, which
-    // the lease just granted wakes: its docker calls are over once the bar shows the slot checked
+    // the lease just granted wakes: its docker calls are over once it has asked docker of the slot
     // and the daemon says the sweep has nothing left to look at (see `slot_checked`).
     screen_until(&sandbox, "the daemon to know its lead", |lines| {
         lines.contains(&"leads: 1, monitor off")
@@ -966,9 +971,8 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
     let mut last = Value::Null;
     assert!(
         poll_until(|| {
-            let out = sandbox.factory(&["bar", "--json"]);
-            last = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
-            slot_checked(&last, "a") && sweep_over(&sandbox)
+            last = crate::cockpit::feed(&sandbox);
+            slot_checked(&sandbox) && sweep_over(&sandbox)
         }),
         "the stack sweep never looked at the slot: {last}"
     );

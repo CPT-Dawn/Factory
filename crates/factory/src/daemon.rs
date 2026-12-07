@@ -49,8 +49,8 @@ use crate::output::{self, Done, Failure};
 use crate::paths::Paths;
 use crate::pollers::Pollers;
 use crate::protocol::{
-    AGY_QUOTA, BAR, BarParams, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, CODEX_QUOTA,
-    ClaudeLimitParams, ClaudeQuotaParams, ClaudeWindowParams, CodexQuotaParams, ErrorBody,
+    AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
+    ClaudeQuotaParams, ClaudeWindowParams, CockpitParams, CodexQuotaParams, ErrorBody,
     HistoryParams, LEAD_COMPACT, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LOG, LeadCompactParams,
     LeadParams, LogParams, LogResult, MISMATCH, MONITOR_START, MONITOR_STATUS, MONITOR_STOP,
     MonitorStartParams, NotifyParams, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_QUOTA,
@@ -611,11 +611,11 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &S
         AGY_QUOTA => answered(Ok::<_, Failure>(
             daemon.quotas.agy(crate::quotas::AGY_QUERY).await,
         )),
-        BAR => match params::<BarParams>(BAR, request.params) {
+        COCKPIT => match params::<CockpitParams>(COCKPIT, request.params) {
             Ok(params) => {
-                let lab = daemon.lab.bar().await;
+                let lab = daemon.lab.cockpit().await;
                 answered(Ok::<_, Failure>(
-                    crate::bar::snapshot(
+                    crate::cockpit::snapshot(
                         &params,
                         &daemon.leads,
                         &daemon.steward,
