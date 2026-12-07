@@ -309,11 +309,29 @@ fn a_repo_name_a_unit_name_cannot_hold_is_kept_to_the_characters_it_can() {
 #[test]
 fn a_fresh_pane_execs_its_shell_into_the_leads_scope_under_the_leads_slice() {
     assert_eq!(
-        scope_command("factory-lead-Factory-cart-7.scope"),
+        scope_command(
+            "factory-lead-Factory-cart-7.scope",
+            "/run/factory/holds/factory-lead-Factory-cart-7.scope"
+        ),
         " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet --collect \
-         --slice=factory-leads.slice --unit=factory-lead-Factory-cart-7.scope -- \"$SHELL\""
+         --slice=factory-leads.slice --unit=factory-lead-Factory-cart-7.scope -- /bin/sh -c \
+         'setsid -f /bin/sh -c \"while [ -e \\\"\\$0\\\" ]; do sleep 1; done\" \"$0\" \
+         </dev/null >/dev/null 2>&1; exec \"$1\"' \
+         '/run/factory/holds/factory-lead-Factory-cart-7.scope' \"$SHELL\""
     );
     assert_eq!(LEADS_SLICE, "factory-leads.slice");
+}
+
+#[test]
+fn a_hold_file_with_a_quote_in_its_path_is_quoted_for_the_shell() {
+    let line = scope_command(
+        "factory-lead-r-c-7.scope",
+        "/run/it's/factory-lead-r-c-7.scope",
+    );
+    assert!(
+        line.ends_with(" '/run/it'\\''s/factory-lead-r-c-7.scope' \"$SHELL\""),
+        "{line}"
+    );
 }
 
 #[test]

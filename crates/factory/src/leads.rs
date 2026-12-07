@@ -61,6 +61,19 @@ use crate::spawn;
 use crate::store::{LeadRow, MonitorChief, PendingRow, Store, WaitRow};
 use crate::worktree_setup;
 
+/// Lets go of the scope `unit` of the lead `name`, once nothing more is read of it: its holder
+/// ends, and systemd removes it once nothing else runs in it.
+fn let_go(scopes: &impl LeadScopes, name: &str, unit: Option<&str>) {
+    let Some(unit) = unit else {
+        return;
+    };
+    if let Err(e) = scopes.release(unit) {
+        eprintln!(
+            "factory: cannot let go of the scope {unit} of {name}: {e}; remove its hold file under XDG_RUNTIME_DIR, or it stays until the session ends"
+        );
+    }
+}
+
 /// Marks the lead `name` of `repo` ended in the database, and pending when its end, as the ledger
 /// holds it, left its branch so.
 fn mark_ended(store: &Store, name: &str, repo: &str, standing: &Standing) {
@@ -245,8 +258,9 @@ struct Unfinished {
     ended: close::Ended,
     /// The systemd scope it runs in (#224); none for one that runs in none.
     scope: Option<String>,
-    /// The most memory its scope was seen to hold, in MB: read while it runs, since its cgroup
-    /// goes with the last process in it, and kept in the database, since a restart must not lose it.
+    /// The most memory its scope was seen to hold, in MB: read while it runs and once more as it
+    /// ends, while the scope's holder keeps its cgroup, and kept in the database, since a restart
+    /// must not lose it.
     peak_mb: Option<u64>,
 }
 
@@ -293,6 +307,7 @@ impl<H: HerdrApi> Leads<H> {
         ledger: Arc<Ledger>,
         store: Store,
     ) -> Result<Arc<Leads<H>>, Failure> {
+        let scopes = SystemdScopes::new(paths.runtime.join("scope-holds"));
         let running = store.leads_running().map_err(|e| {
             Failure::precondition(format!(
                 "cannot read the running leads from the database: {e}; check FACTORY_STATE"
@@ -327,7 +342,10 @@ impl<H: HerdrApi> Leads<H> {
                 Ok(Ok(owed)) => {
                     unfinished.insert(name, owed);
                 }
-                Ok(Err(standing)) => mark_ended(&store, &name, &lead.repo, &standing),
+                Ok(Err(standing)) => {
+                    mark_ended(&store, &name, &lead.repo, &standing);
+                    let_go(&scopes, &name, lead.scope.as_deref());
+                }
                 Err(e) => {
                     if unread.is_empty() {
                         eprintln!(
@@ -378,7 +396,7 @@ impl<H: HerdrApi> Leads<H> {
             closing: tokio::sync::Mutex::new(()),
             changed: watch::channel(0).0,
             stopping: AtomicBool::new(false),
-            scopes: SystemdScopes::new(),
+            scopes,
         }))
     }
 
@@ -627,8 +645,14 @@ impl<H: HerdrApi> Leads<H> {
             .ok()
             .and_then(|commit| commit.ok().flatten())
         };
-        // Named before anything is opened: a name that can't be kept unique fails the spawn.
+        // Named and held before anything is opened: a name that can't be kept unique, or a scope
+        // that can't be held until its peak is read, fails the spawn.
         let unit = self.scope_unit(&params.repo_name, slug)?;
+        self.scopes.hold(&unit).map_err(|e| {
+            Failure::precondition(format!(
+                "cannot hold the scope {unit} of {name} for its peak: {e}; check XDG_RUNTIME_DIR, then retry"
+            ))
+        })?;
         let mut setup = None;
         let mut scope = None;
         let started = match spawn::open(&self.herdr, &plan).await {
@@ -660,12 +684,16 @@ impl<H: HerdrApi> Leads<H> {
                 match spawn::scope(&self.herdr, &self.scopes, &name, &made, &unit).await {
                     Err(failed) => Err(failed),
                     Ok(()) => {
-                        scope = Some(unit);
+                        scope = Some(unit.clone());
                         spawn::launch(&self.herdr, &plan, made).await
                     }
                 }
             }
         };
+        if started.is_err() {
+            // A failed start began no lead: nothing more is read of the scope it held.
+            let_go(&self.scopes, &name, Some(&unit));
+        }
         let setup_outcome = setup
             .as_ref()
             .map_or("none", |setup| setup.outcome.as_str());
@@ -1167,6 +1195,7 @@ impl<H: HerdrApi> Leads<H> {
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     mark_ended(&store, &name, &lead.repo, &standing);
+                    let_go(&self.scopes, &name, lead.scope.as_deref());
                     None
                 });
             match read {
@@ -1275,7 +1304,15 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Writes the `lead-end` of the lead `name`.
-    fn end(&self, name: String, lead: Unfinished, how: &str) {
+    fn end(&self, name: String, mut lead: Unfinished, how: &str) {
+        // The last read: its scope is held until its end is written, so the peak is all it ran.
+        if let Some(peak) = lead
+            .scope
+            .as_deref()
+            .and_then(|unit| self.scopes.peak_mb(unit))
+        {
+            lead.peak_mb = Some(lead.peak_mb.map_or(peak, |was| was.max(peak)));
+        }
         let mut pairs = vec![
             format!("repo={}", lead.repo),
             format!("slug={}", lead::slug(&name)),
@@ -1307,10 +1344,14 @@ impl<H: HerdrApi> Leads<H> {
                     .map_err(|e| e.to_string())
             });
         // A newer run of this name has its own record to close: nothing is written for this one.
-        if let Err(e) = landed {
-            eprintln!("factory: cannot write the lead-end of {name}: {e}");
-            // Tried again later, unless a respawn of this name has taken its place since.
-            self.lock().unfinished.entry(name).or_insert(lead);
+        match landed {
+            // Its peak is in its end: the scope is let go.
+            Ok(_) => let_go(&self.scopes, &name, lead.scope.as_deref()),
+            Err(e) => {
+                eprintln!("factory: cannot write the lead-end of {name}: {e}");
+                // Tried again later, unless a respawn of this name has taken its place since.
+                self.lock().unfinished.entry(name).or_insert(lead);
+            }
         }
     }
 

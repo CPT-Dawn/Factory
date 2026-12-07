@@ -231,12 +231,21 @@ pub fn next_stamp(last: u64, now_ms: u64) -> u64 {
 /// `systemd-run`, with a shell in the scope `unit` under [`LEADS_SLICE`], so the lead and
 /// all it starts are measured as one. The shell keeps its pid, as herdr knows it. A pane without
 /// `systemd-run` keeps its shell. The leading space keeps the line out of the shell's history.
-pub fn scope_command(unit: &str) -> String {
+///
+/// Before the shell, a holder starts in the scope, in a session of its own so the pane's hangup
+/// leaves it be, and stays while the file `hold` is there: systemd removes a scope's cgroup,
+/// `memory.peak` with it, once its last process ends, and the holder keeps it until the factory
+/// has read the peak of all the lead ran and removed `hold`.
+pub fn scope_command(unit: &str, hold: &str) -> String {
+    let hold = hold.replace('\'', r"'\''");
     format!(
         " command -v systemd-run >/dev/null && exec systemd-run --user --scope --quiet --collect \
-         --slice={LEADS_SLICE} --unit={unit} -- \"$SHELL\""
+         --slice={LEADS_SLICE} --unit={unit} -- /bin/sh -c '{HOLDER}; exec \"$1\"' '{hold}' \"$SHELL\""
     )
 }
+
+/// The script, run by `/bin/sh -c` with the hold file as `$0`, that starts a scope's holder.
+const HOLDER: &str = r#"setsid -f /bin/sh -c "while [ -e \"\$0\" ]; do sleep 1; done" "$0" </dev/null >/dev/null 2>&1"#;
 
 /// A cgroup's `memory.peak` (bytes) in whole MB, rounded up; none when it doesn't read as a
 /// number.

@@ -45,20 +45,32 @@ fn a_spawned_lead_runs_in_a_scope_of_its_own_under_the_leads_slice() {
     assert!(stamp.bytes().all(|b| b.is_ascii_digit()), "{unit}");
     // The pane's shell gave itself to systemd-run before Claude was started in it, so all the
     // lead starts is in the scope.
+    // A holder starts beside the shell, and keeps the scope while the factory holds it.
+    let hold = sandbox.path(format!("run/factory/scope-holds/{unit}"));
     let calls = sandbox.calls("systemd-run");
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    let call = &calls[0];
     assert_eq!(
-        calls,
-        [vec![
-            "--user".to_owned(),
-            "--scope".to_owned(),
-            "--quiet".to_owned(),
-            "--collect".to_owned(),
-            "--slice=factory-leads.slice".to_owned(),
-            format!("--unit={unit}"),
-            "--".to_owned(),
-            "true".to_owned(),
-        ]]
+        call[..8],
+        [
+            "--user",
+            "--scope",
+            "--quiet",
+            "--collect",
+            "--slice=factory-leads.slice",
+            &format!("--unit={unit}"),
+            "--",
+            "/bin/sh",
+        ],
+        "{call:?}"
     );
+    assert_eq!(call[8], "-c", "{call:?}");
+    assert_eq!(
+        call[10..],
+        [hold.to_string_lossy().as_ref(), "true"],
+        "{call:?}"
+    );
+    assert!(hold.is_file(), "{} is not held", hold.display());
     let typed = herdr.requests("pane.send_input");
     assert_eq!(typed.len(), 1, "{typed:?}");
     assert_eq!(typed[0]["pane_id"], "w1:p1");
@@ -451,5 +463,127 @@ fn a_scope_name_is_never_picked_again_after_a_crash_and_the_clock_going_back() {
     assert!(
         stamp_of(&asked[1]) > stamp_of(&asked[0]),
         "a later scope's stamp went back: {asked:?}"
+    );
+}
+
+#[test]
+fn a_pane_that_dies_before_its_peak_is_read_still_records_its_true_peak() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+    let unit = scope_of(&sandbox, "cart");
+    let cgroup = scope_dir(&sandbox, &unit);
+    // The pane's shell has ended (the sandbox's exits at once), yet the scope stays up: what
+    // holds it keeps its cgroup until the factory has read the peak.
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    assert!(cgroup.is_dir(), "the scope went with its pane's shell");
+    fs::write(
+        cgroup.join("memory.peak"),
+        "3221225473
+",
+    )
+    .expect("write memory.peak");
+
+    herdr.close("w1:p1");
+
+    let end = end_of(&sandbox, "cart");
+    assert_eq!(end["outcome"], "dead", "{end}");
+    assert_eq!(end["peak_mb"], 3073, "{end}");
+    // Once read, the scope is let go, and systemd removes it.
+    assert!(
+        poll_until(|| !cgroup.exists()),
+        "the scope outlived its lead"
+    );
+}
+
+#[test]
+fn a_peak_that_grows_after_the_last_read_is_the_one_recorded() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+    spawned(&sandbox, &herdr, &repo, "pay", "#13", "w2:p1");
+    let unit = scope_of(&sandbox, "cart");
+    let cgroup = scope_dir(&sandbox, &unit);
+    fs::write(
+        cgroup.join("memory.peak"),
+        "1073741824
+",
+    )
+    .expect("write memory.peak");
+    // The look that ends pay reads cart's peak too.
+    finish(&sandbox, &herdr, "pay", "w2:p1");
+    fs::write(
+        cgroup.join("memory.peak"),
+        "2147483649
+",
+    )
+    .expect("write memory.peak");
+
+    herdr.close("w1:p1");
+
+    let end = end_among(&sandbox, "cart");
+    assert_eq!(end["peak_mb"], 2049, "{end}");
+    assert!(
+        poll_until(|| !cgroup.exists()),
+        "the scope outlived its lead"
+    );
+}
+
+#[test]
+fn a_spawn_that_fails_after_its_scope_is_up_lets_the_scope_go() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    herdr.refuse("agent.start", "agent_failed", "claude would not start");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    let asked = sandbox.calls("systemd-run");
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let unit = asked[0]
+        .iter()
+        .find_map(|arg| arg.strip_prefix("--unit="))
+        .unwrap_or_default()
+        .to_owned();
+    let cgroup = scope_dir(&sandbox, &unit);
+    assert!(
+        poll_until(|| !cgroup.exists()),
+        "the scope outlived its spawn"
+    );
+}
+
+#[test]
+fn a_restarted_daemon_lets_go_of_the_scope_of_a_lead_whose_end_the_last_one_wrote() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+    let unit = scope_of(&sandbox, "cart");
+    let cgroup = scope_dir(&sandbox, &unit);
+    crate::router::kill_daemon(&sandbox);
+    // The last daemon wrote the lead's end, and died before it let go of its scope.
+    let mut end = sandbox.events("lead-start")[0].clone();
+    end["type"] = "lead-end".into();
+    end["outcome"] = "dead".into();
+    let mut ledger = fs::OpenOptions::new()
+        .append(true)
+        .open(sandbox.ledger())
+        .expect("open the ledger");
+    std::io::Write::write_all(&mut ledger, format!("{end}\n").as_bytes())
+        .expect("append the lead-end");
+    assert!(
+        cgroup.is_dir(),
+        "the scope went before the daemon let go of it"
+    );
+
+    let listed = sandbox.factory(&["lead", "list"]);
+
+    assert_eq!(listed.code, 0, "{listed:?}");
+    assert!(
+        poll_until(|| !cgroup.exists()),
+        "the scope outlived its lead"
     );
 }

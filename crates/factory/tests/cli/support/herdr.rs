@@ -93,7 +93,8 @@ struct Launch {
 
 /// systemd-run's stand-in: `--scope` makes the scope's cgroup under the sandbox's cgroup root,
 /// in its slice (nested by the dashes of the slice's name, as systemd nests it), then runs the
-/// command in its place, as systemd-run does.
+/// command in its place, as systemd-run does. As systemd does, it removes the cgroup once no
+/// process is left in the scope: each process started in it carries `FACTORY_FAKE_SCOPE`.
 const SYSTEMD_RUN: &str = r#"unit=''; slice=''
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -109,7 +110,21 @@ acc=''
 IFS=-
 for part in ${slice%.slice}; do acc="${acc:+$acc-}$part"; dir="$dir/$acc.slice"; done
 unset IFS
-mkdir -p "$dir/$unit"
+cg="$dir/$unit"
+mkdir -p "$cg"
+pid=$$
+(
+  # Until this script has become the scope's command, or has ended.
+  while [ -e "/proc/$pid" ] && ! grep -qszxF "FACTORY_FAKE_SCOPE=$cg" "/proc/$pid/environ"; do
+    sleep 0.05
+  done
+  # A look lists the processes before it reads them: one forked since by one that ended since
+  # is in the next look.
+  in_scope() { grep -qszxF "FACTORY_FAKE_SCOPE=$cg" /proc/[0-9]*/environ; }
+  while in_scope || { sleep 0.2; in_scope; }; do sleep 0.2; done
+  rm -rf "$cg"
+) </dev/null >/dev/null 2>&1 &
+export FACTORY_FAKE_SCOPE="$cg"
 exec "$@""#;
 
 /// How many `agent.get` polls a started agent takes to come up.
