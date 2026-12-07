@@ -182,9 +182,8 @@ impl<A: Actions> Fleet<A> {
         // Every repo is read once as the daemon starts, so its runner fleet shows even on a
         // night with nothing to watch (#79); after that, only what needs watching is read.
         let mut asked = true;
-        // That first read reads every repo's main too, as a repo found later has its main
-        // read on its first read: a red main shows from the start, not once a wait wakes a
-        // read of it. Idle reads after that leave main be.
+        // That first read reads every repo's main too, so a red main shows from the start,
+        // not once a wait wakes a read of it. Idle reads after that leave main be.
         let mut start = true;
         // The repos a wait woke the read for: their main is read too, as it is while a repo
         // needs watching or is busy, but not on an idle read after the one at start, nor for
@@ -272,8 +271,8 @@ impl<A: Actions> Fleet<A> {
 
     /// Reads the repos once, keeping each answer, or the last good one marked with why: every
     /// repo with `all`, else each one named in `fresh` or `busy` or that needs watching.
-    /// Main is read on the read at `start`, and only for a repo named in `fresh` or `woken`
-    /// (a wait woke the read for it), busy or needing watching after that.
+    /// Main is read for every repo on the read at `start`, and after that only for a repo named
+    /// in `woken` (a wait woke the read for it), busy or needing watching.
     fn read_all(
         &self,
         all: bool,
@@ -300,10 +299,7 @@ impl<A: Actions> Fleet<A> {
             let woke = woken
                 .iter()
                 .any(|repo| repo.eq_ignore_ascii_case(&before.repo));
-            // A read after one that failed reads main too: the failed one may have been the read
-            // meant to.
-            let first = start || new || before.error.is_some();
-            let read = read(&*self.actions, &before, first || woke || watched);
+            let read = read(&*self.actions, &before, start || woke || watched);
             let after = match read {
                 Ok((mut after, jobs)) => {
                     after.seen = Some(clock::now().unix_millis());

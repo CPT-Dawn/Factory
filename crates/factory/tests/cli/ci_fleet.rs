@@ -1010,11 +1010,10 @@ fn a_repo_named_in_ci_repos_is_left_unwatched() {
 #[test]
 fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
     let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
+    let _github = FakeGitHub::install(&sandbox);
     let herdr = FakeHerdr::start(&sandbox);
     lead_in(&herdr, 1, "notes", &sandbox.path("work/notes"));
     shop(&sandbox);
-    github.main_checks(&[(801, "ci", "completed", Some("failure"))]);
 
     sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
     // The watcher looks at ~/Kode again each time it looks for live work: every minute, and
@@ -1026,17 +1025,11 @@ fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
         "cart never watched: {:?}",
         watched(&sandbox)
     );
-    // Read once at the next read, main too, as every repo is at start.
+    // Read once at the next read, as every repo is at start.
     move_clock(&sandbox, 61);
     assert!(
         poll_until(|| !status(&sandbox)["ci"]["repos"][0]["seen"].is_null()),
         "cart never read: {}",
-        status(&sandbox)["ci"]
-    );
-    assert_eq!(
-        status(&sandbox)["ci"]["repos"][0]["main"]["state"],
-        "failing",
-        "{}",
         status(&sandbox)["ci"]
     );
 
@@ -1114,49 +1107,6 @@ fn a_lead_on_another_repo_or_off_the_factory_branches_wakes_no_read_past_the_one
         assert!(status(&sandbox)["ci"]["next"].is_null());
     }
     assert_eq!(github.watcher_reads(&sandbox), at_start);
-}
-
-#[test]
-fn a_repo_whose_read_at_start_failed_has_its_main_read_on_the_next_read_whatever_woke_it() {
-    let sandbox = watching(2);
-    sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
-    let github = FakeGitHub::install(&sandbox);
-    github.main_checks(&[(801, "ci", "completed", Some("failure"))]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
-    github.fail_actions(FORBIDDEN);
-    assert!(
-        poll_until(|| {
-            let ci = status(&sandbox)["ci"].clone();
-            ci["repos"][0]["repo"] == "CPT-Dawn/cart" && !ci["repos"][0]["error"].is_null()
-        }),
-        "the read at start never failed: {}",
-        status(&sandbox)["ci"]
-    );
-
-    // A wait on shop's pull request wakes a read of every repo: cart's main is read with it,
-    // not left unread behind an answer that hides its CI.
-    github.heal_actions();
-    move_clock(&sandbox, 60);
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
-    let mut cart = Value::Null;
-    assert!(
-        poll_until(|| {
-            cart = status(&sandbox)["ci"]["repos"][0].clone();
-            cart["error"].is_null() && !cart["seen"].is_null()
-        }),
-        "cart never read again: {cart}"
-    );
-    assert_eq!(cart["main"]["state"], "failing", "{cart}");
-    let (_, card) = bar_ci(&sandbox);
-    let row = card["rows"]
-        .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["label"] == "CPT-Dawn/cart"))
-        .cloned();
-    assert_eq!(
-        row.map(|row| row["text"].clone()),
-        Some(json!("red")),
-        "{card}"
-    );
 }
 
 #[test]
