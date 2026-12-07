@@ -159,6 +159,42 @@ pub enum StatsCommand {
         #[arg(long)]
         no_gh: bool,
     },
+    /// The scorecard for a window against the window before, written to <state>/stats; its line names the file. --json: the measures
+    Report {
+        #[command(flatten)]
+        window: StatsWindow,
+    },
+    /// Write a scorecard to DotFiles' harness/scorecards/<name>.md: the last finished ISO week by default; an existing file is kept
+    Scorecard {
+        /// The ISO week, such as 2026-W47
+        #[arg(long, value_name = "WEEK", conflicts_with = "since")]
+        week: Option<String>,
+        #[command(flatten)]
+        window: StatsWindow,
+        /// The file's name for a window; default: its first and last day
+        #[arg(long, requires = "since")]
+        name: Option<String>,
+        /// Write over a scorecard already there
+        #[arg(long)]
+        force: bool,
+        /// Post a desktop notification with the headline numbers
+        #[arg(long)]
+        notify: bool,
+    },
+}
+
+/// The window a stats report measures.
+#[derive(clap::Args, Debug)]
+pub struct StatsWindow {
+    /// Where it starts: an age (7d, 36h), a date (2026-11-01, local midnight), an ISO moment or a DotFiles commit; default: 7 days before its end
+    #[arg(long, value_name = "TIME")]
+    pub since: Option<String>,
+    /// Where it ends, in the same forms; default: now
+    #[arg(long, value_name = "TIME")]
+    pub until: Option<String>,
+    /// Only this repo's sessions, reviews, leads, commits, CI runs and PRs
+    #[arg(long, value_name = "REPO")]
+    pub repo: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]

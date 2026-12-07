@@ -1,0 +1,201 @@
+//! The JavaScript the bun tool's report leaned on, as its numbers and its sorting show it, and
+//! the learned need. Every expected value is what bun printed for the same input.
+
+use std::cmp::Ordering;
+
+use factory_core::stats::report::{
+    learned_need_mb, locale_compare, number_string, round, to_fixed1,
+};
+
+#[test]
+fn a_tenth_is_rounded_as_to_fixed_rounds_it_a_tie_going_up() {
+    for (x, want) in [
+        (0.25, "0.3"),
+        (0.35, "0.3"),
+        (1.25, "1.3"),
+        (2.5, "2.5"),
+        (0.75, "0.8"),
+        (3.75, "3.8"),
+        (0.05, "0.1"),
+        (0.15, "0.1"),
+        (1.45, "1.4"),
+        (10.25, "10.3"),
+        (0.125, "0.1"),
+    ] {
+        assert_eq!(to_fixed1(x), want, "{x}");
+    }
+}
+
+#[test]
+fn a_number_is_written_as_string_writes_it() {
+    for (x, want) in [
+        (1e21, "1e+21"),
+        (1.5e-7, "1.5e-7"),
+        (0.000001, "0.000001"),
+        (1e-7, "1e-7"),
+        (123.456, "123.456"),
+        (1.0 / 3.0, "0.3333333333333333"),
+        (9007199254740992.0, "9007199254740992"),
+        (1e20, "100000000000000000000"),
+        (5e-324, "5e-324"),
+        (0.1 + 0.2, "0.30000000000000004"),
+    ] {
+        assert_eq!(number_string(x), want, "{x}");
+    }
+}
+
+#[test]
+fn a_half_rounds_up_as_math_round_does() {
+    let got: Vec<f64> = [
+        2.5,
+        -2.5,
+        0.5,
+        -0.5,
+        1.4999999999999998,
+        0.49999999999999994,
+    ]
+    .into_iter()
+    .map(round)
+    .collect();
+    assert_eq!(got, [3.0, -2.0, 1.0, 0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn names_sort_as_bun_sorts_them_with_locale_compare() {
+    let mut names = vec![
+        "a",
+        "B",
+        "b",
+        "A",
+        "?",
+        "-",
+        "_",
+        "1",
+        "a-b",
+        "ab",
+        "a_b",
+        "a.b",
+        "a b",
+        "implementer",
+        "Explore",
+        "general-purpose",
+        "claude-opus-4-5",
+        "claude-opus-4-5-20251101",
+        "gpt-5.2-codex",
+        "gpt-5.2",
+        "gpt-52",
+        "hard\0codex",
+        "hard\0agy-gemini",
+        "hard",
+        "harda",
+        "agy-gemini",
+        "agy",
+        "x,y",
+        "x;y",
+        "x:y",
+        "x!y",
+        "x'y",
+        "x\"y",
+        "x(y",
+        "x[y",
+        "x{y",
+        "x@y",
+        "x*y",
+        "x/y",
+        "x\\y",
+        "x&y",
+        "x#y",
+        "x%y",
+        "x`y",
+        "x^y",
+        "x+y",
+        "x<y",
+        "x=y",
+        "x|y",
+        "x~y",
+        "x$y",
+        "xy",
+        "z",
+        "Z",
+        "10",
+        "9",
+    ];
+    names.sort_by(|a, b| locale_compare(a, b));
+    assert_eq!(
+        names,
+        [
+            "_",
+            "-",
+            "?",
+            "1",
+            "10",
+            "9",
+            "a",
+            "A",
+            "a b",
+            "a_b",
+            "a-b",
+            "a.b",
+            "ab",
+            "agy",
+            "agy-gemini",
+            "b",
+            "B",
+            "claude-opus-4-5",
+            "claude-opus-4-5-20251101",
+            "Explore",
+            "general-purpose",
+            "gpt-5.2",
+            "gpt-5.2-codex",
+            "gpt-52",
+            "hard",
+            "harda",
+            "hard\0agy-gemini",
+            "hard\0codex",
+            "implementer",
+            "x,y",
+            "x;y",
+            "x:y",
+            "x!y",
+            "x'y",
+            "x\"y",
+            "x(y",
+            "x[y",
+            "x{y",
+            "x@y",
+            "x*y",
+            "x/y",
+            "x\\y",
+            "x&y",
+            "x#y",
+            "x%y",
+            "x`y",
+            "x^y",
+            "x+y",
+            "x<y",
+            "x=y",
+            "x|y",
+            "x~y",
+            "x$y",
+            "xy",
+            "z",
+            "Z",
+        ]
+    );
+    assert_eq!(locale_compare("x\0y", "xy"), Ordering::Equal);
+}
+
+#[test]
+fn the_learned_need_is_the_90th_percentile_of_the_last_20_peaks() {
+    assert_eq!(learned_need_mb(&[], 4096), 4096);
+    assert_eq!(learned_need_mb(&[1500.0], 4096), 1500);
+    // Ten leads, one a 9 GB outlier: the ninth of the ten, sorted, is the 90th percentile.
+    let ten = [
+        2000.0, 2100.0, 2200.0, 2300.0, 2400.0, 2500.0, 2600.0, 2700.0, 2800.0, 9000.0,
+    ];
+    assert_eq!(learned_need_mb(&ten, 4096), 2800);
+    // Only the last 20 count: an old 9 GB lead has aged out.
+    let mut aged = vec![9000.0];
+    aged.extend(std::iter::repeat_n(1000.0, 20));
+    assert_eq!(learned_need_mb(&aged, 4096), 1000);
+}

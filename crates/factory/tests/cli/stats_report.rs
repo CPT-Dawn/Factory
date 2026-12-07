@@ -1,0 +1,291 @@
+//! `factory stats report` and `factory stats scorecard`: factory-stats' reports, moved in.
+//!
+//! `fixtures/stats/report/metrics.sql` is a metrics store of four weeks of made-up activity
+//! (sessions of every kind, reviews, leads, the lab's events, commits, CI runs and PRs), and each
+//! `.md` and `.json` beside it is what the bun tool's `factory-stats report` printed for it, with
+//! the arguments its test names, in Asia/Kolkata, its DotFiles the `DotFiles.bundle` fixture's.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use rusqlite::Connection;
+use serde_json::Value;
+
+use crate::support::Sandbox;
+
+fn fixtures() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/cli/fixtures/stats")
+}
+
+fn golden(name: &str) -> String {
+    fs::read_to_string(fixtures().join("report").join(name)).unwrap()
+}
+
+/// A sandbox in Asia/Kolkata whose metrics store holds the fixture's rows, with DotFiles at
+/// ~/Kode/DotFiles.
+fn store() -> Sandbox {
+    let sandbox = Sandbox::new().env("TZ", "Asia/Kolkata");
+    fs::create_dir_all(sandbox.path("state/factory")).unwrap();
+    let db = Connection::open(sandbox.path("state/factory/metrics.db")).unwrap();
+    db.execute_batch(&golden("metrics.sql")).unwrap();
+    drop(db);
+    fs::create_dir_all(sandbox.path("home/Kode")).unwrap();
+    let bundle = fixtures().join("DotFiles.bundle");
+    sandbox.git(
+        &sandbox.path("home/Kode"),
+        &["clone", "-q", bundle.to_str().unwrap(), "DotFiles"],
+    );
+    sandbox
+}
+
+/// Runs `factory stats report <args>` and reads the report its one line names.
+fn report(sandbox: &Sandbox, args: &[&str]) -> (String, String) {
+    let mut argv = vec!["stats", "report"];
+    argv.extend(args);
+    let run = sandbox.factory(&argv);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stdout.lines().count(), 1, "{run:?}");
+    let line = run.stdout.trim_end().to_owned();
+    let path = line.rsplit(" → ").next().unwrap().to_owned();
+    (line, fs::read_to_string(path).unwrap())
+}
+
+/// The report less the learned needs the bun tool never had.
+fn without_needs(report: &str) -> &str {
+    report
+        .find("## Learned needs and peaks")
+        .map_or(report, |at| &report[..at])
+}
+
+#[test]
+fn a_report_is_the_bun_tools_report_on_the_same_store() {
+    let sandbox = store();
+    for (golden_file, args) in [
+        (
+            "week.md",
+            &["--since", "2026-11-16", "--until", "2026-11-23"][..],
+        ),
+        (
+            "week-app.md",
+            &[
+                "--since",
+                "2026-11-16",
+                "--until",
+                "2026-11-23",
+                "--repo",
+                "App",
+            ][..],
+        ),
+        (
+            "first.md",
+            &["--since", "2026-11-02", "--until", "2026-11-09"][..],
+        ),
+        (
+            "harness.md",
+            &["--since", "f620b7b", "--until", "2026-11-30"][..],
+        ),
+    ] {
+        let (_, got) = report(&sandbox, args);
+        assert_eq!(without_needs(&got), golden(golden_file), "{golden_file}");
+    }
+}
+
+#[test]
+fn a_report_says_in_one_line_what_it_covers_and_where_it_is() {
+    let sandbox = store();
+    let (line, _) = report(
+        &sandbox,
+        &[
+            "--since",
+            "2026-11-16",
+            "--until",
+            "2026-11-23",
+            "--repo",
+            "App",
+        ],
+    );
+    let path = sandbox.path("state/factory/stats/2026-11-16_2026-11-22_App.md");
+    assert_eq!(
+        line,
+        format!(
+            "stats report 2026-11-16 → 2026-11-22 (App): 9 sessions, 12 reviews, 4 leads started → {}",
+            path.display()
+        )
+    );
+}
+
+#[test]
+fn a_report_shows_each_repos_lead_peaks_and_learned_need() {
+    let sandbox = store();
+    let (_, got) = report(
+        &sandbox,
+        &["--since", "2026-11-16", "--until", "2026-11-23"],
+    );
+    let needs = &got[without_needs(&got).len()..];
+    assert_eq!(
+        needs,
+        "## Learned needs and peaks
+
+Each lead's peak memory is logged with its lead-end (`peak_mb`). A repo's learned need is the 90th-percentile peak of its last 20 measured leads (ADR 0006), 4096 MB while it has none: at the window's start and at its end.
+
+| repo | leads measured | peak (median) | peak (max) | need at start | need at end |
+|---|---|---|---|---|---|
+| App | 0 | – | – | 8613 MB | 8613 MB |
+| DotFiles | 3 | 5062 MB | 7432 MB | 8378 MB | 8378 MB |
+| Factory | 1 | 1728 MB | 1728 MB | 4903 MB | 4903 MB |
+
+"
+    );
+}
+
+#[test]
+fn a_json_report_is_the_bun_tools_json_and_the_needs() {
+    let sandbox = store();
+    let run = sandbox.factory(&[
+        "stats",
+        "report",
+        "--since",
+        "2026-11-16",
+        "--until",
+        "2026-11-23",
+        "--json",
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(run.stdout.lines().count(), 1, "{run:?}");
+    let got: Value = serde_json::from_str(&run.stdout).unwrap();
+    let want: Value = serde_json::from_str(&golden("week.json")).unwrap();
+    for (key, value) in want.as_object().unwrap() {
+        assert_eq!(&got[key], value, "{key}");
+    }
+    assert_eq!(
+        got["needs"][1],
+        serde_json::json!({"repo": "DotFiles", "leads": 3, "peak_median_mb": 5062, "peak_max_mb": 7432, "need_at_start_mb": 8378, "need_mb": 8378})
+    );
+}
+
+#[test]
+fn a_scorecard_writes_the_weeks_report_into_dotfiles_once() {
+    let sandbox = store();
+    let path = sandbox.path("home/Kode/DotFiles/harness/scorecards/2026-W47.md");
+    let run = sandbox.factory(&["stats", "scorecard", "--week", "2026-W47"]);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, format!("wrote {}\n", path.display()).as_str()),
+        "{run:?}"
+    );
+    let written = fs::read_to_string(&path).unwrap();
+    // The week is the window 2026-11-16 to 2026-11-23, local time.
+    assert_eq!(without_needs(&written), golden("week.md"));
+
+    fs::write(&path, "kept by hand\n").unwrap();
+    let again = sandbox.factory(&["stats", "scorecard", "--week", "2026-W47"]);
+    assert_eq!(again.stdout, format!("kept {}\n", path.display()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "kept by hand\n");
+
+    let forced = sandbox.factory(&["stats", "scorecard", "--week", "2026-W47", "--force"]);
+    assert_eq!(forced.stdout, format!("wrote {}\n", path.display()));
+    assert_eq!(fs::read_to_string(&path).unwrap(), written);
+}
+
+#[test]
+fn a_scorecard_for_a_window_is_named_by_its_days() {
+    let sandbox = store();
+    let run = sandbox.factory(&[
+        "stats",
+        "scorecard",
+        "--since",
+        "2026-11-16",
+        "--until",
+        "2026-11-23",
+    ]);
+    let path = sandbox.path("home/Kode/DotFiles/harness/scorecards/2026-11-16_2026-11-22.md");
+    assert_eq!(run.stdout, format!("wrote {}\n", path.display()), "{run:?}");
+    assert_eq!(
+        without_needs(&fs::read_to_string(&path).unwrap()),
+        golden("week.md")
+    );
+}
+
+#[test]
+fn a_scorecard_for_a_week_with_no_sessions_writes_nothing() {
+    let sandbox = store();
+    let run = sandbox.factory(&["stats", "scorecard", "--week", "2026-W40"]);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, "no sessions in 2026-W40; nothing written\n"),
+        "{run:?}"
+    );
+    assert!(
+        !sandbox
+            .path("home/Kode/DotFiles/harness/scorecards/2026-W40.md")
+            .exists()
+    );
+}
+
+#[test]
+fn a_window_that_is_not_a_time_is_a_usage_error() {
+    let sandbox = store();
+    let run = sandbox.factory(&["stats", "report", "--since", "yesterday"]);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (
+            2,
+            "factory: not a time, date or DotFiles commit: yesterday\n"
+        ),
+        "{run:?}"
+    );
+    let run = sandbox.factory(&["stats", "scorecard", "--week", "2026-47"]);
+    assert_eq!(
+        (run.code, run.stderr.as_str()),
+        (2, "factory: week must look like 2026-W47: 2026-47\n"),
+        "{run:?}"
+    );
+}
+
+#[test]
+fn the_daemon_writes_the_last_finished_weeks_scorecard_once_with_a_notification() {
+    let sandbox = store();
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    // Thursday 2026-11-26, noon in Kolkata: a week back is in 2026-W47.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    fs::write(&skew, format!("{}", 1_795_464_000.0 - now)).unwrap();
+    sandbox.fake("notify-send", "exit 0");
+
+    let out = sandbox.factory(&["status"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let path = sandbox.path("home/Kode/DotFiles/harness/scorecards/2026-W47.md");
+    assert!(
+        crate::support::world::poll_until(|| sandbox.calls("notify-send").len() == 1),
+        "no scorecard posted"
+    );
+    // The pass read DotFiles' commits into the store, and a week ago is the cut for rework, so
+    // only the window is the golden's.
+    let written = fs::read_to_string(&path).unwrap();
+    assert!(
+        written.starts_with("# Factory scorecard: 2026-11-16 → 2026-11-22\n"),
+        "{}",
+        written.lines().next().unwrap_or("")
+    );
+    let post = &sandbox.calls("notify-send")[0];
+    assert_eq!(
+        post[..5],
+        [
+            "-a",
+            "factory",
+            "-u",
+            "normal",
+            "Harness scorecard 2026-W47"
+        ]
+    );
+    assert_eq!(
+        post[5],
+        format!(
+            "Reviews clean on round 1: 33%\nTool calls that failed (harness failures): 1%\nInterrupts + rejections per attended session: 4.7\n{}",
+            path.display()
+        )
+    );
+}

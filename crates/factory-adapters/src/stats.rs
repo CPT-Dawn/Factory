@@ -30,6 +30,9 @@ pub trait History: Send + Sync {
     fn commit_log(&self, repo: &Path, days: u32) -> Option<String>;
     /// The git common dir of the checkout `dir` is in: a worktree's is its main repo's.
     fn common_dir(&self, dir: &Path) -> Option<PathBuf>;
+    /// When the commit `rev` of the checkout `repo` was made, in unix seconds; None when git
+    /// names no such commit.
+    fn commit_time(&self, repo: &Path, rev: &str) -> Option<i64>;
 }
 
 /// [`History`] through git.
@@ -87,6 +90,15 @@ impl History for GitHistory {
         )
         .map(|out| PathBuf::from(out.trim()))
     }
+
+    fn commit_time(&self, repo: &Path, rev: &str) -> Option<i64> {
+        git(
+            repo,
+            &["show", "-s", "--format=%ct", "--end-of-options", rev],
+            REPO_TIMEOUT,
+        )
+        .and_then(|out| out.trim().parse().ok())
+    }
 }
 
 /// A [`History`] that answers from what a test gave it.
@@ -95,6 +107,7 @@ pub struct FakeHistory {
     pub harness: Option<String>,
     pub commits: HashMap<PathBuf, String>,
     pub common: HashMap<PathBuf, PathBuf>,
+    pub times: HashMap<String, i64>,
 }
 
 impl History for FakeHistory {
@@ -108,6 +121,10 @@ impl History for FakeHistory {
 
     fn common_dir(&self, dir: &Path) -> Option<PathBuf> {
         self.common.get(dir).cloned()
+    }
+
+    fn commit_time(&self, _repo: &Path, rev: &str) -> Option<i64> {
+        self.times.get(rev).copied()
     }
 }
 

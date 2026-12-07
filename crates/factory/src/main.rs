@@ -154,6 +154,25 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Stats {
             command: StatsCommand::Collect { no_gh },
         } => stats::run(!no_gh),
+        Command::Stats {
+            command: StatsCommand::Report { window },
+        } => stats::report::report(&window.into(), json),
+        Command::Stats {
+            command:
+                StatsCommand::Scorecard {
+                    week,
+                    window,
+                    name,
+                    force,
+                    notify,
+                },
+        } => stats::report::scorecard(&stats::report::ScorecardArgs {
+            week,
+            window: window.into(),
+            name,
+            force,
+            notify,
+        }),
         Command::Wait {
             command: WaitCommand::Claude { timeout },
         } => claude::wait(timeout),
