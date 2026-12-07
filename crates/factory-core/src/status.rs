@@ -376,10 +376,14 @@ pub fn screen(status: &Status) -> Vec<String> {
     rows.iter().map(|row| fit(row)).collect()
 }
 
-/// One line, only when the owner watches repos' CI.
+/// One line, only when the owner watches repos' CI, and one more while self-hosted runners are
+/// watched with no CI slice in the machine config.
 fn ci(status: &Status, rows: &mut Vec<String>) {
     if status.ci.shown() {
         rows.push(format!("ci: {}", status.ci.summary(status.now)));
+    }
+    if status.ci.slice_missing() {
+        rows.push("ci: no ciSlice in the machine config: self-hosted jobs unguarded".to_owned());
     }
 }
 

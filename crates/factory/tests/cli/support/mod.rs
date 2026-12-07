@@ -230,6 +230,9 @@ impl Sandbox {
             .env("FACTORY_MEMINFO", self.path("meminfo"))
             // The CPU load as the sandbox's loadavg says it, read by the test build only.
             .env("FACTORY_LOADAVG", self.path("loadavg"))
+            // No daemon stats pass, which reads GitHub as the daemon starts, unless a test asks
+            // for it (`FACTORY_STATS_PASSES=on`).
+            .env("FACTORY_STATS_PASSES", "off")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.dir.path())
             .stdin(Stdio::null());

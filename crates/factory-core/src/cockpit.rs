@@ -379,11 +379,19 @@ fn systems(snapshot: &Snapshot) -> Part {
     let mut rows = Vec::new();
     let mut down = 0;
     let mut unknown = 0;
+    // Self-hosted runners watched with no CI slice in the machine config: their jobs are booked,
+    // but nothing guards or bounds them, so the PC's runners are unknown in the warn tone, unless
+    // they are down.
+    let unguarded = ci.slice_missing();
     for (label, state) in states {
         match state {
             Some(State::Down) => {
                 down += 1;
                 rows.push(text(label, "down", Tone::Critical));
+            }
+            _ if unguarded && label == "pc runners" => {
+                unknown += 1;
+                rows.push(text(label, "unknown", Tone::Warn));
             }
             Some(State::Unknown) => {
                 unknown += 1;
@@ -405,6 +413,8 @@ fn systems(snapshot: &Snapshot) -> Part {
     }
     let chip = if down > 0 {
         (format!("{down} down"), Tone::Critical)
+    } else if unguarded {
+        ("all up".to_owned(), Tone::Warn)
     } else if unknown > 0 {
         ("all up".to_owned(), Tone::Muted)
     } else {

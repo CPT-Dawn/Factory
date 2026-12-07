@@ -82,6 +82,9 @@ struct State {
     nameless: HashSet<String>,
     /// How many lines typed into panes have ended.
     lines_ended: Arc<std::sync::atomic::AtomicUsize>,
+    /// How long a line typed into a pane may run before it is killed: [`DEADLINE`] unless a
+    /// test sets it.
+    line_deadline: Duration,
     /// The method after whose first answer herdr answers nothing more, as a herdr that hangs.
     silent_after: Option<String>,
     /// Whether herdr has stopped answering, and the connections it holds unanswered.
@@ -187,6 +190,7 @@ impl FakeHerdr {
         let listener = UnixListener::bind(&socket).expect("bind the fake herdr socket");
         let shared = Arc::new(Shared::default());
         shared.lock().protocol = PROTOCOL;
+        shared.lock().line_deadline = DEADLINE;
         // A pane's shell runs what is typed into it, and finds systemd's stand-in there.
         sandbox.fake("systemd-run", &format!("{MAKE_SCOPE}{RUN_IN_SCOPE}"));
         shared.lock().pane_env = vec![
@@ -552,6 +556,21 @@ impl FakeHerdr {
             .lock()
             .lines_ended
             .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Types `text` into `pane` and presses enter, as a client of the socket does.
+    pub fn type_line(&self, pane: &str, text: &str) {
+        let answer = self.ask(
+            "pane.send_input",
+            &json!({"pane_id": pane, "text": text, "keys": ["enter"]}),
+        );
+        assert_eq!(answer["result"]["type"], "ok", "{answer}");
+    }
+
+    /// Makes a line typed into a pane that still runs after `deadline` be killed, with its
+    /// whole process group, rather than at [`DEADLINE`].
+    pub fn line_deadline(&self, deadline: Duration) {
+        self.shared.lock().line_deadline = deadline;
     }
 
     /// Makes `pane.process_info` name no process for `pane`.
@@ -1234,21 +1253,30 @@ fn input_sent(state: &mut State, params: &Value) -> Value {
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
-            if let Some(group) = group {
-                line.process_group(group);
-            }
-            line.spawn()
+            // A pane with no process named runs the line in a group of its own, never the
+            // test's, so a kill of the line's group reaches the line alone.
+            line.process_group(group.unwrap_or(0));
+            line.spawn().map(|child| {
+                let own = i32::try_from(child.id()).unwrap_or(0);
+                (child, group.unwrap_or(own))
+            })
         };
         // A group whose leader ended takes no one: the line runs in a group of its own.
-        let mut child = line(group)
+        let (mut child, line_group) = line(group)
             .or_else(|_| line(None))
             .expect("run the pane's line");
         let ended = Arc::clone(&state.lines_ended);
+        let deadline = Instant::now() + state.line_deadline;
         thread::spawn(move || {
-            // A line still running at the deadline is killed: no test leaves one behind.
-            let deadline = Instant::now() + DEADLINE;
+            // A line still running at the deadline is killed with its whole process group, what
+            // it started too: no test leaves one behind.
             while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
                 thread::sleep(Duration::from_millis(50));
+            }
+            if child.try_wait().ok().flatten().is_none()
+                && let Some(group) = rustix::process::Pid::from_raw(line_group)
+            {
+                let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
             }
             let _ = child.kill();
             let _ = child.wait();

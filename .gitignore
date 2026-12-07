@@ -1,1 +1,3 @@
 /target
+# An agent's wait logs (factory wait ... > <label>.wait).
+/*.wait

@@ -552,7 +552,7 @@ fn the_findings_ledger_is_kept_as_json_beside_the_report_and_json_output_names_i
 }
 
 #[test]
-fn a_report_without_a_ledger_is_read_by_its_findings_and_verdict_lines() {
+fn a_report_without_a_ledger_is_read_by_its_findings_and_verdict_lines_and_exits_3() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
     sandbox.fake(
@@ -564,7 +564,8 @@ fn a_report_without_a_ledger_is_read_by_its_findings_and_verdict_lines() {
 
     let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
 
-    assert_eq!(out.code, 10, "{out:?}");
+    // A precondition, as docs/review-shim.md has it: the ledger the next round reads is missing.
+    assert_eq!(out.code, 3, "{out:?}");
     let report = sandbox.reviews().join("t1.md");
     assert_eq!(
         out.stdout_lines(),

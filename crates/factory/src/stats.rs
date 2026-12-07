@@ -91,6 +91,16 @@ const SESSION_COLUMNS: [&str; 29] = [
 pub const PERIOD_SECS: i64 = 3600;
 /// How often the daemon looks whether a pass is due.
 const LOOK: Duration = Duration::from_secs(5);
+/// How long an open of the metrics store waits for another's lock.
+const BUSY: Duration = Duration::from_secs(5);
+
+/// Whether `e` is SQLite saying another connection holds the lock.
+fn busy(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    )
+}
 
 /// The metrics store, open.
 pub struct Metrics {
@@ -98,9 +108,25 @@ pub struct Metrics {
 }
 
 impl Metrics {
+    /// Opens the store at `path`, in WAL mode and up to date. Openers at once (scorecards written
+    /// together, a pass beside a report) wait their turn: SQLite answers a lock two of them would
+    /// deadlock on (each turning the store to WAL, say) with `database is locked` at once, past
+    /// its busy timeout, so the whole open is tried again until [`BUSY`] is up.
     pub fn open(path: &Path) -> rusqlite::Result<Metrics> {
+        let deadline = std::time::Instant::now() + BUSY;
+        loop {
+            match Metrics::open_once(path) {
+                Err(e) if busy(&e) && std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                opened => return opened,
+            }
+        }
+    }
+
+    fn open_once(path: &Path) -> rusqlite::Result<Metrics> {
         let db = Connection::open(path)?;
-        db.busy_timeout(Duration::from_secs(5))?;
+        db.busy_timeout(BUSY)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
         migrate(&db)?;

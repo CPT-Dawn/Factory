@@ -18,14 +18,28 @@ pub fn ci_headroom_mb(max: Option<&str>, current: Option<&str>) -> Option<i64> {
     Some((max - current).max(0) / (1024 * 1024))
 }
 
-/// The CI booking a grant counts, in MB: what the watched CI books (`booked`, asked only when
-/// needed; none while it isn't known), or 0 when the machine config names no CI slice
-/// (`ci_slice` empty): no CI runs here to book anything.
-pub fn ci_booking(ci_slice: &str, booked: impl FnOnce() -> Option<i64>) -> Option<i64> {
-    if ci_slice.is_empty() {
-        Some(0)
-    } else {
-        booked()
+/// What the watched CI says for the host's memory, as the daemon's CI watcher last saw it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CiWatch {
+    /// What its jobs queued or running book, in MB ([`crate::fleet::Ci::ci_booked_mb_by`]);
+    /// none while it isn't known.
+    pub booked_mb: Option<i64>,
+    /// Whether self-hosted runners are watched ([`crate::fleet::Ci::self_hosted_watched`]).
+    pub self_hosted: bool,
+}
+
+impl CiWatch {
+    /// The CI booking a grant counts, in MB, with the machine config's CI slice `ci_slice`: what
+    /// the watched CI books (none while it isn't known); or 0 when no slice is named and no
+    /// self-hosted runner is watched: no CI runs here to book anything. Self-hosted runners
+    /// watched with no slice still book their jobs: their memory is taken all the same, though
+    /// nothing guards or bounds it.
+    pub fn booking(self, ci_slice: &str) -> Option<i64> {
+        if ci_slice.is_empty() && !self.self_hosted {
+            Some(0)
+        } else {
+            self.booked_mb
+        }
     }
 }
 
@@ -43,6 +57,22 @@ impl Memory {
     /// The headroom set aside for CI, in MB: 0 without a slice.
     pub fn headroom_mb(self) -> i64 {
         self.ci_headroom_mb.unwrap_or(0).max(0)
+    }
+
+    /// The memory with CI's part as the CI booking `ci_booked_mb` ([`CiWatch::booking`]) under
+    /// the machine config's CI slice `ci_slice`: with a slice named, its headroom cut to the
+    /// booking ([`Memory::with_ci_booked`]); with none, the booking itself, which no slice
+    /// bounds, and nothing while it isn't known.
+    #[must_use]
+    pub fn with_ci(self, ci_slice: &str, ci_booked_mb: Option<i64>) -> Memory {
+        if ci_slice.is_empty() {
+            Memory {
+                ci_headroom_mb: ci_booked_mb.filter(|mb| *mb > 0),
+                ..self
+            }
+        } else {
+            self.with_ci_booked(ci_booked_mb)
+        }
     }
 
     /// The memory with CI's part cut to what the watched CI books (`ci_booked_mb`, from
@@ -130,16 +160,42 @@ mod tests {
     }
 
     #[test]
-    fn ci_books_nothing_without_a_ci_slice_and_what_it_says_with_one() {
-        let asked = std::cell::Cell::new(false);
-        let booked = || {
-            asked.set(true);
-            Some(8192)
+    fn ci_books_nothing_with_no_slice_and_no_self_hosted_runner_and_what_it_says_otherwise() {
+        let idle = CiWatch {
+            booked_mb: Some(8192),
+            self_hosted: false,
         };
-        assert_eq!(ci_booking("", booked), Some(0));
-        assert!(!asked.get(), "no slice, no question");
-        assert_eq!(ci_booking("ci.slice", booked), Some(8192));
-        assert_eq!(ci_booking("ci.slice", || None), None);
+        assert_eq!(idle.booking(""), Some(0));
+        assert_eq!(idle.booking("ci.slice"), Some(8192));
+        let watched = CiWatch {
+            self_hosted: true,
+            ..idle
+        };
+        assert_eq!(watched.booking(""), Some(8192));
+        assert_eq!(watched.booking("ci.slice"), Some(8192));
+        let unknown = CiWatch {
+            booked_mb: None,
+            self_hosted: true,
+        };
+        assert_eq!(unknown.booking(""), None);
+        assert_eq!(unknown.booking("ci.slice"), None);
+    }
+
+    #[test]
+    fn with_no_slice_cis_part_is_the_booking_itself() {
+        let host = Memory {
+            available_mb: 20 * 1024,
+            ci_headroom_mb: None,
+        };
+        assert_eq!(host.with_ci("", Some(8192)).headroom_mb(), 8192);
+        assert_eq!(host.with_ci("", Some(0)).ci_headroom_mb, None);
+        assert_eq!(host.with_ci("", None).ci_headroom_mb, None);
+        let sliced = Memory {
+            ci_headroom_mb: Some(4096),
+            ..host
+        };
+        assert_eq!(sliced.with_ci("ci.slice", Some(8192)).headroom_mb(), 4096);
+        assert_eq!(sliced.with_ci("ci.slice", None).headroom_mb(), 4096);
     }
 
     #[test]

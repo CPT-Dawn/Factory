@@ -111,30 +111,22 @@ fn kvm_jobs_are_the_queued_and_running_jobs_that_ask_for_kvm() {
 }
 
 #[test]
-fn a_stack_is_to_start_for_each_held_slot_not_seen_running_and_each_request_for_a_slot() {
-    // Held slots: one running, one stopped, one the sweep has yet to look at, each of a project
-    // whose stacks need 1 GB; a request for one slot of a project needing 2 GB, one for two of
-    // one needing 1 GB, and one that takes none.
+fn a_stack_is_to_start_for_each_held_slot_not_seen_running() {
+    // Held slots: one running, one stopped, one the sweep has yet to look at, of projects whose
+    // stacks need 1 GB, 1 GB and 2 GB.
     assert_eq!(
-        stacks_to_start(
-            [(Some(true), 1_024), (Some(false), 1_024), (None, 1_024)],
-            [(1, 2_048), (2, 1_024), (0, 9_999)]
-        ),
-        (5, 1_024 * 2 + 2_048 + 2 * 1_024)
+        stacks_to_start([(Some(true), 1_024), (Some(false), 1_024), (None, 2_048)]),
+        (2, 1_024 + 2_048)
     );
-    assert_eq!(stacks_to_start([(Some(true), 1_024)], []), (0, 0));
-    assert_eq!(stacks_to_start([], []), (0, 0));
+    assert_eq!(stacks_to_start([(Some(true), 1_024)]), (0, 0));
+    assert_eq!(stacks_to_start([]), (0, 0));
 }
 
 #[test]
-fn a_count_of_stacks_past_the_range_stops_at_its_most() {
+fn a_sum_of_needs_past_the_range_stops_at_its_most() {
     assert_eq!(
-        stacks_to_start([(None, 1)], [(u32::MAX, 1)]),
-        (u32::MAX, i64::from(u32::MAX) + 1)
-    );
-    assert_eq!(
-        stacks_to_start([], [(u32::MAX - 1, i64::MAX), (1, 1)]),
-        (u32::MAX, i64::MAX)
+        stacks_to_start([(None, i64::MAX), (None, 1)]),
+        (2, i64::MAX)
     );
 }
 

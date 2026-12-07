@@ -689,6 +689,8 @@ fn a_run_past_the_first_page_of_runs_updated_since_the_last_read_keeps_its_jobs_
 #[test]
 fn the_ci_section_has_a_row_per_watched_repo_and_runners_online_have_no_system_row() {
     let sandbox = watching(4);
+    // The machine config names the runners' slice: their jobs are guarded and bounded.
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
     github.pulls(&[(12, "factory/s1-t2")]);
@@ -1328,9 +1330,89 @@ fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
 }
 
 #[test]
-fn with_no_ci_slice_configured_queued_ci_books_nothing() {
-    // The runners' slice could grow by 20 GB, but the machine config names no CI slice.
+fn with_self_hosted_runners_watched_and_no_ci_slice_a_job_still_books_and_the_slice_shows_missing()
+{
+    // Two runners of the owner's are watched, online, but the machine config names no CI slice.
     let sandbox = watching(2);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
+    let mobile = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[mobile]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+
+    // The kvm job books its class's need though no slice bounds it: its memory is taken all
+    // the same.
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
+    // `factory status` and the cockpit's Systems say what is missing.
+    let out = sandbox.factory(&["status"]);
+    assert!(
+        out.stdout_lines()
+            .contains(&"ci: no ciSlice in the machine config: self-hosted jobs unguarded"),
+        "{out:?}"
+    );
+    let feed = crate::cockpit::feed(&sandbox);
+    let pc = crate::cockpit::row(&feed, "systems", "pc runners");
+    assert_eq!(
+        (pc["text"].as_str(), pc["tone"].as_str()),
+        (Some("unknown"), Some("warn")),
+        "{feed}"
+    );
+}
+
+#[test]
+fn with_no_self_hosted_runner_watched_and_no_ci_slice_nothing_is_booked_or_missing() {
+    // No runner of the owner's is expected, and the one job runs on GitHub's runners.
+    let sandbox = watching(0);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let lint = Job {
+        id: 71,
+        name: "lint",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["ubuntu-latest"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[lint]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 0, "{queued}");
+    let out = sandbox.factory(&["status"]);
+    assert!(!out.stdout.contains("ciSlice"), "{out:?}");
+    let feed = crate::cockpit::feed(&sandbox);
+    assert!(
+        crate::cockpit::row(&feed, "systems", "pc runners").is_null(),
+        "{feed}"
+    );
+}
+
+#[test]
+fn with_a_self_hosted_job_seen_and_no_ci_slice_the_job_books_though_no_runner_is_expected() {
+    let sandbox = watching(0);
     crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
@@ -1351,7 +1433,13 @@ fn with_no_ci_slice_configured_queued_ci_books_nothing() {
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     shop(&sandbox);
     let queued = room(&sandbox);
-    assert_eq!(queued["ci_headroom_mb"], 0, "{queued}");
+    assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
+    let out = sandbox.factory(&["status"]);
+    assert!(
+        out.stdout_lines()
+            .contains(&"ci: no ciSlice in the machine config: self-hosted jobs unguarded"),
+        "{out:?}"
+    );
 }
 
 #[test]

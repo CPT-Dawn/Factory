@@ -100,20 +100,12 @@ impl Room {
 
 /// The stacks to start, and their learned needs together in MB: one for each slot leased or
 /// reserved whose stack the sweep hasn't seen running (`held`: what it saw of each, none before
-/// its first look, with its project's need), and one for each slot each queued request takes
-/// (`requests`: how many, with its project's need). A sum past the range stops at its most.
-pub fn stacks_to_start(
-    held: impl IntoIterator<Item = (Option<bool>, i64)>,
-    requests: impl IntoIterator<Item = (u32, i64)>,
-) -> (u32, i64) {
+/// its first look, with its project's need). A request still queued is promised no stack yet, so
+/// it has none here (#225). A sum past the range stops at its most.
+pub fn stacks_to_start(held: impl IntoIterator<Item = (Option<bool>, i64)>) -> (u32, i64) {
     held.into_iter()
         .filter(|(up, _)| *up != Some(true))
-        .map(|(_, need)| (1, need))
-        .chain(requests)
-        .fold((0u32, 0i64), |(stacks, mb), (n, need)| {
-            (
-                stacks.saturating_add(n),
-                mb.saturating_add(need.max(0).saturating_mul(i64::from(n))),
-            )
+        .fold((0u32, 0i64), |(stacks, mb), (_, need)| {
+            (stacks.saturating_add(1), mb.saturating_add(need.max(0)))
         })
 }

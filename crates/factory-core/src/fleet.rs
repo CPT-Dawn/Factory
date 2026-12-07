@@ -100,6 +100,10 @@ pub struct Ci {
     /// watching, when only a `factory wait ci` on a watched repo wakes it.
     #[serde(default)]
     pub next: Option<i64>,
+    /// Whether the machine config names no CI slice (`ciSlice`), as the daemon read it with this
+    /// picture; false from a daemon from before it was said.
+    #[serde(default)]
+    pub no_slice: bool,
 }
 
 /// One repo's CI, as its last good answer showed it.
@@ -492,6 +496,23 @@ impl Ci {
                 .filter_map(|(repo, job)| Some(need(&repo.repo, job.class()?).max(0)))
                 .fold(0, i64::saturating_add),
         )
+    }
+
+    /// Whether self-hosted runners are watched: the config expects some (`[ci] expected`), or a
+    /// job of the watched repos, waiting, running or finished, asked for one.
+    pub fn self_hosted_watched(&self) -> bool {
+        self.expected > 0
+            || self
+                .repos
+                .iter()
+                .flat_map(|repo| repo.jobs.iter().chain(&repo.finished))
+                .any(|job| !job.on_github_runners())
+    }
+
+    /// Whether self-hosted runners are watched while the machine config names no CI slice: their
+    /// jobs are booked, but nothing guards their processes or bounds their memory.
+    pub fn slice_missing(&self) -> bool {
+        self.no_slice && self.self_hosted_watched()
     }
 
     /// Whether any repo has answered.

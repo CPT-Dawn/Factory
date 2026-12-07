@@ -104,7 +104,8 @@ With `--json`, one object: the event's fields plus `report`, `findings` and `blo
 
 Exit codes are the table in the code: 0 for a clean review, 10 (needs attention) for findings, 2 for usage (a bad
 label or tier, a base that is no commit, a missing previous report), 3 for a precondition (not in a git repo, the
-last backend left failing, a report without its findings ledger, the daemon stopping while the review queued), 75 when
+last backend left failing, a report with neither findings ledger nor VERDICT line, a report with findings but no
+findings ledger (its lines still name the report), the daemon stopping while the review queued), 75 when
 every backend is out of quota and 124 for a timeout. A failure prints `factory: code-review: <message>` on stderr. The `code-review: ` text is what
 factory-stats' classifier matches; it stays.
 

@@ -20,6 +20,7 @@ use factory_adapters::gh::{Gh, GhActions};
 use factory_core::duration;
 use factory_core::event::Event;
 use factory_core::exit::Exit;
+use factory_core::lab::memory::CiWatch;
 use factory_core::timestamp::Timestamp;
 use factory_core::wait::WaitOn;
 use serde::Serialize;
@@ -192,7 +193,11 @@ pub fn run(json: bool) -> Result<(), Failure> {
         tokio::spawn(Arc::clone(&leads).start());
         tokio::spawn(Arc::clone(&steward).resume());
         tokio::spawn(Arc::clone(&quotas).keep());
-        tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
+        if crate::paths::stats_passes() {
+            tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
+        } else {
+            eprintln!("factory: stats: no passes: FACTORY_STATS_PASSES is off");
+        }
         crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
         let working = Arc::clone(&leads);
         let live_work = move |repos: &[String]| {
@@ -238,9 +243,11 @@ pub fn run(json: bool) -> Result<(), Failure> {
         // Each CI job books its repo's learned need for its class, a kvm job once (#226).
         lab.book_ci_from(Arc::new(move || {
             let peaks = needs.peaks();
-            watcher
-                .snapshot()
-                .ci_booked_mb_by(|repo, class| peaks.ci_need_mb(repo, class))
+            let ci = watcher.snapshot();
+            CiWatch {
+                booked_mb: ci.ci_booked_mb_by(|repo, class| peaks.ci_need_mb(repo, class)),
+                self_hosted: ci.self_hosted_watched(),
+            }
         }));
         lab.recover();
         lab.rebind_adb_proxies().await;

@@ -244,6 +244,59 @@ fn a_guide_linked_outside_the_repo_is_refused_and_left_alone() {
 }
 
 #[test]
+fn a_guides_folder_swapped_for_a_link_after_the_checks_is_never_written_through() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    // AGENTS.md is the repo's docs/AGENTS.md: a guide whose folder is not the repo root.
+    fs::create_dir(repo.join("docs")).expect("make docs");
+    fs::write(repo.join("docs/AGENTS.md"), "# Ours\n").expect("write the guide");
+    std::os::unix::fs::symlink("docs/AGENTS.md", repo.join("AGENTS.md")).expect("link AGENTS.md");
+    let outside = sandbox.path("elsewhere");
+    fs::create_dir(&outside).expect("make the outside folder");
+    fs::write(outside.join("AGENTS.md"), "# Theirs\n").expect("write the outside guide");
+    let hold = sandbox.path("init-hold");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &hold,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .expect("make the hold");
+    let sandbox = sandbox.env("FACTORY_INIT_HOLD", &hold);
+    let mut init = sandbox.factory_command(&["init", "--gate", "make"]);
+    init.current_dir(&repo);
+    let init = crate::support::spawn(init);
+
+    // Every check has passed: init waits at the hold, just before it writes.
+    let mut held = None;
+    let reached = crate::support::world::poll_until(|| {
+        held = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(&hold)
+            .ok();
+        held.is_some()
+    });
+    assert!(reached, "init never reached its writes");
+    // The guide's folder is swapped for a link out of the repo.
+    fs::rename(repo.join("docs"), repo.join("docs-was")).expect("move docs aside");
+    std::os::unix::fs::symlink(&outside, repo.join("docs")).expect("link docs outside");
+    drop(held);
+    let out = crate::support::finish(init);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(out.stderr.contains("AGENTS.md"), "{out:?}");
+    assert_eq!(read(&outside.join("AGENTS.md")), "# Theirs\n");
+    let left: Vec<_> = fs::read_dir(&outside)
+        .expect("read the outside folder")
+        .map(|e| e.expect("an entry").file_name())
+        .collect();
+    assert_eq!(left, ["AGENTS.md"], "init left a file outside the repo");
+}
+
+#[test]
 fn a_devlab_json_linked_outside_the_repo_is_refused_and_not_created() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();

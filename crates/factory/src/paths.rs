@@ -85,10 +85,24 @@ pub fn meminfo() -> PathBuf {
     test_path("FACTORY_MEMINFO").unwrap_or_else(|| PathBuf::from("/proc/meminfo"))
 }
 
+/// Whether the daemon runs its stats passes (#231): always, but in the test build whose
+/// `$FACTORY_STATS_PASSES` is `off`, as the test sandbox sets it unless a test asks for them: a
+/// pass reads GitHub when the daemon starts, which races any test that counts gh calls.
+pub fn stats_passes() -> bool {
+    test_path("FACTORY_STATS_PASSES").is_none_or(|value| value != Path::new("off"))
+}
+
 /// The CPU load the cockpit feed shows: /proc/loadavg; the test build reads `$FACTORY_LOADAVG`
 /// instead, as with [`meminfo`].
 pub fn loadavg() -> PathBuf {
     test_path("FACTORY_LOADAVG").unwrap_or_else(|| PathBuf::from("/proc/loadavg"))
+}
+
+/// The FIFO `factory init` waits at once its checks have passed, just before it writes, so a
+/// test can swap a folder in that moment. Only the test build reads `$FACTORY_INIT_HOLD`, as
+/// with [`proc_dir`]; every other build never waits.
+pub fn init_hold() -> Option<PathBuf> {
+    test_path("FACTORY_INIT_HOLD")
 }
 
 /// The FIFO the prune waits at just before it unlinks each file, so a test can write there in
