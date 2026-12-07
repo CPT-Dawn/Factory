@@ -61,6 +61,15 @@ pub fn takes_effort(model: &str) -> bool {
         .any(|word| word.eq_ignore_ascii_case("flash"))
 }
 
+/// Whether `name`, a model's ID or label or a quota group's name, is Gemini: its first word is
+/// `gemini` (`gemini-4-neon-high`, `Gemini 4 Neon (High)`, `Gemini Models`). agy runs Gemini
+/// only (ADR 0007), so its Claude and GPT models and their quota group are not the factory's.
+pub fn gemini(name: &str) -> bool {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|word| !word.is_empty())
+        .is_some_and(|word| word.eq_ignore_ascii_case("gemini"))
+}
+
 /// A model `agy models` lists: its ID, which `--model` takes, and its label.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
