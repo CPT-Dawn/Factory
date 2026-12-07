@@ -134,7 +134,7 @@ fn a_killed_emulator_is_gone_from_adb_before_its_unit_is() {
 }
 
 /// A script the harness writes runs at once, though other threads fork meanwhile: a fork that
-/// held the script's write end until its exec made the cutover's exec of today's devlab fail
+/// held the script's write end until its exec made its exec fail
 /// with "Text file busy" (docs/flakes.md).
 #[test]
 fn a_script_the_harness_writes_runs_at_once_while_other_threads_fork() {

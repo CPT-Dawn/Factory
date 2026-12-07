@@ -17,6 +17,6 @@ The binary's own unit tests include the same file (`#[path]` in `src/main.rs`) f
 ## Consequences
 
 - `CODING_STANDARDS.md` ("Seams") lists the third seam and its limits; a direct write outside `seed.rs`, or a seed of state a command could make, is a finding.
-- Devlab's database, which the cutover reads, is another program's file, as the session logs under `~/.claude/projects` are: a test sets it up as it sets up a fake, and the seam does not cover it.
+- Devlab's database is another program's file, as the session logs under `~/.claude/projects` are: a test sets it up as it sets up a fake, and the seam does not cover it.
 - A fault put where persisted state lives (a folder or `/dev/full` in the ledger's place) is environment, not seeding, and stays in the tests that make it.
 - The pane-only chief of staff row (#126) moved from a store unit test to the binary: seeded, then watched through `monitor status`. #131's restart test can seed its row the same way.
