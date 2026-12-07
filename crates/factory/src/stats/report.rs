@@ -5,6 +5,7 @@
 //! bun tool's timer did.
 
 use std::fs;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
 use factory_adapters::desktop::Desktop;
@@ -18,6 +19,8 @@ use jiff::civil::{Date, DateTime};
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
+use rustix::fs::{AtFlags, CWD, Mode, OFlags, linkat, mkdirat, openat, renameat, statat, unlinkat};
+use rustix::io::Errno;
 use serde_json::{Value, json};
 
 use super::{Metrics, cannot};
@@ -115,11 +118,13 @@ impl Context<'_> {
             Some(s) => self.parse_time(s)?,
             None => to.saturating_sub(7 * DAY),
         };
-        Ok(Window {
-            from,
-            to,
-            repo: args.repo.clone().filter(|r| !r.is_empty()),
-        })
+        let repo = args.repo.clone().filter(|r| !r.is_empty());
+        if let Some(r) = repo.as_ref().filter(|r| r.chars().any(char::is_control)) {
+            return Err(Failure::usage(format!(
+                "--repo names a repo: one line with no control character, not {r:?}"
+            )));
+        }
+        Ok(Window { from, to, repo })
     }
 }
 
@@ -138,17 +143,21 @@ fn file_part<'a>(flag: &str, name: &'a str) -> Result<&'a str, Failure> {
 }
 
 /// A repo or class as part of a file's name: what isn't a letter, digit, dot, dash or underscore
-/// becomes a dash, so any repo the store names has a file, and none of them is a path.
+/// becomes `%` and its UTF-8 bytes in hex, so any repo the store names has a file, none of them
+/// is a path, and two names that differ never share one.
 fn name_part(s: &str) -> String {
-    s.chars()
-        .map(|c| {
-            if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '-'
+    let mut part = String::new();
+    for c in s.chars() {
+        if c.is_alphanumeric() || matches!(c, '.' | '-' | '_') {
+            part.push(c);
+        } else {
+            let mut bytes = [0; 4];
+            for byte in c.encode_utf8(&mut bytes).bytes() {
+                part.push_str(&format!("%{byte:02X}"));
             }
-        })
-        .collect()
+        }
+    }
+    part
 }
 
 /// The unix second a local wall time falls on.
@@ -358,7 +367,7 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
     if json {
         return Ok(Done::new("", report.json(&w)));
     }
-    let dir = paths.state.join("stats");
+    let dir = Folder::open(&paths.state, &["stats"])?;
     let name = format!(
         "{}_{}{}.md",
         day(w.from),
@@ -368,8 +377,8 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
             None => String::new(),
         }
     );
-    let path = dir.join(name);
-    write(&path, &report.render(&w, &day))?;
+    let path = dir.path.join(&name);
+    dir.write(&name, &report.render(&w, &day))?;
     let (sessions, reviews, leads) = report.activity(&w);
     let mut done = Done::new(
         format!(
@@ -387,49 +396,87 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
     Ok(done)
 }
 
-fn write(path: &Path, text: &str) -> Result<(), Failure> {
-    let failed =
-        |e: std::io::Error| Failure::precondition(format!("cannot write {}: {e}", path.display()));
-    let staged = stage(path, text).map_err(failed)?;
-    // A rename replaces the name itself: a symlink there is replaced, never written through.
-    fs::rename(&staged, path).map_err(|e| {
-        let _ = fs::remove_file(&staged);
-        failed(e)
-    })
+/// A folder the stats commands write in, opened: `base` (made if missing, a link to it
+/// followed: the state dir or the DotFiles checkout), then each of `parts` below it, made where
+/// missing and opened one name at a time without following a link, so no write lands outside it
+/// through a folder swapped for a link.
+struct Folder {
+    fd: OwnedFd,
+    path: PathBuf,
 }
 
-/// Writes `text` whole to a new file beside `path`, for a rename or link into place.
-fn stage(path: &Path, text: &str) -> std::io::Result<PathBuf> {
-    let dir = path.parent().unwrap_or(Path::new("."));
-    fs::create_dir_all(dir)?;
-    let name = path
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let staged = dir.join(format!(".{name}.{}.tmp", std::process::id()));
-    let made = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, text.as_bytes()));
-    if let Err(e) = made {
-        let _ = fs::remove_file(&staged);
-        return Err(e);
+impl Folder {
+    fn open(base: &Path, parts: &[&str]) -> Result<Folder, Failure> {
+        let path = parts
+            .iter()
+            .fold(base.to_path_buf(), |path, part| path.join(part));
+        let failed = |e: std::io::Error| {
+            Failure::precondition(format!(
+                "cannot write in {}: {e}; make it a folder, not a link",
+                path.display()
+            ))
+        };
+        fs::create_dir_all(base).map_err(failed)?;
+        let flags = OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC;
+        let mut fd = openat(CWD, base, flags, Mode::empty()).map_err(|e| failed(e.into()))?;
+        for part in parts {
+            match mkdirat(&fd, *part, Mode::from_raw_mode(0o777)) {
+                Ok(()) | Err(Errno::EXIST) => {}
+                Err(e) => return Err(failed(e.into())),
+            }
+            fd = openat(&fd, *part, flags | OFlags::NOFOLLOW, Mode::empty())
+                .map_err(|e| failed(e.into()))?;
+        }
+        Ok(Folder { fd, path })
     }
-    Ok(staged)
-}
 
-/// Puts `text` at `path` whole, only if nothing is there: false when something is.
-fn write_new(path: &Path, text: &str) -> Result<bool, Failure> {
-    let failed =
-        |e: std::io::Error| Failure::precondition(format!("cannot write {}: {e}", path.display()));
-    let staged = stage(path, text).map_err(failed)?;
-    // A link makes the name only if it is free, and with the whole scorecard behind it.
-    let linked = fs::hard_link(&staged, path);
-    let _ = fs::remove_file(&staged);
-    match linked {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(failed(e)),
+    /// Whether `name` is there, a link included.
+    fn has(&self, name: &str) -> bool {
+        statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW).is_ok()
+    }
+
+    fn failed(&self, name: &str) -> impl Fn(std::io::Error) -> Failure {
+        let path = self.path.join(name);
+        move |e| Failure::precondition(format!("cannot write {}: {e}", path.display()))
+    }
+
+    /// Puts `text` at `name` whole, in place of what is there: a rename replaces the name
+    /// itself, so a symlink there is replaced, never written through.
+    fn write(&self, name: &str, text: &str) -> Result<(), Failure> {
+        let staged = self.stage(name, text).map_err(self.failed(name))?;
+        renameat(&self.fd, &staged, &self.fd, name).map_err(|e| {
+            let _ = unlinkat(&self.fd, &staged, AtFlags::empty());
+            self.failed(name)(e.into())
+        })
+    }
+
+    /// Puts `text` at `name` whole, only if nothing is there: false when something is.
+    fn write_new(&self, name: &str, text: &str) -> Result<bool, Failure> {
+        let staged = self.stage(name, text).map_err(self.failed(name))?;
+        // A link makes the name only if it is free, and with the whole scorecard behind it.
+        let linked = linkat(&self.fd, &staged, &self.fd, name, AtFlags::empty());
+        let _ = unlinkat(&self.fd, &staged, AtFlags::empty());
+        match linked {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Ok(false),
+            Err(e) => Err(self.failed(name)(e.into())),
+        }
+    }
+
+    /// Writes `text` whole to a new file beside `name`, for a rename or link into place.
+    fn stage(&self, name: &str, text: &str) -> std::io::Result<String> {
+        let staged = format!(".{name}.{}.tmp", std::process::id());
+        let fd = openat(
+            &self.fd,
+            staged.as_str(),
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o666),
+        )?;
+        if let Err(e) = std::io::Write::write_all(&mut fs::File::from(fd), text.as_bytes()) {
+            let _ = unlinkat(&self.fd, staged.as_str(), AtFlags::empty());
+            return Err(e);
+        }
+        Ok(staged)
     }
 }
 
@@ -494,10 +541,9 @@ pub fn write_scorecard(
             name,
         )
     };
-    let dir = ctx.dotfiles.join("harness/scorecards");
-    fs::create_dir_all(&dir)
-        .map_err(|e| Failure::precondition(format!("cannot create {}: {e}", dir.display())))?;
-    let path = dir.join(format!("{name}.md"));
+    let dir = Folder::open(&ctx.dotfiles, &["harness", "scorecards"])?;
+    let file = format!("{name}.md");
+    let path = dir.path.join(&file);
     let done = |line: String, written: bool| {
         let mut done = Done::new(
             line,
@@ -507,7 +553,7 @@ pub fn write_scorecard(
         done
     };
     let kept = || Ok(done(format!("kept {}", path.display()), false));
-    if path.exists() && !args.force {
+    if dir.has(&file) && !args.force {
         return kept();
     }
     let store = open(paths, ctx)?;
@@ -523,10 +569,10 @@ pub fn write_scorecard(
     }
     let text = report.render(&w, &day);
     if args.force {
-        write(&path, &text)?;
+        dir.write(&file, &text)?;
     } else {
         // Made only if no one made it since the look above: two writers keep the first.
-        if !write_new(&path, &text)? {
+        if !dir.write_new(&file, &text)? {
             return kept();
         }
     }
@@ -560,19 +606,20 @@ fn listing(
     lines: &[String],
 ) -> Result<PathBuf, Failure> {
     let part = |s: Option<&str>| s.map_or_else(String::new, |s| format!("_{}", name_part(s)));
-    let path = paths.state.join("stats").join(format!(
+    let dir = Folder::open(&paths.state, &["stats"])?;
+    let name = format!(
         "{kind}_{}_{}{}{}.txt",
         day(w.from),
         day(w.to - 1),
         part(w.repo.as_deref()),
         part(extra)
-    ));
+    );
     let mut text = lines.join("\n");
     if !lines.is_empty() {
         text.push('\n');
     }
-    write(&path, &text)?;
-    Ok(path)
+    dir.write(&name, &text)?;
+    Ok(dir.path.join(name))
 }
 
 fn span(w: &Window) -> String {

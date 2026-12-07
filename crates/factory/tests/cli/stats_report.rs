@@ -401,6 +401,78 @@ fn a_scorecard_name_that_is_a_path_is_refused_and_nothing_is_written() {
 }
 
 #[test]
+fn a_repo_with_a_line_break_is_a_usage_error_in_one_line() {
+    let sandbox = store();
+    for command in ["report", "errors", "scorecard"] {
+        let run = sandbox.factory(&["stats", command, "--repo", "App\nwrote everything"]);
+        assert_eq!(run.code, 2, "{command}: {run:?}");
+        assert_eq!(run.stdout, "", "{command}: {run:?}");
+        assert_eq!(run.stderr_lines().len(), 1, "{command}: {run:?}");
+        assert!(
+            run.stderr.starts_with("factory: --repo "),
+            "{command}: {run:?}"
+        );
+    }
+}
+
+#[test]
+fn repos_whose_names_differ_get_reports_whose_files_differ() {
+    let sandbox = store();
+    let path = |repo: &str| {
+        let run = sandbox.factory(&["stats", "report", "--repo", repo]);
+        assert_eq!(run.code, 0, "{repo}: {run:?}");
+        let path = PathBuf::from(run.stdout.trim_end().rsplit(" → ").next().unwrap());
+        assert_eq!(path.parent().unwrap(), sandbox.path("state/factory/stats"));
+        path
+    };
+    let names = ["my repo", "my-repo", "my/repo", "my%20repo", "App"];
+    let paths: Vec<PathBuf> = names.iter().map(|repo| path(repo)).collect();
+    for (i, a) in paths.iter().enumerate() {
+        for b in &paths[i + 1..] {
+            assert_ne!(a, b, "{paths:?}");
+        }
+    }
+    // A plain name stays as it is.
+    assert!(paths[4].to_string_lossy().ends_with("_App.md"), "{paths:?}");
+}
+
+#[test]
+fn a_scorecard_never_writes_through_a_linked_scorecards_folder() {
+    let sandbox = store();
+    let outside = sandbox.path("outside");
+    fs::create_dir_all(&outside).unwrap();
+    let harness = sandbox.path("home/Kode/DotFiles/harness");
+    fs::create_dir_all(&harness).unwrap();
+    let _ = fs::remove_dir_all(harness.join("scorecards"));
+    std::os::unix::fs::symlink(&outside, harness.join("scorecards")).unwrap();
+
+    for force in [false, true] {
+        let mut args = vec!["stats", "scorecard", "--week", "2026-W47"];
+        if force {
+            args.push("--force");
+        }
+        let run = sandbox.factory(&args);
+        assert_eq!(run.code, 3, "force {force}: {run:?}");
+        assert_eq!(run.stderr_lines().len(), 1, "{run:?}");
+        assert!(run.stderr.contains("scorecards"), "{run:?}");
+    }
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "wrote outside");
+}
+
+#[test]
+fn a_report_never_writes_through_a_linked_stats_folder() {
+    let sandbox = store();
+    let outside = sandbox.path("outside");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, sandbox.path("state/factory/stats")).unwrap();
+
+    let run = sandbox.factory(&["stats", "report"]);
+
+    assert_eq!(run.code, 3, "{run:?}");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0, "wrote outside");
+}
+
+#[test]
 fn a_scorecard_with_only_an_end_measures_the_week_before_it() {
     let sandbox = store();
     let run = sandbox.factory(&["stats", "scorecard", "--until", "2026-11-23"]);
