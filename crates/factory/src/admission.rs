@@ -214,8 +214,6 @@ impl Admission {
         limit: Duration,
     ) -> Result<Verdict, Failure> {
         loop {
-            // Read before the look: a look that ends past the deadline still answers in time.
-            let now = tokio::time::Instant::now();
             let admission = Arc::clone(self);
             let asked = repo.to_owned();
             let verdict = tokio::task::spawn_blocking(move || admission.verdict(&asked))
@@ -225,6 +223,8 @@ impl Admission {
                         "looking at room failed in the daemon: {e}; retry"
                     ))
                 })??;
+            // Read once the look is done: room it found after the deadline is no answer in time.
+            let now = tokio::time::Instant::now();
             if now >= deadline {
                 return Err(Failure::new(
                     Exit::Timeout,
