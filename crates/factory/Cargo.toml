@@ -27,7 +27,8 @@ factory-adapters.workspace = true
 
 [features]
 # Test builds only: the hook's kill guard reads $FACTORY_PROC_DIR in place of /proc, and room
-# reads $FACTORY_MEMINFO in place of /proc/meminfo, only while the binary runs from cargo's
+# reads $FACTORY_MEMINFO in place of /proc/meminfo, and the prune waits at $FACTORY_PRUNE_HOLD
+# before each unlink, only while the binary runs from cargo's
 # target dir. The dev-dependency on this crate turns it on for
 # `cargo test`; `cargo install` leaves it off, and an installed copy ignores it either way.
 fake-proc = []

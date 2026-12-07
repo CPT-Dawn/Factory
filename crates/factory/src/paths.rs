@@ -85,6 +85,13 @@ pub fn meminfo() -> PathBuf {
     test_path("FACTORY_MEMINFO").unwrap_or_else(|| PathBuf::from("/proc/meminfo"))
 }
 
+/// The FIFO the prune waits at just before it unlinks each file, so a test can write there in
+/// the moment an agent's write would race it. Only the test build reads `$FACTORY_PRUNE_HOLD`, as
+/// with [`proc_dir`]; every other build never waits.
+pub fn prune_hold() -> Option<PathBuf> {
+    test_path("FACTORY_PRUNE_HOLD")
+}
+
 /// A path the tests give in `var` in place of the machine's own, read only by the test build
 /// started by its own path where cargo built it: a copy installed anywhere else, a symlink to it,
 /// or a build without the feature, reads the machine's. A bare name found on PATH counts as

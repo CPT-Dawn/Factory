@@ -3,7 +3,9 @@
 //! pass that removes anything says what and how many bytes in one ledger event.
 
 use std::fs;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
@@ -332,4 +334,43 @@ fn no_pass_runs_until_its_start_can_be_recorded() {
     let events = prunes(&sandbox, 2);
     assert_eq!(events[1]["count"], 1, "{events:?}");
     assert!(!sandbox.path(state("notes/App/sweep")).exists());
+}
+
+#[test]
+fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
+    let sandbox = Sandbox::new();
+    // The test build waits at this FIFO just before it unlinks each file, until a test has
+    // opened and closed it: the moment an agent's write would race the prune.
+    let hold = sandbox.path("prune-hold");
+    let made = Command::new("mkfifo").arg(&hold).status().unwrap();
+    assert!(made.success());
+    let sandbox = sandbox.env("FACTORY_PRUNE_HOLD", &hold);
+    let log = put(&sandbox, &state("notes/App/sweep/deep/b.log"), "old");
+    age(&sandbox.path(state("notes/App/sweep")), 31);
+
+    start(&sandbox);
+    let mut held = None;
+    let reached = poll_until(|| {
+        held = fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+            .open(&hold)
+            .ok();
+        held.is_some()
+    });
+    assert!(reached, "the pass never reached the file");
+    // An agent writes its log again, as `>` does, while the pass is removing the folder.
+    fs::write(&log, "new").unwrap();
+    drop(held);
+
+    let daemon_log =
+        || fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+    let sweep = sandbox.path(state("notes/App/sweep"));
+    assert!(
+        poll_until(|| daemon_log().contains(&format!("cannot remove {}", sweep.display()))),
+        "{}",
+        daemon_log()
+    );
+    assert_eq!(fs::read_to_string(&log).unwrap(), "new");
+    assert!(sandbox.events("prune").is_empty());
 }

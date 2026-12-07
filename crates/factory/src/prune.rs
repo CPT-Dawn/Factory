@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use factory_core::event::{Event, Fields};
 use factory_core::prune;
-use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, OFlags, openat, statat, unlinkat};
+use rustix::fs::{
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, openat, renameat_with, statat, unlinkat,
+};
 use serde_json::Value;
 
 use crate::clock;
@@ -235,20 +237,17 @@ fn changed_ms(stat: &rustix::fs::Stat) -> i64 {
 }
 
 /// Removes `name` from the folder `at`, and everything under it, through handles only: a link
-/// in it goes as a link, and nothing it points to is touched. Each file is judged against
-/// `keep_days` at `now` again just before it goes, and each folder before its insides do: one
+/// in it goes as a link, and nothing it points to is touched. Each folder is judged against
+/// `keep_days` at `now` again before its insides go, and each file as [`remove_file`] says: one
 /// changed since the pass looked stays, and so does every folder above it, which can't be
 /// emptied.
 fn remove(at: BorrowedFd<'_>, name: &OsStr, now: i64, keep_days: u32) -> io::Result<()> {
     let stat = statat(at, name, AtFlags::SYMLINK_NOFOLLOW)?;
-    if !prune::is_stale(changed_ms(&stat), now, keep_days) {
-        return Err(io::Error::other(format!(
-            "{} changed since the pass looked, so it stays",
-            name.to_string_lossy()
-        )));
-    }
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
-        return Ok(unlinkat(at, name, AtFlags::empty())?);
+        return remove_file(at, name, now, keep_days);
+    }
+    if !prune::is_stale(changed_ms(&stat), now, keep_days) {
+        return Err(changed(name));
     }
     let dir = open_dir(at, name)
         .ok_or_else(|| io::Error::other("it is no folder any more, or can't be opened"))?;
@@ -259,53 +258,46 @@ fn remove(at: BorrowedFd<'_>, name: &OsStr, now: i64, keep_days: u32) -> io::Res
     Ok(unlinkat(at, name, AtFlags::REMOVEDIR)?)
 }
 
-#[cfg(test)]
-mod tests {
-    use std::fs;
-    use std::time::{Duration, SystemTime};
-
-    use super::*;
-
-    const DAY: u64 = 86_400;
-
-    fn age(path: &Path, days: u64) {
-        let at = SystemTime::now() - Duration::from_secs(days * DAY);
-        fs::File::open(path).unwrap().set_modified(at).unwrap();
+/// Removes the file (or link) `name` from the folder `at` if it is still unchanged for
+/// `keep_days` at `now`. It is first moved aside within its folder and judged there, so no write
+/// by its name can land between the judging and the unlink: such a write makes a new file, which
+/// stays and keeps the folder. One changed before the move goes back to its name and stays.
+fn remove_file(at: BorrowedFd<'_>, name: &OsStr, now: i64, keep_days: u32) -> io::Result<()> {
+    let mut aside = OsString::from(".");
+    aside.push(name);
+    aside.push(".pruning");
+    renameat_with(at, name, at, &aside, RenameFlags::NOREPLACE)?;
+    let stat = statat(at, &aside, AtFlags::SYMLINK_NOFOLLOW)?;
+    let is_file = FileType::from_raw_mode(stat.st_mode) != FileType::Directory;
+    if !is_file || !prune::is_stale(changed_ms(&stat), now, keep_days) {
+        renameat_with(at, &aside, at, name, RenameFlags::NOREPLACE).map_err(|e| {
+            io::Error::other(format!(
+                "{} changed and can't go back to its name, so it stays as {}: {e}",
+                name.to_string_lossy(),
+                aside.to_string_lossy()
+            ))
+        })?;
+        return Err(changed(name));
     }
+    hold();
+    Ok(unlinkat(at, &aside, AtFlags::empty())?)
+}
 
-    fn now() -> i64 {
-        let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-        i64::try_from(since.unwrap().as_millis()).unwrap()
-    }
+/// Why `name` stays: it changed since the pass looked.
+fn changed(name: &OsStr) -> io::Error {
+    io::Error::other(format!(
+        "{} changed since the pass looked, so it stays",
+        name.to_string_lossy()
+    ))
+}
 
-    // Stands in for a race the binary can't make on purpose: an agent writes into a folder, or
-    // rewrites a file, after the pass judged it stale and before the pass reaches it.
-    #[test]
-    fn what_changed_after_the_pass_judged_it_stays_and_keeps_its_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let sweep = dir.path().join("sweep");
-        fs::create_dir_all(sweep.join("deep")).unwrap();
-        for file in ["a.log", "deep/b.log", "deep/c.log"] {
-            fs::write(sweep.join(file), "1").unwrap();
-            age(&sweep.join(file), 31);
+/// The test build's pause just before a file is unlinked: with `$FACTORY_PRUNE_HOLD` naming a
+/// FIFO, it waits there until a test has opened and closed it. Every other build goes on at once.
+fn hold() {
+    if let Some(fifo) = crate::paths::prune_hold() {
+        let waited = std::fs::File::open(fifo).and_then(|mut f| io::copy(&mut f, &mut io::sink()));
+        if let Err(e) = waited {
+            eprintln!("factory: prune: cannot wait at the test hold: {e}");
         }
-        age(&sweep.join("deep"), 31);
-        age(&sweep, 31);
-        let review = dir.path().join("t1-r1.md");
-        fs::write(&review, "1").unwrap();
-        age(&review, 31);
-        let at = open_path(dir.path(), OFlags::empty()).unwrap();
-        for name in ["sweep", "t1-r1.md"] {
-            let found = scan(at.as_fd(), OsStr::new(name)).unwrap();
-            assert!(prune::is_stale(found.newest_ms, now(), 30), "{name}");
-        }
-
-        fs::write(sweep.join("deep/b.log"), "2").unwrap();
-        fs::write(&review, "2").unwrap();
-
-        assert!(remove(at.as_fd(), OsStr::new("sweep"), now(), 30).is_err());
-        assert!(remove(at.as_fd(), OsStr::new("t1-r1.md"), now(), 30).is_err());
-        assert_eq!(fs::read_to_string(sweep.join("deep/b.log")).unwrap(), "2");
-        assert_eq!(fs::read_to_string(&review).unwrap(), "2");
     }
 }
