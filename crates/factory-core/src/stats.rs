@@ -7,5 +7,6 @@ pub mod classify;
 pub mod git;
 pub mod js;
 pub mod ledger;
+pub mod report;
 pub mod review;
 pub mod session;

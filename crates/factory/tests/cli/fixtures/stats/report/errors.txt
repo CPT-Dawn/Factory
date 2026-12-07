@@ -1,0 +1,30 @@
+2026-11-22T17:10  sess0124  Factory  Edit  aborted  short
+2026-11-22T08:28  sess0107  App  Edit  permission  short
+2026-11-22T06:09  sess0107  App  Read  gh-not-found  fatal: a | pipe in it
+2026-11-22T00:56  sess0033  Factory  Read  timeout  Command failed with exit code 1: cargo test --all-targets -- --nocapture and a long tail of text that goes on
+2026-11-21T01:06  sess0141  App  Bash  exit-nonzero  ünïcödé failure — with dash
+2026-11-20T15:42  sess0002  DotFiles  Bash  edit-mismatch  fatal: a | pipe in it
+2026-11-20T11:05  sess0016  ?  REPL  exit-nonzero  fatal: a | pipe in it
+2026-11-19T17:02  sess0122  ?  Edit  aborted  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+2026-11-19T16:44  sess0122  ?  REPL  exit-nonzero  error: no such file
+2026-11-19T15:28  sess0122  ?  REPL  gh-not-found  short
+2026-11-19T11:29  sess0106  DotFiles  Read  aborted  ünïcödé failure — with dash
+2026-11-19T10:46  sess0106  DotFiles  REPL  edit-mismatch  fatal: a | pipe in it
+2026-11-19T06:59  sess0044  Factory  REPL  edit-mismatch  Command failed with exit code 1: cargo test --all-targets -- --nocapture and a long tail of text that goes on
+2026-11-19T06:01  sess0028  ?  Edit  aborted  short
+2026-11-19T05:39  sess0028  ?  REPL  aborted  short
+2026-11-19T04:14  sess0052  ?  Read  permission  error: no such file
+2026-11-18T16:50  sess0038  DotFiles  REPL  aborted  short
+2026-11-18T11:51  sess0075  App  Edit  permission  short
+2026-11-18T11:15  sess0106  DotFiles  Read  exit-nonzero  error: no such file
+2026-11-18T10:38  sess0075  App  REPL  edit-mismatch  error: no such file
+2026-11-18T10:22  sess0075  App  Edit  edit-mismatch  fatal: a | pipe in it
+2026-11-18T09:13  sess0106  DotFiles  Bash  aborted  Command failed with exit code 1: cargo test --all-targets -- --nocapture and a long tail of text that goes on
+2026-11-18T09:10  sess0106  DotFiles  REPL  exit-nonzero  short
+2026-11-18T06:14  sess0025  DotFiles  REPL  exit-nonzero  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+2026-11-18T04:32  sess0093  DotFiles  Bash  edit-mismatch  Command failed with exit code 1: cargo test --all-targets -- --nocapture and a long tail of text that goes on
+2026-11-17T20:44  sess0155  DotFiles  REPL  edit-mismatch  error: no such file
+2026-11-17T11:53  sess0038  App  Edit  aborted  short
+2026-11-17T09:49  sess0038  App  REPL  exit-nonzero  fatal: a | pipe in it
+2026-11-17T08:38  sess0143  App  Bash  edit-mismatch  error: no such file
+2026-11-17T04:06  sess0083  DotFiles  Bash  timeout  Command failed with exit code 1: cargo test --all-targets -- --nocapture and a long tail of text that goes on

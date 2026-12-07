@@ -1,0 +1,5 @@
+2026-11-22T17:10  sess0124  Factory  Edit  aborted  short
+2026-11-20T00:46  sess0157  App  REPL  aborted  fatal: a | pipe in it
+2026-11-19T17:02  sess0122  ?  Edit  aborted  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+2026-11-19T11:29  sess0106  DotFiles  Read  aborted  ünïcödé failure — with dash
+2026-11-19T06:01  sess0028  ?  Edit  aborted  short
