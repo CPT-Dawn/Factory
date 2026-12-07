@@ -6,10 +6,13 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use factory_core::admission::Peaks;
 use factory_core::event::{Event, Fields};
+use factory_core::fleet::JobClass;
 use serde_json::Value;
 
 use crate::clock;
+use crate::needs::{CI_JOB_END, STACK_END};
 
 /// Whether an event's field names `want`. A repo or slug of digits is stored as a number, so
 /// what each prints is compared.
@@ -291,6 +294,52 @@ impl Ledger {
             })
             .filter_map(|event| event.get("peak_mb").and_then(Value::as_u64))
             .collect())
+    }
+
+    /// The peaks, in MB, every measured claim left, oldest first (#226): each `lead-end`'s by its
+    /// repo, each `stack-end`'s by its project, each `ci-job-end`'s by its repo and class. An
+    /// event with no peak, or a class the factory doesn't know, is left out.
+    pub fn peaks(&self) -> io::Result<Peaks> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Peaks::default()),
+            Err(e) => return Err(e),
+        };
+        let mut peaks = Peaks::default();
+        // Most lines measure nothing: only those that may are parsed.
+        for event in text
+            .lines()
+            .filter(|line| line.contains("\"peak_mb\""))
+            .filter_map(|line| match serde_json::from_str::<Value>(line) {
+                Ok(Value::Object(event)) => Some(event),
+                _ => None,
+            })
+        {
+            let text = |key: &str| event.get(key).and_then(Value::as_str).map(str::to_owned);
+            let Some(peak) = event.get("peak_mb").and_then(Value::as_u64) else {
+                continue;
+            };
+            match event.get("type").and_then(Value::as_str) {
+                Some("lead-end") => {
+                    if let Some(repo) = text("repo") {
+                        peaks.leads.entry(repo).or_default().push(peak);
+                    }
+                }
+                Some(STACK_END) => {
+                    if let Some(project) = text("project") {
+                        peaks.stacks.entry(project).or_default().push(peak);
+                    }
+                }
+                Some(CI_JOB_END) => {
+                    let class = text("class").and_then(|word| JobClass::from_word(&word));
+                    if let (Some(repo), Some(class)) = (text("repo"), class) {
+                        peaks.ci.entry((repo, class)).or_default().push(peak);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(peaks)
     }
 
     /// The latest `review` event of `label` (in `repo`, when one is named) as it landed.

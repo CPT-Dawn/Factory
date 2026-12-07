@@ -14,16 +14,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, Weak, mpsc};
 use std::time::Duration;
 
 use factory_adapters::adb::{Adb, AdbCli, AdbTrack};
 use factory_adapters::docker::{Containers, Docker};
 use factory_adapters::emulator::{EmulatorSpec, Emulators, SystemdEmulators};
+use factory_core::admission::Peaks;
 use factory_core::event::Fields;
 use factory_core::exit::Exit;
 use factory_core::lab::args::{LONGEST_WAIT, wait_span};
-use factory_core::lab::config::device_cap;
+use factory_core::lab::config::{MachineConfig, device_cap};
 use factory_core::lab::devices::{
     Attached, EmulatorView, HeldBy, Mode, Plan, PlanInput, Unready, device_rows, plan_devices,
     rotate_phones, shown_since,
@@ -38,6 +39,7 @@ use factory_core::lab::js_number;
 use factory_core::lab::memory::{Memory, ci_booking};
 use factory_core::lab::queue::{DeviceNeed, QueueEntry, devices_held_by, over_device_cap};
 use factory_core::lab::ready::{Readiness, for_grant};
+use factory_core::lab::room::Room;
 use factory_core::lab::run::{End, Phase};
 use factory_core::lab::slots::{SlotView, slot_host_ports, slot_project_id};
 use factory_core::lab::sweep::Sweeps;
@@ -60,7 +62,9 @@ use super::wire::{
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
+use crate::admission::Admission;
 use crate::ledger::Ledger;
+use crate::needs::Needs;
 use crate::output::Failure;
 use crate::protocol::{ErrorBody, Outcome, Request, Response, WaitLeaseParams, WaitLeaseResult};
 use factory_core::lab::base_name;
@@ -140,6 +144,14 @@ pub struct Lab {
     /// What the watched CI books now, once the daemon names its watcher
     /// ([`Lab::book_ci_from`]).
     ci: OnceLock<CiBooked>,
+    /// The learned needs, from the peaks the ledger holds (#226).
+    needs: Arc<Needs>,
+    /// Where the leads just admitted are owed, once the daemon names it ([`Lab::admit_with`]):
+    /// a stack grant or an emulator start counts them, under the lock that admits leads.
+    admission: OnceLock<Weak<Admission>>,
+    /// The most memory each running stack's containers were seen to hold, in MB, by project
+    /// and slot: what lands in its `stack-end` when the sweep sees it stop.
+    stack_peaks: Mutex<BTreeMap<(String, u32), u64>>,
 }
 
 /// What the watched CI books now, in MB: the bookings of its jobs queued or running; none
@@ -220,6 +232,7 @@ impl Lab {
         let reader = Connection::open(path)
             .and_then(|c| c.busy_timeout(Duration::from_secs(15)).map(|()| c))
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let needs = Arc::new(Needs::new(Arc::clone(&ledger)));
         let (wake, woken) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
             .name("lab-ledger".to_owned())
@@ -260,7 +273,21 @@ impl Lab {
             callers: Mutex::new(HashSet::new()),
             wake,
             ci: OnceLock::new(),
+            needs,
+            admission: OnceLock::new(),
+            stack_peaks: Mutex::new(BTreeMap::new()),
         })
+    }
+
+    /// The learned needs the lab grants on.
+    pub fn needs(&self) -> Arc<Needs> {
+        Arc::clone(&self.needs)
+    }
+
+    /// Has the lab count the leads `admission` still owes, and take its lock around each grant
+    /// of a stack or an emulator, so a lead and a stack can't both pass on the same memory.
+    pub fn admit_with(&self, admission: &Arc<Admission>) {
+        let _ = self.admission.set(Arc::downgrade(admission));
     }
 
     /// Has the lab count CI's part of the host's memory as `booked` says (#176): the watched
@@ -1089,31 +1116,43 @@ struct Facts {
     memory: Memory,
     /// The CI booking `memory` was counted with; none when it wasn't read or CI isn't known.
     ci_booked_mb: Option<i64>,
+    /// The machine config the memory was read by: its host floor and stack size.
+    cfg: MachineConfig,
+    /// The measured peaks the learned needs come from.
+    peaks: Arc<Peaks>,
+    /// Whether each slot's stack ran at the stack sweep's last look, by project and slot.
+    seen: BTreeMap<(String, u32), bool>,
 }
 
 fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Instant) -> Facts {
     if p.devices.is_some() {
         forget_dead_emulators(lab, &attached);
     }
-    let starts_stack = p
-        .project
-        .as_ref()
-        .is_some_and(|project| project.stack_need_mb.is_some());
-    let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack {
-        let slice = context::machine_config().map_or_else(|_| String::new(), |cfg| cfg.ci_slice);
-        let booked = ci_booking(&slice, || lab.watched_booking());
-        (host::memory(&slice).with_ci_booked(booked), booked)
+    let cfg = context::machine_config().unwrap_or_default();
+    let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack(p) {
+        let booked = ci_booking(&cfg.ci_slice, || lab.watched_booking());
+        (host::memory(&cfg.ci_slice).with_ci_booked(booked), booked)
     } else {
         (Memory::default(), None)
     };
     let facts = Facts {
         memory,
         ci_booked_mb,
+        cfg,
+        peaks: lab.needs.peaks(),
+        seen: lock_ignoring_poison(&lab.stacks).clone(),
         ..gather_stack(p.project.as_ref())
     };
     // Last, so the probes are as young as can be when the grant reads them.
     refresh_phones(lab, p, probes_by);
     facts
+}
+
+/// Whether request `p` starts its project's stack: it then claims memory (#226).
+fn starts_stack(p: &AcquireParams) -> bool {
+    p.project
+        .as_ref()
+        .is_some_and(|project| project.stack_need_mb.is_some())
 }
 
 /// The facts about a project's stacks and the host's ports, for a request that asks for no device.
@@ -1137,6 +1176,9 @@ fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
         running,
         memory: Memory::default(),
         ci_booked_mb: None,
+        cfg: MachineConfig::default(),
+        peaks: Arc::default(),
+        seen: BTreeMap::new(),
     }
 }
 
@@ -1207,7 +1249,7 @@ fn plan(
     ask: &DeviceAsk,
     lease: Option<&Lease>,
     sight: Sight<'_>,
-    memory: Memory,
+    room: Room,
     now: std::time::Instant,
     stopping: &keeper::Stopping,
 ) -> rusqlite::Result<Result<Option<Planned>, String>> {
@@ -1283,8 +1325,8 @@ fn plan(
                 .count(),
         ),
         max_emulators: ask.max_emulators,
-        mem_available_mb: memory.free_mb(),
-        ci_headroom_mb: memory.headroom_mb(),
+        mem_available_mb: room.free_mb,
+        ci_headroom_mb: room.ci_headroom_mb,
         host_floor_mb: ask.host_floor_mb,
         emulator_ram_mb: ask.emulator_ram_mb,
         unready,
@@ -1535,8 +1577,17 @@ fn asked(p: &AcquireParams) -> Asked {
     }
 }
 
-fn project_ask(p: &AcquireParams) -> Option<grant::ProjectAsk> {
-    p.project.as_ref().map(grant_project)
+/// The project `p` asks a slot of, a stack it starts needing its project's learned need
+/// (#226), the machine config's `stackRamMB` until one is measured.
+fn project_ask(p: &AcquireParams, facts: &Facts) -> Option<grant::ProjectAsk> {
+    p.project.as_ref().map(|project| grant::ProjectAsk {
+        stack_need_mb: project.stack_need_mb.map(|_| {
+            facts
+                .peaks
+                .stack_need_mb(&project.name, facts.cfg.stack_ram_mb)
+        }),
+        ..grant_project(project)
+    })
 }
 
 fn grant_project(project: &ProjectAsk) -> grant::ProjectAsk {
@@ -1557,6 +1608,7 @@ fn grant_board(
     worktree: &str,
     facts: &Facts,
     stopping: &keeper::Stopping,
+    room: Room,
 ) -> rusqlite::Result<grant::Board> {
     // An emulator counts against its owner's device cap from its grant, booted or not.
     let booting = store::booting_per_lease(c)?;
@@ -1608,8 +1660,9 @@ fn grant_board(
                 .collect()
         }),
         listening: facts.listening.clone(),
-        mem_available_mb: facts.memory.free_mb(),
-        ci_headroom_mb: facts.memory.headroom_mb(),
+        room_mb: room.free_mb,
+        floor_mb: facts.cfg.host_floor_mb,
+        ci_headroom_mb: room.ci_headroom_mb,
     })
 }
 
@@ -1657,6 +1710,15 @@ fn try_grant(
     // Held from a device grant's last check until its transaction has committed: a stream that
     // ends meanwhile waits for the commit to mark its list stale.
     let mut gate = None;
+    // A claim on memory, a stack to start or an emulator to boot, is admitted on room under the
+    // lock that admits leads, taken before the lab's own as a lead's admission takes it, and
+    // held until the grant has committed: a lead and a stack can't pass on the same memory.
+    let claims_memory = p.devices.is_some() || starts_stack(p);
+    let admission = claims_memory
+        .then(|| lab.admission.get().and_then(Weak::upgrade))
+        .flatten();
+    let admitting = admission.as_deref().map(Admission::hold);
+    let owed = admitting.as_ref().map_or((0, 0), |held| held.owed());
     let looked = lab.write(|c, now| {
         // A probe's age is told on the monotonic clock, a lease's in seconds.
         let probed_by = std::time::Instant::now();
@@ -1745,6 +1807,12 @@ fn try_grant(
             }));
         }
         let stopping = lock_ignoring_poison(&lab.stopping).clone();
+        let room = if claims_memory {
+            room::granted(c, facts.memory, &facts.cfg, &facts.seen, &facts.peaks)?
+                .with_leads(owed.0, owed.1)
+        } else {
+            Room::default()
+        };
         let planned = match (&p.devices, &attached) {
             (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
             (Some(ask), Some(attached)) => plan(
@@ -1756,7 +1824,7 @@ fn try_grant(
                     since: &since,
                     probes: &probes,
                 },
-                facts.memory,
+                room,
                 probed_by,
                 &stopping,
             )?,
@@ -1791,7 +1859,7 @@ fn try_grant(
                 devices_wait.is_some(),
             )
         });
-        let board = grant_board(c, p.project.as_ref(), &p.worktree, facts, &stopping)?;
+        let board = grant_board(c, p.project.as_ref(), &p.worktree, facts, &stopping, room)?;
         // An owner at its device cap waits for one of its own leases, not for a device: the
         // keeper takes none from anyone for it.
         let capped = devices
@@ -1807,7 +1875,7 @@ fn try_grant(
         };
         let ask = Ask {
             waiter,
-            project: project_ask(p),
+            project: project_ask(p, facts),
             existing: lease.as_ref().map(|l| l.slot),
             devices,
             devices_wait,
@@ -1957,6 +2025,7 @@ fn try_grant(
         }))
     });
     drop(gate);
+    drop(admitting);
     match looked? {
         Err(Refused::Never(message)) => Err(ErrorBody {
             code: Exit::Busy.code(),

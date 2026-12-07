@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
-use factory_adapters::docker::{Containers, Docker};
+use factory_adapters::docker::{Containers, Docker, container_cgroups};
 use factory_adapters::supabase::{Stacks, SupabaseCli};
 use factory_core::exit::Exit;
 use factory_core::lab::config::{MachineConfig, ProjectConfig};
@@ -160,6 +160,28 @@ pub fn slot_stack_id(row: &SlotRow) -> String {
 
 pub fn running(project_id: &str) -> bool {
     Docker.running(&format!("supabase_db_{project_id}"))
+}
+
+/// The most memory the running containers of the stack `project_id` have held, in MB: the sum
+/// of each one's cgroup `memory.peak` (#226), at or above the peak of them together. None when
+/// no container's can be read: docker lists none, or puts their cgroups where none is looked for.
+pub fn peak_mb(project_id: &str) -> Option<u64> {
+    let root = factory_adapters::scope::cgroup_root();
+    let peaks: Vec<u64> = Docker
+        .running_ids(project_id)
+        .iter()
+        .filter_map(|id| {
+            container_cgroups(id)
+                .iter()
+                .find_map(|dir| fs::read_to_string(root.join(dir).join("memory.peak")).ok())
+                .and_then(|text| factory_core::lead::peak_mb(&text))
+        })
+        .collect();
+    (!peaks.is_empty()).then(|| {
+        peaks
+            .iter()
+            .fold(0u64, |sum, peak| sum.saturating_add(*peak))
+    })
 }
 
 /// Sets the stack's containers to restart never: docker's `unless-stopped` would bring a stack

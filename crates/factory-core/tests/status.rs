@@ -177,8 +177,8 @@ fn the_lab_says_what_a_lead_may_use_once_the_daemon_counts_the_room() {
             available_mb: 20 * 1024,
             ci_headroom_mb: Some(2 * 1024),
         },
-        1024,
         2,
+        2048,
     );
     status.lab = Lab {
         mem_after_ci_mb: Some(18 * 1024),
@@ -187,14 +187,14 @@ fn the_lab_says_what_a_lead_may_use_once_the_daemon_counts_the_room() {
     };
     assert_eq!(rows(&status)[1], "lab: idle, 16.0 GB free for a lead");
 
-    // 2026-12-02: a kvm job queued with the kvm runners' floor out of reach.
-    status.lab.room = Some(room.with_kvm(Some(9728), 1));
+    // Two leads just admitted are still owed their needs.
+    status.lab.room = Some(room.with_leads(2, 9728));
     status.lab.slots = vec![slot(0, Some(1), None)];
     assert_eq!(
         rows(&status)[1],
         "lab: 0 leased, 0 free, 0 queued, 6.5 GB free for a lead"
     );
-    status.lab.room = Some(room.with_kvm(Some(20 * 1024), 1));
+    status.lab.room = Some(room.with_leads(3, 20 * 1024));
     assert_eq!(
         rows(&status)[1],
         "lab: 0 leased, 0 free, 0 queued, -4.0 GB free for a lead"
@@ -209,7 +209,7 @@ fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_ba
         ci_headroom_mb: Some(19_414),
     };
     let mut status = idle();
-    status.lab.room = Some(Room::new(memory, 1024, 0));
+    status.lab.room = Some(Room::new(memory, 0, 0));
     assert_eq!(rows(&status)[1], "lab: idle, -7.7 GB free for a lead");
 
     let mut ci = Ci {
@@ -220,7 +220,7 @@ fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_ba
         }],
         ..Ci::default()
     };
-    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
+    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 0, 0));
     assert_eq!(rows(&status)[1], "lab: idle, 11.3 GB free for a lead");
 
     // A PR's kvm job queues: it claims its 8 GB booking again.
@@ -236,15 +236,15 @@ fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_ba
         finished: None,
         labels: vec!["self-hosted".to_owned(), "kvm".to_owned()],
     }];
-    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
+    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 0, 0));
     assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB free for a lead");
 
     // Running, it keeps its booking; done, CI is idle again.
     ci.repos[0].jobs[0].status = "in_progress".to_owned();
-    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
+    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 0, 0));
     assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB free for a lead");
     ci.repos[0].jobs[0].status = "completed".to_owned();
-    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 1024, 0));
+    status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 0, 0));
     assert_eq!(rows(&status)[1], "lab: idle, 11.3 GB free for a lead");
 }
 

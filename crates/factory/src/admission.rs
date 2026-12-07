@@ -111,6 +111,22 @@ impl Verdict {
     }
 }
 
+/// Admission's lock, held ([`Admission::hold`]).
+pub struct Held<'a> {
+    promises: MutexGuard<'a, Store>,
+}
+
+impl Held<'_> {
+    /// The leads room still owes, and their needs together: none when the database can't say,
+    /// which the daemon's log tells.
+    pub fn owed(&self) -> (u32, i64) {
+        Admission::owed(&self.promises).unwrap_or_else(|failure| {
+            eprintln!("factory: {}", failure.message);
+            (0, 0)
+        })
+    }
+}
+
 /// A lead admitted: what room promised it is given back when this drops, unless the lead
 /// started ([`Ticket::started`]).
 pub struct Ticket {
@@ -168,14 +184,7 @@ impl Admission {
 
     /// `room` with the leads it still owes taken from it, as room for one more claim reads.
     pub fn owing(&self, room: Room) -> Room {
-        let promises = self.lock();
-        let (leads, leads_mb) = match Self::owed(&promises) {
-            Ok(owed) => owed,
-            Err(failure) => {
-                eprintln!("factory: {}", failure.message);
-                (0, 0)
-            }
-        };
+        let (leads, leads_mb) = self.hold().owed();
         room.with_leads(leads, leads_mb)
     }
 
@@ -285,6 +294,15 @@ impl Admission {
             measured,
             floor_mb,
         })
+    }
+
+    /// Admission's lock, held: no lead is admitted, started or given back until it drops. A
+    /// stack grant or an emulator start takes it before the lab's own lock, as admitting a lead
+    /// does, and keeps it until its grant has committed (#226).
+    pub fn hold(&self) -> Held<'_> {
+        Held {
+            promises: self.lock(),
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Store> {

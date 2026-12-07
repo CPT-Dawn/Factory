@@ -25,13 +25,9 @@ impl Lab {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
         let seen = super::lock_ignoring_poison(&self.stacks).clone();
-        let claims = self.write(|c, _| {
-            let leases = store::leases(c)?;
-            let held = reservations::all(c)?;
-            let waiters = store::waiters(c)?;
-            Ok(super::room::claims(&leases, &held, &waiters).granted())
-        })?;
-        Ok((claims.room(memory, &cfg, &seen), cfg.host_floor_mb))
+        let peaks = self.needs.peaks();
+        let room = self.write(|c, _| super::room::granted(c, memory, &cfg, &seen, &peaks))?;
+        Ok((room, cfg.host_floor_mb))
     }
 
     fn overview_now(&self) -> Answer<status::Lab> {
@@ -106,11 +102,14 @@ impl Lab {
                 queue,
                 mem_after_ci_mb: Some(memory.free_mb()),
                 room: None,
+                needs: None,
                 stacks_checking: self.stacks_checking(),
             };
             Ok((lab, claims))
         })?;
-        lab.room = Some(claims.room(memory, &cfg, &seen));
+        let peaks = self.needs.peaks();
+        lab.room = Some(claims.room(memory, &cfg, &seen, &peaks));
+        lab.needs = Some(peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb));
         Ok(lab)
     }
 }

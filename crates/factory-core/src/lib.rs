@@ -7,6 +7,7 @@ pub mod admission;
 pub mod agy;
 pub mod bar;
 pub mod ci;
+pub mod ci_meter;
 pub mod claude;
 pub mod close;
 pub mod codex;

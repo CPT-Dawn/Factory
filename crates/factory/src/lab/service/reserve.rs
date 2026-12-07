@@ -73,7 +73,15 @@ fn enqueue(lab: &Lab, p: &ReserveParams) -> Answer<i64> {
 fn try_reserve(lab: &Lab, p: &ReserveParams, waiter: i64, facts: &Facts) -> Answer<Tried> {
     lab.write(|c, now| {
         let stopping = lock_ignoring_poison(&lab.stopping).clone();
-        let board = grant_board(c, Some(&p.project), &p.worktree, facts, &stopping)?;
+        // A reservation starts no stack: it claims no memory (#226).
+        let board = grant_board(
+            c,
+            Some(&p.project),
+            &p.worktree,
+            facts,
+            &stopping,
+            factory_core::lab::room::Room::default(),
+        )?;
         let ask = Reserve {
             waiter,
             project: grant_project(&p.project),
