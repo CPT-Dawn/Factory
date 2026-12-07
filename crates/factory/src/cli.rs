@@ -115,6 +115,21 @@ pub enum Command {
     },
     /// Stop the daemon and remove the binary and units install put in place; state stays
     Uninstall,
+    /// Ready this repo: the factory section of CLAUDE.md and AGENTS.md, its wiki, a devlab.json if asked
+    Init {
+        /// The command that says work is done
+        #[arg(long, value_name = "CMD", value_parser = NonEmptyStringValueParser::new())]
+        gate: Option<String>,
+        /// The full verify, run once before a push
+        #[arg(long, value_name = "CMD", value_parser = NonEmptyStringValueParser::new())]
+        verify: Option<String>,
+        /// Declare the repo's Supabase stack, in this directory, in a new devlab.json
+        #[arg(long, value_name = "DIR", value_parser = NonEmptyStringValueParser::new())]
+        stack: Option<String>,
+        /// Declare the devices one owner may hold, in a new devlab.json
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        devices: Option<u32>,
+    },
     /// Hand the devlab name on PATH to factory lab and retire today's devlab, while it holds no lease
     Cutover {
         /// Give the name back to today's devlab and start its watcher again
@@ -293,6 +308,15 @@ pub enum WaitCommand {
     },
     /// Until a lead may dispatch on the Claude plan again: both windows have room (exit 0)
     Claude {
+        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
+        #[arg(long, default_value = "9m", value_parser = duration)]
+        timeout: Duration,
+    },
+    /// Until a lead of the repo would be admitted: room less its learned need stays at or above
+    /// the host floor (exit 0)
+    Room {
+        /// The repo, by the name factory lead spawn gives it (its checkout's folder)
+        repo: String,
         /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
         #[arg(long, default_value = "9m", value_parser = duration)]
         timeout: Duration,

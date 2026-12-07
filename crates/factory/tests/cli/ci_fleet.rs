@@ -365,7 +365,11 @@ fn room(sandbox: &Sandbox) -> Value {
     };
     assert_eq!(
         part("free_mb"),
-        part("available_mb") - part("ci_headroom_mb") - part("kvm_floor_mb") - part("stacks_mb"),
+        part("available_mb")
+            - part("ci_headroom_mb")
+            - part("kvm_floor_mb")
+            - part("stacks_mb")
+            - part("leads_mb"),
         "{room}"
     );
     room
@@ -406,6 +410,12 @@ fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_
     let queued = room(&sandbox);
     assert_eq!(queued["kvm_jobs"], 1, "{queued}");
     assert_eq!(queued["kvm_floor_mb"], 8192, "{queued}");
+    // A lead is admitted on room as ADR 0006 counts it, with no kvm floor: 12 GB less a 4 GB
+    // lead stays above the 5 GB host floor, where the 8 GB kvm floor would leave nothing (#225).
+    sandbox.mem_available_mb(12 * 1024);
+    let admitted = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
+    assert_eq!(admitted.code, 0, "{admitted:?}");
+    sandbox.mem_available_mb(64 * 1024);
 
     // Running, it still holds the kvm runners' floor.
     github.workflow_runs("queued", &[]);

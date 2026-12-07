@@ -14,6 +14,7 @@ use std::time::Duration;
 use factory_core::bar::{self, Snapshot};
 use serde_json::{Value, json};
 
+use crate::admission::Admission;
 use crate::client::{self, ANSWER_TIMEOUT, Unanswered};
 use crate::clock;
 use crate::config;
@@ -82,12 +83,13 @@ pub async fn snapshot(
     steward: &Steward,
     quotas: &Arc<QuotaKeeper>,
     fleet: &Fleet,
+    admission: &Admission,
     mut lab: bar::lab::Lab,
 ) -> Snapshot {
     let ci = fleet.snapshot();
     lab.room = lab
         .room
-        .map(|room| room.with_kvm(params.kvm_floor_mb, ci.kvm_jobs()));
+        .map(|room| admission.owing(room.with_kvm(params.kvm_floor_mb, ci.kvm_jobs())));
     Snapshot {
         now: clock::now().unix_millis(),
         claude: quotas.claude(params.claude_hold_at),

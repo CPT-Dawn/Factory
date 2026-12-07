@@ -136,6 +136,23 @@ fn a_count_of_stacks_past_the_range_stops_at_its_most() {
 }
 
 #[test]
+fn the_leads_just_spawned_are_taken_from_the_room_at_their_needs() {
+    // 20 GB available, 2 GB of CI headroom, one 1 GB stack to start, and two leads spawned in
+    // the last five minutes that need 4 GB and 3 GB.
+    let room = Room::new(memory(20_480, Some(2_048)), 1_024, 1).with_leads(2, 7_168);
+
+    assert_eq!((room.leads, room.leads_mb), (2, 7_168));
+    assert_eq!(room.free_mb, 20_480 - 2_048 - 1_024 - 7_168);
+    // The kvm part and the leads' part both stay when either is added after the other.
+    let busy = room.with_kvm(Some(1_000), 1);
+    assert_eq!(busy.free_mb, 20_480 - 2_048 - 1_024 - 7_168 - 1_000);
+    assert_eq!(
+        busy.with_leads(0, 0).free_mb,
+        20_480 - 2_048 - 1_024 - 1_000
+    );
+}
+
+#[test]
 fn the_record_names_each_part() {
     let room = Room::new(memory(20_000, Some(2_048)), 1_024, 1).with_kvm(Some(9_728), 1);
 
@@ -155,6 +172,8 @@ fn the_record_names_each_part() {
             "free_mb",
             "kvm_floor_mb",
             "kvm_jobs",
+            "leads",
+            "leads_mb",
             "stacks",
             "stacks_mb"
         ]

@@ -237,6 +237,11 @@ impl Store {
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  began_ms INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS lead_promise (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 need_mb INTEGER NOT NULL,
+                 started_ms INTEGER
+             );
              CREATE TABLE IF NOT EXISTS wait (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  kind TEXT NOT NULL,
@@ -387,6 +392,40 @@ impl Store {
             })
         })?
         .collect()
+    }
+
+    /// Keeps that a lead was admitted needing `need_mb`, not started yet; its row's id.
+    pub fn promise_lead(&self, need_mb: i64) -> rusqlite::Result<i64> {
+        self.db.execute(
+            "INSERT INTO lead_promise (need_mb, started_ms) VALUES (?1, NULL)",
+            params![need_mb],
+        )?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    /// Keeps that the lead promised in row `id` started at `started_ms`.
+    pub fn promised_lead_started(&self, id: i64, started_ms: i64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE lead_promise SET started_ms = ?2 WHERE id = ?1",
+            params![id, started_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Forgets the lead promised in row `id`.
+    pub fn unpromise_lead(&self, id: i64) -> rusqlite::Result<()> {
+        self.db
+            .execute("DELETE FROM lead_promise WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    /// The leads promised: each row's id, need in MB and start, none for one not started.
+    pub fn lead_promises(&self) -> rusqlite::Result<Vec<(i64, i64, Option<i64>)>> {
+        let mut rows = self
+            .db
+            .prepare("SELECT id, need_mb, started_ms FROM lead_promise ORDER BY id")?;
+        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect()
     }
 
     /// The review slots granted and not given back, oldest first.

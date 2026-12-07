@@ -39,6 +39,7 @@ mod help;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod history;
+mod init;
 mod install;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
@@ -75,6 +76,9 @@ mod lead_close;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lead_compact;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod lead_room;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lead_scope;
