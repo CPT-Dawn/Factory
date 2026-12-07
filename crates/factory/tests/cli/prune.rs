@@ -5,7 +5,6 @@
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
@@ -342,8 +341,14 @@ fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
     // The test build waits at this FIFO just before it unlinks each file, until a test has
     // opened and closed it: the moment an agent's write would race the prune.
     let hold = sandbox.path("prune-hold");
-    let made = Command::new("mkfifo").arg(&hold).status().unwrap();
-    assert!(made.success());
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &hold,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::from_raw_mode(0o600),
+        0,
+    )
+    .unwrap();
     let sandbox = sandbox.env("FACTORY_PRUNE_HOLD", &hold);
     let log = put(&sandbox, &state("notes/App/sweep/deep/b.log"), "old");
     age(&sandbox.path(state("notes/App/sweep")), 31);
