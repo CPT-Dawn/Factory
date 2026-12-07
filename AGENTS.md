@@ -21,3 +21,14 @@ One Rust binary, `factory`, and the daemon it runs, for an agent software factor
 - Issue tracker: GitHub issues on `CPT-Dawn/Factory` through `gh`. Sub-issues and blocking are described in `docs/agents/issue-tracker.md`.
 - Triage labels: the five canonical names, unchanged (`docs/agents/triage-labels.md`).
 - Domain docs: single context, with `GLOSSARY.md` and `docs/adr/` at the root (`docs/agents/domain.md`).
+
+<!-- factory:begin: factory init writes this section; edit outside it -->
+## Factory
+
+- Gate: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Verify: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
+- Work is done when the gate passes. The verify is the full run: once, after review, before the push.
+- Hooks: the factory's hooks watch every tool call. A command they refuse says why: do what it says, never work around it.
+- The repo keeps a pre-push hook in `.githooks`; enable it with `git config core.hooksPath .githooks`.
+- Lab: this repo declares no stacks or devices, so it takes no devlab lease.
+<!-- factory:end -->
