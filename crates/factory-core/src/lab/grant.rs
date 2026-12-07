@@ -7,6 +7,7 @@ use super::queue::{
     Counts, DeviceNeed, Holding, QueueEntry, devices_held_by, held_by, live_queue, queue_turn,
 };
 use super::slots::{SlotView, pick_slot};
+use crate::admission::admits;
 
 /// The project a request asks a slot of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,8 +18,9 @@ pub struct ProjectAsk {
     pub cap: u32,
     /// Whether the project runs a local stack.
     pub has_stack: bool,
-    /// The free memory a stack start needs (its RAM and the host's floor), when the request
-    /// starts one: a slot whose stack is down is not granted below it.
+    /// The learned need of a stack of the project (ADR 0006), when the request starts one: a
+    /// slot whose stack is down is granted only while room less it stays at or above the host
+    /// floor.
     pub stack_need_mb: Option<i64>,
 }
 
@@ -49,9 +51,12 @@ pub struct Board {
     pub slots: Vec<SlotView>,
     /// TCP ports something listens on.
     pub listening: BTreeSet<u32>,
-    /// The memory available to start a stack with, after CI's headroom.
-    pub mem_available_mb: i64,
-    /// The CI headroom already taken from `mem_available_mb`, in MB, to explain a wait.
+    /// Room for one more claim ([`crate::lab::room::Room::free_mb`]): the memory available less
+    /// the CI booking, the stacks granted that don't run yet and the leads just admitted.
+    pub room_mb: i64,
+    /// The host floor room less a claim's need must stay at or above.
+    pub floor_mb: i64,
+    /// The CI headroom already taken from `room_mb`, in MB, to explain a wait.
     pub ci_headroom_mb: i64,
 }
 
@@ -75,6 +80,27 @@ pub fn request_cap(project: Option<&ProjectAsk>, existing: bool) -> Option<u32> 
 }
 
 /// Serves `ask` now, or says why it waits. `now` is seconds since the epoch.
+/// Why a stack is too big for room `room_mb`, which must be at least `at_least` for it.
+fn too_little(room_mb: i64, at_least: i64, ci_headroom_mb: i64) -> String {
+    format!(
+        "too little memory to start a stack ({room_mb} MB free, need {at_least}){}",
+        crate::lab::memory::after_ci(ci_headroom_mb)
+    )
+}
+
+/// Why the stack of a slot already held (a lease's, or a reservation's being redeemed) can't
+/// start on room `room_mb` (#226), or none: never while room is below zero, and when its stack
+/// is not `running`, so room already holds its need as promised, while room is below the floor.
+pub fn held_stack_wait(
+    running: bool,
+    room_mb: i64,
+    floor_mb: i64,
+    ci_headroom_mb: i64,
+) -> Option<String> {
+    let at_least = if running { 0 } else { floor_mb.max(0) };
+    (room_mb < at_least).then(|| too_little(room_mb, at_least, ci_headroom_mb))
+}
+
 pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
     if let Some(d) = &ask.devices
         && d.want > d.cap
@@ -113,6 +139,21 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
         return Decision::Wait(why.clone());
     }
     if let Some(slot) = ask.existing {
+        // A slot already held, asked for its stack, starts it on room as a new one does (#226).
+        if ask
+            .project
+            .as_ref()
+            .is_some_and(|p| p.stack_need_mb.is_some())
+        {
+            let running = slot
+                .and_then(|s| board.slots.get(s as usize))
+                .is_some_and(|view| view.stack_running);
+            if let Some(why) =
+                held_stack_wait(running, board.room_mb, board.floor_mb, board.ci_headroom_mb)
+            {
+                return Decision::Wait(why);
+            }
+        }
         return Decision::Grant { slot, new: false };
     }
     let Some(project) = &ask.project else {
@@ -137,16 +178,23 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             }
         })
         .collect();
+    let short = |need: i64| {
+        too_little(
+            board.room_mb,
+            need.saturating_add(board.floor_mb),
+            board.ci_headroom_mb,
+        )
+    };
+    // While room is below zero no stack is granted, not even a slot whose stack runs (#226).
+    if let Some(need) = project.stack_need_mb
+        && board.room_mb < 0
+    {
+        return Decision::Wait(short(need));
+    }
     let starved = project
         .stack_need_mb
-        .filter(|need| board.mem_available_mb < *need)
-        .map(|need| {
-            format!(
-                "too little memory to start a stack ({} MB free, need {need}){}",
-                board.mem_available_mb,
-                crate::lab::memory::after_ci(board.ci_headroom_mb)
-            )
-        });
+        .filter(|need| !admits(board.room_mb, *need, board.floor_mb))
+        .map(short);
     match pick_slot(
         &project.name,
         &slots,
@@ -238,31 +286,36 @@ mod tests {
                 })
                 .collect(),
             listening: BTreeSet::new(),
-            mem_available_mb: 0,
+            room_mb: 0,
+            floor_mb: 0,
             ci_headroom_mb: 0,
         }
     }
 
     #[test]
-    fn a_stack_start_waits_for_memory_when_no_slot_has_its_stack_running() {
+    fn a_stack_start_waits_for_room_when_no_slot_has_its_stack_running() {
         let mut a = ask(1, 2, 2, None);
         if let Some(p) = a.project.as_mut() {
             p.has_stack = true;
-            p.stack_need_mb = Some(7168);
+            p.stack_need_mb = Some(2048);
         }
         let mut b = board(vec![], vec![entry(1, 0, 0, 1, 2)], 2);
-        b.mem_available_mb = 3400;
+        b.floor_mb = 5120;
+        b.room_mb = 3400;
         assert_eq!(
             decide(&a, &b, 0),
             Decision::Wait(
                 "too little memory to start a stack (3400 MB free, need 7168)".to_owned()
             )
         );
-        // Once memory is back, or when a slot's stack already runs, it is granted.
-        b.mem_available_mb = 7168;
+        // One MB short of room less its need staying at the floor still waits.
+        b.room_mb = 7167;
+        assert!(matches!(decide(&a, &b, 0), Decision::Wait(_)));
+        // Once room is back, or when a slot's stack already runs, it is granted.
+        b.room_mb = 7168;
         assert!(matches!(decide(&a, &b, 0), Decision::Grant { .. }));
-        // CI's headroom is already taken from the free memory a wait names.
-        b.mem_available_mb = 3400;
+        // CI's headroom is already taken from the room a wait names.
+        b.room_mb = 3400;
         b.ci_headroom_mb = 2048;
         assert_eq!(
             decide(&a, &b, 0),
@@ -271,7 +324,20 @@ mod tests {
             )
         );
         b.ci_headroom_mb = 0;
+        // Room below zero grants no stack, whatever its need and the floor: not even a slot whose
+        // stack already runs.
+        b.room_mb = -1;
+        b.floor_mb = 0;
+        if let Some(p) = a.project.as_mut() {
+            p.stack_need_mb = Some(0);
+        }
+        assert!(matches!(decide(&a, &b, 0), Decision::Wait(_)));
         b.slots[1].stack_running = true;
+        assert_eq!(
+            decide(&a, &b, 0),
+            Decision::Wait("too little memory to start a stack (-1 MB free, need 0)".to_owned())
+        );
+        b.room_mb = 0;
         assert_eq!(
             decide(&a, &b, 0),
             Decision::Grant {
@@ -279,6 +345,47 @@ mod tests {
                 new: true
             }
         );
+    }
+
+    #[test]
+    fn a_held_slot_asked_for_its_stack_waits_on_room_as_a_new_one_does() {
+        let mut a = ask(1, 2, 2, None);
+        if let Some(p) = a.project.as_mut() {
+            p.has_stack = true;
+            p.stack_need_mb = Some(1024);
+        }
+        a.existing = Some(Some(1));
+        let mut b = board(vec![], vec![entry(1, 0, 0, 1, 2)], 2);
+        b.floor_mb = 2048;
+        // Its stack is not up: room already holds its need as promised, and must be at the floor.
+        b.room_mb = 2047;
+        assert_eq!(
+            decide(&a, &b, 0),
+            Decision::Wait(
+                "too little memory to start a stack (2047 MB free, need 2048)".to_owned()
+            )
+        );
+        b.room_mb = 2048;
+        let held = Decision::Grant {
+            slot: Some(1),
+            new: false,
+        };
+        assert_eq!(decide(&a, &b, 0), held);
+        // Its stack runs: below zero it still waits, at zero it is granted.
+        b.slots[1].stack_running = true;
+        b.room_mb = -1;
+        assert_eq!(
+            decide(&a, &b, 0),
+            Decision::Wait("too little memory to start a stack (-1 MB free, need 0)".to_owned())
+        );
+        b.room_mb = 0;
+        assert_eq!(decide(&a, &b, 0), held);
+        // A held slot asked for without its stack claims no memory.
+        if let Some(p) = a.project.as_mut() {
+            p.stack_need_mb = None;
+        }
+        b.room_mb = -1;
+        assert_eq!(decide(&a, &b, 0), held);
     }
 
     #[test]

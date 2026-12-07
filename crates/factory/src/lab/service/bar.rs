@@ -14,6 +14,8 @@ use factory_core::lab::ready::Readiness;
 use super::super::wire::{SlotRow, slot_inventory};
 use super::super::{context, readiness, stack};
 use super::{Answer, Lab, lock_ignoring_poison, now_ms, reservations, store};
+use crate::needs::STACK_END;
+use factory_core::event::Fields;
 
 impl Lab {
     /// The lab for the bar: its error when the store can't be read.
@@ -40,7 +42,7 @@ impl Lab {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let claims = super::room::claims(&leases, &held, &waiters);
+            let claims = super::room::claims(&leases, &held, &waiters, &store::emulators(c)?);
             let holder = |serial: &str| {
                 leases
                     .iter()
@@ -145,7 +147,7 @@ impl Lab {
             };
             Ok((lab, claims))
         })?;
-        lab.room = Some(claims.room(memory, &cfg, &stacks_seen));
+        lab.room = Some(claims.room(memory, &cfg, &stacks_seen, &self.needs.peaks()));
         Ok(lab)
     }
 
@@ -167,14 +169,17 @@ impl Lab {
                     // Every change asked for by now is in the store this look reads.
                     let seen = lock_ignoring_poison(&lab.sweeps).begin();
                     let looked = lab.read(every_slot).is_ok_and(|slots| {
-                        let running: BTreeMap<(String, u32), bool> = slots
+                        let looks: Vec<((String, u32), String, bool)> = slots
                             .into_iter()
                             .map(|row| {
                                 let id = stack::slot_stack_id(&row);
-                                ((row.project, row.slot), stack::running(&id))
+                                let up = stack::running(&id);
+                                ((row.project, row.slot), id, up)
                             })
                             .collect();
-                        *lock_ignoring_poison(&lab.stacks) = running;
+                        lab.measure_stacks(&looks);
+                        *lock_ignoring_poison(&lab.stacks) =
+                            looks.into_iter().map(|(slot, _, up)| (slot, up)).collect();
                         true
                     });
                     let every =
@@ -196,6 +201,39 @@ impl Lab {
                     }
                 }
             });
+    }
+}
+
+impl Lab {
+    /// Keeps the most memory each running stack of `looks` (each slot, its stack's project id,
+    /// and whether it runs) has held, and writes a `stack-end` with it for each stack seen to
+    /// stop since: a measured stack its project's learned need is read from (#226).
+    fn measure_stacks(&self, looks: &[((String, u32), String, bool)]) {
+        let ended: Vec<((String, u32), u64)> = {
+            let mut peaks = lock_ignoring_poison(&self.stack_peaks);
+            for (slot, id, up) in looks {
+                if *up && let Some(peak) = stack::peak_mb(id) {
+                    let most = peaks.entry(slot.clone()).or_insert(0);
+                    *most = (*most).max(peak);
+                }
+            }
+            let stopped: Vec<(String, u32)> = peaks
+                .keys()
+                .filter(|slot| !looks.iter().any(|(s, _, up)| s == *slot && *up))
+                .cloned()
+                .collect();
+            stopped
+                .into_iter()
+                .filter_map(|slot| peaks.remove(&slot).map(|peak| (slot, peak)))
+                .collect()
+        };
+        for ((project, slot), peak) in ended {
+            let mut fields = Fields::new();
+            fields.insert("project".to_owned(), project.into());
+            fields.insert("slot".to_owned(), slot.into());
+            fields.insert("peak_mb".to_owned(), peak.into());
+            self.log(STACK_END, fields);
+        }
     }
 }
 

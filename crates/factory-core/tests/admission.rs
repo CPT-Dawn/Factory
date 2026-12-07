@@ -4,8 +4,9 @@
 use std::time::Duration;
 
 use factory_core::admission::{
-    LEAD_NEED_MB, PROMISE_FOR, admits, lead_need_mb, learned_need_mb, promised,
+    LEAD_NEED_MB, Need, PROMISE_FOR, Peaks, admits, lead_need_mb, learned_need_mb, promised,
 };
+use factory_core::fleet::JobClass;
 
 #[test]
 fn a_repo_with_no_measured_lead_needs_four_gb() {
@@ -86,5 +87,63 @@ fn sums_past_the_range_stop_at_their_least() {
     assert_eq!(
         promised([(Duration::ZERO, i64::MAX), (Duration::ZERO, 1)]),
         (2, i64::MAX)
+    );
+}
+
+#[test]
+fn a_stack_needs_the_configured_stack_ram_until_its_project_has_a_measured_stack() {
+    let mut peaks = Peaks::default();
+    assert_eq!(peaks.stack_need_mb("shop", 1_024), 1_024);
+    peaks
+        .stacks
+        .insert("shop".to_owned(), vec![600, 1_900, 700]);
+    assert_eq!(peaks.stack_need_mb("shop", 1_024), 1_900);
+    // Another project's stacks say nothing of this one's.
+    assert_eq!(peaks.stack_need_mb("other", 1_024), 1_024);
+}
+
+#[test]
+fn a_ci_job_needs_its_classs_booking_until_its_repos_class_has_a_measured_job() {
+    let mut peaks = Peaks::default();
+    assert_eq!(peaks.ci_need_mb("acme/shop", JobClass::Kvm), 8_192);
+    peaks
+        .ci
+        .insert(("acme/shop".to_owned(), JobClass::Kvm), vec![5_000, 5_500]);
+    assert_eq!(peaks.ci_need_mb("acme/shop", JobClass::Kvm), 5_500);
+    assert_eq!(peaks.ci_need_mb("acme/shop", JobClass::Web), 6_144);
+    assert_eq!(peaks.ci_need_mb("acme/other", JobClass::Kvm), 8_192);
+}
+
+#[test]
+fn the_learned_needs_name_each_measured_kind_and_the_defaults_and_floor() {
+    let mut peaks = Peaks::default();
+    peaks.leads.insert("shop".to_owned(), vec![3_000]);
+    peaks.stacks.insert("shop".to_owned(), vec![1_500; 25]);
+    peaks
+        .ci
+        .insert(("acme/shop".to_owned(), JobClass::Small), vec![900]);
+
+    let learned = peaks.learned(2_048, 1_024);
+
+    assert_eq!(learned.floor_mb, 2_048);
+    assert_eq!(
+        (learned.defaults.lead_mb, learned.defaults.stack_mb),
+        (4_096, 1_024)
+    );
+    assert_eq!(learned.defaults.ci["kvm"], 8_192);
+    let need = |kind: &str, of: &str, class: Option<&str>, need_mb: i64, measured: usize| Need {
+        kind: kind.to_owned(),
+        of: of.to_owned(),
+        class: class.map(str::to_owned),
+        need_mb,
+        measured,
+    };
+    assert_eq!(
+        learned.needs,
+        [
+            need("lead", "shop", None, 3_000, 1),
+            need("stack", "shop", None, 1_500, 20),
+            need("ci", "acme/shop", Some("small"), 900, 1),
+        ]
     );
 }

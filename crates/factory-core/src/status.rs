@@ -58,6 +58,10 @@ pub struct Lab {
     /// counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<crate::lab::room::Room>,
+    /// The host floor, and the learned need of each kind of claim (ADR 0006, #226); none from
+    /// a daemon from before they were learned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub needs: Option<crate::admission::LearnedNeeds>,
     /// Whether the stack sweep has a change to the lab still to look at: what the bar says of
     /// the stacks may be about to change. False from a daemon from before it was said.
     #[serde(default)]

@@ -205,6 +205,11 @@ pub fn run(json: bool) -> Result<(), Failure> {
                 .filter_map(|lead| lead.cwd);
             crate::fleet::live_repos(&factory_adapters::git::Git, repos, cwds)
         };
+        tokio::spawn(crate::ci_meter::run(
+            Arc::clone(&fleet),
+            Arc::clone(&ledger),
+            lab.needs(),
+        ));
         let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
@@ -228,8 +233,15 @@ pub fn run(json: bool) -> Result<(), Failure> {
                 },
             )?
         };
-        let watcher = Arc::clone(&fleet);
-        lab.book_ci_from(Arc::new(move || watcher.snapshot().ci_booked_mb()));
+        lab.admit_with(&admission);
+        let (watcher, needs) = (Arc::clone(&fleet), lab.needs());
+        // Each CI job books its repo's learned need for its class, a kvm job once (#226).
+        lab.book_ci_from(Arc::new(move || {
+            let peaks = needs.peaks();
+            watcher
+                .snapshot()
+                .ci_booked_mb_by(|repo, class| peaks.ci_need_mb(repo, class))
+        }));
         lab.recover();
         lab.rebind_adb_proxies().await;
         notifier.resume();

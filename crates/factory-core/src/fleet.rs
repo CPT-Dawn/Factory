@@ -47,6 +47,45 @@ pub const WEB_BOOKING_MB: i64 = 6144;
 /// What any other self-hosted job books, in MB: ci-guard's `SMALL_PEAK_MB`.
 pub const SMALL_BOOKING_MB: i64 = 2560;
 
+/// A class of job on the owner's runners: each books its own learned need (ADR 0006), measured
+/// from the CI slice's peaks while one of its jobs ran alone, its booking below until measured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobClass {
+    /// Asks for a `kvm` runner: it runs an emulator.
+    Kvm,
+    /// Asks for a `web` runner: it runs a browser.
+    Web,
+    /// Any other self-hosted job.
+    Small,
+}
+
+impl JobClass {
+    pub const ALL: [JobClass; 3] = [JobClass::Kvm, JobClass::Web, JobClass::Small];
+
+    /// What a job of the class books, in MB, until one is measured: ci-guard's peaks.
+    pub fn booking_mb(self) -> i64 {
+        match self {
+            JobClass::Kvm => KVM_BOOKING_MB,
+            JobClass::Web => WEB_BOOKING_MB,
+            JobClass::Small => SMALL_BOOKING_MB,
+        }
+    }
+
+    /// The class as the ledger and `factory status` name it.
+    pub fn word(self) -> &'static str {
+        match self {
+            JobClass::Kvm => "kvm",
+            JobClass::Web => "web",
+            JobClass::Small => "small",
+        }
+    }
+
+    pub fn from_word(word: &str) -> Option<JobClass> {
+        JobClass::ALL.into_iter().find(|class| class.word() == word)
+    }
+}
+
 /// What the daemon knows of the configured repos' CI.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ci {
@@ -206,19 +245,25 @@ impl Job {
             .all(|label| is_github_hosted_label(label))
     }
 
-    /// The memory, in MB, the job's class books on the owner's runners while it waits or runs
-    /// (#176): a self-hosted job books kvm, then web, then small; a job on GitHub's own runners
-    /// ([`Job::on_github_runners`]) books nothing, as it takes nothing from this PC.
-    pub fn booking_mb(&self) -> i64 {
+    /// The class of runner work the job is on the owner's runners (#176): kvm, then web, then
+    /// small; none for a job on GitHub's own runners ([`Job::on_github_runners`]), which takes
+    /// nothing from this PC.
+    pub fn class(&self) -> Option<JobClass> {
         if self.on_github_runners() {
-            0
+            None
         } else if self.asks_for(KVM_LABEL) {
-            KVM_BOOKING_MB
+            Some(JobClass::Kvm)
         } else if self.asks_for(WEB_LABEL) {
-            WEB_BOOKING_MB
+            Some(JobClass::Web)
         } else {
-            SMALL_BOOKING_MB
+            Some(JobClass::Small)
         }
+    }
+
+    /// The memory, in MB, the job's class books by default while it waits or runs: its class's
+    /// [`JobClass::booking_mb`], nothing for a job on GitHub's own runners.
+    pub fn booking_mb(&self) -> i64 {
+        self.class().map_or(0, JobClass::booking_mb)
     }
 
     /// Waiting for a runner: neither running nor completed.
@@ -423,6 +468,13 @@ impl Ci {
     /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
     /// has never answered or its latest read failed. Then the CI slice keeps its whole headroom.
     pub fn ci_booked_mb(&self) -> Option<i64> {
+        self.ci_booked_mb_by(|_, class| class.booking_mb())
+    }
+
+    /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running
+    /// at `need` of its repo and class: its learned need (ADR 0006). A kvm job is counted here
+    /// once, at its need, with no floor beside it.
+    pub fn ci_booked_mb_by(&self, need: impl Fn(&str, JobClass) -> i64) -> Option<i64> {
         let unknown = self.error.is_some()
             || self.repos.is_empty()
             || self
@@ -435,9 +487,9 @@ impl Ci {
         Some(
             self.repos
                 .iter()
-                .flat_map(|repo| &repo.jobs)
-                .filter(|job| !job.completed())
-                .map(Job::booking_mb)
+                .flat_map(|repo| repo.jobs.iter().map(move |job| (repo, job)))
+                .filter(|(_, job)| !job.completed())
+                .filter_map(|(repo, job)| Some(need(&repo.repo, job.class()?).max(0)))
                 .fold(0, i64::saturating_add),
         )
     }

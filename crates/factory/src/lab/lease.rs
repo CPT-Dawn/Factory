@@ -16,8 +16,8 @@ use super::host::proc;
 use super::stack;
 use super::wire::{
     ACQUIRE, AcquireParams, DeviceAsk, EXEC, EXEC_END, ExecEnd, ExecParams, GC, Granted, LEASE,
-    Lease, Process, ProjectAsk, RECEIVED, RELEASE, ReleaseParams, Released, RunAsk, SLOT, STOPPING,
-    SlotParams, SlotSchema, StackAsk, StopParams, Stopping,
+    Lease, Process, ProjectAsk, RECEIVED, RELEASE, ReleaseParams, Released, RunAsk, SLOT,
+    STACK_ROOM, STOPPING, SlotParams, SlotSchema, StackAsk, StackRoomParams, StopParams, Stopping,
 };
 use crate::client;
 use crate::output::Failure;
@@ -147,9 +147,8 @@ pub fn take(
                     &ctx.worktree,
                     slot,
                     &env,
-                    &ctx.cfg,
-                    // A grant with no booking (from an older daemon): CI's now.
-                    granted.ci_booked_mb.or_else(super::host::ci_booked_mb),
+                    // The grant admitted it on room (#226).
+                    || Ok(()),
                     warn,
                 )?)
             } else if stack::running(&info.project_id) {
@@ -373,6 +372,20 @@ pub fn gc() -> Result<Vec<String>, Failure> {
 
 /// Makes the slot's stack, Supabase project `stack_id`, devlab's to stop once idle: one this
 /// lease started (`Up::Started`), or one it found running, which keeps the schema it ran.
+/// Asks the daemon whether the stack of `project`'s slot `slot` may start now (#226): exit 7
+/// naming room and need when it may not.
+pub fn stack_room(project: &str, slot: u32) -> Result<(), Failure> {
+    let why: Option<String> = client::call(
+        &paths()?,
+        STACK_ROOM,
+        &StackRoomParams {
+            project: project.to_owned(),
+            slot,
+        },
+    )?;
+    why.map_or(Ok(()), |why| Err(Failure::new(Exit::Stack, why)))
+}
+
 pub fn own_stack(project: &str, slot: u32, stack_id: &str, how: stack::Up) -> Result<(), Failure> {
     client::call(
         &paths()?,

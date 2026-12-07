@@ -346,17 +346,8 @@ fn every_page_of_a_long_list_is_asked_again_with_its_own_etag() {
     assert_eq!(shop(&sandbox)["pulls"][0]["state"], "passing");
 }
 
-/// A sandbox watching CPT-Dawn/shop whose kvm runners need `floor` MB of the host free before they
-/// take a job.
-fn watching_kvm(floor: i64) -> Sandbox {
-    let sandbox = watching(2);
-    let config = sandbox.path("config/factory/config.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, format!("{text}kvm_floor_mb = {floor}\n")).unwrap();
-    sandbox
-}
-
-/// `factory status --json`'s room for a lead, checked to be the available memory less its parts.
+/// `factory status --json`'s room for a lead, checked to be the available memory less its parts:
+/// there is no kvm floor among them (#226).
 fn room(sandbox: &Sandbox) -> Value {
     let room = status(sandbox)["lab"]["room"].clone();
     let part = |key: &str| {
@@ -368,17 +359,24 @@ fn room(sandbox: &Sandbox) -> Value {
         part("free_mb"),
         part("available_mb")
             - part("ci_headroom_mb")
-            - part("kvm_floor_mb")
             - part("stacks_mb")
-            - part("leads_mb"),
+            - part("leads_mb")
+            - part("emulators_mb"),
         "{room}"
     );
+    assert!(room.get("kvm_floor_mb").is_none(), "{room}");
     room
 }
 
 #[test]
-fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_a_lead() {
-    let sandbox = watching_kvm(8192);
+fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
+    // The CI slice may grow by 20 GB. The config still names a kvm floor, as one written
+    // before #226 does: it loads, and the floor counts for nothing.
+    let sandbox = watching(2);
+    let config = sandbox.path("config/factory/config.toml");
+    let text = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{text}kvm_floor_mb = 9728\n")).unwrap();
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     let mobile = Job {
@@ -392,33 +390,66 @@ fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_
         runner: None,
         labels: &["self-hosted", "kvm"],
     };
-    let check = Job {
-        id: 72,
-        name: "check",
-        labels: &["self-hosted", "small"],
-        ..mobile
-    };
     github.workflow_runs("queued", &[7]);
-    github.jobs(7, &[mobile, check]);
+    github.jobs(7, &[mobile]);
 
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
-    let shop = shop(&sandbox);
-    assert_eq!(
-        shop["jobs"][0]["labels"],
-        json!(["self-hosted", "kvm"]),
-        "{shop}"
-    );
+    shop(&sandbox);
     let queued = room(&sandbox);
-    assert_eq!(queued["kvm_jobs"], 1, "{queued}");
-    assert_eq!(queued["kvm_floor_mb"], 8192, "{queued}");
-    // A lead is admitted on room as ADR 0006 counts it, with no kvm floor: 12 GB less a 4 GB
-    // lead stays above the 5 GB host floor, where the 8 GB kvm floor would leave nothing (#225).
-    sandbox.mem_available_mb(12 * 1024);
+
+    // The 8 GB booking alone, where a 9.5 GB kvm floor used to come on top (ADR 0006).
+    assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
+    // A lead, of the 4 GB default need, is admitted on 14 GB: less the 8 GB booking and the
+    // lead, 2 GB is left, the host floor. A kvm floor on top would have kept it out.
+    crate::lab::write_machine_config(
+        &sandbox,
+        r#""ciSlice": "runners-ci.slice", "hostFloorMB": 2048"#,
+    );
+    sandbox.mem_available_mb(14 * 1024 - 1);
+    let short = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
+    assert_ne!(
+        short.code, 0,
+        "a MB short of the floor was admitted: {short:?}"
+    );
+    sandbox.mem_available_mb(14 * 1024);
     let admitted = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
     assert_eq!(admitted.code, 0, "{admitted:?}");
-    sandbox.mem_available_mb(64 * 1024);
+}
 
-    // Running, it still holds the kvm runners' floor.
+/// Writes the CI slice's `memory.peak`: the most it has held, `mb`.
+fn slice_peak(sandbox: &Sandbox, mb: u64) {
+    let uid = rustix::process::getuid().as_raw();
+    let dir = sandbox.path(format!(
+        "cgroup/user.slice/user-{uid}.slice/user@{uid}.service/runners.slice/runners-ci.slice"
+    ));
+    std::fs::write(dir.join("memory.peak"), format!("{}\n", mb * 1024 * 1024))
+        .expect("write memory.peak");
+}
+
+#[test]
+fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_books_its_peak() {
+    let sandbox = watching(2);
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    slice_peak(&sandbox, 2048);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let mobile = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[mobile]);
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+
+    // It runs, alone on the runners, and sets a new high in the slice: 6 GB.
     github.workflow_runs("queued", &[]);
     github.workflow_runs("in_progress", &[7]);
     let running = Job {
@@ -427,66 +458,66 @@ fn a_kvm_job_waiting_or_running_keeps_the_kvm_runners_floor_out_of_the_room_for_
         runner: Some("ci-1"),
         ..mobile
     };
-    github.jobs(7, &[running, check]);
+    github.jobs(7, &[running]);
     reads_again_after(&github, &sandbox, 61, 2);
-    let busy = room(&sandbox);
-    assert_eq!(
-        (&busy["kvm_jobs"], &busy["kvm_floor_mb"]),
-        (&json!(1), &json!(8192)),
-        "{busy}"
+    shop_when(&sandbox, |shop| shop["jobs"][0]["status"] == "in_progress");
+    // The meter has seen the job begin, alone, once status names it as measured.
+    assert!(
+        poll_until(|| status(&sandbox)["lab"]["needs"]["measuring"]["job"] == 71),
+        "{}",
+        status(&sandbox)["lab"]["needs"]
     );
+    slice_peak(&sandbox, 6 * 1024);
 
-    // Once every kvm job is over, the floor is no longer kept from a lead.
+    // It ends, and the run's next kvm job queues.
     github.workflow_runs("in_progress", &[]);
-    let done = |job: Job<'static>| Job {
-        status: "completed",
-        conclusion: Some("success"),
-        started: Some("2026-01-01T10:02:00Z"),
-        completed: Some("2026-01-01T10:07:00Z"),
-        runner: Some("ci-1"),
-        ..job
-    };
-    github.jobs(7, &[done(mobile), done(check)]);
-    move_clock(&sandbox, 122);
-    shop_when(&sandbox, |shop| shop["jobs"] == json!([]));
-    let quiet = room(&sandbox);
-    assert_eq!(
-        (&quiet["kvm_jobs"], &quiet["kvm_floor_mb"]),
-        (&json!(0), &json!(0)),
-        "{quiet}"
-    );
-}
-
-#[test]
-fn a_config_that_names_no_kvm_floor_keeps_the_kvm_runners_own() {
-    let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
     github.workflow_runs("queued", &[7]);
+    let next = Job {
+        id: 81,
+        created: "2026-01-01T10:07:00Z",
+        ..mobile
+    };
     github.jobs(
         7,
-        &[Job {
-            id: 71,
-            name: "e2e-mobile",
-            status: "queued",
-            conclusion: None,
-            created: "2026-01-01T10:00:00Z",
-            started: None,
-            completed: None,
-            runner: None,
-            labels: &["self-hosted", "kvm"],
-        }],
+        &[
+            Job {
+                status: "completed",
+                conclusion: Some("success"),
+                completed: Some("2026-01-01T10:07:00Z"),
+                ..running
+            },
+            next,
+        ],
     );
-
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
-    shop(&sandbox);
-    let queued = room(&sandbox);
-
+    move_clock(&sandbox, 122);
+    shop_when(&sandbox, |shop| {
+        shop["jobs"].as_array().is_some_and(|jobs| {
+            jobs.len() == 1 && jobs[0]["id"] == 81 && jobs[0]["status"] == "queued"
+        })
+    });
+    let measured = |line: &String| {
+        serde_json::from_str::<Value>(line).is_ok_and(|e| {
+            e["type"] == "ci-job-end"
+                && e["repo"] == "CPT-Dawn/shop"
+                && e["class"] == "kvm"
+                && e["peak_mb"] == 6 * 1024
+        })
+    };
+    assert!(
+        poll_until(|| sandbox.ledger_lines().iter().any(measured)),
+        "{:?}",
+        sandbox.ledger_lines()
+    );
+    let needs = status(&sandbox)["lab"]["needs"]["needs"].clone();
     assert_eq!(
-        (&queued["kvm_jobs"], &queued["kvm_floor_mb"]),
-        (&json!(1), &json!(9728)),
-        "{queued}"
+        needs,
+        json!([{"kind": "ci", "of": "CPT-Dawn/shop", "class": "kvm", "need_mb": 6144, "measured": 1}]),
+        "{needs}"
     );
+
+    // The next kvm job of CPT-Dawn/shop books that need, not the 8 GB default.
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 6144, "{queued}");
 }
 
 #[test]
@@ -1325,7 +1356,7 @@ fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
 #[test]
 fn with_no_ci_slice_configured_queued_ci_books_nothing() {
     // The runners' slice could grow by 20 GB, but the machine config names no CI slice.
-    let sandbox = watching_kvm(0);
+    let sandbox = watching(2);
     crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
@@ -1352,7 +1383,7 @@ fn with_no_ci_slice_configured_queued_ci_books_nothing() {
 #[test]
 fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
     // The CI slice may grow by 20 GB, as on 2026-12-04 when idle CI held it all.
-    let sandbox = watching_kvm(0);
+    let sandbox = watching(2);
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
@@ -1423,7 +1454,7 @@ fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
 
 #[test]
 fn the_ci_booking_stays_unknown_while_a_watched_repo_has_never_answered() {
-    let sandbox = watching_kvm(0);
+    let sandbox = watching(2);
     // The fake GitHub has no route for this repo: it never answers.
     sandbox.kode_repo("cart", "https://github.com/cpt-dawn/cart.git");
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
