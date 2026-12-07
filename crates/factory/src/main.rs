@@ -12,7 +12,6 @@ mod clock;
 mod close;
 mod codex;
 mod config;
-mod cutover;
 mod daemon;
 mod fleet;
 mod history;
@@ -31,6 +30,7 @@ mod output;
 mod paths;
 mod pollers;
 mod protocol;
+mod prune;
 mod quotas;
 mod review;
 mod reviews;
@@ -156,6 +156,40 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Stats {
             command: StatsCommand::Collect { no_gh },
         } => stats::run(!no_gh),
+        Command::Stats {
+            command: StatsCommand::Report { window },
+        } => stats::report::report(&window.into(), json),
+        Command::Stats {
+            command:
+                StatsCommand::Errors {
+                    window,
+                    class,
+                    limit,
+                },
+        } => stats::report::errors(&stats::report::ErrorsArgs {
+            window: window.into(),
+            class,
+            limit,
+        }),
+        Command::Stats {
+            command: StatsCommand::Sessions { window },
+        } => stats::report::sessions(&window.into()),
+        Command::Stats {
+            command:
+                StatsCommand::Scorecard {
+                    week,
+                    window,
+                    name,
+                    force,
+                    notify,
+                },
+        } => stats::report::scorecard(&stats::report::ScorecardArgs {
+            week,
+            window: window.into(),
+            name,
+            force,
+            notify,
+        }),
         Command::Wait {
             command: WaitCommand::Claude { timeout },
         } => claude::wait(timeout),
@@ -252,13 +286,6 @@ fn run(command: Command, json: bool) -> ExitCode {
                     },
                 )
             }),
-        Command::Cutover {
-            rollback: false, ..
-        } => cutover::cutover(),
-        Command::Cutover {
-            rollback: true,
-            force,
-        } => cutover::rollback(force),
         Command::Worktree {
             command: WorktreeCommand::Setup { path },
         } => worktree_setup::setup(&path),

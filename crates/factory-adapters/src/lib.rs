@@ -15,7 +15,6 @@
 pub mod adb;
 pub mod codex;
 pub mod desktop;
-pub mod devlab;
 pub mod docker;
 pub mod emulator;
 pub mod gh;

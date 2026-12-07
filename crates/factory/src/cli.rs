@@ -130,15 +130,6 @@ pub enum Command {
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         devices: Option<u32>,
     },
-    /// Hand the devlab name on PATH to factory lab and retire today's devlab, while it holds no lease
-    Cutover {
-        /// Give the name back to today's devlab and start its watcher again
-        #[arg(long)]
-        rollback: bool,
-        /// With --rollback: skip the check that factory lab holds nothing, for a lab that no longer answers, and the need for a watcher unit to start again
-        #[arg(long, requires = "rollback")]
-        force: bool,
-    },
     /// Ready a worktree before work starts in it
     Worktree {
         #[command(subcommand)]
@@ -174,6 +165,58 @@ pub enum StatsCommand {
         #[arg(long)]
         no_gh: bool,
     },
+    /// The scorecard for a window against the window before, written to <state>/stats; its line names the file. --json: the measures
+    Report {
+        #[command(flatten)]
+        window: StatsWindow,
+    },
+    /// Write a scorecard to DotFiles' harness/scorecards/<name>.md: the last finished ISO week by default; an existing file is kept
+    Scorecard {
+        /// The ISO week, such as 2026-W47
+        #[arg(long, value_name = "WEEK", conflicts_with_all = ["since", "until", "repo", "name"])]
+        week: Option<String>,
+        #[command(flatten)]
+        window: StatsWindow,
+        /// The file's name for a window (a plain name); default: its first and last day
+        #[arg(long)]
+        name: Option<String>,
+        /// Write over a scorecard already there
+        #[arg(long)]
+        force: bool,
+        /// Post a desktop notification with the headline numbers
+        #[arg(long)]
+        notify: bool,
+    },
+    /// Harness failures of the window's sessions, newest first, with their session ids, in a file its line names
+    Errors {
+        #[command(flatten)]
+        window: StatsWindow,
+        /// Every error of this class, its noise too (aborted, gh-not-found, ...); default: every failure
+        #[arg(long, value_name = "CLASS")]
+        class: Option<String>,
+        /// At most this many
+        #[arg(long, value_name = "N", default_value_t = 30)]
+        limit: usize,
+    },
+    /// The window's sessions with their tokens (alone and with their subagents), calls, failures, interrupts and skills, in a file
+    Sessions {
+        #[command(flatten)]
+        window: StatsWindow,
+    },
+}
+
+/// The window a stats report measures.
+#[derive(clap::Args, Debug)]
+pub struct StatsWindow {
+    /// Where it starts: an age (7d, 36h), a date (2026-11-01, local midnight), an ISO moment or a DotFiles commit; default: 7 days before its end
+    #[arg(long, value_name = "TIME")]
+    pub since: Option<String>,
+    /// Where it ends, in the same forms; default: now
+    #[arg(long, value_name = "TIME")]
+    pub until: Option<String>,
+    /// Only this repo's sessions, reviews, leads, commits, CI runs and PRs
+    #[arg(long, value_name = "REPO")]
+    pub repo: Option<String>,
 }
 
 #[derive(Subcommand, Debug)]

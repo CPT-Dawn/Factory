@@ -1,0 +1,8 @@
+started           id        kind      repo          harness  tokens   +subs  calls  fails  interrupts  skills
+2026-11-16T22:07  sess0048  agy       App           ?         4379k    4379k    129      0           5  tdd,code-review
+2026-11-17T06:55  sess0143  headless  App           ?         1474k    1474k    287      1           2  tdd,code-review
+2026-11-17T21:28  sess0118  headless  App           eea3d9e   1575k    1575k    112      0           6  tdd,code-review
+2026-11-18T09:30  sess0075  agy       App           f620b7b    224k     224k     82      3           7  
+2026-11-20T00:23  sess0157  agy       App           f620b7b   4853k    4853k     72      0           1  tdd,code-review
+2026-11-20T23:50  sess0141  agy       App           f620b7b   3316k    3316k     41      1           3  
+2026-11-22T06:00  sess0107  codex     App           eea3d9e   3308k    3308k    257      2           4  tdd,code-review

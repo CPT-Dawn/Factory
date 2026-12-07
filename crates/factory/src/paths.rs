@@ -39,6 +39,11 @@ pub struct Paths {
     pub bin: PathBuf,
     /// systemd's user unit dir: `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`.
     pub units: PathBuf,
+    /// Where herdr makes its worktrees, one folder per repo: `$HOME/.herdr/worktrees`.
+    pub worktrees: PathBuf,
+    /// The folder of the owner's checkouts, `$HOME/Kode`, whose `CPT-Dawn` repos' CI the daemon
+    /// watches.
+    pub kode: PathBuf,
 }
 
 /// The config dir, `${XDG_CONFIG_HOME:-$HOME/.config}/factory`: all a hook needs of the paths, since
@@ -78,6 +83,13 @@ pub fn proc_dir() -> PathBuf {
 /// factory can make room look bigger than it is.
 pub fn meminfo() -> PathBuf {
     test_path("FACTORY_MEMINFO").unwrap_or_else(|| PathBuf::from("/proc/meminfo"))
+}
+
+/// The FIFO the prune waits at just before it unlinks each file, so a test can write there in
+/// the moment an agent's write would race it. Only the test build reads `$FACTORY_PRUNE_HOLD`, as
+/// with [`proc_dir`]; every other build never waits.
+pub fn prune_hold() -> Option<PathBuf> {
+    test_path("FACTORY_PRUNE_HOLD")
 }
 
 /// A path the tests give in `var` in place of the machine's own, read only by the test build
@@ -158,6 +170,8 @@ impl Paths {
             claude,
             bin: Path::new(&home()).join(".local/bin"),
             units: config_home.join("systemd/user"),
+            worktrees: Path::new(&home()).join(".herdr/worktrees"),
+            kode: Path::new(&home()).join("Kode"),
         })
     }
 

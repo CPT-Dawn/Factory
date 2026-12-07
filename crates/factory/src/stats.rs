@@ -27,6 +27,8 @@ use crate::config::{self, StatsSources};
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
 
+pub mod report;
+
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, parent TEXT, file TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
@@ -291,7 +293,7 @@ pub fn collect(paths: &Paths, github: bool, tools: &Tools) -> Result<Pass, Failu
 }
 
 /// The daemon's passes: one when it starts, then one each [`PERIOD_SECS`] after the last
-/// pass ended, whoever ran it. The daemon's log hears of a failing pass once, not at every look
+/// pass ended, whoever ran it. After each, the last finished week's scorecard is written, once. The daemon's log hears of a failing pass once, not at every look
 /// until it is mended.
 pub async fn keep(paths: Arc<Paths>) {
     let mut failing = false;
@@ -305,7 +307,7 @@ pub async fn keep(paths: Arc<Paths>) {
         if due {
             let run = Arc::clone(&paths);
             let passed = tokio::task::spawn_blocking(move || {
-                collect(&run, true, &Tools::real()).map(|_| ())
+                collect(&run, true, &Tools::real()).and_then(|_| report::weekly(&run))
             })
             .await
             .unwrap_or_else(|e| Err(Failure::precondition(format!("a stats pass stopped: {e}"))));
