@@ -5,7 +5,7 @@
 use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use factory_adapters::git::{GitRepo, Repo};
@@ -108,7 +108,7 @@ pub fn run(dir: &Path, args: &Args) -> Result<Done, Failure> {
     // The nearest of the wiki and the folders above it that exists must be a folder.
     if let Some(blocker) = wiki
         .ancestors()
-        .find(|at| at.exists())
+        .find(|at| fs::symlink_metadata(at).is_ok())
         .filter(|at| !at.is_dir())
     {
         return Err(Failure::precondition(format!(
@@ -216,8 +216,13 @@ fn inside(real_root: &Path, path: &Path) -> Result<PathBuf, Failure> {
 /// link planted after the checks is never followed.
 fn create(path: &Path, text: &str) -> Result<(), Failure> {
     let cannot = |e: std::io::Error| {
+        let todo = if e.kind() == ErrorKind::AlreadyExists {
+            "move aside what is there"
+        } else {
+            "make its folder writable"
+        };
         Failure::precondition(format!(
-            "cannot write {}: {e}; move aside what is there and rerun factory init",
+            "cannot write {}: {e}; {todo} and rerun factory init",
             path.display()
         ))
     };
@@ -230,30 +235,46 @@ fn create(path: &Path, text: &str) -> Result<(), Failure> {
 }
 
 /// Replaces the file at `path` with `text`: written beside it, then renamed over it, so a link
-/// planted at `path` after the checks is replaced, never followed. The file keeps its mode.
+/// planted at `path` after the checks is replaced, never followed. A file that was there keeps
+/// its mode; a new one gets the umask's.
 fn replace(path: &Path, text: &str) -> Result<(), Failure> {
-    let cannot = |e: std::io::Error| {
-        Failure::precondition(format!(
-            "cannot write {}: {e}; make it and its folder writable and rerun factory init",
-            path.display()
-        ))
-    };
     let mut temp_name = OsString::from(".");
     temp_name.push(path.file_name().unwrap_or_default());
     temp_name.push(format!(".factory-init-{}", std::process::id()));
     let temp = path.with_file_name(temp_name);
-    let mode = fs::metadata(path).map_or(0o644, |meta| meta.permissions().mode());
-    let written = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(mode)
         .open(&temp)
-        .and_then(|mut file| file.write_all(text.as_bytes()))
-        .and_then(|()| fs::set_permissions(&temp, fs::Permissions::from_mode(mode)))
+        .map_err(|e| {
+            let todo = if e.kind() == ErrorKind::AlreadyExists {
+                "move it aside"
+            } else {
+                "make its folder writable"
+            };
+            Failure::precondition(format!(
+                "cannot make {}: {e}; {todo} and rerun factory init",
+                temp.display()
+            ))
+        })?;
+    // Only the file made here is set and renamed, through its own handle where it can be.
+    let mode = fs::symlink_metadata(path)
+        .ok()
+        .filter(fs::Metadata::is_file)
+        .map(|meta| meta.permissions().mode());
+    let written = file
+        .write_all(text.as_bytes())
+        .and_then(|()| match mode {
+            Some(mode) => file.set_permissions(fs::Permissions::from_mode(mode)),
+            None => Ok(()),
+        })
         .and_then(|()| fs::rename(&temp, path));
     if let Err(e) = written {
         let _ = fs::remove_file(&temp);
-        return Err(cannot(e));
+        return Err(Failure::precondition(format!(
+            "cannot write {}: {e}; make it and its folder writable and rerun factory init",
+            path.display()
+        )));
     }
     Ok(())
 }

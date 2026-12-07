@@ -382,3 +382,18 @@ fn a_guide_hard_linked_to_another_file_is_refused_and_left_alone() {
     assert_eq!(read(&outside), "# Theirs\n");
     assert!(!repo.join("CLAUDE.md").exists(), "{out:?}");
 }
+
+#[test]
+fn a_dangling_link_where_the_wiki_goes_is_refused_before_any_write() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let root = sandbox.path("home/.local/share/factory/wiki");
+    fs::create_dir_all(root.parent().expect("a parent")).expect("make the factory data dir");
+    std::os::unix::fs::symlink(sandbox.path("gone"), &root).expect("link the wiki root nowhere");
+
+    let out = sandbox.factory_in(&repo, &["init"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(out.stderr.contains("move it aside and rerun"), "{out:?}");
+    assert!(!repo.join("CLAUDE.md").exists(), "{out:?}");
+}
