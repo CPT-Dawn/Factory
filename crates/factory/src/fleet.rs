@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use factory_adapters::gh::{Actions, GhActions, GhError, HOST};
-use factory_adapters::git::{GitRepo, Repos};
+use factory_adapters::git::Repos;
 use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{
     Ci, Job, MAIN, Main, OWNER, Pull, PullState, RepoCi, github_repo, is_factory_branch,
@@ -402,16 +402,23 @@ pub fn kode_repos(git: &dyn Repos, kode: &std::path::Path) -> Vec<String> {
 }
 
 /// The repos among `repos` (`owner/name`, any case) that a checkout at one of `cwds` works
-/// on: one whose `origin` is the repo on github.com, while one of the repo's worktrees is on a
+/// on, as `git` opens it: one with a remote on the repo on github.com, as discovery
+/// ([`kode_repos`]) counts a checkout of it, while one of the repo's worktrees is on a
 /// `factory/*` branch. Asks git only.
-pub fn live_repos(repos: &[String], cwds: impl IntoIterator<Item = String>) -> Vec<String> {
+pub fn live_repos(
+    git: &dyn Repos,
+    repos: &[String],
+    cwds: impl IntoIterator<Item = String>,
+) -> Vec<String> {
     let mut live: Vec<String> = Vec::new();
     for cwd in cwds {
-        let repo = GitRepo::at(std::path::Path::new(&cwd));
-        let Some(named) = repo.origin_url().as_deref().and_then(github_repo) else {
-            continue;
-        };
-        let Some(configured) = repos.iter().find(|r| r.eq_ignore_ascii_case(&named)) else {
+        let repo = git.at(std::path::Path::new(&cwd));
+        let urls = repo.remote_urls().unwrap_or_default();
+        let named: Vec<String> = urls.iter().filter_map(|url| github_repo(url)).collect();
+        let Some(configured) = repos
+            .iter()
+            .find(|r| named.iter().any(|n| r.eq_ignore_ascii_case(n)))
+        else {
             continue;
         };
         if live.contains(configured) {

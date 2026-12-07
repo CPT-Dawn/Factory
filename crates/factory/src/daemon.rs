@@ -198,7 +198,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
                 .into_iter()
                 .filter(|lead| lead.agent.is_some())
                 .filter_map(|lead| lead.cwd);
-            crate::fleet::live_repos(repos, cwds)
+            crate::fleet::live_repos(&factory_adapters::git::Git, repos, cwds)
         };
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
