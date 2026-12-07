@@ -195,8 +195,6 @@ pub fn run(json: bool) -> Result<(), Failure> {
         tokio::spawn(Arc::clone(&quotas).keep());
         if crate::paths::stats_passes() {
             tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
-        } else {
-            eprintln!("factory: stats: no passes: FACTORY_STATS_PASSES is off");
         }
         crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
         let working = Arc::clone(&leads);
