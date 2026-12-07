@@ -445,7 +445,8 @@ impl Agy {
             && !ask
             && let Ok(usage) = fs::read_to_string(&self.usage_cache)
         {
-            return Ok((usage, true));
+            // A cache an earlier build wrote may hold the other groups too.
+            return Ok((quota::agy_gemini_only(&usage), true));
         }
         let usage = agy_usage_query(self.auth)
             .map_err(|why| ReviewerError::NoUsage(format!("its usage query {why}")))?;

@@ -739,28 +739,35 @@ fn a_lower_fraction_at_the_epoch_is_a_reading_that_is_placed_as_unknown_not_a_ga
 #[test]
 fn a_group_always_has_both_windows_and_a_missing_one_is_unknown() {
     let only_5h = r#"{"command":{"data":{"groups":[
-        {"name":"Gemini A","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]},
-        {"name":"Gemini B","buckets":[]}]}}}"#;
+        {"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]}]}}}"#;
     let groups = quota::agy_groups(only_5h).expect("it reads");
     assert_eq!(
         groups,
-        vec![
-            QuotaGroup {
-                name: "Gemini A".to_owned(),
-                windows: vec![
-                    window(WindowKind::FiveHour, used(50, "2026-11-24T03:32:03Z")),
-                    window(WindowKind::Weekly, WindowState::Unknown),
-                ],
-            },
-            QuotaGroup {
-                name: "Gemini B".to_owned(),
-                windows: vec![
-                    window(WindowKind::FiveHour, WindowState::Unknown),
-                    window(WindowKind::Weekly, WindowState::Unknown),
-                ],
-            },
-        ]
+        vec![QuotaGroup {
+            name: "Gemini Models".to_owned(),
+            windows: vec![
+                window(WindowKind::FiveHour, used(50, "2026-11-24T03:32:03Z")),
+                window(WindowKind::Weekly, WindowState::Unknown),
+            ],
+        }]
     );
+}
+
+#[test]
+fn agys_one_quota_is_its_gemini_models_group_else_its_first_gemini_group() {
+    let names = |usage: &str| -> Vec<String> {
+        quota::agy_groups(usage)
+            .expect("it reads")
+            .into_iter()
+            .map(|group| group.name)
+            .collect()
+    };
+    // The older answer lists Argon's quota apart, after the Gemini group.
+    assert_eq!(names(AGY_USAGE_OLD), ["Gemini Models"]);
+    let unnamed = r#"{"command":{"data":{"groups":[
+        {"name":"Gemini A","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]},
+        {"name":"Gemini B","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]}]}}}"#;
+    assert_eq!(names(unnamed), ["Gemini A"]);
 }
 
 #[test]

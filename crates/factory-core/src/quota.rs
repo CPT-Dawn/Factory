@@ -277,10 +277,10 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
     until.map_or(AgyUsage::Left, |until| AgyUsage::Empty { until })
 }
 
-/// Every Gemini quota group agy's usage answer lists, each with its 5-hour and weekly windows as
-/// the answer reads them, or why the answer can't be read at all. agy runs Gemini only (ADR 0007):
-/// its other groups, such as `Claude and GPT models`, are passed over, and an answer with no
-/// Gemini group can't be read.
+/// agy's one quota, its Gemini group, with its 5-hour and weekly windows as the answer reads
+/// them, or why the answer can't be read at all. agy runs Gemini only (ADR 0007): its other
+/// groups, such as `Claude and GPT models`, are passed over, and an answer with no Gemini group
+/// can't be read. Of several Gemini groups, the one shown is `Gemini Models`, else the first.
 ///
 /// A bucket that agy reports with the Unix epoch as its reset has no clock running: it is an
 /// unused window when its remaining fraction is 1, and unknown otherwise. It is never read as
@@ -293,8 +293,7 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
         .pointer("/command/data/groups")
         .and_then(Value::as_array)
         .ok_or_else(|| "its answer lists no quota groups".to_owned())?;
-    let (mut placed, mut read) = (false, false);
-    let mut groups = Vec::new();
+    let mut gemini = Vec::new();
     for group in listed {
         let named = group.get("name").and_then(Value::as_str);
         // Another vendor's group is passed over whatever its shape: it is not the factory's.
@@ -305,32 +304,36 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
         else {
             return Err("a quota group of its answer has no name or buckets".to_owned());
         };
-        // Both windows of every group, so a bucket the answer leaves out is an unknown window
-        // on the screen and not a window that is not there.
-        let mut windows = [WindowKind::FiveHour, WindowKind::Weekly].map(|window| GroupWindow {
-            window,
-            state: WindowState::Unknown,
-        });
-        let mut seen = [false; 2];
-        for bucket in buckets {
-            let Some(kind) = bucket_window(bucket) else {
-                continue;
-            };
-            let at = usize::from(kind == WindowKind::Weekly);
-            if !std::mem::replace(&mut seen[at], true) {
-                placed = true;
-                let reading = read_bucket(bucket);
-                read |= reading.is_some();
-                windows[at].state = bucket_state(reading);
-            }
-        }
-        groups.push(QuotaGroup {
-            name: name.to_owned(),
-            windows: windows.to_vec(),
-        });
+        gemini.push((name, buckets));
     }
-    if groups.is_empty() {
+    // agy has one quota (ADR 0007): its `Gemini Models` group, else the first Gemini group it
+    // lists. A group it lists apart, as its older answer listed Argon's, is not shown.
+    let Some(&(name, buckets)) = gemini
+        .iter()
+        .find(|(name, _)| *name == AGY_GEMINI_GROUP)
+        .or_else(|| gemini.first())
+    else {
         return Err("its answer lists no Gemini quota group".to_owned());
+    };
+    // Both windows, so a bucket the answer leaves out is an unknown window on the screen and
+    // not a window that is not there.
+    let mut windows = [WindowKind::FiveHour, WindowKind::Weekly].map(|window| GroupWindow {
+        window,
+        state: WindowState::Unknown,
+    });
+    let (mut placed, mut read) = (false, false);
+    let mut seen = [false; 2];
+    for bucket in buckets {
+        let Some(kind) = bucket_window(bucket) else {
+            continue;
+        };
+        let at = usize::from(kind == WindowKind::Weekly);
+        if !std::mem::replace(&mut seen[at], true) {
+            placed = true;
+            let reading = read_bucket(bucket);
+            read |= reading.is_some();
+            windows[at].state = bucket_state(reading);
+        }
     }
     if !placed {
         return Err("its answer lists no 5-hour or weekly window".to_owned());
@@ -338,7 +341,10 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
     if !read {
         return Err("its answer has no bucket it can read".to_owned());
     }
-    Ok(groups)
+    Ok(vec![QuotaGroup {
+        name: name.to_owned(),
+        windows: windows.to_vec(),
+    }])
 }
 
 /// agy's usage `answer` with only its Gemini groups: the other groups of its `groups`, and the
@@ -473,6 +479,9 @@ fn agy_buckets<'a>(usage: &'a Value, group: &'a str) -> impl Iterator<Item = &'a
 /// `Gemini 4 Neon (High)` (agy 1.5).
 pub const AGY_DEFAULT_MODEL: &str = "gemini-4-neon";
 
+/// The name of agy's Gemini quota group, which every Gemini model draws on.
+pub const AGY_GEMINI_GROUP: &str = "Gemini Models";
+
 /// What a group's description says before the labels of the models that share its quota.
 const AGY_MODELS_LISTED: &str = "Models within this group:";
 
@@ -521,7 +530,7 @@ pub fn agy_group(usage: &str, model: &str) -> String {
         .collect();
     longest(listed)
         .or_else(|| longest(by_name))
-        .unwrap_or_else(|| "Gemini Models".to_owned())
+        .unwrap_or_else(|| AGY_GEMINI_GROUP.to_owned())
 }
 
 /// The lowercase words of a model's ID or label, split at anything not a letter or digit:

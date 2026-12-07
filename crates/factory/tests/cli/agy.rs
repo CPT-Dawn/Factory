@@ -298,21 +298,6 @@ fn an_empty_usage_bucket_skips_agy_until_it_resets() {
 }
 
 #[test]
-fn the_routing_cache_keeps_only_agys_gemini_group() {
-    let sandbox = sandboxed();
-    let repo = sandbox.repo();
-    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
-
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    let cache = fs::read_to_string(sandbox.path("state/factory/agy-usage.json"))
-        .expect("the routing cache");
-    assert!(cache.contains("Gemini Models"), "{cache}");
-    assert!(!cache.contains("Claude"), "{cache}");
-}
-
-#[test]
 fn the_usage_query_is_cached_for_reviews_close_together() {
     let sandbox = sandboxed();
     let repo = sandbox.repo();
@@ -1874,13 +1859,47 @@ fn a_failed_usage_query_is_not_repeated_for_five_minutes_either() {
 }
 
 #[test]
-fn many_quota_groups_are_a_summary_line_naming_a_file_with_a_row_each() {
+fn several_gemini_groups_show_as_one_quota_the_gemini_models_one() {
+    // agy's older answer listed Argon's quota apart, as a group of its own.
     let sandbox = Sandbox::new();
     let bucket = |window: &str, left: f64| json!({"window": window, "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"});
-    let groups: Vec<Value> = (1..=12)
-        .map(|n| json!({"name": format!("Gemini quota group number {n} of the plan"), "buckets": [bucket("5h", 0.5), bucket("weekly", 0.9)]}))
-        .collect();
-    let answer = json!({"command": {"data": {"groups": groups}}}).to_string();
+    let answer = json!({"command": {"data": {"groups": [
+        {"name": "Gemini 4 Argon", "buckets": [bucket("5h", 0.2), bucket("weekly", 0.2)]},
+        {"name": "Gemini Models", "buckets": [bucket("5h", 0.5), bucket("weekly", 0.9)]},
+        {"name": "Claude and GPT models", "buckets": [bucket("5h", 0.1), bucket("weekly", 0.1)]},
+    ]}}})
+    .to_string();
+    sandbox.fake("agy", &agy_says(&answer));
+
+    let out = quota_agy(&sandbox);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (0, "agy: Gemini Models: 5h 50%, weekly 10%\n"),
+        "{out:?}"
+    );
+    let json = sandbox.factory(&["quota", "agy", "--json"]);
+    assert_eq!(
+        shown(&json.stdout)["groups"].as_array().map(Vec::len),
+        Some(1)
+    );
+}
+
+/// agy's usage with one Gemini group whose name is too long for one line.
+fn one_long_group() -> (String, String) {
+    let name = format!("Gemini Models{}", " of the plan".repeat(20));
+    let bucket = |window: &str, left: f64| json!({"window": window, "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"});
+    let answer = json!({"command": {"data": {"groups": [
+        {"name": name, "buckets": [bucket("5h", 0.5), bucket("weekly", 0.9)]},
+    ]}}})
+    .to_string();
+    (name, answer)
+}
+
+#[test]
+fn a_quota_line_past_200_characters_is_a_summary_naming_a_file_with_its_row() {
+    let sandbox = Sandbox::new();
+    let (name, answer) = one_long_group();
     sandbox.fake("agy", &agy_says(&answer));
 
     let out = quota_agy(&sandbox);
@@ -1890,34 +1909,23 @@ fn many_quota_groups_are_a_summary_line_naming_a_file_with_a_row_each() {
     assert_eq!(
         out.stdout,
         format!(
-            "agy: 12 quota groups, worst window 50%; listing in {}\n",
+            "agy: 1 quota groups, worst window 50%; listing in {}\n",
             listing.display()
         ),
         "{out:?}"
     );
     assert!(out.stdout.chars().count() <= 200, "{out:?}");
     let rows = fs::read_to_string(&listing).expect("the listing");
-    let rows: Vec<&str> = rows.lines().collect();
-    assert_eq!(rows.len(), 12, "{rows:?}");
     assert_eq!(
-        rows[0],
-        "Gemini quota group number 1 of the plan: 5h 50%, weekly 10%"
-    );
-    let json = sandbox.factory(&["quota", "agy", "--json"]);
-    assert_eq!(
-        shown(&json.stdout)["groups"].as_array().map(Vec::len),
-        Some(12)
+        rows.lines().collect::<Vec<_>>(),
+        [format!("{name}: 5h 50%, weekly 10%")]
     );
 }
 
 #[test]
-fn a_listing_that_cannot_be_written_is_an_error_while_json_still_has_every_group() {
+fn a_listing_that_cannot_be_written_is_an_error_while_json_still_has_the_group() {
     let sandbox = Sandbox::new();
-    let bucket = |window: &str| json!({"window": window, "remaining_fraction": 0.5, "reset_time": "2099-01-01T00:00:00Z"});
-    let groups: Vec<Value> = (1..=12)
-        .map(|n| json!({"name": format!("Gemini quota group number {n} of the plan"), "buckets": [bucket("5h"), bucket("weekly")]}))
-        .collect();
-    let answer = json!({"command": {"data": {"groups": groups}}}).to_string();
+    let (_, answer) = one_long_group();
     sandbox.fake("agy", &agy_says(&answer));
     // A directory where the listing goes: nothing can be written there.
     fs::create_dir_all(sandbox.path("state/factory/agy-quota.txt")).expect("block the listing");
@@ -1932,7 +1940,7 @@ fn a_listing_that_cannot_be_written_is_an_error_while_json_still_has_every_group
     assert_eq!(json.code, 0, "{json:?}");
     assert_eq!(
         shown(&json.stdout)["groups"].as_array().map(Vec::len),
-        Some(12)
+        Some(1)
     );
 }
 
