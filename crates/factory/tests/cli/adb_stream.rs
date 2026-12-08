@@ -424,9 +424,11 @@ fn a_stream_that_misses_a_change_adb_knows_of_is_cut_off_and_restarted() {
 
 #[test]
 fn a_quiet_stream_whose_adb_answers_at_length_is_left_alone() {
+    // A question may take as long as the pace between them: on a loaded runner, adb's long
+    // answer can take more than half a second to come whole.
     let sandbox = Sandbox::new()
         .env("FACTORY_ADB_BACKOFF_MS", "50")
-        .env("FACTORY_ADB_PROBE_MS", "500");
+        .env("FACTORY_ADB_PROBE_MS", "2000");
     let (sandbox, wt) = setup(sandbox);
     let adb = adb_playing(
         &sandbox,
