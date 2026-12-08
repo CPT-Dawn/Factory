@@ -101,10 +101,11 @@ impl<R: DocketReads> DocketKeeper<R> {
         let now = clock::now();
         let midnight = docket::local_midnight(now.unix_millis(), clock::utc_offset(now));
         let read = self.lists(midnight);
-        self.reads.sweep();
         let mut kept = lock(&self.kept);
         match read {
             Ok((open, today)) => {
+                // Only a whole round may forget pages: a failed one never reached some (#272).
+                self.reads.sweep();
                 *kept = Kept {
                     lists: Some((open, today, midnight)),
                     seen: Some(now.unix_millis()),
@@ -121,6 +122,13 @@ impl<R: DocketReads> DocketKeeper<R> {
         let mut open = Vec::new();
         let mut today = Vec::new();
         let repos = self.reads.owned_repos(OWNER)?;
+        // The owner has repos: none means gh is signed in as someone else, whose empty Docket
+        // must not pass for the owner's (#272).
+        if repos.is_empty() {
+            return Err(GhError(format!(
+                "gh lists no repo of {OWNER}'s; check gh auth status names {OWNER}"
+            )));
+        }
         for repo in repos.iter().filter(|repo| !repo.archived && !repo.fork) {
             if repo.open > 0 {
                 open.extend(self.reads.open_issues(&repo.name)?);
