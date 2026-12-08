@@ -378,6 +378,7 @@ fn review(
         let slots = AcquireParams {
             resume: None,
             codex,
+            agy_hold_at: setup.agy_hold_at,
             bundle_bytes: run.bundle_bytes,
             tier: Some(tier.as_str().to_owned()),
             review: Some(ReviewRef {

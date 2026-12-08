@@ -170,6 +170,10 @@ pub struct StatusParams {
     /// The config's say on Codex: its hold mark, and how long its app-server may take.
     #[serde(default)]
     pub codex: CodexParams,
+    /// The config's mark for holding a quota group of agy's, in percent of either window: a
+    /// cooled agy pool whose group stands under it again is lifted.
+    #[serde(default = "agy_hold_at_default")]
+    pub agy_hold_at: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -314,6 +318,10 @@ pub struct AcquireParams {
     /// The config's say on Codex, which holds the backends that run on it.
     #[serde(default)]
     pub codex: CodexParams,
+    /// The config's mark for holding a quota group of agy's: a cooled agy pool whose group
+    /// stands under it again is lifted.
+    #[serde(default = "agy_hold_at_default")]
+    pub agy_hold_at: f64,
     /// The length of the review's bundle, in bytes: what the review will spend of Codex's
     /// windows counts toward its hold (#202). None from a CLI that does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]

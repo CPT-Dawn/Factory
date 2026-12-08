@@ -877,3 +877,25 @@ fn a_fraction_just_below_one_at_the_epoch_is_no_untouched_window() {
         window(WindowKind::FiveHour, WindowState::Unknown)
     );
 }
+
+#[test]
+fn a_cooldown_lifts_for_a_usage_reading_newer_than_it() {
+    let ms = Timestamp::from_unix_millis;
+    let cooling = Quota::CoolingDown { until: ms(1_000) };
+    // (quota, read back at, cooled at, now, then)
+    let cases = [
+        (cooling, 500, Some(400), 600, Quota::Unknown),
+        (cooling, 500, Some(500), 600, cooling),
+        (cooling, 500, Some(700), 800, cooling),
+        (cooling, 500, None, 600, Quota::Unknown),
+        (cooling, 500, Some(400), 1_000, Quota::Unknown),
+        (Quota::Available, 500, None, 600, Quota::Available),
+    ];
+    for (quota, back, cooled, now, then) in cases {
+        assert_eq!(
+            quota.lift(ms(back), cooled.map(ms), ms(now)),
+            then,
+            "{quota:?} {back} {cooled:?} {now}"
+        );
+    }
+}

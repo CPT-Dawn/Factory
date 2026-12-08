@@ -37,6 +37,7 @@ pub fn run() -> Result<Done, Failure> {
         .collect();
     let claude_hold_at = config::claude_hold_at(&paths)?;
     let codex = config::codex_params(&paths)?;
+    let agy_hold_at = config::agy_hold_at(&paths)?;
     let status: Status = client::call(
         &paths,
         STATUS,
@@ -44,6 +45,7 @@ pub fn run() -> Result<Done, Failure> {
             backends,
             claude_hold_at,
             codex,
+            agy_hold_at,
         },
     )?;
     let mut rows = status::screen(&status).into_iter();
@@ -73,6 +75,10 @@ pub async fn gather(
     let ci = fleet.snapshot();
     // Both looks wait at once, so their patience together stays under the client's.
     let (codex, agy) = tokio::join!(quotas.codex(&params.codex), quotas.agy(AGY_GLANCE));
+    // What agy's own usage says lifts a cooldown before it is shown, so status and the bar
+    // agree within one poll (#279).
+    router.see_agy(&params.backends, &agy, params.agy_hold_at);
+    router.forget_unconfigured(&params.backends);
     let (review, review_queue) = router.snapshot(&params.backends, now, &codex);
     Ok(Status {
         now: now.unix_millis(),

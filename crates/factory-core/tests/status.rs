@@ -981,3 +981,35 @@ fn a_reading_is_fresh_for_the_time_it_is_given_from_when_it_was_taken() {
     assert!(!agy.fresh(1_000_000 - 1, five_minutes));
     assert!(!Agy::default().fresh(1_000_000, five_minutes), "none taken");
 }
+
+#[test]
+fn agys_quota_is_back_once_every_window_stands_under_the_mark() {
+    let now = 1_000_000;
+    let window = |window, state| GroupWindow { window, state };
+    let used = |used_percent, resets| WindowState::Used {
+        used_percent,
+        resets,
+    };
+    let read = |weekly| Agy {
+        groups: vec![QuotaGroup {
+            name: "Gemini Models".to_owned(),
+            windows: vec![
+                window(WindowKind::FiveHour, WindowState::Unused),
+                window(WindowKind::Weekly, weekly),
+            ],
+        }],
+        seen: Some(900_000),
+        ..Agy::default()
+    };
+    assert_eq!(read(used(0, now + 1)).back(now, 90.0), Some(900_000));
+    assert_eq!(read(used(89, now + 1)).back(now, 90.0), Some(900_000));
+    assert_eq!(read(used(95, now + 1)).back(now, 90.0), None);
+    assert_eq!(
+        read(used(95, now)).back(now, 90.0),
+        Some(900_000),
+        "reset since"
+    );
+    assert_eq!(read(WindowState::Unknown).back(now, 90.0), None);
+    let failed = Agy::read(Err("exited 127".to_owned()), 5);
+    assert_eq!(failed.back(now, 90.0), None);
+}

@@ -1001,3 +1001,27 @@ fn a_claude_failure_that_is_no_quota_moves_to_the_next_harness_with_no_cooldown(
     let status = sandbox.factory(&["status", "--json"]);
     assert!(!status.stdout.contains("cooling"), "{status:?}");
 }
+
+#[test]
+fn status_forgets_the_cooldown_of_a_pool_the_config_no_longer_has() {
+    let sandbox = Sandbox::new().env("TZ", "UTC");
+    let repo = sandbox.repo();
+    let (reset, _) = reset_in_two_hours();
+    sandbox.fake("codex", &codex_out_of_quota(&reset));
+    sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+
+    configure(&sandbox, "[[review.backend]]\ncli = \"claude\"\n");
+    let status = sandbox.factory(&["status"]);
+    assert_eq!(status.code, 0, "{status:?}");
+    fs::remove_file(sandbox.path("config/factory/config.toml")).expect("drop the config");
+    let later = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2"]);
+
+    assert_eq!(later.code, 0, "{later:?}");
+    assert_eq!(
+        sandbox.calls("codex").len(),
+        2,
+        "codex's cooldown went with its pool"
+    );
+}

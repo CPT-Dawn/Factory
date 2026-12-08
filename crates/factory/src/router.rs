@@ -31,7 +31,7 @@ use crate::output::Failure;
 use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, MISMATCH, Outcome, QuotaParam, QuotaParams,
 };
-use crate::quotas::QuotaKeeper;
+use crate::quotas::{AGY_GLANCE, QuotaKeeper};
 use crate::store::{QueuedRow, ReviewSlot, Store};
 
 /// The longest a review waits on a Codex hold before it looks at the plan again: a reading is
@@ -43,6 +43,9 @@ const EXIT_LOOK: Duration = Duration::from_secs(5);
 
 /// The CLI whose plan the quota keeper watches, by the name a backend gives it.
 const CODEX: &str = "codex";
+
+/// The CLI whose usage the quota keeper polls, by the name a backend gives it.
+const AGY: &str = "agy";
 
 /// What holds reviews on Codex, from the plan's windows: when the hold ends and what holds.
 struct Hold {
@@ -80,6 +83,9 @@ pub struct Router {
 #[derive(Default)]
 struct State {
     quotas: HashMap<String, Quota>,
+    /// When this daemon recorded each cooldown it holds: a usage reading taken after it may lift
+    /// it (#279). One recorded by an earlier daemon has none.
+    cooled_at: HashMap<String, Timestamp>,
     /// Why a backend's quota is unknown, as the review that could not read it said. Kept in
     /// memory only: the next review that tries the backend says again.
     unknown: HashMap<String, String>,
@@ -215,6 +221,7 @@ impl Router {
             store: Mutex::new(store),
             state: Mutex::new(State {
                 quotas: quotas.into_iter().collect(),
+                cooled_at: HashMap::new(),
                 unknown: HashMap::new(),
                 slots,
                 queue,
@@ -367,6 +374,8 @@ impl Router {
             resumable: true,
         });
         loop {
+            self.lift_agy(keeper, &params.backends, params.agy_hold_at)
+                .await;
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
             // A first look, from the quotas as they stand now: only a review that is about to take
@@ -685,7 +694,8 @@ impl Router {
             .get(&params.backend)
             .copied()
             .unwrap_or(Quota::Unknown);
-        let quota = known.learn((&params.quota).into(), clock::now());
+        let now = clock::now();
+        let quota = known.learn((&params.quota).into(), now);
         if let Err(e) = lock(&self.store).set_quota(&params.backend, quota) {
             return refuse(
                 Exit::Precondition,
@@ -696,6 +706,15 @@ impl Router {
             );
         }
         state.quotas.insert(params.backend.clone(), quota);
+        match quota {
+            Quota::CoolingDown { .. } if quota != known => {
+                state.cooled_at.insert(params.backend.clone(), now);
+            }
+            Quota::CoolingDown { .. } => {}
+            _ => {
+                state.cooled_at.remove(&params.backend);
+            }
+        }
         match (&params.quota, quota) {
             (QuotaParam::Unknown { reason }, Quota::Unknown) => {
                 state.unknown.insert(params.backend.clone(), reason.clone());
@@ -707,6 +726,97 @@ impl Router {
         drop(state);
         self.changed.notify_waiters();
         Outcome::Result(serde_json::to_value(params).unwrap_or(Value::Null))
+    }
+
+    /// Lifts a cooled agy pool among `backends` once agy's usage says its quota is back under
+    /// `hold_at`. Only while one of them is cooling: a stale reading is asked again first, and
+    /// waited for a glance at most.
+    async fn lift_agy(
+        self: &Arc<Self>,
+        keeper: &Arc<QuotaKeeper>,
+        backends: &[BackendSlots],
+        hold_at: f64,
+    ) {
+        let now = clock::now();
+        let cooling = {
+            let state = lock(&self.state);
+            backends.iter().any(|backend| {
+                backend.cli.as_deref() == Some(AGY)
+                    && matches!(
+                        state.quotas.get(&backend.name).map(|quota| quota.at(now)),
+                        Some(Quota::CoolingDown { .. })
+                    )
+            })
+        };
+        if cooling {
+            self.see_agy(backends, &keeper.agy(AGY_GLANCE).await, hold_at);
+        }
+    }
+
+    /// Lifts the cooldown of each agy pool among `backends` when `agy`, the keeper's reading,
+    /// says its quota is back under `hold_at`.
+    pub fn see_agy(&self, backends: &[BackendSlots], agy: &status::Agy, hold_at: f64) {
+        if let Some(seen) = agy.back(clock::lab_now_ms(), hold_at) {
+            self.lift(backends, AGY, Timestamp::from_unix_millis(seen));
+        }
+    }
+
+    /// Lifts the cooldown of each of `backends` that runs on `cli` once a reading of that
+    /// harness's usage, taken at `back_at`, says its quota is back (#279): a quota reset early
+    /// ends the cooldown a review recorded before it.
+    pub fn lift(&self, backends: &[BackendSlots], cli: &str, back_at: Timestamp) {
+        let now = clock::now();
+        let mut state = lock(&self.state);
+        let mut lifted = false;
+        for backend in backends.iter().filter(|b| b.cli.as_deref() == Some(cli)) {
+            let Some(&known) = state.quotas.get(&backend.name) else {
+                continue;
+            };
+            let quota = known.lift(back_at, state.cooled_at.get(&backend.name).copied(), now);
+            if quota == known.at(now) {
+                continue;
+            }
+            if let Err(e) = lock(&self.store).set_quota(&backend.name, quota) {
+                eprintln!(
+                    "factory: cannot lift {}'s cooldown in the database: {e}; check the disk and FACTORY_STATE",
+                    backend.name
+                );
+                continue;
+            }
+            state.quotas.insert(backend.name.clone(), quota);
+            state.cooled_at.remove(&backend.name);
+            lifted = true;
+        }
+        drop(state);
+        if lifted {
+            self.changed.notify_waiters();
+        }
+    }
+
+    /// Forgets the quota of every backend `backends`, the configured ones, leaves out: a pool
+    /// removed from the config keeps no row in the database. None configured forgets nothing.
+    pub fn forget_unconfigured(&self, backends: &[BackendSlots]) {
+        if backends.is_empty() {
+            return;
+        }
+        let mut state = lock(&self.state);
+        let gone: Vec<String> = state
+            .quotas
+            .keys()
+            .filter(|name| !backends.iter().any(|backend| &backend.name == *name))
+            .cloned()
+            .collect();
+        for name in gone {
+            if let Err(e) = lock(&self.store).set_quota(&name, Quota::Unknown) {
+                eprintln!(
+                    "factory: cannot forget {name}'s quota in the database: {e}; check the disk and FACTORY_STATE"
+                );
+                continue;
+            }
+            state.quotas.remove(&name);
+            state.cooled_at.remove(&name);
+            state.unknown.remove(&name);
+        }
     }
 }
 
