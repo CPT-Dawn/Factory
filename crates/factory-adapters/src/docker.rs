@@ -2,7 +2,7 @@
 //! from coming back on their own.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -23,6 +23,9 @@ pub trait Containers {
     /// The full ids of the running containers of the Supabase stack `project_id`; none when
     /// docker can't say.
     fn running_ids(&self, project_id: &str) -> Vec<String>;
+    /// The main PID of each of the containers `ids` that runs, by id; those docker can't say
+    /// are left out.
+    fn main_pids(&self, ids: &[String]) -> BTreeMap<String, u32>;
     /// Whether the docker daemon answers.
     fn answers(&self) -> bool;
 }
@@ -69,13 +72,39 @@ impl Containers for Docker {
             .unwrap_or_default()
     }
 
+    fn main_pids(&self, ids: &[String]) -> BTreeMap<String, u32> {
+        if ids.is_empty() {
+            return BTreeMap::new();
+        }
+        let mut cmd = Command::new("docker");
+        cmd.args(["inspect", "-f", "{{.Id}} {{.State.Pid}}"])
+            .args(ids)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        // A container gone since it was listed fails the call; the others' lines still count.
+        let Ok(out) = process::run(cmd, TIMEOUT) else {
+            return BTreeMap::new();
+        };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (id, pid) = line.split_once(' ')?;
+                // A container that has stopped has PID 0.
+                let pid = pid.trim().parse().ok().filter(|pid| *pid > 0)?;
+                Some((id.to_owned(), pid))
+            })
+            .collect()
+    }
+
     fn answers(&self) -> bool {
         docker(&["version", "--format", "{{.Server.Version}}"]).is_some()
     }
 }
 
-/// Where a container's cgroup is, relative to the cgroup root, for each way docker places it:
-/// under systemd's `system.slice` (the systemd cgroup driver), or under `docker` (cgroupfs).
+/// Where the system daemon puts a container's cgroup, relative to the cgroup root, for each
+/// way it may: under systemd's `system.slice` (the systemd cgroup driver), or under `docker`
+/// (cgroupfs). Where its main PID's cgroup is can't be read, these are looked in.
 pub fn container_cgroups(id: &str) -> [String; 2] {
     [
         format!("system.slice/docker-{id}.scope"),
@@ -108,6 +137,12 @@ impl Containers for FakeContainers {
             .filter(|name| name.starts_with("supabase_") && name.ends_with(&suffix))
             .cloned()
             .collect()
+    }
+
+    /// None: no fake container has a process, so its cgroup is looked for where the system
+    /// daemon puts one.
+    fn main_pids(&self, _ids: &[String]) -> BTreeMap<String, u32> {
+        BTreeMap::new()
     }
 
     fn answers(&self) -> bool {

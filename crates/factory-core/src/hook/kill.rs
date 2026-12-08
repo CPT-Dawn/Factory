@@ -3,6 +3,9 @@
 //! no slice set, nothing is a CI job and the guard blocks nothing. The rootless CI daemon runs as the owner, so every agent may
 //! signal a job's processes; a kill of PIDs read from `ps` once ended two of main's CI jobs.
 //!
+//! A sub-UID is a rootless container's: a stack's postgres under a rootless daemon is one too,
+//! so the guard keeps it as well, and its refusal names stacks beside CI jobs.
+//!
 //! The rule reads the command line; what each PID is comes from a [`Processes`] table the caller
 //! fills from /proc. A target the line cannot say before it runs, such as `$pid` or
 //! `$(pgrep x)`, is let through: it cannot be looked up.
@@ -99,7 +102,7 @@ pub fn ci_job_kill(input: &Value, processes: &impl Processes, ci_slice: &str) ->
         let why = hit.ci_job(ci_slice)?;
         let name: String = hit.name.chars().take(16).collect();
         Some(format!(
-            "{program} reaches PID {} ({name}), a CI job's process ({why}): it would end a CI run. Kill only processes you started; note $! when you start one.",
+            "{program} reaches PID {} ({name}), a CI job's or stack's process ({why}): it would end it. Kill only processes you started; note $! when you start one.",
             hit.pid
         ))
     })

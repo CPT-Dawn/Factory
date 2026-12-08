@@ -1313,7 +1313,11 @@ fn a_pkill_or_killall_whose_pattern_matches_a_ci_jobs_process_is_refused() {
         "cd x && pkill bun",
     ] {
         let reason = ci_refusal(command).unwrap_or_else(|| panic!("{command:?} should be refused"));
-        assert!(reason.contains("CI"), "{reason}");
+        // A stack's postgres runs as a sub-UID under a rootless daemon: the guard keeps it too.
+        assert!(
+            reason.contains("CI job") && reason.contains("stack"),
+            "{reason}"
+        );
         assert!(reason.chars().count() <= 200, "{reason}");
     }
 }

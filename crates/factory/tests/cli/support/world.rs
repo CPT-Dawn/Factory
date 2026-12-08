@@ -51,6 +51,7 @@ const STATE_FILES: &[&str] = &[
     "power",
     "settings",
     "slow",
+    "pids",
 ];
 
 /// How often a wait on a file looks again.
@@ -106,6 +107,7 @@ impl World {
     /// - `yank <serial>`: the phone is unplugged when it is next asked its ABI, as a grant of it
     ///   settles: between the grant and the prep,
     /// - `container <name>`: docker runs it, as a stack started outside devlab is run,
+    /// - `pid <name> <pid>`: docker gives `<pid>` as the container's main PID,
     /// - `break <operation>` / `mend <operation>`: `supabase start`, `supabase stop` or `systemd-run` fails,
     ///   or works again; a broken `systemctl is-active` dies by SIGTERM before it answers, and with
     ///   a broken `systemctl bus` it fails to reach the user's bus (exit 1). A broken
@@ -145,6 +147,7 @@ impl World {
             ["fake-battery", serial] => self.append("faked", serial),
             ["yank", serial] => self.append("yanked", serial),
             ["container", name] => self.append("containers", name),
+            ["pid", name, pid] => self.append("pids", &format!("{name} {pid}")),
             ["break", what @ ..] if !what.is_empty() => self.append("broken", &what.join(" ")),
             ["mend", what @ ..] if !what.is_empty() => {
                 let what = what.join(" ");
