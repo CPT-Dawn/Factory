@@ -5,13 +5,11 @@
 //! it starts, before it listens again on its leases' proxy ports, and every [`LOOK_EVERY`] after:
 //! each is asked to stop with adb's own `host:kill`, and named in the daemon's log and the ledger.
 
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use factory_adapters::adb::{AdbServer, AdbSocket};
+use factory_adapters::adb::{AdbAt, AdbServer, AdbSocket};
 use factory_adapters::procfs::ProcFs;
 use factory_core::event::Fields;
 use factory_core::hook::Processes;
@@ -25,7 +23,7 @@ use crate::paths;
 const STRAY: &str = "lab-adb-stray";
 /// How often the daemon looks for stray adb servers after its first look.
 const LOOK_EVERY: Duration = Duration::from_secs(60);
-/// How long a stray asked to stop has to answer, and then to let go of its port.
+/// How long a stray asked to stop has to let go of its port.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
 impl Lab {
@@ -60,7 +58,7 @@ impl Lab {
         let found = adb_servers::strays(&ProcFs::at(root).all(), me, ours);
         let mut stopped = Vec::new();
         for stray in found {
-            let said = match ask_to_stop(stray.port) {
+            let said = match AdbAt(stray.port).kill() {
                 Ok(()) => {
                     stopped.push(stray.port);
                     format!(
@@ -77,7 +75,7 @@ impl Lab {
             self.log(STRAY, fields(&stray, stopped.contains(&stray.port)));
         }
         let by = Instant::now() + STOP_TIMEOUT;
-        while Instant::now() < by && stopped.iter().any(|port| answers(*port)) {
+        while Instant::now() < by && stopped.iter().any(|port| AdbAt(*port).listening()) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -91,31 +89,4 @@ fn fields(stray: &Stray, stopped: bool) -> Fields {
         json!(if stopped { "yes" } else { "no" }),
     );
     fields
-}
-
-fn local(port: u16) -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::LOCALHOST, port))
-}
-
-/// Whether anything still listens on `port`.
-fn answers(port: u16) -> bool {
-    TcpStream::connect_timeout(&local(port), Duration::from_millis(200)).is_ok()
-}
-
-/// Asks the adb server on `port` to stop, as `adb -P <port> kill-server` does.
-fn ask_to_stop(port: u16) -> std::io::Result<()> {
-    let mut server = TcpStream::connect_timeout(&local(port), STOP_TIMEOUT)?;
-    server.set_read_timeout(Some(STOP_TIMEOUT))?;
-    server.set_write_timeout(Some(STOP_TIMEOUT))?;
-    server.write_all(b"0009host:kill")?;
-    let mut answer = [0u8; 4];
-    server.read_exact(&mut answer)?;
-    if &answer == b"OKAY" {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!(
-            "it answered {}",
-            String::from_utf8_lossy(&answer)
-        )))
-    }
 }

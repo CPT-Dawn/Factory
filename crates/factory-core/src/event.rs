@@ -134,7 +134,7 @@ fn parse_pairs<S: AsRef<str>>(pairs: &[S]) -> Result<Fields, EventError> {
 /// (`round`, `duration_s`, `tokens` and the finding counts) and the other counts its lines
 /// have always held as numbers. Every other field keeps the text it was given, so a sha of
 /// digits like `0475004` stays a sha.
-pub const NUMERIC_FIELDS: [&str; 34] = [
+pub const NUMERIC_FIELDS: [&str; 35] = [
     "round",
     "duration_s",
     "tokens",
@@ -171,6 +171,8 @@ pub const NUMERIC_FIELDS: [&str; 34] = [
     "battery_faked",
     "offline",
     "unauthorized",
+    // A stray adb server's port (#214).
+    "port",
 ];
 
 /// `value` as the ledger keeps field `key`.
