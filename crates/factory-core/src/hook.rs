@@ -11,7 +11,7 @@ mod kill;
 mod shell;
 
 pub use harness::{Places, harness_write, lead_ssh};
-pub use kill::{Process, Processes, SUB_UID_FLOOR, ci_job_kill};
+pub use kill::{Process, Processes, SUB_UID_FLOOR, guarded_kill};
 
 use std::collections::BTreeMap;
 use std::path::Path;

@@ -2,7 +2,7 @@
 
 use factory_core::hook::{
     DEFAULT_PUSH_TIMEOUT_MS, GitAction, Patch, PreTool, Process, Processes, Push, PushRef,
-    RESULT_LIMIT, Template, Templates, ci_job_kill, mentions_private, post_tool, pre_tool,
+    RESULT_LIMIT, Template, Templates, guarded_kill, mentions_private, post_tool, pre_tool,
     private_address, pushed_address, subagent_stop,
 };
 use serde_json::{Value, json};
@@ -1245,7 +1245,7 @@ fn machine() -> Table {
 const SLICE: &str = "ci.slice";
 
 fn ci_refusal(command: &str) -> Option<String> {
-    ci_job_kill(&bash(command), &machine(), SLICE)
+    guarded_kill(&bash(command), &machine(), SLICE)
 }
 
 #[test]
@@ -1342,7 +1342,7 @@ fn pkill_picks_by_effective_uid_with_u_and_by_real_uid_with_capital_u() {
         "pkill --euid 101000 cargo",
     ] {
         assert!(
-            ci_job_kill(&bash(command), &job, SLICE).is_some(),
+            guarded_kill(&bash(command), &job, SLICE).is_some(),
             "{command:?} should be refused"
         );
     }
@@ -1352,7 +1352,7 @@ fn pkill_picks_by_effective_uid_with_u_and_by_real_uid_with_capital_u() {
         "pkill -u 1000 cargo",
     ] {
         assert_eq!(
-            ci_job_kill(&bash(command), &job, SLICE),
+            guarded_kill(&bash(command), &job, SLICE),
             None,
             "{command:?} should run"
         );
@@ -1435,7 +1435,7 @@ fn a_posix_class_reaches_past_ascii_as_glibcs_does_in_a_utf8_locale() {
         "killall -r '^caf[^[:digit:]]$'",
     ] {
         assert!(
-            ci_job_kill(&bash(command), &cafe, SLICE).is_some(),
+            guarded_kill(&bash(command), &cafe, SLICE).is_some(),
             "{command:?} should be refused"
         );
     }
@@ -1449,13 +1449,13 @@ fn a_posix_class_reaches_past_ascii_as_glibcs_does_in_a_utf8_locale() {
         "pkill '^[^[:alnum:][:space:]]$'",
     ] {
         assert!(
-            ci_job_kill(&bash(command), &underscore, SLICE).is_some(),
+            guarded_kill(&bash(command), &underscore, SLICE).is_some(),
             "{command:?} should be refused"
         );
     }
     for command in ["pkill '^caf[[:digit:]]$'", "pkill '^caf[[:punct:]]$'"] {
         assert_eq!(
-            ci_job_kill(&bash(command), &cafe, SLICE),
+            guarded_kill(&bash(command), &cafe, SLICE),
             None,
             "{command:?} should run"
         );
@@ -1514,7 +1514,7 @@ fn a_kill_of_the_agents_own_processes_still_runs() {
     }
     // Only Bash and the REPL run commands.
     let other = json!({"tool_name": "Read", "tool_input": {"command": "kill 2001"}});
-    assert_eq!(ci_job_kill(&other, &machine(), SLICE), None);
+    assert_eq!(guarded_kill(&other, &machine(), SLICE), None);
 }
 
 #[test]
@@ -1525,7 +1525,7 @@ fn a_repl_scripts_kill_of_a_ci_jobs_process_is_refused_too() {
         "await $('pkill cargo')",
         "const a = 1;\nawait Promise.all([$`ls`, $`kill 2003`])",
     ] {
-        let reason = ci_job_kill(&repl(code), &machine(), SLICE);
+        let reason = guarded_kill(&repl(code), &machine(), SLICE);
         assert!(
             reason.is_some_and(|r| r.contains("CI")),
             "{code:?} should be refused"
@@ -1533,7 +1533,7 @@ fn a_repl_scripts_kill_of_a_ci_jobs_process_is_refused_too() {
     }
     for code in ["await $`kill ${pid}`", "await $`kill 1001`", "'kill 2001'"] {
         assert_eq!(
-            ci_job_kill(&repl(code), &machine(), SLICE),
+            guarded_kill(&repl(code), &machine(), SLICE),
             None,
             "{code:?} should run"
         );
@@ -1553,22 +1553,22 @@ fn a_ci_job_is_a_sub_uid_or_a_cgroup_under_the_ci_slice() {
         cgroup: cgroup.to_owned(),
     };
     let user = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope";
-    assert!(process(100_000, user).ci_job(SLICE).is_some());
-    assert!(process(99_999, user).ci_job(SLICE).is_none());
+    assert!(process(100_000, user).guarded(SLICE).is_some());
+    assert!(process(99_999, user).guarded(SLICE).is_none());
     assert!(
         process(0, "0::/system.slice/ci.slice/job.scope")
-            .ci_job(SLICE)
+            .guarded(SLICE)
             .is_some()
     );
     assert!(
         process(1000, "0::/user.slice/not-ci.slice/x.scope")
-            .ci_job(SLICE)
+            .guarded(SLICE)
             .is_none()
     );
     // A v1 hierarchy line names the slice after its controllers.
     assert!(
         process(1000, "12:cpu,cpuacct:/ci.slice/x\n0::/")
-            .ci_job(SLICE)
+            .guarded(SLICE)
             .is_some()
     );
 }
@@ -1585,34 +1585,102 @@ fn a_ci_job_is_one_only_when_the_machine_config_names_a_ci_slice() {
         cmdline: "x".to_owned(),
         cgroup: "0::/user.slice/user-1000.slice/user@1000.service/ci.slice/x.scope".to_owned(),
     };
-    assert_eq!(job.ci_job(""), None);
-    assert!(
-        job.ci_job("other-ci.slice").is_some(),
-        "a sub-UID is a job's"
+    assert_eq!(
+        job.guarded("").as_deref(),
+        Some("a stack's process (sub-UID 100000)"),
+        "with no CI, a sub-UID is a stack's"
+    );
+    assert_eq!(
+        job.guarded("other-ci.slice").as_deref(),
+        Some("a CI job's or stack's process (sub-UID 100000)")
     );
     let mine = Process {
         uid: 1000,
         real_uid: 1000,
         ..job
     };
-    assert_eq!(mine.ci_job("other-ci.slice"), None);
-    assert!(mine.ci_job("ci.slice").is_some());
+    assert_eq!(mine.guarded(""), None);
+    assert_eq!(mine.guarded("other-ci.slice"), None);
+    assert!(mine.guarded("ci.slice").is_some());
 }
 
 #[test]
-fn with_no_ci_slice_the_kill_guard_blocks_nothing() {
+fn with_no_ci_slice_the_kill_guard_keeps_only_stacks() {
+    // 2003 runs in the slice CI would be, but none is configured.
+    for command in ["kill -9 2003", "kill 1001 2003", "pkill peekabus"] {
+        assert_eq!(
+            guarded_kill(&bash(command), &machine(), ""),
+            None,
+            "{command:?} should run"
+        );
+    }
+    // 2001 and 2002 run as sub-UIDs: with no CI, a stack's.
     for command in [
         "kill -9 2001",
         "kill 2002 2003",
         "pkill cargo",
         "kill -- -1",
     ] {
-        assert_eq!(
-            ci_job_kill(&bash(command), &machine(), ""),
-            None,
-            "{command:?} should run"
+        let reason = guarded_kill(&bash(command), &machine(), "")
+            .unwrap_or_else(|| panic!("{command:?} should be refused"));
+        assert!(
+            reason.contains("a stack's process (sub-UID"),
+            "{command:?}: {reason}"
         );
     }
+}
+
+/// A stack's postgres in the dev daemon's stacks slice, as the owner sees it under a rootless
+/// daemon, and a sub-UID process of another of its containers.
+fn stacks() -> Table {
+    let stack = |pid, uid, cgroup: &str| Process {
+        pid,
+        ppid: 2999,
+        pgid: pid,
+        uid,
+        real_uid: uid,
+        name: "postgres".to_owned(),
+        cmdline: "postgres -D /etc/postgresql".to_owned(),
+        cgroup: cgroup.to_owned(),
+    };
+    Table(vec![
+        stack(
+            3001,
+            1000,
+            "0::/user.slice/user-1000.slice/user@1000.service/stacks.slice/docker-3f2a.scope",
+        ),
+        stack(
+            3002,
+            100_070,
+            "0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope",
+        ),
+    ])
+}
+
+#[test]
+fn with_no_ci_slice_a_kill_of_a_stacks_process_is_refused_naming_the_stack() {
+    for (command, why) in [
+        ("kill 3001", "in stacks.slice"),
+        ("kill -9 3002", "sub-UID 100070"),
+        ("pkill postgres", "in stacks.slice"),
+    ] {
+        let reason = guarded_kill(&bash(command), &stacks(), "")
+            .unwrap_or_else(|| panic!("{command:?} should be refused"));
+        assert!(
+            reason.contains("a stack's process") && reason.contains(why),
+            "{command:?}: {reason}"
+        );
+        assert!(!reason.contains("CI"), "{command:?}: {reason}");
+    }
+}
+
+#[test]
+fn with_a_ci_slice_a_stacks_slice_process_is_a_stacks_too() {
+    let reason = guarded_kill(&bash("kill 3001"), &stacks(), SLICE).expect("3001 is a stack's");
+    assert!(
+        reason.contains("a stack's process (in stacks.slice)"),
+        "{reason}"
+    );
 }
 
 #[test]
