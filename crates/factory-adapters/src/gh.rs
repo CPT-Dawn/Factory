@@ -742,6 +742,7 @@ pub struct OwnedRepo {
 
 /// What the Docket reads of GitHub (#265): the repos `owner` owns, and each one's issues and PRs.
 pub trait DocketReads: Send + Sync + 'static {
+    /// Every repo `owner` owns, private ones included, as gh's signed-in owner sees them.
     fn owned_repos(&self, owner: &str) -> Result<Vec<OwnedRepo>, GhError>;
     /// Every open issue and PR of `repo`, each PR with its head branch.
     fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError>;
@@ -967,11 +968,18 @@ impl Actions for GhActions {
 /// list costs a `304 Not Modified` and no rate limit.
 impl DocketReads for GhActions {
     fn owned_repos(&self, owner: &str) -> Result<Vec<OwnedRepo>, GhError> {
-        let path = format!("users/{owner}/repos?type=owner&per_page={PAGE}");
+        // The signed-in owner's own repos, private ones too: `users/{owner}/repos` lists only
+        // the public ones.
+        let path = format!("user/repos?affiliation=owner&per_page={PAGE}");
         Ok(self
             .list(&path, "")?
             .iter()
             .filter_map(owned_repo)
+            .filter(|repo| {
+                repo.name
+                    .split_once('/')
+                    .is_some_and(|(of, _)| of.eq_ignore_ascii_case(owner))
+            })
             .collect())
     }
 

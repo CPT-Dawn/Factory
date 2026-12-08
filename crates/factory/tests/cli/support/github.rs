@@ -260,7 +260,7 @@ impl FakeGitHub {
             .into_iter()
             .filter(|call| {
                 call.iter().any(|arg| {
-                    arg.starts_with("users/CPT-Dawn/repos?")
+                    arg.starts_with("user/repos?")
                         || (arg.starts_with("repos/") && arg.contains("/issues?"))
                 })
             })
@@ -566,7 +566,7 @@ api)
     repos/CPT-Dawn/*/actions/runs\?head_sha=*) ;;
     repos/CPT-Dawn/*/actions/*|repos/CPT-Dawn/*/pulls\?*)
         if [ -f "$G/fail.sh" ]; then . "$G/fail.sh"; exit $?; fi ;;
-    users/CPT-Dawn/repos\?*|repos/CPT-Dawn/*/issues\?*)
+    user/repos\?*|repos/CPT-Dawn/*/issues\?*)
         if [ -f "$G/fail-docket.sh" ]; then . "$G/fail-docket.sh"; exit $?; fi ;;
     esac
     case "$path" in
@@ -617,9 +617,9 @@ api)
         fi
         if [ -f "$G/logs/$id" ]; then cat "$G/logs/$id"; exit 0; fi
         echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
-    users/CPT-Dawn/repos\?*'&page='*)
+    user/repos\?*'&page='*)
         file="$G/repos-${{path##*&page=}}.json"; [ -f "$file" ] || file="$G/no-list.json" ;;
-    users/CPT-Dawn/repos\?*) file="$G/repos.json" ;;
+    user/repos\?*) file="$G/repos.json" ;;
     repos/CPT-Dawn/*/issues\?*)
         r="${{path#repos/CPT-Dawn/}}"; r="${{r%%/*}}"
         case "$path" in *state=open*) kind=open ;; *) kind=today ;; esac
