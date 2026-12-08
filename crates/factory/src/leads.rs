@@ -211,6 +211,17 @@ pub const CHIEF: &str = "chief";
 /// The leads of `repo` that run or whose end is not read yet, each with the branch it works on
 /// when that is known.
 fn running_in(inner: &Inner, repo: &str) -> Vec<(String, Option<String>)> {
+    live(inner)
+        .filter(|(_, lead_repo, _)| *lead_repo == repo)
+        .map(|(name, _, checkout)| {
+            let on = checkout.as_ref().map(|checkout| checkout.branch.clone());
+            (name.clone(), on)
+        })
+        .collect()
+}
+
+/// Each lead that runs or whose end is not read yet, as its name, repo and checkout.
+fn live(inner: &Inner) -> impl Iterator<Item = (&String, &str, &Option<Checkout>)> {
     let unfinished = inner
         .unfinished
         .iter()
@@ -219,14 +230,7 @@ fn running_in(inner: &Inner, repo: &str) -> Vec<(String, Option<String>)> {
         .unread
         .iter()
         .map(|(name, lead)| (name, lead.repo.as_str(), &lead.checkout));
-    unfinished
-        .chain(unread)
-        .filter(|(_, lead_repo, _)| *lead_repo == repo)
-        .map(|(name, _, checkout)| {
-            let on = checkout.as_ref().map(|checkout| checkout.branch.clone());
-            (name.clone(), on)
-        })
-        .collect()
+    unfinished.chain(unread)
 }
 
 /// A spawn's hold on its spec: let go when it drops.
@@ -553,23 +557,14 @@ impl<H: HerdrApi> Leads<H> {
     pub fn holders(&self) -> Vec<Holder> {
         let found: Vec<(String, String, Option<Checkout>, Option<String>)> = {
             let inner = self.lock();
-            let unfinished = inner
-                .unfinished
-                .iter()
-                .map(|(name, lead)| (name, &lead.repo, &lead.checkout));
-            let unread = inner
-                .unread
-                .iter()
-                .map(|(name, lead)| (name, &lead.repo, &lead.checkout));
-            unfinished
-                .chain(unread)
+            live(&inner)
                 .filter_map(|(name, repo, checkout)| {
                     let lead = inner.leads.get(name)?;
                     let kind = state_of(&inner, lead).kind();
                     matches!(kind, "working" | "waiting" | "asking" | "blocked").then(|| {
                         (
                             name.clone(),
-                            repo.clone(),
+                            repo.to_owned(),
                             checkout.clone(),
                             lead.cwd.clone(),
                         )

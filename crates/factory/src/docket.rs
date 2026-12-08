@@ -11,6 +11,7 @@
 //! come from git only: a lead's repo is its checkout's remote on github.com, and its own branches
 //! are that repo's worktree branches that start with its ticket prefix.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -157,20 +158,29 @@ async fn changed(leads: &mut Option<watch::Receiver<u64>>) {
 }
 
 /// The holds of `holders`, as git shows their repos: one whose repo is no checkout of a repo on
-/// github.com holds nothing the Docket counts.
-pub fn holds(holders: Vec<Holder>, git: &dyn Repos) -> Vec<Hold> {
-    holders
+/// github.com holds nothing the Docket counts. One whose git can't be read holds what git still
+/// shows, and is named in the daemon's log once while it can't, not on every look (#272):
+/// `said` keeps what the last look named.
+pub fn holds(holders: Vec<Holder>, git: &dyn Repos, said: &Mutex<HashSet<String>>) -> Vec<Hold> {
+    let mut failing = HashSet::new();
+    let holds = holders
         .into_iter()
         .filter_map(|holder| {
-            let at = git.at(holder.dir.as_deref()?);
-            let repo = at
-                .remote_urls()
-                .ok()?
-                .iter()
-                .find_map(|url| github_repo(url))?;
+            let dir = holder.dir.as_deref()?;
+            let at = git.at(dir);
+            let mut cannot = |e: &dyn std::fmt::Display| {
+                failing.insert(format!(
+                    "factory: docket: cannot read the git of lead {} at {}: {e}; its work counts as nobody's until it can",
+                    holder.slug,
+                    dir.display()
+                ));
+            };
+            let urls = at.remote_urls().map_err(|e| cannot(&e)).ok()?;
+            let repo = urls.iter().find_map(|url| github_repo(url))?;
             let prefix = lead::ticket_prefix(&holder.slug);
             let branches = at
                 .worktree_branches()
+                .map_err(|e| cannot(&e))
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|branch| branch.starts_with(&prefix))
@@ -186,5 +196,11 @@ pub fn holds(holders: Vec<Holder>, git: &dyn Repos) -> Vec<Hold> {
                 branches,
             })
         })
-        .collect()
+        .collect();
+    let mut said = lock(said);
+    for line in failing.difference(&said) {
+        eprintln!("{line}");
+    }
+    *said = failing;
+    holds
 }

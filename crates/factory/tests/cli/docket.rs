@@ -291,6 +291,49 @@ fn gh_signed_in_as_someone_else_is_an_error_not_an_empty_docket() {
 }
 
 #[test]
+fn a_lead_whose_git_cannot_be_read_is_said_once_in_the_daemons_log() {
+    let sandbox = sandbox();
+    let github = FakeGitHub::install(&sandbox);
+    github.owned_repos(&[("shop", false, false)]);
+    github.issues_open("shop", None, &[issue(12, &["ready-for-agent"])]);
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    sandbox.git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "github",
+            "git@github.com:CPT-Dawn/shop.git",
+        ],
+    );
+    start(&sandbox);
+    read_docket(&sandbox);
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    herdr.await_watch("w1:p1");
+    let (held, document) = feed_until(&sandbox, |f| {
+        section(f, "docket")["agents"]["in_progress"] == 1
+    });
+    assert!(held, "{document}");
+
+    std::fs::rename(repo.join(".git"), repo.join("git-away")).expect("hide the repo's git");
+    move_clock(&sandbox, 301);
+    let log =
+        || std::fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+    let said = "factory: docket: cannot read the git of lead cart";
+    assert!(poll_until(|| log().contains(said)), "{}", log());
+    move_clock(&sandbox, 602);
+    let reads = github.docket_reads(&sandbox).len();
+    assert!(
+        poll_until(|| github.docket_reads(&sandbox).len() > reads),
+        "no read after the first that said so"
+    );
+
+    assert_eq!(log().matches(said).count(), 1, "{}", log());
+}
+
+#[test]
 fn cockpit_runs_do_not_read_github_and_the_next_read_is_conditional() {
     let sandbox = sandbox();
     let github = FakeGitHub::install(&sandbox);
