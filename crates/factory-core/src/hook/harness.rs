@@ -1,9 +1,13 @@
 //! The live harness guards (#276). Sessions run with permission prompts off, so these two rules
 //! are what stand between a lead and the harness every session runs on:
 //!
-//! - a session outside the harness checkout may not `Edit`, `Write` or `NotebookEdit` a file
-//!   under a protected root: the checkout itself, or one of [`HOME_ROOTS`];
-//! - a session in a herdr worktree, a lead's, may not run `ssh`, `scp` or `sftp`.
+//! - a lead's session, one whose `cwd` lies under the herdr worktrees root, may not `Edit`,
+//!   `Write` or `NotebookEdit` a file under a protected root: the harness checkout, or one of
+//!   [`HOME_ROOTS`];
+//! - a lead's session may not run `ssh`, `scp` or `sftp`.
+//!
+//! An attended session anywhere else passes both: the owner edits the harness on purpose, from
+//! any repo.
 //!
 //! The rules read the call; where a path leads comes from [`Places`], which the caller fills from
 //! the file system and the config, so the rules stay pure.
@@ -57,16 +61,13 @@ const TARGET_FIELDS: &[&str] = &["file_path", "notebook_path"];
 struct Root {
     path: PathBuf,
     shown: String,
-    /// For a root under the home directory, its path relative to home.
-    under_home: Option<&'static str>,
 }
 
-/// The refusal for an `Edit`, `Write` or `NotebookEdit` whose target lies under a protected
-/// root, from a session whose `cwd` lies outside the harness checkout. Both are resolved through
-/// [`Places::resolve`], and the target is judged by its tidied text too, as written and as
-/// resolved, against each root as configured and as resolved: the write tools tidy `.` and `..`
-/// away by text. A call the hook cannot place, with no `cwd` or a target that does not
-/// resolve, is refused only when the target's own text names a protected root.
+/// The refusal for an `Edit`, `Write` or `NotebookEdit` from a lead's session (see [`lead`])
+/// whose target lies under a protected root. The target is judged every way it can land: resolved
+/// through [`Places::resolve`], and by its text with `.` and `..` tidied away, as written and as
+/// resolved, against each root as configured and as resolved, since the write tools tidy `.` and
+/// `..` away by text. A call from any other session passes, and so does one the hook cannot place.
 pub fn harness_write(input: &Value, places: &impl Places) -> Option<String> {
     let tool = input.get("tool_name")?.as_str()?;
     if !WRITE_TOOLS.contains(&tool) {
@@ -76,47 +77,29 @@ pub fn harness_write(input: &Value, places: &impl Places) -> Option<String> {
     let text = TARGET_FIELDS
         .iter()
         .find_map(|field| params.get(field)?.as_str())?;
+    let cwd = lead(input, places)?;
     let home = places.home();
-    let checkout = places.harness();
-    let roots = roots(&checkout, home.as_deref());
-    let target = expand_tilde(text, home.as_deref());
-    let cwd = cwd(input);
-    // Judged both ways: where the disk takes it, and where its text lands once `.` and `..` are
-    // tidied away, as the Edit and Write tools tidy it before they write. A `..` after a folder
-    // that does not exist, or after a symlinked one, goes where the text says, and that place is
-    // followed through its own symlinks too.
-    let joined = cwd.map(|cwd| cwd.join(&target));
-    let resolved = joined.as_deref().and_then(|path| places.resolve(path));
-    let tidied = joined.as_deref().map(lexical);
-    let tidied_resolved = tidied.as_deref().and_then(|path| places.resolve(path));
-    let lands = |root: &Root| {
+    let roots = roots(&places.harness(), home.as_deref());
+    let joined = cwd.join(expand_tilde(text, home.as_deref()));
+    let resolved = places.resolve(&joined);
+    let tidied = lexical(&joined);
+    let tidied_resolved = places.resolve(&tidied);
+    let root = roots.iter().find(|root| {
         let configured = lexical(&root.path);
         let real = places
             .resolve(&root.path)
             .unwrap_or_else(|| configured.clone());
-        let under = |path: &Option<PathBuf>, roots: &[&PathBuf]| {
-            path.as_ref()
-                .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)))
-        };
-        under(&resolved, &[&real])
-            || under(&tidied_resolved, &[&real])
-            || under(&tidied, &[&configured, &real])
-    };
-    let root = roots
-        .iter()
-        .find(|root| lands(root))
-        .or_else(|| resolved.is_none().then(|| named(&target, &roots)).flatten())?;
-    let inside = cwd
-        .and_then(|cwd| places.resolve(cwd))
-        .zip(places.resolve(&checkout))
-        .is_some_and(|(cwd, checkout)| cwd.starts_with(checkout));
-    (!inside).then(|| {
-        format!(
-            "{tool} on {text} is refused: it lies under {}, the live harness, which only a session in {} changes. Make the change in a worktree of the harness repo, or leave it to the owner in your report.",
-            root.shown,
-            checkout.display()
-        )
-    })
+        [&resolved, &tidied_resolved]
+            .into_iter()
+            .flatten()
+            .any(|path| path.starts_with(&real))
+            || tidied.starts_with(&configured)
+            || tidied.starts_with(&real)
+    })?;
+    Some(format!(
+        "{tool} on {text} is refused: it lies under {}, the live harness, which a lead does not change. Name the change in your lead report for the owner instead.",
+        root.shown
+    ))
 }
 
 /// The programs that reach another host. git starts ssh itself and is not one of them.
@@ -135,11 +118,7 @@ pub fn lead_ssh(input: &Value, places: &impl Places) -> Option<String> {
             .find_map(|call| Some((remote_shell(&call.text)?, Some(call.line))))?,
         _ => return None,
     };
-    let cwd = places.resolve(cwd(input)?)?;
-    let root = places.resolve(&places.worktrees()?)?;
-    if !cwd.starts_with(root) {
-        return None;
-    }
+    lead(input, places)?;
     let reason = format!(
         "{program} is refused in a lead's worktree: a lead reaches no other host. git push and fetch still work, as git runs ssh itself; leave any other remote step to the owner in your report."
     );
@@ -157,13 +136,17 @@ fn remote_shell(command: &str) -> Option<&'static str> {
     })
 }
 
-/// The call's working directory, if it gives one.
-fn cwd(input: &Value) -> Option<&Path> {
-    input
+/// The call's `cwd`, resolved, when its session is a lead's: the `cwd` lies under the herdr
+/// worktrees root once both are resolved. None for any other session, and for one the hook cannot
+/// place, with no `cwd` or one that does not resolve.
+fn lead(input: &Value, places: &impl Places) -> Option<PathBuf> {
+    let cwd = input
         .get("cwd")
         .and_then(Value::as_str)
-        .filter(|cwd| !cwd.is_empty())
-        .map(Path::new)
+        .filter(|cwd| !cwd.is_empty())?;
+    let cwd = places.resolve(Path::new(cwd))?;
+    let root = places.resolve(&places.worktrees()?)?;
+    cwd.starts_with(root).then_some(cwd)
 }
 
 /// The protected roots, as configured: the harness checkout, then [`HOME_ROOTS`] when the home
@@ -172,12 +155,12 @@ fn roots(checkout: &Path, home: Option<&Path>) -> Vec<Root> {
     let checkout = Root {
         path: checkout.to_path_buf(),
         shown: checkout.display().to_string(),
-        under_home: None,
     };
-    let home_roots = HOME_ROOTS.iter().map(|rel| Root {
-        path: home.map_or_else(|| PathBuf::from("~").join(rel), |home| home.join(rel)),
-        shown: format!("~/{rel}"),
-        under_home: Some(rel),
+    let home_roots = home.into_iter().flat_map(|home| {
+        HOME_ROOTS.iter().map(move |rel| Root {
+            path: home.join(rel),
+            shown: format!("~/{rel}"),
+        })
     });
     std::iter::once(checkout).chain(home_roots).collect()
 }
@@ -189,27 +172,6 @@ fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
         (_, Some(rest), Some(home)) => home.join(rest),
         _ => PathBuf::from(path),
     }
-}
-
-/// The root a target's own text names, read without the file system: an absolute path under a
-/// root as configured, or a relative one that holds a home root's path whole, as
-/// `.claude/settings.json` or `../.ssh/config` do.
-fn named<'a>(target: &Path, roots: &'a [Root]) -> Option<&'a Root> {
-    let target = lexical(target);
-    if target.is_absolute() {
-        return roots
-            .iter()
-            .find(|root| root.path.is_absolute() && target.starts_with(lexical(&root.path)));
-    }
-    let parts: Vec<Component> = target.components().collect();
-    roots.iter().find(|root| {
-        root.under_home.is_some_and(|rel| {
-            let wanted: Vec<Component> = Path::new(rel).components().collect();
-            parts
-                .windows(wanted.len())
-                .any(|run| run == wanted.as_slice())
-        })
-    })
 }
 
 /// `path` with `.` dropped and each `..` taking the name before it, read as text: `/..` is `/`,

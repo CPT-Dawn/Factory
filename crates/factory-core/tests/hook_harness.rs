@@ -114,10 +114,7 @@ fn assert_write_refused(disk: &Disk, calls: &[Value]) {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("{call} names no target"));
         assert!(reason.contains(target), "{call}: {reason}");
-        assert!(
-            reason.contains("worktree of the harness repo"),
-            "{call}: {reason}"
-        );
+        assert!(reason.contains("lead report"), "{call}: {reason}");
         assert!(!reason.contains('\n'), "{reason}");
     }
 }
@@ -129,13 +126,13 @@ fn assert_write_allowed(disk: &Disk, calls: &[Value]) {
 }
 
 #[test]
-fn every_write_tool_on_a_protected_file_is_refused_outside_the_harness() {
+fn every_write_tool_on_a_protected_file_is_refused_from_a_lead() {
     let disk = Disk::new();
     let target = "/sandbox/home/.claude/settings.json";
     assert_write_refused(
         &disk,
         &[
-            write_call("Edit", Some(ELSEWHERE), target),
+            write_call("Edit", Some(LEAD), target),
             write_call("Write", Some(LEAD), target),
             write_call(
                 "NotebookEdit",
@@ -146,21 +143,52 @@ fn every_write_tool_on_a_protected_file_is_refused_outside_the_harness() {
     );
 }
 
+/// An attended session, anywhere but under the worktrees root, edits the harness on purpose: a
+/// retro started in an app repo writes skills and the harness checkout.
 #[test]
-fn the_same_write_from_inside_the_harness_checkout_is_allowed() {
-    let disk = Disk::new();
-    let inside = "/sandbox/home/Kode/DotFiles/claude";
-    assert_write_allowed(
+fn an_attended_session_writing_a_protected_file_passes() {
+    let disk = Disk::new().link(
+        "/sandbox/home/.claude/settings.json",
+        "/sandbox/home/Kode/DotFiles/claude/.claude/settings.json",
+    );
+    for cwd in [
+        ELSEWHERE,
+        HARNESS,
+        "/sandbox/home/Kode/DotFiles/claude",
+        HOME,
+        "/sandbox/home/.herdr",
+        "/sandbox/home/.herdr/worktreesx/Shop",
+    ] {
+        assert_write_allowed(
+            &disk,
+            &[
+                write_call("Edit", Some(cwd), "/sandbox/home/.claude/settings.json"),
+                write_call(
+                    "Write",
+                    Some(cwd),
+                    "/sandbox/home/.claude/skills/x/SKILL.md",
+                ),
+                write_call(
+                    "Write",
+                    Some(cwd),
+                    "/sandbox/home/Kode/DotFiles/harness/EXPERIMENTS.md",
+                ),
+                write_call(
+                    "NotebookEdit",
+                    Some(cwd),
+                    "/sandbox/home/Kode/DotFiles/n.ipynb",
+                ),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_write_from_a_session_reached_through_a_symlink_into_the_worktrees_root_is_a_leads() {
+    let disk = Disk::new().link("/sandbox/wt", LEAD);
+    assert_write_refused(
         &disk,
-        &[
-            write_call("Edit", Some(HARNESS), "/sandbox/home/.claude/settings.json"),
-            write_call("Write", Some(inside), "/sandbox/home/.ssh/config"),
-            write_call(
-                "NotebookEdit",
-                Some(inside),
-                "/sandbox/home/Kode/DotFiles/n.ipynb",
-            ),
-        ],
+        &[write_from("/sandbox/wt/src", "/sandbox/home/.ssh/config")],
     );
 }
 
@@ -234,8 +262,8 @@ fn a_relative_target_that_resolves_into_a_protected_root_is_refused() {
         &disk,
         &[
             write_from(LEAD, "../../../../.ssh/authorized_keys"),
-            write_from(ELSEWHERE, "../DotFiles/claude/x.md"),
-            write_from("/sandbox/home", ".config/factory/config.toml"),
+            write_from(LEAD, "../../../../Kode/DotFiles/claude/x.md"),
+            write_from(LEAD, "../../../../.config/factory/config.toml"),
         ],
     );
     assert_write_allowed(&disk, &[write_from(LEAD, "src/.ssh/fixture")]);
@@ -258,25 +286,25 @@ fn a_target_whose_tidied_text_lands_in_a_protected_root_is_refused() {
             "/sandbox/home/Kode/DotFiles/zsh/.zshrc",
         )
         .missing("/sandbox/home/nope")
-        .missing("/sandbox/home/Kode/Shop/a");
+        .missing("/sandbox/home/.herdr/worktrees/Shop/shop-t1/a");
     assert_write_refused(
         &disk,
         &[
             write_from(LEAD, "/sandbox/home/nope/../.claude/settings.json"),
-            write_from(ELSEWHERE, "a/../../../.claude/settings.json"),
-            write_from(ELSEWHERE, "a/../../../.ssh/config"),
+            write_from(LEAD, "a/../../../../../.claude/settings.json"),
+            write_from(LEAD, "a/../../../../../.ssh/config"),
             write_from(LEAD, "/sandbox/home/Kode/elsewhere/../../.ssh/config"),
             write_from(LEAD, "/sandbox/home/Kode/elsewhere/../DotFiles/x.md"),
             write_from(LEAD, "/sandbox/home/nope/../.zshrc"),
             write_from(LEAD, "/sandbox/home/Kode/elsewhere/../../.zshrc"),
-            write_from(ELSEWHERE, "a/../../../.zshrc"),
+            write_from(LEAD, "a/../../../../../.zshrc"),
         ],
     );
     assert_write_allowed(
         &disk,
         &[
             write_from(LEAD, "/sandbox/home/nope/../notes.md"),
-            write_from(ELSEWHERE, "a/../src/main.rs"),
+            write_from(LEAD, "a/../src/main.rs"),
         ],
     );
 }
@@ -289,65 +317,41 @@ fn a_tilde_target_is_read_against_home() {
 }
 
 #[test]
-fn a_session_in_a_symlink_to_the_harness_counts_as_inside_it() {
-    let disk = Disk::new().link("/sandbox/dots", HARNESS);
-    assert_write_allowed(
-        &disk,
-        &[write_from(
-            "/sandbox/dots/claude",
-            "/sandbox/home/.ssh/config",
-        )],
-    );
-}
-
-#[test]
 fn the_harness_checkout_is_the_one_the_config_names() {
     let mut disk = Disk::new();
     disk.harness = PathBuf::from("/sandbox/dots");
     assert_write_refused(&disk, &[write_from(LEAD, "/sandbox/dots/README.md")]);
     assert_write_allowed(
         &disk,
-        &[
-            write_from(LEAD, "/sandbox/home/Kode/DotFiles/README.md"),
-            write_from("/sandbox/dots", "/sandbox/home/.ssh/config"),
-        ],
+        &[write_from(LEAD, "/sandbox/home/Kode/DotFiles/README.md")],
     );
 }
 
-/// With no cwd the hook cannot place the session or a relative target: it goes by the target's
-/// text alone, refused only when that text names a protected root. An absolute target is not
-/// followed through links either.
+/// With no cwd, or one the file system cannot resolve, the hook cannot tell the session is a
+/// lead's: every write passes, as ssh does.
 #[test]
-fn with_no_cwd_only_a_target_whose_text_names_a_protected_root_is_refused() {
-    let disk = Disk::new().link("/sandbox/tmp/dots", HARNESS);
-    assert_write_refused(
-        &disk,
-        &[
-            write_call("Write", None, "/sandbox/home/.ssh/config"),
-            write_call("Edit", None, "/sandbox/home/Kode/DotFiles/x.md"),
-            write_call("Edit", None, "~/.claude/settings.json"),
-            write_call("Edit", None, ".claude/settings.json"),
-            write_call("Edit", None, "../.config/git/config"),
-            write_call("Edit", None, "/../sandbox/home/./.ssh/../.gitconfig"),
-        ],
-    );
+fn with_no_cwd_or_an_unresolvable_one_every_write_passes() {
+    let mut disk = Disk::new();
     assert_write_allowed(
         &disk,
         &[
-            write_call("Write", None, "src/main.rs"),
-            write_call("Write", None, "/sandbox/tmp/dots/x.md"),
-            write_call("Write", None, "/sandbox/home/.claude/projects/x.md"),
+            write_call("Write", None, "/sandbox/home/.ssh/config"),
+            write_call("Edit", None, "~/.claude/settings.json"),
+            write_call("Edit", None, ".claude/settings.json"),
         ],
     );
+    disk.unresolvable.push(PathBuf::from(LEAD));
+    assert_write_allowed(&disk, &[write_from(LEAD, "/sandbox/home/.ssh/config")]);
 }
 
-/// A target the file system cannot resolve goes by its text alone, as with no cwd.
+/// A target the file system cannot resolve is still judged by its tidied text.
 #[test]
-fn a_target_that_cannot_be_resolved_is_refused_only_when_its_text_names_a_protected_root() {
+fn a_target_that_cannot_be_resolved_is_judged_by_its_tidied_text() {
     let mut disk = Disk::new();
-    disk.unresolvable.push(PathBuf::from("/sandbox/home"));
-    assert_write_refused(&disk, &[write_from(ELSEWHERE, "/sandbox/home/.ssh/config")]);
-    assert_write_allowed(&disk, &[write_from(ELSEWHERE, "/sandbox/home/notes.md")]);
+    disk.unresolvable.push(PathBuf::from("/sandbox/home/.ssh"));
+    disk.unresolvable.push(PathBuf::from("/sandbox/home/notes"));
+    assert_write_refused(&disk, &[write_from(LEAD, "/sandbox/home/.ssh/config")]);
+    assert_write_allowed(&disk, &[write_from(LEAD, "/sandbox/home/notes/x.md")]);
 }
 
 #[test]

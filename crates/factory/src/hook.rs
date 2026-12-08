@@ -168,15 +168,32 @@ impl hook::Places for Machine {
 
 /// An absolute `path` with every symlink on it resolved: the deepest ancestor that exists (that
 /// the kernel can resolve), resolved, then the rest of the path, each `..` in it taking the name
-/// before it. A path that does not exist yet resolves as where it would be made. None for a
-/// relative path.
+/// before it. A path that does not exist yet resolves as where it would be made, and a dangling
+/// link as where it points, since a write through it makes that file. None for a relative path.
 fn resolve(path: &Path) -> Option<PathBuf> {
+    resolve_within(path, MAX_LINK_HOPS)
+}
+
+/// How many dangling links [`resolve`] follows one after another, as the kernel's own limit on
+/// links in a path: a loop ends there, and the path resolves as if the last link were a file.
+const MAX_LINK_HOPS: u32 = 40;
+
+fn resolve_within(path: &Path, hops: u32) -> Option<PathBuf> {
     if !path.is_absolute() {
         return None;
     }
     let parts: Vec<Component> = path.components().collect();
     (1..=parts.len()).rev().find_map(|keep| {
-        let mut real = fs::canonicalize(parts[..keep].iter().collect::<PathBuf>()).ok()?;
+        let head: PathBuf = parts[..keep].iter().collect();
+        let mut real = match fs::canonicalize(&head) {
+            Ok(real) => real,
+            // A link whose target is missing: judged where it points, read against its folder.
+            Err(_) if hops > 0 => {
+                let to = fs::read_link(&head).ok()?;
+                resolve_within(&head.parent()?.join(to), hops - 1)?
+            }
+            Err(_) => return None,
+        };
         for part in &parts[keep..] {
             match part {
                 Component::ParentDir => {
