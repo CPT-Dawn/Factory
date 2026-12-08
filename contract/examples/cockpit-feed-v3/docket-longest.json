@@ -185,6 +185,16 @@
       "error": "vps runners unreachable",
       "stale_since": "2026-12-06T17:50:00.000Z",
       "green": 9999,
+      "jobs": {
+        "queued": 9999,
+        "queued_since": "2025-01-01T00:00:00.000Z",
+        "running": 9999
+      },
+      "runners": {
+        "busy": 9999,
+        "idle": 0,
+        "total": 9999
+      },
       "rows": [
         {
           "kind": "text",

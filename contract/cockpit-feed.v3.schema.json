@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v3.schema.json",
   "title": "Cockpit feed, version 3",
-  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, each harness's quota, the work in counts, the repos whose CI is not green, and the Docket's counts of the owner's open issues and PRs. The Host relays it as a Snapshot's bar_feed.feed. It is version 2 without the Host section, whose readings the CockPit's own panels show, with CI's green repos as a count and the Docket added. It is closed, so there is no place for a holder, slot owner or waiter, nor for an issue's title or author: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, a repo is named only as owner/name, every count is a whole number, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
+  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, each harness's quota, the work in counts, the repos whose CI is not green, CI's jobs and runners in counts, and the Docket's counts of the owner's open issues and PRs. The Host relays it as a Snapshot's bar_feed.feed. It is version 2 without the Host section, whose readings the CockPit's own panels show, with CI's green repos as a count and the Docket added. It is closed, so there is no place for a holder, slot owner or waiter, nor for an issue's title or author: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, a repo is named only as owner/name, every count is a whole number, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
   "type": "object",
   "required": [
     "version",
@@ -678,7 +678,7 @@
       }
     },
     "ci": {
-      "description": "Main's CI for the watched repos: a row for each repo whose main is red, and for each whose read fails (unknown), labelled owner/name; the green ones only as a count, never as rows. A section read whole carries its green count. One that could not be read carries an error, and either its last known rows and green count together with stale_since, or neither.",
+      "description": "Main's CI for the watched repos: a row for each repo whose main is red, and for each whose read fails (unknown), labelled owner/name; the green ones only as a count, never as rows. A section read whole carries its green count. One that could not be read carries an error, and either its last known rows and green count together with stale_since, or neither. Its jobs and runners are counts of the same read, so they come only with the green count.",
       "type": "object",
       "required": [
         "id",
@@ -702,6 +702,69 @@
         "green": {
           "description": "How many watched repos have a green main: those without a row.",
           "$ref": "#/$defs/count"
+        },
+        "jobs": {
+          "description": "The watched repos' CI jobs in counts, naming none: no job, workflow or repo. Left out by a factory that does not count them.",
+          "type": "object",
+          "required": [
+            "queued",
+            "running"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "queued": {
+              "description": "How many jobs wait for a runner.",
+              "$ref": "#/$defs/count"
+            },
+            "queued_since": {
+              "description": "Since when the longest-waiting of the queued jobs has waited, RFC 3339 in UTC. Only while a job waits.",
+              "type": "string",
+              "format": "date-time"
+            },
+            "running": {
+              "description": "How many jobs run on a runner now.",
+              "$ref": "#/$defs/count"
+            }
+          },
+          "if": {
+            "properties": {
+              "queued": {
+                "const": 0
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "queued_since"
+              ]
+            }
+          }
+        },
+        "runners": {
+          "description": "The owner's self-hosted runners as slots, naming none. Left out when the owner runs none, or by a factory that does not count them.",
+          "type": "object",
+          "required": [
+            "busy",
+            "idle",
+            "total"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "busy": {
+              "description": "How many runners run a job now.",
+              "$ref": "#/$defs/count"
+            },
+            "idle": {
+              "description": "How many runners are up and wait for a job.",
+              "$ref": "#/$defs/count"
+            },
+            "total": {
+              "description": "How many runners there should be, at least one: those expected, or those listed when more are listed. The ones neither busy nor idle are offline or not there.",
+              "$ref": "#/$defs/count",
+              "minimum": 1
+            }
+          }
         },
         "rows": {
           "type": "array",
@@ -751,6 +814,12 @@
       "dependentRequired": {
         "stale_since": [
           "error"
+        ],
+        "jobs": [
+          "green"
+        ],
+        "runners": [
+          "green"
         ]
       },
       "allOf": [
