@@ -5,10 +5,12 @@
 //! outside world, such as the staged diff, hands back what it needs instead of fetching it.
 
 mod guard;
+mod harness;
 mod js;
 mod kill;
 mod shell;
 
+pub use harness::{Places, harness_write, lead_ssh};
 pub use kill::{Process, Processes, SUB_UID_FLOOR, ci_job_kill};
 
 use std::collections::BTreeMap;

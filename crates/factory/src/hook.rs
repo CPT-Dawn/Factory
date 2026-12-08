@@ -14,7 +14,7 @@ use std::env;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 
 use factory_adapters::git::{GitRepo, Repo};
@@ -55,6 +55,16 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
         )
     {
         return Ok(Some(deny(&reason)));
+    }
+    if matches!(command, HookCommand::PreTool) {
+        let machine = Machine {
+            config_dir: paths::config_dir(),
+        };
+        if let Some(reason) =
+            hook::harness_write(&input, &machine).or_else(|| hook::lead_ssh(&input, &machine))
+        {
+            return Ok(Some(deny(&reason)));
+        }
     }
     Ok(match command {
         HookCommand::PreTool => match hook::pre_tool(&input, escape_set(), || {
@@ -127,6 +137,57 @@ fn sent_back_mark(input: &Value) -> Option<PathBuf> {
     }
     let name: String = key.bytes().map(|b| format!("{b:02x}")).collect();
     Some(paths::runtime_dir()?.join("sent-back").join(name))
+}
+
+/// Where the harness and the sessions are on this machine, for the harness guards: the home
+/// directory, the config's harness checkout (read only when a rule asks), and the file system's
+/// symlinks.
+struct Machine {
+    config_dir: PathBuf,
+}
+
+impl hook::Places for Machine {
+    fn home(&self) -> Option<PathBuf> {
+        env::var_os("HOME")
+            .filter(|home| !home.is_empty())
+            .map(PathBuf::from)
+    }
+
+    fn harness(&self) -> PathBuf {
+        config::harness_checkout(&self.config_dir)
+    }
+
+    fn worktrees(&self) -> Option<PathBuf> {
+        Some(self.home()?.join(paths::WORKTREES))
+    }
+
+    fn resolve(&self, path: &Path) -> Option<PathBuf> {
+        resolve(path)
+    }
+}
+
+/// An absolute `path` with every symlink on it resolved: the deepest ancestor that exists (that
+/// the kernel can resolve), resolved, then the rest of the path, each `..` in it taking the name
+/// before it. A path that does not exist yet resolves as where it would be made. None for a
+/// relative path.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let parts: Vec<Component> = path.components().collect();
+    (1..=parts.len()).rev().find_map(|keep| {
+        let mut real = fs::canonicalize(parts[..keep].iter().collect::<PathBuf>()).ok()?;
+        for part in &parts[keep..] {
+            match part {
+                Component::ParentDir => {
+                    real.pop();
+                }
+                Component::Normal(name) => real.push(name),
+                _ => {}
+            }
+        }
+        Some(real)
+    })
 }
 
 /// A line of context for the model beside a call that runs.

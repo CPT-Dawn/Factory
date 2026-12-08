@@ -173,8 +173,31 @@ mod timing {
         std::fs::write(repo.join("new.txt"), "new\n").unwrap();
         // Spec #1's 5 ms, of CPU and of time blocked, for a call that runs no other program.
         let plain = (Duration::from_millis(5), Duration::from_millis(5));
-        let calls: [(&str, Value, (Duration, Duration)); 4] = [
+        // The harness guards' costliest calls: a write through a stow link into the harness,
+        // whose target and every protected root are resolved, and ssh in a lead's worktree.
+        let home = sandbox.path("home");
+        let checkout = home.join("Kode/DotFiles/claude/.claude");
+        let lead = home.join(".herdr/worktrees/Shop/shop-t1");
+        for dir in [&checkout, &home.join(".claude"), &lead] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(checkout.join("settings.json"), "{}\n").unwrap();
+        let live = home.join(".claude/settings.json");
+        std::os::unix::fs::symlink(checkout.join("settings.json"), &live).unwrap();
+        let write = json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "cwd": lead,
+            "tool_input": {"file_path": live, "content": "{}"},
+        });
+        let calls: [(&str, Value, (Duration, Duration)); 6] = [
             ("pre-tool", bash("bun run build && rg -n todo src"), plain),
+            ("pre-tool", write, plain),
+            (
+                "pre-tool",
+                bash_in(&lead, "cd src && ssh host uptime"),
+                plain,
+            ),
             // The costliest check: what is staged, and what the command stages before it commits.
             // Its four git calls run side by side: 6 to 8 ms of CPU among them, which this
             // machine spreads over its cores to end the call in under 5 ms of wall time. It is
