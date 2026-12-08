@@ -616,12 +616,13 @@ pub trait AdbServer: Send + Sync {
         std::net::TcpStream::connect_timeout(&at, CONNECT_TIMEOUT)
     }
 
-    /// Asks it to stop, as `adb kill-server` does: `host:kill`, which it answers `OKAY` as it goes.
+    /// Asks it to stop, as `adb kill-server` does: `host:kill`, which it answers `OKAY` as it goes,
+    /// within [`ANSWER_TIMEOUT`] each way.
     fn kill(&self) -> std::io::Result<()> {
         use std::io::Write;
         let mut server = self.connect()?;
-        server.set_read_timeout(Some(CONNECT_TIMEOUT))?;
-        server.set_write_timeout(Some(CONNECT_TIMEOUT))?;
+        server.set_read_timeout(Some(ANSWER_TIMEOUT))?;
+        server.set_write_timeout(Some(ANSWER_TIMEOUT))?;
         server.write_all(b"0009host:kill")?;
         let mut answer = [0u8; 4];
         server.read_exact(&mut answer)?;
@@ -654,6 +655,10 @@ impl AdbServer for AdbAt {
 
 /// How long a connection to the adb server may take to open.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a request to the adb server and its answer may take, once connected: a server that
+/// answers its own `host:kill` does so at once.
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The adb server adb itself finds: on `ANDROID_ADB_SERVER_PORT`, else 5037.
 #[derive(Debug, Default, Clone, Copy)]

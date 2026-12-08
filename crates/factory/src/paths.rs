@@ -96,6 +96,17 @@ pub fn meminfo() -> PathBuf {
     test_path("FACTORY_MEMINFO").unwrap_or_else(|| PathBuf::from("/proc/meminfo"))
 }
 
+/// How often the daemon looks for stray adb servers after its first look (#214): every minute,
+/// but in the test build as often as `$FACTORY_ADB_LOOK_MS` says, so a test sees several looks.
+pub fn adb_look_every() -> std::time::Duration {
+    test_path("FACTORY_ADB_LOOK_MS")
+        .and_then(|ms| ms.to_str()?.parse().ok())
+        .map_or(
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis,
+        )
+}
+
 /// Whether the daemon runs its stats passes (#231): always, but in the test build whose
 /// `$FACTORY_STATS_PASSES` is `off`, as the test sandbox sets it unless a test asks for them: a
 /// pass reads GitHub when the daemon starts, which races any test that counts gh calls.

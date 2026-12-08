@@ -160,6 +160,9 @@ pub struct Lab {
     stacks_mb: Mutex<Option<u64>>,
     /// Whether docker answered the stack sweep's last look; none while it had no slot to look
     /// at.
+    /// The stray adb servers, by pid and port, that the last look could not stop: said once,
+    /// not again on every look while they run on (#272).
+    unstopped: Mutex<HashSet<(u32, u16)>>,
     docker: Mutex<Option<bool>>,
 }
 
@@ -286,6 +289,7 @@ impl Lab {
             admission: OnceLock::new(),
             stack_peaks: Mutex::new(BTreeMap::new()),
             stacks_mb: Mutex::new(None),
+            unstopped: Mutex::new(HashSet::new()),
             docker: Mutex::new(None),
         })
     }

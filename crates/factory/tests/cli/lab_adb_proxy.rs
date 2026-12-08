@@ -378,6 +378,61 @@ fn a_daemon_that_starts_stops_an_adb_server_on_another_port_and_says_so() {
 }
 
 #[test]
+fn a_stray_that_cannot_be_stopped_is_said_once_while_later_looks_stop_new_ones() {
+    let ours = AdbServer::start();
+    let (sandbox, world) = one_phone_on(&ours);
+    let proc = FakeProc::new(&sandbox);
+    adb_server_process(&proc, 4100, ours.port);
+    // Nothing answers on the stuck stray's port, so it can't be asked to stop.
+    let stuck = TcpListener::bind("127.0.0.1:0")
+        .expect("bind a port")
+        .local_addr()
+        .expect("its port")
+        .port();
+    adb_server_process(&proc, 4300, stuck);
+    let sandbox = sandbox
+        .env("FACTORY_PROC_DIR", proc.root())
+        .env("FACTORY_ADB_LOOK_MS", "200");
+    let wt = world.worktree("plain-a");
+
+    assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
+    let stuck_said = format!(
+        "factory: lab: found a stray adb server on port {stuck} (pid 4300) that holds every phone's USB away from the lab's server on port {}, and cannot stop it",
+        ours.port
+    );
+    assert!(
+        poll_until(|| daemon_log(&sandbox).contains(&stuck_said)),
+        "{}",
+        daemon_log(&sandbox)
+    );
+
+    // A stray that starts later is stopped by a later look.
+    let late = AdbServer::start();
+    adb_server_process(&proc, 4242, late.port);
+    assert!(
+        poll_until(|| late.requests().iter().any(|r| r == "host:kill")),
+        "{:?}",
+        late.requests()
+    );
+    let stopped = format!(
+        "factory: lab: stopped a stray adb server on port {} (pid 4242)",
+        late.port
+    );
+    assert!(
+        poll_until(|| daemon_log(&sandbox).contains(&stopped)),
+        "{}",
+        daemon_log(&sandbox)
+    );
+
+    let log = daemon_log(&sandbox);
+    assert_eq!(log.matches(&stuck_said).count(), 1, "{log}");
+    let events = sandbox.events("lab-adb-stray");
+    let unstopped: Vec<_> = events.iter().filter(|e| e["stopped"] == "no").collect();
+    assert_eq!(unstopped.len(), 1, "{events:?}");
+    assert_eq!(unstopped[0]["port"], serde_json::json!(stuck), "{events:?}");
+}
+
+#[test]
 fn a_leases_proxy_port_refuses_adb_after_the_lease_ends_so_no_adb_server_starts_there() {
     let server = AdbServer::start();
     let (sandbox, world) = one_phone_on(&server);
