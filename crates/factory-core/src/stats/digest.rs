@@ -92,7 +92,8 @@ impl Mode {
 pub struct Digest {
     pub mode: Mode,
     pub text: String,
-    /// What [`Digest::json`] writes, a cut surrogate pair's first half as [`LONE`] has it.
+    /// What [`Digest::json`] writes, a cut surrogate pair's first half as [`MARK`] and [`LONE`]
+    /// have it.
     pub data: Value,
     pub headline: String,
 }
@@ -101,25 +102,33 @@ impl Digest {
     /// `JSON.stringify(data, null, 2)` of the bun tool, on one line: a lone surrogate written
     /// as its escape.
     pub fn json(&self) -> String {
-        let mut out = String::new();
-        for c in self.data.to_string().chars() {
-            match lone(c) {
-                Some(u) => out.push_str(&format!("\\u{u:04x}")),
-                None => out.push(c),
-            }
-        }
-        out
+        unlone(&self.data.to_string(), |u| format!("\\u{u:04x}"))
     }
 }
 
 /// The text as it prints: a lone surrogate as U+FFFD.
 fn printed(text: String) -> String {
-    if !text.chars().any(|c| lone(c).is_some()) {
+    if !text.contains(MARK) {
         return text;
     }
-    text.chars()
-        .map(|c| if lone(c).is_some() { '\u{fffd}' } else { c })
-        .collect()
+    unlone(&text, |_| "\u{fffd}".to_owned())
+}
+
+/// `s` with each lone high surrogate [`slice`] marked written as `shown` has it; every other
+/// character, one of the marker's range included, as it is.
+fn unlone(s: &str, shown: impl Fn(u32) -> String) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match chars.peek().copied().filter(|_| c == MARK).and_then(lone) {
+            Some(u) => {
+                chars.next();
+                out.push_str(&shown(u));
+            }
+            None => out.push(c),
+        }
+    }
+    out
 }
 
 impl Options {
@@ -224,10 +233,15 @@ fn units(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-/// Where a lone high surrogate stands in a digest's strings: U+F0000 and the surrogate's offset
-/// from U+D800, in the Supplementary Private Use Area-A, which no log is expected to hold. The
-/// text prints it as U+FFFD and the JSON as its \uXXXX escape, as the bun tool did.
+/// Where a lone high surrogate stands in a digest's strings: [`MARK`], then U+F0000 plus the
+/// surrogate's offset from U+D800, in the Supplementary Private Use Area-A. The text prints the
+/// pair as U+FFFD and the JSON as the surrogate's \uXXXX escape, as the bun tool did; a character
+/// of that range with no mark before it is a log's own, and prints as itself.
 const LONE: u32 = 0xF_0000;
+
+/// What comes before a [`LONE`] character that stands for a surrogate: U+FFFF, a noncharacter,
+/// which no log is expected to hold just before a private-use character.
+const MARK: char = '\u{ffff}';
 
 /// `s.slice(0, n)`: a cut between the two halves of a surrogate pair keeps the first half.
 fn slice(s: &str, n: usize) -> String {
@@ -239,12 +253,13 @@ fn slice(s: &str, n: usize) -> String {
         .filter(|c| c.len_utf16() == 2);
     if let Some(c) = split.filter(|_| units(kept) < n) {
         let high = (u32::from(c) - 0x1_0000) >> 10;
+        out.push(MARK);
         out.push(char::from_u32(LONE + high).unwrap_or('\u{fffd}'));
     }
     out
 }
 
-/// The lone high surrogate [`LONE`] stands for, if `c` is one.
+/// The lone high surrogate [`LONE`] stands for, if `c` is one, after a [`MARK`].
 fn lone(c: char) -> Option<u32> {
     (LONE..LONE + 0x400)
         .contains(&u32::from(c))
@@ -1717,6 +1732,27 @@ mod tests {
             line,
             format!("10:00:00  main  {}\u{fffd}  (no result)", "a".repeat(199))
         );
+    }
+
+    #[test]
+    fn a_real_character_of_the_range_a_cut_half_borrows_prints_as_itself() {
+        let cmd = "a\u{f0000}\u{f03ff}";
+        let s = session(&[tool_use(
+            "10:00:00.000",
+            "x",
+            "Bash",
+            json!({"command": cmd}),
+            false,
+        )]);
+        let line = grep("a", &s).remove(0);
+        assert_eq!(line, format!("10:00:00  main  {cmd}  (no result)"));
+        let digest = Digest {
+            mode: Mode::Transcript,
+            text: String::new(),
+            data: json!({ "command": cmd }),
+            headline: String::new(),
+        };
+        assert_eq!(digest.json(), format!("{{\"command\":\"{cmd}\"}}"));
     }
 
     #[test]

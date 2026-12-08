@@ -78,6 +78,17 @@ pub fn proc_dir() -> PathBuf {
     test_path("FACTORY_PROC_DIR").unwrap_or_else(|| PathBuf::from("/proc"))
 }
 
+/// The process table the daemon looks for stray adb servers in (#214): /proc. The test build
+/// reads only `$FACTORY_PROC_DIR`, and none when it is unset, so a test's daemon never stops a
+/// real adb server of the machine it runs on.
+pub fn adb_server_procs() -> Option<PathBuf> {
+    if cfg!(feature = "fake-proc") {
+        test_path("FACTORY_PROC_DIR")
+    } else {
+        Some(PathBuf::from("/proc"))
+    }
+}
+
 /// The host's memory figures room is read from: /proc/meminfo. As with [`proc_dir`], only the
 /// test build reads `$FACTORY_MEMINFO` instead, so nothing in the environment of an installed
 /// factory can make room look bigger than it is.

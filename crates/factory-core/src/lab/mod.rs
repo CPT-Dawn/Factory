@@ -14,8 +14,10 @@
 //! - [`events`] builds the lab's events in the stats ledger.
 //! - [`usb`] finds a phone with USB debugging off on the USB bus.
 //! - [`adb_request`] reads which device a connection to the adb server is for.
+//! - [`adb_servers`] finds the adb servers running beside the lab's own.
 
 pub mod adb_request;
+pub mod adb_servers;
 pub mod args;
 pub mod config;
 pub mod devices;
