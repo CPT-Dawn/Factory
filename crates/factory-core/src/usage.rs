@@ -233,6 +233,19 @@ pub fn verdict(windows: &[UsageWindow], now: Timestamp, hold_at: f64) -> Verdict
     }
 }
 
+/// When `windows` say the quota is back at `now`: the oldest reading among those that stand,
+/// once each of them is under `hold_at` percent. None while one holds, or none stands.
+pub fn back(windows: &[UsageWindow], now: Timestamp, hold_at: f64) -> Option<Timestamp> {
+    match verdict(windows, now, hold_at) {
+        Verdict::Go => windows
+            .iter()
+            .filter(|window| window.current(now))
+            .map(|window| window.seen)
+            .min(),
+        Verdict::Unknown | Verdict::Hold { .. } => None,
+    }
+}
+
 /// A share as a whole percent, 0 to 100, rounded down: 89.6% is 89%, under a mark of 90.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn whole_percent(used: f64) -> u32 {

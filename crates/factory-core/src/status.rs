@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::lab::{ago, base_name};
 use crate::steward::kilo;
 use crate::timestamp::Timestamp;
-use crate::usage::{QuotaGroup, UsageReading, WindowKind};
+use crate::usage::{QuotaGroup, UsageReading, WindowKind, WindowState};
 
 /// Everything `factory status` shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,6 +272,27 @@ impl Agy {
     pub fn fresh(&self, now: i64, within: i64) -> bool {
         self.seen
             .is_some_and(|seen| (0..within).contains(&(now - seen)))
+    }
+
+    /// When the reading says agy's quota is back at `now` (milliseconds since the epoch): its
+    /// time, once it read a group and every window of it stands under `hold_at` percent or has
+    /// reset since. None while the answer can't be read, or a window can't be placed.
+    pub fn back(&self, now: i64, hold_at: f64) -> Option<i64> {
+        let mut windows = self
+            .groups
+            .iter()
+            .flat_map(|group| &group.windows)
+            .peekable();
+        let read = self.error.is_none() && windows.peek().is_some();
+        let under = windows.all(|window| match window.state {
+            WindowState::Used {
+                used_percent,
+                resets,
+            } => resets <= now || f64::from(used_percent) < hold_at,
+            WindowState::Unused => true,
+            WindowState::Unknown => false,
+        });
+        self.seen.filter(|_| read && under)
     }
 
     /// `agy usage unreadable: <why>` while the answer can't be read.

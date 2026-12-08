@@ -1305,9 +1305,10 @@ fn a_cached_usage_whose_empty_bucket_has_reset_is_asked_again() {
 
     assert_eq!(later.code, 0, "{later:?}");
     assert_eq!(shown(&later.stdout)["backend"], "agy", "{later:?}");
-    // Two by routing, which asks again once its own cache is stale, and one by the daemon's
-    // display of agy's quota, which the polling of `factory status` set going.
-    assert_eq!(usage_queries(&sandbox), 3, "{:?}", agy_calls(&sandbox));
+    // One by the first review's routing, and one by the daemon's display of agy's quota, which
+    // the polling of `factory status` set going: it fills the routing cache, which the second
+    // review reads.
+    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
 }
 
 /// Whether the process `pid` has died (a zombie has), within a deadline.
@@ -1756,12 +1757,12 @@ fn a_second_bar_within_five_minutes_asks_agy_nothing_and_routing_asks_again_afte
 
     assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 
-    // A review asks on its own cache, which the daemon's display never fills, and keeps it for
-    // 120 s: a second review close behind asks nothing, and one after them asks again.
+    // A review routes by the cache the daemon's display fills, while it is under 120 s old:
+    // reviews close behind the display ask nothing, and one after it has aged asks again.
     let first = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
     let second = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2"]);
     assert_eq!((first.code, second.code), (0, 0), "{first:?} {second:?}");
-    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
     let cache = sandbox.path("state/factory/agy-usage.json");
     let stale = SystemTime::now() - Duration::from_secs(121);
     fs::File::options()
@@ -1771,12 +1772,12 @@ fn a_second_bar_within_five_minutes_asks_agy_nothing_and_routing_asks_again_afte
         .expect("age the routing cache");
     let third = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t3"]);
     assert_eq!(third.code, 0, "{third:?}");
-    assert_eq!(usage_queries(&sandbox), 3, "{:?}", agy_calls(&sandbox));
+    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
 
     bar_json(&sandbox);
     assert_eq!(
         usage_queries(&sandbox),
-        3,
+        2,
         "the bar's reading is still fresh"
     );
 }
@@ -2110,4 +2111,86 @@ fn a_daemon_with_both_guard_tools_says_nothing_of_them() {
     assert_eq!(status.code, 0, "{status:?}");
     assert!(!status.stdout.contains("agy reviews skipped"), "{status:?}");
     assert!(!daemon_log(&sandbox).contains("agy reviews skipped"));
+}
+
+/// agy's usage as its free query prints it: the Gemini group's weekly bucket has `weekly` of
+/// its quota left and resets at `reset`; its five-hour bucket is full.
+fn weekly_usage(weekly: f64, reset: Timestamp) -> String {
+    let bucket = |id: &str, left: f64, reset: &str| json!({"id": id, "name": id, "window": id, "remaining_fraction": left, "reset_time": reset});
+    json!({
+        "conversation_id": "",
+        "status": "SUCCESS",
+        "response": "Gemini Models\tWeekly Limit Remaining\n",
+        "command": {"name": "usage", "data": {"groups": [
+            {"name": "Gemini Models", "buckets": [
+                bucket("gemini-weekly", weekly, &reset.to_string()),
+                bucket("gemini-5h", 1.0, "2099-01-01T00:00:00Z"),
+            ]},
+        ]}},
+    })
+    .to_string()
+}
+
+/// A sandbox whose agy pool a first review cooled: agy's usage, read from `usage-answer`,
+/// had its weekly bucket 95% spent until a reset four days on, so codex reviewed. Its repo, the
+/// usage answer's path and that reset.
+fn cooled_by_its_weekly_bucket(
+    sandbox: &Sandbox,
+) -> (std::path::PathBuf, std::path::PathBuf, Timestamp) {
+    agy_then_codex(sandbox);
+    let repo = sandbox.repo();
+    let answer = sandbox.path("usage-answer");
+    let reset = Timestamp::from_unix_millis((now_millis() / 1000) * 1000 + 4 * DAY_MS);
+    assert!(fs::write(&answer, weekly_usage(0.05, reset)).is_ok());
+    sandbox.fake(
+        "agy",
+        &format!(
+            "if [ \"$2\" = /usage ]; then cat '{}'; exit 0; fi\n{}",
+            answer.display(),
+            agy(&usage_left(), &agy_writes(CLEAN_REPORT))
+        ),
+    );
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    assert_eq!(shown(&first.stdout)["backend"], "codex", "{first:?}");
+    (repo, answer, reset)
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+#[test]
+fn a_cooled_agy_pool_is_granted_again_once_its_usage_says_the_quota_is_back() {
+    let sandbox = sandboxed();
+    let clock = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &clock);
+    let (repo, answer, reset) = cooled_by_its_weekly_bucket(&sandbox);
+    // The keeper's own poll sees the weekly bucket 95% spent: the pool stays cooled.
+    assert_eq!(agy_quota(&sandbox), "cooling");
+
+    // The quota is reset early, and the keeper's next poll, six minutes on, reads it.
+    let later_reset = Timestamp::from_unix_millis(reset.unix_millis() + 3 * DAY_MS);
+    fs::write(&answer, weekly_usage(1.0, later_reset)).expect("write the usage");
+    fs::write(&clock, "360").expect("move the clock on");
+    assert_eq!(quota_agy(&sandbox).code, 0);
+
+    let later = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t2"]);
+
+    assert_eq!(later.code, 0, "{later:?}");
+    assert_eq!(shown(&later.stdout)["backend"], "agy", "{later:?}");
+    assert_ne!(agy_quota(&sandbox), "cooling");
+}
+
+#[test]
+fn factory_status_lifts_a_cooldown_once_the_keeper_reads_the_quota_back() {
+    let sandbox = sandboxed();
+    let (_, answer, reset) = cooled_by_its_weekly_bucket(&sandbox);
+
+    // Reset before the daemon's first poll of agy's usage: that poll is newer than the cooldown.
+    fs::write(&answer, weekly_usage(1.0, reset)).expect("write the usage");
+
+    assert!(
+        until_it(|| agy_quota(&sandbox) != "cooling"),
+        "status agrees with the usage within one poll"
+    );
 }

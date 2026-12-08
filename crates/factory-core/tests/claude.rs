@@ -497,3 +497,24 @@ fn a_reset_named_with_a_429_or_alone_is_the_cooldowns_end() {
         })
     );
 }
+
+#[test]
+fn the_plans_quota_is_back_from_the_oldest_reading_once_every_window_has_room() {
+    let read = |kind, used, seen| UsageWindow {
+        kind,
+        used_percent: used,
+        resets: at(NOW + 2 * HOUR),
+        seen: at(seen),
+    };
+    let quota = |five, weekly| ClaudeQuota {
+        five_hour: Some(read(WindowKind::FiveHour, five, NOW - 10)),
+        weekly: Some(read(WindowKind::Weekly, weekly, NOW - 20)),
+        limit: None,
+    };
+    assert_eq!(quota(10.0, 20.0).back(at(NOW), 90.0), Some(at(NOW - 20)));
+    assert_eq!(quota(10.0, 95.0).back(at(NOW), 90.0), None);
+    assert_eq!(ClaudeQuota::default().back(at(NOW), 90.0), None);
+    let mut limited = quota(10.0, 20.0);
+    limited.hit_limit(Some(at(NOW + HOUR)), at(NOW));
+    assert_eq!(limited.back(at(NOW), 90.0), None, "a limit holds");
+}
