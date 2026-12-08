@@ -1,7 +1,7 @@
 //! The Docket (CPT-Dawn/CockPit#52, #265): the owner's open issues and PRs across their repos,
 //! in counts. What GitHub lists comes in as [`Found`] items, what the leads hold
-//! as [`Hold`]s, and the cockpit's [`Docket`] goes out. Archived repos and forks never count, and
-//! nothing is named but a repo: no title, author or holder.
+//! as [`Hold`]s, and the cockpit's [`Docket`] goes out. Archived repos and forks never count, as
+//! the daemon never reads them, and nothing is named but a repo: no title, author or holder.
 //!
 //! An issue counts by its triage label: `needs-triage` or none of the five is the owner's to
 //! triage, `ready-for-human` theirs to build, `ready-for-agent` the agents' (in progress while a
@@ -27,10 +27,6 @@ pub struct Found {
     /// `owner/name`.
     pub repo: String,
     pub number: u64,
-    /// Whether its repo is archived.
-    pub archived: bool,
-    /// Whether its repo is a fork.
-    pub fork: bool,
     /// A PR's own; none for an issue.
     pub pull: Option<FoundPull>,
     pub labels: Vec<String>,
@@ -55,7 +51,7 @@ pub struct FoundPull {
 pub struct Hold {
     pub repo: String,
     /// The spec issue, as its repo and number.
-    pub spec: Option<(String, u64)>,
+    pub spec: Option<IssueRef>,
     /// The branch it works on.
     pub branch: Option<String>,
     /// What its tickets' branches start with: `factory/<slug>-`.
@@ -89,11 +85,27 @@ pub fn local_midnight(now: i64, utc_offset: i32) -> i64 {
     (now + offset).div_euclid(DAY_MS) * DAY_MS - offset
 }
 
-/// The issue a lead's spec ref names, as its repo and number: `#12` or `12` in the lead's
+/// An issue on GitHub: its repo (`owner/name`) and number.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueRef {
+    pub repo: String,
+    pub number: u64,
+}
+
+impl IssueRef {
+    pub fn new(repo: &str, number: u64) -> IssueRef {
+        IssueRef {
+            repo: repo.to_owned(),
+            number,
+        }
+    }
+}
+
+/// The issue a lead's spec ref names: `#12` or `12` in the lead's
 /// `repo`, `owner/name#12`, or an issue's URL on github.com. None for a file or anything else.
-pub fn spec_issue(spec: &str, repo: &str) -> Option<(String, u64)> {
+pub fn spec_issue(spec: &str, repo: &str) -> Option<IssueRef> {
     if let Some(number) = lead::spec_number(spec) {
-        return Some((repo.to_owned(), number));
+        return Some(IssueRef::new(repo, number));
     }
     let (other, number) = match spec.strip_prefix("https://github.com/") {
         Some(path) => {
@@ -111,7 +123,7 @@ pub fn spec_issue(spec: &str, repo: &str) -> Option<(String, u64)> {
         }
     };
     let number = lead::spec_number(number)?;
-    cockpit::github_repo(&other).then_some((other, number))
+    cockpit::github_repo(&other).then(|| IssueRef::new(&other, number))
 }
 
 /// Where an open issue or PR stands on the Docket; none for one left out (a draft PR, a held
@@ -150,7 +162,7 @@ fn same(a: &str, b: &str) -> bool {
 struct Held<'a> {
     holds: &'a [Hold],
     /// Each issue a lead holds, as its repo and number.
-    issues: Vec<(String, u64)>,
+    issues: Vec<IssueRef>,
 }
 
 impl<'a> Held<'a> {
@@ -171,7 +183,7 @@ impl<'a> Held<'a> {
                 .chain(hold.branch.as_deref())
                 .chain(heads)
                 .filter_map(|branch| ticket(branch, &hold.prefix));
-            issues.extend(tickets.map(|number| (hold.repo.clone(), number)));
+            issues.extend(tickets.map(|number| IssueRef::new(&hold.repo, number)));
         }
         Held { holds, issues }
     }
@@ -190,7 +202,7 @@ impl<'a> Held<'a> {
     fn issue(&self, repo: &str, number: u64) -> bool {
         self.issues
             .iter()
-            .any(|(held, n)| *n == number && same(held, repo))
+            .any(|held| held.number == number && same(&held.repo, repo))
     }
 
     fn kind(&self, found: &Found) -> Option<Kind> {
@@ -225,8 +237,7 @@ fn capped(n: usize) -> u32 {
 /// The Docket from the `open` issues and PRs, those changed `today` (since `midnight`) and what
 /// the leads hold.
 pub fn count(open: &[Found], today: &[Found], holds: &[Hold], midnight: i64) -> Docket {
-    let counted =
-        |found: &&Found| !found.archived && !found.fork && cockpit::github_repo(&found.repo);
+    let counted = |found: &&Found| cockpit::github_repo(&found.repo);
     let held = Held::new(holds, open);
     let mut kinds: BTreeMap<Kind, usize> = BTreeMap::new();
     // Each repo's Yours and Agents' counts, by its name in lower case, with the name as found.
