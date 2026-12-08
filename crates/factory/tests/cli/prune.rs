@@ -381,29 +381,28 @@ fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
     assert!(sandbox.events("prune").is_empty());
 }
 
-/// A ledger line of `kind` for the lead `slug` of `App`, landed `days` days ago.
-fn lead_event(kind: &str, slug: &str, days: u64) -> String {
+/// Logs `kind` for the lead `slug` of `App` as landed `days` days ago, as a lead's spawn or
+/// close logs it.
+fn log_lead(sandbox: &Sandbox, kind: &str, slug: &str, days: u64) {
     let at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs((days * DAY) as i64);
-    json!({"ts": at.to_string(), "type": kind, "repo": "App", "slug": slug}).to_string()
+    let (slug, ts) = (format!("slug={slug}"), format!("ts={at}"));
+    let out = sandbox.factory(&["log", kind, "repo=App", &slug, &ts]);
+    assert_eq!(out.code, 0, "{out:?}");
 }
 
 #[test]
 fn notes_of_a_lead_closed_over_14_days_ago_go_and_an_open_leads_stay_whatever_their_age() {
-    let sandbox = Sandbox::new();
-    let ledger = [
-        lead_event("lead-start", "done", 20),
-        lead_event("lead-end", "done", 15),
-        lead_event("lead-start", "just-done", 16),
-        lead_event("lead-end", "just-done", 13),
-        lead_event("lead-start", "open", 60),
-        // Closed long ago, then started again: open once more.
-        lead_event("lead-start", "back", 40),
-        lead_event("lead-end", "back", 30),
-        lead_event("lead-start", "back", 1),
-    ];
-    // Stands in for leads the daemon started and ended weeks ago: its own clock can't be wound
-    // back to land them then.
-    seed::rewrite_ledger(&sandbox.ledger(), |_| ledger.join("\n") + "\n");
+    let (sandbox, skew) = skewed();
+    // Each lead is a day younger here than at the pass under test, a day on.
+    log_lead(&sandbox, "lead-start", "done", 19);
+    log_lead(&sandbox, "lead-end", "done", 14);
+    log_lead(&sandbox, "lead-start", "just-done", 15);
+    log_lead(&sandbox, "lead-end", "just-done", 12);
+    log_lead(&sandbox, "lead-start", "open", 60);
+    // Closed long ago, then started again: open once more.
+    log_lead(&sandbox, "lead-start", "back", 40);
+    log_lead(&sandbox, "lead-end", "back", 30);
+    log_lead(&sandbox, "lead-start", "back", 1);
     put(&sandbox, &state("notes/App/done/logcat.txt"), "1234567");
     put(&sandbox, &state("notes/App/done/deep/a.md"), "123");
     put(&sandbox, &state("notes/App/just-done/a.md"), "x");
@@ -412,7 +411,8 @@ fn notes_of_a_lead_closed_over_14_days_ago_go_and_an_open_leads_stay_whatever_th
     put(&sandbox, &state("notes/App/back/a.md"), "x");
     age(&sandbox.path(state("notes/App/back")), 35);
 
-    start(&sandbox);
+    // The first log started the daemon, whose pass found no notes: the next is due a day on.
+    fs::write(&skew, (DAY + 60).to_string()).unwrap();
     let events = prunes(&sandbox, 1);
 
     assert!(!sandbox.path(state("notes/App/done")).exists());
