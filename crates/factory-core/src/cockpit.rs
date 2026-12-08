@@ -45,6 +45,20 @@ pub struct Snapshot {
     /// The lab as the daemon last checked it.
     #[serde(default)]
     pub lab: lab::Lab,
+    /// The Docket as the daemon last read it.
+    #[serde(default)]
+    pub docket: crate::docket::Reading,
+}
+
+impl Snapshot {
+    /// The snapshot with the Docket as `reading` has it.
+    #[must_use]
+    pub fn with_docket(self, reading: crate::docket::Reading) -> Snapshot {
+        Snapshot {
+            docket: reading,
+            ..self
+        }
+    }
 }
 
 fn agy_hold_default() -> f64 {
@@ -222,7 +236,7 @@ pub fn feed(snapshot: &Snapshot) -> Feed {
             harnesses(snapshot),
             lab_part(&snapshot.lab),
             ci(snapshot),
-            docket(),
+            docket(&snapshot.docket),
         ],
     )
 }
@@ -790,10 +804,23 @@ fn ci(snapshot: &Snapshot) -> Part {
     }
 }
 
-/// The owner's open issues and PRs in counts: sent valid but empty until the Docket is measured.
-fn docket() -> Part {
-    Part {
-        docket: Some(Docket::default()),
-        ..Part::default()
+/// The owner's open issues and PRs in counts. While GitHub can't be read, the last good read's
+/// counts, stale since that read; before any read, none, and the read failed.
+fn docket(reading: &crate::docket::Reading) -> Part {
+    match (&reading.error, &reading.docket) {
+        (None, Some(docket)) => Part {
+            docket: Some(docket.clone()),
+            ..Part::default()
+        },
+        (None, None) => Part {
+            error: Some("read failed"),
+            ..Part::default()
+        },
+        (Some(_), last) => Part {
+            docket: last.clone(),
+            error: Some("github unreachable"),
+            stale_since: reading.seen,
+            ..Part::default()
+        },
     }
 }

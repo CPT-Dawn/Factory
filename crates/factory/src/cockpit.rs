@@ -101,5 +101,7 @@ pub async fn snapshot(
         ci,
         vps_runners: params.vps_runners.clone(),
         lab,
+        // The daemon puts in its Docket keeper's reading.
+        docket: factory_core::docket::Reading::default(),
     }
 }

@@ -39,6 +39,7 @@ use listenfd::ListenFd;
 
 use crate::admission::{Admission, Look};
 use crate::clock;
+use crate::docket::DocketKeeper;
 use crate::fleet::Fleet;
 use crate::lab::host;
 use crate::lab::service::{self, Lab};
@@ -81,6 +82,7 @@ struct Daemon {
     quotas: Arc<QuotaKeeper>,
     fleet: Arc<Fleet>,
     admission: Arc<Admission>,
+    docket: Arc<DocketKeeper>,
 }
 
 /// How long a stopping daemon gives the connections it holds to finish their requests.
@@ -213,6 +215,16 @@ pub fn run(json: bool) -> Result<(), Failure> {
             Arc::clone(&ledger),
             lab.needs(),
         ));
+        let docket = Arc::new(DocketKeeper::new(GhActions::default()));
+        if crate::paths::docket_searches() {
+            let holding = Arc::clone(&leads);
+            tokio::spawn(Arc::clone(&docket).run(
+                Arc::new(move || {
+                    crate::docket::holds(holding.holders(), &factory_adapters::git::Git)
+                }),
+                leads.changes(),
+            ));
+        }
         let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
@@ -268,6 +280,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
             quotas,
             fleet,
             admission,
+            docket,
         };
         serve([listener, live], Arc::new(daemon), stop).await;
         Ok(())
@@ -632,7 +645,8 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &S
                         &daemon.admission,
                         lab,
                     )
-                    .await,
+                    .await
+                    .with_docket(daemon.docket.snapshot()),
                 ))
             }
             Err(refused) => refused,

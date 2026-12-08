@@ -14,6 +14,7 @@ mod cockpit;
 mod codex;
 mod config;
 mod daemon;
+mod docket;
 mod fleet;
 mod history;
 mod hook;

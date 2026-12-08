@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use factory_core::ci::{CheckRun, PullRequest, Watched, WorkflowRun};
 use factory_core::close::{BranchPull, PullState};
+use factory_core::docket::{Found, FoundPull};
 use factory_core::fleet::{Job, Runner, RunnerState};
 use factory_core::timestamp::Timestamp;
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -728,6 +729,30 @@ pub trait Actions: Send + Sync + 'static {
     fn sweep(&self) {}
 }
 
+/// One of the owner's repos as GitHub lists them, for the Docket.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedRepo {
+    /// `owner/name`.
+    pub name: String,
+    pub archived: bool,
+    pub fork: bool,
+    /// How many issues and PRs it has open.
+    pub open: u64,
+}
+
+/// What the Docket reads of GitHub (#265): the repos `owner` owns, and each one's issues and PRs.
+pub trait DocketReads: Send + Sync + 'static {
+    /// Every repo `owner` owns, private ones included, as gh's signed-in owner sees them.
+    fn owned_repos(&self, owner: &str) -> Result<Vec<OwnedRepo>, GhError>;
+    /// Every open issue and PR of `repo`, each PR with its head branch.
+    fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError>;
+    /// Every issue and PR of `repo` changed at or after `since` (milliseconds since the epoch),
+    /// open or closed, a PR with no head branch (`""`).
+    fn issues_since(&self, repo: &str, since: i64) -> Result<Vec<Found>, GhError>;
+    /// Called after each round of reads: forgets what that round didn't read again.
+    fn sweep(&self) {}
+}
+
 /// The Actions API through gh, each read conditional: every page sends back the ETag of the
 /// last answer to the same path, and GitHub answers an unchanged one with a `304 Not Modified`
 /// that costs no rate limit.
@@ -936,6 +961,144 @@ impl Actions for GhActions {
     fn sweep(&self) {
         self.pages.sweep();
         self.heads.sweep();
+    }
+}
+
+/// The Docket's reads through the same conditional pages as the CI watcher's: an unchanged
+/// list costs a `304 Not Modified` and no rate limit.
+impl DocketReads for GhActions {
+    fn owned_repos(&self, owner: &str) -> Result<Vec<OwnedRepo>, GhError> {
+        // The signed-in owner's own repos, private ones too: `users/{owner}/repos` lists only
+        // the public ones.
+        let path = format!("user/repos?affiliation=owner&per_page={PAGE}");
+        Ok(self
+            .list(&path, "")?
+            .iter()
+            .filter_map(owned_repo)
+            .filter(|repo| {
+                repo.name
+                    .split_once('/')
+                    .is_some_and(|(of, _)| of.eq_ignore_ascii_case(owner))
+            })
+            .collect())
+    }
+
+    fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError> {
+        named(repo)?;
+        let path = format!("repos/{repo}/issues?state=open&per_page={PAGE}");
+        let mut found: Vec<Found> = self
+            .list(&path, "")?
+            .iter()
+            .filter_map(|item| found_issue(repo, item))
+            .collect();
+        if found.iter().any(|found| found.pull.is_some()) {
+            let pulls = self.open_pulls(repo)?;
+            for found in &mut found {
+                let number = found.number;
+                if let Some(pull) = found.pull.as_mut()
+                    && let Some(open) = pulls.iter().find(|open| open.number == number)
+                {
+                    pull.head.clone_from(&open.branch);
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    fn issues_since(&self, repo: &str, since: i64) -> Result<Vec<Found>, GhError> {
+        named(repo)?;
+        let since = Timestamp::from_unix_millis(since.div_euclid(1000) * 1000).to_string();
+        let since = since.replace(".000Z", "Z");
+        let path = format!("repos/{repo}/issues?state=all&since={since}&per_page={PAGE}");
+        Ok(self
+            .list(&path, "")?
+            .iter()
+            .filter_map(|item| found_issue(repo, item))
+            .collect())
+    }
+
+    fn sweep(&self) {
+        self.pages.sweep();
+        self.heads.sweep();
+    }
+}
+
+/// One repo of a repos listing; none when it lacks a field.
+fn owned_repo(value: &Value) -> Option<OwnedRepo> {
+    Some(OwnedRepo {
+        name: value["full_name"].as_str()?.to_owned(),
+        archived: value["archived"].as_bool()?,
+        fork: value["fork"].as_bool()?,
+        open: value["open_issues_count"].as_u64().unwrap_or(0),
+    })
+}
+
+/// One issue or PR of `repo`'s issues listing as the Docket counts it: no title or author is
+/// kept. None when it lacks a field.
+fn found_issue(repo: &str, value: &Value) -> Option<Found> {
+    let moment = |key: &str| Timestamp::parse(value[key].as_str()?).map(Timestamp::unix_millis);
+    Some(Found {
+        repo: repo.to_owned(),
+        number: value["number"].as_u64()?,
+        archived: false,
+        fork: false,
+        pull: value["pull_request"].is_object().then(|| FoundPull {
+            draft: value["draft"] == true,
+            head: String::new(),
+        }),
+        labels: value["labels"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|label| label["name"].as_str().map(str::to_owned))
+            .collect(),
+        created: moment("created_at")?,
+        closed: moment("closed_at"),
+    })
+}
+
+/// The Docket's reads held in memory, for tests of code that reads them.
+#[derive(Default)]
+pub struct FakeDocketReads {
+    pub repos: Vec<OwnedRepo>,
+    /// Each repo's open issues and PRs.
+    pub open: Vec<(String, Vec<Found>)>,
+    /// Each repo's issues and PRs changed since the day began.
+    pub today: Vec<(String, Vec<Found>)>,
+    /// What every read fails with, while set.
+    pub failing: Option<String>,
+}
+
+impl DocketReads for FakeDocketReads {
+    fn owned_repos(&self, _owner: &str) -> Result<Vec<OwnedRepo>, GhError> {
+        self.failing
+            .clone()
+            .map_or_else(|| Ok(self.repos.clone()), |why| Err(GhError(why)))
+    }
+
+    fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError> {
+        Self::of(&self.open, repo, self.failing.as_deref())
+    }
+
+    fn issues_since(&self, repo: &str, _since: i64) -> Result<Vec<Found>, GhError> {
+        Self::of(&self.today, repo, self.failing.as_deref())
+    }
+}
+
+impl FakeDocketReads {
+    fn of(
+        lists: &[(String, Vec<Found>)],
+        repo: &str,
+        failing: Option<&str>,
+    ) -> Result<Vec<Found>, GhError> {
+        if let Some(why) = failing {
+            return Err(GhError(why.to_owned()));
+        }
+        Ok(lists
+            .iter()
+            .find(|(name, _)| name == repo)
+            .map(|(_, found)| found.clone())
+            .unwrap_or_default())
     }
 }
 

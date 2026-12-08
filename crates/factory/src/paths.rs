@@ -103,6 +103,13 @@ pub fn stats_passes() -> bool {
     test_path("FACTORY_STATS_PASSES").is_none_or(|value| value != Path::new("off"))
 }
 
+/// Whether the daemon searches GitHub for the Docket (#265): always, but in the test build whose
+/// `$FACTORY_DOCKET_SEARCHES` is `off`, as the test sandbox sets it unless a test asks for them,
+/// for the reason [`stats_passes`] gives.
+pub fn docket_searches() -> bool {
+    test_path("FACTORY_DOCKET_SEARCHES").is_none_or(|value| value != Path::new("off"))
+}
+
 /// The CPU load `factory status` shows: /proc/loadavg; the test build reads `$FACTORY_LOADAVG`
 /// instead, as with [`meminfo`].
 pub fn loadavg() -> PathBuf {

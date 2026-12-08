@@ -90,6 +90,8 @@ impl FakeGitHub {
         github.workflow_runs("in_progress", &[]);
         github.latest_runs(&[]);
         github.pulls(&[]);
+        github.owned_repos(&[]);
+        github.put("no-list.json", &json!([]));
         github.put("no-jobs.json", &json!({"total_count": 0, "jobs": []}));
         github.put(
             "no-runs.json",
@@ -209,6 +211,60 @@ impl FakeGitHub {
             })
             .collect();
         self.put("pulls.json", &Value::Array(pulls));
+    }
+
+    /// Sets the repos the owner has, each `(name, archived, fork)`, each with something open.
+    pub fn owned_repos(&self, repos: &[(&str, bool, bool)]) {
+        let repos: Vec<Value> = repos
+            .iter()
+            .map(|(name, archived, fork)| {
+                json!({
+                    "full_name": format!("CPT-Dawn/{name}"),
+                    "archived": archived,
+                    "fork": fork,
+                    "open_issues_count": 1,
+                })
+            })
+            .collect();
+        self.put("repos.json", &Value::Array(repos));
+    }
+
+    /// Sets the open issues and PRs of the owner's repo `name`, as GitHub's issues listing gives
+    /// them: its first page, or page `page`.
+    pub fn issues_open(&self, name: &str, page: Option<u32>, items: &[Value]) {
+        let file = page.map_or_else(
+            || format!("issues-open-{name}.json"),
+            |page| format!("issues-open-{name}-{page}.json"),
+        );
+        self.put(&file, &Value::Array(items.to_vec()));
+    }
+
+    /// Sets the issues and PRs of the owner's repo `name` changed since midnight.
+    pub fn issues_today(&self, name: &str, items: &[Value]) {
+        self.put(
+            &format!("issues-today-{name}.json"),
+            &Value::Array(items.to_vec()),
+        );
+    }
+
+    /// Makes every read the Docket makes fail: `body` is shell run in its place, as
+    /// [`FORBIDDEN`].
+    pub fn fail_docket(&self, body: &str) {
+        fs::write(self.dir.join("fail-docket.sh"), body).expect("write the failure script");
+    }
+
+    /// Every `gh api` call the Docket made: of the owner's repos, or a repo's issues.
+    pub fn docket_reads(&self, sandbox: &Sandbox) -> Vec<Vec<String>> {
+        sandbox
+            .calls("gh")
+            .into_iter()
+            .filter(|call| {
+                call.iter().any(|arg| {
+                    arg.starts_with("user/repos?")
+                        || (arg.starts_with("repos/") && arg.contains("/issues?"))
+                })
+            })
+            .collect()
     }
 
     /// Makes every read of the runners, workflow runs, jobs and open pull requests fail: `body`
@@ -510,6 +566,8 @@ api)
     repos/CPT-Dawn/*/actions/runs\?head_sha=*) ;;
     repos/CPT-Dawn/*/actions/*|repos/CPT-Dawn/*/pulls\?*)
         if [ -f "$G/fail.sh" ]; then . "$G/fail.sh"; exit $?; fi ;;
+    user/repos\?*|repos/CPT-Dawn/*/issues\?*)
+        if [ -f "$G/fail-docket.sh" ]; then . "$G/fail-docket.sh"; exit $?; fi ;;
     esac
     case "$path" in
     repos/CPT-Dawn/*/pulls/12) file="$G/pull.json" ;;
@@ -559,6 +617,17 @@ api)
         fi
         if [ -f "$G/logs/$id" ]; then cat "$G/logs/$id"; exit 0; fi
         echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+    user/repos\?*'&page='*)
+        file="$G/repos-${{path##*&page=}}.json"; [ -f "$file" ] || file="$G/no-list.json" ;;
+    user/repos\?*) file="$G/repos.json" ;;
+    repos/CPT-Dawn/*/issues\?*)
+        r="${{path#repos/CPT-Dawn/}}"; r="${{r%%/*}}"
+        case "$path" in *state=open*) kind=open ;; *) kind=today ;; esac
+        case "$path" in
+        *'&page='*) file="$G/issues-$kind-$r-${{path##*&page=}}.json" ;;
+        *) file="$G/issues-$kind-$r.json" ;;
+        esac
+        [ -f "$file" ] || file="$G/no-list.json" ;;
     *) echo "fake gh: no route for $path" >&2; exit 1 ;;
     esac
     etag="\"$(cksum < "$file" | cut -d' ' -f1)\""

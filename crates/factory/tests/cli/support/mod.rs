@@ -233,6 +233,9 @@ impl Sandbox {
             // No daemon stats pass, which reads GitHub as the daemon starts, unless a test asks
             // for it (`FACTORY_STATS_PASSES=on`).
             .env("FACTORY_STATS_PASSES", "off")
+            // No Docket search, which reads GitHub as the daemon starts, unless a test asks for
+            // it (`FACTORY_DOCKET_SEARCHES=on`).
+            .env("FACTORY_DOCKET_SEARCHES", "off")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.dir.path())
             .stdin(Stdio::null());
