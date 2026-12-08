@@ -1,6 +1,7 @@
 //! The daemon's daily prune: folders in notes, reviews and leads that nothing has changed in for
-//! 30 days go whole, and so do the loose logs agents leave beside their herdr worktrees. Each
-//! pass that removes anything says what and how many bytes in one ledger event.
+//! 30 days go whole, and so do the loose logs agents leave beside their herdr worktrees. A lead's
+//! notes stay while it is open and go 14 days after it closed. Each pass that removes anything
+//! says what and how many bytes in one ledger event, and logs a line per thing removed.
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
@@ -378,4 +379,71 @@ fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
     );
     assert_eq!(fs::read_to_string(&log).unwrap(), "new");
     assert!(sandbox.events("prune").is_empty());
+}
+
+/// Logs `kind` for the lead `slug` of `App` as landed `days` days ago, as a lead's spawn or
+/// close logs it.
+fn log_lead(sandbox: &Sandbox, kind: &str, slug: &str, days: u64, pairs: &[&str]) {
+    let at = jiff::Timestamp::now() - jiff::SignedDuration::from_secs((days * DAY) as i64);
+    let (slug, ts) = (format!("slug={slug}"), format!("ts={at}"));
+    let mut args = vec!["log", kind, "repo=App", &slug, &ts];
+    args.extend_from_slice(pairs);
+    let out = sandbox.factory(&args);
+    assert_eq!(out.code, 0, "{out:?}");
+}
+
+#[test]
+fn notes_of_a_lead_closed_over_14_days_ago_go_and_an_open_or_kept_leads_stay_whatever_their_age() {
+    let (sandbox, skew) = skewed();
+    // Each lead is a day younger here than at the pass under test, a day on.
+    log_lead(&sandbox, "lead-start", "done", 19, &[]);
+    log_lead(&sandbox, "lead-end", "done", 14, &[]);
+    log_lead(&sandbox, "lead-start", "just-done", 15, &[]);
+    log_lead(&sandbox, "lead-end", "just-done", 12, &[]);
+    log_lead(&sandbox, "lead-start", "open", 60, &[]);
+    // Closed long ago, then started again: open once more.
+    log_lead(&sandbox, "lead-start", "back", 40, &[]);
+    log_lead(&sandbox, "lead-end", "back", 30, &[]);
+    log_lead(&sandbox, "lead-start", "back", 1, &[]);
+    // Ended, but judged not to be closed: its workspace stays, for a PR still open.
+    log_lead(&sandbox, "lead-start", "parked", 19, &[]);
+    let kept = ["kept=workspace", "why=its PR is still open"];
+    log_lead(&sandbox, "lead-end", "parked", 14, &kept);
+    put(&sandbox, &state("notes/App/done/logcat.txt"), "1234567");
+    put(&sandbox, &state("notes/App/done/deep/a.md"), "123");
+    put(&sandbox, &state("notes/App/just-done/a.md"), "x");
+    put(&sandbox, &state("notes/App/open/a.md"), "x");
+    age(&sandbox.path(state("notes/App/open")), 45);
+    put(&sandbox, &state("notes/App/back/a.md"), "x");
+    age(&sandbox.path(state("notes/App/back")), 35);
+    put(&sandbox, &state("notes/App/parked/a.md"), "x");
+
+    // The first log started the daemon, whose pass found no notes: the next is due a day on.
+    fs::write(&skew, (DAY + 60).to_string()).unwrap();
+    let events = prunes(&sandbox, 1);
+
+    assert!(!sandbox.path(state("notes/App/done")).exists());
+    for kept in ["just-done", "open", "back", "parked"] {
+        let rel = state(&format!("notes/App/{kept}/a.md"));
+        assert!(sandbox.path(rel).exists(), "{kept} went");
+    }
+    let done = sandbox.path(state("notes/App/done"));
+    assert_eq!(
+        events[0]["removed"],
+        json!([done.to_string_lossy()]),
+        "{events:?}"
+    );
+    let log = fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+    let said: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains("prune: removed"))
+        .collect();
+    assert_eq!(
+        said,
+        [format!(
+            "factory: prune: removed {} (10 bytes)",
+            done.display()
+        )],
+        "{log}"
+    );
 }

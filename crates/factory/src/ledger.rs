@@ -1,6 +1,7 @@
 //! The append-only event ledger, `<state>/events.jsonl`: the file factory-stats reads, written
 //! only by the daemon.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -9,6 +10,7 @@ use std::sync::Mutex;
 use factory_core::admission::Peaks;
 use factory_core::event::{Event, Fields};
 use factory_core::fleet::JobClass;
+use factory_core::prune::Lead;
 use serde_json::Value;
 
 use crate::clock;
@@ -86,6 +88,15 @@ fn lead_events(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Vec
         })
         .filter(|event| named(event, "repo", repo) && named(event, "slug", slug))
         .collect())
+}
+
+/// The field `key` of `event` as [`named`] matches it: a string, or any other value as JSON
+/// shows it.
+fn field_text(event: &Fields, key: &str) -> Option<String> {
+    event.get(key).map(|value| match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    })
 }
 
 /// Whether the `lead-settled` `event`, logged during the `latest`th run, settles the end of the
@@ -316,13 +327,7 @@ impl Ledger {
                 _ => None,
             })
         {
-            // A name as [`named`] matches it: a string, or any other value as JSON shows it.
-            let text = |key: &str| {
-                event.get(key).map(|value| match value {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                })
-            };
+            let text = |key: &str| field_text(&event, key);
             let Some(peak) = event.get("peak_mb").and_then(Value::as_u64) else {
                 continue;
             };
@@ -347,6 +352,59 @@ impl Ledger {
             }
         }
         Ok(peaks)
+    }
+
+    /// Where each lead the ledger knows stands, by its repo and slug: open once started (a start
+    /// with `outcome=error` began nothing), closed at its end until started again. An end that
+    /// says `kept=workspace` was judged not to be closed at all, as for a PR still open, so its
+    /// lead stays open. An end
+    /// whose time can't be read leaves the lead unknown, so nothing is pruned for it early.
+    pub fn leads(&self) -> io::Result<HashMap<(String, String), Lead>> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+            Err(e) => return Err(e),
+        };
+        let mut leads = HashMap::new();
+        for event in text
+            .lines()
+            // Most lines are no lead's start or end: only those that may be are parsed.
+            .filter(|line| line.contains("\"lead-start\"") || line.contains("\"lead-end\""))
+            .filter_map(|line| match serde_json::from_str::<Value>(line) {
+                Ok(Value::Object(event)) => Some(event),
+                _ => None,
+            })
+        {
+            let text = |key: &str| field_text(&event, key);
+            let (Some(repo), Some(slug)) = (text("repo"), text("slug")) else {
+                continue;
+            };
+            match event.get("type").and_then(Value::as_str) {
+                Some("lead-start") if !named(&event, "outcome", "error") => {
+                    leads.insert((repo, slug), Lead::Open);
+                }
+                Some("lead-end") if named(&event, "kept", "workspace") => {
+                    leads.insert((repo, slug), Lead::Open);
+                }
+                Some("lead-end") => {
+                    let at = event
+                        .get("ts")
+                        .and_then(Value::as_str)
+                        .and_then(|ts| ts.parse::<jiff::Timestamp>().ok());
+                    match at {
+                        Some(at) => {
+                            let at_ms = at.as_millisecond();
+                            leads.insert((repo, slug), Lead::Closed { at_ms });
+                        }
+                        None => {
+                            leads.remove(&(repo, slug));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(leads)
     }
 
     /// The latest `review` event of `label` (in `repo`, when one is named) as it landed.
