@@ -92,6 +92,7 @@ const RECEIVED_TIMEOUT: Duration = Duration::from_secs(10);
 mod phones;
 mod proxy;
 mod reserve;
+mod strays;
 pub use reserve::reserve;
 
 pub struct Lab {

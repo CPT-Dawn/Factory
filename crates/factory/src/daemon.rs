@@ -248,6 +248,9 @@ pub fn run(json: bool) -> Result<(), Failure> {
             }
         }));
         lab.recover();
+        // Before the proxy ports are listened on again: a stray may hold one (#214).
+        lab.stop_stray_adb_servers().await;
+        lab.watch_adb_servers();
         lab.rebind_adb_proxies().await;
         notifier.resume();
         lab.keep();

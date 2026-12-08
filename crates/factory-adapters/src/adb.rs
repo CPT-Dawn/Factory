@@ -615,6 +615,41 @@ pub trait AdbServer: Send + Sync {
         let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port()));
         std::net::TcpStream::connect_timeout(&at, CONNECT_TIMEOUT)
     }
+
+    /// Asks it to stop, as `adb kill-server` does: `host:kill`, which it answers `OKAY` as it goes.
+    fn kill(&self) -> std::io::Result<()> {
+        use std::io::Write;
+        let mut server = self.connect()?;
+        server.set_read_timeout(Some(CONNECT_TIMEOUT))?;
+        server.set_write_timeout(Some(CONNECT_TIMEOUT))?;
+        server.write_all(b"0009host:kill")?;
+        let mut answer = [0u8; 4];
+        server.read_exact(&mut answer)?;
+        if &answer == b"OKAY" {
+            Ok(())
+        } else {
+            Err(std::io::Error::other(format!(
+                "it answered {}",
+                String::from_utf8_lossy(&answer)
+            )))
+        }
+    }
+
+    /// Whether anything listens on its port now.
+    fn listening(&self) -> bool {
+        let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, self.port()));
+        std::net::TcpStream::connect_timeout(&at, Duration::from_millis(200)).is_ok()
+    }
+}
+
+/// An adb server on a port of its own, such as a stray one beside the lab's (#214).
+#[derive(Debug, Clone, Copy)]
+pub struct AdbAt(pub u16);
+
+impl AdbServer for AdbAt {
+    fn port(&self) -> u16 {
+        self.0
+    }
 }
 
 /// How long a connection to the adb server may take to open.
@@ -681,5 +716,23 @@ mod tests {
         let mut got = [0u8; 16];
         taken.read_exact(&mut got).expect("read");
         assert_eq!(&got, b"000chost:version");
+    }
+
+    #[test]
+    fn killing_an_adb_server_asks_it_for_host_kill_and_takes_its_okay() {
+        let server = FakeAdbServer::new().expect("a fake adb server");
+        let at = AdbAt(server.port());
+        let answering = std::thread::spawn(move || {
+            let (mut taken, _) = server.listener.accept().expect("accept");
+            let mut got = [0u8; 13];
+            taken.read_exact(&mut got).expect("read");
+            taken.write_all(b"OKAY").expect("answer");
+            got
+        });
+
+        at.kill().expect("the kill is answered");
+
+        assert_eq!(&answering.join().expect("the server"), b"0009host:kill");
+        assert!(!at.listening(), "the fake's listener is gone with it");
     }
 }

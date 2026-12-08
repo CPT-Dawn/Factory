@@ -255,7 +255,11 @@ fn an_attended_lead_is_not_told_it_runs_unattended() {
     );
     assert!(text.contains("run devlab release"), "{text}");
     assert!(
-        text.ends_with(&format!("write your final report to {}.", report.display())),
+        text.contains(&format!("write your final report to {}.", report.display())),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("a file at the report path means finished."),
         "{text}"
     );
     let starts = events(&sandbox, "lead-start");
@@ -488,6 +492,21 @@ fn a_report_left_by_an_earlier_lead_is_cleared() {
 
     assert_eq!(out.code, 0, "{out:?}");
     assert!(!report.exists(), "the stale report is still there");
+}
+
+#[test]
+fn a_draft_left_by_an_earlier_lead_is_cleared() {
+    let sandbox = Sandbox::new();
+    let _herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    let draft = sandbox.path("state/factory/leads/repo/cart.draft.md");
+    fs::create_dir_all(draft.parent().expect("a report dir")).expect("create the report dir");
+    fs::write(&draft, "# Draft\n").expect("write a stale draft");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(!draft.exists(), "the stale draft is still there");
 }
 
 #[test]
