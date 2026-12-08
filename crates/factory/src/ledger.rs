@@ -90,6 +90,15 @@ fn lead_events(path: &std::path::Path, repo: &str, slug: &str) -> io::Result<Vec
         .collect())
 }
 
+/// The field `key` of `event` as [`named`] matches it: a string, or any other value as JSON
+/// shows it.
+fn field_text(event: &Fields, key: &str) -> Option<String> {
+    event.get(key).map(|value| match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    })
+}
+
 /// Whether the `lead-settled` `event`, logged during the `latest`th run, settles the end of the
 /// `run`th: the run it names, or the latest one for one that names none, as before it was named.
 fn settles(event: &Fields, latest: usize, run: usize) -> bool {
@@ -318,13 +327,7 @@ impl Ledger {
                 _ => None,
             })
         {
-            // A name as [`named`] matches it: a string, or any other value as JSON shows it.
-            let text = |key: &str| {
-                event.get(key).map(|value| match value {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                })
-            };
+            let text = |key: &str| field_text(&event, key);
             let Some(peak) = event.get("peak_mb").and_then(Value::as_u64) else {
                 continue;
             };
@@ -370,12 +373,7 @@ impl Ledger {
                 _ => None,
             })
         {
-            let text = |key: &str| {
-                event.get(key).map(|value| match value {
-                    Value::String(text) => text.clone(),
-                    other => other.to_string(),
-                })
-            };
+            let text = |key: &str| field_text(&event, key);
             let (Some(repo), Some(slug)) = (text("repo"), text("slug")) else {
                 continue;
             };
