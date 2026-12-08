@@ -753,22 +753,18 @@ impl Router {
         }
     }
 
-    /// Lifts the cooldown of each agy pool among `backends` when `agy`, the keeper's reading,
-    /// says its quota is back under `hold_at`.
+    /// Lifts the cooldown of each agy pool among `backends` once `agy`, the keeper's reading,
+    /// says its quota is back under `hold_at` (#279): a quota reset early ends the cooldown a
+    /// review recorded before the reading.
     pub fn see_agy(&self, backends: &[BackendSlots], agy: &status::Agy, hold_at: f64) {
-        if let Some(seen) = agy.back(clock::lab_now_ms(), hold_at) {
-            self.lift(backends, AGY, Timestamp::from_unix_millis(seen));
-        }
-    }
-
-    /// Lifts the cooldown of each of `backends` that runs on `cli` once a reading of that
-    /// harness's usage, taken at `back_at`, says its quota is back (#279): a quota reset early
-    /// ends the cooldown a review recorded before it.
-    pub fn lift(&self, backends: &[BackendSlots], cli: &str, back_at: Timestamp) {
+        let Some(seen) = agy.back(clock::lab_now_ms(), hold_at) else {
+            return;
+        };
+        let back_at = Timestamp::from_unix_millis(seen);
         let now = clock::now();
         let mut state = lock(&self.state);
         let mut lifted = false;
-        for backend in backends.iter().filter(|b| b.cli.as_deref() == Some(cli)) {
+        for backend in backends.iter().filter(|b| b.cli.as_deref() == Some(AGY)) {
             let Some(&known) = state.quotas.get(&backend.name) else {
                 continue;
             };

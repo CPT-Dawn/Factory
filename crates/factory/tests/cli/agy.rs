@@ -2130,17 +2130,17 @@ fn weekly_usage(weekly: f64, reset: Timestamp) -> String {
     .to_string()
 }
 
-#[test]
-fn a_cooled_agy_pool_is_granted_again_once_its_usage_says_the_quota_is_back() {
-    let sandbox = sandboxed();
-    let clock = sandbox.path("clock-skew");
-    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &clock);
-    agy_then_codex(&sandbox);
+/// A sandbox whose agy pool a first review cooled: agy's usage, read from `usage-answer`,
+/// had its weekly bucket 95% spent until a reset four days on, so codex reviewed. Its repo, the
+/// usage answer's path and that reset.
+fn cooled_by_its_weekly_bucket(
+    sandbox: &Sandbox,
+) -> (std::path::PathBuf, std::path::PathBuf, Timestamp) {
+    agy_then_codex(sandbox);
     let repo = sandbox.repo();
     let answer = sandbox.path("usage-answer");
-    let day = 86_400_000;
-    let reset = Timestamp::from_unix_millis((now_millis() / 1000) * 1000 + 4 * day);
-    fs::write(&answer, weekly_usage(0.05, reset)).expect("write the usage");
+    let reset = Timestamp::from_unix_millis((now_millis() / 1000) * 1000 + 4 * DAY_MS);
+    assert!(fs::write(&answer, weekly_usage(0.05, reset)).is_ok());
     sandbox.fake(
         "agy",
         &format!(
@@ -2150,15 +2150,25 @@ fn a_cooled_agy_pool_is_granted_again_once_its_usage_says_the_quota_is_back() {
         ),
     );
     sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
-
     let first = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
     assert_eq!(first.code, 0, "{first:?}");
     assert_eq!(shown(&first.stdout)["backend"], "codex", "{first:?}");
+    (repo, answer, reset)
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+#[test]
+fn a_cooled_agy_pool_is_granted_again_once_its_usage_says_the_quota_is_back() {
+    let sandbox = sandboxed();
+    let clock = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &clock);
+    let (repo, answer, reset) = cooled_by_its_weekly_bucket(&sandbox);
     // The keeper's own poll sees the weekly bucket 95% spent: the pool stays cooled.
     assert_eq!(agy_quota(&sandbox), "cooling");
 
     // The quota is reset early, and the keeper's reading is stale six minutes on.
-    let later_reset = Timestamp::from_unix_millis(reset.unix_millis() + 3 * day);
+    let later_reset = Timestamp::from_unix_millis(reset.unix_millis() + 3 * DAY_MS);
     fs::write(&answer, weekly_usage(1.0, later_reset)).expect("write the usage");
     fs::write(&clock, "360").expect("move the clock on");
 
@@ -2172,22 +2182,7 @@ fn a_cooled_agy_pool_is_granted_again_once_its_usage_says_the_quota_is_back() {
 #[test]
 fn factory_status_lifts_a_cooldown_once_the_keeper_reads_the_quota_back() {
     let sandbox = sandboxed();
-    agy_then_codex(&sandbox);
-    let repo = sandbox.repo();
-    let answer = sandbox.path("usage-answer");
-    let reset = Timestamp::from_unix_millis((now_millis() / 1000) * 1000 + 4 * 86_400_000);
-    fs::write(&answer, weekly_usage(0.05, reset)).expect("write the usage");
-    sandbox.fake(
-        "agy",
-        &format!(
-            "if [ \"$2\" = /usage ]; then cat '{}'; exit 0; fi\n{}",
-            answer.display(),
-            agy(&usage_left(), &agy_writes(CLEAN_REPORT))
-        ),
-    );
-    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
-    let first = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
-    assert_eq!(shown(&first.stdout)["backend"], "codex", "{first:?}");
+    let (_, answer, reset) = cooled_by_its_weekly_bucket(&sandbox);
 
     // Reset before the daemon's first poll of agy's usage: that poll is newer than the cooldown.
     fs::write(&answer, weekly_usage(1.0, reset)).expect("write the usage");
