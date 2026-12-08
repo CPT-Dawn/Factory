@@ -145,6 +145,36 @@ fn the_line_is_each_sections_chip_and_counts_leads_without_naming_them() {
 }
 
 #[test]
+fn a_finished_lead_whose_workspace_closes_is_no_longer_idle_or_listed() {
+    let (sandbox, _world) = lab();
+    let herdr = FakeHerdr::start(&sandbox);
+    monitor::lead(&sandbox, &herdr, 1, "cart", "idle");
+    monitor::lead(&sandbox, &herdr, 2, "pay", "working");
+    let report = sandbox.path("state/factory/leads/app/cart.md");
+    std::fs::create_dir_all(report.parent().unwrap()).unwrap();
+    std::fs::write(&report, "# Report\n").unwrap();
+    start(&sandbox);
+    let idle = |n: &'static str| {
+        move |f: &Value| {
+            row(f, "leads", "idle")["text"] == n && row(f, "leads", "running")["text"] == "1"
+        }
+    };
+    let (seen, last) = feed_until(&sandbox, idle("1"));
+    assert!(seen, "{last}");
+
+    herdr.close("w1:p1");
+
+    let (gone, last) = feed_until(&sandbox, idle("0"));
+    assert!(gone, "{last}");
+    let out = sandbox.factory(&["lead", "list"]);
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (0, "lead-pay working\n"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn the_json_feed_has_every_section_in_order_with_a_glyph_on_each_chip() {
     let sandbox = Sandbox::new();
     start(&sandbox);

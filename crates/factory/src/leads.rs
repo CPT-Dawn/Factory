@@ -1605,35 +1605,17 @@ impl<H: HerdrApi> Leads<H> {
         self.check().await?;
         match self.known(name).await {
             Ok(()) => self.settled(name, deadline, limit).await,
-            Err(failure) => {
-                let gone = {
-                    let inner = self.lock();
-                    inner.down.is_none() && !inner.leads.contains_key(name)
-                };
-                let Some(pane) = pane.filter(|_| gone) else {
-                    return Err(failure);
-                };
-                let state = LeadState::of(LeadFacts {
-                    agent: None,
-                    reported: report
-                        .as_ref()
-                        .is_some_and(|path| reported(Path::new(path))),
-                    waiting_on: None,
-                });
-                let exit = state.wait_exit().unwrap_or(Exit::NeedsAttention).code();
-                Ok(WaitLeadResult {
-                    lead: LeadReport {
-                        lead: name.to_owned(),
-                        state: state.kind().to_owned(),
-                        status: state.to_string(),
-                        pane,
-                        report,
-                        lines: Vec::new(),
-                    },
-                    exit,
-                })
-            }
+            Err(failure) => match pane.filter(|_| self.gone(name)) {
+                Some(pane) => Ok(left(name, pane, report)),
+                None => Err(failure),
+            },
         }
+    }
+
+    /// Whether herdr is reachable and the picture has no lead `name`.
+    fn gone(&self, name: &str) -> bool {
+        let inner = self.lock();
+        inner.down.is_none() && !inner.leads.contains_key(name)
     }
 
     /// Answers once the lead settles, or fails at `deadline`, `limit` after the wait began.
@@ -1645,15 +1627,26 @@ impl<H: HerdrApi> Leads<H> {
         limit: Duration,
     ) -> Result<WaitLeadResult, Failure> {
         let mut changes = self.changed.subscribe();
+        let mut seen: Option<LeadReport> = None;
         loop {
             changes.borrow_and_update();
-            let (report, state) = self.look(name)?;
+            let (report, state) = match self.look(name) {
+                Ok(look) => look,
+                // Its pane closed and the listing after dropped it before this look.
+                Err(failure) => {
+                    return match seen.filter(|_| self.gone(name)) {
+                        Some(last) => Ok(left(name, last.pane, last.report)),
+                        None => Err(failure),
+                    };
+                }
+            };
             if let Some(exit) = state.wait_exit() {
                 return Ok(WaitLeadResult {
                     lead: self.with_screen(report, &state).await,
                     exit: exit.code(),
                 });
             }
+            seen = Some(report);
             tokio::select! {
                 _ = changes.changed() => {}
                 () = tokio::time::sleep_until(deadline) => {
@@ -1863,7 +1856,7 @@ impl<H: HerdrApi> Leads<H> {
                     agent_status,
                     agent,
                 } => self.update(&pane_id, agent.map(|_| AgentStatus::parse(&agent_status))),
-                Event::PaneGone { pane_id } => self.update(&pane_id, None),
+                Event::PaneGone { pane_id } => self.pane_gone(&pane_id),
                 Event::AgentDetected { .. } => {
                     tokio::spawn(Arc::clone(&self).refresh());
                 }
@@ -1882,6 +1875,14 @@ impl<H: HerdrApi> Leads<H> {
             ));
         }
         self.bump();
+    }
+
+    /// Drops the lead in a pane herdr closed, so a finished one no longer counts as idle. Its
+    /// spawn's `lead-end` reads a lead missing from the picture as one whose agent is gone. The
+    /// chief of staff stays, without an agent.
+    fn pane_gone(&self, pane: &str) {
+        self.lock().leads.retain(|_, lead| lead.pane != pane);
+        self.update(pane, None);
     }
 
     fn update(&self, pane: &str, agent: Option<AgentStatus>) {
@@ -2209,6 +2210,30 @@ fn written_before(path: &Path, since: Instant) -> bool {
     Instant::now()
         .checked_sub(age)
         .is_some_and(|written| written < since)
+}
+
+/// The answer to a wait on the lead `name` that herdr no longer has, last seen in `pane`:
+/// finished with its report written and dead without.
+fn left(name: &str, pane: String, report: Option<String>) -> WaitLeadResult {
+    let state = LeadState::of(LeadFacts {
+        agent: None,
+        reported: report
+            .as_ref()
+            .is_some_and(|path| reported(Path::new(path))),
+        waiting_on: None,
+    });
+    let exit = state.wait_exit().unwrap_or(Exit::NeedsAttention).code();
+    WaitLeadResult {
+        lead: LeadReport {
+            lead: name.to_owned(),
+            state: state.kind().to_owned(),
+            status: state.to_string(),
+            pane,
+            report,
+            lines: Vec::new(),
+        },
+        exit,
+    }
 }
 
 fn state_of(inner: &Inner, lead: &Lead) -> LeadState {

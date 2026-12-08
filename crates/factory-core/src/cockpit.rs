@@ -531,8 +531,8 @@ fn systems(snapshot: &Snapshot) -> Part {
 }
 
 /// How many leads run, wait on the owner and sit idle. A lead waiting on CI, a review or
-/// another lead runs; one asking or blocked waits on the owner; a finished one is idle until it
-/// is closed; a dead one is no lead.
+/// another lead runs; one asking or blocked waits on the owner; a finished one is idle until
+/// its pane closes, when the daemon drops it; a dead one is no lead.
 fn leads(snapshot: &Snapshot) -> Part {
     if snapshot.leads.error.is_some() {
         return Part {
