@@ -1797,8 +1797,7 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Takes a listing into the picture. A lead whose pane the live subscription watches keeps
-    /// the status its events gave it; a lead the listing lacks leaves the picture, so a
-    /// finished lead whose workspace closed no longer counts as idle.
+    /// the status its events gave it; a lead the listing lacks is gone.
     fn take_in(&self, inner: &mut Inner, agents: Vec<Agent>, repos: &HashMap<String, String>) {
         let mut seen = BTreeSet::new();
         let mut chief_listed = false;
@@ -1830,15 +1829,21 @@ impl<H: HerdrApi> Leads<H> {
                 },
             );
         }
-        inner.leads.retain(|name, _| seen.contains(name));
+        let unlisted = inner
+            .leads
+            .iter_mut()
+            .filter(|(name, _)| !seen.contains(*name))
+            .map(|(_, lead)| lead);
         let chief = inner
             .chief
             .as_mut()
             .and_then(|chief| chief.lead.as_mut())
             .filter(|_| !chief_listed);
-        if let Some(lead) = chief.filter(|lead| lead.agent.is_some()) {
-            lead.agent = None;
-            lead.since = Instant::now();
+        for lead in unlisted.chain(chief) {
+            if lead.agent.is_some() {
+                lead.agent = None;
+                lead.since = Instant::now();
+            }
         }
     }
 
@@ -1851,11 +1856,7 @@ impl<H: HerdrApi> Leads<H> {
                     agent_status,
                     agent,
                 } => self.update(&pane_id, agent.map(|_| AgentStatus::parse(&agent_status))),
-                // The listing that follows drops a lead whose pane is gone.
-                Event::PaneGone { pane_id } => {
-                    self.update(&pane_id, None);
-                    tokio::spawn(Arc::clone(&self).refresh());
-                }
+                Event::PaneGone { pane_id } => self.pane_gone(&pane_id),
                 Event::AgentDetected { .. } => {
                     tokio::spawn(Arc::clone(&self).refresh());
                 }
@@ -1874,6 +1875,14 @@ impl<H: HerdrApi> Leads<H> {
             ));
         }
         self.bump();
+    }
+
+    /// Drops the lead in a pane herdr closed, so a finished one no longer counts as idle. Its
+    /// spawn's `lead-end` reads a lead missing from the picture as one whose agent is gone. The
+    /// chief of staff stays, without an agent.
+    fn pane_gone(&self, pane: &str) {
+        self.lock().leads.retain(|_, lead| lead.pane != pane);
+        self.update(pane, None);
     }
 
     fn update(&self, pane: &str, agent: Option<AgentStatus>) {
