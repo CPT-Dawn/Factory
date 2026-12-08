@@ -214,9 +214,44 @@ pub fn truthy(value: Option<&Value>) -> bool {
     }
 }
 
+/// JavaScript's white space and line terminators, which its `\\s` and `trim` know, as ranges:
+/// Unicode's Zs, the ASCII spaces and line breaks, U+2028, U+2029 and U+FEFF, but not U+0085,
+/// which Rust's `char::is_whitespace` and regex's `\\s` take. Defined here only (#262).
+const SPACE: [(char, char); 10] = [
+    ('\t', '\r'),
+    (' ', ' '),
+    ('\u{a0}', '\u{a0}'),
+    ('\u{1680}', '\u{1680}'),
+    ('\u{2000}', '\u{200a}'),
+    ('\u{2028}', '\u{2029}'),
+    ('\u{202f}', '\u{202f}'),
+    ('\u{205f}', '\u{205f}'),
+    ('\u{3000}', '\u{3000}'),
+    ('\u{feff}', '\u{feff}'),
+];
+
+/// Whether `c` is JavaScript white space.
+pub fn is_space(c: char) -> bool {
+    SPACE.iter().any(|(from, to)| (*from..=*to).contains(&c))
+}
+
+/// JavaScript's white space as the inside of a regex class, such as `[{space_class()}]`.
+pub fn space_class() -> String {
+    SPACE
+        .iter()
+        .map(|(from, to)| {
+            if from == to {
+                format!("\\x{{{:X}}}", u32::from(*from))
+            } else {
+                format!("\\x{{{:X}}}-\\x{{{:X}}}", u32::from(*from), u32::from(*to))
+            }
+        })
+        .collect()
+}
+
 /// `text.trim()`: JavaScript's white space and line terminators off both ends.
 pub fn trim(text: &str) -> &str {
-    text.trim_matches(|c: char| (c.is_whitespace() && c != '\u{85}') || c == '\u{feff}')
+    text.trim_matches(is_space)
 }
 
 /// `String(value)` of a JSON number, as JavaScript writes it for the integers logs hold.
@@ -244,4 +279,23 @@ pub fn show(value: &Value) -> String {
 /// A string field, or None for a missing or non-string one.
 pub fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn white_space_is_javascripts_and_its_regex_class_matches_the_same() {
+        let class = regex::Regex::new(&format!("^[{}]$", space_class())).expect("a class");
+        for c in [
+            '\t', '\n', '\u{b}', '\u{c}', '\r', ' ', '\u{a0}', '\u{2007}', '\u{2029}', '\u{feff}',
+        ] {
+            assert!(is_space(c) && class.is_match(&c.to_string()), "{c:?}");
+        }
+        for c in ['\u{85}', '\u{200b}', '\u{180e}', 'a', '\u{1f}'] {
+            assert!(!is_space(c) && !class.is_match(&c.to_string()), "{c:?}");
+        }
+        assert_eq!(trim("\u{feff} a b\u{3000}\u{85}"), "a b\u{3000}\u{85}");
+    }
 }

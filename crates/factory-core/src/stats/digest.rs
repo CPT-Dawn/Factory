@@ -202,24 +202,7 @@ fn clock_arg(s: Option<&str>, end: bool) -> Result<String, String> {
 
 // ---- JavaScript's strings ----------------------------------------------------------------
 
-/// JavaScript's white space, which `\s` and `trim` know.
-fn js_space(c: char) -> bool {
-    matches!(
-        c,
-        '\t' | '\n' | '\u{b}' | '\u{c}' | '\r' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
-            ..='\u{200a}'
-                | '\u{2028}'
-                | '\u{2029}'
-                | '\u{202f}'
-                | '\u{205f}'
-                | '\u{3000}'
-                | '\u{feff}'
-    )
-}
-
-fn trim(s: &str) -> &str {
-    s.trim_matches(js_space)
-}
+use super::js::{is_space as js_space, trim};
 
 /// `s.replace(/\s+/g, " ").trim()`.
 fn squeeze(s: &str) -> String {

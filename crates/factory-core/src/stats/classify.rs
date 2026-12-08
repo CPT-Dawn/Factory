@@ -46,11 +46,6 @@ pub struct Context {
     pub stopped: bool,
 }
 
-/// JavaScript's white space, which its `\\s` matches: Unicode's Zs, the ASCII spaces and line
-/// breaks, U+2028, U+2029 and U+FEFF, but not U+0085, which Rust's `\\s` matches.
-const JS_SPACE: &str =
-    r"\t\n\x0B\x0C\r \xA0\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
-
 /// A JavaScript regular expression, compiled to mean what it means in JavaScript without the
 /// `u` flag: `\\d`, `\\w` and `\\b` are ASCII only, `\\s` is JavaScript's white space, an
 /// escaped punctuation mark is that mark, and the `i` flag folds ASCII letters only (`ſ` is no
@@ -171,8 +166,8 @@ fn escape(chars: &[char], i: &mut usize, in_class: bool, caps: Groups) -> Escape
         'D' => set("[^0-9]"),
         'w' => set("[0-9A-Za-z_]"),
         'W' => set("[^0-9A-Za-z_]"),
-        's' => Escape::Set(format!("[{JS_SPACE}]")),
-        'S' => Escape::Set(format!("[^{JS_SPACE}]")),
+        's' => Escape::Set(format!("[{}]", js::space_class())),
+        'S' => Escape::Set(format!("[^{}]", js::space_class())),
         // In a class, \b is a backspace; out of one, an ASCII word boundary.
         'b' if in_class => Escape::Char('\u{8}'),
         'b' => Escape::Raw("(?-u:\\b)".into()),
