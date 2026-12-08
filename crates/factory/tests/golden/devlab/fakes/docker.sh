@@ -6,6 +6,23 @@ if [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.State.Running}}' ]; then
   echo "Error: No such object: $4" >&2
   exit 1
 fi
+# inspect -f '{{.Id}} {{.State.Pid}}' <ids>: each running container's main PID, from the
+# world/pids line `<name> <pid>`; one with no PID there is no such object.
+if [ "$1" = inspect ] && [ "$2" = -f ] && [ "$3" = '{{.Id}} {{.State.Pid}}' ]; then
+  shift 3
+  status=0
+  for c in "$@"; do
+    pid=$(awk -v c="$c" '$1 == c { print $2 }' "$w/pids")
+    if [ -n "$pid" ] && grep -qxF "$c" "$w/containers"; then
+      echo "$c $pid"
+    else
+      echo
+      echo "Error: No such object: $c" >&2
+      status=1
+    fi
+  done
+  exit $status
+fi
 # ps -aq --filter label=com.supabase.cli.project=<id>: the stack's containers, by name.
 if [ "$1" = ps ] && [ "$2" = -aq ] && [ "$3" = --filter ]; then
   id=${4#label=com.supabase.cli.project=}

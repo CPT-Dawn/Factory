@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::lab::{lab, owned, write_machine_config};
 use crate::support::Sandbox;
+use crate::support::proc::FakeProc;
 use crate::support::world::{World, poll_until};
 
 /// A worktree of the project `big`, a copy of the demo project under another name and stack
@@ -434,5 +435,85 @@ fn a_stack_is_measured_from_its_containers_and_its_project_then_needs_its_peak()
         out.stderr
             .contains("too little memory to start a stack (1535 MB free, need 1536)"),
         "{out:?}"
+    );
+}
+
+/// Runs the demo stack, whose db's cgroup is at `cgroup` under the cgroup root and nowhere
+/// else, and returns what the cockpit showed it hold and the peak its `stack-end` wrote: docker
+/// gives the db's main PID, and the kernel's process table says where its cgroup is, unless
+/// `listed` is false and the table has no such process.
+fn measured_through_its_main_pid(cgroup: &str, listed: bool) -> (Value, Value) {
+    let (sandbox, world) = lab();
+    let proc = FakeProc::new(&sandbox);
+    let sandbox = sandbox.env("FACTORY_PROC_DIR", proc.root());
+    write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);
+    let dir = sandbox.path("cgroup").join(cgroup);
+    fs::create_dir_all(&dir).expect("make the container's cgroup");
+    for (file, mb) in [("memory.peak", 1536), ("memory.current", 1024)] {
+        fs::write(dir.join(file), format!("{}\n", mb * 1024 * 1024)).expect("write its memory");
+    }
+    if listed {
+        proc.process(
+            4242,
+            b"4242 (postgres) S 1 4242 4242",
+            &format!("0::/{cgroup}\n"),
+        );
+    }
+    world.apply("pid supabase_db_demo 4242").unwrap();
+
+    let wt = world.worktree("demo-pid");
+    let up = acquire_stack(&sandbox, &wt);
+    assert_eq!(up.code, 0, "{up:?}");
+    // The sweep looks once the release is in, and the stack still runs.
+    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+    assert!(poll_until(
+        || status(&sandbox)["lab"]["stacks_checking"] == false
+    ));
+    let shown =
+        crate::cockpit::row(&crate::cockpit::feed(&sandbox), "lab", "stacks memory")["text"]
+            .clone();
+
+    fs::write(sandbox.path("world/containers"), "").expect("stop the stack");
+    let other = world.worktree("demo-pid-sweep");
+    assert_eq!(owned(&sandbox, &other, &["acquire", "--no-device"]).code, 0);
+    assert_eq!(owned(&sandbox, &other, &["release"]).code, 0);
+    let mut peak = Value::Null;
+    assert!(
+        poll_until(|| sandbox.ledger_lines().iter().any(|line| {
+            serde_json::from_str::<Value>(line).is_ok_and(|e| {
+                let end = e["type"] == "stack-end" && e["project"] == "demo";
+                if end {
+                    peak = e["peak_mb"].clone();
+                }
+                end
+            })
+        })),
+        "{:?}",
+        sandbox.ledger_lines()
+    );
+    (shown, peak)
+}
+
+#[test]
+fn a_stack_is_measured_where_its_containers_main_pid_says_under_the_system_or_user_manager() {
+    // The system daemon's systemd driver, and a rootless daemon's under the user manager.
+    for cgroup in [
+        "system.slice/docker-supabase_db_demo.scope",
+        "user.slice/user-1000.slice/user@1000.service/user.slice/docker-supabase_db_demo.scope",
+    ] {
+        assert_eq!(
+            measured_through_its_main_pid(cgroup, true),
+            (json!("1.0 GiB"), json!(1536)),
+            "{cgroup}"
+        );
+    }
+}
+
+#[test]
+fn a_stack_whose_main_pid_cannot_be_followed_is_read_where_the_system_daemon_puts_it() {
+    // Docker gives a PID the process table no longer has; cgroupfs put the db under `docker`.
+    assert_eq!(
+        measured_through_its_main_pid("docker/supabase_db_demo", false),
+        (json!("1.0 GiB"), json!(1536))
     );
 }

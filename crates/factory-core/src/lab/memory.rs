@@ -118,6 +118,16 @@ pub fn slice_path(slice: &str) -> String {
     parents.join("/")
 }
 
+/// A process's cgroup v2 directory, relative to the cgroup root, from its `/proc/<pid>/cgroup`:
+/// the path on the unified hierarchy's `0::` line. None without that line, or at the root.
+pub fn unified_cgroup(proc_cgroup: &str) -> Option<&str> {
+    proc_cgroup
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .map(|path| path.trim_start_matches('/'))
+        .filter(|path| !path.is_empty())
+}
+
 /// MB as GB with one decimal: `12.3`.
 pub fn gb(mb: i64) -> String {
     #[allow(clippy::cast_precision_loss)]

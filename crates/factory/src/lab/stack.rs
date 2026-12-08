@@ -5,7 +5,7 @@
 
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use factory_adapters::docker::{Containers, Docker, container_cgroups};
 use factory_adapters::supabase::{Stacks, SupabaseCli};
@@ -174,21 +174,41 @@ pub struct StackMemory {
 /// What the running containers of the stack `project_id` hold. None unless every container's
 /// cgroup can be read: docker lists none, or puts a cgroup where none is looked for, and a part
 /// of the stack would pass for all of it.
+///
+/// A container's cgroup is its main PID's, as the kernel's process table says, wherever its
+/// daemon put it: the system one, or a rootless one under the user manager. Where that can't
+/// be read, the system daemon's places are looked in.
 pub fn memory(project_id: &str) -> Option<StackMemory> {
     let root = factory_adapters::scope::cgroup_root();
     let ids = Docker.running_ids(project_id);
     if ids.is_empty() {
         return None;
     }
-    let read = |id: &str, file: &str| {
-        container_cgroups(id)
-            .iter()
-            .find_map(|dir| fs::read_to_string(root.join(dir).join(file)).ok())
+    let pids = Docker.main_pids(&ids);
+    let proc = crate::paths::proc_dir();
+    let dirs: Vec<Vec<PathBuf>> = ids
+        .iter()
+        .map(|id| {
+            let found = pids
+                .get(id)
+                .and_then(|pid| fs::read_to_string(proc.join(pid.to_string()).join("cgroup")).ok())
+                .and_then(|text| {
+                    factory_core::lab::memory::unified_cgroup(&text).map(|dir| root.join(dir))
+                });
+            found
+                .into_iter()
+                .chain(container_cgroups(id).iter().map(|dir| root.join(dir)))
+                .collect()
+        })
+        .collect();
+    let read = |dirs: &[PathBuf], file: &str| {
+        dirs.iter()
+            .find_map(|dir| fs::read_to_string(dir.join(file)).ok())
             .and_then(|text| factory_core::lead::peak_mb(&text))
     };
     let sum = |file: &str| {
-        ids.iter()
-            .map(|id| read(id, file))
+        dirs.iter()
+            .map(|dirs| read(dirs, file))
             .try_fold(0u64, |sum, mb| Some(sum.saturating_add(mb?)))
     };
     Some(StackMemory {
