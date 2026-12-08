@@ -32,6 +32,7 @@ mod codex;
 #[cfg(test)]
 mod commit_msg;
 mod devlab_golden;
+mod docket;
 mod durations;
 mod harness;
 mod help;

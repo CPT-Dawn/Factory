@@ -11,6 +11,7 @@ pub mod claude;
 pub mod close;
 pub mod cockpit;
 pub mod codex;
+pub mod docket;
 pub mod duration;
 pub mod event;
 pub mod exit;

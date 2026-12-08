@@ -211,6 +211,45 @@ impl FakeGitHub {
         self.put("pulls.json", &Value::Array(pulls));
     }
 
+    /// Sets what the Docket's search for open issues and PRs finds, on one page with
+    /// `after` naming the next, or on the page after `page` when that is set.
+    pub fn search_open(&self, page: Option<&str>, nodes: &[Value], after: Option<&str>) {
+        self.search_page("search-open", page, nodes, after);
+    }
+
+    /// Sets what the Docket's search for what changed since midnight finds, on one page.
+    pub fn search_today(&self, nodes: &[Value]) {
+        self.search_page("search-today", None, nodes, None);
+    }
+
+    fn search_page(&self, name: &str, page: Option<&str>, nodes: &[Value], after: Option<&str>) {
+        let name = page.map_or_else(
+            || format!("{name}.json"),
+            |page| format!("{name}-{page}.json"),
+        );
+        self.put(
+            &name,
+            &json!({"data": {"search": {
+                "pageInfo": {"hasNextPage": after.is_some(), "endCursor": after},
+                "nodes": nodes,
+            }}}),
+        );
+    }
+
+    /// Makes every search fail: `body` is shell run in its place, as [`FORBIDDEN`].
+    pub fn fail_search(&self, body: &str) {
+        fs::write(self.dir.join("fail-search.sh"), body).expect("write the failure script");
+    }
+
+    /// Every search the Docket asked for, in order, by its query.
+    pub fn searches(&self) -> Vec<String> {
+        fs::read_to_string(self.dir.join("searches"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
     /// Makes every read of the runners, workflow runs, jobs and open pull requests fail: `body`
     /// is shell run in their place, as [`FORBIDDEN`], [`RATE_LIMITED`] or [`TIMED_OUT`].
     pub fn fail_actions(&self, body: &str) {
@@ -495,6 +534,21 @@ repo)
     echo 'https://github.com/CPT-Dawn/shop' ;;
 api)
     shift
+    if [ "$1" = graphql ]; then
+        # The Docket's search: q= names it, after= the page after the first.
+        q=''; after=''
+        for a in "$@"; do
+            case "$a" in q=*) q="${{a#q=}}" ;; after=*) after="${{a#after=}}" ;; esac
+        done
+        echo "$q" >> "$G/searches"
+        if [ -f "$G/fail-search.sh" ]; then . "$G/fail-search.sh"; exit $?; fi
+        case "$q" in *is:open*) file="$G/search-open" ;; *) file="$G/search-today" ;; esac
+        if [ -n "$after" ]; then file="$file-$after"; fi
+        if [ -f "$file.json" ]; then cat "$file.json"; else
+            echo '{{"data":{{"search":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[]}}}}}}'
+        fi
+        exit 0
+    fi
     etag_in=''; path=''; escapes=''
     while [ $# -gt 0 ]; do
         case "$1" in

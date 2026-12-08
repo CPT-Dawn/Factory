@@ -112,6 +112,7 @@ fn snapshot(ci: Ci) -> Snapshot {
         ci,
         vps_runners: Vec::new(),
         lab: Default::default(),
+        docket: Default::default(),
     }
 }
 

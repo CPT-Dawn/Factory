@@ -287,7 +287,8 @@ fn the_host_leaves_the_feed_and_status_json_keeps_its_memory_and_cpu_load() {
 }
 
 #[test]
-fn the_docket_is_sent_valid_but_empty_with_no_chip() {
+fn a_docket_not_yet_searched_is_valid_with_an_error_no_counts_and_no_chip() {
+    // The sandbox's daemon searches nothing for the Docket (tests/cli/docket.rs turns it on).
     let sandbox = Sandbox::new();
     start(&sandbox);
 
@@ -295,14 +296,7 @@ fn the_docket_is_sent_valid_but_empty_with_no_chip() {
 
     assert_eq!(
         section(&document, "docket"),
-        &serde_json::json!({
-            "id": "docket",
-            "title": "Docket",
-            "yours": {"triage": 0, "build": 0, "review": 0, "opened_today": 0, "closed_today": 0},
-            "agents": {"waiting": 0, "in_progress": 0, "opened_today": 0, "closed_today": 0},
-            "parked": 0,
-            "repos": []
-        }),
+        &serde_json::json!({"id": "docket", "title": "Docket", "error": "read failed"}),
         "{document}"
     );
     assert!(chip(&document, "docket").is_null(), "{document}");

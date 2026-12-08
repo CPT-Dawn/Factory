@@ -1,7 +1,8 @@
 //! The cockpit feed from a snapshot: the forms a figure takes, and the counts no fake reaches
 //! cheaply. The binary's tests check whole feeds against the pinned schema.
 
-use factory_core::cockpit::{self, Docket, Feed, Row, Snapshot, Tone, age};
+use factory_core::cockpit::{self, Docket, DocketRepo, Feed, Row, Snapshot, Tone, age};
+use factory_core::docket::Reading;
 use factory_core::fleet::{Ci, Main, PullState, RepoCi};
 use factory_core::status::{Lead, Leads};
 
@@ -35,6 +36,7 @@ fn snapshot() -> Snapshot {
         ci: Default::default(),
         vps_runners: Vec::new(),
         lab: Default::default(),
+        docket: Default::default(),
     }
 }
 
@@ -142,16 +144,76 @@ fn the_host_is_no_section_and_has_no_chip() {
 }
 
 #[test]
-fn the_docket_is_sent_empty_with_no_rows_and_no_chip_until_it_is_measured() {
+fn a_docket_not_yet_read_is_a_read_failed_with_no_counts_and_no_chip() {
     let feed = cockpit::feed(&snapshot());
 
     let docket = section(&feed, "docket");
     assert_eq!(docket.title, "Docket");
     assert_eq!(
-        (&docket.error, &docket.rows, &docket.docket),
-        (&None, &None, &Some(Docket::default()))
+        (docket.error.as_deref(), &docket.rows, &docket.docket),
+        (Some("read failed"), &None, &None)
     );
     assert!(feed.glance.iter().all(|chip| chip.id != "docket"));
+}
+
+fn counts() -> Docket {
+    Docket {
+        parked: 3,
+        repos: vec![DocketRepo {
+            repo: "CPT-Dawn/shop".to_owned(),
+            yours: 2,
+            agents: 1,
+        }],
+        ..Docket::default()
+    }
+}
+
+#[test]
+fn a_docket_read_whole_carries_its_counts_and_no_chip() {
+    let mut snapshot = snapshot();
+    snapshot.docket = Reading {
+        docket: Some(counts()),
+        seen: Some(1_799_999_000_000),
+        error: None,
+    };
+
+    let feed = cockpit::feed(&snapshot);
+
+    let docket = section(&feed, "docket");
+    assert_eq!(
+        (&docket.error, &docket.stale_since, &docket.docket),
+        (&None, &None, &Some(counts()))
+    );
+    assert!(feed.glance.iter().all(|chip| chip.id != "docket"));
+}
+
+#[test]
+fn an_unreadable_github_keeps_the_last_counts_stale_since_the_last_good_read() {
+    let mut snapshot = snapshot();
+    snapshot.docket = Reading {
+        docket: Some(counts()),
+        seen: Some(1_799_999_000_000),
+        error: Some("gh: HTTP 502".to_owned()),
+    };
+
+    let feed = cockpit::feed(&snapshot);
+
+    let docket = section(&feed, "docket");
+    assert_eq!(docket.error.as_deref(), Some("github unreachable"));
+    assert_eq!(
+        docket.stale_since.as_deref(),
+        Some("2027-01-15T07:43:20.000Z")
+    );
+    assert_eq!(docket.docket, Some(counts()));
+
+    snapshot.docket.docket = None;
+    snapshot.docket.seen = None;
+    let feed = cockpit::feed(&snapshot);
+    let docket = section(&feed, "docket");
+    assert_eq!(
+        (docket.error.as_deref(), &docket.stale_since, &docket.docket),
+        (Some("github unreachable"), &None, &None)
+    );
 }
 
 /// A watched repo as the watcher last read it: answered, failing with `error`, and with `main`.

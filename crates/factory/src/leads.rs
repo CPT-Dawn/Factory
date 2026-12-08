@@ -318,6 +318,17 @@ struct Lead {
     busy_at: Option<Instant>,
 }
 
+/// A lead that holds work (#265): where it works, its branch and its spec.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Holder {
+    pub slug: String,
+    /// The checkout of its repo, or its agent's working directory.
+    pub dir: Option<PathBuf>,
+    pub branch: Option<String>,
+    /// Its spec as its `lead-start` named it.
+    pub spec: Option<String>,
+}
+
 /// A lead as the context steward sees it.
 #[derive(Clone, Debug)]
 pub struct Seen {
@@ -537,6 +548,65 @@ impl<H: HerdrApi> Leads<H> {
     }
 
     /// Every lead seen since the daemon started, or none while the link to herdr is down.
+    /// The leads that hold work, as the Docket counts it (#265): each one this daemon or the last
+    /// started that runs or waits on the owner, with where it works and its spec as its
+    /// `lead-start` named it. A finished or dead lead holds nothing.
+    pub fn holders(&self) -> Vec<Holder> {
+        let found: Vec<(String, String, Option<Checkout>, Option<String>)> = {
+            let inner = self.lock();
+            let unfinished = inner
+                .unfinished
+                .iter()
+                .map(|(name, lead)| (name, &lead.repo, &lead.checkout));
+            let unread = inner
+                .unread
+                .iter()
+                .map(|(name, lead)| (name, &lead.repo, &lead.checkout));
+            unfinished
+                .chain(unread)
+                .filter_map(|(name, repo, checkout)| {
+                    let lead = inner.leads.get(name)?;
+                    let kind = state_of(&inner, lead).kind();
+                    matches!(kind, "working" | "waiting" | "asking" | "blocked").then(|| {
+                        (
+                            name.clone(),
+                            repo.clone(),
+                            checkout.clone(),
+                            lead.cwd.clone(),
+                        )
+                    })
+                })
+                .collect()
+        };
+        // The ledger is read unlocked, as a spawn's claim reads it.
+        found
+            .into_iter()
+            .map(|(name, repo, checkout, cwd)| {
+                let slug = lead::slug(&name).to_owned();
+                let start = self.ledger.last_start(&repo, &slug).ok().flatten();
+                let field = |key: &str| {
+                    start
+                        .as_ref()
+                        .and_then(|start| start.get(key))
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|value| !value.is_empty())
+                        .map(str::to_owned)
+                };
+                Holder {
+                    dir: checkout
+                        .as_ref()
+                        .map(|checkout| checkout.repo.clone())
+                        .or_else(|| cwd.map(PathBuf::from)),
+                    branch: checkout
+                        .map(|checkout| checkout.branch)
+                        .or_else(|| field("branch")),
+                    spec: field("spec"),
+                    slug,
+                }
+            })
+            .collect()
+    }
+
     pub fn seen(&self) -> Option<Vec<Seen>> {
         let inner = self.lock();
         if inner.down.is_some() {

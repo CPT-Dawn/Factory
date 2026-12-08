@@ -55,8 +55,12 @@ _Avoid_: kvm floor, reserve
 ### Display
 
 **Cockpit feed**:
-The one document the factory gives the CockPit, the owner's at-a-glance display: what is up or down, how loaded the machine is, the harnesses' quotas and the work in counts. It names no holder, slot owner or waiter.
+The one document the factory gives the CockPit, the owner's at-a-glance display: what is up or down, the harnesses' quotas, the work in counts, the repos whose CI is not green, and the Docket. It names no holder, slot owner or waiter. The machine's load is the CockPit's own to show, and stays on the agent surface.
 _Avoid_: bar feed, status feed
+
+**Docket**:
+The owner's open issues and PRs across all their GitHub repos except archived ones and forks, in counts only: Yours (to triage, to build, to review), Agents' (waiting, in progress), Parked, and what opened and closed today. A lead holds its spec issue, its tickets and the PRs from its branches: a held ready-for-agent issue is in progress, and a held PR is no one's to review yet. The factory searches GitHub for it every 5 minutes.
+_Avoid_: backlog, inbox
 
 **Agent surface**:
 What the factory tells agents and its own tuning: every lead, wait, holder, slot and measured need, in full detail.
