@@ -545,10 +545,10 @@ fn a_version_5_store_migrates_in_place_keeping_its_reading() {
 #[test]
 fn a_store_from_a_newer_factory_is_refused() {
     let sandbox = utc();
-    // As a newer build, at schema 7, left it.
+    // As a newer build, at schema 8, left it.
     seed::write(
         &sandbox.path("state/factory/factory.db"),
-        "PRAGMA user_version = 7;",
+        "PRAGMA user_version = 8;",
     );
 
     let out = quota(&sandbox);

@@ -33,7 +33,7 @@ use crate::protocol::{
     QuotaParams,
 };
 use crate::quotas::QuotaKeeper;
-use crate::store::{QueuedRow, ReviewSlot, Store};
+use crate::store::{Cooled, QueuedRow, ReviewSlot, Store};
 
 /// The longest a review waits on a Codex hold before it looks at the plan again: a reading is
 /// stale after 5 minutes, and a hold can last until a week's window resets.
@@ -87,8 +87,9 @@ pub struct Router {
 #[derive(Default)]
 struct State {
     quotas: HashMap<String, Quota>,
-    /// Each cooldown this daemon recorded, and whether a usage reading taken after it may lift
-    /// it (#279). One recorded by an earlier daemon has none.
+    /// How each cooldown was recorded, and so whether a usage reading taken after it may lift
+    /// it (#279), as the database keeps it across a restart (#284). One kept before then has
+    /// none.
     cooled: HashMap<String, Cooled>,
     /// Why a backend's quota is unknown, as the review that could not read it said. Kept in
     /// memory only: the next review that tries the backend says again.
@@ -98,15 +99,6 @@ struct State {
     /// The reviews waiting for a slot, by their place in the database, oldest first (#189):
     /// those an earlier daemon kept too, until they ask for their place again or exit.
     queue: Vec<Waiting>,
-}
-
-/// A cooldown as this daemon recorded it.
-#[derive(Clone, Copy)]
-enum Cooled {
-    /// At this time, by a limit the harness's usage shows: a later reading with room lifts it.
-    Shown(Timestamp),
-    /// By a limit its usage does not show: it holds until its reset.
-    Unshown,
 }
 
 /// A review waiting for a slot at place `id` in the database, and its process, when the daemon
@@ -181,7 +173,14 @@ impl Router {
                 "cannot read the reviewer quotas and slots: {e}; move the database aside and restart"
             ))
         };
-        let quotas = store.quotas().map_err(unreadable)?;
+        let mut quotas = HashMap::new();
+        let mut cooled = HashMap::new();
+        for (backend, quota, how) in store.quotas().map_err(unreadable)? {
+            if let Some(how) = how {
+                cooled.insert(backend.clone(), how);
+            }
+            quotas.insert(backend, quota);
+        }
         let mut slots = HashMap::new();
         let mut running = Vec::new();
         for ReviewSlot {
@@ -233,8 +232,8 @@ impl Router {
         let router = Arc::new(Router {
             store: Mutex::new(store),
             state: Mutex::new(State {
-                quotas: quotas.into_iter().collect(),
-                cooled: HashMap::new(),
+                quotas,
+                cooled,
                 unknown: HashMap::new(),
                 slots,
                 queue,
@@ -716,7 +715,20 @@ impl Router {
             .unwrap_or(Quota::Unknown);
         let now = clock::now();
         let quota = known.learn((&params.quota).into(), now);
-        if let Err(e) = lock(&self.store).set_quota(&params.backend, quota) {
+        let cooled = match (quota, &params.quota) {
+            (Quota::CoolingDown { .. }, QuotaParam::Cooling { shown_in_usage, .. })
+                if quota != known =>
+            {
+                Some(if *shown_in_usage {
+                    Cooled::Shown(now)
+                } else {
+                    Cooled::Unshown
+                })
+            }
+            (Quota::CoolingDown { .. }, _) => state.cooled.get(&params.backend).copied(),
+            _ => None,
+        };
+        if let Err(e) = lock(&self.store).set_quota(&params.backend, quota, cooled) {
             return refuse(
                 Exit::Precondition,
                 format!(
@@ -726,22 +738,10 @@ impl Router {
             );
         }
         state.quotas.insert(params.backend.clone(), quota);
-        match (quota, &params.quota) {
-            (Quota::CoolingDown { .. }, QuotaParam::Cooling { shown_in_usage, .. })
-                if quota != known =>
-            {
-                let cooled = if *shown_in_usage {
-                    Cooled::Shown(now)
-                } else {
-                    Cooled::Unshown
-                };
-                state.cooled.insert(params.backend.clone(), cooled);
-            }
-            (Quota::CoolingDown { .. }, _) => {}
-            _ => {
-                state.cooled.remove(&params.backend);
-            }
-        }
+        match cooled {
+            Some(cooled) => state.cooled.insert(params.backend.clone(), cooled),
+            None => state.cooled.remove(&params.backend),
+        };
         match (&params.quota, quota) {
             (QuotaParam::Unknown { reason }, Quota::Unknown) => {
                 state.unknown.insert(params.backend.clone(), reason.clone());
@@ -800,7 +800,7 @@ impl Router {
             if quota == known.at(now) {
                 continue;
             }
-            if let Err(e) = lock(&self.store).set_quota(&backend.name, quota) {
+            if let Err(e) = lock(&self.store).set_quota(&backend.name, quota, None) {
                 eprintln!(
                     "factory: cannot lift {}'s cooldown in the database: {e}; check the disk and FACTORY_STATE",
                     backend.name
@@ -831,7 +831,7 @@ impl Router {
             .cloned()
             .collect();
         for name in gone {
-            if let Err(e) = lock(&self.store).set_quota(&name, Quota::Unknown) {
+            if let Err(e) = lock(&self.store).set_quota(&name, Quota::Unknown, None) {
                 eprintln!(
                     "factory: cannot forget {name}'s quota in the database: {e}; check the disk and FACTORY_STATE"
                 );

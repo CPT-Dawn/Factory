@@ -2194,3 +2194,69 @@ fn factory_status_lifts_a_cooldown_once_the_keeper_reads_the_quota_back() {
         "status agrees with the usage within one poll"
     );
 }
+
+#[test]
+fn an_agy_run_time_cooldown_outlives_a_daemon_restart_and_a_reading_with_room() {
+    run_time_cooldown_outlives_a_restart(&sandboxed());
+}
+
+#[test]
+fn a_store_from_before_cooldowns_were_kept_keeps_them_once_migrated() {
+    let sandbox = sandboxed();
+    // The quota table a schema-6 build made, holding codex's quota.
+    let path = sandbox.path("state/factory/factory.db");
+    seed::write(
+        &path,
+        "CREATE TABLE quota (
+             backend TEXT PRIMARY KEY,
+             state TEXT NOT NULL CHECK (state IN ('available', 'cooling')),
+             until_ms INTEGER
+         );
+         INSERT INTO quota (backend, state) VALUES ('codex', 'available');
+         PRAGMA user_version = 6;",
+    );
+    run_time_cooldown_outlives_a_restart(&sandbox);
+}
+
+/// An agy run-time quota error cools `sandbox`'s agy pool; the daemon restarts, and a usage
+/// reading with room leaves the pool cooled until its reset (#284).
+fn run_time_cooldown_outlives_a_restart(sandbox: &Sandbox) {
+    agy_then_codex(sandbox);
+    let repo = sandbox.repo();
+    // agy's usage shows room the whole time: the run-time limit is one it does not show.
+    let room = weekly_usage(1.0, Timestamp::from_unix_millis(now_millis() + 4 * DAY_MS));
+    let failed = agy_fails(
+        "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h13m5s.",
+        "error",
+    );
+    sandbox.fake("agy", &agy(&room, &failed));
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    assert_eq!(
+        shown(&first.stdout)["cooled"][0]["backend"],
+        "agy",
+        "{first:?}"
+    );
+
+    crate::support::stop_daemon(sandbox);
+    fs::remove_file(sandbox.path("state/factory/agy-usage.json")).ok();
+    let asked = usage_queries(sandbox);
+
+    // The restarted daemon's first look reads the usage, with room, and still shows it cooled.
+    assert_eq!(agy_quota(sandbox), "cooling");
+    assert!(
+        usage_queries(sandbox) > asked,
+        "the new daemon read agy's usage: {:?}",
+        agy_calls(sandbox)
+    );
+    assert_eq!(agy_quota(sandbox), "cooling");
+    let later = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t2"]);
+    assert_eq!(later.code, 0, "{later:?}");
+    assert_eq!(shown(&later.stdout)["backend"], "codex", "{later:?}");
+    assert_eq!(
+        reviews_run(sandbox).len(),
+        1,
+        "agy is cooling down until its reset"
+    );
+}
