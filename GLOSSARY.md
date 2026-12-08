@@ -59,7 +59,7 @@ The one document the factory gives the CockPit, the owner's at-a-glance display:
 _Avoid_: bar feed, status feed
 
 **Docket**:
-The owner's open issues and PRs across all their GitHub repos except archived ones and forks, in counts only: Yours (to triage, to build, to review), Agents' (waiting, in progress), Parked, and what opened and closed today. A lead holds its spec issue, its tickets and the PRs from its branches: a held ready-for-agent issue is in progress, and a held PR is no one's to review yet. The factory searches GitHub for it every 5 minutes.
+The owner's open issues and PRs across all their GitHub repos except archived ones and forks, in counts only: Yours (to triage, to build, to review), Agents' (waiting, in progress), Parked, and what opened and closed today. A lead holds its spec issue, its tickets and the PRs from its branches: a held ready-for-agent issue is in progress, and a held PR is no one's to review yet. The factory reads it from GitHub every 5 minutes.
 _Avoid_: backlog, inbox
 
 **Agent surface**:

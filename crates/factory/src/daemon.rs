@@ -215,12 +215,15 @@ pub fn run(json: bool) -> Result<(), Failure> {
             Arc::clone(&ledger),
             lab.needs(),
         ));
-        let docket = Arc::new(DocketKeeper::new(factory_adapters::search::GhSearch));
+        let docket = Arc::new(DocketKeeper::new(GhActions::default()));
         if crate::paths::docket_searches() {
             let holding = Arc::clone(&leads);
-            tokio::spawn(Arc::clone(&docket).run(Arc::new(move || {
-                crate::docket::holds(holding.holders(), &factory_adapters::git::Git)
-            })));
+            tokio::spawn(Arc::clone(&docket).run(
+                Arc::new(move || {
+                    crate::docket::holds(holding.holders(), &factory_adapters::git::Git)
+                }),
+                leads.changes(),
+            ));
         }
         let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(

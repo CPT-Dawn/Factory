@@ -90,6 +90,8 @@ impl FakeGitHub {
         github.workflow_runs("in_progress", &[]);
         github.latest_runs(&[]);
         github.pulls(&[]);
+        github.owned_repos(&[]);
+        github.put("no-list.json", &json!([]));
         github.put("no-jobs.json", &json!({"total_count": 0, "jobs": []}));
         github.put(
             "no-runs.json",
@@ -211,42 +213,57 @@ impl FakeGitHub {
         self.put("pulls.json", &Value::Array(pulls));
     }
 
-    /// Sets what the Docket's search for open issues and PRs finds, on one page with
-    /// `after` naming the next, or on the page after `page` when that is set.
-    pub fn search_open(&self, page: Option<&str>, nodes: &[Value], after: Option<&str>) {
-        self.search_page("search-open", page, nodes, after);
+    /// Sets the repos the owner has, each `(name, archived, fork)`, each with something open.
+    pub fn owned_repos(&self, repos: &[(&str, bool, bool)]) {
+        let repos: Vec<Value> = repos
+            .iter()
+            .map(|(name, archived, fork)| {
+                json!({
+                    "full_name": format!("CPT-Dawn/{name}"),
+                    "archived": archived,
+                    "fork": fork,
+                    "open_issues_count": 1,
+                })
+            })
+            .collect();
+        self.put("repos.json", &Value::Array(repos));
     }
 
-    /// Sets what the Docket's search for what changed since midnight finds, on one page.
-    pub fn search_today(&self, nodes: &[Value]) {
-        self.search_page("search-today", None, nodes, None);
-    }
-
-    fn search_page(&self, name: &str, page: Option<&str>, nodes: &[Value], after: Option<&str>) {
-        let name = page.map_or_else(
-            || format!("{name}.json"),
-            |page| format!("{name}-{page}.json"),
+    /// Sets the open issues and PRs of the owner's repo `name`, as GitHub's issues listing gives
+    /// them: its first page, or page `page`.
+    pub fn issues_open(&self, name: &str, page: Option<u32>, items: &[Value]) {
+        let file = page.map_or_else(
+            || format!("issues-open-{name}.json"),
+            |page| format!("issues-open-{name}-{page}.json"),
         );
+        self.put(&file, &Value::Array(items.to_vec()));
+    }
+
+    /// Sets the issues and PRs of the owner's repo `name` changed since midnight.
+    pub fn issues_today(&self, name: &str, items: &[Value]) {
         self.put(
-            &name,
-            &json!({"data": {"search": {
-                "pageInfo": {"hasNextPage": after.is_some(), "endCursor": after},
-                "nodes": nodes,
-            }}}),
+            &format!("issues-today-{name}.json"),
+            &Value::Array(items.to_vec()),
         );
     }
 
-    /// Makes every search fail: `body` is shell run in its place, as [`FORBIDDEN`].
-    pub fn fail_search(&self, body: &str) {
-        fs::write(self.dir.join("fail-search.sh"), body).expect("write the failure script");
+    /// Makes every read the Docket makes fail: `body` is shell run in its place, as
+    /// [`FORBIDDEN`].
+    pub fn fail_docket(&self, body: &str) {
+        fs::write(self.dir.join("fail-docket.sh"), body).expect("write the failure script");
     }
 
-    /// Every search the Docket asked for, in order, by its query.
-    pub fn searches(&self) -> Vec<String> {
-        fs::read_to_string(self.dir.join("searches"))
-            .unwrap_or_default()
-            .lines()
-            .map(str::to_owned)
+    /// Every `gh api` call the Docket made: of the owner's repos, or a repo's issues.
+    pub fn docket_reads(&self, sandbox: &Sandbox) -> Vec<Vec<String>> {
+        sandbox
+            .calls("gh")
+            .into_iter()
+            .filter(|call| {
+                call.iter().any(|arg| {
+                    arg.starts_with("users/CPT-Dawn/repos?")
+                        || (arg.starts_with("repos/") && arg.contains("/issues?"))
+                })
+            })
             .collect()
     }
 
@@ -534,21 +551,6 @@ repo)
     echo 'https://github.com/CPT-Dawn/shop' ;;
 api)
     shift
-    if [ "$1" = graphql ]; then
-        # The Docket's search: q= names it, after= the page after the first.
-        q=''; after=''
-        for a in "$@"; do
-            case "$a" in q=*) q="${{a#q=}}" ;; after=*) after="${{a#after=}}" ;; esac
-        done
-        echo "$q" >> "$G/searches"
-        if [ -f "$G/fail-search.sh" ]; then . "$G/fail-search.sh"; exit $?; fi
-        case "$q" in *is:open*) file="$G/search-open" ;; *) file="$G/search-today" ;; esac
-        if [ -n "$after" ]; then file="$file-$after"; fi
-        if [ -f "$file.json" ]; then cat "$file.json"; else
-            echo '{{"data":{{"search":{{"pageInfo":{{"hasNextPage":false,"endCursor":null}},"nodes":[]}}}}}}'
-        fi
-        exit 0
-    fi
     etag_in=''; path=''; escapes=''
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -564,6 +566,8 @@ api)
     repos/CPT-Dawn/*/actions/runs\?head_sha=*) ;;
     repos/CPT-Dawn/*/actions/*|repos/CPT-Dawn/*/pulls\?*)
         if [ -f "$G/fail.sh" ]; then . "$G/fail.sh"; exit $?; fi ;;
+    users/CPT-Dawn/repos\?*|repos/CPT-Dawn/*/issues\?*)
+        if [ -f "$G/fail-docket.sh" ]; then . "$G/fail-docket.sh"; exit $?; fi ;;
     esac
     case "$path" in
     repos/CPT-Dawn/*/pulls/12) file="$G/pull.json" ;;
@@ -613,6 +617,17 @@ api)
         fi
         if [ -f "$G/logs/$id" ]; then cat "$G/logs/$id"; exit 0; fi
         echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+    users/CPT-Dawn/repos\?*'&page='*)
+        file="$G/repos-${{path##*&page=}}.json"; [ -f "$file" ] || file="$G/no-list.json" ;;
+    users/CPT-Dawn/repos\?*) file="$G/repos.json" ;;
+    repos/CPT-Dawn/*/issues\?*)
+        r="${{path#repos/CPT-Dawn/}}"; r="${{r%%/*}}"
+        case "$path" in *state=open*) kind=open ;; *) kind=today ;; esac
+        case "$path" in
+        *'&page='*) file="$G/issues-$kind-$r-${{path##*&page=}}.json" ;;
+        *) file="$G/issues-$kind-$r.json" ;;
+        esac
+        [ -f "$file" ] || file="$G/no-list.json" ;;
     *) echo "fake gh: no route for $path" >&2; exit 1 ;;
     esac
     etag="\"$(cksum < "$file" | cut -d' ' -f1)\""

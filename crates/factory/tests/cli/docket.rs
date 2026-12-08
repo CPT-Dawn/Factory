@@ -1,6 +1,7 @@
-//! The Docket (#265) at the binary seam: the daemon searches the fake GitHub for the owner's
-//! issues and PRs, and `factory cockpit --json` shows their counts, checked against the pinned
-//! v3 schema. Searches land every 5 minutes on the lab's clock, and a cockpit run never searches.
+//! The Docket (#265) at the binary seam: the daemon reads the owner's repos and their issues on
+//! the fake GitHub, and `factory cockpit --json` shows their counts, checked against the pinned
+//! v3 schema. Reads land every 5 minutes on the lab's clock, each conditional, and a cockpit run
+//! never reads GitHub.
 
 use serde_json::{Value, json};
 
@@ -10,7 +11,7 @@ use crate::support::github::{FORBIDDEN, FakeGitHub};
 use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 
-/// A sandbox whose daemon searches for the Docket, on a clock a test moves with [`move_clock`].
+/// A sandbox whose daemon reads for the Docket, on a clock a test moves with [`move_clock`].
 fn sandbox() -> Sandbox {
     let sandbox = Sandbox::new();
     let skew = sandbox.path("clock-skew");
@@ -35,26 +36,26 @@ fn now() -> String {
     factory_core::timestamp::Timestamp::from_unix_millis(millis).to_string()
 }
 
-/// Three days ago: before today's midnight in any zone.
+/// Long before today's midnight in any zone.
 const LONG_AGO: &str = "2020-01-01T00:00:00Z";
 
-/// An issue as GitHub's search answers it, with a title and an author the Docket must drop.
-fn issue(repo: &str, number: u64, labels: &[&str]) -> Value {
+/// An issue as GitHub's issues listing gives it, with a title and an author the Docket must drop.
+fn issue(number: u64, labels: &[&str]) -> Value {
     json!({
         "number": number,
         "title": "Secret plans for the shop",
-        "author": {"login": "somebody-else"},
-        "createdAt": LONG_AGO,
-        "closedAt": null,
-        "labels": {"nodes": labels.iter().map(|name| json!({"name": name})).collect::<Vec<_>>()},
-        "repository": {"nameWithOwner": repo, "isArchived": false, "isFork": false},
+        "user": {"login": "somebody-else"},
+        "created_at": LONG_AGO,
+        "closed_at": null,
+        "labels": labels.iter().map(|name| json!({"name": name})).collect::<Vec<_>>(),
     })
 }
 
-fn pull(repo: &str, number: u64, head: &str, draft: bool) -> Value {
-    let mut pull = issue(repo, number, &[]);
-    pull["isDraft"] = json!(draft);
-    pull["headRefName"] = json!(head);
+fn pull(number: u64, draft: bool) -> Value {
+    let mut pull = issue(number, &[]);
+    pull["pull_request"] =
+        json!({"url": format!("https://api.github.com/repos/CPT-Dawn/shop/pulls/{number}")});
+    pull["draft"] = json!(draft);
     pull
 }
 
@@ -75,32 +76,35 @@ fn read_docket(sandbox: &Sandbox) -> Value {
 fn the_docket_counts_the_owners_open_work_by_the_rules_and_names_no_title_or_author() {
     let sandbox = sandbox();
     let github = FakeGitHub::install(&sandbox);
-    let mut archived = issue("CPT-Dawn/old", 9, &[]);
-    archived["repository"]["isArchived"] = json!(true);
-    let mut forked = issue("CPT-Dawn/forked", 10, &[]);
-    forked["repository"]["isFork"] = json!(true);
-    github.search_open(
+    // notes is a repo no config names, counted all the same.
+    github.owned_repos(&[
+        ("shop", false, false),
+        ("notes", false, false),
+        ("old", true, false),
+        ("forked", false, true),
+    ]);
+    github.issues_open(
+        "shop",
         None,
         &[
-            issue("CPT-Dawn/shop", 1, &["needs-triage"]),
-            issue("CPT-Dawn/shop", 2, &[]),
-            // A repo no config names is counted all the same.
-            issue("CPT-Dawn/notes", 3, &["ready-for-human"]),
-            issue("CPT-Dawn/shop", 4, &["ready-for-agent"]),
-            issue("CPT-Dawn/shop", 5, &["needs-info"]),
-            issue("CPT-Dawn/shop", 6, &["wontfix"]),
-            pull("CPT-Dawn/shop", 7, "fix-typo", false),
-            pull("CPT-Dawn/shop", 8, "wip", true),
-            archived,
-            forked,
+            issue(1, &["needs-triage"]),
+            issue(2, &[]),
+            issue(4, &["ready-for-agent"]),
+            issue(5, &["needs-info"]),
+            issue(6, &["wontfix"]),
+            pull(7, false),
+            pull(8, true),
         ],
-        None,
     );
-    let mut opened = issue("CPT-Dawn/shop", 1, &["needs-triage"]);
-    opened["createdAt"] = json!(now());
-    let mut closed = issue("CPT-Dawn/shop", 11, &["ready-for-agent"]);
-    closed["closedAt"] = json!(now());
-    github.search_today(&[opened, closed]);
+    github.pulls(&[(7, "fix-typo"), (8, "wip")]);
+    github.issues_open("notes", None, &[issue(3, &["ready-for-human"])]);
+    github.issues_open("old", None, &[issue(9, &[])]);
+    github.issues_open("forked", None, &[issue(10, &[])]);
+    let mut opened = issue(1, &["needs-triage"]);
+    opened["created_at"] = json!(now());
+    let mut closed = issue(11, &["ready-for-agent"]);
+    closed["closed_at"] = json!(now());
+    github.issues_today("shop", &[opened, closed]);
     start(&sandbox);
 
     let document = read_docket(&sandbox);
@@ -125,33 +129,31 @@ fn the_docket_counts_the_owners_open_work_by_the_rules_and_names_no_title_or_aut
         !text.contains("Secret") && !text.contains("somebody"),
         "{document}"
     );
-    assert_eq!(
-        github.searches()[..2],
-        [
-            "user:CPT-Dawn is:open archived:false".to_owned(),
-            github.searches()[1].clone()
-        ]
-    );
+    let reads = github.docket_reads(&sandbox);
     assert!(
-        github.searches()[1].starts_with("user:CPT-Dawn archived:false updated:>="),
-        "{:?}",
-        github.searches()
+        reads
+            .iter()
+            .flatten()
+            .all(|arg| !arg.contains("/old/") && !arg.contains("/forked/")),
+        "archived repos and forks are never read: {reads:?}"
     );
 }
 
 #[test]
-fn a_search_on_more_than_one_page_counts_every_page() {
+fn a_list_on_more_than_one_page_counts_every_page() {
     let sandbox = sandbox();
     let github = FakeGitHub::install(&sandbox);
-    github.search_open(None, &[issue("CPT-Dawn/shop", 1, &[])], Some("page-2"));
-    github.search_open(Some("page-2"), &[issue("CPT-Dawn/shop", 2, &[])], None);
+    github.owned_repos(&[("shop", false, false)]);
+    let first: Vec<Value> = (1..=100).map(|number| issue(number, &[])).collect();
+    github.issues_open("shop", None, &first);
+    github.issues_open("shop", Some(2), &[issue(101, &[])]);
     start(&sandbox);
 
     let document = read_docket(&sandbox);
 
     assert_eq!(
         section(&document, "docket")["yours"]["triage"],
-        2,
+        101,
         "{document}"
     );
 }
@@ -160,13 +162,14 @@ fn a_search_on_more_than_one_page_counts_every_page() {
 fn a_lead_holding_an_issue_moves_it_from_waiting_to_in_progress() {
     let sandbox = sandbox();
     let github = FakeGitHub::install(&sandbox);
-    github.search_open(
+    github.owned_repos(&[("shop", false, false)]);
+    github.issues_open(
+        "shop",
         None,
         &[
-            issue("CPT-Dawn/shop", 12, &["ready-for-agent"]),
-            issue("CPT-Dawn/shop", 13, &["ready-for-agent"]),
+            issue(12, &["ready-for-agent"]),
+            issue(13, &["ready-for-agent"]),
         ],
-        None,
     );
     let herdr = FakeHerdr::start(&sandbox);
     let repo = sandbox.repo();
@@ -187,12 +190,13 @@ fn a_lead_holding_an_issue_moves_it_from_waiting_to_in_progress() {
         json!({"waiting": 2, "in_progress": 0, "opened_today": 0, "closed_today": 0}),
         "{before}"
     );
+    let reads = github.docket_reads(&sandbox).len();
 
     let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
     assert_eq!(out.code, 0, "{out:?}");
     herdr.await_watch("w1:p1");
-    move_clock(&sandbox, 301);
 
+    // The lead's hold counts as soon as the leads change: no new read of GitHub is needed.
     let (moved, after) = feed_until(&sandbox, |f| {
         section(f, "docket")["agents"]["in_progress"] == 1
     });
@@ -202,29 +206,38 @@ fn a_lead_holding_an_issue_moves_it_from_waiting_to_in_progress() {
         !after.to_string().contains("cart"),
         "names no holder: {after}"
     );
+    assert_eq!(github.docket_reads(&sandbox).len(), reads);
 }
 
 #[test]
-fn cockpit_runs_within_5_minutes_do_not_search_github_again() {
+fn cockpit_runs_do_not_read_github_and_the_next_read_is_conditional() {
     let sandbox = sandbox();
     let github = FakeGitHub::install(&sandbox);
+    github.owned_repos(&[("shop", false, false)]);
+    github.issues_open("shop", None, &[issue(1, &[])]);
     start(&sandbox);
     read_docket(&sandbox);
-    assert_eq!(github.searches().len(), 2, "{:?}", github.searches());
+    let first = github.docket_reads(&sandbox);
+    // The repos, shop's open issues and what changed in it today.
+    assert_eq!(first.len(), 3, "{first:?}");
 
     for _ in 0..3 {
         feed(&sandbox);
     }
-    move_clock(&sandbox, 240);
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    feed(&sandbox);
-    assert_eq!(github.searches().len(), 2, "{:?}", github.searches());
+    assert_eq!(github.docket_reads(&sandbox), first);
 
     move_clock(&sandbox, 301);
     assert!(
-        poll_until(|| github.searches().len() == 4),
+        poll_until(|| github.docket_reads(&sandbox).len() == 6),
         "{:?}",
-        github.searches()
+        github.docket_reads(&sandbox)
+    );
+    let again = &github.docket_reads(&sandbox)[3..];
+    assert!(
+        again
+            .iter()
+            .all(|call| call.iter().any(|arg| arg.starts_with("If-None-Match: "))),
+        "each read sends back the last answer's ETag: {again:?}"
     );
 }
 
@@ -232,11 +245,12 @@ fn cockpit_runs_within_5_minutes_do_not_search_github_again() {
 fn an_unreadable_github_gives_a_stale_docket_that_keeps_its_last_counts() {
     let sandbox = sandbox();
     let github = FakeGitHub::install(&sandbox);
-    github.search_open(None, &[issue("CPT-Dawn/shop", 1, &["needs-info"])], None);
+    github.owned_repos(&[("shop", false, false)]);
+    github.issues_open("shop", None, &[issue(1, &["needs-info"])]);
     start(&sandbox);
     let good = section(&read_docket(&sandbox), "docket").clone();
 
-    github.fail_search(FORBIDDEN);
+    github.fail_docket(FORBIDDEN);
     move_clock(&sandbox, 301);
 
     let (stale, document) = feed_until(&sandbox, |f| {
@@ -259,7 +273,7 @@ fn an_unreadable_github_gives_a_stale_docket_that_keeps_its_last_counts() {
 fn a_github_that_never_answered_gives_a_docket_with_an_error_and_no_counts() {
     let sandbox = sandbox();
     let github = FakeGitHub::install(&sandbox);
-    github.fail_search(FORBIDDEN);
+    github.fail_docket(FORBIDDEN);
     start(&sandbox);
 
     let (failed, document) = feed_until(&sandbox, |f| {

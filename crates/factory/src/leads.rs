@@ -547,7 +547,6 @@ impl<H: HerdrApi> Leads<H> {
             })
     }
 
-    /// Every lead seen since the daemon started, or none while the link to herdr is down.
     /// The leads that hold work, as the Docket counts it (#265): each one this daemon or the last
     /// started that runs or waits on the owner, with where it works and its spec as its
     /// `lead-start` named it. A finished or dead lead holds nothing.
@@ -607,6 +606,7 @@ impl<H: HerdrApi> Leads<H> {
             .collect()
     }
 
+    /// Every lead seen since the daemon started, or none while the link to herdr is down.
     pub fn seen(&self) -> Option<Vec<Seen>> {
         let inner = self.lock();
         if inner.down.is_some() {

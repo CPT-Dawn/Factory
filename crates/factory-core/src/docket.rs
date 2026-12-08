@@ -1,5 +1,5 @@
 //! The Docket (CPT-Dawn/CockPit#52, #265): the owner's open issues and PRs across their repos,
-//! in counts. What GitHub's issue search found comes in as [`Found`] items, what the leads hold
+//! in counts. What GitHub lists comes in as [`Found`] items, what the leads hold
 //! as [`Hold`]s, and the cockpit's [`Docket`] goes out. Archived repos and forks never count, and
 //! nothing is named but a repo: no title, author or holder.
 //!
@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::cockpit::{self, Agents, COUNT_MAX, Docket, DocketRepo, Yours};
 use crate::lead;
-use crate::timestamp::Timestamp;
 
 /// How long the Docket's counts stand before GitHub is searched again.
 pub const REFRESH_MS: i64 = 5 * 60_000;
@@ -22,7 +21,7 @@ pub const REFRESH_MS: i64 = 5 * 60_000;
 const TOP: usize = 3;
 const DAY_MS: i64 = 86_400_000;
 
-/// One issue or PR as GitHub's issue search found it.
+/// One issue or PR as GitHub lists it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     /// `owner/name`.
@@ -78,19 +77,10 @@ pub struct Reading {
     pub error: Option<String>,
 }
 
-/// The search for every open issue and PR of `owner`'s repos.
-pub fn search_open(owner: &str) -> String {
-    format!("user:{owner} is:open archived:false")
-}
-
-/// The search for every issue and PR of `owner`'s repos changed since `since`, which takes in
-/// each one opened or closed since then.
-pub fn search_since(owner: &str, since: i64) -> String {
-    let at = Timestamp::from_unix_millis(since.div_euclid(1000) * 1000).to_string();
-    let at = at
-        .strip_suffix(".000Z")
-        .map_or(at.clone(), |whole| format!("{whole}Z"));
-    format!("user:{owner} archived:false updated:>={at}")
+/// Whether the Docket is due a read at `now`, its last having been at `last` (none before the
+/// first): every [`REFRESH_MS`].
+pub fn due(last: Option<i64>, now: i64) -> bool {
+    last.is_none_or(|at| now.saturating_sub(at) >= REFRESH_MS)
 }
 
 /// The local midnight that began the day of `now`, in a zone `utc_offset` seconds east of UTC.

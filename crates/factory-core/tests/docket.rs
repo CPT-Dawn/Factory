@@ -285,13 +285,10 @@ fn local_midnight_is_the_start_of_the_day_in_the_zone() {
 }
 
 #[test]
-fn the_searches_are_the_owners_open_work_and_what_changed_since_midnight() {
-    assert_eq!(
-        docket::search_open("CPT-Dawn"),
-        "user:CPT-Dawn is:open archived:false"
-    );
-    assert_eq!(
-        docket::search_since("CPT-Dawn", MIDNIGHT),
-        "user:CPT-Dawn archived:false updated:>=2026-12-08T00:00:00Z"
-    );
+fn the_docket_is_due_a_read_at_start_and_every_5_minutes_after() {
+    assert!(docket::due(None, MIDNIGHT));
+    assert!(!docket::due(Some(MIDNIGHT), MIDNIGHT + 5 * 60_000 - 1));
+    assert!(docket::due(Some(MIDNIGHT), MIDNIGHT + 5 * 60_000));
+    // A clock that went back reads no sooner.
+    assert!(!docket::due(Some(MIDNIGHT), MIDNIGHT - HOUR));
 }
