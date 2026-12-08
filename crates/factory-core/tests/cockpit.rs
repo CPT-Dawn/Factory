@@ -304,6 +304,24 @@ fn github_unreachable_keeps_each_repos_last_main_and_the_green_count_stale_since
 }
 
 #[test]
+fn github_unreachable_keeps_a_repo_last_seen_with_no_ci_on_main_out_of_ci() {
+    let mut snapshot = snapshot();
+    let mut notes = repo("CPT-Dawn/notes", Some("unreachable"), None);
+    notes.seen = Some(1_799_999_000_000);
+    snapshot.ci = Ci {
+        repos: vec![notes],
+        ..Ci::default()
+    };
+
+    let feed = cockpit::feed(&snapshot);
+
+    let ci = section(&feed, "ci");
+    assert_eq!(ci.error.as_deref(), Some("github unreachable"));
+    assert_eq!((ci.green, ci.rows()), (Some(0), &[][..]), "{ci:?}");
+    assert_eq!(chip(&feed, "ci"), None);
+}
+
+#[test]
 fn a_repo_whose_name_is_no_github_repos_is_left_out_of_ci() {
     let mut snapshot = snapshot();
     let long = format!("CPT-Dawn/{}", "x".repeat(101));

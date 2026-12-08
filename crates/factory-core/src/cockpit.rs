@@ -757,7 +757,11 @@ fn ci(snapshot: &Snapshot) -> Part {
     let repos: Vec<&RepoCi> = ci
         .repos
         .iter()
-        .filter(|repo| !repo.without_ci() && github_repo(&repo.repo))
+        .filter(|repo| {
+            // While GitHub can't be read, a repo last seen with no CI run on main still has none.
+            let last_without_ci = unreachable && repo.seen.is_some() && repo.main.is_none();
+            !(repo.without_ci() || last_without_ci) && github_repo(&repo.repo)
+        })
         .collect();
     let rows: Vec<Row> = repos
         .iter()
