@@ -48,7 +48,20 @@ pub struct ReviewSlot {
 }
 
 /// The schema version this daemon writes, kept in `PRAGMA user_version`.
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
+
+/// What schema 7 adds to the quota table an older schema made: how a cooldown was recorded
+/// (#284).
+const COOLED_COLUMNS: [(&str, &str); 2] = [("shown", "INTEGER"), ("cooled_ms", "INTEGER")];
+
+/// A cooldown as a daemon recorded it, which the next daemon reads back (#284).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cooled {
+    /// At this time, by a limit the harness's usage shows: a later reading with room lifts it.
+    Shown(Timestamp),
+    /// By a limit its usage does not show: it holds until its reset.
+    Unshown,
+}
 
 /// What schema 6 adds to a table an older schema made: Claude's weekly window.
 const WEEKLY_COLUMNS: [(&str, &str); 3] = [
@@ -99,7 +112,9 @@ impl Store {
                 "CREATE TABLE IF NOT EXISTS quota (
                  backend TEXT PRIMARY KEY,
                  state TEXT NOT NULL CHECK (state IN ('available', 'cooling')),
-                 until_ms INTEGER
+                 until_ms INTEGER,
+                 shown INTEGER,
+                 cooled_ms INTEGER
              );
              CREATE TABLE IF NOT EXISTS lead (
                  name TEXT PRIMARY KEY,
@@ -268,7 +283,10 @@ impl Store {
         move_pending_runs(&migration).map_err(cannot)?;
         drop_other_vendors_agy_history(&migration).map_err(cannot)?;
         if version < VERSION {
-            add_weekly_columns(&migration).map_err(cannot)?;
+            add_columns(&migration, "claude_quota", &WEEKLY_COLUMNS).map_err(cannot)?;
+            // A cooldown kept before schema 7 says nothing of how it was recorded: a reading
+            // with room lifts it, as it did then.
+            add_columns(&migration, "quota", &COOLED_COLUMNS).map_err(cannot)?;
             migration
                 .pragma_update(None, "user_version", VERSION)
                 .map_err(cannot)?;
@@ -585,21 +603,35 @@ impl Store {
         Ok(())
     }
 
-    /// Every backend's recorded quota; one never recorded is unknown.
-    pub fn quotas(&self) -> rusqlite::Result<Vec<(String, Quota)>> {
-        let mut rows = self
-            .db
-            .prepare("SELECT backend, state, until_ms FROM quota ORDER BY backend")?;
+    /// Every backend's recorded quota, and how its cooldown was recorded when that is known; one
+    /// never recorded is unknown.
+    pub fn quotas(&self) -> rusqlite::Result<Vec<(String, Quota, Option<Cooled>)>> {
+        let mut rows = self.db.prepare(
+            "SELECT backend, state, until_ms, shown, cooled_ms FROM quota ORDER BY backend",
+        )?;
         rows.query_map([], |row| {
             let state: String = row.get(1)?;
             let until: Option<i64> = row.get(2)?;
-            Ok((row.get(0)?, quota_of(&state, until)))
+            let cooled = match (
+                row.get::<_, Option<bool>>(3)?,
+                row.get::<_, Option<i64>>(4)?,
+            ) {
+                (Some(false), _) => Some(Cooled::Unshown),
+                (Some(true), Some(at)) => Some(Cooled::Shown(Timestamp::from_unix_millis(at))),
+                _ => None,
+            };
+            Ok((row.get(0)?, quota_of(&state, until), cooled))
         })?
         .collect()
     }
 
-    /// Records `backend`'s quota.
-    pub fn set_quota(&self, backend: &str, quota: Quota) -> rusqlite::Result<()> {
+    /// Records `backend`'s quota, and how its cooldown was recorded when that is known.
+    pub fn set_quota(
+        &self,
+        backend: &str,
+        quota: Quota,
+        cooled: Option<Cooled>,
+    ) -> rusqlite::Result<()> {
         let (state, until) = match quota {
             Quota::Unknown => {
                 self.db
@@ -609,10 +641,17 @@ impl Store {
             Quota::Available => ("available", None),
             Quota::CoolingDown { until } => ("cooling", Some(until.unix_millis())),
         };
+        let (shown, cooled_ms) = match cooled {
+            Some(Cooled::Shown(at)) => (Some(true), Some(at.unix_millis())),
+            Some(Cooled::Unshown) => (Some(false), None),
+            None => (None, None),
+        };
         self.db.execute(
-            "INSERT INTO quota (backend, state, until_ms) VALUES (?1, ?2, ?3)
-             ON CONFLICT (backend) DO UPDATE SET state = ?2, until_ms = ?3",
-            params![backend, state, until],
+            "INSERT INTO quota (backend, state, until_ms, shown, cooled_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (backend) DO UPDATE
+             SET state = ?2, until_ms = ?3, shown = ?4, cooled_ms = ?5",
+            params![backend, state, until, shown, cooled_ms],
         )?;
         Ok(())
     }
@@ -1058,10 +1097,10 @@ fn unsql(id: i64) -> u64 {
     u64::try_from(id).unwrap_or_default()
 }
 
-/// Schema 6's weekly columns, on a `claude_quota` table an older schema made without them.
-fn add_weekly_columns(db: &Connection) -> rusqlite::Result<()> {
-    for (name, kind) in WEEKLY_COLUMNS {
-        add_column(db, "claude_quota", name, kind)?;
+/// The columns a later schema adds, on a `table` an older schema made without them.
+fn add_columns(db: &Connection, table: &str, columns: &[(&str, &str)]) -> rusqlite::Result<()> {
+    for (name, kind) in columns {
+        add_column(db, table, name, kind)?;
     }
     Ok(())
 }
