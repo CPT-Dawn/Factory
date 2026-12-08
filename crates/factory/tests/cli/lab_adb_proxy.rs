@@ -12,8 +12,9 @@ use std::thread;
 
 use super::lab::{devlab, write_machine_config};
 use super::lab_reclaim::{Owner, one_phone, owned_by, spawned_by};
+use crate::support::proc::FakeProc;
 use crate::support::world::{World, poll_until};
-use crate::support::{Sandbox, finish, stop_daemon};
+use crate::support::{Sandbox, finish, run, stop_daemon};
 
 /// A fake adb server on 127.0.0.1: it reads each connection's first request, keeps it, answers
 /// `OKAY` and holds the connection until the client closes it.
@@ -318,5 +319,108 @@ fn a_runs_adb_finds_its_proxy_on_the_same_port_after_a_daemon_restart() {
     assert_eq!(
         server.requests(),
         ["host:transport:FAKEPHONE01", "host:transport:FAKEPHONE01"]
+    );
+}
+
+/// The daemon's log: what it said on stderr.
+fn daemon_log(sandbox: &Sandbox) -> String {
+    fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default()
+}
+
+/// Adds adb server `pid` on `port` to `proc`, as an adb client forks one: `adb -L tcp:<port>
+/// fork-server server`.
+fn adb_server_process(proc: &FakeProc, pid: u32, port: u16) {
+    let dir = proc.process(pid, format!("{pid} (adb) S 1 {pid} {pid} 0").as_bytes(), "");
+    fs::write(dir.join("comm"), "adb\n").expect("name the process");
+    let cmdline = format!("adb\0-L\0tcp:{port}\0fork-server\0server\0--reply-fd\x004\0");
+    fs::write(dir.join("cmdline"), cmdline).expect("write its command line");
+}
+
+#[test]
+fn a_daemon_that_starts_stops_an_adb_server_on_another_port_and_says_so() {
+    let (ours, stray) = (AdbServer::start(), AdbServer::start());
+    let (sandbox, world) = one_phone_on(&ours);
+    let proc = FakeProc::new(&sandbox);
+    adb_server_process(&proc, 4100, ours.port);
+    adb_server_process(&proc, 4242, stray.port);
+    let sandbox = sandbox.env("FACTORY_PROC_DIR", proc.root());
+    let wt = world.worktree("plain-a");
+
+    assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
+
+    assert!(
+        poll_until(|| stray.requests() == ["host:kill"]),
+        "{:?}",
+        stray.requests()
+    );
+    let said = format!(
+        "factory: lab: stopped a stray adb server on port {} (pid 4242): it can hold every phone's USB away from the lab's server on port {} (#214)",
+        stray.port, ours.port
+    );
+    assert!(
+        poll_until(|| daemon_log(&sandbox).contains(&said)),
+        "{}",
+        daemon_log(&sandbox)
+    );
+    assert!(
+        !ours.requests().iter().any(|r| r == "host:kill"),
+        "{:?}",
+        ours.requests()
+    );
+    let events = sandbox.events("lab-adb-stray");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(
+        events[0]["port"],
+        serde_json::json!(stray.port),
+        "{events:?}"
+    );
+    assert_eq!(events[0]["stopped"], "yes", "{events:?}");
+}
+
+#[test]
+fn a_leases_proxy_port_refuses_adb_after_the_lease_ends_so_no_adb_server_starts_there() {
+    let server = AdbServer::start();
+    let (sandbox, world) = one_phone_on(&server);
+    let a = Owner::new();
+    let wt_a = world.worktree("plain-a");
+    let port_file = sandbox.path("port");
+    let script = format!(
+        "printf %s \"$ANDROID_ADB_SERVER_PORT\" > '{}'\n",
+        port_file.display()
+    );
+    let ran = finish(spawned_by(
+        &wt_a,
+        &a,
+        devlab(
+            &sandbox,
+            &wt_a,
+            &["run", "--phone", "--", "bash", "-c", &script],
+        ),
+    ));
+    assert_eq!(ran.code, 0, "{ran:?}");
+    let port: u16 = fs::read_to_string(&port_file)
+        .expect("the proxy port")
+        .parse()
+        .expect("a port");
+
+    // What adb run by a process the lease left behind would ask, once the lease is gone.
+    let ask = || {
+        let mut conn = TcpStream::connect(("127.0.0.1", port)).ok()?;
+        conn.write_all(b"000chost:version").ok()?;
+        let mut answer = String::new();
+        conn.read_to_string(&mut answer).ok()?;
+        Some(answer)
+    };
+    let why = "devlab lease 1 has ended: its adb proxy passes nothing on; run adb in a lease";
+    let refused = format!("FAIL{:04x}{why}", why.len());
+    assert!(
+        poll_until(|| ask().as_deref() == Some(refused.as_str())),
+        "{:?}",
+        ask()
+    );
+    assert!(
+        !server.requests().iter().any(|r| r == "host:version"),
+        "{:?}",
+        server.requests()
     );
 }

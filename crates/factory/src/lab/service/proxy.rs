@@ -8,8 +8,8 @@
 //! (`transport-any`, a transport id) counts for each device of its lease, and so does one that
 //! has yet to say; once a waiter took one of the lease's devices, such a connection is refused,
 //! since the server may pick that device. The listener starts on the lease's first command and
-//! closes, cutting what is open on it, when the lease ends. Its port is kept in the store, so a
-//! daemon that starts while the lease's command runs listens there again before it answers
+//! cuts what is open on it when the lease ends, then refuses every request for a while, so no
+//! adb server starts on its port (#214). Its port is kept in the store, so a daemon that starts while the lease's command runs listens there again before it answers
 //! anything ([`Lab::rebind_adb_proxies`]): the command's adb finds the proxy, not a port where
 //! it would start an adb server of its own (#200). The connections live in memory and die with
 //! the daemon.
@@ -17,6 +17,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use factory_adapters::adb::{AdbServer, AdbSocket};
 use factory_core::exit::Exit;
@@ -29,6 +30,10 @@ use super::super::activity;
 use super::{Answer, Lab, Lease, lock_ignoring_poison, reclaimed_why, store};
 use crate::lab::wire::AdbPort;
 use crate::protocol::ErrorBody;
+
+/// How long an ended lease's proxy port stays bound, refusing every request: as long as a Gradle
+/// daemon the lease's command started may idle before it stops.
+const ENDED_HOLD: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// Why a proxy refuses `host:kill`.
 const KILL_REFUSED: &str =
@@ -261,8 +266,10 @@ impl Lab {
     }
 }
 
-/// Accepts on lease `lease`'s proxy until the lease ends; then the listener closes, and so does
-/// each connection still open on it.
+/// Accepts on lease `lease`'s proxy until the lease ends; then each connection still open on it
+/// closes, and the listener refuses every request for [`ENDED_HOLD`] more, so adb run by
+/// something the lease's command left behind fails rather than forks an adb server on the port
+/// (#214).
 async fn accept(lab: Arc<Lab>, lease: i64, port: u16, listener: TcpListener) {
     let mut changed = lab.changed.subscribe();
     let mut open = JoinSet::new();
@@ -289,14 +296,54 @@ async fn accept(lab: Arc<Lab>, lease: i64, port: u16, listener: TcpListener) {
             Some(_) = open.join_next(), if !open.is_empty() => {}
         }
     }
-    let mut proxies = lock_ignoring_poison(&lab.proxies);
-    if proxies
-        .listeners
-        .get(&lease)
-        .is_some_and(|(p, _)| *p == port)
     {
-        proxies.listeners.remove(&lease);
+        let mut proxies = lock_ignoring_poison(&lab.proxies);
+        if proxies
+            .listeners
+            .get(&lease)
+            .is_some_and(|(p, _)| *p == port)
+        {
+            proxies.listeners.remove(&lease);
+        }
     }
+    drop(lab);
+    open.abort_all();
+    hold(lease, listener).await;
+}
+
+/// Refuses each request on ended lease `lease`'s listener until [`ENDED_HOLD`] has passed.
+async fn hold(lease: i64, listener: TcpListener) {
+    let why = format!(
+        "devlab lease {lease} has ended: its adb proxy passes nothing on; run adb in a lease"
+    );
+    let until = tokio::time::Instant::now() + ENDED_HOLD;
+    let mut open = JoinSet::new();
+    loop {
+        tokio::select! {
+            () = tokio::time::sleep_until(until) => break,
+            accepted = listener.accept() => {
+                if let Ok((client, _)) = accepted {
+                    open.spawn(refuse(client, why.clone()));
+                }
+            }
+            Some(_) = open.join_next(), if !open.is_empty() => {}
+        }
+    }
+}
+
+/// Answers the first request on `client` with adb's `FAIL` and `why`.
+async fn refuse(mut client: TcpStream, why: String) {
+    let mut head = [0u8; 4];
+    if client.read_exact(&mut head).await.is_err() {
+        return;
+    }
+    if let Some(len) = adb_request::length(head) {
+        let mut body = vec![0u8; len];
+        if client.read_exact(&mut body).await.is_err() {
+            return;
+        }
+    }
+    let _ = client.write_all(&adb_request::fail(&why)).await;
 }
 
 /// Forgets connection `id` when its task ends however it ends, cut with its lease included.
