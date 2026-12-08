@@ -65,19 +65,19 @@ pub fn js_regex(source: &str, flags: &str) -> Regex {
 /// back-references).
 pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
     let fold = flags.contains('i');
-    let named = source.contains("(?<") && !source.contains("(?<=") && !source.contains("(?<!");
     let mut out = String::with_capacity(source.len() * 2);
     let chars: Vec<char> = source.chars().collect();
+    let caps = groups(&chars);
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
         i += 1;
         match c {
-            '\\' => match escape(&chars, &mut i, false, named) {
+            '\\' => match escape(&chars, &mut i, false, caps) {
                 Escape::Char(ch) => push_class_char(&mut out, ch, fold),
                 Escape::Set(set) | Escape::Raw(set) => out.push_str(&set),
             },
-            '[' => out.push_str(&js_class(&chars, &mut i, fold, named)),
+            '[' => out.push_str(&js_class(&chars, &mut i, fold, caps)),
             c if fold && c.is_ascii_alphabetic() => {
                 out.push('[');
                 out.push(c.to_ascii_lowercase());
@@ -88,6 +88,39 @@ pub fn try_js_regex(source: &str, flags: &str) -> Result<Regex, regex::Error> {
         }
     }
     Regex::new(&out)
+}
+
+/// The capturing groups of a pattern, which decide what its escapes mean without the u flag: a
+/// number up to their count is a back-reference, and `\k` is one only when a group is named.
+#[derive(Clone, Copy, Debug, Default)]
+struct Groups {
+    count: u64,
+    named: bool,
+}
+
+/// The capturing groups of the pattern `chars`: each "(" outside a class and not escaped that
+/// opens no "(?" group, and each "(?<" that opens no lookbehind, which is a named one too.
+fn groups(chars: &[char]) -> Groups {
+    let mut found = Groups::default();
+    let (mut i, mut in_class) = (0, false);
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 1,
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '(' if !in_class => match (chars.get(i + 1), chars.get(i + 2), chars.get(i + 3)) {
+                (Some('?'), Some('<'), Some(c)) if *c != '=' && *c != '!' => {
+                    found.count += 1;
+                    found.named = true;
+                }
+                (Some('?'), _, _) => {}
+                _ => found.count += 1,
+            },
+            _ => {}
+        }
+        i += 1;
+    }
+    found
 }
 
 /// What an escape stands for in JavaScript without the u flag.
@@ -102,7 +135,7 @@ enum Escape {
 }
 
 /// The escape whose backslash is just before chars[i], read past it.
-fn escape(chars: &[char], i: &mut usize, in_class: bool, named: bool) -> Escape {
+fn escape(chars: &[char], i: &mut usize, in_class: bool, caps: Groups) -> Escape {
     let Some(&c) = chars.get(*i) else {
         return Escape::Char('\\');
     };
@@ -152,7 +185,11 @@ fn escape(chars: &[char], i: &mut usize, in_class: bool, named: bool) -> Escape 
         // Not followed by its digits, it is the letter itself.
         'x' => Escape::Char(hex(2, i).unwrap_or('x')),
         'u' => Escape::Char(hex(4, i).unwrap_or('u')),
-        'c' => match chars.get(*i).filter(|l| l.is_ascii_alphabetic()) {
+        // In a class, a digit or "_" may follow \c too (Annex B's ClassControlLetter).
+        'c' => match chars
+            .get(*i)
+            .filter(|l| l.is_ascii_alphabetic() || (in_class && (l.is_ascii_digit() || **l == '_')))
+        {
             Some(letter) => {
                 *i += 1;
                 Escape::Char(char::from_u32(u32::from(*letter) % 32).unwrap_or('\0'))
@@ -165,9 +202,23 @@ fn escape(chars: &[char], i: &mut usize, in_class: bool, named: bool) -> Escape 
         },
         '0' if !chars.get(*i).is_some_and(char::is_ascii_digit) => Escape::Char('\0'),
         '0'..='7' if in_class || c == '0' => octal(c, i),
-        // A back-reference, which Rust has none of.
-        '1'..='9' if !in_class => Escape::Raw(format!("\\{c}")),
-        'k' if named && !in_class => Escape::Raw("\\k".into()),
+        // A back-reference, which Rust has none of, when the number, all its digits, is no more
+        // than the pattern's groups; else a legacy octal escape, or an 8 or 9 as itself.
+        '1'..='9' if !in_class => {
+            let end = (*i..=chars.len())
+                .find(|&e| !chars.get(e).is_some_and(char::is_ascii_digit))
+                .unwrap_or(chars.len());
+            let digits: String = chars[*i - 1..end].iter().collect();
+            if digits.parse::<u64>().is_ok_and(|n| n <= caps.count) {
+                *i = end;
+                Escape::Raw(format!("\\{digits}"))
+            } else if c >= '8' {
+                Escape::Char(c)
+            } else {
+                octal(c, i)
+            }
+        }
+        'k' if caps.named && !in_class => Escape::Raw("\\k".into()),
         // Any other escaped character is that character.
         other => Escape::Char(other),
     }
@@ -192,7 +243,7 @@ fn push_class_char(out: &mut String, c: char, fold: bool) {
 /// A JavaScript class, from just past its "[" to just past its "]", as a Rust class that means
 /// the same: a "-" makes a range only between two characters, as JavaScript reads it, "[]"
 /// matches nothing and "[^]" anything.
-fn js_class(chars: &[char], i: &mut usize, fold: bool, named: bool) -> String {
+fn js_class(chars: &[char], i: &mut usize, fold: bool, caps: Groups) -> String {
     let negate = chars.get(*i) == Some(&'^');
     if negate {
         *i += 1;
@@ -201,7 +252,7 @@ fn js_class(chars: &[char], i: &mut usize, fold: bool, named: bool) -> String {
         let c = chars[*i];
         *i += 1;
         if c == '\\' {
-            escape(chars, i, true, named)
+            escape(chars, i, true, caps)
         } else {
             Escape::Char(c)
         }
@@ -520,4 +571,46 @@ pub fn snippet(text: &str, max: usize) -> String {
     let text = TMP_PATHS.replace_all(&text, "/tmp/…");
     let text = NUMBERS.replace_all(&text, "<n>");
     js::slice16(js::trim(&text), max).to_owned()
+}
+
+#[cfg(test)]
+mod js_escape_tests {
+    use super::try_js_regex;
+
+    fn hits(source: &str, text: &str) -> bool {
+        try_js_regex(source, "")
+            .unwrap_or_else(|e| panic!("{source} is refused: {e}"))
+            .is_match(text)
+    }
+
+    #[test]
+    fn a_class_reads_backslash_c_and_a_digit_or_underscore_as_a_control_character() {
+        assert!(hits(r"^[\c1]$", "\u{11}"));
+        assert!(hits(r"^[\c_]$", "\u{1f}"));
+        assert!(!hits(r"^[\c1]$", "c"));
+        // Out of a class, it is still a backslash, a c and a 1.
+        assert!(hits(r"^\c1$", "\\c1"));
+    }
+
+    #[test]
+    fn a_number_past_the_patterns_groups_is_an_octal_escape_or_the_digit_itself() {
+        assert!(hits(r"^\141$", "a"));
+        assert!(hits(r"^(a)\141$", "aa"));
+        assert!(hits(r"^\12$", "\n"));
+        assert!(hits(r"^\8$", "8"));
+        assert!(hits(r"^(?:a)\1$", "a\u{1}"));
+    }
+
+    #[test]
+    fn a_number_within_the_patterns_groups_is_a_back_reference_which_is_refused() {
+        assert!(try_js_regex(r"(a)\1", "").is_err());
+        assert!(try_js_regex(r"(?<n>a)\1", "").is_err());
+    }
+
+    #[test]
+    fn backslash_k_is_the_letter_unless_the_pattern_names_a_group() {
+        assert!(hits(r"^\k<n>$", "k<n>"));
+        assert!(hits(r"^[(?<]\k$", "(k"));
+        assert!(try_js_regex(r"(?<n>a)\k<n>", "").is_err());
+    }
 }
