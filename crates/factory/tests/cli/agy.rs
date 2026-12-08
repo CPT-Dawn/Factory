@@ -1305,9 +1305,10 @@ fn a_cached_usage_whose_empty_bucket_has_reset_is_asked_again() {
 
     assert_eq!(later.code, 0, "{later:?}");
     assert_eq!(shown(&later.stdout)["backend"], "agy", "{later:?}");
-    // Two by routing, which asks again once its own cache is stale, and one by the daemon's
-    // display of agy's quota, which the polling of `factory status` set going.
-    assert_eq!(usage_queries(&sandbox), 3, "{:?}", agy_calls(&sandbox));
+    // One by the first review's routing, and one by the daemon's display of agy's quota, which
+    // the polling of `factory status` set going: it fills the routing cache, which the second
+    // review reads.
+    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
 }
 
 /// Whether the process `pid` has died (a zombie has), within a deadline.
@@ -1756,12 +1757,12 @@ fn a_second_bar_within_five_minutes_asks_agy_nothing_and_routing_asks_again_afte
 
     assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
 
-    // A review asks on its own cache, which the daemon's display never fills, and keeps it for
-    // 120 s: a second review close behind asks nothing, and one after them asks again.
+    // A review routes by the cache the daemon's display fills, while it is under 120 s old:
+    // reviews close behind the display ask nothing, and one after it has aged asks again.
     let first = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
     let second = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2"]);
     assert_eq!((first.code, second.code), (0, 0), "{first:?} {second:?}");
-    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
+    assert_eq!(usage_queries(&sandbox), 1, "{:?}", agy_calls(&sandbox));
     let cache = sandbox.path("state/factory/agy-usage.json");
     let stale = SystemTime::now() - Duration::from_secs(121);
     fs::File::options()
@@ -1771,12 +1772,12 @@ fn a_second_bar_within_five_minutes_asks_agy_nothing_and_routing_asks_again_afte
         .expect("age the routing cache");
     let third = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t3"]);
     assert_eq!(third.code, 0, "{third:?}");
-    assert_eq!(usage_queries(&sandbox), 3, "{:?}", agy_calls(&sandbox));
+    assert_eq!(usage_queries(&sandbox), 2, "{:?}", agy_calls(&sandbox));
 
     bar_json(&sandbox);
     assert_eq!(
         usage_queries(&sandbox),
-        3,
+        2,
         "the bar's reading is still fresh"
     );
 }
@@ -2167,10 +2168,11 @@ fn a_cooled_agy_pool_is_granted_again_once_its_usage_says_the_quota_is_back() {
     // The keeper's own poll sees the weekly bucket 95% spent: the pool stays cooled.
     assert_eq!(agy_quota(&sandbox), "cooling");
 
-    // The quota is reset early, and the keeper's reading is stale six minutes on.
+    // The quota is reset early, and the keeper's next poll, six minutes on, reads it.
     let later_reset = Timestamp::from_unix_millis(reset.unix_millis() + 3 * DAY_MS);
     fs::write(&answer, weekly_usage(1.0, later_reset)).expect("write the usage");
     fs::write(&clock, "360").expect("move the clock on");
+    assert_eq!(quota_agy(&sandbox).code, 0);
 
     let later = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t2"]);
 

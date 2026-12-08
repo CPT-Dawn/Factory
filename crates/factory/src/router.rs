@@ -32,7 +32,7 @@ use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, CodexParams, MISMATCH, Outcome, QuotaParam,
     QuotaParams,
 };
-use crate::quotas::{AGY_GLANCE, QuotaKeeper};
+use crate::quotas::QuotaKeeper;
 use crate::store::{QueuedRow, ReviewSlot, Store};
 
 /// The longest a review waits on a Codex hold before it looks at the plan again: a reading is
@@ -87,9 +87,9 @@ pub struct Router {
 #[derive(Default)]
 struct State {
     quotas: HashMap<String, Quota>,
-    /// When this daemon recorded each cooldown it holds: a usage reading taken after it may lift
+    /// Each cooldown this daemon recorded, and whether a usage reading taken after it may lift
     /// it (#279). One recorded by an earlier daemon has none.
-    cooled_at: HashMap<String, Timestamp>,
+    cooled: HashMap<String, Cooled>,
     /// Why a backend's quota is unknown, as the review that could not read it said. Kept in
     /// memory only: the next review that tries the backend says again.
     unknown: HashMap<String, String>,
@@ -98,6 +98,15 @@ struct State {
     /// The reviews waiting for a slot, by their place in the database, oldest first (#189):
     /// those an earlier daemon kept too, until they ask for their place again or exit.
     queue: Vec<Waiting>,
+}
+
+/// A cooldown as this daemon recorded it.
+#[derive(Clone, Copy)]
+enum Cooled {
+    /// At this time, by a limit the harness's usage shows: a later reading with room lifts it.
+    Shown(Timestamp),
+    /// By a limit its usage does not show: it holds until its reset.
+    Unshown,
 }
 
 /// A review waiting for a slot at place `id` in the database, and its process, when the daemon
@@ -225,7 +234,7 @@ impl Router {
             store: Mutex::new(store),
             state: Mutex::new(State {
                 quotas: quotas.into_iter().collect(),
-                cooled_at: HashMap::new(),
+                cooled: HashMap::new(),
                 unknown: HashMap::new(),
                 slots,
                 queue,
@@ -378,8 +387,9 @@ impl Router {
             resumable: true,
         });
         loop {
-            self.lift_agy(keeper, &params.backends, params.agy_hold_at)
-                .await;
+            if let Some(agy) = keeper.agy_last() {
+                self.see_agy(&params.backends, &agy, params.agy_hold_at);
+            }
             self.see_plans(
                 keeper,
                 &params.backends,
@@ -716,13 +726,20 @@ impl Router {
             );
         }
         state.quotas.insert(params.backend.clone(), quota);
-        match quota {
-            Quota::CoolingDown { .. } if quota != known => {
-                state.cooled_at.insert(params.backend.clone(), now);
+        match (quota, &params.quota) {
+            (Quota::CoolingDown { .. }, QuotaParam::Cooling { shown_in_usage, .. })
+                if quota != known =>
+            {
+                let cooled = if *shown_in_usage {
+                    Cooled::Shown(now)
+                } else {
+                    Cooled::Unshown
+                };
+                state.cooled.insert(params.backend.clone(), cooled);
             }
-            Quota::CoolingDown { .. } => {}
+            (Quota::CoolingDown { .. }, _) => {}
             _ => {
-                state.cooled_at.remove(&params.backend);
+                state.cooled.remove(&params.backend);
             }
         }
         match (&params.quota, quota) {
@@ -736,31 +753,6 @@ impl Router {
         drop(state);
         self.changed.notify_waiters();
         Outcome::Result(serde_json::to_value(params).unwrap_or(Value::Null))
-    }
-
-    /// Lifts a cooled agy pool among `backends` once agy's usage says its quota is back under
-    /// `hold_at`. Only while one of them is cooling: a stale reading is asked again first, and
-    /// waited for a glance at most.
-    async fn lift_agy(
-        self: &Arc<Self>,
-        keeper: &Arc<QuotaKeeper>,
-        backends: &[BackendSlots],
-        hold_at: f64,
-    ) {
-        let now = clock::now();
-        let cooling = {
-            let state = lock(&self.state);
-            backends.iter().any(|backend| {
-                backend.cli.as_deref() == Some(AGY)
-                    && matches!(
-                        state.quotas.get(&backend.name).map(|quota| quota.at(now)),
-                        Some(Quota::CoolingDown { .. })
-                    )
-            })
-        };
-        if cooling {
-            self.see_agy(backends, &keeper.agy(AGY_GLANCE).await, hold_at);
-        }
     }
 
     /// Lifts the cooldown of each agy pool among `backends` once `agy`, the keeper's reading,
@@ -799,7 +791,12 @@ impl Router {
             let Some(&known) = state.quotas.get(&backend.name) else {
                 continue;
             };
-            let quota = known.lift(back_at, state.cooled_at.get(&backend.name).copied(), now);
+            let cooled_at = match state.cooled.get(&backend.name) {
+                Some(Cooled::Unshown) => continue,
+                Some(Cooled::Shown(at)) => Some(*at),
+                None => None,
+            };
+            let quota = known.lift(back_at, cooled_at, now);
             if quota == known.at(now) {
                 continue;
             }
@@ -811,7 +808,7 @@ impl Router {
                 continue;
             }
             state.quotas.insert(backend.name.clone(), quota);
-            state.cooled_at.remove(&backend.name);
+            state.cooled.remove(&backend.name);
             lifted = true;
         }
         drop(state);
@@ -841,7 +838,7 @@ impl Router {
                 continue;
             }
             state.quotas.remove(&name);
-            state.cooled_at.remove(&name);
+            state.cooled.remove(&name);
             state.unknown.remove(&name);
         }
     }

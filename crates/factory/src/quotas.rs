@@ -149,6 +149,12 @@ impl QuotaKeeper {
         self
     }
 
+    /// agy's last reading as the keeper holds it, asking nothing: what a review's acquire lifts
+    /// a cooled agy pool by.
+    pub fn agy_last(&self) -> Option<Agy> {
+        lock(&self.agy).reading.clone()
+    }
+
     /// When the keeper's Codex reading says the plan's quota is back under `params`' mark.
     pub fn codex_back(&self, params: &CodexParams) -> Option<Timestamp> {
         lock(&self.codex).back(clock::now(), params.hold_at)

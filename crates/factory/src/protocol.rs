@@ -404,15 +404,24 @@ pub struct QuotaParams {
 #[serde(tag = "quota", rename_all = "lowercase")]
 pub enum QuotaParam {
     Available,
-    Cooling { until: i64 },
-    Unknown { reason: String },
+    Cooling {
+        until: i64,
+        /// Whether the harness's own usage readings show the limit hit: a later reading with
+        /// room then lifts the cooldown (#279). agy's run-time quota errors are limits its
+        /// usage does not show.
+        #[serde(default)]
+        shown_in_usage: bool,
+    },
+    Unknown {
+        reason: String,
+    },
 }
 
 impl From<&QuotaParam> for Quota {
     fn from(quota: &QuotaParam) -> Quota {
         match *quota {
             QuotaParam::Available => Quota::Available,
-            QuotaParam::Cooling { until } => Quota::CoolingDown {
+            QuotaParam::Cooling { until, .. } => Quota::CoolingDown {
                 until: Timestamp::from_unix_millis(until),
             },
             QuotaParam::Unknown { .. } => Quota::Unknown,
