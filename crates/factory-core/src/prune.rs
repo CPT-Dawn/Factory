@@ -30,7 +30,7 @@ pub const CLOSED_LEAD_KEEP_DAYS: u32 = 14;
 /// Where a lead stands in the ledger, for the prune of its notes folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lead {
-    /// Started and not ended since.
+    /// Started and not ended since, or ended without being closed (`kept=workspace`).
     Open,
     /// Ended at `at_ms` (ms since the epoch), and not started again since.
     Closed { at_ms: i64 },

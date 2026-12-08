@@ -355,7 +355,9 @@ impl Ledger {
     }
 
     /// Where each lead the ledger knows stands, by its repo and slug: open once started (a start
-    /// with `outcome=error` began nothing), closed at its end until started again. An end
+    /// with `outcome=error` began nothing), closed at its end until started again. An end that
+    /// says `kept=workspace` was judged not to be closed at all, as for a PR still open, so its
+    /// lead stays open. An end
     /// whose time can't be read leaves the lead unknown, so nothing is pruned for it early.
     pub fn leads(&self) -> io::Result<HashMap<(String, String), Lead>> {
         let text = match std::fs::read_to_string(&self.path) {
@@ -379,6 +381,9 @@ impl Ledger {
             };
             match event.get("type").and_then(Value::as_str) {
                 Some("lead-start") if !named(&event, "outcome", "error") => {
+                    leads.insert((repo, slug), Lead::Open);
+                }
+                Some("lead-end") if named(&event, "kept", "workspace") => {
                     leads.insert((repo, slug), Lead::Open);
                 }
                 Some("lead-end") => {
