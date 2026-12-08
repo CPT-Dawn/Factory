@@ -694,7 +694,7 @@ fn a_run_past_the_first_page_of_runs_updated_since_the_last_read_keeps_its_jobs_
 }
 
 #[test]
-fn the_ci_section_has_a_row_per_watched_repo_and_runners_online_have_no_system_row() {
+fn a_green_repo_is_a_count_not_a_row_and_runners_online_have_no_system_row() {
     let sandbox = watching(4);
     // The machine config names the runners' slice: their jobs are guarded and bounded.
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
@@ -709,8 +709,8 @@ fn the_ci_section_has_a_row_per_watched_repo_and_runners_online_have_no_system_r
     let feed = crate::cockpit::feed(&sandbox);
     let card = crate::cockpit::section(&feed, "ci");
     assert_eq!(card["title"], "CI");
-    assert_eq!(card["rows"].as_array().map(Vec::len), Some(1), "{card}");
-    assert_eq!(shop_row(card)["kind"], "text", "{card}");
+    assert_eq!(card["rows"], json!([]), "{card}");
+    assert_eq!(card["green"], 1, "{card}");
     // One runner busy and one idle are online: the PC's runners are up, and GitHub answers.
     for system in ["pc runners", "github"] {
         assert!(
@@ -758,7 +758,9 @@ fn stale_after(body: &str, why: &str) {
     let since =
         factory_core::timestamp::Timestamp::from_unix_millis(good["seen"].as_i64().unwrap());
     assert_eq!(card["stale_since"], since.to_string(), "{card}");
-    assert_eq!(shop_row(&card)["text"], "unknown", "{card}");
+    // Its main's last known state, green: a count, not a row.
+    assert_eq!(shop_row(&card), Value::Null, "{card}");
+    assert_eq!(card["green"], 1, "{card}");
 
     github.heal_actions();
     move_clock(&sandbox, 122);
@@ -1242,7 +1244,7 @@ fn a_green_main_with_a_workflow_run_still_queued_shows_pending() {
     assert_eq!(chip["text"], "unknown", "{chip}");
     assert_eq!(
         (&shop_row(&card)["text"], &shop_row(&card)["tone"]),
-        (&json!("unknown"), &json!("busy")),
+        (&json!("unknown"), &json!("muted")),
         "a main still checked is no green yet: {card}"
     );
 }

@@ -1,9 +1,8 @@
 //! The cockpit feed from a snapshot: the forms a figure takes, and the counts no fake reaches
 //! cheaply. The binary's tests check whole feeds against the pinned schema.
 
-use factory_core::cockpit::{self, Feed, Row, Snapshot, Tone, age};
+use factory_core::cockpit::{self, Docket, Feed, Row, Snapshot, Tone, age};
 use factory_core::fleet::{Ci, Main, PullState, RepoCi};
-use factory_core::lab::room::Room;
 use factory_core::status::{Lead, Leads};
 
 fn lead(name: &str, state: &str) -> Lead {
@@ -36,7 +35,6 @@ fn snapshot() -> Snapshot {
         ci: Default::default(),
         vps_runners: Vec::new(),
         lab: Default::default(),
-        host: Default::default(),
     }
 }
 
@@ -45,7 +43,7 @@ fn texts(feed: &Feed, id: &str) -> Vec<(String, String)> {
         .iter()
         .find(|s| s.id == id)
         .map(|s| {
-            s.rows
+            s.rows()
                 .iter()
                 .map(|row| match row {
                     Row::Meter { label, text, .. } | Row::Text { label, text, .. } => {
@@ -103,52 +101,10 @@ fn leads_count_waiting_ones_as_running_finished_ones_as_idle_and_dead_ones_not_a
 }
 
 #[test]
-fn a_room_below_zero_is_critical_and_a_hair_below_is_no_minus_zero() {
-    let mut snapshot = snapshot();
-    snapshot.host = cockpit::Host {
-        total_mb: 32 * 1024,
-        available_mb: 8 * 1024,
-        cpu_percent: None,
-    };
-    snapshot.lab.room = Some(Room {
-        free_mb: -1536,
-        ..Room::default()
-    });
-    let feed = cockpit::feed(&snapshot);
-    assert_eq!(
-        texts(&feed, "host"),
-        pairs(&[("memory", "24.0/32.0 GiB"), ("room", "-1.5 GiB")])
-    );
-    let host = feed.sections.iter().find(|s| s.id == "host");
-    let room_tone = host.and_then(|s| {
-        s.rows.iter().find_map(|row| match row {
-            Row::Text { label, tone, .. } if label == "room" => Some(*tone),
-            _ => None,
-        })
-    });
-    assert_eq!(room_tone, Some(Tone::Critical));
-
-    snapshot.lab.room = Some(Room {
-        free_mb: -20,
-        ..Room::default()
-    });
-    let feed = cockpit::feed(&snapshot);
-    assert!(texts(&feed, "host").contains(&("room".to_owned(), "0.0 GiB".to_owned())));
-}
-
-#[test]
-fn a_host_whose_memory_cannot_be_read_is_a_read_failed() {
-    let feed = cockpit::feed(&snapshot());
-    let host = feed.sections.iter().find(|s| s.id == "host");
-    assert_eq!(host.and_then(|s| s.error.as_deref()), Some("read failed"));
-    assert!(feed.glance.iter().all(|chip| chip.id != "host"));
-}
-
-#[test]
 fn the_daemon_down_feed_has_every_section_and_only_the_systems_chip() {
     let feed = cockpit::daemon_down(1_800_000_000_000);
 
-    assert_eq!(feed.version, 2);
+    assert_eq!(feed.version, 3);
     let ids: Vec<&str> = feed.sections.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(
         ids,
@@ -157,12 +113,45 @@ fn the_daemon_down_feed_has_every_section_and_only_the_systems_chip() {
             "leads",
             "queue",
             "harnesses",
-            "host",
             "lab",
-            "ci"
+            "ci",
+            "docket"
         ]
     );
     assert_eq!(cockpit::line(&feed), "systems daemon down");
+    let docket = section(&feed, "docket");
+    assert_eq!(
+        (docket.error.as_deref(), &docket.docket, &docket.rows),
+        (Some("daemon down"), &None, &None)
+    );
+}
+
+fn section<'a>(feed: &'a Feed, id: &str) -> &'a cockpit::Section {
+    feed.sections
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap_or_else(|| panic!("no {id} section"))
+}
+
+#[test]
+fn the_host_is_no_section_and_has_no_chip() {
+    let feed = cockpit::feed(&snapshot());
+
+    assert!(feed.sections.iter().all(|s| s.id != "host"), "{feed:?}");
+    assert!(feed.glance.iter().all(|chip| chip.id != "host"), "{feed:?}");
+}
+
+#[test]
+fn the_docket_is_sent_empty_with_no_rows_and_no_chip_until_it_is_measured() {
+    let feed = cockpit::feed(&snapshot());
+
+    let docket = section(&feed, "docket");
+    assert_eq!(docket.title, "Docket");
+    assert_eq!(
+        (&docket.error, &docket.rows, &docket.docket),
+        (&None, &None, &Some(Docket::default()))
+    );
+    assert!(feed.glance.iter().all(|chip| chip.id != "docket"));
 }
 
 /// A watched repo as the watcher last read it: answered, failing with `error`, and with `main`.
@@ -202,7 +191,8 @@ fn a_repo_that_answered_with_no_ci_on_main_gets_no_row_and_leaves_the_chip_green
 
     let feed = cockpit::feed(&snapshot);
 
-    assert_eq!(texts(&feed, "ci"), pairs(&[("CPT-Dawn/shop", "green")]));
+    assert_eq!(texts(&feed, "ci"), pairs(&[]));
+    assert_eq!(section(&feed, "ci").green, Some(1));
     assert_eq!(chip(&feed, "ci"), Some(("all green".to_owned(), Tone::Ok)));
     assert_eq!(texts(&feed, "systems"), pairs(&[]));
     assert_eq!(
@@ -234,4 +224,164 @@ fn a_repo_whose_read_failed_still_shows_unknown_and_none_with_ci_is_no_chip() {
         "{}",
         cockpit::line(&feed)
     );
+}
+
+#[test]
+fn green_repos_are_only_a_count_and_red_and_unknown_ones_keep_their_rows() {
+    let mut snapshot = snapshot();
+    snapshot.ci = Ci {
+        repos: vec![
+            repo("CPT-Dawn/shop", None, Some(PullState::Passing)),
+            repo("CPT-Dawn/blog", None, Some(PullState::Passing)),
+            repo("CPT-Dawn/cart", None, Some(PullState::Failing)),
+            repo("CPT-Dawn/pay", None, Some(PullState::Pending)),
+            repo("CPT-Dawn/mail", Some("HTTP 502"), None),
+        ],
+        ..Ci::default()
+    };
+
+    let feed = cockpit::feed(&snapshot);
+
+    let ci = section(&feed, "ci");
+    assert_eq!(ci.green, Some(2));
+    let rows: Vec<(String, String, Tone)> = ci
+        .rows()
+        .iter()
+        .map(|row| match row {
+            Row::Text { label, text, tone } => (label.clone(), text.clone(), *tone),
+            Row::Meter { .. } => panic!("a CI meter: {row:?}"),
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("CPT-Dawn/cart".to_owned(), "red".to_owned(), Tone::Critical),
+            ("CPT-Dawn/pay".to_owned(), "unknown".to_owned(), Tone::Muted),
+            (
+                "CPT-Dawn/mail".to_owned(),
+                "unknown".to_owned(),
+                Tone::Muted
+            ),
+        ]
+    );
+    assert_eq!(
+        chip(&feed, "ci"),
+        Some(("1 red".to_owned(), Tone::Critical))
+    );
+}
+
+#[test]
+fn github_unreachable_keeps_each_repos_last_main_and_the_green_count_stale_since_the_last_read() {
+    let mut snapshot = snapshot();
+    let mut shop = repo(
+        "CPT-Dawn/shop",
+        Some("unreachable"),
+        Some(PullState::Passing),
+    );
+    shop.seen = Some(1_799_999_000_000);
+    let mut cart = repo(
+        "CPT-Dawn/cart",
+        Some("unreachable"),
+        Some(PullState::Failing),
+    );
+    cart.seen = Some(1_799_999_000_000);
+    snapshot.ci = Ci {
+        repos: vec![shop, cart],
+        ..Ci::default()
+    };
+
+    let feed = cockpit::feed(&snapshot);
+
+    let ci = section(&feed, "ci");
+    assert_eq!(ci.error.as_deref(), Some("github unreachable"));
+    assert!(ci.stale_since.is_some(), "{ci:?}");
+    assert_eq!(ci.green, Some(1), "{ci:?}");
+    assert_eq!(texts(&feed, "ci"), pairs(&[("CPT-Dawn/cart", "red")]));
+    assert_eq!(
+        chip(&feed, "ci"),
+        Some(("1 red".to_owned(), Tone::Critical))
+    );
+}
+
+#[test]
+fn github_unreachable_keeps_a_repo_last_seen_with_no_ci_on_main_out_of_ci() {
+    let mut snapshot = snapshot();
+    let mut notes = repo("CPT-Dawn/notes", Some("unreachable"), None);
+    notes.seen = Some(1_799_999_000_000);
+    snapshot.ci = Ci {
+        repos: vec![notes],
+        ..Ci::default()
+    };
+
+    let feed = cockpit::feed(&snapshot);
+
+    let ci = section(&feed, "ci");
+    assert_eq!(ci.error.as_deref(), Some("github unreachable"));
+    assert_eq!((ci.green, ci.rows()), (Some(0), &[][..]), "{ci:?}");
+    assert_eq!(chip(&feed, "ci"), None);
+}
+
+#[test]
+fn a_repo_whose_name_is_no_github_repos_is_left_out_of_ci() {
+    let mut snapshot = snapshot();
+    let long = format!("CPT-Dawn/{}", "x".repeat(101));
+    snapshot.ci = Ci {
+        repos: vec![
+            repo("CPT-Dawn/shop", None, Some(PullState::Passing)),
+            repo(&long, Some("HTTP 404"), None),
+            repo("CPT_Dawn/notes", None, Some(PullState::Failing)),
+        ],
+        ..Ci::default()
+    };
+
+    let feed = cockpit::feed(&snapshot);
+
+    assert_eq!(texts(&feed, "ci"), pairs(&[]));
+    assert_eq!(section(&feed, "ci").green, Some(1));
+    assert_eq!(chip(&feed, "ci"), Some(("all green".to_owned(), Tone::Ok)));
+}
+
+#[test]
+fn a_github_repo_is_owner_and_name_in_githubs_forms() {
+    let fits = format!("{}/{}", "o".repeat(39), "n".repeat(100));
+    for repo in ["CPT-Dawn/Factory", "a/b.c_d-e", fits.as_str()] {
+        assert!(cockpit::github_repo(repo), "{repo}");
+    }
+    let long_owner = format!("{}/name", "o".repeat(40));
+    let long_name = format!("owner/{}", "n".repeat(101));
+    for repo in [
+        "",
+        "owner",
+        "/name",
+        "owner/",
+        "own_er/name",
+        "owner/na/me",
+        "owner/na me",
+        long_owner.as_str(),
+        long_name.as_str(),
+    ] {
+        assert!(!cockpit::github_repo(repo), "{repo}");
+    }
+}
+
+#[test]
+fn the_pinned_examples_read_back_as_the_same_documents() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../contract/examples/cockpit-feed-v3");
+    let mut read = 0;
+    for entry in std::fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let example: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let feed: Feed = serde_json::from_value(example.clone())
+            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(
+            serde_json::to_value(&feed).unwrap(),
+            example,
+            "{}",
+            path.display()
+        );
+        read += 1;
+    }
+    assert!(read > 0, "no examples in {}", dir.display());
 }

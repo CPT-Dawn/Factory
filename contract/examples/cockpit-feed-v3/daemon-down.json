@@ -1,0 +1,61 @@
+{
+  "version": 3,
+  "generated": "2026-12-07T18:00:00.000Z",
+  "glance": [
+    {
+      "id": "systems",
+      "label": "󰒋",
+      "text": "daemon down",
+      "tone": "critical"
+    }
+  ],
+  "sections": [
+    {
+      "id": "systems",
+      "title": "Systems",
+      "rows": [
+        {
+          "kind": "text",
+          "label": "daemon",
+          "text": "down",
+          "tone": "critical"
+        }
+      ]
+    },
+    {
+      "id": "leads",
+      "title": "Leads",
+      "error": "daemon down",
+      "rows": []
+    },
+    {
+      "id": "queue",
+      "title": "Queue",
+      "error": "daemon down",
+      "rows": []
+    },
+    {
+      "id": "harnesses",
+      "title": "Harnesses",
+      "error": "daemon down",
+      "rows": []
+    },
+    {
+      "id": "lab",
+      "title": "Lab",
+      "error": "daemon down",
+      "rows": []
+    },
+    {
+      "id": "ci",
+      "title": "CI",
+      "error": "daemon down",
+      "rows": []
+    },
+    {
+      "id": "docket",
+      "title": "Docket",
+      "error": "daemon down"
+    }
+  ]
+}

@@ -96,6 +96,7 @@ fn json_gives_every_field_of_every_section() {
             "ci",
             "claude",
             "codex",
+            "host",
             "lab",
             "leads",
             "now",
@@ -473,13 +474,6 @@ fn the_room_for_a_lead_sets_aside_each_stack_granted_that_does_not_run_yet_and_n
         "{out:?}"
     );
     assert_eq!(record(&sandbox)["lab"]["room"]["free_mb"], 62 * 1024);
-    // The cockpit's Host room is that same number.
-    let feed = crate::cockpit::feed(&sandbox);
-    assert_eq!(
-        crate::cockpit::row(&feed, "host", "room")["text"],
-        "62.0 GiB",
-        "{feed}"
-    );
 
     // A stack that runs is in the host's available memory already.
     world.apply("container supabase_db_demo").unwrap();

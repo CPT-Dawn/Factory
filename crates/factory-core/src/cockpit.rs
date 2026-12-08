@@ -1,7 +1,9 @@
 //! The cockpit feed: what `factory cockpit` prints for the owner's glance. The daemon's snapshot
-//! comes in; the v2 document (`version`, `generated`, `glance`, `sections`) whose schema the CockPit
+//! comes in; the v3 document (`version`, `generated`, `glance`, `sections`) whose schema the CockPit
 //! repo owns (ADR 0005), or the one-line summary, goes out. Sections hold counts and states only:
-//! no row names a holder, slot owner or waiter. Nothing here reads a file or asks a tool.
+//! no row names a holder, slot owner or waiter, and only what is not fine gets a row of its own
+//! (CI's green repos are a count). The host's memory and load are no section: `factory status`
+//! carries them. Nothing here reads a file or asks a tool.
 
 use serde::{Deserialize, Serialize};
 
@@ -13,7 +15,7 @@ use crate::timestamp::Timestamp;
 use crate::usage::{UsageReading, WindowKind, WindowState};
 
 /// The feed's version, as the pinned schema names it.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// A share from which a meter's tone is `warn`.
 const WARN_AT: u32 = 75;
@@ -43,26 +45,13 @@ pub struct Snapshot {
     /// The lab as the daemon last checked it.
     #[serde(default)]
     pub lab: lab::Lab,
-    #[serde(default)]
-    pub host: Host,
 }
 
 fn agy_hold_default() -> f64 {
     crate::quota::AGY_HOLD_AT_PERCENT
 }
 
-/// The PC's memory and CPU load.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Host {
-    /// `MemTotal`, in MB; 0 when it can't be read.
-    pub total_mb: i64,
-    /// `MemAvailable`, in MB.
-    pub available_mb: i64,
-    /// The 1-minute load average over the CPUs, in whole percent; none when it can't be read.
-    pub cpu_percent: Option<u32>,
-}
-
-/// A v2 cockpit document.
+/// A v3 cockpit document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Feed {
     pub version: u32,
@@ -90,10 +79,66 @@ pub struct Section {
     /// Why it could not be read, in one of the schema's fixed forms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// Since when its rows are the last known ones; only with an error.
+    /// Since when its rows or counts are the last known ones; only with an error.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_since: Option<String>,
-    pub rows: Vec<Row>,
+    /// CI's repos with a green main, which have no row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub green: Option<u32>,
+    /// Every section's rows but the Docket's, which has counts instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<Vec<Row>>,
+    /// The Docket's counts, none while it could not be read and has none to show.
+    #[serde(default, flatten, skip_serializing_if = "Option::is_none")]
+    pub docket: Option<Docket>,
+}
+
+impl Section {
+    /// Its rows; none for the Docket.
+    pub fn rows(&self) -> &[Row] {
+        self.rows.as_deref().unwrap_or_default()
+    }
+}
+
+/// The highest count the feed sends: more is sent as this, so every count fits its place.
+pub const COUNT_MAX: u32 = 9999;
+
+/// The owner's open issues and PRs across their repos, in counts only: no title, author or link.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Docket {
+    pub yours: Yours,
+    pub agents: Agents,
+    /// Issues waiting on someone else: needs-info.
+    pub parked: u32,
+    /// The busiest repos, at most three, busiest first.
+    pub repos: Vec<DocketRepo>,
+}
+
+/// What waits on the owner, and how much of it opened and closed today.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Yours {
+    pub triage: u32,
+    pub build: u32,
+    pub review: u32,
+    pub opened_today: u32,
+    pub closed_today: u32,
+}
+
+/// What is queued for the agents, and how much of it opened and closed today.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agents {
+    pub waiting: u32,
+    pub in_progress: u32,
+    pub opened_today: u32,
+    pub closed_today: u32,
+}
+
+/// One busy repo, as `owner/name`, with its Yours and Agents' counts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocketRepo {
+    pub repo: String,
+    pub yours: u32,
+    pub agents: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -137,31 +182,32 @@ pub mod glyph {
     pub const QUEUE: char = '\u{f051f}';
     /// md-gauge.
     pub const HARNESSES: char = '\u{f029a}';
-    /// md-memory.
-    pub const HOST: char = '\u{f035b}';
     /// md-cellphone.
     pub const LAB: char = '\u{f011c}';
     /// md-source_branch.
     pub const CI: char = '\u{f062c}';
 }
 
-/// The sections, in the order the feed gives them: each id with its title and glyph.
-const SECTIONS: [(&str, &str, char); 7] = [
-    ("systems", "Systems", glyph::SYSTEMS),
-    ("leads", "Leads", glyph::LEADS),
-    ("queue", "Queue", glyph::QUEUE),
-    ("harnesses", "Harnesses", glyph::HARNESSES),
-    ("host", "Host", glyph::HOST),
-    ("lab", "Lab", glyph::LAB),
-    ("ci", "CI", glyph::CI),
+/// The sections, in the order the feed gives them: each id with its title and its chip's glyph.
+/// The Docket has no chip: a pile of work is never an Alert.
+const SECTIONS: [(&str, &str, Option<char>); 7] = [
+    ("systems", "Systems", Some(glyph::SYSTEMS)),
+    ("leads", "Leads", Some(glyph::LEADS)),
+    ("queue", "Queue", Some(glyph::QUEUE)),
+    ("harnesses", "Harnesses", Some(glyph::HARNESSES)),
+    ("lab", "Lab", Some(glyph::LAB)),
+    ("ci", "CI", Some(glyph::CI)),
+    ("docket", "Docket", None),
 ];
 
-/// What one section builder gives: its chip's text and tone, when it has one, its rows, and
-/// why it could not be read.
+/// What one section builder gives: its chip's text and tone, when it has one, its rows (or the
+/// Docket's counts), CI's green count, and why it could not be read.
 #[derive(Default)]
 struct Part {
     chip: Option<(String, Tone)>,
     rows: Vec<Row>,
+    green: Option<usize>,
+    docket: Option<Docket>,
     error: Option<&'static str>,
     stale_since: Option<i64>,
 }
@@ -174,9 +220,9 @@ pub fn feed(snapshot: &Snapshot) -> Feed {
             leads(snapshot),
             queue(snapshot),
             harnesses(snapshot),
-            host(snapshot),
             lab_part(&snapshot.lab),
             ci(snapshot),
+            docket(),
         ],
     )
 }
@@ -207,7 +253,7 @@ pub fn daemon_down(now: i64) -> Feed {
     )
 }
 
-/// `systems all up · leads 2 running · queue empty · harnesses 41% · host 23% · lab 1/4 · ci all green`:
+/// `systems all up · leads 2 running · queue empty · harnesses 41% · lab 1/4 · ci all green`:
 /// each chip of the glance, by its section's id.
 pub fn line(feed: &Feed) -> String {
     feed.glance
@@ -221,7 +267,7 @@ fn assemble(now: i64, parts: [Part; 7]) -> Feed {
     let mut glance = Vec::new();
     let mut sections = Vec::new();
     for ((id, title, glyph), part) in SECTIONS.into_iter().zip(parts) {
-        if let Some((text, tone)) = part.chip {
+        if let (Some(glyph), Some((text, tone))) = (glyph, part.chip) {
             glance.push(Chip {
                 id: id.to_owned(),
                 label: glyph.to_string(),
@@ -230,19 +276,30 @@ fn assemble(now: i64, parts: [Part; 7]) -> Feed {
             });
         }
         let error = part.error.map(str::to_owned);
-        // A section's rows are stale only while it says why: the schema allows no other.
+        // A section's rows and counts are stale only while it says why: the schema allows no
+        // other. Without a stale_since, a section that says why has none.
+        let has_some = !part.rows.is_empty() || part.green.is_some() || part.docket.is_some();
         let stale_since = part
             .stale_since
-            .filter(|_| error.is_some() && !part.rows.is_empty())
+            .filter(|_| error.is_some() && has_some)
             .map(stamp);
+        let unread = error.is_some() && stale_since.is_none();
+        let is_docket = glyph.is_none();
         sections.push(Section {
             id: id.to_owned(),
             title: title.to_owned(),
-            rows: if error.is_some() && stale_since.is_none() {
-                Vec::new()
+            rows: if is_docket {
+                None
+            } else if unread {
+                Some(Vec::new())
             } else {
-                part.rows
+                Some(part.rows)
             },
+            green: part
+                .green
+                .filter(|_| !unread)
+                .map(|n| u32::try_from(n).unwrap_or(COUNT_MAX).min(COUNT_MAX)),
+            docket: part.docket.filter(|_| !unread),
             error,
             stale_since,
         });
@@ -613,55 +670,6 @@ fn gib(mb: i64) -> String {
     }
 }
 
-/// The PC's memory used out of the total, room for one more claim, and the CPU load.
-fn host(snapshot: &Snapshot) -> Part {
-    let host = snapshot.host;
-    if host.total_mb <= 0 {
-        return Part {
-            error: Some("read failed"),
-            ..Part::default()
-        };
-    }
-    let used_mb = (host.total_mb - host.available_mb).clamp(0, host.total_mb);
-    let percent = |used: i64, total: i64| u32::try_from(used * 100 / total).unwrap_or(0);
-    let memory = percent(used_mb, host.total_mb);
-    #[allow(clippy::cast_precision_loss)]
-    let mut rows = vec![Row::Meter {
-        label: "memory".to_owned(),
-        value: (used_mb as f64 / host.total_mb as f64).clamp(0.0, 1.0),
-        text: format!("{}/{} GiB", gib(used_mb), gib(host.total_mb)),
-        tone: share_tone(memory),
-        until: None,
-    }];
-    if let Some(room) = snapshot.lab.room {
-        rows.push(text(
-            "room",
-            &format!("{} GiB", gib(room.free_mb)),
-            if room.free_mb < 0 {
-                Tone::Critical
-            } else {
-                Tone::Ok
-            },
-        ));
-    }
-    let mut busiest = memory;
-    if let Some(cpu) = host.cpu_percent {
-        busiest = busiest.max(cpu);
-        rows.push(Row::Meter {
-            label: "cpu".to_owned(),
-            value: (f64::from(cpu) / 100.0).clamp(0.0, 1.0),
-            text: format!("{cpu}%"),
-            tone: share_tone(cpu),
-            until: None,
-        });
-    }
-    Part {
-        chip: Some((format!("{busiest}%"), share_tone(busiest))),
-        rows,
-        ..Part::default()
-    }
-}
-
 /// Slots active out of total, phones ready out of plugged in, and what the stacks use. While the
 /// USB bus can't be read, the phones are the last ones found, stale since that read.
 fn lab_part(lab: &lab::Lab) -> Part {
@@ -706,12 +714,32 @@ fn lab_part(lab: &lab::Lab) -> Part {
         rows,
         error: lab.usb_unread_since.map(|_| "read failed"),
         stale_since: lab.usb_unread_since,
+        ..Part::default()
     }
 }
 
-/// Main green or red for each watched repo; unknown while its read fails or its head is checked.
-/// A repo that answered with no CI run on main is fine, and shows nothing: no row, and no say in
-/// the chip, which no repo has once none has CI.
+/// Whether `repo` is `owner/name` in GitHub's own forms, the only way the feed may name a repo:
+/// an owner of 1 to 39 letters, digits and hyphens, and a name of 1 to 100 letters, digits,
+/// hyphens, underscores and dots.
+pub fn github_repo(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    (1..=39).contains(&owner.len())
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && (1..=100).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
+/// A row for each watched repo whose main is red, or unknown while its read fails or its head is
+/// checked; the green ones only as a count. While GitHub can't be read at all, each repo shows
+/// its last known main, stale since the oldest read. A repo that answered with no CI run on main
+/// is fine, and shows nothing: no row, no green count, and no say in the chip, which no repo has
+/// once none has CI. Nor does one whose name is no GitHub repo's, which the feed can't name.
 fn ci(snapshot: &Snapshot) -> Part {
     let ci = &snapshot.ci;
     if ci.error.is_some() {
@@ -720,19 +748,26 @@ fn ci(snapshot: &Snapshot) -> Part {
             ..Part::default()
         };
     }
-    let state = |repo: &RepoCi| match (&repo.error, &repo.main) {
-        (None, Some(main)) if main.state == PullState::Passing => ("green", Tone::Ok),
-        (None, Some(main)) if main.state == PullState::Failing => ("red", Tone::Critical),
-        (None, Some(_)) => ("unknown", Tone::Busy),
+    let unreachable = github(ci) == Some(State::Down);
+    let state = |repo: &RepoCi| match (repo.error.is_none() || unreachable, &repo.main) {
+        (true, Some(main)) if main.state == PullState::Passing => ("green", Tone::Ok),
+        (true, Some(main)) if main.state == PullState::Failing => ("red", Tone::Critical),
         _ => ("unknown", Tone::Muted),
     };
-    let repos: Vec<&RepoCi> = ci.repos.iter().filter(|repo| !repo.without_ci()).collect();
+    let repos: Vec<&RepoCi> = ci
+        .repos
+        .iter()
+        .filter(|repo| {
+            // While GitHub can't be read, a repo last seen with no CI run on main still has none.
+            let last_without_ci = unreachable && repo.seen.is_some() && repo.main.is_none();
+            !(repo.without_ci() || last_without_ci) && github_repo(&repo.repo)
+        })
+        .collect();
     let rows: Vec<Row> = repos
         .iter()
-        .map(|repo| {
-            let (word, tone) = state(repo);
-            text(&repo.repo, word, tone)
-        })
+        .map(|repo| (repo, state(repo)))
+        .filter(|(_, (word, _))| *word != "green")
+        .map(|(repo, (word, tone))| text(&repo.repo, word, tone))
         .collect();
     let red = repos.iter().filter(|r| state(r).0 == "red").count();
     let green = repos.iter().filter(|r| state(r).0 == "green").count();
@@ -745,11 +780,20 @@ fn ci(snapshot: &Snapshot) -> Part {
     } else {
         Some(("unknown".to_owned(), Tone::Muted))
     };
-    let unreachable = github(ci) == Some(State::Down);
     Part {
         chip,
         rows,
+        green: Some(green),
         error: unreachable.then_some("github unreachable"),
         stale_since: ci.stale_since(),
+        ..Part::default()
+    }
+}
+
+/// The owner's open issues and PRs in counts: sent valid but empty until the Docket is measured.
+fn docket() -> Part {
+    Part {
+        docket: Some(Docket::default()),
+        ..Part::default()
     }
 }

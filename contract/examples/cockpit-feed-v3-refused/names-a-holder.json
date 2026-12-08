@@ -1,0 +1,239 @@
+{
+  "version": 3,
+  "generated": "2026-12-07T18:00:00.000Z",
+  "glance": [
+    {
+      "id": "systems",
+      "label": "󰒋",
+      "text": "1 down",
+      "tone": "critical"
+    },
+    {
+      "id": "leads",
+      "label": "󰈇",
+      "text": "3 running",
+      "tone": "busy"
+    },
+    {
+      "id": "queue",
+      "label": "󰥔",
+      "text": "2 waiting",
+      "tone": "warn"
+    },
+    {
+      "id": "harnesses",
+      "label": "󰚩",
+      "text": "81%",
+      "tone": "warn"
+    },
+    {
+      "id": "lab",
+      "label": "󰄜",
+      "text": "2/4",
+      "tone": "busy"
+    },
+    {
+      "id": "ci",
+      "label": "󰅙",
+      "text": "1 red",
+      "tone": "critical"
+    }
+  ],
+  "sections": [
+    {
+      "id": "systems",
+      "title": "Systems",
+      "rows": [
+        {
+          "kind": "text",
+          "label": "docker",
+          "text": "down",
+          "tone": "critical"
+        },
+        {
+          "kind": "meter",
+          "label": "stacks",
+          "value": 0.75,
+          "text": "3/4 up",
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "id": "leads",
+      "title": "Leads",
+      "rows": [
+        {
+          "kind": "text",
+          "label": "running",
+          "text": "3",
+          "tone": "busy"
+        },
+        {
+          "kind": "text",
+          "label": "waiting on owner",
+          "text": "1",
+          "tone": "warn"
+        },
+        {
+          "kind": "text",
+          "label": "idle",
+          "text": "0",
+          "tone": "muted"
+        }
+      ]
+    },
+    {
+      "id": "queue",
+      "title": "Queue",
+      "rows": [
+        {
+          "kind": "text",
+          "label": "waiting",
+          "text": "2",
+          "tone": "busy"
+        },
+        {
+          "kind": "text",
+          "label": "oldest",
+          "text": "14m",
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "id": "harnesses",
+      "title": "Harnesses",
+      "rows": [
+        {
+          "kind": "meter",
+          "label": "claude 5h",
+          "value": 0.03,
+          "text": "3%",
+          "tone": "ok",
+          "until": "2026-12-07T20:14:31.250Z"
+        },
+        {
+          "kind": "meter",
+          "label": "claude weekly",
+          "value": 0.32,
+          "text": "32%",
+          "tone": "ok",
+          "until": "2026-12-09T11:00:00.000Z"
+        },
+        {
+          "kind": "meter",
+          "label": "codex 5h",
+          "value": 0.81,
+          "text": "81%",
+          "tone": "warn",
+          "until": "2026-12-07T19:02:00.000Z"
+        },
+        {
+          "kind": "meter",
+          "label": "codex weekly",
+          "value": 0.4,
+          "text": "40%",
+          "tone": "ok",
+          "until": "2026-12-11T06:00:00.000Z"
+        },
+        {
+          "kind": "meter",
+          "label": "agy 5h",
+          "value": 0.1,
+          "text": "10%",
+          "tone": "ok",
+          "until": "2026-12-07T21:30:00.000Z"
+        },
+        {
+          "kind": "meter",
+          "label": "agy weekly",
+          "value": 0.55,
+          "text": "55%",
+          "tone": "ok"
+        }
+      ]
+    },
+    {
+      "id": "lab",
+      "title": "Lab",
+      "rows": [
+        {
+          "kind": "meter",
+          "label": "slot 1 held by lead-a",
+          "value": 0.5,
+          "text": "2/4 active",
+          "tone": "busy"
+        },
+        {
+          "kind": "text",
+          "label": "phones",
+          "text": "1/2 ready",
+          "tone": "warn"
+        },
+        {
+          "kind": "text",
+          "label": "stacks memory",
+          "text": "4.1 GiB",
+          "tone": "ok"
+        }
+      ]
+    },
+    {
+      "id": "ci",
+      "title": "CI",
+      "error": "vps runners unreachable",
+      "stale_since": "2026-12-07T17:50:00.000Z",
+      "green": 31,
+      "rows": [
+        {
+          "kind": "text",
+          "label": "OWNER/REPO",
+          "text": "red",
+          "tone": "critical"
+        },
+        {
+          "kind": "text",
+          "label": "OWNER/OTHER-REPO",
+          "text": "unknown",
+          "tone": "muted"
+        }
+      ]
+    },
+    {
+      "id": "docket",
+      "title": "Docket",
+      "yours": {
+        "triage": 4,
+        "build": 2,
+        "review": 3,
+        "opened_today": 2,
+        "closed_today": 5
+      },
+      "agents": {
+        "waiting": 6,
+        "in_progress": 2,
+        "opened_today": 3,
+        "closed_today": 4
+      },
+      "parked": 3,
+      "repos": [
+        {
+          "repo": "OWNER/REPO",
+          "yours": 4,
+          "agents": 5
+        },
+        {
+          "repo": "OWNER/OTHER-REPO",
+          "yours": 3,
+          "agents": 2
+        },
+        {
+          "repo": "OWNER/THIRD-REPO",
+          "yours": 2,
+          "agents": 1
+        }
+      ]
+    }
+  ]
+}

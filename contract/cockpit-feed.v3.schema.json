@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v2.schema.json",
-  "title": "Cockpit feed, version 2",
-  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, how loaded the PC is, each harness's quota, and the work in counts. The Host relays it as a Snapshot's bar_feed.feed. It is closed, so there is no place for a holder, slot owner or waiter: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
+  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v3.schema.json",
+  "title": "Cockpit feed, version 3",
+  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, each harness's quota, the work in counts, the repos whose CI is not green, and the Docket's counts of the owner's open issues and PRs. The Host relays it as a Snapshot's bar_feed.feed. It is version 2 without the Host section, whose readings the CockPit's own panels show, with CI's green repos as a count and the Docket added. It is closed, so there is no place for a holder, slot owner or waiter, nor for an issue's title or author: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, a repo is named only as owner/name, every count is a whole number, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
   "type": "object",
   "required": [
     "version",
@@ -13,7 +13,7 @@
   "additionalProperties": false,
   "properties": {
     "version": {
-      "const": 2
+      "const": 3
     },
     "generated": {
       "description": "When the factory built the feed, RFC 3339 in UTC.",
@@ -21,7 +21,7 @@
       "format": "date-time"
     },
     "glance": {
-      "description": "The chips, at most one per section, with the section's id. A section that is fine shows as its chip's one tone. Each chip's text has its section's own form: systems \"all up\", \"daemon down\" or \"<n> down\"; leads \"<n> running\"; queue \"<n> waiting\" or \"empty\"; harnesses and host \"<n>%\"; lab \"<n>/<n>\"; ci \"all green\", \"<n> red\" or \"unknown\".",
+      "description": "The chips, at most one per section other than the Docket, with the section's id. A section that is fine shows as its chip's one tone. Each chip's text has its section's own form: systems \"all up\", \"daemon down\" or \"<n> down\"; leads \"<n> running\"; queue \"<n> waiting\" or \"empty\"; harnesses \"<n>%\"; lab \"<n>/<n>\"; ci \"all green\", \"<n> red\" or \"unknown\". The Docket has no chip: a pile of work never raises an Alert.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/chip",
@@ -63,17 +63,6 @@
             "properties": {
               "id": {
                 "const": "harnesses"
-              },
-              "text": {
-                "type": "string",
-                "pattern": "^(0|[1-9][0-9]*)%$"
-              }
-            }
-          },
-          {
-            "properties": {
-              "id": {
-                "const": "host"
               },
               "text": {
                 "type": "string",
@@ -154,17 +143,6 @@
           "contains": {
             "properties": {
               "id": {
-                "const": "host"
-              }
-            }
-          },
-          "minContains": 0,
-          "maxContains": 1
-        },
-        {
-          "contains": {
-            "properties": {
-              "id": {
                 "const": "lab"
               }
             }
@@ -186,7 +164,7 @@
       ]
     },
     "sections": {
-      "description": "Systems, Leads, Queue, Harnesses, Host, Lab and CI, each exactly once; the app shows them in the order given.",
+      "description": "Systems, Leads, Queue, Harnesses, Lab, CI and Docket, each exactly once; the app shows them in the order given, each in its own panel or stack.",
       "type": "array",
       "maxItems": 7,
       "items": {
@@ -204,13 +182,13 @@
             "$ref": "#/$defs/harnesses"
           },
           {
-            "$ref": "#/$defs/host"
-          },
-          {
             "$ref": "#/$defs/lab"
           },
           {
             "$ref": "#/$defs/ci"
+          },
+          {
+            "$ref": "#/$defs/docket"
           }
         ]
       },
@@ -255,15 +233,6 @@
           "contains": {
             "properties": {
               "id": {
-                "const": "host"
-              }
-            }
-          }
-        },
-        {
-          "contains": {
-            "properties": {
-              "id": {
                 "const": "lab"
               }
             }
@@ -274,6 +243,15 @@
             "properties": {
               "id": {
                 "const": "ci"
+              }
+            }
+          }
+        },
+        {
+          "contains": {
+            "properties": {
+              "id": {
+                "const": "docket"
               }
             }
           }
@@ -309,7 +287,6 @@
             "leads",
             "queue",
             "harnesses",
-            "host",
             "lab",
             "ci"
           ]
@@ -344,14 +321,10 @@
           "type": "string"
         },
         "error": {
-          "description": "Why the section could not be read: a system down or unreachable, such as \"daemon down\", or \"read failed\".",
-          "type": "string",
-          "pattern": "^((daemon|herdr|docker|adb|github|pc runners|vps runners) (down|unreachable)|read failed)$"
+          "$ref": "#/$defs/error"
         },
         "stale_since": {
-          "description": "Since when the rows are the last known ones, RFC 3339 in UTC. Only with an error, and required when a section with an error still carries rows.",
-          "type": "string",
-          "format": "date-time"
+          "$ref": "#/$defs/stale_since"
         },
         "rows": {
           "type": "array",
@@ -380,6 +353,16 @@
           "stale_since"
         ]
       }
+    },
+    "error": {
+      "description": "Why the section could not be read: a system down or unreachable, such as \"daemon down\", or \"read failed\".",
+      "type": "string",
+      "pattern": "^((daemon|herdr|docker|adb|github|pc runners|vps runners) (down|unreachable)|read failed)$"
+    },
+    "stale_since": {
+      "description": "Since when the rows or counts are the last known ones, RFC 3339 in UTC. Only with an error, and required when a section with an error still carries rows or counts.",
+      "type": "string",
+      "format": "date-time"
     },
     "row": {
       "oneOf": [
@@ -639,61 +622,6 @@
         }
       }
     },
-    "host": {
-      "description": "The PC's memory used out of the total in GiB, the room left for one more claim in GiB (below 0 when more is promised than there is), and the CPU load.",
-      "allOf": [
-        {
-          "$ref": "#/$defs/section"
-        }
-      ],
-      "properties": {
-        "id": {
-          "const": "host"
-        },
-        "title": {
-          "const": "Host"
-        },
-        "rows": {
-          "items": {
-            "oneOf": [
-              {
-                "properties": {
-                  "label": {
-                    "const": "memory"
-                  },
-                  "text": {
-                    "type": "string",
-                    "pattern": "^(0|[1-9][0-9]*)(\\.[0-9]+)?/(0|[1-9][0-9]*)(\\.[0-9]+)? GiB$"
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "label": {
-                    "const": "room"
-                  },
-                  "text": {
-                    "type": "string",
-                    "pattern": "^-?(0|[1-9][0-9]*)(\\.[0-9]+)? GiB$"
-                  }
-                }
-              },
-              {
-                "properties": {
-                  "label": {
-                    "const": "cpu"
-                  },
-                  "text": {
-                    "type": "string",
-                    "pattern": "^(0|[1-9][0-9]*)%$"
-                  }
-                }
-              }
-            ]
-          }
-        }
-      }
-    },
     "lab": {
       "description": "Slots active out of total, phones ready out of total, and the memory the stacks use in GiB.",
       "allOf": [
@@ -750,12 +678,14 @@
       }
     },
     "ci": {
-      "description": "Main green or red for each watched repo, labelled owner/name; unknown while its read fails.",
-      "allOf": [
-        {
-          "$ref": "#/$defs/section"
-        }
+      "description": "Main's CI for the watched repos: a row for each repo whose main is red, and for each whose read fails (unknown), labelled owner/name; the green ones only as a count, never as rows. A section read whole carries its green count. One that could not be read carries an error, and either its last known rows and green count together with stale_since, or neither.",
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "rows"
       ],
+      "additionalProperties": false,
       "properties": {
         "id": {
           "const": "ci"
@@ -763,23 +693,303 @@
         "title": {
           "const": "CI"
         },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "stale_since": {
+          "$ref": "#/$defs/stale_since"
+        },
+        "green": {
+          "description": "How many watched repos have a green main: those without a row.",
+          "$ref": "#/$defs/count"
+        },
         "rows": {
+          "type": "array",
           "items": {
+            "allOf": [
+              {
+                "$ref": "#/$defs/text"
+              }
+            ],
             "properties": {
               "label": {
-                "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+                "$ref": "#/$defs/repo"
+              }
+            },
+            "oneOf": [
+              {
+                "properties": {
+                  "text": {
+                    "const": "red"
+                  },
+                  "tone": {
+                    "enum": [
+                      "warn",
+                      "critical"
+                    ]
+                  }
+                }
               },
-              "text": {
-                "enum": [
-                  "green",
-                  "red",
-                  "unknown"
-                ]
+              {
+                "properties": {
+                  "text": {
+                    "const": "unknown"
+                  },
+                  "tone": {
+                    "enum": [
+                      "warn",
+                      "critical",
+                      "muted"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "dependentRequired": {
+        "stale_since": [
+          "error"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "error"
+            ],
+            "properties": {
+              "rows": {
+                "minItems": 1
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "green",
+              "stale_since"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "error",
+              "green"
+            ]
+          },
+          "then": {
+            "required": [
+              "stale_since"
+            ]
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "green"
+            ]
+          }
+        }
+      ]
+    },
+    "repo": {
+      "description": "A repo of the owner's, as owner/name in GitHub's own forms: an owner of 1 to 39 letters, digits and hyphens, and a name of 1 to 100 letters, digits, hyphens, underscores and dots. Never an issue, a PR or a title.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}$"
+    },
+    "count": {
+      "description": "A whole number from 0 to 9999; a count past 9999 is sent as 9999, so every count fits its place on the CockPit.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9999
+    },
+    "docket": {
+      "description": "The owner's open issues and PRs across all their repos except archived ones and forks, in counts only: no title, author or link. Yours waits on the owner; Agents' is queued for the factory's agents; Parked waits on someone else; wontfix is left out. A Docket read whole carries every count. One that could not be read carries an error, and its last known counts with stale_since, or none. A pile of work is never an Alert, so the Docket has no tone.",
+      "type": "object",
+      "required": [
+        "id",
+        "title"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "const": "docket"
+        },
+        "title": {
+          "const": "Docket"
+        },
+        "yours": {
+          "description": "What waits on the owner, and how much of theirs opened and closed today (since local midnight).",
+          "type": "object",
+          "required": [
+            "triage",
+            "build",
+            "review",
+            "opened_today",
+            "closed_today"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "triage": {
+              "description": "Open issues labelled needs-triage, or with no triage label.",
+              "$ref": "#/$defs/count"
+            },
+            "build": {
+              "description": "Open issues labelled ready-for-human.",
+              "$ref": "#/$defs/count"
+            },
+            "review": {
+              "description": "Open PRs, not drafts, that no lead holds.",
+              "$ref": "#/$defs/count"
+            },
+            "opened_today": {
+              "description": "Issues and PRs of these kinds opened today.",
+              "$ref": "#/$defs/count"
+            },
+            "closed_today": {
+              "description": "Issues and PRs of these kinds closed today.",
+              "$ref": "#/$defs/count"
+            }
+          }
+        },
+        "agents": {
+          "description": "What is queued for the agents, and how much of it opened and closed today (since local midnight).",
+          "type": "object",
+          "required": [
+            "waiting",
+            "in_progress",
+            "opened_today",
+            "closed_today"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "waiting": {
+              "description": "Open issues labelled ready-for-agent that no lead holds.",
+              "$ref": "#/$defs/count"
+            },
+            "in_progress": {
+              "description": "Open issues labelled ready-for-agent that a lead holds.",
+              "$ref": "#/$defs/count"
+            },
+            "opened_today": {
+              "description": "Issues of these kinds opened today.",
+              "$ref": "#/$defs/count"
+            },
+            "closed_today": {
+              "description": "Issues of these kinds closed today.",
+              "$ref": "#/$defs/count"
+            }
+          }
+        },
+        "parked": {
+          "description": "Open issues labelled needs-info: waiting on someone other than the owner.",
+          "$ref": "#/$defs/count"
+        },
+        "repos": {
+          "description": "The busiest repos, at most three, busiest first: each with its Yours and Agents' counts, at least one of them above 0.",
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "required": [
+              "repo",
+              "yours",
+              "agents"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "repo": {
+                "$ref": "#/$defs/repo"
+              },
+              "yours": {
+                "$ref": "#/$defs/count"
+              },
+              "agents": {
+                "$ref": "#/$defs/count"
+              }
+            },
+            "not": {
+              "properties": {
+                "yours": {
+                  "const": 0
+                },
+                "agents": {
+                  "const": 0
+                }
               }
             }
           }
+        },
+        "error": {
+          "$ref": "#/$defs/error"
+        },
+        "stale_since": {
+          "$ref": "#/$defs/stale_since"
         }
-      }
+      },
+      "dependentRequired": {
+        "stale_since": [
+          "error"
+        ],
+        "yours": [
+          "agents",
+          "parked",
+          "repos"
+        ],
+        "agents": [
+          "yours",
+          "parked",
+          "repos"
+        ],
+        "parked": [
+          "yours",
+          "agents",
+          "repos"
+        ],
+        "repos": [
+          "yours",
+          "agents",
+          "parked"
+        ]
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "error",
+              "yours"
+            ]
+          },
+          "then": {
+            "required": [
+              "stale_since"
+            ]
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "error"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "yours"
+            ]
+          }
+        }
+      ]
     }
   }
 }

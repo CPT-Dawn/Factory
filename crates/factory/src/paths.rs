@@ -103,7 +103,7 @@ pub fn stats_passes() -> bool {
     test_path("FACTORY_STATS_PASSES").is_none_or(|value| value != Path::new("off"))
 }
 
-/// The CPU load the cockpit feed shows: /proc/loadavg; the test build reads `$FACTORY_LOADAVG`
+/// The CPU load `factory status` shows: /proc/loadavg; the test build reads `$FACTORY_LOADAVG`
 /// instead, as with [`meminfo`].
 pub fn loadavg() -> PathBuf {
     test_path("FACTORY_LOADAVG").unwrap_or_else(|| PathBuf::from("/proc/loadavg"))

@@ -37,6 +37,20 @@ pub struct Status {
     /// The watched repos' runner fleets, queued jobs and open factory pull requests.
     #[serde(default)]
     pub ci: crate::fleet::Ci,
+    /// The PC's memory and CPU load; the cockpit feed shows neither (v3), so they stay here.
+    #[serde(default)]
+    pub host: Host,
+}
+
+/// The PC's memory and CPU load.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Host {
+    /// `MemTotal`, in MB; 0 when it can't be read.
+    pub total_mb: i64,
+    /// `MemAvailable`, in MB.
+    pub available_mb: i64,
+    /// The 1-minute load average over the CPUs, in whole percent; none when it can't be read.
+    pub cpu_percent: Option<u32>,
 }
 
 /// The lab's leases, slots and queue.
