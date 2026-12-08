@@ -195,6 +195,15 @@ impl CodexQuota {
         usage::verdict(&self.windows(), now, hold_at)
     }
 
+    /// When the last reading says Codex's quota is back at `now` ([`usage::back`]): none
+    /// while the last ask could not be read.
+    pub fn back(&self, now: Timestamp, hold_at: f64) -> Option<Timestamp> {
+        if self.unreadable.is_some() {
+            return None;
+        }
+        usage::back(&self.windows(), now, hold_at)
+    }
+
     /// The quota at `now` as `factory status`, the bar and `factory quota codex` record it.
     pub fn record(&self, now: Timestamp, hold_at: f64) -> status::Codex {
         self.review_record(now, hold_at, 0)

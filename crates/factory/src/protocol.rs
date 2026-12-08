@@ -170,6 +170,10 @@ pub struct StatusParams {
     /// The config's say on Codex: its hold mark, and how long its app-server may take.
     #[serde(default)]
     pub codex: CodexParams,
+    /// The config's mark for holding a quota group of agy's, in percent of either window: a
+    /// cooled agy pool whose group stands under it again is lifted.
+    #[serde(default = "agy_hold_at_default")]
+    pub agy_hold_at: f64,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -314,6 +318,14 @@ pub struct AcquireParams {
     /// The config's say on Codex, which holds the backends that run on it.
     #[serde(default)]
     pub codex: CodexParams,
+    /// The config's mark for holding a quota group of agy's: a cooled agy pool whose group
+    /// stands under it again is lifted.
+    #[serde(default = "agy_hold_at_default")]
+    pub agy_hold_at: f64,
+    /// The config's mark for holding Claude: a cooled Claude pool whose windows stand under it
+    /// again is lifted.
+    #[serde(default = "hold_at_default")]
+    pub claude_hold_at: f64,
     /// The length of the review's bundle, in bytes: what the review will spend of Codex's
     /// windows counts toward its hold (#202). None from a CLI that does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -392,15 +404,24 @@ pub struct QuotaParams {
 #[serde(tag = "quota", rename_all = "lowercase")]
 pub enum QuotaParam {
     Available,
-    Cooling { until: i64 },
-    Unknown { reason: String },
+    Cooling {
+        until: i64,
+        /// Whether the harness's own usage readings show the limit hit: a later reading with
+        /// room then lifts the cooldown (#279). agy's run-time quota errors are limits its
+        /// usage does not show.
+        #[serde(default)]
+        shown_in_usage: bool,
+    },
+    Unknown {
+        reason: String,
+    },
 }
 
 impl From<&QuotaParam> for Quota {
     fn from(quota: &QuotaParam) -> Quota {
         match *quota {
             QuotaParam::Available => Quota::Available,
-            QuotaParam::Cooling { until } => Quota::CoolingDown {
+            QuotaParam::Cooling { until, .. } => Quota::CoolingDown {
                 until: Timestamp::from_unix_millis(until),
             },
             QuotaParam::Unknown { .. } => Quota::Unknown,

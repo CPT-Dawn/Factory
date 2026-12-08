@@ -40,6 +40,20 @@ impl Quota {
             _ => learned,
         }
     }
+
+    /// What this quota becomes once the harness's own usage, read at `back_at`, says its quota
+    /// is back: a cooldown recorded at `cooled_at` is lifted, whatever [`Quota::learn`] keeps,
+    /// when the reading is the newer (#279). One with no `cooled_at` was recorded by an earlier
+    /// daemon, before any reading this one holds. A reading older than the cooldown says
+    /// nothing against it.
+    pub fn lift(self, back_at: Timestamp, cooled_at: Option<Timestamp>, now: Timestamp) -> Quota {
+        match self.at(now) {
+            Quota::CoolingDown { .. } if cooled_at.is_none_or(|cooled| cooled < back_at) => {
+                Quota::Unknown
+            }
+            quota => quota,
+        }
+    }
 }
 
 /// What a review does when a backend it could use has every slot taken.

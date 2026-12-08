@@ -1001,3 +1001,81 @@ fn a_claude_failure_that_is_no_quota_moves_to_the_next_harness_with_no_cooldown(
     let status = sandbox.factory(&["status", "--json"]);
     assert!(!status.stdout.contains("cooling"), "{status:?}");
 }
+
+#[test]
+fn status_forgets_the_cooldown_of_a_pool_the_config_no_longer_has() {
+    let sandbox = Sandbox::new().env("TZ", "UTC");
+    let repo = sandbox.repo();
+    let (reset, _) = reset_in_two_hours();
+    sandbox.fake("codex", &codex_out_of_quota(&reset));
+    sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+
+    configure(&sandbox, "[[review.backend]]\ncli = \"claude\"\n");
+    let status = sandbox.factory(&["status"]);
+    assert_eq!(status.code, 0, "{status:?}");
+    fs::remove_file(sandbox.path("config/factory/config.toml")).expect("drop the config");
+    let later = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2"]);
+
+    assert_eq!(later.code, 0, "{later:?}");
+    assert_eq!(
+        sandbox.calls("codex").len(),
+        2,
+        "codex's cooldown went with its pool"
+    );
+}
+
+/// The quota `factory status` shows for the pool `name`.
+fn pool_quota(sandbox: &Sandbox, name: &str) -> Value {
+    let out = sandbox.factory(&["status", "--json"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let status: Value = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
+    status["review"]
+        .as_array()
+        .and_then(|pools| pools.iter().find(|pool| pool["name"] == name))
+        .map_or(Value::Null, |pool| pool["quota"].clone())
+}
+
+#[test]
+fn a_cooled_codex_pool_is_lifted_once_its_plan_reads_room_again() {
+    let sandbox = Sandbox::new().env("TZ", "UTC");
+    let clock = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &clock);
+    let repo = sandbox.repo();
+    configure(
+        &sandbox,
+        "[[review.backend]]\ncli = \"codex\"\n\n[[review.backend]]\ncli = \"claude\"\n",
+    );
+    let (reset, _) = reset_in_two_hours();
+    sandbox.fake("codex", &codex_out_of_quota(&reset));
+    sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    assert_eq!(pool_quota(&sandbox, "codex"), "cooling");
+
+    // The plan is reset early; the keeper asks again once its last ask is five minutes old.
+    crate::codex::answers(&sandbox, &crate::codex::reply(3.0, 4.0));
+    fs::write(&clock, "360").unwrap();
+
+    assert_ne!(pool_quota(&sandbox, "codex"), "cooling");
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    let later = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t2"]);
+    assert_eq!(later.code, 0, "{later:?}");
+    let shown: Value = serde_json::from_str(&later.stdout).unwrap();
+    assert_eq!(shown["backend"], "codex", "{shown}");
+}
+
+#[test]
+fn a_cooled_claude_pool_is_lifted_once_its_status_line_reads_room_again() {
+    let sandbox = Sandbox::new().env("TZ", "UTC");
+    let repo =
+        claude_fails_then_codex_reviews(&sandbox, &claude_fails("You've hit your limit", true));
+    let first = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    assert_eq!(pool_quota(&sandbox, "claude"), "cooling");
+
+    crate::claude::statusline(&sandbox, 5.0, now_seconds() + 3600);
+
+    assert_ne!(pool_quota(&sandbox, "claude"), "cooling");
+}

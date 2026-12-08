@@ -378,6 +378,8 @@ fn review(
         let slots = AcquireParams {
             resume: None,
             codex,
+            agy_hold_at: setup.agy_hold_at,
+            claude_hold_at: config::claude_hold_at(paths)?,
             bundle_bytes: run.bundle_bytes,
             tier: Some(tier.as_str().to_owned()),
             review: Some(ReviewRef {
@@ -459,8 +461,9 @@ fn review(
         });
         match reviewer.preflight() {
             Ok(()) => {}
+            // A preflight reads the quota from the harness's usage.
             Err(ReviewerError::OutOfQuota(reset)) => {
-                cool(&mut daemon, run, &backend.name, reset)?;
+                cool(&mut daemon, run, &backend.name, reset, true)?;
                 continue;
             }
             Err(ReviewerError::NoSandbox(why)) => {
@@ -533,7 +536,15 @@ fn review(
                 if chain.get(at + 1).is_some_and(|next| next.backend == index) {
                     continue;
                 }
-                cool(&mut daemon, run, &backend.name, reset)?;
+                // Codex's and Claude's limits are their plans' windows; agy's errors name limits
+                // its usage query does not show.
+                cool(
+                    &mut daemon,
+                    run,
+                    &backend.name,
+                    reset,
+                    backend.cli != Cli::Agy,
+                )?;
                 continue;
             }
             // Its review ran without the sandbox, so it is not kept: the next backend reviews.
@@ -770,12 +781,14 @@ fn failed(run: &mut Run, backend: &str, failure: Failure) {
     run.failure = Some((note, failure));
 }
 
-/// Cools `backend` down until its `reset`, in the daemon and in the run's record.
+/// Cools `backend` down until its `reset`, in the daemon and in the run's record: a limit
+/// `shown_in_usage` lifts once the harness's usage reads room again.
 fn cool(
     daemon: &mut client::Session,
     run: &mut Run,
     backend: &str,
     reset: Reset,
+    shown_in_usage: bool,
 ) -> Result<(), Failure> {
     let now = clock::now();
     let until = reset.until(now, clock::utc_offset(now));
@@ -783,6 +796,7 @@ fn cool(
         backend: backend.to_owned(),
         quota: QuotaParam::Cooling {
             until: until.unix_millis(),
+            shown_in_usage,
         },
     };
     let _: QuotaParams = daemon.call(REVIEW_QUOTA, &cooling)?;

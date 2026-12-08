@@ -12,7 +12,7 @@ use crate::support::{self, APP_SERVER, Run, Sandbox, seed, world};
 
 /// The app-server's reply to `account/rateLimits/read`: a 5-hour window `five` percent spent
 /// and a weekly one `weekly` percent spent, on the plus plan with two reset credits.
-fn reply(five: f64, weekly: f64) -> String {
+pub(crate) fn reply(five: f64, weekly: f64) -> String {
     json!({"id": 2, "result": {
         "rateLimits": {
             "primary": {"usedPercent": five, "windowDurationMins": 300, "resetsAt": now_secs() + 2 * HOUR},
@@ -28,7 +28,7 @@ fn reply(five: f64, weekly: f64) -> String {
 
 /// An app-server that reads its three messages, chatters like the real one, answers with
 /// `reply` and then runs on until it is killed.
-fn answers(sandbox: &Sandbox, reply: &str) {
+pub(crate) fn answers(sandbox: &Sandbox, reply: &str) {
     sandbox.fake(
         APP_SERVER,
         &format!(

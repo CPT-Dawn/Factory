@@ -412,3 +412,24 @@ fn a_reading_is_stale_after_five_minutes_whether_or_not_it_could_be_read() {
     // A clock that went back is no reason to trust a reading.
     assert!(quota.stale(at(1_795_700_000)));
 }
+
+#[test]
+fn codexs_quota_is_back_once_a_readable_ask_finds_room() {
+    let mut quota = CodexQuota::default();
+    quota.see(
+        codex::read_usage(
+            &limits(window(10, 300, FIVE_RESETS), window(20, 10080, WEEK_RESETS)),
+            now(),
+        )
+        .unwrap(),
+        now(),
+    );
+    assert_eq!(quota.back(now(), 90.0), Some(now()));
+    assert_eq!(quota.back(now(), 15.0), None, "the weekly window holds");
+    quota.fail("exited 127", now());
+    assert_eq!(
+        quota.back(now(), 90.0),
+        None,
+        "the last ask could not be read"
+    );
+}

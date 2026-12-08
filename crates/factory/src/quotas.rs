@@ -9,6 +9,8 @@
 //! itself, at most once in [`AGY_DISPLAY_FRESH_MS`]: what status, the cockpit and `factory quota
 //! agy` show is one reading, however often they look.
 
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -91,6 +93,9 @@ pub struct QuotaKeeper {
     usage: Arc<dyn AgyUsage>,
     /// Why agy's reviews can't run, found at start: shown with every agy reading.
     agy_guard: Option<String>,
+    /// The usage answer agy's reviews read before they start: each answer the keeper reads is
+    /// written there too, so a review never routes by an answer older than the keeper's.
+    agy_cache: Option<PathBuf>,
 }
 
 impl QuotaKeeper {
@@ -125,6 +130,7 @@ impl QuotaKeeper {
             agy_asked: Notify::new(),
             usage,
             agy_guard: None,
+            agy_cache: None,
         };
         keeper.prune_if_due(clock::now())?;
         Ok(keeper)
@@ -134,6 +140,29 @@ impl QuotaKeeper {
     pub fn with_agy_guard(mut self, problem: Option<String>) -> QuotaKeeper {
         self.agy_guard = problem;
         self
+    }
+
+    /// The keeper, writing each agy usage answer it reads to `cache`, where agy's reviews read
+    /// theirs.
+    pub fn with_agy_cache(mut self, cache: PathBuf) -> QuotaKeeper {
+        self.agy_cache = Some(cache);
+        self
+    }
+
+    /// agy's last reading as the keeper holds it, asking nothing: what a review's acquire lifts
+    /// a cooled agy pool by.
+    pub fn agy_last(&self) -> Option<Agy> {
+        lock(&self.agy).reading.clone()
+    }
+
+    /// When the keeper's Codex reading says the plan's quota is back under `params`' mark.
+    pub fn codex_back(&self, params: &CodexParams) -> Option<Timestamp> {
+        lock(&self.codex).back(clock::now(), params.hold_at)
+    }
+
+    /// When the keeper's Claude reading says the plan's quota is back under `hold_at`.
+    pub fn claude_back(&self, hold_at: f64) -> Option<Timestamp> {
+        lock(&self.claude).back(clock::now(), hold_at)
     }
 
     /// Codex's quota as `factory status`, the cockpit and `factory quota codex` record it. A reading
@@ -341,6 +370,9 @@ impl QuotaKeeper {
         let answer = tokio::task::spawn_blocking(move || usage.query())
             .await
             .unwrap_or_else(|e| Err(format!("failed: {e}")));
+        if let (Ok(answer), Some(cache)) = (&answer, &self.agy_cache) {
+            write_agy_cache(cache, answer);
+        }
         let reading = Agy::read(answer, clock::lab_now_ms());
         {
             let mut state = lock(&self.agy);
@@ -542,6 +574,22 @@ impl QuotaKeeper {
 fn millis_until(until: Timestamp, now: Timestamp) -> Duration {
     let millis = until.unix_millis().saturating_sub(now.unix_millis());
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
+}
+
+/// Writes agy's usage `answer`, its Gemini groups only (ADR 0007), to `cache` whole: a review
+/// reading it alongside never sees half an answer. One that can't be read is not written, and a
+/// write that fails costs a review only a query of its own.
+fn write_agy_cache(cache: &Path, answer: &str) {
+    if factory_core::quota::agy_groups(answer).is_err() {
+        return;
+    }
+    let mut fresh = cache.as_os_str().to_owned();
+    fresh.push(format!(".{}", std::process::id()));
+    if fs::write(&fresh, factory_core::quota::agy_gemini_only(answer)).is_ok()
+        && fs::rename(&fresh, cache).is_err()
+    {
+        let _ = fs::remove_file(&fresh);
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
