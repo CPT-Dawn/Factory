@@ -401,8 +401,9 @@ fn notes_of_a_lead_closed_over_14_days_ago_go_and_an_open_leads_stay_whatever_th
         lead_event("lead-end", "back", 30),
         lead_event("lead-start", "back", 1),
     ];
-    fs::create_dir_all(sandbox.ledger().parent().unwrap()).unwrap();
-    fs::write(sandbox.ledger(), ledger.join("\n") + "\n").unwrap();
+    // Stands in for leads the daemon started and ended weeks ago: its own clock can't be wound
+    // back to land them then.
+    seed::rewrite_ledger(&sandbox.ledger(), |_| ledger.join("\n") + "\n");
     put(&sandbox, &state("notes/App/done/logcat.txt"), "1234567");
     put(&sandbox, &state("notes/App/done/deep/a.md"), "123");
     put(&sandbox, &state("notes/App/just-done/a.md"), "x");
