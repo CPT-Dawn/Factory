@@ -272,7 +272,7 @@ fn without_watched_repos_the_ci_section_is_empty_and_has_no_chip() {
 }
 
 #[test]
-fn a_failed_read_keeps_the_rows_stale_since_the_last_good_answer_and_github_unreachable() {
+fn a_failed_read_keeps_the_last_counts_stale_since_the_last_good_answer_and_github_unreachable() {
     let mut repo = shop_main(PullState::Passing);
     repo.error = Some("gh: API rate limit exceeded (HTTP 403)".to_owned());
     let feed = feed(ci(repo));
@@ -282,7 +282,8 @@ fn a_failed_read_keeps_the_rows_stale_since_the_last_good_answer_and_github_unre
         card["stale_since"],
         Timestamp::from_unix_millis(minutes_ago(1)).to_string()
     );
-    assert_eq!(card["rows"][0]["text"], "unknown");
+    // Its last known main was green: a count, not a row, stale with it.
+    assert_eq!((&card["rows"], &card["green"]), (&json!([]), &json!(1)));
     assert_eq!(
         system(&feed, "github"),
         json!({"kind": "text", "label": "github", "text": "down", "tone": "critical"})

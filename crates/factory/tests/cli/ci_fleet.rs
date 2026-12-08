@@ -758,7 +758,9 @@ fn stale_after(body: &str, why: &str) {
     let since =
         factory_core::timestamp::Timestamp::from_unix_millis(good["seen"].as_i64().unwrap());
     assert_eq!(card["stale_since"], since.to_string(), "{card}");
-    assert_eq!(shop_row(&card)["text"], "unknown", "{card}");
+    // Its main's last known state, green: a count, not a row.
+    assert_eq!(shop_row(&card), Value::Null, "{card}");
+    assert_eq!(card["green"], 1, "{card}");
 
     github.heal_actions();
     move_clock(&sandbox, 122);

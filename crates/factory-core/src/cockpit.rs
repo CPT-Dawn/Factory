@@ -718,10 +718,28 @@ fn lab_part(lab: &lab::Lab) -> Part {
     }
 }
 
+/// Whether `repo` is `owner/name` in GitHub's own forms, the only way the feed may name a repo:
+/// an owner of 1 to 39 letters, digits and hyphens, and a name of 1 to 100 letters, digits,
+/// hyphens, underscores and dots.
+pub fn github_repo(repo: &str) -> bool {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return false;
+    };
+    (1..=39).contains(&owner.len())
+        && owner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && (1..=100).contains(&name.len())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// A row for each watched repo whose main is red, or unknown while its read fails or its head is
-/// checked; the green ones only as a count. A repo that answered with no CI run on main is fine,
-/// and shows nothing: no row, no green count, and no say in the chip, which no repo has once none
-/// has CI.
+/// checked; the green ones only as a count. While GitHub can't be read at all, each repo shows
+/// its last known main, stale since the oldest read. A repo that answered with no CI run on main
+/// is fine, and shows nothing: no row, no green count, and no say in the chip, which no repo has
+/// once none has CI. Nor does one whose name is no GitHub repo's, which the feed can't name.
 fn ci(snapshot: &Snapshot) -> Part {
     let ci = &snapshot.ci;
     if ci.error.is_some() {
@@ -730,12 +748,17 @@ fn ci(snapshot: &Snapshot) -> Part {
             ..Part::default()
         };
     }
-    let state = |repo: &RepoCi| match (&repo.error, &repo.main) {
-        (None, Some(main)) if main.state == PullState::Passing => ("green", Tone::Ok),
-        (None, Some(main)) if main.state == PullState::Failing => ("red", Tone::Critical),
+    let unreachable = github(ci) == Some(State::Down);
+    let state = |repo: &RepoCi| match (repo.error.is_none() || unreachable, &repo.main) {
+        (true, Some(main)) if main.state == PullState::Passing => ("green", Tone::Ok),
+        (true, Some(main)) if main.state == PullState::Failing => ("red", Tone::Critical),
         _ => ("unknown", Tone::Muted),
     };
-    let repos: Vec<&RepoCi> = ci.repos.iter().filter(|repo| !repo.without_ci()).collect();
+    let repos: Vec<&RepoCi> = ci
+        .repos
+        .iter()
+        .filter(|repo| !repo.without_ci() && github_repo(&repo.repo))
+        .collect();
     let rows: Vec<Row> = repos
         .iter()
         .map(|repo| (repo, state(repo)))
@@ -753,7 +776,6 @@ fn ci(snapshot: &Snapshot) -> Part {
     } else {
         Some(("unknown".to_owned(), Tone::Muted))
     };
-    let unreachable = github(ci) == Some(State::Down);
     Part {
         chip,
         rows,

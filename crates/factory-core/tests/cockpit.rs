@@ -271,7 +271,7 @@ fn green_repos_are_only_a_count_and_red_and_unknown_ones_keep_their_rows() {
 }
 
 #[test]
-fn github_unreachable_shows_each_repo_unknown_with_a_green_count_stale_since_the_last_read() {
+fn github_unreachable_keeps_each_repos_last_main_and_the_green_count_stale_since_the_last_read() {
     let mut snapshot = snapshot();
     let mut shop = repo(
         "CPT-Dawn/shop",
@@ -295,12 +295,55 @@ fn github_unreachable_shows_each_repo_unknown_with_a_green_count_stale_since_the
     let ci = section(&feed, "ci");
     assert_eq!(ci.error.as_deref(), Some("github unreachable"));
     assert!(ci.stale_since.is_some(), "{ci:?}");
-    // A repo whose read fails is unknown, as in v2: none is green while GitHub can't be read.
-    assert_eq!(ci.green, Some(0), "{ci:?}");
+    assert_eq!(ci.green, Some(1), "{ci:?}");
+    assert_eq!(texts(&feed, "ci"), pairs(&[("CPT-Dawn/cart", "red")]));
     assert_eq!(
-        texts(&feed, "ci"),
-        pairs(&[("CPT-Dawn/shop", "unknown"), ("CPT-Dawn/cart", "unknown")])
+        chip(&feed, "ci"),
+        Some(("1 red".to_owned(), Tone::Critical))
     );
+}
+
+#[test]
+fn a_repo_whose_name_is_no_github_repos_is_left_out_of_ci() {
+    let mut snapshot = snapshot();
+    let long = format!("CPT-Dawn/{}", "x".repeat(101));
+    snapshot.ci = Ci {
+        repos: vec![
+            repo("CPT-Dawn/shop", None, Some(PullState::Passing)),
+            repo(&long, Some("HTTP 404"), None),
+            repo("CPT_Dawn/notes", None, Some(PullState::Failing)),
+        ],
+        ..Ci::default()
+    };
+
+    let feed = cockpit::feed(&snapshot);
+
+    assert_eq!(texts(&feed, "ci"), pairs(&[]));
+    assert_eq!(section(&feed, "ci").green, Some(1));
+    assert_eq!(chip(&feed, "ci"), Some(("all green".to_owned(), Tone::Ok)));
+}
+
+#[test]
+fn a_github_repo_is_owner_and_name_in_githubs_forms() {
+    let fits = format!("{}/{}", "o".repeat(39), "n".repeat(100));
+    for repo in ["CPT-Dawn/Factory", "a/b.c_d-e", fits.as_str()] {
+        assert!(cockpit::github_repo(repo), "{repo}");
+    }
+    let long_owner = format!("{}/name", "o".repeat(40));
+    let long_name = format!("owner/{}", "n".repeat(101));
+    for repo in [
+        "",
+        "owner",
+        "/name",
+        "owner/",
+        "own_er/name",
+        "owner/na/me",
+        "owner/na me",
+        long_owner.as_str(),
+        long_name.as_str(),
+    ] {
+        assert!(!cockpit::github_repo(repo), "{repo}");
+    }
 }
 
 #[test]
