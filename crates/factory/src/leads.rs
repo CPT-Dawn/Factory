@@ -2246,8 +2246,10 @@ fn reported(path: &Path) -> bool {
     if !path.is_file() {
         return false;
     }
+    // A report there that can't be read can't say it is a draft: it counts as final, as every
+    // report did before drafts (#272).
     let Ok(file) = std::fs::File::open(path) else {
-        return false;
+        return true;
     };
     // The first line is enough, and a report can be long.
     let mut head = Vec::new();
@@ -2267,13 +2269,17 @@ fn prepare(report: &Path) -> Result<(), Failure> {
         ))
     };
     let draft = PathBuf::from(lead::draft_of(&report.to_string_lossy()));
-    for stale in [report, draft.as_path()] {
-        match std::fs::remove_file(stale) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(cannot(e)),
-        }
-    }
+    let clear = |stale: &Path| match std::fs::remove_file(stale) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    };
+    clear(report).map_err(cannot)?;
+    clear(&draft).map_err(|e| {
+        Failure::precondition(format!(
+            "cannot clear the draft {}: {e}; check FACTORY_STATE",
+            draft.display()
+        ))
+    })?;
     if let Some(dir) = report.parent() {
         std::fs::create_dir_all(dir).map_err(cannot)?;
     }

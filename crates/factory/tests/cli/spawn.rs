@@ -510,6 +510,25 @@ fn a_draft_left_by_an_earlier_lead_is_cleared() {
 }
 
 #[test]
+fn a_draft_that_cannot_be_cleared_is_named_as_what_failed() {
+    let sandbox = Sandbox::new();
+    let _herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // A directory with something in it is no file remove_file can clear.
+    let draft = sandbox.path("state/factory/leads/repo/cart.draft.md");
+    fs::create_dir_all(draft.join("inside")).expect("put a directory at the draft path");
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+
+    assert_ne!(out.code, 0, "{out:?}");
+    let said = format!("{}{}", out.stdout, out.stderr);
+    assert!(
+        said.contains(&format!("cannot clear the draft {}", draft.display())),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn a_freshly_started_claude_gets_its_prompt_only_once_it_is_ready() {
     let sandbox = Sandbox::new();
     let herdr = FakeHerdr::start(&sandbox);
