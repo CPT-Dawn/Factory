@@ -4,7 +4,9 @@
 
 use serde_json::{Value, json};
 
-use crate::support::proc::{AGENT_CGROUP, CI_JOB_CGROUP, FakeProc, configure_ci_slice};
+use crate::support::proc::{
+    AGENT_CGROUP, CI_JOB_CGROUP, FakeProc, STACK_CGROUP, configure_ci_slice,
+};
 use crate::support::{Run, Sandbox};
 
 fn pre_tool(sandbox: &Sandbox, call: &Value) -> Run {
@@ -121,6 +123,36 @@ fn pre_tool_lets_a_kill_of_a_ci_jobs_process_through_with_no_ci_slice_configured
             (out.code, out.stdout.as_str(), out.stderr.as_str()),
             (0, "", ""),
             "{slice:?}"
+        );
+    }
+}
+
+#[test]
+fn pre_tool_denies_a_kill_of_a_stacks_process_with_or_without_a_ci_slice() {
+    for slice in [None, Some("ci.slice")] {
+        let sandbox = Sandbox::new();
+        // None: a fresh sandbox has no machine config at all, so no CI.
+        if let Some(slice) = slice {
+            configure_ci_slice(&sandbox, slice);
+        }
+        assert_eq!(
+            sandbox.path("config/devlab/config.json").exists(),
+            slice.is_some()
+        );
+        let proc = FakeProc::new(&sandbox);
+        proc.process(3001, b"3001 (postgres) S 2999 3001 3001", STACK_CGROUP);
+        let sandbox = sandbox.env("FACTORY_PROC_DIR", proc.root());
+
+        let out = pre_tool(&sandbox, &bash("kill -9 3001"));
+
+        let said = answer(&out);
+        assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "deny");
+        let reason = said["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap();
+        assert!(
+            reason.contains("PID 3001") && reason.contains("a stack's process (in stacks.slice)"),
+            "{slice:?}: {reason}"
         );
     }
 }
