@@ -659,6 +659,26 @@ fn a_lead_whose_pane_closed_while_no_daemon_ran_is_dead_to_its_resumed_wait() {
 }
 
 #[test]
+fn a_report_marked_draft_leaves_the_lead_unfinished_until_the_final_one_replaces_it() {
+    let sandbox = Sandbox::new();
+    let _herdr = shop(&sandbox, &[("lead-cart", "w1:p1", "idle")]);
+    let shipped = report(&sandbox, "cart");
+    fs::write(&shipped, "# DRAFT: cart, paused at t12\n")
+        .expect("write a draft at the report path");
+
+    let drafted = sandbox.factory(&["lead", "status", "cart"]);
+    fs::write(&shipped, "# Report\n").expect("write the final report");
+    let finished = sandbox.factory(&["lead", "status", "cart"]);
+
+    assert_eq!(drafted.code, 0, "{drafted:?}");
+    assert!(!drafted.stdout.contains("finished"), "{drafted:?}");
+    assert_eq!(
+        (finished.code, finished.stdout),
+        (0, format!("lead-cart finished: {shipped}\n"))
+    );
+}
+
+#[test]
 fn a_lead_that_reported_and_left_while_no_daemon_ran_has_finished_for_its_resumed_wait() {
     let sandbox = Sandbox::new();
     let herdr = shop(&sandbox, &[("lead-cart", "w1:p1", "working")]);

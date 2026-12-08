@@ -344,12 +344,38 @@ pub fn prompt(
         "You run unattended: wherever a skill says to ask or confirm with the user, decide from \
          the spec and tickets yourself and list each such decision in your report. "
     };
+    let draft = draft_of(report);
     format!(
         "/{skill} {spec}. Integration branch: {branch}, already checked out here. \
          Name each ticket's branch {tickets}t<its issue number>, such as {tickets}t12. \
          {unattended}When everything is finished, run devlab release (a finished lead must not \
-         hold a stack slot or a phone), then write your final report to {report}."
+         hold a stack slot or a phone), then write your final report to {report}. Anything you \
+         write before then, at a pause or a compaction, goes to {draft}: a file at the report \
+         path means finished."
     )
+}
+
+/// Where lead `report`'s in-progress state goes (#267): `<slug>.draft.md` beside the report, so
+/// a file at the report path only ever means the lead finished.
+pub fn draft_of(report: &str) -> String {
+    match report.strip_suffix(".md") {
+        Some(stem) => format!("{stem}.draft.md"),
+        None => format!("{report}.draft"),
+    }
+}
+
+/// Whether a report file that starts with `text` is a final report: anything but one whose first
+/// line's first word, after any leading `#`, is `draft` in any case (#267).
+pub fn is_final_report(text: &str) -> bool {
+    let first = text.lines().next().unwrap_or_default();
+    let word = first
+        .trim_start()
+        .trim_start_matches('#')
+        .trim_start()
+        .split(|c: char| !c.is_alphanumeric())
+        .next()
+        .unwrap_or_default();
+    !word.eq_ignore_ascii_case("draft")
 }
 
 /// The command that readies a lead's new worktree: the one its repo's config names (an empty

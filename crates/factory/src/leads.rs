@@ -566,7 +566,7 @@ impl<H: HerdrApi> Leads<H> {
                 chief: false,
                 agent: lead.agent,
                 waiting: inner.waits.waiting_on(&lead.pane).is_some(),
-                reported: lead.report.as_ref().is_some_and(|path| path.is_file()),
+                reported: lead.report.as_deref().is_some_and(reported),
                 back: lead
                     .report
                     .as_deref()
@@ -1552,7 +1552,7 @@ impl<H: HerdrApi> Leads<H> {
                     agent: None,
                     reported: report
                         .as_ref()
-                        .is_some_and(|path| Path::new(path).is_file()),
+                        .is_some_and(|path| reported(Path::new(path))),
                     waiting_on: None,
                 });
                 let exit = state.wait_exit().unwrap_or(Exit::NeedsAttention).code();
@@ -2150,7 +2150,7 @@ fn state_of(inner: &Inner, lead: &Lead) -> LeadState {
     let waiting_on = inner.waits.waiting_on(&lead.pane).map(ToString::to_string);
     LeadState::of(LeadFacts {
         agent: lead.agent,
-        reported: lead.report.as_ref().is_some_and(|path| path.is_file()),
+        reported: lead.report.as_deref().is_some_and(reported),
         waiting_on: waiting_on.as_deref(),
     })
 }
@@ -2169,7 +2169,26 @@ fn report(name: &str, lead: &Lead, state: &LeadState) -> LeadReport {
     }
 }
 
-/// Clears what an earlier lead of the same name left, and makes the directory its report goes in.
+/// Whether a lead's final report is at `path`: a file there whose first line doesn't mark it a
+/// draft (#267).
+fn reported(path: &Path) -> bool {
+    use std::io::Read;
+    if !path.is_file() {
+        return false;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    // The first line is enough, and a report can be long.
+    let mut head = Vec::new();
+    if file.take(4096).read_to_end(&mut head).is_err() {
+        return true;
+    }
+    lead::is_final_report(&String::from_utf8_lossy(&head))
+}
+
+/// Clears what an earlier lead of the same name left, its report and its draft, and makes the
+/// directory its report goes in.
 fn prepare(report: &Path) -> Result<(), Failure> {
     let cannot = |e: std::io::Error| {
         Failure::precondition(format!(
@@ -2177,10 +2196,13 @@ fn prepare(report: &Path) -> Result<(), Failure> {
             report.display()
         ))
     };
-    match std::fs::remove_file(report) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(cannot(e)),
+    let draft = PathBuf::from(lead::draft_of(&report.to_string_lossy()));
+    for stale in [report, draft.as_path()] {
+        match std::fs::remove_file(stale) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(cannot(e)),
+        }
     }
     if let Some(dir) = report.parent() {
         std::fs::create_dir_all(dir).map_err(cannot)?;
@@ -2194,7 +2216,7 @@ fn ending(inner: &Inner, name: &str, lead: &Unfinished) -> Option<&'static str> 
     let agent = inner.leads.get(name).and_then(|seen| seen.agent);
     let state = LeadState::of(LeadFacts {
         agent,
-        reported: lead.report.is_file(),
+        reported: reported(&lead.report),
         waiting_on: None,
     });
     match state {
