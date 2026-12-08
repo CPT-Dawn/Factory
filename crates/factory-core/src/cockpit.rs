@@ -292,10 +292,10 @@ fn assemble(now: i64, parts: [Part; 7]) -> Feed {
         let error = part.error.map(str::to_owned);
         // A section's rows and counts are stale only while it says why: the schema allows no
         // other. Without a stale_since, a section that says why has none.
-        let has_some = !part.rows.is_empty() || part.green.is_some() || part.docket.is_some();
+        let has_reading = !part.rows.is_empty() || part.green.is_some() || part.docket.is_some();
         let stale_since = part
             .stale_since
-            .filter(|_| error.is_some() && has_some)
+            .filter(|_| error.is_some() && has_reading)
             .map(stamp);
         let unread = error.is_some() && stale_since.is_none();
         let is_docket = glyph.is_none();
@@ -771,11 +771,7 @@ fn ci(snapshot: &Snapshot) -> Part {
     let repos: Vec<&RepoCi> = ci
         .repos
         .iter()
-        .filter(|repo| {
-            // While GitHub can't be read, a repo last seen with no CI run on main still has none.
-            let last_without_ci = unreachable && repo.seen.is_some() && repo.main.is_none();
-            !(repo.without_ci() || last_without_ci) && github_repo(&repo.repo)
-        })
+        .filter(|repo| !repo.without_ci(unreachable) && github_repo(&repo.repo))
         .collect();
     let rows: Vec<Row> = repos
         .iter()

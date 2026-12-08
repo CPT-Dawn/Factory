@@ -387,9 +387,10 @@ impl RepoCi {
             || self.main.as_ref().is_some_and(|main| main.unfinished)
     }
 
-    /// Whether it answered with no CI run on [`MAIN`]: nothing of its CI to show.
-    pub fn without_ci(&self) -> bool {
-        self.seen.is_some() && self.error.is_none() && self.main.is_none()
+    /// Whether it answered with no CI run on [`MAIN`]: nothing of its CI to show. While GitHub
+    /// is `unreachable`, a repo last seen with none still has none, though its read now fails.
+    pub fn without_ci(&self, unreachable: bool) -> bool {
+        self.seen.is_some() && (self.error.is_none() || unreachable) && self.main.is_none()
     }
 }
 

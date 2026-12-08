@@ -74,10 +74,9 @@ fn the_pinned_schema_takes_its_examples_and_refuses_what_it_must() {
     }
 }
 
-#[test]
-fn the_cockpit_feed_passes_the_pinned_v3_schema() {
-    let sandbox = Sandbox::new();
-
+/// Fails unless `factory cockpit --json` in `sandbox` exits 0, says nothing on stderr and prints a
+/// v3 feed the pinned schema takes.
+fn assert_feed_keeps_the_contract(sandbox: &Sandbox) {
     let out = sandbox.factory(&["cockpit", "--json"]);
 
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
@@ -87,14 +86,14 @@ fn the_cockpit_feed_passes_the_pinned_v3_schema() {
 }
 
 #[test]
+fn the_cockpit_feed_passes_the_pinned_v3_schema() {
+    assert_feed_keeps_the_contract(&Sandbox::new());
+}
+
+#[test]
 fn the_running_daemons_feed_passes_the_pinned_v3_schema() {
     let sandbox = Sandbox::new();
     assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
 
-    let out = sandbox.factory(&["cockpit", "--json"]);
-
-    assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-    let feed: Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(feed["version"], 3, "{feed}");
-    assert_valid(&feed);
+    assert_feed_keeps_the_contract(&sandbox);
 }
