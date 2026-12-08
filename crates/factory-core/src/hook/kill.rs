@@ -1,10 +1,12 @@
-//! The kill guard: a `kill`, `pkill` or `killall` that would reach a CI job's process is
-//! refused before it runs. A CI job is one the machine config's CI slice (`ciSlice`) names; with
-//! no slice set, nothing is a CI job and the guard blocks nothing. The rootless CI daemon runs as the owner, so every agent may
-//! signal a job's processes; a kill of PIDs read from `ps` once ended two of main's CI jobs.
+//! The kill guard: a `kill`, `pkill` or `killall` that would reach a CI job's or a stack's
+//! process is refused before it runs. A CI job is one the machine config's CI slice (`ciSlice`)
+//! names; with no slice set, nothing is a CI job. The rootless CI daemon runs as the owner, so
+//! every agent may signal a job's processes; a kill of PIDs read from `ps` once ended two of
+//! main's CI jobs.
 //!
-//! A sub-UID is a rootless container's: a stack's postgres under a rootless daemon is one too,
-//! so the guard keeps it as well, and its refusal names stacks beside CI jobs.
+//! A stack is found on its own, CI slice or not: its containers sit in the dev daemon's
+//! [`STACKS_SLICE`], and a sub-UID is a rootless container's, such as a stack's postgres. With
+//! a CI slice set a sub-UID may be a CI job's too, so the refusal names both.
 //!
 //! The rule reads the command line; what each PID is comes from a [`Processes`] table the caller
 //! fills from /proc. A target the line cannot say before it runs, such as `$pid` or
@@ -17,6 +19,9 @@ use super::shell;
 
 /// The first sub-UID: a process owned by this uid or above runs in a rootless container.
 pub const SUB_UID_FLOOR: u32 = 100_000;
+
+/// The user slice the rootless dev daemon puts stack containers in: its cgroup parent.
+pub const STACKS_SLICE: &str = "stacks.slice";
 
 /// One process, as /proc tells it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,20 +44,32 @@ pub struct Process {
 }
 
 impl Process {
-    /// Why it is a CI job's process: a sub-UID, or a cgroup under the CI slice `ci_slice`. None
-    /// for one that is not, and for every process when `ci_slice` is empty: no CI is set up.
-    pub fn ci_job(&self, ci_slice: &str) -> Option<String> {
-        if ci_slice.is_empty() {
-            return None;
+    /// Whose process the guard keeps this as, and why, such as `a stack's process (in
+    /// stacks.slice)`: a stack's in [`STACKS_SLICE`]; a sub-UID, a stack's with no CI slice
+    /// `ci_slice` set and a CI job's or stack's with one; or a CI job's under `ci_slice`. None
+    /// for a process it lets be killed.
+    pub fn guarded(&self, ci_slice: &str) -> Option<String> {
+        if self.in_slice(STACKS_SLICE) {
+            return Some(format!("a stack's process (in {STACKS_SLICE})"));
         }
+        let whose = if ci_slice.is_empty() {
+            "a stack's process"
+        } else {
+            "a CI job's or stack's process"
+        };
         if self.uid >= SUB_UID_FLOOR {
-            return Some(format!("sub-UID {}", self.uid));
+            return Some(format!("{whose} (sub-UID {})", self.uid));
         }
+        (!ci_slice.is_empty() && self.in_slice(ci_slice))
+            .then(|| format!("{whose} (in {ci_slice})"))
+    }
+
+    /// Whether its cgroup is under the slice `slice`, in any hierarchy.
+    fn in_slice(&self, slice: &str) -> bool {
         self.cgroup
             .lines()
             .filter_map(|line| line.splitn(3, ':').nth(2))
-            .any(|path| path.split('/').any(|dir| dir == ci_slice))
-            .then(|| format!("in {ci_slice}"))
+            .any(|path| path.split('/').any(|dir| dir == slice))
     }
 }
 
@@ -65,12 +82,10 @@ pub trait Processes {
 }
 
 /// The refusal for a Bash command or REPL script whose `kill`, `pkill` or `killall` reaches a
-/// process of a CI job in the slice `ci_slice`. Other tools, lines that kill nothing, and every
-/// line when `ci_slice` is empty are let through without a look at `processes`.
-pub fn ci_job_kill(input: &Value, processes: &impl Processes, ci_slice: &str) -> Option<String> {
-    if ci_slice.is_empty() {
-        return None;
-    }
+/// process the guard keeps ([`Process::guarded`]): a stack's, or a CI job's in the slice
+/// `ci_slice` (empty when none is set). Other tools and lines that kill nothing are let through
+/// without a look at `processes`.
+pub fn guarded_kill(input: &Value, processes: &impl Processes, ci_slice: &str) -> Option<String> {
     let params = input.get("tool_input");
     let text = |key: &str| params?.get(key)?.as_str();
     let lines: Vec<String> = match input.get("tool_name").and_then(Value::as_str) {
@@ -92,17 +107,17 @@ pub fn ci_job_kill(input: &Value, processes: &impl Processes, ci_slice: &str) ->
     let mut table: Option<Vec<Process>> = None;
     kills.into_iter().find_map(|(program, target)| {
         let hit = match &target {
-            Target::Pid(pid) => processes.get(*pid).filter(|p| p.ci_job(ci_slice).is_some()),
+            Target::Pid(pid) => processes.get(*pid).filter(|p| p.guarded(ci_slice).is_some()),
             other => table
                 .get_or_insert_with(|| processes.all())
                 .iter()
-                .find(|p| p.ci_job(ci_slice).is_some() && other.reaches(p))
+                .find(|p| p.guarded(ci_slice).is_some() && other.reaches(p))
                 .cloned(),
         }?;
-        let why = hit.ci_job(ci_slice)?;
+        let whose = hit.guarded(ci_slice)?;
         let name: String = hit.name.chars().take(16).collect();
         Some(format!(
-            "{program} reaches PID {} ({name}), a CI job's or stack's process ({why}): it would end it. Kill only processes you started; note $! when you start one.",
+            "{program} reaches PID {} ({name}), {whose}: it would end it. Kill only processes you started; note $! when you start one.",
             hit.pid
         ))
     })

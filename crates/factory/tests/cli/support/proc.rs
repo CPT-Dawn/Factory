@@ -8,7 +8,7 @@ use super::Sandbox;
 pub const CI_JOB_CGROUP: &str = "0::/user.slice/user@1000.service/ci.slice/job-710.scope\n";
 
 /// Names `slice` as the machine's CI slice (`ciSlice`) in the sandbox's machine config, which
-/// it replaces: the kill guard protects only the processes of a configured slice.
+/// it replaces: the kill guard protects a CI job's processes only under a configured slice.
 pub fn configure_ci_slice(sandbox: &Sandbox, slice: &str) {
     let dir = sandbox.path("config/devlab");
     std::fs::create_dir_all(&dir).expect("make the devlab config folder");
@@ -18,6 +18,9 @@ pub fn configure_ci_slice(sandbox: &Sandbox, slice: &str) {
     )
     .expect("write the machine config");
 }
+
+/// The cgroup of a stack container's process, in the rootless dev daemon's stacks slice.
+pub const STACK_CGROUP: &str = "0::/user.slice/user@1000.service/stacks.slice/docker-3f2a.scope\n";
 
 /// The cgroup of one of the agent's own processes.
 pub const AGENT_CGROUP: &str = "0::/user.slice/user@1000.service/app.slice/agent.scope\n";
