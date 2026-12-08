@@ -722,6 +722,53 @@ fn a_green_repo_is_a_count_not_a_row_and_runners_online_have_no_system_row() {
     assert!(line.stdout.contains(" · ci "), "{line:?}");
 }
 
+#[test]
+fn the_cockpit_counts_the_queue_its_oldest_wait_and_the_runner_slots() {
+    let sandbox = watching(4);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
+    let queued = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "queued",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: None,
+        completed: None,
+        runner: None,
+        labels: &["self-hosted", "kvm"],
+    };
+    let newer = Job {
+        id: 72,
+        created: "2026-01-01T10:05:00Z",
+        ..queued
+    };
+    let running = Job {
+        id: 73,
+        status: "in_progress",
+        started: Some("2026-01-01T10:02:00Z"),
+        runner: Some("ci-1"),
+        ..queued
+    };
+    github.workflow_runs("queued", &[7]);
+    github.jobs(7, &[queued, newer, running]);
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    shop(&sandbox);
+
+    let (_, card) = bar_ci(&sandbox);
+    // Two runners listed of four expected: the slots are four.
+    assert_eq!(
+        (card["jobs"].clone(), card["runners"].clone()),
+        (
+            json!({"queued": 2, "queued_since": "2026-01-01T10:00:00.000Z", "running": 1}),
+            json!({"busy": 1, "idle": 1, "total": 4})
+        ),
+        "{card}"
+    );
+}
+
 /// After a good read, a read that fails as `body` does keeps the good numbers, stale since
 /// that read, and says why; the next good read clears it.
 fn stale_after(body: &str, why: &str) {
@@ -761,6 +808,13 @@ fn stale_after(body: &str, why: &str) {
     // Its main's last known state, green: a count, not a row.
     assert_eq!(shop_row(&card), Value::Null, "{card}");
     assert_eq!(card["green"], 1, "{card}");
+    // The last known counts stay with it.
+    assert_eq!(card["jobs"], json!({"queued": 0, "running": 0}), "{card}");
+    assert_eq!(
+        card["runners"],
+        json!({"busy": 1, "idle": 1, "total": 2}),
+        "{card}"
+    );
 
     github.heal_actions();
     move_clock(&sandbox, 122);
@@ -809,6 +863,10 @@ fn a_repo_that_never_answered_shows_why_and_no_numbers() {
         card["rows"],
         json!([]),
         "no rows rather than stale ones it never had: {card}"
+    );
+    assert!(
+        card["jobs"].is_null() && card["runners"].is_null(),
+        "no counts it never had: {card}"
     );
     assert_eq!(bar_ci(&sandbox).0["text"], "unknown");
 }

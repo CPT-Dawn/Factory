@@ -183,6 +183,15 @@
       "id": "ci",
       "title": "CI",
       "green": 32,
+      "jobs": {
+        "queued": 0,
+        "running": 0
+      },
+      "runners": {
+        "busy": 0,
+        "idle": 7,
+        "total": 7
+      },
       "rows": []
     },
     {

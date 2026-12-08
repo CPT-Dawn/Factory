@@ -3,7 +3,7 @@
 
 use factory_core::cockpit::{self, Docket, DocketRepo, Feed, Row, Snapshot, Tone, age};
 use factory_core::docket::Reading;
-use factory_core::fleet::{Ci, Main, PullState, RepoCi};
+use factory_core::fleet::{Ci, Job, Main, PullState, RepoCi, Runner, RunnerState};
 use factory_core::status::{Lead, Leads};
 
 fn lead(name: &str, state: &str) -> Lead {
@@ -424,6 +424,227 @@ fn a_github_repo_is_owner_and_name_in_githubs_forms() {
     ] {
         assert!(!cockpit::github_repo(repo), "{repo}");
     }
+}
+
+fn runner(id: u64, state: RunnerState) -> Runner {
+    Runner {
+        id,
+        name: format!("ci-{id}"),
+        state,
+    }
+}
+
+/// A job not yet completed: queued at `queued` when it `waits`, else running.
+fn job(id: u64, waits: bool, queued: Option<i64>) -> Job {
+    Job {
+        id,
+        run_id: 7,
+        name: "test".to_owned(),
+        status: if waits { "queued" } else { "in_progress" }.to_owned(),
+        conclusion: None,
+        runner: None,
+        queued,
+        started: None,
+        finished: None,
+        labels: Vec::new(),
+    }
+}
+
+fn shop_with(runners: Vec<Runner>, jobs: Vec<Job>) -> RepoCi {
+    RepoCi {
+        runners,
+        jobs,
+        ..repo("CPT-Dawn/shop", None, Some(PullState::Passing))
+    }
+}
+
+fn ci_json(feed: &Feed) -> serde_json::Value {
+    serde_json::to_value(section(feed, "ci")).unwrap_or_default()
+}
+
+#[test]
+fn ci_carries_its_queue_with_the_oldest_waits_time_and_its_runner_slots() {
+    let mut snapshot = snapshot();
+    snapshot.ci = Ci {
+        expected: 4,
+        repos: vec![
+            shop_with(
+                vec![runner(1, RunnerState::Busy), runner(2, RunnerState::Busy)],
+                vec![job(1, true, Some(1_799_999_000_000)), job(2, false, None)],
+            ),
+            shop_with(
+                vec![runner(3, RunnerState::Idle)],
+                vec![
+                    job(3, true, Some(1_798_000_000_000)),
+                    job(4, true, None),
+                    job(5, false, None),
+                ],
+            ),
+        ],
+        ..Ci::default()
+    };
+
+    let ci = ci_json(&cockpit::feed(&snapshot));
+
+    // Expected 4, listed 3: the missing one still counts in total.
+    assert_eq!(
+        (ci["jobs"].clone(), ci["runners"].clone()),
+        (
+            serde_json::json!({
+                "queued": 3,
+                "queued_since": "2026-12-23T04:26:40.000Z",
+                "running": 2
+            }),
+            serde_json::json!({"busy": 2, "idle": 1, "total": 4})
+        ),
+        "{ci}"
+    );
+    let order: Vec<&str> = ci.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(order, ["id", "title", "green", "jobs", "runners", "rows"]);
+}
+
+#[test]
+fn an_empty_queue_has_no_queued_since_and_an_unknown_queue_time_has_none_either() {
+    let mut snapshot = snapshot();
+    snapshot.ci = Ci {
+        repos: vec![shop_with(Vec::new(), vec![job(1, false, None)])],
+        ..Ci::default()
+    };
+    let ci = ci_json(&cockpit::feed(&snapshot));
+    assert_eq!(
+        ci["jobs"],
+        serde_json::json!({"queued": 0, "running": 1}),
+        "{ci}"
+    );
+
+    snapshot.ci.repos = vec![shop_with(Vec::new(), vec![job(1, true, None)])];
+    let ci = ci_json(&cockpit::feed(&snapshot));
+    assert_eq!(
+        ci["jobs"],
+        serde_json::json!({"queued": 1, "running": 0}),
+        "{ci}"
+    );
+}
+
+#[test]
+fn no_runner_watched_is_no_runners_member_but_the_jobs_stay() {
+    let mut snapshot = snapshot();
+    snapshot.ci = Ci {
+        repos: vec![shop_with(Vec::new(), Vec::new())],
+        ..Ci::default()
+    };
+
+    let ci = ci_json(&cockpit::feed(&snapshot));
+
+    assert_eq!(
+        ci["jobs"],
+        serde_json::json!({"queued": 0, "running": 0}),
+        "{ci}"
+    );
+    assert!(ci.get("runners").is_none(), "{ci}");
+
+    // Expected runners that none lists are slots all the same.
+    snapshot.ci.expected = 2;
+    let ci = ci_json(&cockpit::feed(&snapshot));
+    assert_eq!(
+        ci["runners"],
+        serde_json::json!({"busy": 0, "idle": 0, "total": 2}),
+        "{ci}"
+    );
+}
+
+#[test]
+fn ci_counts_stop_at_9999() {
+    let mut snapshot = snapshot();
+    let runners = (0..10_005)
+        .map(|id| runner(id, RunnerState::Busy))
+        .collect();
+    let jobs = (0..10_010)
+        .map(|id| job(id, id % 2 == 0, Some(1_799_000_000_000)))
+        .chain((20_000..30_000).map(|id| job(id, false, None)))
+        .collect();
+    snapshot.ci = Ci {
+        repos: vec![shop_with(runners, jobs)],
+        ..Ci::default()
+    };
+
+    let ci = ci_json(&cockpit::feed(&snapshot));
+
+    assert_eq!(ci["jobs"]["running"], 9999, "{ci}");
+    assert_eq!(
+        ci["runners"],
+        serde_json::json!({"busy": 9999, "idle": 0, "total": 9999})
+    );
+    assert_eq!(ci["jobs"]["queued"], 5005, "{ci}");
+}
+
+#[test]
+fn a_ci_section_never_read_carries_neither_jobs_nor_runners() {
+    let mut snapshot = snapshot();
+    snapshot.ci = Ci {
+        error: Some("config unreadable".to_owned()),
+        ..Ci::default()
+    };
+    let ci = ci_json(&cockpit::feed(&snapshot));
+    assert!(
+        ci.get("jobs").is_none() && ci.get("runners").is_none(),
+        "{ci}"
+    );
+
+    // GitHub never answered for the repo: no green to carry them with.
+    let mut shop = shop_with(vec![runner(1, RunnerState::Idle)], Vec::new());
+    shop.seen = None;
+    shop.error = Some("unreachable".to_owned());
+    shop.main = None;
+    snapshot.ci = Ci {
+        repos: vec![shop],
+        ..Ci::default()
+    };
+    let feed = cockpit::feed(&snapshot);
+    let ci = ci_json(&feed);
+    assert_eq!(
+        section(&feed, "ci").error.as_deref(),
+        Some("github unreachable")
+    );
+    assert!(
+        ci.get("jobs").is_none() && ci.get("runners").is_none(),
+        "{ci}"
+    );
+}
+
+#[test]
+fn a_stale_ci_section_keeps_the_last_known_jobs_and_runners() {
+    let mut snapshot = snapshot();
+    let mut shop = shop_with(
+        vec![runner(1, RunnerState::Busy), runner(2, RunnerState::Idle)],
+        vec![job(1, true, Some(1_799_999_000_000)), job(2, false, None)],
+    );
+    shop.error = Some("unreachable".to_owned());
+    shop.seen = Some(1_799_999_000_000);
+    snapshot.ci = Ci {
+        repos: vec![shop],
+        ..Ci::default()
+    };
+
+    let feed = cockpit::feed(&snapshot);
+    let ci = ci_json(&feed);
+
+    assert_eq!(ci["error"], "github unreachable", "{ci}");
+    assert!(ci["stale_since"].is_string(), "{ci}");
+    assert_eq!(
+        ci["jobs"],
+        serde_json::json!({
+            "queued": 1,
+            "queued_since": "2027-01-15T07:43:20.000Z",
+            "running": 1
+        }),
+        "{ci}"
+    );
+    assert_eq!(
+        ci["runners"],
+        serde_json::json!({"busy": 1, "idle": 1, "total": 2}),
+        "{ci}"
+    );
 }
 
 #[test]

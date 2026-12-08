@@ -99,6 +99,13 @@ pub struct Section {
     /// CI's repos with a green main, which have no row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub green: Option<u32>,
+    /// CI's jobs in counts, with the section's `green`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<Jobs>,
+    /// CI's self-hosted runner slots in counts, with the section's `green`; none when no runner
+    /// is watched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runners: Option<Runners>,
     /// Every section's rows but the Docket's, which has counts instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rows: Option<Vec<Row>>,
@@ -112,6 +119,25 @@ impl Section {
     pub fn rows(&self) -> &[Row] {
         self.rows.as_deref().unwrap_or_default()
     }
+}
+
+/// CI's jobs in counts: no job's name, repo or runner.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Jobs {
+    pub queued: u32,
+    /// When the longest-waiting queued job was queued; only while some wait, and its time is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_since: Option<String>,
+    pub running: u32,
+}
+
+/// CI's runner slots in counts: no runner's name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Runners {
+    pub busy: u32,
+    pub idle: u32,
+    /// The slots busy ones are counted against: the expected runners, or the listed ones when more.
+    pub total: u32,
 }
 
 /// The highest count the feed sends: more is sent as this, so every count fits its place.
@@ -215,12 +241,14 @@ const SECTIONS: [(&str, &str, Option<char>); 7] = [
 ];
 
 /// What one section builder gives: its chip's text and tone, when it has one, its rows (or the
-/// Docket's counts), CI's green count, and why it could not be read.
+/// Docket's counts), CI's green count, jobs and runners, and why it could not be read.
 #[derive(Default)]
 struct Part {
     chip: Option<(String, Tone)>,
     rows: Vec<Row>,
     green: Option<usize>,
+    jobs: Option<Jobs>,
+    runners: Option<Runners>,
     docket: Option<Docket>,
     error: Option<&'static str>,
     stale_since: Option<i64>,
@@ -309,10 +337,9 @@ fn assemble(now: i64, parts: [Part; 7]) -> Feed {
             } else {
                 Some(part.rows)
             },
-            green: part
-                .green
-                .filter(|_| !unread)
-                .map(|n| u32::try_from(n).unwrap_or(COUNT_MAX).min(COUNT_MAX)),
+            green: part.green.filter(|_| !unread).map(count),
+            jobs: part.jobs.filter(|_| !unread),
+            runners: part.runners.filter(|_| !unread),
             docket: part.docket.filter(|_| !unread),
             error,
             stale_since,
@@ -324,6 +351,11 @@ fn assemble(now: i64, parts: [Part; 7]) -> Feed {
         glance,
         sections,
     }
+}
+
+/// A count as the feed sends it: at most [`COUNT_MAX`].
+fn count(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(COUNT_MAX).min(COUNT_MAX)
 }
 
 fn stamp(millis: i64) -> String {
@@ -781,6 +813,7 @@ fn ci(snapshot: &Snapshot) -> Part {
         .collect();
     let red = repos.iter().filter(|r| state(r).0 == "red").count();
     let green = repos.iter().filter(|r| state(r).0 == "green").count();
+    let tally = ci.tally();
     let chip = if repos.is_empty() {
         None
     } else if red > 0 {
@@ -794,6 +827,16 @@ fn ci(snapshot: &Snapshot) -> Part {
         chip,
         rows,
         green: Some(green),
+        jobs: Some(Jobs {
+            queued: count(tally.queued),
+            queued_since: tally.oldest.filter(|_| tally.queued > 0).map(stamp),
+            running: count(tally.running),
+        }),
+        runners: (tally.total > 0).then(|| Runners {
+            busy: count(tally.busy),
+            idle: count(tally.idle),
+            total: count(tally.total),
+        }),
         error: unreachable.then_some("github unreachable"),
         stale_since: ci.stale_since(),
         ..Part::default()
