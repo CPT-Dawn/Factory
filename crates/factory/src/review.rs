@@ -379,6 +379,7 @@ fn review(
             resume: None,
             codex,
             agy_hold_at: setup.agy_hold_at,
+            claude_hold_at: config::claude_hold_at(paths)?,
             bundle_bytes: run.bundle_bytes,
             tier: Some(tier.as_str().to_owned()),
             review: Some(ReviewRef {

@@ -149,6 +149,16 @@ impl QuotaKeeper {
         self
     }
 
+    /// When the keeper's Codex reading says the plan's quota is back under `params`' mark.
+    pub fn codex_back(&self, params: &CodexParams) -> Option<Timestamp> {
+        lock(&self.codex).back(clock::now(), params.hold_at)
+    }
+
+    /// When the keeper's Claude reading says the plan's quota is back under `hold_at`.
+    pub fn claude_back(&self, hold_at: f64) -> Option<Timestamp> {
+        lock(&self.claude).back(clock::now(), hold_at)
+    }
+
     /// Codex's quota as `factory status`, the cockpit and `factory quota codex` record it. A reading
     /// older than 5 minutes is asked of Codex first, once however many look at the same time; a
     /// failed ask counts as an ask, so a Codex that is down is not pressed again within 5 minutes.

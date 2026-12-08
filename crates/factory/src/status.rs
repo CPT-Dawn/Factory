@@ -75,9 +75,15 @@ pub async fn gather(
     let ci = fleet.snapshot();
     // Both looks wait at once, so their patience together stays under the client's.
     let (codex, agy) = tokio::join!(quotas.codex(&params.codex), quotas.agy(AGY_GLANCE));
-    // What agy's own usage says lifts a cooldown before it is shown, so status and the bar
-    // agree within one poll (#279).
+    // What each harness's own usage says lifts a cooldown before it is shown, so status and the
+    // bar agree within one poll (#279).
     router.see_agy(&params.backends, &agy, params.agy_hold_at);
+    router.see_plans(
+        quotas,
+        &params.backends,
+        &params.codex,
+        params.claude_hold_at,
+    );
     router.forget_unconfigured(&params.backends);
     let (review, review_queue) = router.snapshot(&params.backends, now, &codex);
     Ok(Status {

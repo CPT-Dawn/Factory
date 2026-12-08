@@ -125,6 +125,15 @@ impl ClaudeQuota {
         self.limit = Some(Limit { until, at: now });
     }
 
+    /// When the windows say the plan's quota is back at `now` ([`usage::back`]): none while a
+    /// limit holds.
+    pub fn back(&self, now: Timestamp, hold_at: f64) -> Option<Timestamp> {
+        if self.held_until(now).is_some() {
+            return None;
+        }
+        usage::back(&self.windows(), now, hold_at)
+    }
+
     /// Whether a lead may dispatch at `now`, holding once `hold_at` percent of either window
     /// is spent or while a limit holds; of both, whichever ends last.
     pub fn verdict(&self, now: Timestamp, hold_at: f64) -> Verdict {

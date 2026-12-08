@@ -29,7 +29,8 @@ use crate::lab::host;
 use crate::lab::wire::Process;
 use crate::output::Failure;
 use crate::protocol::{
-    AcquireParams, AcquireResult, BackendSlots, MISMATCH, Outcome, QuotaParam, QuotaParams,
+    AcquireParams, AcquireResult, BackendSlots, CodexParams, MISMATCH, Outcome, QuotaParam,
+    QuotaParams,
 };
 use crate::quotas::{AGY_GLANCE, QuotaKeeper};
 use crate::store::{QueuedRow, ReviewSlot, Store};
@@ -46,6 +47,9 @@ const CODEX: &str = "codex";
 
 /// The CLI whose usage the quota keeper polls, by the name a backend gives it.
 const AGY: &str = "agy";
+
+/// The CLI whose plan the quota keeper reads from Claude's status line.
+const CLAUDE: &str = "claude";
 
 /// What holds reviews on Codex, from the plan's windows: when the hold ends and what holds.
 struct Hold {
@@ -376,6 +380,12 @@ impl Router {
         loop {
             self.lift_agy(keeper, &params.backends, params.agy_hold_at)
                 .await;
+            self.see_plans(
+                keeper,
+                &params.backends,
+                &params.codex,
+                params.claude_hold_at,
+            );
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
             // A first look, from the quotas as they stand now: only a review that is about to take
@@ -754,17 +764,38 @@ impl Router {
     }
 
     /// Lifts the cooldown of each agy pool among `backends` once `agy`, the keeper's reading,
-    /// says its quota is back under `hold_at` (#279): a quota reset early ends the cooldown a
-    /// review recorded before the reading.
+    /// says its quota is back under `hold_at`.
     pub fn see_agy(&self, backends: &[BackendSlots], agy: &status::Agy, hold_at: f64) {
-        let Some(seen) = agy.back(clock::lab_now_ms(), hold_at) else {
-            return;
-        };
-        let back_at = Timestamp::from_unix_millis(seen);
+        if let Some(seen) = agy.back(clock::lab_now_ms(), hold_at) {
+            self.lift(backends, AGY, Timestamp::from_unix_millis(seen));
+        }
+    }
+
+    /// Lifts the cooldown of each Codex and Claude pool among `backends` once the keeper's
+    /// reading of that plan says its quota is back under the config's mark.
+    pub fn see_plans(
+        &self,
+        keeper: &QuotaKeeper,
+        backends: &[BackendSlots],
+        codex: &CodexParams,
+        claude_hold_at: f64,
+    ) {
+        if let Some(back_at) = keeper.codex_back(codex) {
+            self.lift(backends, CODEX, back_at);
+        }
+        if let Some(back_at) = keeper.claude_back(claude_hold_at) {
+            self.lift(backends, CLAUDE, back_at);
+        }
+    }
+
+    /// Lifts the cooldown of each of `backends` that runs on `cli` once a reading of that
+    /// harness's usage, taken at `back_at`, says its quota is back (#279): a quota reset early
+    /// ends the cooldown a review recorded before the reading.
+    fn lift(&self, backends: &[BackendSlots], cli: &str, back_at: Timestamp) {
         let now = clock::now();
         let mut state = lock(&self.state);
         let mut lifted = false;
-        for backend in backends.iter().filter(|b| b.cli.as_deref() == Some(AGY)) {
+        for backend in backends.iter().filter(|b| b.cli.as_deref() == Some(cli)) {
             let Some(&known) = state.quotas.get(&backend.name) else {
                 continue;
             };

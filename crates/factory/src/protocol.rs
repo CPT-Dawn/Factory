@@ -322,6 +322,10 @@ pub struct AcquireParams {
     /// stands under it again is lifted.
     #[serde(default = "agy_hold_at_default")]
     pub agy_hold_at: f64,
+    /// The config's mark for holding Claude: a cooled Claude pool whose windows stand under it
+    /// again is lifted.
+    #[serde(default = "hold_at_default")]
+    pub claude_hold_at: f64,
     /// The length of the review's bundle, in bytes: what the review will spend of Codex's
     /// windows counts toward its hold (#202). None from a CLI that does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
