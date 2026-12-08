@@ -301,3 +301,37 @@ fn what_fails_after_an_oomd_kill_is_logged_on_one_line_with_what_to_do() {
     );
     assert!(tell.contains("killed=oomd"), "{text}");
 }
+
+/// systemd as it shows a scope it no longer has: a finished lead's, let go and gone, is unloaded,
+/// and its counters read `[not set]` (`u64::MAX`), not a count (#289).
+// cfg(test), as the harness is, so clippy lets it unwrap.
+#[cfg(test)]
+fn scopes_are_gone(sandbox: &Sandbox) {
+    sandbox.fake(
+        "systemctl",
+        "case \"$2\" in\n  show) printf 'LoadState=not-found\\nActiveState=inactive\\nResult=success\\nOOMKills=18446744073709551615\\nManagedOOMKills=18446744073709551615\\n' ;;\nesac\nexit 0",
+    );
+}
+
+#[test]
+fn a_finished_lead_whose_scope_systemd_has_unloaded_is_not_called_oomd_killed() {
+    let sandbox = Sandbox::new();
+    sandbox.fake("notify-send", "exit 0");
+    scopes_are_gone(&sandbox);
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    spawned(&sandbox, &herdr, &repo, "cart", "#12", "w1:p1");
+
+    fs::write(sandbox.path("state/factory/leads/repo/cart.md"), "done\n")
+        .expect("write the report");
+    herdr.status("w1:p1", "idle");
+
+    let end = end_of(&sandbox, "cart");
+    assert_eq!(end["outcome"], "finished", "{end}");
+    assert!(end.get("killed").is_none(), "{end}");
+    assert!(
+        sandbox.calls("notify-send").is_empty(),
+        "{:?}",
+        sandbox.calls("notify-send")
+    );
+}

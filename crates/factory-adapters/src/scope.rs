@@ -32,7 +32,8 @@ pub enum ScopeEnd {
         /// Whether it failed, so systemd keeps its unit loaded until it is forgotten.
         failed: bool,
         /// Whether systemd-oomd killed it (#227): its `ManagedOOMKills`, not the kernel's
-        /// `OOMKills`, which give it the same `oom-kill` result.
+        /// `OOMKills`, which give it the same `oom-kill` result. A unit systemd has unloaded
+        /// reads `u64::MAX` there, its "not set", which is no kill (#289).
         oomd_killed: bool,
     },
 }
@@ -75,9 +76,10 @@ pub fn scope_end(shown: &str, populated: bool) -> ScopeEnd {
         return ScopeEnd::Unknown;
     };
     let result = value("Result").unwrap_or_default();
+    // A scope oomd killed failed, so systemd keeps it loaded, with its count, until it is forgotten.
     let oomd_killed = value("ManagedOOMKills")
         .and_then(|kills| kills.parse::<u64>().ok())
-        .is_some_and(|kills| kills > 0);
+        .is_some_and(|kills| kills > 0 && kills != u64::MAX);
     let live = matches!(
         active,
         "active" | "activating" | "deactivating" | "reloading" | "refreshing"
