@@ -168,19 +168,28 @@ pub fn holds(holders: Vec<Holder>, git: &dyn Repos, said: &Mutex<HashSet<String>
         .filter_map(|holder| {
             let dir = holder.dir.as_deref()?;
             let at = git.at(dir);
-            let mut cannot = |e: &dyn std::fmt::Display| {
-                failing.insert(format!(
-                    "factory: docket: cannot read the git of lead {} at {}: {e}; its work counts as nobody's until it can",
-                    holder.slug,
-                    dir.display()
-                ));
+            let slug = &holder.slug;
+            let shown = dir.display();
+            let mut cannot = |line: String| {
+                failing.insert(line);
             };
-            let urls = at.remote_urls().map_err(|e| cannot(&e)).ok()?;
+            let urls = at
+                .remote_urls()
+                .map_err(|e| {
+                    cannot(format!(
+                        "factory: docket: cannot read the remotes of lead {slug} at {shown}: {e}; none of its work counts as held until git -C {shown} remote -v works"
+                    ));
+                })
+                .ok()?;
             let repo = urls.iter().find_map(|url| github_repo(url))?;
             let prefix = lead::ticket_prefix(&holder.slug);
             let branches = at
                 .worktree_branches()
-                .map_err(|e| cannot(&e))
+                .map_err(|e| {
+                    cannot(format!(
+                        "factory: docket: cannot list the worktrees of lead {slug} at {shown}: {e}; only its spec and its own branch count as held until git -C {shown} worktree list works"
+                    ));
+                })
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|branch| branch.starts_with(&prefix))

@@ -321,7 +321,7 @@ fn a_lead_whose_git_cannot_be_read_is_said_once_in_the_daemons_log() {
     move_clock(&sandbox, 301);
     let log =
         || std::fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
-    let said = "factory: docket: cannot read the git of lead cart";
+    let said = "factory: docket: cannot read the remotes of lead cart";
     assert!(poll_until(|| log().contains(said)), "{}", log());
     move_clock(&sandbox, 602);
     let reads = github.docket_reads(&sandbox).len();
