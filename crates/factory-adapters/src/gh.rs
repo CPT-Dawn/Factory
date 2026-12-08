@@ -1040,8 +1040,6 @@ fn found_issue(repo: &str, value: &Value) -> Option<Found> {
     Some(Found {
         repo: repo.to_owned(),
         number: value["number"].as_u64()?,
-        archived: false,
-        fork: false,
         pull: value["pull_request"].is_object().then(|| FoundPull {
             draft: value["draft"] == true,
             head: String::new(),

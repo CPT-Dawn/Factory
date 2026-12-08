@@ -218,9 +218,10 @@ pub fn run(json: bool) -> Result<(), Failure> {
         let docket = Arc::new(DocketKeeper::new(GhActions::default()));
         if crate::paths::docket_searches() {
             let holding = Arc::clone(&leads);
+            let said = std::sync::Mutex::new(std::collections::HashSet::new());
             tokio::spawn(Arc::clone(&docket).run(
                 Arc::new(move || {
-                    crate::docket::holds(holding.holders(), &factory_adapters::git::Git)
+                    crate::docket::holds(holding.holders(), &factory_adapters::git::Git, &said)
                 }),
                 leads.changes(),
             ));

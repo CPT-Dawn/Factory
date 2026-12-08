@@ -333,17 +333,19 @@ async fn hold(lease: i64, listener: TcpListener) {
 
 /// Answers the first request on `client` with adb's `FAIL` and `why`.
 async fn refuse(mut client: TcpStream, why: String) {
+    if first_request(&mut client).await.is_some() {
+        let _ = client.write_all(&adb_request::fail(&why)).await;
+    }
+}
+
+/// The first request on `client`: its 4-byte head, and the body the head gives the length of,
+/// empty when the head is not adb's. None when the client closes before it is whole.
+async fn first_request(client: &mut TcpStream) -> Option<([u8; 4], Vec<u8>)> {
     let mut head = [0u8; 4];
-    if client.read_exact(&mut head).await.is_err() {
-        return;
-    }
-    if let Some(len) = adb_request::length(head) {
-        let mut body = vec![0u8; len];
-        if client.read_exact(&mut body).await.is_err() {
-            return;
-        }
-    }
-    let _ = client.write_all(&adb_request::fail(&why)).await;
+    client.read_exact(&mut head).await.ok()?;
+    let mut body = vec![0u8; adb_request::length(head).unwrap_or(0)];
+    client.read_exact(&mut body).await.ok()?;
+    Some((head, body))
 }
 
 /// Forgets connection `id` when its task ends however it ends, cut with its lease included.
@@ -367,19 +369,11 @@ async fn proxy(lab: Arc<Lab>, lease: i64, id: u64, mut client: TcpStream) {
         lab: Arc::clone(&lab),
         id,
     };
-    let mut head = [0u8; 4];
-    if client.read_exact(&mut head).await.is_err() {
+    let Some((head, body)) = first_request(&mut client).await else {
         return;
-    }
-    let mut body = Vec::new();
+    };
     let target = match adb_request::length(head) {
-        Some(len) => {
-            body.resize(len, 0);
-            if client.read_exact(&mut body).await.is_err() {
-                return;
-            }
-            adb_request::target(&String::from_utf8_lossy(&body))
-        }
+        Some(_) => adb_request::target(&String::from_utf8_lossy(&body)),
         // Not adb's protocol: the server answers it as it would.
         None => Target::Host,
     };

@@ -358,8 +358,17 @@ fn a_stack_with_a_container_whose_cgroup_cannot_be_read_is_not_measured_at_its_o
     container_peak(&sandbox, "supabase_db_demo", 1536);
     let wt = world.worktree("demo-part");
     assert_eq!(acquire_stack(&sandbox, &wt).code, 0);
-    world.apply("container supabase_rest_demo").unwrap();
+    // A sweep sees the stack run with its db alone, and reads it whole, as one may while a
+    // stack is still starting its containers.
     assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+    assert!(poll_until(
+        || status(&sandbox)["lab"]["stacks_checking"] == false
+    ));
+    // Then its rest container comes, and the next sweep cannot read it.
+    world.apply("container supabase_rest_demo").unwrap();
+    let next = world.worktree("demo-next");
+    assert_eq!(owned(&sandbox, &next, &["acquire", "--no-device"]).code, 0);
+    assert_eq!(owned(&sandbox, &next, &["release"]).code, 0);
     assert!(poll_until(
         || status(&sandbox)["lab"]["stacks_checking"] == false
     ));

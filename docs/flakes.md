@@ -2,6 +2,18 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-08: adb_stream::a_quiet_stream_whose_adb_answers_at_length_is_left_alone
+
+- **Symptom**: the push run of #273 (d5ab37d, attempt 2) failed at `adb_stream.rs:444`: a second `adb track-devices` started (`pid.2`), and the daemon's log said `adb did not answer in 500ms; restarting`. The pull_request run of the same commit passed.
+- **Cause**: the test, not #273. The test sets `FACTORY_ADB_PROBE_MS` to 500, and a question to adb may take no longer than the pace between questions. The fake adb's answer is 200 kB of `yes | head` before its list, from a fresh shell, and on a loaded runner that took more than half a second, so the stream was cut off as stuck. #273's 2 s `ANSWER_TIMEOUT` is only for `host:kill`, which this path doesn't use. The same loop failed 58 of 60 runs on #273's head and 57 of 60 on `origin/main` (30 copies at once in a 50% CPU scope). It failed 0 of 276 runs in 200% scopes.
+- **Fix**: the test asks every 2 s, so each answer has 2 s: 0 failures in 60 runs under the same 50% load.
+
+## 2026-12-08: lab_room::a_stack_with_a_container_whose_cgroup_cannot_be_read_is_not_measured_at_its_other_ones
+
+- **Symptom**: the push run of #273 (d5ab37d, attempt 1) failed at `lab_room.rs:381`: the stack wrote a `stack-end` with `peak_mb: 1536`, its db alone, though its rest container could not be read.
+- **Cause**: the code. The stack sweep the grant wakes runs on its own thread. On a loaded runner it read the stack after its db had started and before its rest container came, read that part whole, and kept its peak. Later looks that could not read the rest container left that peak as it was, so the `stack-end` passed a part of the stack for all of it, the undercount the test's name rules out. It failed 5 of 60 runs on #273's head and 7 of 60 on `origin/main` in a 100% CPU scope.
+- **Fix**: a stack any look could not read whole is not measured until it stops (`Lab::measure_stacks`). The test now forces the order: a sweep reads the db alone before the rest container comes. Before the fix it failed every run, and after it, 0 of 60 under the same load.
+
 ## 2026-12-08: agy::each_agy_reading_joins_the_usage_history_by_group_and_window_once
 
 - **Symptom**: the full CI of spec PR #235 (6a53729) failed at `agy.rs:1574`: the usage history had no agy rows (`left: []`), where the two Gemini windows were expected. 1104 other tests passed, and it passed locally.

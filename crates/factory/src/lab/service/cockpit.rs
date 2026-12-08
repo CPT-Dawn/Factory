@@ -177,7 +177,9 @@ impl Lab {
     /// Keeps the most memory each running stack of `looks` (each slot, its stack's project id,
     /// and whether it runs) has held, and what they all hold now, and writes a `stack-end` with
     /// its peak for each stack seen to stop since: a measured stack its project's learned need is
-    /// read from (#226).
+    /// read from (#226). A stack any look could not read whole is not measured until it stops:
+    /// a peak read before a container came, or while one could not be read, would pass a part
+    /// of the stack for all of it.
     fn measure_stacks(&self, looks: &[((String, u32), String, bool)]) {
         let ended: Vec<((String, u32), u64)> = {
             let mut peaks = lock_ignoring_poison(&self.stack_peaks);
@@ -186,10 +188,8 @@ impl Lab {
             let mut now_mb = Some(0u64);
             for (slot, id, _) in looks.iter().filter(|(_, _, up)| *up) {
                 let memory = stack::memory(id);
-                if let Some(memory) = memory {
-                    let most = peaks.entry(slot.clone()).or_insert(0);
-                    *most = (*most).max(memory.peak_mb);
-                }
+                let most = peaks.entry(slot.clone()).or_insert(Some(0));
+                *most = most.zip(memory).map(|(most, m)| most.max(m.peak_mb));
                 now_mb = now_mb
                     .zip(memory.and_then(|m| m.current_mb))
                     .map(|(sum, mb)| sum.saturating_add(mb));
@@ -202,7 +202,7 @@ impl Lab {
                 .collect();
             stopped
                 .into_iter()
-                .filter_map(|slot| peaks.remove(&slot).map(|peak| (slot, peak)))
+                .filter_map(|slot| peaks.remove(&slot).flatten().map(|peak| (slot, peak)))
                 .collect()
         };
         for ((project, slot), peak) in ended {

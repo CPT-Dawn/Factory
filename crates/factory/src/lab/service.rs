@@ -153,13 +153,17 @@ pub struct Lab {
     /// a stack grant or an emulator start counts them, under the lock that admits leads.
     admission: OnceLock<Weak<Admission>>,
     /// The most memory each running stack's containers were seen to hold, in MB, by project
-    /// and slot: what lands in its `stack-end` when the sweep sees it stop.
-    stack_peaks: Mutex<BTreeMap<(String, u32), u64>>,
+    /// and slot: what lands in its `stack-end` when the sweep sees it stop. None once a look
+    /// could not read the stack whole: it is not measured this run.
+    stack_peaks: Mutex<BTreeMap<(String, u32), Option<u64>>>,
     /// What the running stacks' containers held at the stack sweep's last look, in MB; none
     /// before its first.
     stacks_mb: Mutex<Option<u64>>,
     /// Whether docker answered the stack sweep's last look; none while it had no slot to look
     /// at.
+    /// The stray adb servers, by pid and port, that the last look could not stop: said once,
+    /// not again on every look while they run on (#272).
+    unstopped: Mutex<HashSet<(u32, u16)>>,
     docker: Mutex<Option<bool>>,
 }
 
@@ -286,6 +290,7 @@ impl Lab {
             admission: OnceLock::new(),
             stack_peaks: Mutex::new(BTreeMap::new()),
             stacks_mb: Mutex::new(None),
+            unstopped: Mutex::new(HashSet::new()),
             docker: Mutex::new(None),
         })
     }

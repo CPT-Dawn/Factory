@@ -679,6 +679,24 @@ fn a_report_marked_draft_leaves_the_lead_unfinished_until_the_final_one_replaces
 }
 
 #[test]
+fn a_report_there_that_cannot_be_read_counts_as_final() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new();
+    let _herdr = shop(&sandbox, &[("lead-cart", "w1:p1", "idle")]);
+    let shipped = report(&sandbox, "cart");
+    fs::write(&shipped, "# Report\n").expect("write the report");
+    fs::set_permissions(&shipped, fs::Permissions::from_mode(0o000)).expect("lock the report");
+
+    let out = sandbox.factory(&["lead", "status", "cart"]);
+
+    fs::set_permissions(&shipped, fs::Permissions::from_mode(0o600)).expect("unlock it");
+    assert_eq!(
+        (out.code, out.stdout),
+        (0, format!("lead-cart finished: {shipped}\n"))
+    );
+}
+
+#[test]
 fn a_lead_that_reported_and_left_while_no_daemon_ran_has_finished_for_its_resumed_wait() {
     let sandbox = Sandbox::new();
     let herdr = shop(&sandbox, &[("lead-cart", "w1:p1", "working")]);

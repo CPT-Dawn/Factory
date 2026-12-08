@@ -229,6 +229,17 @@ impl FakeGitHub {
         self.put("repos.json", &Value::Array(repos));
     }
 
+    /// Sets the repos as gh lists them when it is signed in as `login`, not the owner: `login`'s.
+    pub fn signed_in_as(&self, login: &str) {
+        let repos = json!([{
+            "full_name": format!("{login}/shop"),
+            "archived": false,
+            "fork": false,
+            "open_issues_count": 1,
+        }]);
+        self.put("repos.json", &repos);
+    }
+
     /// Sets the open issues and PRs of the owner's repo `name`, as GitHub's issues listing gives
     /// them: its first page, or page `page`.
     pub fn issues_open(&self, name: &str, page: Option<u32>, items: &[Value]) {
@@ -251,6 +262,11 @@ impl FakeGitHub {
     /// [`FORBIDDEN`].
     pub fn fail_docket(&self, body: &str) {
         fs::write(self.dir.join("fail-docket.sh"), body).expect("write the failure script");
+    }
+
+    /// Lets the Docket's reads answer again.
+    pub fn heal_docket(&self) {
+        fs::remove_file(self.dir.join("fail-docket.sh")).expect("remove the failure script");
     }
 
     /// Every `gh api` call the Docket made: of the owner's repos, or a repo's issues.

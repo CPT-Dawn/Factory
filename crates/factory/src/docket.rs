@@ -11,6 +11,7 @@
 //! come from git only: a lead's repo is its checkout's remote on github.com, and its own branches
 //! are that repo's worktree branches that start with its ticket prefix.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -101,10 +102,11 @@ impl<R: DocketReads> DocketKeeper<R> {
         let now = clock::now();
         let midnight = docket::local_midnight(now.unix_millis(), clock::utc_offset(now));
         let read = self.lists(midnight);
-        self.reads.sweep();
         let mut kept = lock(&self.kept);
         match read {
             Ok((open, today)) => {
+                // Only a whole round may forget pages: a failed one never reached some (#272).
+                self.reads.sweep();
                 *kept = Kept {
                     lists: Some((open, today, midnight)),
                     seen: Some(now.unix_millis()),
@@ -121,6 +123,13 @@ impl<R: DocketReads> DocketKeeper<R> {
         let mut open = Vec::new();
         let mut today = Vec::new();
         let repos = self.reads.owned_repos(OWNER)?;
+        // The owner has repos: none means gh is signed in as someone else, whose empty Docket
+        // must not pass for the owner's (#272).
+        if repos.is_empty() {
+            return Err(GhError(format!(
+                "gh lists no repo of {OWNER}'s; check gh auth status names {OWNER}"
+            )));
+        }
         for repo in repos.iter().filter(|repo| !repo.archived && !repo.fork) {
             if repo.open > 0 {
                 open.extend(self.reads.open_issues(&repo.name)?);
@@ -149,20 +158,38 @@ async fn changed(leads: &mut Option<watch::Receiver<u64>>) {
 }
 
 /// The holds of `holders`, as git shows their repos: one whose repo is no checkout of a repo on
-/// github.com holds nothing the Docket counts.
-pub fn holds(holders: Vec<Holder>, git: &dyn Repos) -> Vec<Hold> {
-    holders
+/// github.com holds nothing the Docket counts. One whose git can't be read holds what git still
+/// shows, and is named in the daemon's log once while it can't, not on every look (#272):
+/// `said` keeps what the last look named.
+pub fn holds(holders: Vec<Holder>, git: &dyn Repos, said: &Mutex<HashSet<String>>) -> Vec<Hold> {
+    let mut failing = HashSet::new();
+    let holds = holders
         .into_iter()
         .filter_map(|holder| {
-            let at = git.at(holder.dir.as_deref()?);
-            let repo = at
+            let dir = holder.dir.as_deref()?;
+            let at = git.at(dir);
+            let slug = &holder.slug;
+            let shown = dir.display();
+            let mut cannot = |line: String| {
+                failing.insert(line);
+            };
+            let urls = at
                 .remote_urls()
-                .ok()?
-                .iter()
-                .find_map(|url| github_repo(url))?;
+                .map_err(|e| {
+                    cannot(format!(
+                        "factory: docket: cannot read the remotes of lead {slug} at {shown}: {e}; none of its work counts as held until git -C {shown} remote -v works"
+                    ));
+                })
+                .ok()?;
+            let repo = urls.iter().find_map(|url| github_repo(url))?;
             let prefix = lead::ticket_prefix(&holder.slug);
             let branches = at
                 .worktree_branches()
+                .map_err(|e| {
+                    cannot(format!(
+                        "factory: docket: cannot list the worktrees of lead {slug} at {shown}: {e}; only its spec and its own branch count as held until git -C {shown} worktree list works"
+                    ));
+                })
                 .unwrap_or_default()
                 .into_iter()
                 .filter(|branch| branch.starts_with(&prefix))
@@ -178,5 +205,11 @@ pub fn holds(holders: Vec<Holder>, git: &dyn Repos) -> Vec<Hold> {
                 branches,
             })
         })
-        .collect()
+        .collect();
+    let mut said = lock(said);
+    for line in failing.difference(&said) {
+        eprintln!("{line}");
+    }
+    *said = failing;
+    holds
 }

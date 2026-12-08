@@ -12,8 +12,6 @@ fn issue(repo: &str, number: u64, labels: &[&str]) -> Found {
     Found {
         repo: repo.to_owned(),
         number,
-        archived: false,
-        fork: false,
         pull: None,
         labels: labels.iter().map(|l| (*l).to_owned()).collect(),
         created: MIDNIGHT - 48 * HOUR,
@@ -34,7 +32,7 @@ fn pull(repo: &str, number: u64, head: &str, draft: bool) -> Found {
 fn hold(repo: &str, slug: &str, spec: Option<u64>) -> Hold {
     Hold {
         repo: repo.to_owned(),
-        spec: spec.map(|n| (repo.to_owned(), n)),
+        spec: spec.map(|n| docket::IssueRef::new(repo, n)),
         branch: Some(format!("factory/{slug}")),
         prefix: format!("factory/{slug}-"),
         branches: Vec::new(),
@@ -142,23 +140,9 @@ fn a_spec_ref_names_its_issue_in_any_of_its_forms() {
         ("#0", None),
     ];
     for (spec, want) in cases {
-        let want = want.map(|(r, n)| (r.to_owned(), n));
+        let want = want.map(|(r, n)| docket::IssueRef::new(r, n));
         assert_eq!(docket::spec_issue(spec, repo), want, "{spec}");
     }
-}
-
-#[test]
-fn archived_repos_and_forks_are_never_counted() {
-    let mut archived = issue("CPT-Dawn/old", 1, &[]);
-    archived.archived = true;
-    let mut fork = issue("CPT-Dawn/forked", 1, &[]);
-    fork.fork = true;
-    let mut fork_pull = pull("CPT-Dawn/forked", 2, "patch", false);
-    fork_pull.fork = true;
-
-    let counted = docket::count(&[archived, fork, fork_pull], &[], &[], MIDNIGHT);
-
-    assert_eq!(counted, Docket::default());
 }
 
 #[test]
