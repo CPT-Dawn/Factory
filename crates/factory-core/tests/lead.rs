@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use factory_core::exit::Exit;
 use factory_core::lead::{
-    AgentStatus, LEADS_SLICE, LeadFacts, LeadState, branch, claude_args, lead_name, next_stamp,
-    peak_mb, prompt, scope_command, scope_stamp, scope_unit, setup_command, setup_note, slug,
-    spawn_longest, spec_ref,
+    AgentStatus, LEADS_SLICE, LeadFacts, LeadState, branch, claude_args, draft_of, is_final_report,
+    lead_name, next_stamp, peak_mb, prompt, scope_command, scope_stamp, scope_unit, setup_command,
+    setup_note, slug, spawn_longest, spec_ref,
 };
 use factory_core::wait::{Wait, WaitOn, Waits};
 
@@ -163,7 +163,9 @@ fn the_lead_prompt_names_its_branches_and_its_report() {
          You run unattended: wherever a skill says to ask or confirm with the user, decide from \
          the spec and tickets yourself and list each such decision in your report. When everything \
          is finished, run devlab release (a finished lead must not hold a stack slot or a phone), \
-         then write your final report to $HOME/leads/Shop/cart.md."
+         then write your final report to $HOME/leads/Shop/cart.md. Anything you write before then, \
+         at a pause or a compaction, goes to $HOME/leads/Shop/cart.draft.md: a file at the report \
+         path means finished."
     );
 }
 
@@ -183,8 +185,38 @@ fn an_attended_lead_prompt_leaves_out_only_the_unattended_sentences() {
         "/implement-spec #12. Integration branch: factory/cart, already checked out here. \
          Name each ticket's branch factory/cart-t<its issue number>, such as factory/cart-t12. \
          When everything is finished, run devlab release (a finished lead must not hold a stack \
-         slot or a phone), then write your final report to $HOME/leads/Shop/cart.md."
+         slot or a phone), then write your final report to $HOME/leads/Shop/cart.md. Anything you \
+         write before then, at a pause or a compaction, goes to $HOME/leads/Shop/cart.draft.md: a \
+         file at the report path means finished."
     );
+}
+
+#[test]
+fn a_leads_draft_sits_beside_its_report() {
+    assert_eq!(
+        draft_of("$HOME/leads/Shop/cart.md"),
+        "$HOME/leads/Shop/cart.draft.md"
+    );
+}
+
+#[test]
+fn a_report_whose_first_line_says_draft_is_no_final_report() {
+    for draft in [
+        "DRAFT\n",
+        "# Draft: cart, halfway\n",
+        "## draft — paused at t12\nmore",
+        "  #DRAFT",
+    ] {
+        assert!(!is_final_report(draft), "{draft:?}");
+    }
+    for report in [
+        "# Report\n",
+        "# cart lead report\nDRAFT later",
+        "# Drafted tickets\n",
+        "",
+    ] {
+        assert!(is_final_report(report), "{report:?}");
+    }
 }
 
 #[test]
