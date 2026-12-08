@@ -16,11 +16,14 @@ const LEAD: &str = "/sandbox/home/.herdr/worktrees/Shop/shop-t1";
 /// The owner's checkout of some other repo.
 const ELSEWHERE: &str = "/sandbox/home/Kode/Shop";
 
-/// The file system as the rules see it: symlinks resolve, and paths the test marks can't.
+/// The file system as the rules see it: symlinks resolve, and paths the test marks can't. A
+/// folder the test marks missing does not exist: as on a real disk, what follows it is read as
+/// text, its `..` included, and no link after it is followed.
 struct Disk {
     harness: PathBuf,
     links: Vec<(PathBuf, PathBuf)>,
     unresolvable: Vec<PathBuf>,
+    missing: Vec<PathBuf>,
 }
 
 impl Disk {
@@ -29,7 +32,13 @@ impl Disk {
             harness: PathBuf::from(HARNESS),
             links: Vec::new(),
             unresolvable: Vec::new(),
+            missing: Vec::new(),
         }
+    }
+
+    fn missing(mut self, path: &str) -> Disk {
+        self.missing.push(path.into());
+        self
     }
 
     fn link(mut self, from: &str, to: &str) -> Disk {
@@ -56,6 +65,7 @@ impl Places for Disk {
             return None;
         }
         let mut out = PathBuf::new();
+        let mut exists = true;
         for part in path.components() {
             match part {
                 Component::ParentDir => {
@@ -63,6 +73,10 @@ impl Places for Disk {
                 }
                 Component::CurDir => {}
                 other => out.push(other),
+            }
+            exists &= !self.missing.contains(&out);
+            if !exists {
+                continue;
             }
             if let Some((_, to)) = self.links.iter().find(|(from, _)| *from == out) {
                 out = to.clone();
@@ -225,6 +239,38 @@ fn a_relative_target_that_resolves_into_a_protected_root_is_refused() {
         ],
     );
     assert_write_allowed(&disk, &[write_from(LEAD, "src/.ssh/fixture")]);
+}
+
+/// The Edit and Write tools tidy a path by text before they write, so a `..` after a folder that
+/// does not exist, or after a symlinked one, lands where the text says, not where the disk would
+/// take it.
+#[test]
+fn a_target_whose_tidied_text_lands_in_a_protected_root_is_refused() {
+    let disk = Disk::new()
+        .link(
+            "/sandbox/home/.claude/settings.json",
+            "/sandbox/home/Kode/DotFiles/claude/.claude/settings.json",
+        )
+        .link("/sandbox/home/Kode/elsewhere", "/sandbox/tmp/away")
+        .missing("/sandbox/home/nope")
+        .missing("/sandbox/home/Kode/Shop/a");
+    assert_write_refused(
+        &disk,
+        &[
+            write_from(LEAD, "/sandbox/home/nope/../.claude/settings.json"),
+            write_from(ELSEWHERE, "a/../../../.claude/settings.json"),
+            write_from(ELSEWHERE, "a/../../../.ssh/config"),
+            write_from(LEAD, "/sandbox/home/Kode/elsewhere/../../.ssh/config"),
+            write_from(LEAD, "/sandbox/home/Kode/elsewhere/../DotFiles/x.md"),
+        ],
+    );
+    assert_write_allowed(
+        &disk,
+        &[
+            write_from(LEAD, "/sandbox/home/nope/../notes.md"),
+            write_from(ELSEWHERE, "a/../src/main.rs"),
+        ],
+    );
 }
 
 #[test]

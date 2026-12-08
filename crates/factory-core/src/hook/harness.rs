@@ -63,7 +63,8 @@ struct Root {
 
 /// The refusal for an `Edit`, `Write` or `NotebookEdit` whose target lies under a protected
 /// root, from a session whose `cwd` lies outside the harness checkout. Both are resolved through
-/// [`Places::resolve`]. A call the hook cannot place, with no `cwd` or a target that does not
+/// [`Places::resolve`], and the target is judged by its tidied text too, against each root as
+/// configured and as resolved: the write tools tidy `.` and `..` away by text. A call the hook cannot place, with no `cwd` or a target that does not
 /// resolve, is refused only when the target's own text names a protected root.
 pub fn harness_write(input: &Value, places: &impl Places) -> Option<String> {
     let tool = input.get("tool_name")?.as_str()?;
@@ -79,16 +80,26 @@ pub fn harness_write(input: &Value, places: &impl Places) -> Option<String> {
     let roots = roots(&checkout, home.as_deref());
     let target = expand_tilde(text, home.as_deref());
     let cwd = cwd(input);
+    // Judged both ways: where the disk takes it, and where its text lands once `.` and `..` are
+    // tidied away, as the Edit and Write tools tidy it before they write. A `..` after a folder
+    // that does not exist, or after a symlinked one, goes where the text says.
     let resolved = cwd.and_then(|cwd| places.resolve(&cwd.join(&target)));
-    let root = match resolved {
-        Some(real) => roots.iter().find(|root| {
-            let root = places
-                .resolve(&root.path)
-                .unwrap_or_else(|| lexical(&root.path));
-            real.starts_with(root)
-        }),
-        None => named(&target, &roots),
-    }?;
+    let tidied = cwd.map(|cwd| lexical(&cwd.join(&target)));
+    let lands = |root: &Root| {
+        let real = places
+            .resolve(&root.path)
+            .unwrap_or_else(|| lexical(&root.path));
+        resolved
+            .as_ref()
+            .is_some_and(|path| path.starts_with(&real))
+            || tidied.as_ref().is_some_and(|path| {
+                path.starts_with(lexical(&root.path)) || path.starts_with(&real)
+            })
+    };
+    let root = roots
+        .iter()
+        .find(|root| lands(root))
+        .or_else(|| resolved.is_none().then(|| named(&target, &roots)).flatten())?;
     let inside = cwd
         .and_then(|cwd| places.resolve(cwd))
         .zip(places.resolve(&checkout))

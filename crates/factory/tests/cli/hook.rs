@@ -1283,6 +1283,34 @@ fn pre_tool_refuses_a_new_file_under_a_protected_dir_and_a_relative_target_into_
     ));
 }
 
+/// The Edit and Write tools tidy a path by text before they write: a `..` after a folder that
+/// does not exist, or after a symlinked one, is judged where its text lands too.
+#[test]
+fn pre_tool_refuses_a_target_whose_tidied_text_lands_in_the_harness() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let away = sandbox.path("away/deep");
+    std::fs::create_dir_all(&away).unwrap();
+    std::os::unix::fs::symlink(&away, at.home.join("elsewhere")).unwrap();
+    let home = at.home.to_str().unwrap();
+
+    for (cwd, target) in [
+        (&at.lead, format!("{home}/nope/../.claude/settings.json")),
+        (&at.elsewhere, "a/../../../.claude/settings.json".to_owned()),
+        (&at.elsewhere, "a/../../../.ssh/config".to_owned()),
+        (&at.lead, format!("{home}/elsewhere/../.ssh/config")),
+    ] {
+        harness_refusal(&pre_tool(
+            &sandbox,
+            &write_call("Write", Some(cwd), &target),
+        ));
+    }
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.lead), &format!("{home}/nope/../notes.md")),
+    ));
+}
+
 #[test]
 fn pre_tool_lets_a_write_to_memory_or_a_harness_worktree_through() {
     let sandbox = Sandbox::new();
