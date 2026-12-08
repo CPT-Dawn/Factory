@@ -144,7 +144,7 @@
 //! repos = ["~/Kode/App"]        # default: every git repo directly under kode_dir
 //! kode_dir = "~/Kode"           # default: ~/Kode
 //! git_days = 120                # how far back commits are read; default: 120
-//! dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; default: ~/Kode/DotFiles
+//! dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session, and which the pre-tool hook guards; default: ~/Kode/DotFiles
 //! ```
 //!
 //! Its `[prune]` table says how long the daemon's daily prune leaves working state alone:
@@ -325,8 +325,35 @@ pub fn stats_sources(paths: &Paths) -> Result<StatsSources, Failure> {
         repos: stats.repos.iter().map(|r| expand_home(r)).collect(),
         kode_dir: expand_home(stats.kode_dir.as_deref().unwrap_or("~/Kode")),
         git_days: stats.git_days.unwrap_or(120),
-        dotfiles: expand_home(stats.dotfiles.as_deref().unwrap_or("~/Kode/DotFiles")),
+        dotfiles: expand_home(stats.dotfiles.as_deref().unwrap_or(DEFAULT_DOTFILES)),
     })
+}
+
+/// The harness checkout `[stats] dotfiles` names when it names none.
+const DEFAULT_DOTFILES: &str = "~/Kode/DotFiles";
+
+/// The file as the harness guard reads it: `[stats] dotfiles` alone.
+#[derive(Deserialize, Default)]
+struct HarnessConfigFile {
+    #[serde(default)]
+    stats: HarnessStats,
+}
+
+#[derive(Deserialize, Default)]
+struct HarnessStats {
+    dotfiles: Option<String>,
+}
+
+/// The harness checkout the pre-tool hook guards, `[stats] dotfiles` in the config file in
+/// `config_dir`; the default without it, or when the file can't be read. A config with a typo in
+/// it still guards the default checkout and every root under the home directory, and stops no
+/// write outside them.
+pub fn harness_checkout(config_dir: &Path) -> PathBuf {
+    let text = read(&config_dir.join("config.toml")).unwrap_or_default();
+    let named = toml::from_str::<HarnessConfigFile>(&text)
+        .ok()
+        .and_then(|file| file.stats.dotfiles);
+    expand_home(named.as_deref().unwrap_or(DEFAULT_DOTFILES))
 }
 
 #[derive(Deserialize, Default)]

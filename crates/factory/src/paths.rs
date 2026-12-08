@@ -16,6 +16,9 @@ use factory_core::ci::Watched;
 
 use crate::output::Failure;
 
+/// Where herdr makes its worktrees, under the home directory.
+pub const WORKTREES: &str = ".herdr/worktrees";
+
 /// The daemon's socket, the one systemd's socket unit may hold.
 const SOCKET: &str = "factory.sock";
 /// The socket only a running daemon binds: no longer a name than [`SOCKET`]'s, so a runtime dir
@@ -219,7 +222,7 @@ impl Paths {
             claude,
             bin: Path::new(&home()).join(".local/bin"),
             units: config_home.join("systemd/user"),
-            worktrees: Path::new(&home()).join(".herdr/worktrees"),
+            worktrees: Path::new(&home()).join(WORKTREES),
             kode: Path::new(&home()).join("Kode"),
         })
     }

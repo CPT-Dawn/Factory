@@ -1176,3 +1176,299 @@ fn a_check_that_cannot_finish_says_why_when_no_address_is_in_the_why() {
     assert!(reason.contains("201 untracked files"), "{reason}");
     assert!(!reason.contains('\n'), "{reason}");
 }
+
+/// A sandbox home as stow leaves it: the harness checkout at `~/Kode/DotFiles`, the live
+/// `~/.claude/settings.json` a link into it, a lead's worktree of another repo under
+/// `~/.herdr/worktrees`, a worktree of the harness repo beside it, and the owner's checkout of
+/// another repo. Each is returned by name.
+struct Harness {
+    home: std::path::PathBuf,
+    checkout: std::path::PathBuf,
+    lead: std::path::PathBuf,
+    harness_worktree: std::path::PathBuf,
+    elsewhere: std::path::PathBuf,
+}
+
+fn harness_home(sandbox: &Sandbox) -> Harness {
+    let home = sandbox.path("home");
+    let checkout = home.join("Kode/DotFiles");
+    let lead = home.join(".herdr/worktrees/Shop/shop-t1");
+    let harness_worktree = home.join(".herdr/worktrees/DotFiles/dotfiles-t3");
+    let elsewhere = home.join("Kode/Shop");
+    for dir in [
+        checkout.join("claude/.claude"),
+        home.join(".claude/projects"),
+        lead.clone(),
+        harness_worktree.join("claude/.claude"),
+        elsewhere.clone(),
+    ] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let live = checkout.join("claude/.claude/settings.json");
+    std::fs::write(&live, "{}\n").unwrap();
+    std::os::unix::fs::symlink(&live, home.join(".claude/settings.json")).unwrap();
+    Harness {
+        home,
+        checkout,
+        lead,
+        harness_worktree,
+        elsewhere,
+    }
+}
+
+fn write_call(tool: &str, cwd: Option<&std::path::Path>, target: &str) -> Value {
+    let field = if tool == "NotebookEdit" {
+        "notebook_path"
+    } else {
+        "file_path"
+    };
+    let mut call = json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": tool,
+        "tool_input": {field: target, "content": "x"},
+    });
+    if let Some(cwd) = cwd {
+        call["cwd"] = json!(cwd);
+    }
+    call
+}
+
+/// The refusal of a write to the live harness, which says what to do instead.
+fn harness_refusal(out: &Run) -> String {
+    let reason = reason_of(out);
+    assert!(reason.contains("lead report"), "{reason}");
+    reason
+}
+
+#[test]
+fn pre_tool_refuses_a_leads_write_through_a_stow_link_into_the_harness() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let live = at.home.join(".claude/settings.json");
+    let live = live.to_str().unwrap();
+
+    for tool in ["Edit", "Write", "NotebookEdit"] {
+        let reason = harness_refusal(&pre_tool(&sandbox, &write_call(tool, Some(&at.lead), live)));
+        assert!(reason.starts_with(tool), "{reason}");
+    }
+}
+
+/// An attended session in another repo edits the harness on purpose, as a retro started there
+/// does: only a lead, under the worktrees root, is refused.
+#[test]
+fn pre_tool_lets_an_attended_session_in_another_repo_write_the_harness() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let experiments = at.checkout.join("harness/EXPERIMENTS.md");
+    let skill = at.home.join(".claude/skills/retro/SKILL.md");
+
+    for cwd in [&at.elsewhere, &at.checkout, &at.home] {
+        for target in [
+            at.home.join(".claude/settings.json"),
+            experiments.clone(),
+            skill.clone(),
+        ] {
+            allowed(&pre_tool(
+                &sandbox,
+                &write_call("Write", Some(cwd), target.to_str().unwrap()),
+            ));
+        }
+    }
+    harness_refusal(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.lead), experiments.to_str().unwrap()),
+    ));
+}
+
+/// A dangling link, such as a stow link whose file left the checkout, is judged where it points:
+/// a write through it would make that file.
+#[test]
+fn pre_tool_refuses_a_leads_write_through_a_dangling_link_into_the_harness() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    std::fs::create_dir_all(at.checkout.join("zsh")).unwrap();
+    std::os::unix::fs::symlink(at.checkout.join("zsh/.zshrc"), at.home.join(".zshrc")).unwrap();
+    std::os::unix::fs::symlink("Kode/DotFiles/zsh/.zprofile", at.home.join(".zprofile")).unwrap();
+    std::os::unix::fs::symlink(sandbox.path("away/.bashrc"), at.home.join(".bashrc")).unwrap();
+
+    for name in [".zshrc", ".zprofile"] {
+        harness_refusal(&pre_tool(
+            &sandbox,
+            &write_call(
+                "Write",
+                Some(&at.lead),
+                at.home.join(name).to_str().unwrap(),
+            ),
+        ));
+    }
+    // A loop of links ends at the kernel's limit and is judged where it is.
+    std::os::unix::fs::symlink(".loop", at.home.join(".loop")).unwrap();
+    for name in [".bashrc", ".loop"] {
+        allowed(&pre_tool(
+            &sandbox,
+            &write_call(
+                "Write",
+                Some(&at.lead),
+                at.home.join(name).to_str().unwrap(),
+            ),
+        ));
+    }
+}
+
+#[test]
+fn pre_tool_refuses_a_new_file_under_a_protected_dir_and_a_relative_target_into_one() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let new_key = at.home.join(".ssh/id_new");
+
+    harness_refusal(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.lead), new_key.to_str().unwrap()),
+    ));
+    harness_refusal(&pre_tool(
+        &sandbox,
+        &write_call(
+            "Edit",
+            Some(&at.lead),
+            "../../../../.config/factory/config.toml",
+        ),
+    ));
+    harness_refusal(&pre_tool(
+        &sandbox,
+        &write_call("Edit", Some(&at.lead), "~/.local/bin/factory"),
+    ));
+}
+
+/// The Edit and Write tools tidy a path by text before they write: a `..` after a folder that
+/// does not exist, or after a symlinked one, is judged where its text lands too.
+#[test]
+fn pre_tool_refuses_a_target_whose_tidied_text_lands_in_the_harness() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let away = sandbox.path("away/deep");
+    std::fs::create_dir_all(&away).unwrap();
+    std::os::unix::fs::symlink(&away, at.home.join("elsewhere")).unwrap();
+    // A stow link that is no protected root itself: only where it leads is.
+    std::fs::create_dir_all(at.checkout.join("zsh")).unwrap();
+    std::fs::write(at.checkout.join("zsh/.zshrc"), "\n").unwrap();
+    std::os::unix::fs::symlink(at.checkout.join("zsh/.zshrc"), at.home.join(".zshrc")).unwrap();
+    let home = at.home.to_str().unwrap();
+
+    for (cwd, target) in [
+        (&at.lead, format!("{home}/nope/../.claude/settings.json")),
+        (
+            &at.lead,
+            "a/../../../../../.claude/settings.json".to_owned(),
+        ),
+        (&at.lead, "a/../../../../../.ssh/config".to_owned()),
+        (&at.lead, format!("{home}/elsewhere/../.ssh/config")),
+        (&at.lead, format!("{home}/nope/../.zshrc")),
+        (&at.lead, format!("{home}/elsewhere/../.zshrc")),
+    ] {
+        harness_refusal(&pre_tool(
+            &sandbox,
+            &write_call("Write", Some(cwd), &target),
+        ));
+    }
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.lead), &format!("{home}/nope/../notes.md")),
+    ));
+}
+
+#[test]
+fn pre_tool_lets_a_write_to_memory_or_a_harness_worktree_through() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let memory = at.home.join(".claude/projects/shop/memory/MEMORY.md");
+    let own = at.harness_worktree.join("claude/.claude/settings.json");
+
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.lead), memory.to_str().unwrap()),
+    ));
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.harness_worktree), own.to_str().unwrap()),
+    ));
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.lead), "src/main.rs"),
+    ));
+}
+
+#[test]
+fn pre_tool_guards_the_harness_checkout_the_config_names() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let dots = sandbox.path("dots");
+    std::fs::create_dir_all(&dots).unwrap();
+    config(
+        &sandbox,
+        &format!("[stats]\ndotfiles = {:?}\n", dots.to_str().unwrap()),
+    );
+    let readme = dots.join("README.md");
+
+    harness_refusal(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.lead), readme.to_str().unwrap()),
+    ));
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&dots), readme.to_str().unwrap()),
+    ));
+    let other = at.checkout.join("README.md");
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", Some(&at.lead), other.to_str().unwrap()),
+    ));
+}
+
+/// With no cwd the hook cannot tell the session is a lead's: the write passes.
+#[test]
+fn pre_tool_with_no_cwd_lets_a_write_through() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let live = at.home.join(".claude/settings.json");
+
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", None, live.to_str().unwrap()),
+    ));
+    allowed(&pre_tool(
+        &sandbox,
+        &write_call("Write", None, ".claude/settings.json"),
+    ));
+}
+
+#[test]
+fn pre_tool_refuses_ssh_in_a_leads_worktree_and_nowhere_else() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let shell = |cwd: &std::path::Path, command: &str| {
+        json!({
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Bash",
+            "cwd": cwd,
+            "tool_input": {"command": command},
+        })
+    };
+    let lead_src = at.lead.join("src");
+    std::fs::create_dir_all(&lead_src).unwrap();
+
+    for command in ["ssh host", "cd src && scp a host:b", "echo x | sftp host"] {
+        let reason = reason_of(&pre_tool(&sandbox, &shell(&lead_src, command)));
+        assert!(reason.contains("git push and fetch still work"), "{reason}");
+    }
+    let mut script = repl("await $`ssh host uptime`");
+    script["cwd"] = json!(at.lead);
+    let reason = reason_of(&pre_tool(&sandbox, &script));
+    assert!(reason.starts_with("REPL line 1: ssh"), "{reason}");
+
+    allowed(&pre_tool(&sandbox, &shell(&at.elsewhere, "ssh host")));
+    allowed(&pre_tool(&sandbox, &shell(&at.lead, "rg ssh")));
+    allowed(&pre_tool(
+        &sandbox,
+        &json!({"tool_name": "Bash", "tool_input": {"command": "ssh host"}}),
+    ));
+}
