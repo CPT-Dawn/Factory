@@ -4,9 +4,10 @@
 //! answers from its own state: the lease store, the router's quotas, the Claude plan's quota, the picture of the leads, the
 //! wait registry and the context steward's table. No call to adb, docker or herdr is made.
 
+use std::fs;
 use std::sync::Arc;
 
-use factory_core::status::{self, Status};
+use factory_core::status::{self, Host, Status};
 use serde_json::json;
 
 use crate::client;
@@ -15,7 +16,7 @@ use crate::fleet::Fleet;
 use crate::lab::service::Lab;
 use crate::leads::Leads;
 use crate::output::{Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{self, Paths};
 use crate::protocol::{BackendSlots, LeadContext, STATUS, StatusParams};
 use crate::quotas::{AGY_GLANCE, QuotaKeeper};
 use crate::router::Router;
@@ -84,6 +85,7 @@ pub async fn gather(
         waits: leads.registered(),
         leads: leads_seen(leads, steward),
         ci,
+        host: host(),
     })
 }
 
@@ -127,5 +129,38 @@ fn lead(report: crate::protocol::LeadReport, context: Option<&LeadContext>) -> s
                 })
                 .collect()
         }),
+    }
+}
+
+/// The host's memory, from `/proc/meminfo`, and its CPU load: the 1-minute load average of
+/// `/proc/loadavg` over the CPUs this process may use.
+fn host() -> Host {
+    let meminfo = fs::read_to_string(paths::meminfo()).unwrap_or_default();
+    let field = |name: &str| {
+        meminfo
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|kb| kb.parse::<i64>().ok())
+            .map_or(0, |kb| kb / 1024)
+    };
+    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    let cpu_percent = fs::read_to_string(paths::loadavg())
+        .ok()
+        .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
+        .filter(|load| load.is_finite() && *load >= 0.0)
+        .map(|load| {
+            #[allow(
+                clippy::cast_precision_loss,
+                clippy::cast_possible_truncation,
+                clippy::cast_sign_loss
+            )]
+            let percent = (load / cpus as f64 * 100.0).round() as u32;
+            percent
+        });
+    Host {
+        total_mb: field("MemTotal:"),
+        available_mb: field("MemAvailable:"),
+        cpu_percent,
     }
 }

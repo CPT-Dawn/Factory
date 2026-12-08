@@ -1,5 +1,5 @@
 //! `factory cockpit` (and `factory bar`, its alias for one release): one daemon call, one line,
-//! or with `--json` the v2 document the pinned schema takes; a valid document even with the
+//! or with `--json` the v3 document the pinned schema takes; a valid document even with the
 //! daemon down. Each section from fakes: no row names a lead, holder or waiter.
 
 use serde_json::Value;
@@ -121,7 +121,7 @@ fn the_line_is_each_sections_chip_and_counts_leads_without_naming_them() {
         poll_until(|| {
             out = cockpit(&sandbox, false);
             out.stdout
-                == "systems all up · leads 2 running · queue empty · harnesses 40% · host 0% · lab 0/0\n"
+                == "systems all up · leads 2 running · queue empty · harnesses 40% · lab 0/0\n"
         }),
         "{out:?}"
     );
@@ -151,7 +151,7 @@ fn the_json_feed_has_every_section_in_order_with_a_glyph_on_each_chip() {
 
     let document = feed(&sandbox);
 
-    assert_eq!(document["version"], 2, "{document}");
+    assert_eq!(document["version"], 3, "{document}");
     assert!(
         document["generated"]
             .as_str()
@@ -171,9 +171,9 @@ fn the_json_feed_has_every_section_in_order_with_a_glyph_on_each_chip() {
             "leads",
             "queue",
             "harnesses",
-            "host",
             "lab",
-            "ci"
+            "ci",
+            "docket"
         ],
         "{document}"
     );
@@ -263,7 +263,7 @@ fn a_held_harness_is_critical() {
 }
 
 #[test]
-fn the_host_shows_memory_used_room_and_the_cpu_load() {
+fn the_host_leaves_the_feed_and_status_json_keeps_its_memory_and_cpu_load() {
     let sandbox = Sandbox::new();
     sandbox.mem_available_mb(16 * 1024);
     let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
@@ -273,18 +273,39 @@ fn the_host_shows_memory_used_room_and_the_cpu_load() {
 
     let document = feed(&sandbox);
 
-    let memory = row(&document, "host", "memory");
-    assert_eq!(memory["text"], "48.0/64.0 GiB", "{document}");
-    assert_eq!(memory["value"], 0.75, "{document}");
-    assert_eq!(memory["tone"], "warn", "{document}");
-    assert!(
-        row(&document, "host", "room")["text"]
-            .as_str()
-            .is_some_and(|t| t.ends_with(" GiB")),
+    assert!(section(&document, "host").is_null(), "{document}");
+    assert!(chip(&document, "host").is_null(), "{document}");
+    let out = sandbox.factory(&["status", "--json"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let status: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(
+        status["host"],
+        serde_json::json!({"total_mb": 64 * 1024, "available_mb": 16 * 1024, "cpu_percent": 50}),
+        "{status}"
+    );
+    assert!(status["lab"]["room"]["free_mb"].is_number(), "{status}");
+}
+
+#[test]
+fn the_docket_is_sent_valid_but_empty_with_no_chip() {
+    let sandbox = Sandbox::new();
+    start(&sandbox);
+
+    let document = feed(&sandbox);
+
+    assert_eq!(
+        section(&document, "docket"),
+        &serde_json::json!({
+            "id": "docket",
+            "title": "Docket",
+            "yours": {"triage": 0, "build": 0, "review": 0, "opened_today": 0, "closed_today": 0},
+            "agents": {"waiting": 0, "in_progress": 0, "opened_today": 0, "closed_today": 0},
+            "parked": 0,
+            "repos": []
+        }),
         "{document}"
     );
-    assert_eq!(row(&document, "host", "cpu")["text"], "50%", "{document}");
-    assert_eq!(chip(&document, "host")["text"], "75%", "{document}");
+    assert!(chip(&document, "docket").is_null(), "{document}");
 }
 
 #[test]
@@ -344,7 +365,7 @@ fn with_the_daemon_down_the_feed_is_still_valid_says_so_and_exits_0() {
         [("daemon".to_owned(), "down".to_owned())],
         "{document}"
     );
-    for id in ["leads", "queue", "harnesses", "host", "lab", "ci"] {
+    for id in ["leads", "queue", "harnesses", "lab", "ci", "docket"] {
         assert_eq!(section(&document, id)["error"], "daemon down", "{document}");
     }
     assert!(

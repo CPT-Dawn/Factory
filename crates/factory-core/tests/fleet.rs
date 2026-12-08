@@ -112,7 +112,6 @@ fn snapshot(ci: Ci) -> Snapshot {
         ci,
         vps_runners: Vec::new(),
         lab: Default::default(),
-        host: Default::default(),
     }
 }
 
@@ -200,7 +199,7 @@ fn only_factory_branches_and_owner_name_repos_count() {
 }
 
 #[test]
-fn each_watched_repo_with_ci_on_main_is_one_row_green_red_or_unknown() {
+fn each_watched_repo_with_ci_on_main_is_a_red_or_unknown_row_or_a_green_count() {
     let repos = vec![
         RepoCi {
             repo: "acme/web".to_owned(),
@@ -224,11 +223,15 @@ fn each_watched_repo_with_ci_on_main_is_one_row_green_red_or_unknown() {
     assert_eq!(
         rows(&feed, "ci"),
         json!([
-            {"kind": "text", "label": "acme/web", "text": "green", "tone": "ok"},
             {"kind": "text", "label": "acme/shop", "text": "red", "tone": "critical"},
-            {"kind": "text", "label": "acme/api", "text": "unknown", "tone": "busy"},
+            {"kind": "text", "label": "acme/api", "text": "unknown", "tone": "muted"},
         ]),
         "acme/docs answered with no CI on main, and is fine: {feed}"
+    );
+    assert_eq!(
+        find(&feed, "sections", "ci")["green"],
+        1,
+        "acme/web is green, and only a count: {feed}"
     );
     let chip = find(&feed, "glance", "ci");
     assert_eq!(
@@ -264,7 +267,7 @@ fn without_watched_repos_the_ci_section_is_empty_and_has_no_chip() {
     let feed = cockpit::feed(&snapshot);
     assert!(feed.glance.iter().all(|chip| chip.id != "ci"));
     let ci = feed.sections.iter().find(|section| section.id == "ci");
-    assert_eq!(ci.map(|ci| ci.rows.len()), Some(0));
+    assert_eq!(ci.map(|ci| ci.rows().len()), Some(0));
     assert!(!cockpit::line(&feed).contains(" ci "), "{feed:?}");
 }
 
@@ -375,6 +378,7 @@ fn the_status_screen_sums_the_ci_in_one_line() {
     repo.pulls = vec![pull(12, PullState::Failing), pull(13, PullState::Passing)];
     repo.error = Some("timeout".to_owned());
     let status = Status {
+        host: Default::default(),
         now: now(),
         lab: status::Lab::default(),
         review: Vec::new(),

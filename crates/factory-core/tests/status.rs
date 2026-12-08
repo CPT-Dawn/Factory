@@ -18,6 +18,7 @@ fn now() -> i64 {
 
 fn idle() -> Status {
     Status {
+        host: Default::default(),
         now: now() * 1000,
         lab: Lab::default(),
         review: Vec::new(),

@@ -1,6 +1,6 @@
 //! `factory cockpit` (alias `factory bar`, for one release): the cockpit feed. One daemon call
 //! for the whole snapshot, and no other process; factory-core's feed builder turns it into one
-//! line, or with `--json` into the v2 document the CockPit repo's contract pins (ADR 0005). The
+//! line, or with `--json` into the v3 document the CockPit repo's contract pins (ADR 0005). The
 //! factory measures, the cockpit displays (ADR 0001).
 //!
 //! With the daemon unreachable (nothing listens, it hangs up or it doesn't answer in time),
@@ -8,12 +8,11 @@
 //! says what is wrong rather than going blank. Without `--json`, and for any other failure (a bad
 //! config, a daemon that refuses), it follows the exit-code table.
 
-use std::fs;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_core::cockpit::{self, Host, Snapshot};
+use factory_core::cockpit::{self, Snapshot};
 use serde_json::{Value, json};
 
 use crate::admission::Admission;
@@ -23,7 +22,7 @@ use crate::config;
 use crate::fleet::Fleet;
 use crate::leads::Leads;
 use crate::output::{self, Done, Failure};
-use crate::paths::{self, Paths};
+use crate::paths::Paths;
 use crate::protocol::{COCKPIT, CockpitParams};
 use crate::quotas::QuotaKeeper;
 use crate::status;
@@ -78,7 +77,7 @@ fn request() -> Result<(Paths, CockpitParams), Failure> {
     ))
 }
 
-/// The daemon's side: everything the feed shows, from memory and `/proc` alone. A Codex reading
+/// The daemon's side: everything the feed shows, from memory alone. A Codex reading
 /// older than 5 minutes, or an agy one, starts an ask in the background that lands for the next
 /// run: the feed shows what the keeper holds meanwhile.
 pub async fn snapshot(
@@ -102,39 +101,5 @@ pub async fn snapshot(
         ci,
         vps_runners: params.vps_runners.clone(),
         lab,
-        host: host(),
-    }
-}
-
-/// The host's memory, from `/proc/meminfo`, and its CPU load: the 1-minute load average of
-/// `/proc/loadavg` over the CPUs this process may use.
-fn host() -> Host {
-    let meminfo = fs::read_to_string(paths::meminfo()).unwrap_or_default();
-    let field = |name: &str| {
-        meminfo
-            .lines()
-            .find_map(|line| line.strip_prefix(name))
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|kb| kb.parse::<i64>().ok())
-            .map_or(0, |kb| kb / 1024)
-    };
-    let cpus = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
-    let cpu_percent = fs::read_to_string(paths::loadavg())
-        .ok()
-        .and_then(|text| text.split_whitespace().next()?.parse::<f64>().ok())
-        .filter(|load| load.is_finite() && *load >= 0.0)
-        .map(|load| {
-            #[allow(
-                clippy::cast_precision_loss,
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss
-            )]
-            let percent = (load / cpus as f64 * 100.0).round() as u32;
-            percent
-        });
-    Host {
-        total_mb: field("MemTotal:"),
-        available_mb: field("MemAvailable:"),
-        cpu_percent,
     }
 }
