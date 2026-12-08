@@ -1292,6 +1292,10 @@ fn pre_tool_refuses_a_target_whose_tidied_text_lands_in_the_harness() {
     let away = sandbox.path("away/deep");
     std::fs::create_dir_all(&away).unwrap();
     std::os::unix::fs::symlink(&away, at.home.join("elsewhere")).unwrap();
+    // A stow link that is no protected root itself: only where it leads is.
+    std::fs::create_dir_all(at.checkout.join("zsh")).unwrap();
+    std::fs::write(at.checkout.join("zsh/.zshrc"), "\n").unwrap();
+    std::os::unix::fs::symlink(at.checkout.join("zsh/.zshrc"), at.home.join(".zshrc")).unwrap();
     let home = at.home.to_str().unwrap();
 
     for (cwd, target) in [
@@ -1299,6 +1303,8 @@ fn pre_tool_refuses_a_target_whose_tidied_text_lands_in_the_harness() {
         (&at.elsewhere, "a/../../../.claude/settings.json".to_owned()),
         (&at.elsewhere, "a/../../../.ssh/config".to_owned()),
         (&at.lead, format!("{home}/elsewhere/../.ssh/config")),
+        (&at.lead, format!("{home}/nope/../.zshrc")),
+        (&at.lead, format!("{home}/elsewhere/../.zshrc")),
     ] {
         harness_refusal(&pre_tool(
             &sandbox,

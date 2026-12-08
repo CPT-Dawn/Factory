@@ -252,6 +252,11 @@ fn a_target_whose_tidied_text_lands_in_a_protected_root_is_refused() {
             "/sandbox/home/Kode/DotFiles/claude/.claude/settings.json",
         )
         .link("/sandbox/home/Kode/elsewhere", "/sandbox/tmp/away")
+        // A stow link that is no protected root itself: only its resolved side is.
+        .link(
+            "/sandbox/home/.zshrc",
+            "/sandbox/home/Kode/DotFiles/zsh/.zshrc",
+        )
         .missing("/sandbox/home/nope")
         .missing("/sandbox/home/Kode/Shop/a");
     assert_write_refused(
@@ -262,6 +267,9 @@ fn a_target_whose_tidied_text_lands_in_a_protected_root_is_refused() {
             write_from(ELSEWHERE, "a/../../../.ssh/config"),
             write_from(LEAD, "/sandbox/home/Kode/elsewhere/../../.ssh/config"),
             write_from(LEAD, "/sandbox/home/Kode/elsewhere/../DotFiles/x.md"),
+            write_from(LEAD, "/sandbox/home/nope/../.zshrc"),
+            write_from(LEAD, "/sandbox/home/Kode/elsewhere/../../.zshrc"),
+            write_from(ELSEWHERE, "a/../../../.zshrc"),
         ],
     );
     assert_write_allowed(

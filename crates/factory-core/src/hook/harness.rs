@@ -63,8 +63,9 @@ struct Root {
 
 /// The refusal for an `Edit`, `Write` or `NotebookEdit` whose target lies under a protected
 /// root, from a session whose `cwd` lies outside the harness checkout. Both are resolved through
-/// [`Places::resolve`], and the target is judged by its tidied text too, against each root as
-/// configured and as resolved: the write tools tidy `.` and `..` away by text. A call the hook cannot place, with no `cwd` or a target that does not
+/// [`Places::resolve`], and the target is judged by its tidied text too, as written and as
+/// resolved, against each root as configured and as resolved: the write tools tidy `.` and `..`
+/// away by text. A call the hook cannot place, with no `cwd` or a target that does not
 /// resolve, is refused only when the target's own text names a protected root.
 pub fn harness_write(input: &Value, places: &impl Places) -> Option<String> {
     let tool = input.get("tool_name")?.as_str()?;
@@ -82,19 +83,24 @@ pub fn harness_write(input: &Value, places: &impl Places) -> Option<String> {
     let cwd = cwd(input);
     // Judged both ways: where the disk takes it, and where its text lands once `.` and `..` are
     // tidied away, as the Edit and Write tools tidy it before they write. A `..` after a folder
-    // that does not exist, or after a symlinked one, goes where the text says.
-    let resolved = cwd.and_then(|cwd| places.resolve(&cwd.join(&target)));
-    let tidied = cwd.map(|cwd| lexical(&cwd.join(&target)));
+    // that does not exist, or after a symlinked one, goes where the text says, and that place is
+    // followed through its own symlinks too.
+    let joined = cwd.map(|cwd| cwd.join(&target));
+    let resolved = joined.as_deref().and_then(|path| places.resolve(path));
+    let tidied = joined.as_deref().map(lexical);
+    let tidied_resolved = tidied.as_deref().and_then(|path| places.resolve(path));
     let lands = |root: &Root| {
+        let configured = lexical(&root.path);
         let real = places
             .resolve(&root.path)
-            .unwrap_or_else(|| lexical(&root.path));
-        resolved
-            .as_ref()
-            .is_some_and(|path| path.starts_with(&real))
-            || tidied.as_ref().is_some_and(|path| {
-                path.starts_with(lexical(&root.path)) || path.starts_with(&real)
-            })
+            .unwrap_or_else(|| configured.clone());
+        let under = |path: &Option<PathBuf>, roots: &[&PathBuf]| {
+            path.as_ref()
+                .is_some_and(|path| roots.iter().any(|root| path.starts_with(root)))
+        };
+        under(&resolved, &[&real])
+            || under(&tidied_resolved, &[&real])
+            || under(&tidied, &[&configured, &real])
     };
     let root = roots
         .iter()
