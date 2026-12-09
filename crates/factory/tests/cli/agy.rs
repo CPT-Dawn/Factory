@@ -703,10 +703,19 @@ fn agy_reviews_inside_a_write_guard_that_leaves_only_its_checkout_its_log_and_it
         tmpfs.contains(&&path("run")),
         "the runtime dir and its sockets are hidden: {guard:?}"
     );
-    assert!(
-        mounts(guard, "--ro-bind-try")
-            .contains(&("/dev/null".to_owned(), "/run/docker.sock".to_owned())),
-        "Docker's socket is masked: {guard:?}"
+    // A rootless Docker has no /run/docker.sock, and its socket is in the runtime dir.
+    let docker = std::path::Path::new("/run/docker.sock");
+    assert_eq!(
+        mounts(guard, "--ro-bind").contains(&(
+            "/dev/null".to_owned(),
+            docker
+                .canonicalize()
+                .unwrap_or(docker.to_path_buf())
+                .display()
+                .to_string()
+        )),
+        docker.exists(),
+        "Docker's socket is masked when it is there: {guard:?}"
     );
     assert!(
         guard.windows(2).any(|pair| pair == ["--dev", "/dev"]),
