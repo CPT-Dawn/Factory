@@ -9,7 +9,7 @@
 //!
 //! A socket on a read-only mount still connects, so the sockets that could write for a review
 //! are hidden too. The runtime dir (`$XDG_RUNTIME_DIR`, with the factory's, herdr's, systemd's
-//! and other sockets) is an empty tmpfs, Docker's socket is masked, and `/dev` is a minimal
+//! and other sockets) is an empty tmpfs, Docker's socket, when it is there, is masked, and `/dev` is a minimal
 //! private one with its own `/dev/shm`. agy's subscription login reads its token from the
 //! Secret Service keyring over the session bus, so for it the bus is given back through
 //! `xdg-dbus-proxy`, filtered to the keyring alone: systemd's user manager, which would run
@@ -41,7 +41,10 @@ const KEYRING: &str = "org.freedesktop.secrets";
 /// How long the proxy may take to say it is listening.
 const PROXY_READY: Duration = Duration::from_secs(10);
 
-/// Sockets outside the runtime dir that are masked with `/dev/null`: Docker's writes anything.
+/// Sockets outside the runtime dir that are masked with `/dev/null` when they are there:
+/// Docker's writes anything. One that isn't there has nothing to hide, and bwrap can't make
+/// the file to mount on in the read-only `/run`, so masking it would stop the guard: a
+/// rootless Docker keeps its socket in the runtime dir, which the guard hides whole.
 const MASKED: [&str; 1] = ["/run/docker.sock"];
 
 /// Whether a guarded program reaches the session bus.
@@ -227,6 +230,8 @@ struct Env {
     cache_home: Option<PathBuf>,
     runtime: Option<PathBuf>,
     bus: Option<String>,
+    /// The sockets of [`MASKED`] that are there, where they live.
+    masked: Vec<PathBuf>,
 }
 
 impl Env {
@@ -238,6 +243,12 @@ impl Env {
             cache_home: var("XDG_CACHE_HOME").map(PathBuf::from),
             runtime: var("XDG_RUNTIME_DIR").map(PathBuf::from),
             bus: var("DBUS_SESSION_BUS_ADDRESS").map(|address| address.to_string_lossy().into()),
+            masked: MASKED
+                .iter()
+                .map(Path::new)
+                .filter(|socket| socket.exists())
+                .map(real)
+                .collect(),
         }
     }
 
@@ -318,8 +329,8 @@ fn args(env: &Env, writable: &[&Path], bus: Option<(&Path, &Path)>) -> Vec<OsStr
     let mut mount = |flag: &str, source: &Path, target: &Path| {
         args.extend([flag.into(), source.into(), target.into()]);
     };
-    for socket in MASKED {
-        mount("--ro-bind-try", Path::new("/dev/null"), Path::new(socket));
+    for socket in &env.masked {
+        mount("--ro-bind", Path::new("/dev/null"), socket);
     }
     if let Some(runtime) = &env.runtime {
         args.extend(["--tmpfs".into(), real(runtime).into()]);
@@ -367,5 +378,44 @@ mod tests {
             Some(PathBuf::from("/s/bus"))
         );
         assert_eq!(bus_path("unix:abstract=/tmp/dbus-x"), None);
+    }
+
+    fn bare(masked: Vec<PathBuf>) -> Env {
+        Env {
+            home: None,
+            config_home: None,
+            cache_home: None,
+            runtime: None,
+            bus: None,
+            masked,
+        }
+    }
+
+    #[test]
+    fn a_socket_that_is_there_is_masked() {
+        let socket = PathBuf::from("/run/docker.sock");
+        let args = args(&bare(vec![socket.clone()]), &[], None);
+        assert!(
+            args.windows(3).any(|mount| mount
+                == [
+                    "--ro-bind".into(),
+                    "/dev/null".into(),
+                    socket.clone().into_os_string()
+                ]),
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn a_socket_that_is_not_there_is_left_alone() {
+        // bwrap can't make the file to mount on in the read-only /run, so the guard would not
+        // start: a rootless Docker has no /run/docker.sock.
+        let args = args(&bare(Vec::new()), &[], None);
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains("docker.sock")),
+            "{args:?}"
+        );
     }
 }

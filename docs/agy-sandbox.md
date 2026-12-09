@@ -41,7 +41,7 @@ What it refuses:
 - the sockets in the runtime dir: the factory daemon's, herdr's, and systemd's user manager's. The runtime dir is replaced by an empty tmpfs.
 - every other name on the session bus. systemd's user manager (`org.freedesktop.systemd1`), which would start a unit outside the guard, answers `ServiceUnknown` through the proxy. With an API key the bus isn't reached at all: there is no proxy, and `DBUS_SESSION_BUS_ADDRESS` is unset.
 - the host's device nodes (`/dev/pts/*`, USB, KVM, GPU), since `/dev` is the private one
-- Docker, whose socket `/run/docker.sock` is masked with `/dev/null`
+- Docker, whose socket `/run/docker.sock` is masked with `/dev/null` when it is there (a rootless Docker keeps its socket in the runtime dir, hidden with it)
 
 Reads are unchanged: the whole filesystem stays readable, so git history, the bundle, the spec, the evidence and the previous report read as before. A fresh `/proc` is mounted so that agy's own sandbox can start its user namespace inside the guard. There is no pid namespace, so the review's process group is still killed on a timeout. Each path is bound at its real location, with symlinks followed, because bwrap can't mount on a symlink.
 
