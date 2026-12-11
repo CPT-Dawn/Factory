@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="Factory logo">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2A1F24"/>
+      <stop offset="1" stop-color="#14101A"/>
+    </linearGradient>
+    <linearGradient id="glyph" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFB86C"/>
+      <stop offset="1" stop-color="#FF5C7A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFB86C" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFB86C" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#bg)"/>
+  <rect x="4.5" y="4.5" width="119" height="119" rx="29.5" fill="none" stroke="url(#glyph)" stroke-opacity="0.55"/>
+  <circle cx="64" cy="64" r="46" fill="url(#glow)"/>
+  <!-- A sawtooth factory roof and chimney, with a shell prompt on the shop floor. -->
+  <path d="M28 98 V60 L50 72 V60 L72 72 V60 L84 66 V32 H98 V98 Z" fill="none" stroke="url(#glyph)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M42 78 L50 84 L42 90 M56 90 H70" fill="none" stroke="url(#glyph)" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
