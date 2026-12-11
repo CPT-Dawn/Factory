@@ -26,7 +26,7 @@ proptest = "1"
 toml = "1.2"
 jiff = "1"
 tempfile = "3"
-sha2 = "0.10"
+sha2 = "0.11"
 jsonschema = { version = "0.64", default-features = false }
 
 [workspace.lints.rust]
