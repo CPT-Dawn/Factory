@@ -10,6 +10,7 @@ permissions:
 jobs:
   gate:
     name: fmt, clippy, test
+    timeout-minutes: 25
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
