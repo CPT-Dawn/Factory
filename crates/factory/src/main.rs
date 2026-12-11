@@ -120,6 +120,7 @@ fn run(command: Command, json: bool) -> ExitCode {
                     model,
                     effort,
                     attended,
+                    force,
                 },
         } => lead::spawn(&lead::SpawnArgs {
             slug,
@@ -130,6 +131,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             model,
             effort,
             attended,
+            force,
         })
         // lead.sh's failures said so, and factory-stats' classifier still matches the text.
         .map_err(|failure| Failure::new(failure.exit, format!("lead.sh: {}", failure.message))),

@@ -294,3 +294,105 @@ fn wait_room_whose_time_is_up_gives_up_however_much_room_there_is() {
 
     assert_eq!(out.code, 124, "{out:?}");
 }
+
+#[test]
+fn a_forced_lead_is_spawned_over_room_and_says_so() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // 8 GB of room less a new repo's 4 GB would leave 4 GB, under the 5 GB floor.
+    sandbox.mem_available_mb(8 * 1024);
+    host_floor_mb(&sandbox, 5 * 1024);
+
+    let out = sandbox.factory_in(
+        &repo,
+        &["lead", "spawn", "--force", "--json", "cart", "#12"],
+    );
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let spawned: Value = serde_json::from_str(&out.stdout).expect("the spawn's JSON");
+    assert_eq!(spawned["lead"], "lead-cart", "{spawned}");
+    assert_eq!(spawned["forced"], true, "{spawned}");
+    let over = &spawned["over_room"];
+    assert_eq!(over["room_mb"], 8 * 1024, "{spawned}");
+    assert_eq!(over["need_mb"], 4 * 1024, "{spawned}");
+    assert_eq!(over["floor_mb"], 5 * 1024, "{spawned}");
+    // The ledger tells a forced lead apart, with what it overrode.
+    let starts = sandbox.events("lead-start");
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert_eq!(starts[0]["outcome"], "ok", "{starts:?}");
+    assert_eq!(starts[0]["forced"], "true", "{starts:?}");
+    assert_eq!(starts[0]["room_mb"], 8 * 1024, "{starts:?}");
+    assert_eq!(starts[0]["need_mb"], 4 * 1024, "{starts:?}");
+    assert_eq!(starts[0]["floor_mb"], 5 * 1024, "{starts:?}");
+    // The lead is told it runs over room.
+    let prompt = herdr.requests("agent.prompt")[0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(prompt.contains("admitted over room"), "{prompt}");
+    // It is a lead like any other.
+    let list = sandbox.factory(&["lead", "list"]);
+    assert!(list.stdout.contains("lead-cart"), "{list:?}");
+}
+
+#[test]
+fn a_forced_lead_says_so_in_its_line() {
+    let sandbox = Sandbox::new();
+    let _herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    sandbox.mem_available_mb(8 * 1024);
+    host_floor_mb(&sandbox, 5 * 1024);
+
+    let out = sandbox.factory_in(&repo, &["lead", "spawn", "--force", "cart", "#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(out.stdout_lines().len(), 1, "{out:?}");
+    assert!(out.stdout.contains("forced over room"), "{out:?}");
+}
+
+#[test]
+fn force_on_a_lead_that_fits_changes_nothing() {
+    let sandbox = Sandbox::new();
+    let herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    sandbox.mem_available_mb(16 * 1024);
+    host_floor_mb(&sandbox, 2 * 1024);
+
+    let out = sandbox.factory_in(
+        &repo,
+        &["lead", "spawn", "--force", "--json", "cart", "#12"],
+    );
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let spawned: Value = serde_json::from_str(&out.stdout).expect("the spawn's JSON");
+    assert!(spawned.get("forced").is_none(), "{spawned}");
+    assert!(spawned.get("over_room").is_none(), "{spawned}");
+    assert_eq!(sandbox.events("lead-start")[0]["forced"], "false");
+    let prompt = herdr.requests("agent.prompt")[0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!prompt.contains("admitted over room"), "{prompt}");
+}
+
+#[test]
+fn a_forced_lead_is_still_owed_its_need() {
+    let sandbox = Sandbox::new();
+    let _herdr = FakeHerdr::start(&sandbox);
+    let repo = sandbox.repo();
+    // 8 GB and a 2 GB floor: one 4 GB lead fits, a second is forced in, and a third finds 0 GB.
+    sandbox.mem_available_mb(8 * 1024);
+    host_floor_mb(&sandbox, 2 * 1024);
+    let first = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    let forced = sandbox.factory_in(&repo, &["lead", "spawn", "--force", "shop", "#13"]);
+    assert_eq!(forced.code, 0, "{forced:?}");
+
+    let third = sandbox.factory_in(&repo, &["lead", "spawn", "till", "#14"]);
+    let wait = sandbox.factory(&["wait", "room", "repo", "--timeout", "1s"]);
+
+    assert_eq!(third.code, 75, "{third:?}");
+    assert!(third.stderr.contains("room 0.0 GB"), "{third:?}");
+    assert_eq!(wait.code, 124, "{wait:?}");
+}

@@ -479,6 +479,9 @@ pub struct SpawnParams {
     /// The spec branch an implement-spec lead works on; none for a lead on `factory/<slug>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spec_lead: Option<SpecLead>,
+    /// Admit the lead though room says no (#298): only the room gate is skipped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 /// What the CLI found of the spec branch a lead is to work on.
@@ -514,6 +517,23 @@ pub struct SpawnResult {
     /// How the new worktree's setup went; none when it had none to run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<SetupReport>,
+    /// The lead was let in over room by `--force` (#298).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
+    /// The room a forced lead overrode; none for a lead that fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_room: Option<OverRoom>,
+}
+
+/// Room at a forced spawn, which said no (#298): room less the need is under the floor.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OverRoom {
+    /// Room, the leads still owed taken from it.
+    pub room_mb: i64,
+    /// The lead's learned need.
+    pub need_mb: i64,
+    /// The host floor.
+    pub floor_mb: i64,
 }
 
 /// A new worktree's setup, as a spawn reports it: a failed one leaves the lead started.

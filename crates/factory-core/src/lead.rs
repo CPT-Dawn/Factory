@@ -396,6 +396,11 @@ pub fn setup_note(command: &str, log: &str) -> String {
     )
 }
 
+/// What a lead's prompt adds when `factory lead spawn --force` let it in over room (#298), so
+/// it keeps its memory down while other leads need theirs.
+pub const OVER_ROOM_NOTE: &str = "You were admitted over room: hold one stack at a time, and \
+     leave verify:full alone while another lead runs one.";
+
 /// The efforts Claude starts with, as `factory lead spawn --effort` takes them.
 pub const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 

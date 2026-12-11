@@ -285,6 +285,10 @@ pub enum LeadCommand {
         /// A person is at this lead's pane: its prompt drops "You run unattended"
         #[arg(long)]
         attended: bool,
+        /// Spawn the lead though room is short: skips only the room check, and says so in the
+        /// line, the JSON and its lead-start
+        #[arg(long)]
+        force: bool,
     },
     /// One line per lead: working, waiting (on what), blocked, asking, finished or dead
     List,
