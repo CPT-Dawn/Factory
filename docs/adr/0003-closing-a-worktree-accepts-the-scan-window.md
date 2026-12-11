@@ -13,5 +13,5 @@ By the time of the look, the lead's herdr workspace is closed and no agent of th
 
 ## Consequences
 
-- The README says that a nested repository in an ignored folder keeps the worktree when it is there at the close's last look.
+- The command reference (`docs/commands.md`) says that a nested repository in an ignored folder keeps the worktree when it is there at the close's last look.
 - If a lead is ever found to have lost a repository this way, the `/proc` check is the next step.
