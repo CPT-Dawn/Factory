@@ -196,21 +196,24 @@ impl Admission {
     }
 
     /// Admits a lead of `repo`, promised its learned need until the ticket drops or, once it
-    /// started, for five minutes; refused with exit 75 when it would not fit. Blocks: it reads
-    /// the ledger and the lab.
-    pub fn admit(self: &Arc<Self>, repo: &str) -> Result<Ticket, Failure> {
+    /// started, for five minutes; refused with exit 75 when it would not fit, unless `force`
+    /// (#298) lets it in over room all the same. The verdict says whether it fit. Blocks: it
+    /// reads the ledger and the lab.
+    pub fn admit(self: &Arc<Self>, repo: &str, force: bool) -> Result<(Ticket, Verdict), Failure> {
         let (need_mb, measured) = self.need(repo)?;
         let promises = self.lock();
         let verdict = self.judge(&promises, repo, need_mb, measured)?;
-        if !verdict.admitted {
+        if !verdict.admitted && !force {
             return Err(verdict.refusal());
         }
+        // A forced lead is owed its need like any other, so the next one counts it.
         let id = promises.promise_lead(need_mb).map_err(|e| unkept(&e))?;
-        Ok(Ticket {
+        let ticket = Ticket {
             admission: Arc::clone(self),
             id,
             started: false,
-        })
+        };
+        Ok((ticket, verdict))
     }
 
     /// Waits, looking every second, until a lead of `repo` would be admitted: its verdict

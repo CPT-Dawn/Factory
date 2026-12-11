@@ -13,3 +13,4 @@ The goal is maximum throughput: the factory should use the whole machine. So the
 - A lead past its learned need is not throttled. When room falls below the host floor, new claims wait. When memory pressure is sustained, systemd-oomd kills the largest scope in `factory-leads.slice`, and the factory notifies the owner.
 - CPU isn't a gate: the lead slice gets a lower `CPUWeight` than the desktop, so contention slows work down without refusing it.
 - `factory lead spawn` exits 75 when there is no room, and the skills only call it.
+- Amended 2026-12-12 (#298): the owner can still choose to run a lead over room. `factory lead spawn --force` skips only the room check; the lead is promised its need like any other, and its `lead-start` says `forced=true` with the room it overrode, so stats can tell what forced leads cost. Before this, a forced lead was started by hand and skipped the ledger, the scope and the setup.

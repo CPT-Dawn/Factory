@@ -45,6 +45,8 @@ pub struct SpawnArgs {
     pub effort: Option<String>,
     /// Whether a person is at the lead's pane, so its prompt need not say it runs unattended.
     pub attended: bool,
+    /// Admit the lead over room (#298).
+    pub force: bool,
 }
 
 /// Starts the lead `args.slug` and says where it is. Everything that can be refused is refused
@@ -150,6 +152,7 @@ pub fn spawn(args: &SpawnArgs) -> Result<Done, Failure> {
             .filter(|id| !id.is_empty()),
         setup: worktree_setup,
         spec_lead,
+        force: args.force,
     };
     // As long as the slowest spawn takes, so the line always comes back.
     let patience = lead::spawn_longest(setup.retry_pause) + DAEMON_SLACK;
@@ -450,8 +453,13 @@ pub fn line(report: &LeadReport) -> String {
 fn spawned(lead: &SpawnResult) -> Done {
     let json = serde_json::to_value(lead).unwrap_or(Value::Null);
     let failed = lead.setup.as_ref().filter(|setup| setup.failed());
+    let forced = if lead.forced {
+        "; forced over room"
+    } else {
+        ""
+    };
     let full = format!(
-        "{}: workspace {}, branch {}, worktree {}, report {}{}",
+        "{}: workspace {}, branch {}, worktree {}, report {}{}{forced}",
         lead.lead,
         lead.workspace,
         lead.branch,
@@ -472,14 +480,14 @@ fn spawned(lead: &SpawnResult) -> Done {
     if fs::write(&details, format!("{}\n", done.json)).is_ok() {
         done.line = match failed {
             None => format!(
-                "{}: workspace {}, branch {}; worktree and report in {}",
+                "{}: workspace {}, branch {}; worktree and report in {}{forced}",
                 lead.lead,
                 lead.workspace,
                 lead.branch,
                 details.display()
             ),
             Some(_) => format!(
-                "{}: workspace {}, branch {}, setup failed; worktree, report and setup log in {}",
+                "{}: workspace {}, branch {}, setup failed; worktree, report and setup log in {}{forced}",
                 lead.lead,
                 lead.workspace,
                 lead.branch,

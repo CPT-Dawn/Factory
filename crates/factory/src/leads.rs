@@ -57,7 +57,7 @@ use crate::config;
 use crate::ledger::{Ledger, Standing};
 use crate::output::Failure;
 use crate::paths::Paths;
-use crate::protocol::{LeadList, LeadReport, SpawnParams, SpawnResult, WaitLeadResult};
+use crate::protocol::{LeadList, LeadReport, OverRoom, SpawnParams, SpawnResult, WaitLeadResult};
 use crate::spawn;
 use crate::store::{LeadRow, MonitorChief, PendingRow, Store, WaitRow};
 use crate::worktree_setup;
@@ -719,9 +719,13 @@ impl<H: HerdrApi> Leads<H> {
             return Err(Failure::new(exit, refused.message.clone()));
         }
         // Promised its need from here: a spawn that fails gives it back as the ticket drops.
-        let admitted = {
-            let (admission, repo) = (Arc::clone(admission), params.repo_name.clone());
-            tokio::task::spawn_blocking(move || admission.admit(&repo))
+        let (admitted, verdict) = {
+            let (admission, repo, force) = (
+                Arc::clone(admission),
+                params.repo_name.clone(),
+                params.force,
+            );
+            tokio::task::spawn_blocking(move || admission.admit(&repo, force))
                 .await
                 .map_err(|e| {
                     Failure::precondition(format!(
@@ -729,6 +733,12 @@ impl<H: HerdrApi> Leads<H> {
                     ))
                 })??
         };
+        // What a lead let in over room by --force overrode (#298); none for one that fit.
+        let over_room = (!verdict.admitted).then_some(OverRoom {
+            room_mb: verdict.room.free_mb,
+            need_mb: verdict.need_mb,
+            floor_mb: verdict.floor_mb,
+        });
         if let Some(worktree) = worktree {
             self.make_way(Path::new(worktree), &branch).await?;
         }
@@ -743,6 +753,10 @@ impl<H: HerdrApi> Leads<H> {
             &report.to_string_lossy(),
             params.attended,
         );
+        let prompt = match over_room {
+            Some(_) => format!("{prompt} {}", lead::OVER_ROOM_NOTE),
+            None => prompt,
+        };
         let plan = spawn::Plan {
             name: &name,
             repo: Path::new(&params.repo_path),
@@ -847,11 +861,20 @@ impl<H: HerdrApi> Leads<H> {
             ("model", params.model.as_str()),
             ("effort", params.effort.as_str()),
             ("attended", &params.attended.to_string()),
+            ("forced", &over_room.is_some().to_string()),
             ("setup", setup_outcome),
             ("scope", scope.as_deref().unwrap_or_default()),
             ("build", buildinfo::BUILD),
         ]
         .map(|(key, value)| format!("{key}={value}"));
+        let overrode = over_room.as_ref().map_or_else(Vec::new, |over| {
+            vec![
+                format!("room_mb={}", over.room_mb),
+                format!("need_mb={}", over.need_mb),
+                format!("floor_mb={}", over.floor_mb),
+            ]
+        });
+        let pairs: Vec<String> = pairs.into_iter().chain(overrode).collect();
         let event = event::Event::from_args("lead-start", &pairs, params.session.as_deref())
             .map_err(|e| Failure::usage(e.to_string()))?;
         let unwritten = |e: std::io::Error| {
@@ -922,6 +945,8 @@ impl<H: HerdrApi> Leads<H> {
             worktree: started.worktree,
             report: report.to_string_lossy().into_owned(),
             setup,
+            forced: over_room.is_some(),
+            over_room,
         })
     }
 
