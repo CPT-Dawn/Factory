@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use factory_core::exit::Exit;
 use factory_core::lead::{
-    AgentStatus, LEADS_SLICE, LeadFacts, LeadState, branch, claude_args, draft_of, is_final_report,
-    lead_name, next_stamp, peak_mb, prompt, scope_command, scope_stamp, scope_unit, setup_command,
-    setup_note, slug, spawn_longest, spec_ref,
+    AgentStatus, LEADS_SLICE, LeadFacts, LeadState, PROMPT_BUDGET, branch, brief, brief_of,
+    claude_args, draft_of, is_final_report, lead_name, next_stamp, peak_mb, prompt, scope_command,
+    scope_stamp, scope_unit, setup_command, setup_note, slug, spawn_longest, spec_ref,
 };
 use factory_core::wait::{Wait, WaitOn, Waits};
 
@@ -146,19 +146,12 @@ fn a_leads_branch_is_factory_slash_its_slug() {
 }
 
 #[test]
-fn the_lead_prompt_names_its_branches_and_its_report() {
-    let text = prompt(
-        "implement-spec",
-        "#12",
-        "cart",
-        "factory/cart",
-        "$HOME/leads/Shop/cart.md",
-        false,
-    );
+fn the_lead_brief_names_its_branches_and_its_report() {
+    let text = brief("cart", "factory/cart", "$HOME/leads/Shop/cart.md", false);
 
     assert_eq!(
         text,
-        "/implement-spec #12. Integration branch: factory/cart, already checked out here. \
+        "Integration branch: factory/cart, already checked out here. \
          Name each ticket's branch factory/cart-t<its issue number>, such as factory/cart-t12. \
          You run unattended: wherever a skill says to ask or confirm with the user, decide from \
          the spec and tickets yourself and list each such decision in your report. When everything \
@@ -170,24 +163,44 @@ fn the_lead_prompt_names_its_branches_and_its_report() {
 }
 
 #[test]
-fn an_attended_lead_prompt_leaves_out_only_the_unattended_sentences() {
-    let text = prompt(
-        "implement-spec",
-        "#12",
-        "cart",
-        "factory/cart",
-        "$HOME/leads/Shop/cart.md",
-        true,
-    );
+fn an_attended_lead_brief_leaves_out_only_the_unattended_sentences() {
+    let text = brief("cart", "factory/cart", "$HOME/leads/Shop/cart.md", true);
 
     assert_eq!(
         text,
-        "/implement-spec #12. Integration branch: factory/cart, already checked out here. \
+        "Integration branch: factory/cart, already checked out here. \
          Name each ticket's branch factory/cart-t<its issue number>, such as factory/cart-t12. \
          When everything is finished, run devlab release (a finished lead must not hold a stack \
          slot or a phone), then write your final report to $HOME/leads/Shop/cart.md. Anything you \
          write before then, at a pause or a compaction, goes to $HOME/leads/Shop/cart.draft.md: a \
          file at the report path means finished."
+    );
+}
+
+#[test]
+fn the_typed_prompt_runs_the_skill_on_the_spec_and_points_at_the_brief() {
+    assert_eq!(
+        prompt("implement-spec", "#12", "$HOME/leads/Shop/cart.brief.md"),
+        "/implement-spec #12. Read your brief before anything else: \
+         $HOME/leads/Shop/cart.brief.md. It holds your branch, your report path and your limits."
+    );
+}
+
+/// Claude Code takes typed input of about 800 characters or more as a paste, which runs no
+/// slash command: the prompt stays well under that, however long the brief grows.
+#[test]
+fn the_typed_prompt_stays_under_the_paste_cutoff_with_a_long_brief_path() {
+    let path = format!("$HOME/{}/cart.brief.md", "deep/".repeat(50));
+
+    assert!(prompt("implement-spec", "#12", &path).len() < PROMPT_BUDGET);
+    const { assert!(PROMPT_BUDGET <= 600) };
+}
+
+#[test]
+fn a_leads_brief_sits_beside_its_report() {
+    assert_eq!(
+        brief_of("$HOME/leads/Shop/cart.md"),
+        "$HOME/leads/Shop/cart.brief.md"
     );
 }
 

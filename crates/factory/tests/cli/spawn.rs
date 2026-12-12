@@ -22,19 +22,22 @@ fn events(sandbox: &Sandbox, kind: &str) -> Vec<Value> {
     sandbox.events(kind)
 }
 
-/// The prompt lead.sh sent for `#12` on the lead `cart`.
+/// The prompt typed for `#12` on the lead `cart`: the skill, the spec and its brief's path.
 // cfg(test), as the harness is, so clippy lets it unwrap.
 #[cfg(test)]
 fn cart_prompt(sandbox: &Sandbox) -> String {
-    let report = sandbox.path("state/factory/leads/repo/cart.md");
-    factory_core::lead::prompt(
-        "implement-spec",
-        "#12",
-        "cart",
-        "spec/12-cart",
-        &report.to_string_lossy(),
-        false,
-    )
+    let brief = sandbox.path("state/factory/leads/repo/cart.brief.md");
+    factory_core::lead::prompt("implement-spec", "#12", &brief.to_string_lossy())
+}
+
+/// The brief the lead `slug` was spawned with, beside its report.
+// cfg(test), as the harness is, so clippy lets it unwrap.
+#[cfg(test)]
+fn brief_text(sandbox: &Sandbox, slug: &str) -> String {
+    fs::read_to_string(sandbox.path(format!("state/factory/leads/repo/{slug}.brief.md")))
+        .unwrap_or_default()
+        .trim_end()
+        .to_owned()
 }
 
 #[test]
@@ -243,14 +246,15 @@ fn an_attended_lead_is_not_told_it_runs_unattended() {
 
     assert_eq!(out.code, 0, "{out:?}");
     let report = sandbox.path("state/factory/leads/repo/cart.md");
-    let text = herdr.requests("agent.prompt")[0]["text"]
-        .as_str()
-        .expect("the prompt")
-        .to_owned();
+    assert_eq!(
+        herdr.requests("agent.prompt")[0]["text"],
+        cart_prompt(&sandbox)
+    );
+    let text = brief_text(&sandbox, "cart");
     assert!(!text.contains("unattended"), "{text}");
     assert!(!text.contains("decide from the spec"), "{text}");
     assert!(
-        text.starts_with("/implement-spec #12. Integration branch: spec/12-cart"),
+        text.starts_with("Integration branch: spec/12-cart"),
         "{text}"
     );
     assert!(text.contains("run devlab release"), "{text}");
@@ -275,10 +279,11 @@ fn a_lead_is_unattended_unless_told_otherwise_and_the_event_says_so() {
     let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    let text = herdr.requests("agent.prompt")[0]["text"]
-        .as_str()
-        .expect("the prompt")
-        .to_owned();
+    assert_eq!(
+        herdr.requests("agent.prompt")[0]["text"],
+        cart_prompt(&sandbox)
+    );
+    let text = brief_text(&sandbox, "cart");
     assert!(
         text.contains("You run unattended: wherever a skill says to ask"),
         "{text}"
@@ -1404,12 +1409,12 @@ fn a_spec_lead_cuts_spec_n_slug_from_main_checks_it_out_and_is_told_so() {
         sandbox.git(&repo, &["rev-parse", "spec/12-cart"]),
         sandbox.git(&repo, &["rev-parse", "main"])
     );
+    assert_eq!(prompt_text(&herdr, 0), cart_prompt(&sandbox));
     assert!(
-        prompt_text(&herdr, 0).starts_with(
-            "/implement-spec #12. Integration branch: spec/12-cart, already checked out here."
-        ),
+        brief_text(&sandbox, "cart")
+            .starts_with("Integration branch: spec/12-cart, already checked out here."),
         "{}",
-        prompt_text(&herdr, 0)
+        brief_text(&sandbox, "cart")
     );
     let starts = events(&sandbox, "lead-start");
     assert_eq!(starts[0]["branch"], "spec/12-cart", "{starts:?}");
@@ -1454,11 +1459,15 @@ fn a_spec_lead_spawned_after_the_first_finished_reuses_its_branch_and_worktree()
     );
     assert!(worktree.join("b.txt").is_file());
     assert!(
-        prompt_text(&herdr, 1).starts_with(
-            "/implement-spec #12. Integration branch: spec/12-cart, already checked out here."
-        ),
+        prompt_text(&herdr, 1).starts_with("/implement-spec #12. "),
         "{}",
         prompt_text(&herdr, 1)
+    );
+    assert!(
+        brief_text(&sandbox, "cart-two")
+            .starts_with("Integration branch: spec/12-cart, already checked out here."),
+        "{}",
+        brief_text(&sandbox, "cart-two")
     );
 }
 
@@ -1516,7 +1525,7 @@ fn a_spec_branch_origin_has_is_taken_up_rather_than_cut_anew() {
         ),
         "origin/spec/12-shop\n"
     );
-    assert!(prompt_text(&herdr, 0).contains("Integration branch: spec/12-shop,"));
+    assert!(brief_text(&sandbox, "cart").contains("Integration branch: spec/12-shop,"));
 }
 
 #[test]
@@ -1577,11 +1586,15 @@ fn an_implement_lead_still_cuts_factory_slug_from_its_base() {
     assert_eq!(created[0]["branch"], "factory/cart");
     assert_eq!(created[0]["base"], "main");
     assert!(
-        prompt_text(&herdr, 0).starts_with(
-            "/implement #12. Integration branch: factory/cart, already checked out here."
-        ),
+        prompt_text(&herdr, 0).starts_with("/implement #12. "),
         "{}",
         prompt_text(&herdr, 0)
+    );
+    assert!(
+        brief_text(&sandbox, "cart")
+            .starts_with("Integration branch: factory/cart, already checked out here."),
+        "{}",
+        brief_text(&sandbox, "cart")
     );
 }
 
@@ -1980,16 +1993,16 @@ fn a_failed_setup_is_reported_and_the_lead_starts_told_of_it() {
     );
     assert_eq!(events(&sandbox, "lead-start")[0]["setup"], "failed");
     assert_eq!(herdr.requests("agent.start").len(), 1);
-    let prompt = herdr.requests("agent.prompt")[0]["text"]
-        .as_str()
-        .expect("the prompt")
-        .to_owned();
-    assert!(prompt.starts_with(&cart_prompt(&sandbox)), "{prompt}");
-    assert!(
-        prompt.contains("setup (`bun install --frozen-lockfile`) failed"),
-        "{prompt}"
+    assert_eq!(
+        herdr.requests("agent.prompt")[0]["text"],
+        cart_prompt(&sandbox)
     );
-    assert!(prompt.contains(&log.display().to_string()), "{prompt}");
+    let brief = brief_text(&sandbox, "cart");
+    assert!(
+        brief.contains("setup (`bun install --frozen-lockfile`) failed"),
+        "{brief}"
+    );
+    assert!(brief.contains(&log.display().to_string()), "{brief}");
 }
 
 #[test]

@@ -325,12 +325,17 @@ fn a_forced_lead_is_spawned_over_room_and_says_so() {
     assert_eq!(starts[0]["room_mb"], 8 * 1024, "{starts:?}");
     assert_eq!(starts[0]["need_mb"], 4 * 1024, "{starts:?}");
     assert_eq!(starts[0]["floor_mb"], 5 * 1024, "{starts:?}");
-    // The lead is told it runs over room.
+    // The lead is told it runs over room, in its brief: the typed prompt stays short enough
+    // for Claude Code to run it as a slash command rather than take it as a paste.
     let prompt = herdr.requests("agent.prompt")[0]["text"]
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    assert!(prompt.contains("admitted over room"), "{prompt}");
+    assert!(prompt.starts_with("/implement-spec #12. "), "{prompt}");
+    assert!(prompt.len() < factory_core::lead::PROMPT_BUDGET, "{prompt}");
+    let brief = std::fs::read_to_string(sandbox.path("state/factory/leads/repo/cart.brief.md"))
+        .unwrap_or_default();
+    assert!(brief.contains("admitted over room"), "{brief}");
     // It is a lead like any other.
     let list = sandbox.factory(&["lead", "list"]);
     assert!(list.stdout.contains("lead-cart"), "{list:?}");
@@ -374,6 +379,10 @@ fn force_on_a_lead_that_fits_changes_nothing() {
         .unwrap_or_default()
         .to_owned();
     assert!(!prompt.contains("admitted over room"), "{prompt}");
+    let brief = std::fs::read_to_string(sandbox.path("state/factory/leads/repo/cart.brief.md"))
+        .unwrap_or_default();
+    assert!(brief.starts_with("Integration branch: "), "{brief}");
+    assert!(!brief.contains("admitted over room"), "{brief}");
 }
 
 #[test]
