@@ -33,7 +33,6 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use factory_adapters::herdr::Herdr;
-use factory_adapters::inbox::Inbox;
 use factory_adapters::reviewer::{AgyAuth, AgyUsageCli};
 use listenfd::ListenFd;
 
@@ -46,7 +45,6 @@ use crate::lab::service::{self, Lab};
 use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
 use crate::leads::{Leads, Registered};
 use crate::ledger::Ledger;
-use crate::notifier::Notifier;
 use crate::output::{self, Done, Failure};
 use crate::paths::Paths;
 use crate::pollers::Pollers;
@@ -55,10 +53,10 @@ use crate::protocol::{
     ClaudeQuotaParams, ClaudeWindowParams, CockpitParams, CodexQuotaParams, ErrorBody,
     HistoryParams, LEAD_COMPACT, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LOG, LeadCompactParams,
     LeadParams, LogParams, LogResult, MISMATCH, MONITOR_START, MONITOR_STATUS, MONITOR_STOP,
-    MonitorStartParams, NotifyParams, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_QUOTA,
-    Request, Response, ReviewRef, STATUS, SpawnParams, StatusParams, WAIT_CI, WAIT_CLAUDE,
-    WAIT_LEAD, WAIT_LEASE, WAIT_NOTIFY, WAIT_REVIEW, WAIT_ROOM, WaitCiParams, WaitCiResult,
-    WaitClaudeParams, WaitLeadParams, WaitLeaseParams, WaitReviewParams, WaitRoomParams,
+    MonitorStartParams, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_QUOTA, Request, Response,
+    ReviewRef, STATUS, SpawnParams, StatusParams, WAIT_CI, WAIT_CLAUDE, WAIT_LEAD, WAIT_LEASE,
+    WAIT_REVIEW, WAIT_ROOM, WaitCiParams, WaitCiResult, WaitClaudeParams, WaitLeadParams,
+    WaitLeaseParams, WaitReviewParams, WaitRoomParams,
 };
 use crate::quotas::QuotaKeeper;
 use crate::reviews::Reviews;
@@ -78,7 +76,6 @@ struct Daemon {
     lab: Arc<Lab>,
     pollers: Arc<Pollers>,
     steward: Arc<Steward>,
-    notifier: Arc<Notifier>,
     quotas: Arc<QuotaKeeper>,
     fleet: Arc<Fleet>,
     admission: Arc<Admission>,
@@ -142,13 +139,6 @@ pub fn run(json: bool) -> Result<(), Failure> {
         paths.clone(),
         Arc::clone(&leads),
         Store::open(&paths.database())?,
-    );
-    let notifier = Notifier::new(
-        paths.clone(),
-        Store::open(&paths.database())?,
-        Inbox,
-        Arc::clone(&leads),
-        Arc::clone(&pollers),
     );
     let prune_store = Store::open(&paths.database())?;
     // Opened under the lock: it forgets the waiters a dead daemon left.
@@ -270,7 +260,6 @@ pub fn run(json: bool) -> Result<(), Failure> {
         lab.stop_stray_adb_servers().await;
         lab.watch_adb_servers();
         lab.rebind_adb_proxies().await;
-        notifier.resume();
         lab.keep();
         lab.watch_phones();
         lab.sweep_stacks();
@@ -282,7 +271,6 @@ pub fn run(json: bool) -> Result<(), Failure> {
             lab,
             pollers,
             steward,
-            notifier,
             quotas,
             fleet,
             admission,
@@ -521,7 +509,7 @@ async fn converse(
             _ => {}
         }
         let response = tokio::select! {
-            response = respond(request, daemon, stop) => response,
+            response = respond(request, daemon) => response,
             _ = lines.next_line() => return,
         };
         let Ok(mut out) = serde_json::to_string(&response) else {
@@ -534,7 +522,7 @@ async fn converse(
     }
 }
 
-async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &Stop) -> Response {
+async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Response {
     let request = match request {
         Ok(request) => request,
         Err(e) => {
@@ -599,15 +587,6 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon, stop: &S
         },
         QUOTA_HISTORY => match params::<HistoryParams>(QUOTA_HISTORY, request.params) {
             Ok(params) => answered(daemon.quotas.history(&params)),
-            Err(refused) => refused,
-        },
-        WAIT_NOTIFY => match params::<NotifyParams>(WAIT_NOTIFY, request.params) {
-            // Biased, as a blocking wait: a stopping daemon registers no wait.
-            Ok(params) => tokio::select! {
-                biased;
-                () = stop.clone().stopping() => stopped("wait"),
-                registered = daemon.notifier.register(params) => answered(registered),
-            },
             Err(refused) => refused,
         },
         MONITOR_START => match params::<MonitorStartParams>(MONITOR_START, request.params) {
@@ -1110,14 +1089,6 @@ fn log(params: Value, ledger: &Ledger) -> Outcome {
             ),
         )),
     }
-}
-
-/// The answer to a request the daemon stopped under: `factory <command>` again.
-fn stopped(command: &str) -> Outcome {
-    Outcome::Error(refusal(
-        Exit::Precondition,
-        format!("the daemon stopped (a restart or an upgrade); run the {command} again"),
-    ))
 }
 
 /// The params of a `method` request, or the refusal of params that don't fit it.

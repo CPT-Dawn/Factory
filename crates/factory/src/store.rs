@@ -1,7 +1,6 @@
 //! The daemon's SQLite database, `<state>/factory.db`, in WAL mode: what a daemon restart must
 //! not lose: each review backend's quota, the Claude and Codex plans' quotas, the leads spawned whose end is not yet in the
-//! ledger, whether the context steward runs and what it has done to each session, each wait
-//! that outlives its CLI (`--notify`), each blocking `factory wait` the daemon holds, each
+//! ledger, whether the context steward runs and what it has done to each session, each blocking `factory wait` the daemon holds, each
 //! review slot granted and not yet given back, each review waiting for one, and the
 //! watched repos' CI as GitHub last answered it, with every job's queued, started and finished
 //! times.
@@ -25,7 +24,6 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::lab::wire::Process;
 use crate::output::Failure;
-use crate::protocol::{NotifyOn, SessionParam};
 
 /// A review waiting for a slot, at place `id`, and its process, which may ask again for the
 /// place under the next daemon.
@@ -83,8 +81,8 @@ impl Store {
             ))
         };
         let mut db = Connection::open(path).map_err(cannot)?;
-        // It holds the inbox tokens of the sessions that wait with --notify; SQLite gives its WAL
-        // files the database's mode.
+        // Private to its owner, as the rest of the state is; SQLite gives its WAL files the
+        // database's mode.
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
             Failure::precondition(format!(
                 "cannot make the database {} private: {e}; check its owner",
@@ -1217,91 +1215,6 @@ pub struct PendingRow {
     pub checkout: String,
     /// Which run of its slug the end was, by the count of `lead-start` events in the ledger.
     pub run: usize,
-}
-
-/// A wait that outlives its CLI, as the database keeps it.
-#[derive(Clone, Debug)]
-pub struct NotifyRow {
-    pub id: i64,
-    pub on: NotifyOn,
-    pub waiter: Option<String>,
-    pub session: SessionParam,
-    /// When it gives up, in milliseconds since the epoch.
-    pub deadline_ms: i64,
-    /// How long it was given, for the line that says it ran out.
-    pub limit_secs: u64,
-}
-
-impl Store {
-    /// Keeps a wait that outlives its CLI; its `id` is the database's, never reused.
-    pub fn add_notify(&self, row: &NotifyRow) -> rusqlite::Result<i64> {
-        let (kind, target, cwd, poll) = match &row.on {
-            NotifyOn::Ci { pr, cwd, poll_secs } => ("ci", pr, Some(cwd), Some(*poll_secs)),
-            NotifyOn::Lead { lead } => ("lead", lead, None, None),
-        };
-        self.db.execute(
-            "INSERT INTO notify_wait (kind, target, cwd, poll_secs, waiter, socket, token, pid,
-                                      start, deadline_ms, limit_secs)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                kind,
-                target,
-                cwd,
-                poll.map(sql_int),
-                row.waiter,
-                row.session.socket,
-                row.session.token,
-                row.session.pid,
-                row.session.start,
-                row.deadline_ms,
-                sql_int(row.limit_secs),
-            ],
-        )?;
-        Ok(self.db.last_insert_rowid())
-    }
-
-    /// Every wait that outlives its CLI, oldest first.
-    pub fn notifies(&self) -> rusqlite::Result<Vec<NotifyRow>> {
-        let mut rows = self.db.prepare(
-            "SELECT id, kind, target, cwd, poll_secs, waiter, socket, token, pid, start,
-                    deadline_ms, limit_secs
-             FROM notify_wait ORDER BY id",
-        )?;
-        rows.query_map([], |row| {
-            let kind: String = row.get(1)?;
-            let target: String = row.get(2)?;
-            let on = if kind == "ci" {
-                NotifyOn::Ci {
-                    pr: target,
-                    cwd: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    poll_secs: row.get::<_, Option<i64>>(4)?.map_or(0, unsigned),
-                }
-            } else {
-                NotifyOn::Lead { lead: target }
-            };
-            Ok(NotifyRow {
-                id: row.get(0)?,
-                on,
-                waiter: row.get(5)?,
-                session: SessionParam {
-                    socket: row.get(6)?,
-                    token: row.get(7)?,
-                    pid: row.get(8)?,
-                    start: row.get(9)?,
-                },
-                deadline_ms: row.get(10)?,
-                limit_secs: unsigned(row.get(11)?),
-            })
-        })?
-        .collect()
-    }
-
-    /// Forgets a wait that outlives its CLI: it ended, or its session went away.
-    pub fn remove_notify(&self, id: i64) -> rusqlite::Result<()> {
-        self.db
-            .execute("DELETE FROM notify_wait WHERE id = ?1", params![id])?;
-        Ok(())
-    }
 }
 
 impl Store {

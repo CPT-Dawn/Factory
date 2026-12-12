@@ -19,13 +19,12 @@ use serde_json::{Value, json};
 use crate::admission::Verdict;
 use crate::client;
 use crate::config;
-use crate::notify;
 use crate::output::{Done, Failure, LINE_LIMIT};
 use crate::paths::Paths;
 use crate::protocol::{
     LEAD_COMPACT, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LeadCompactParams, LeadCompacted, LeadList,
-    LeadParams, LeadReport, NotifyOn, Refusal, SpawnParams, SpawnResult, SpecLead, WAIT_LEAD,
-    WAIT_ROOM, WaitLeadParams, WaitLeadResult, WaitRoomParams,
+    LeadParams, LeadReport, Refusal, SpawnParams, SpawnResult, SpecLead, WAIT_LEAD, WAIT_ROOM,
+    WaitLeadParams, WaitLeadResult, WaitRoomParams,
 };
 use crate::whole;
 
@@ -421,12 +420,6 @@ pub fn wait_any(leads: &[String], timeout: Duration) -> Result<Done, Failure> {
 /// Whether a lead's wait ran out of time rather than answering.
 fn timed_out(failure: &Failure) -> bool {
     failure.exit == Exit::Timeout
-}
-
-/// `factory wait lead --notify`: registers the wait, and the daemon posts its line when it ends.
-pub fn notify(lead: &str, timeout: Duration) -> Result<Done, Failure> {
-    let lead = lead_name(lead).map_err(|e| Failure::usage(e.to_string()))?;
-    notify::register(NotifyOn::Lead { lead }, timeout)
 }
 
 /// A lead's line, then its pane's last lines when it is blocked or asking.

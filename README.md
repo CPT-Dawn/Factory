@@ -90,7 +90,6 @@ The tests drive the built binary against scripted fakes of adb, docker, systemct
 | [Decisions](docs/adr/) | Why it's built the way it is, one ADR at a time |
 | [Quotas](docs/claude-quota.md) | How the Claude and [Codex](docs/codex-quota.md) usage windows are kept |
 | [Lab reservations](docs/lab-reserve.md) · [lab events](docs/lab-events.md) | Setting stack slots aside, and what the lab logs |
-| [Notify night](docs/notify-night.md) | The checklist for delivering events into live sessions |
 | [Stats](docs/stats.md) | What the daemon measures and where it keeps it |
 
 ## Licence

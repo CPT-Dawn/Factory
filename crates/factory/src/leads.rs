@@ -1942,19 +1942,6 @@ impl<H: HerdrApi> Leads<H> {
         report
     }
 
-    /// Registers a wait, so the lead in the waiter's pane shows as waiting until the returned
-    /// guard drops.
-    pub fn register(self: &Arc<Self>, wait: Wait) -> Registered<H> {
-        let id = self.lock().waits.register(wait);
-        self.bump();
-        Registered {
-            leads: Arc::clone(self),
-            id,
-            row: None,
-            answered: false,
-        }
-    }
-
     /// Registers a blocking wait and keeps it in the database, so a CLI that loses this daemon
     /// picks it up from the next by the row id [`Registered::row`] gives. `row`'s id is ignored.
     pub fn hold(self: &Arc<Self>, row: &WaitRow) -> Result<Registered<H>, Failure> {

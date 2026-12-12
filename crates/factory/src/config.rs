@@ -43,8 +43,6 @@
 //! long its `app-server` may take to give the windows. Its `[agy]` table sets `hold_at_percent`
 //! (default 90), the share of either bucket of an agy model group from which reviews hold off
 //! that group's pools.
-//! Its `[notify]` table is the switch for event delivery: whether `factory wait --notify` may
-//! post into the sessions that ask. It is off unless the owner switches it on.
 //!
 //! ```toml
 //! [ci]
@@ -58,9 +56,6 @@
 //! ask = 300000             # context at which an idle lead is asked to stop, then compacted
 //! grace = "2m"             # how long an asked lead stays idle before it is compacted
 //! subagent = 200000        # context at which a subagent is told about to its lead; "off" or false: never
-//!
-//! [notify]
-//! enabled = false          # true lets the daemon post into Claude Code sessions
 //!
 //! [[review.backend]]
 //! cli = "codex"            # which adapter runs it: agy, codex or claude
@@ -262,8 +257,6 @@ struct ConfigFile {
     #[serde(default)]
     monitor: MonitorSection,
     #[serde(default)]
-    notify: NotifySection,
-    #[serde(default)]
     claude: ClaudeSection,
     #[serde(default)]
     codex: CodexSection,
@@ -373,13 +366,6 @@ struct CodexSection {
 #[serde(deny_unknown_fields)]
 struct ClaudeSection {
     hold_at_percent: Option<f64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct NotifySection {
-    #[serde(default)]
-    enabled: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -684,21 +670,6 @@ pub fn ci_poll(paths: &Paths) -> Result<Duration, Failure> {
             path.display()
         ))),
     }
-}
-
-/// Whether event delivery is switched on, and the file that says so: off without the file.
-pub fn notify_enabled(paths: &Paths) -> Result<(bool, PathBuf), Failure> {
-    let (path, file) = load_config(paths)?;
-    Ok((file.notify.enabled, path))
-}
-
-/// The refusal of a `--notify` wait while event delivery is off. Only the owner switches it on.
-pub fn notify_off(config: &Path) -> Failure {
-    Failure::precondition(format!(
-        "--notify is off: event delivery into sessions stays off until the owner sets \
-         [notify] enabled = true in {}; wait without --notify",
-        config.display()
-    ))
 }
 
 /// The context steward's thresholds.

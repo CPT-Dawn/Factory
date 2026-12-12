@@ -11,10 +11,9 @@ use serde_json::Value;
 
 use crate::client;
 use crate::config;
-use crate::notify;
 use crate::output::{Done, Failure, LINE_LIMIT};
 use crate::paths::Paths;
-use crate::protocol::{NotifyOn, WAIT_CI, WaitCiParams, WaitCiResult};
+use crate::protocol::{WAIT_CI, WaitCiParams, WaitCiResult};
 
 /// What the daemon is asked to watch: the branch `branch` names, or main for a `pr` of
 /// `main`, as [`ci::BRANCH_TARGET`] and its name; else the pull request `pr` names.
@@ -46,17 +45,6 @@ pub fn wait(pr: &str, timeout: Duration) -> Result<Done, Failure> {
     );
     done.exit = Exit::from_code(answer.exit).unwrap_or(Exit::NeedsAttention);
     Ok(done)
-}
-
-/// `factory wait ci --notify`: registers the wait, and the daemon posts its line when it ends.
-pub fn notify(pr: &str, timeout: Duration) -> Result<Done, Failure> {
-    let poll = config::ci_poll(&Paths::from_env()?)?;
-    let on = NotifyOn::Ci {
-        pr: pr.to_owned(),
-        cwd: cwd()?,
-        poll_secs: poll.as_secs(),
-    };
-    notify::register(on, timeout)
 }
 
 /// The working directory, where `gh` finds the repo a pull request's number belongs to.

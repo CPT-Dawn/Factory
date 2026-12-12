@@ -339,16 +339,11 @@ pub enum WaitCommand {
         #[arg(required = true, value_name = "LEAD")]
         leads: Vec<String>,
         /// Until the first of the leads finishes, blocks, asks or dies, with its line
-        #[arg(long, conflicts_with = "notify")]
-        any: bool,
-        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h [default: 9m,
-        /// or 2h with --notify]
-        #[arg(long, value_parser = duration)]
-        timeout: Option<Duration>,
-        /// Return at once; the daemon posts the line into this Claude Code session when the
-        /// wait ends (off unless the config switches event delivery on)
         #[arg(long)]
-        notify: bool,
+        any: bool,
+        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
+        #[arg(long, default_value = "9m", value_parser = duration)]
+        timeout: Duration,
     },
     /// Until every check on a PR's head, or main's latest, finished: all passed (exit 0) or
     /// some failed (exit 10)
@@ -360,14 +355,9 @@ pub enum WaitCommand {
         /// A branch of the repo of this checkout, whose latest head it waits on instead
         #[arg(long)]
         branch: Option<String>,
-        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h [default: 9m,
-        /// or 2h with --notify]
-        #[arg(long, value_parser = duration)]
-        timeout: Option<Duration>,
-        /// Return at once; the daemon posts the line into this Claude Code session when the
-        /// wait ends (off unless the config switches event delivery on)
-        #[arg(long)]
-        notify: bool,
+        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
+        #[arg(long, default_value = "9m", value_parser = duration)]
+        timeout: Duration,
     },
     /// Until the review of a label has ended: clean (exit 0), with findings or failed (exit 10)
     Review {

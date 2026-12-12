@@ -16,7 +16,7 @@
 //!
 //! A wait on CI is kept in the database while its CLI waits, like every blocking wait (see
 //! [`crate::leads`]): a restarted daemon starts the poller again when the CLI comes back for
-//! it. A wait that outlives its CLI (`--notify`) is kept by [`crate::notifier`] instead.
+//! it.
 
 use std::collections::HashMap;
 use std::future::pending;

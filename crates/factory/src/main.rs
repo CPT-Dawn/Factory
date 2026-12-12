@@ -27,8 +27,6 @@ mod ledger;
 mod log;
 mod monitor;
 mod needs;
-mod notifier;
-mod notify;
 mod output;
 mod paths;
 mod pollers;
@@ -55,16 +53,12 @@ mod worktree_setup;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use cli::{
     Cli, Command, LeadCommand, MonitorCommand, QuotaCommand, StatsCommand, WaitCommand,
     WorktreeCommand,
 };
 use output::{Done, Failure};
-
-/// How long a `factory wait` blocks without `--timeout`.
-const WAIT_TIMEOUT: Duration = Duration::from_secs(9 * 60);
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
@@ -229,12 +223,10 @@ fn run(command: Command, json: bool) -> ExitCode {
                     leads,
                     any,
                     timeout,
-                    notify,
                 },
         } => match (leads.as_slice(), any) {
-            (_, true) => lead::wait_any(&leads, timeout.unwrap_or(WAIT_TIMEOUT)),
-            ([lead], false) if notify => lead::notify(lead, timeout.unwrap_or(notify::TIMEOUT)),
-            ([lead], false) => lead::wait(lead, timeout.unwrap_or(WAIT_TIMEOUT)),
+            (_, true) => lead::wait_any(&leads, timeout),
+            ([lead], false) => lead::wait(lead, timeout),
             _ => Err(output::Failure::usage(
                 "factory wait lead takes one lead; wait on several with --any",
             )),
@@ -245,16 +237,8 @@ fn run(command: Command, json: bool) -> ExitCode {
                     pr,
                     branch,
                     timeout,
-                    notify,
                 },
-        } => {
-            let target = ci::target(pr.as_deref(), branch.as_deref());
-            if notify {
-                ci::notify(&target, timeout.unwrap_or(notify::TIMEOUT))
-            } else {
-                ci::wait(&target, timeout.unwrap_or(WAIT_TIMEOUT))
-            }
-        }
+        } => ci::wait(&ci::target(pr.as_deref(), branch.as_deref()), timeout),
         Command::Wait {
             command: WaitCommand::Review { label, timeout },
         } => reviews::wait(&label, timeout),
