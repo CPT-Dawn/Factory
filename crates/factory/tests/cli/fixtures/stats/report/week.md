@@ -12,9 +12,10 @@ Activity: 3 attended, 7 lead, 2 headless, 10 subagent, 3 codex, 6 agy sessions; 
 | Reviews clean on round 1 | 33% *low n* | 27% | +7 pts, better | 6 | tdd/implement skills, the repo's CODING_STANDARDS.md and checks |
 | Findings per review | 2.0 | 2.4 | −0.4, better | 25 | same; the recurring tags below name the check or rule to add |
 | Round-2 reviews still with findings | 43% | 47% | -3 pts, better | 23 | to-spec/to-tickets (ticket size, clarity) |
-| CI runs passing | 80% | 67% | +13 pts, better | 10 | run the CI command locally before push (hook or skill step) |
-| Branches whose first CI run failed | 22% *low n* | 29% | -6 pts, better | 9 | pre-push hook that matches CI |
-| Feat commits followed by a fix to the same files within 7 days | 100% *low n* | 80% | +20 pts, worse | 7 | review depth, tests at the seam |
+| CI runs passing (Dependabot branches apart) | 80% | 67% | +13 pts, better | 10 | run the CI command locally before push (hook or skill step) |
+| Branches whose first CI run failed (Dependabot's apart) | 22% *low n* | 29% | -6 pts, better | 9 | pre-push hook that matches CI |
+| Dependabot branches whose first CI run failed | – | – |  | 0 | dependency bumps that break the build: fix, pin or close the PR |
+| Feat commits a week before the window followed by a fix to the same files within 7 days | 80% *low n* | 100% | -20 pts, better | 5 | review depth, tests at the seam |
 | Reverts | 4 | 10 | −6, better | 36 | review, CI |
 | PRs opened that merged | 33% *low n* | 25% | +8 pts, better | 6 | spec quality, review |
 
@@ -115,25 +116,25 @@ Escalations: sonnet-high → opus-high 2 of 4 tickets (50%); sonnet-high → ?-h
 
 ## By reviewer
 
-Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. Downstream, for branches whose last review was clean: the first CI run after it failed, and a fix touched its files within 7 days; escalations per ticket reviewed. Tier ? is before review-diet.
+Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. Downstream, for branches whose last review was clean: the first CI run after it failed, and (for the same row a week earlier, whose week has passed) a fix touched its files within 7 days; escalations per ticket reviewed. Tier ? is before review-diet.
 
 | tier | pool | model | effort | reviews | tokens per review (median) | blocking per r1 (n) | r2+ clean (n) | first CI failed after clean (n) | fixed within 7 days (n) | escalations (n) |
 |---|---|---|---|---|---|---|---|---|---|---|
 | ? | agy-gemini | gemini-3-pro | medium | 1 | – | – | 100% (1) | – | – | 0% (1) |
 | ? | claude | ? | medium | 1 | 362k | 3.0 (1) | – | – | – | 0% (1) |
 | ? | codex | claude-opus-4-5 | medium | 1 | 1809k | – | 0% (1) | – | – | 0% (1) |
-| ? | codex | gemini-3-pro | medium | 1 | – | – | 100% (1) | – | 100% (1) | 0% (1) |
+| ? | codex | gemini-3-pro | medium | 1 | – | – | 100% (1) | – | – | 0% (1) |
 | ? | codex | gpt-5.2-codex | ? | 1 | – | – | 100% (1) | – | – | 0% (1) |
 | hard | agy-gemini | ? | ? | 1 | 130k | – | 0% (1) | – | – | 0% (1) |
 | hard | agy-gemini | claude-opus-4-5 | ? | 1 | – | – | 100% (1) | – | – | 0% (1) |
-| hard | agy-gemini | gemini-3-pro | medium | 1 | 344k | – | 100% (1) | – | – | 0% (1) |
+| hard | agy-gemini | gemini-3-pro | medium | 1 | 344k | – | 100% (1) | – | 100% (1) | 0% (1) |
 | hard | claude | ? | high | 2 | 591k | – | 50% (2) | – | – | 0% (2) |
 | hard | claude | claude-opus-4-5 | ? | 1 | – | – | 0% (1) | – | – | 0% (1) |
 | standard | agy-gemini | ? | medium | 1 | 507k | – | 100% (1) | – | – | 0% (1) |
 | standard | agy-gemini | claude-opus-4-5 | medium | 1 | – | 0.0 (1) | – | – | – | 0% (1) |
 | standard | agy-gemini | gemini-3-pro | medium | 1 | – | 1.0 (1) | – | – | – | 0% (1) |
 | standard | agy-gemini | gpt-5.2-codex | high | 1 | – | – | 100% (1) | 0% (1) | – | 0% (1) |
-| standard | agy-gemini | gpt-5.2-codex | medium | 3 | 463k | – | 50% (2) | 0% (1) | 100% (1) | 0% (3) |
+| standard | agy-gemini | gpt-5.2-codex | medium | 3 | 463k | – | 50% (2) | 0% (1) | – | 0% (3) |
 | standard | claude | ? | medium | 1 | – | – | 100% (1) | – | – | 0% (1) |
 | standard | codex | ? | medium | 1 | – | 2.0 (1) | – | – | – | 0% (1) |
 | standard | codex | claude-opus-4-5 | medium | 1 | – | 3.0 (1) | – | – | – | 0% (1) |
@@ -142,13 +143,13 @@ Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. D
 | trivial | agy-gemini | ? | medium | 1 | – | – | 0% (1) | – | – | 0% (1) |
 | trivial | agy-gemini | claude-opus-4-5 | high | 1 | 53k | – | 0% (1) | – | – | 0% (1) |
 | trivial | agy-gemini | gemini-3-pro | high | 1 | – | – | 0% (1) | – | – | 0% (1) |
-| trivial | agy-gemini | gpt-5.2-codex | high | 1 | 123k | – | 100% (1) | 0% (1) | 100% (1) | 0% (1) |
+| trivial | agy-gemini | gpt-5.2-codex | high | 1 | 123k | – | 100% (1) | 0% (1) | – | 0% (1) |
 | trivial | claude | gpt-5.2-codex | ? | 1 | 743k | – | 0% (1) | – | – | 0% (1) |
-| trivial | codex | gemini-3-pro | ? | 1 | – | – | 100% (1) | 0% (1) | 100% (1) | 0% (1) |
+| trivial | codex | gemini-3-pro | ? | 1 | – | – | 100% (1) | 0% (1) | – | 0% (1) |
 | ? | all | all | all | 5 | 1085k | 3.0 (1) | 75% (4) | – | 100% (1) | 0% (5) |
-| hard | all | all | all | 6 | 344k | – | 50% (6) | – | – | 0% (6) |
-| standard | all | all | all | 12 | 447k | 1.5 (4) | 71% (7) | 0% (2) | 100% (1) | 0% (12) |
-| trivial | all | all | all | 6 | 123k | – | 33% (6) | 0% (2) | 100% (2) | 0% (6) |
+| hard | all | all | all | 6 | 344k | – | 50% (6) | – | 100% (2) | 0% (6) |
+| standard | all | all | all | 12 | 447k | 1.5 (4) | 71% (7) | 0% (2) | 0% (1) | 0% (12) |
+| trivial | all | all | all | 6 | 123k | – | 33% (6) | 0% (2) | 100% (1) | 0% (6) |
 
 ## By harness version
 

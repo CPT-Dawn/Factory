@@ -102,6 +102,37 @@ pub struct Store {
     pub harness: Vec<HarnessCommit>,
 }
 
+const WEEK: i64 = 7 * 86400;
+
+/// The friction reports a scorecard lists; the rest are counted.
+const FRICTION_ROWS: usize = 20;
+
+/// A branch Dependabot pushed: its CI runs say how dependency bumps fare, not how the
+/// factory's pushes do.
+fn bot_branch(r: &CiRun) -> bool {
+    r.branch
+        .as_deref()
+        .is_some_and(|b| b.starts_with("dependabot/"))
+}
+
+/// The share of branches whose first run in `runs` (sorted by time) failed.
+fn first_failed(runs: &[&CiRun]) -> M {
+    let mut first: Vec<(String, &CiRun)> = Vec::new();
+    for r in runs {
+        let k = format!("{}/{}", r.repo, r.branch.as_deref().unwrap_or("null"));
+        if !first.iter().any(|(f, _)| *f == k) {
+            first.push((k, r));
+        }
+    }
+    ratio(
+        len(first
+            .iter()
+            .filter(|(_, r)| r.conclusion.as_deref() == Some("failure"))
+            .count()),
+        len(first.len()),
+    )
+}
+
 /// The span a report measures, unix seconds from `from` up to `to`, and the repo it is
 /// narrowed to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,6 +143,16 @@ pub struct Window {
 }
 
 impl Window {
+    /// This window a week earlier: the reviews and feat commits whose 7-day outcome has had its
+    /// full week by the time this window ends.
+    pub fn week_earlier(&self) -> Window {
+        Window {
+            from: self.from - WEEK,
+            to: self.to - WEEK,
+            repo: self.repo.clone(),
+        }
+    }
+
     /// The window before: as long as this one, ending where it starts.
     pub fn previous(&self) -> Window {
         Window {
@@ -247,7 +288,7 @@ fn defs() -> Vec<Def> {
         one(
             "ciPass",
             Q,
-            "CI runs passing",
+            "CI runs passing (Dependabot branches apart)",
             P,
             Up,
             "run the CI command locally before push (hook or skill step)",
@@ -255,15 +296,23 @@ fn defs() -> Vec<Def> {
         one(
             "ciFirstFail",
             Q,
-            "Branches whose first CI run failed",
+            "Branches whose first CI run failed (Dependabot's apart)",
             P,
             Down,
             "pre-push hook that matches CI",
         ),
         one(
+            "ciBotFirstFail",
+            Q,
+            "Dependabot branches whose first CI run failed",
+            P,
+            Down,
+            "dependency bumps that break the build: fix, pin or close the PR",
+        ),
+        one(
             "rework",
             Q,
-            "Feat commits followed by a fix to the same files within 7 days",
+            "Feat commits a week before the window followed by a fix to the same files within 7 days",
             P,
             Down,
             "review depth, tests at the seam",
@@ -1161,18 +1210,20 @@ impl Report<'_> {
         }
 
         let repo_ok = |r: &str| w.repo.as_deref().is_none_or(|want| want == r);
-        let week = 7 * 86400;
+        let week = WEEK;
+        // Rework looks a week back: a feat from this window's own days has not had its week.
+        let lag = w.week_earlier();
         let commits: Vec<&Commit> = self
             .store
             .commits
             .iter()
-            .filter(|c| c.ts >= w.from && c.ts < w.to + week && repo_ok(&c.repo))
+            .filter(|c| c.ts >= lag.from && c.ts < w.to + week && repo_ok(&c.repo))
             .collect();
-        let horizon = (w.to as f64).min(self.now_s() - 7.0 * 86400.0);
+        let horizon = (lag.to as f64).min(self.now_s() - 7.0 * 86400.0);
         let matured: Vec<&&Commit> = commits
             .iter()
             .filter(|c| {
-                c.kind.as_deref() == Some("feat") && c.ts >= w.from && (c.ts as f64) < horizon
+                c.kind.as_deref() == Some("feat") && c.ts >= lag.from && (c.ts as f64) < horizon
             })
             .collect();
         let fixes: Vec<&&Commit> = commits
@@ -1191,7 +1242,10 @@ impl Report<'_> {
             })
             .count();
         m.push(("rework".into(), ratio(len(reworked), len(matured.len()))));
-        let in_win: Vec<&&Commit> = commits.iter().filter(|c| c.ts < w.to).collect();
+        let in_win: Vec<&&Commit> = commits
+            .iter()
+            .filter(|c| c.ts >= w.from && c.ts < w.to)
+            .collect();
         m.push((
             "reverts".into(),
             count(
@@ -1202,13 +1256,16 @@ impl Report<'_> {
                 len(in_win.len()),
             ),
         ));
-        let mut runs: Vec<&CiRun> = self
+        let mut all_runs: Vec<&CiRun> = self
             .store
             .ci_runs
             .iter()
             .filter(|r| r.ts >= w.from && r.ts < w.to && repo_ok(&r.repo))
             .filter(|r| matches!(r.conclusion.as_deref(), Some("success" | "failure")))
             .collect();
+        all_runs.sort_by_key(|r| r.ts);
+        let (bot_runs, runs): (Vec<&CiRun>, Vec<&CiRun>) =
+            all_runs.into_iter().partition(|r| bot_branch(r));
         m.push((
             "ciPass".into(),
             ratio(
@@ -1219,24 +1276,8 @@ impl Report<'_> {
                 len(runs.len()),
             ),
         ));
-        runs.sort_by_key(|r| r.ts);
-        let mut first: Vec<(String, &CiRun)> = Vec::new();
-        for r in runs {
-            let k = format!("{}/{}", r.repo, r.branch.as_deref().unwrap_or("null"));
-            if !first.iter().any(|(f, _)| *f == k) {
-                first.push((k, r));
-            }
-        }
-        m.push((
-            "ciFirstFail".into(),
-            ratio(
-                len(first
-                    .iter()
-                    .filter(|(_, r)| r.conclusion.as_deref() == Some("failure"))
-                    .count()),
-                len(first.len()),
-            ),
-        ));
+        m.push(("ciFirstFail".into(), first_failed(&runs)));
+        m.push(("ciBotFirstFail".into(), first_failed(&bot_runs)));
         let decided: Vec<&Pr> = self
             .store
             .prs
@@ -1543,8 +1584,28 @@ impl Report<'_> {
         (rows, escalations)
     }
 
-    /// Reviews by tier, reviewer pool, model and effort, then each tier as a whole.
+    /// Reviews by tier, reviewer pool, model and effort, then each tier as a whole. "Fixed
+    /// within 7 days" comes from the same rows a week earlier, whose week has passed.
     pub fn by_reviewer(&self, w: &Window) -> (Vec<ReviewerRow>, Vec<ReviewerRow>) {
+        let (mut rows, mut tiers) = self.reviewer_rows(w);
+        let (lag_rows, lag_tiers) = self.reviewer_rows(&w.week_earlier());
+        let carry = |now: &mut [ReviewerRow], then: &[ReviewerRow]| {
+            for r in now {
+                r.fix_within_7d = then
+                    .iter()
+                    .find(|t| {
+                        (&t.tier, &t.pool, &t.model, &t.effort)
+                            == (&r.tier, &r.pool, &r.model, &r.effort)
+                    })
+                    .map_or(M::NONE, |t| t.fix_within_7d);
+            }
+        };
+        carry(&mut rows, &lag_rows);
+        carry(&mut tiers, &lag_tiers);
+        (rows, tiers)
+    }
+
+    fn reviewer_rows(&self, w: &Window) -> (Vec<ReviewerRow>, Vec<ReviewerRow>) {
         let ok: Vec<&Event> = self
             .events("review", w)
             .into_iter()
@@ -1978,6 +2039,7 @@ impl Report<'_> {
         }
         out.extend(self.recurring_errors(w));
         out.extend(self.review_tags(w));
+        out.extend(self.friction(w));
         out.extend(self.model_split(w));
         out.extend(self.reviewer_split(w));
         out.extend(self.by_harness(w));
@@ -2082,6 +2144,45 @@ impl Report<'_> {
         ]
     }
 
+    /// What got in agents' way, in their own words: `factory log friction what=…`.
+    fn friction(&self, w: &Window) -> Vec<String> {
+        let mut es = self.events("friction", w);
+        if es.is_empty() {
+            return Vec::new();
+        }
+        es.reverse();
+        let text = |e: &Event, k: &str| present(e, k).map_or_else(|| "?".to_owned(), js_string);
+        let mut out = vec![
+            "## Friction agents reported".to_owned(),
+            String::new(),
+            format!(
+                "{} reports from `factory log friction`, newest first: each names a file, tool, doc or credential that got in an agent's way.",
+                es.len()
+            ),
+            String::new(),
+            "| when | repo | who | what |".to_owned(),
+            "|---|---|---|---|".to_owned(),
+        ];
+        out.extend(es.iter().take(FRICTION_ROWS).map(|e| {
+            format!(
+                "| {} | {} | {} | {} |",
+                iso_minute(e.ts),
+                e.repo.as_deref().unwrap_or("?"),
+                text(e, "slug"),
+                cell(js::slice16(&text(e, "what"), 160))
+            )
+        }));
+        if es.len() > FRICTION_ROWS {
+            out.push(String::new());
+            out.push(format!(
+                "{} more in the ledger: `rg '\"type\":\"friction\"' ~/.local/state/factory/events.jsonl`.",
+                es.len() - FRICTION_ROWS
+            ));
+        }
+        out.push(String::new());
+        out
+    }
+
     fn model_split(&self, w: &Window) -> Vec<String> {
         let (rows, escalations) = self.by_model(w);
         if rows.is_empty() {
@@ -2167,7 +2268,7 @@ impl Report<'_> {
         let mut out = vec![
             "## By reviewer".to_owned(),
             String::new(),
-            "Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. Downstream, for branches whose last review was clean: the first CI run after it failed, and a fix touched its files within 7 days; escalations per ticket reviewed. Tier ? is before review-diet.".to_owned(),
+            "Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. Downstream, for branches whose last review was clean: the first CI run after it failed, and (for the same row a week earlier, whose week has passed) a fix touched its files within 7 days; escalations per ticket reviewed. Tier ? is before review-diet.".to_owned(),
             String::new(),
             "| tier | pool | model | effort | reviews | tokens per review (median) | blocking per r1 (n) | r2+ clean (n) | first CI failed after clean (n) | fixed within 7 days (n) | escalations (n) |".to_owned(),
             "|---|---|---|---|---|---|---|---|---|---|---|".to_owned(),

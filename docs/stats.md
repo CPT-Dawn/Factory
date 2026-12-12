@@ -60,6 +60,18 @@ the leads that ended in the window (`peak_mb` on each lead-end) and the learned 
 at the window's start and end, the 90th-percentile peak of the repo's last 20 measured leads, 4096
 MB with none. A store with no measured lead has no such section.
 
+Three measures part from the bun tool's:
+
+- **Outcomes a week back.** A fix within 7 days can only be counted once the 7 days have passed, so
+  rework (feat commits followed by a fix to the same files) and each reviewer row's "fixed within
+  7 days" measure the same window a week earlier. Read at the end of a window, they then have their
+  full week, where the window's own commits would show a dash.
+- **Dependabot apart.** CI runs passing and branches whose first CI run failed leave out
+  `dependabot/` branches, whose bumps no pre-push hook sees; their first runs get a row of their own.
+- **Friction agents reported.** `factory log friction repo=<repo> slug=<who> what="<what got in the
+  way>"` is an agent's own report of a missing file, a silent tool failure, a wrong doc or a dead
+  credential. A report lists the window's reports, newest first, the first 20 in full.
+
 `factory stats scorecard` writes the same scorecard to DotFiles' `harness/scorecards/<name>.md`:
 the last finished ISO week by default (counted in calendar days), `--week 2026-W47` for another, or a window
 (any of `--since`, `--until`, `--repo`; `--name`, a plain file name, names it). A scorecard is written whole beside its name and moved into place, so a symlink there is replaced, never written through. A scorecard already there is kept (`kept <path>`) unless

@@ -121,8 +121,8 @@
       "n": 2
     },
     "rework": {
-      "v": 1,
-      "n": 7
+      "v": 0.8,
+      "n": 5
     },
     "reverts": {
       "v": 4,
@@ -135,6 +135,10 @@
     "ciFirstFail": {
       "v": 0.2222222222222222,
       "n": 9
+    },
+    "ciBotFirstFail": {
+      "v": null,
+      "n": 0
     },
     "prMerged": {
       "v": 0.3333333333333333,
@@ -279,8 +283,8 @@
       "n": 5
     },
     "rework": {
-      "v": 0.8,
-      "n": 5
+      "v": 1,
+      "n": 4
     },
     "reverts": {
       "v": 10,
@@ -293,6 +297,10 @@
     "ciFirstFail": {
       "v": 0.2857142857142857,
       "n": 7
+    },
+    "ciBotFirstFail": {
+      "v": null,
+      "n": 0
     },
     "prMerged": {
       "v": 0.25,
@@ -957,8 +965,8 @@
           "n": 0
         },
         "fixWithin7d": {
-          "v": 1,
-          "n": 1
+          "v": null,
+          "n": 0
         },
         "escalations": {
           "v": 0,
@@ -1081,8 +1089,8 @@
           "n": 0
         },
         "fixWithin7d": {
-          "v": null,
-          "n": 0
+          "v": 1,
+          "n": 1
         },
         "escalations": {
           "v": 0,
@@ -1298,8 +1306,8 @@
           "n": 1
         },
         "fixWithin7d": {
-          "v": 1,
-          "n": 1
+          "v": null,
+          "n": 0
         },
         "escalations": {
           "v": 0,
@@ -1577,8 +1585,8 @@
           "n": 1
         },
         "fixWithin7d": {
-          "v": 1,
-          "n": 1
+          "v": null,
+          "n": 0
         },
         "escalations": {
           "v": 0,
@@ -1639,8 +1647,8 @@
           "n": 1
         },
         "fixWithin7d": {
-          "v": 1,
-          "n": 1
+          "v": null,
+          "n": 0
         },
         "escalations": {
           "v": 0,
@@ -1703,8 +1711,8 @@
           "n": 0
         },
         "fixWithin7d": {
-          "v": null,
-          "n": 0
+          "v": 1,
+          "n": 2
         },
         "escalations": {
           "v": 0,
@@ -1734,7 +1742,7 @@
           "n": 2
         },
         "fixWithin7d": {
-          "v": 1,
+          "v": 0,
           "n": 1
         },
         "escalations": {
@@ -1766,7 +1774,7 @@
         },
         "fixWithin7d": {
           "v": 1,
-          "n": 2
+          "n": 1
         },
         "escalations": {
           "v": 0,

@@ -4,7 +4,8 @@
 use std::cmp::Ordering;
 
 use factory_core::stats::report::{
-    Event, learned_need_mb, locale_compare, number_string, review_refused, round, to_fixed1,
+    CiRun, Commit, Event, M, Report, Store, Window, learned_need_mb, locale_compare, number_string,
+    review_refused, round, to_fixed1,
 };
 use serde_json::{Value, json};
 
@@ -278,4 +279,183 @@ fn a_review_a_backend_ran_and_failed_is_no_refusal_whatever_its_reason() {
     for event in [timed_out, said, slow, ran] {
         assert!(!review_refused(&event), "{event:?}");
     }
+}
+
+const DAY: i64 = 86400;
+/// A three-day window, starting 30 days into 1970, read the moment it ends.
+const FROM: i64 = 30 * DAY;
+const TO: i64 = FROM + 3 * DAY;
+
+fn window() -> Window {
+    Window {
+        from: FROM,
+        to: TO,
+        repo: None,
+    }
+}
+
+fn measured(store: &Store, key: &str) -> M {
+    let report = Report {
+        store,
+        now_ms: TO * 1000,
+    };
+    report
+        .measure(&window())
+        .into_iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, m)| m)
+        .unwrap_or_else(|| panic!("no {key} in the report"))
+}
+
+fn run(branch: &str, conclusion: &str, ts: i64) -> CiRun {
+    CiRun {
+        repo: "Shop".into(),
+        branch: Some(branch.into()),
+        conclusion: Some(conclusion.into()),
+        ts,
+    }
+}
+
+#[test]
+fn dependabot_branches_are_measured_apart_from_the_factorys_pushes() {
+    let store = Store {
+        ci_runs: vec![
+            run("feat/cart", "success", FROM + 10),
+            run("fix/tax", "failure", FROM + 20),
+            run("fix/tax", "success", FROM + 30),
+            run("dependabot/cargo/jiff-1.1.0", "failure", FROM + 40),
+            run("dependabot/cargo/serde-2.0.0", "failure", FROM + 50),
+            run("dependabot/github_actions/checkout-5", "success", FROM + 60),
+        ],
+        ..Store::default()
+    };
+    let first = measured(&store, "ciFirstFail");
+    assert_eq!((first.v, first.n), (Some(0.5), 2.0));
+    let pass = measured(&store, "ciPass");
+    assert_eq!((pass.v, pass.n), (Some(2.0 / 3.0), 3.0));
+    let bots = measured(&store, "ciBotFirstFail");
+    assert_eq!((bots.v, bots.n), (Some(2.0 / 3.0), 3.0));
+}
+
+fn commit(kind: &str, ts: i64, file: &str) -> Commit {
+    Commit {
+        repo: "Shop".into(),
+        ts,
+        kind: Some(kind.into()),
+        files: vec![file.into()],
+    }
+}
+
+#[test]
+fn rework_reads_the_feats_of_the_week_before_whose_week_has_passed() {
+    let store = Store {
+        commits: vec![
+            // A week before the window: one reworked, one left alone.
+            commit("feat", FROM - 7 * DAY + 10, "cart.rs"),
+            commit("fix", FROM - 5 * DAY, "cart.rs"),
+            commit("feat", FROM - 6 * DAY, "tax.rs"),
+            // In the window itself: too young to say, so not counted.
+            commit("feat", FROM + DAY, "cart.rs"),
+        ],
+        ..Store::default()
+    };
+    let rework = measured(&store, "rework");
+    assert_eq!((rework.v, rework.n), (Some(0.5), 2.0));
+}
+
+#[test]
+fn reverts_count_only_the_windows_own_commits() {
+    let store = Store {
+        commits: vec![
+            commit("revert", FROM - 6 * DAY, "cart.rs"),
+            commit("revert", FROM + DAY, "cart.rs"),
+        ],
+        ..Store::default()
+    };
+    assert_eq!(measured(&store, "reverts").v, Some(1.0));
+}
+
+fn clean_review(ts: i64, branch: &str) -> Event {
+    Event {
+        ts,
+        kind: "review".into(),
+        repo: Some("Shop".into()),
+        data: json!({
+            "outcome": "ok", "verdict": "clean", "round": 1, "tier": "standard",
+            "pool": "agy-gemini", "model": "gemini", "effort": "medium",
+            "branch": branch, "files": "cart.rs", "label": "t1-r1",
+        }),
+    }
+}
+
+#[test]
+fn a_tiers_fixed_within_7_days_comes_from_its_reviews_a_week_earlier() {
+    let store = Store {
+        events: vec![
+            clean_review(FROM - 6 * DAY, "t1"),
+            clean_review(FROM + DAY, "t2"),
+        ],
+        commits: vec![commit("fix", FROM - 4 * DAY, "cart.rs")],
+        ..Store::default()
+    };
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    let (_, tiers) = report.by_reviewer(&window());
+    let standard = tiers.iter().find(|r| r.tier == "standard").unwrap();
+    assert_eq!(standard.reviews, 1);
+    assert_eq!(
+        (standard.fix_within_7d.v, standard.fix_within_7d.n),
+        (Some(1.0), 1.0)
+    );
+}
+
+fn friction(ts: i64, what: &str) -> Event {
+    Event {
+        ts,
+        kind: "friction".into(),
+        repo: Some("Shop".into()),
+        data: json!({"type": "friction", "slug": "cart", "what": what}),
+    }
+}
+
+#[test]
+fn the_scorecard_lists_friction_agents_reported_newest_first() {
+    let store = Store {
+        events: vec![
+            friction(FROM + 10, "docs/setup.md names a script that is gone"),
+            friction(FROM + 20, "gh | jq pipe failed with no error"),
+            friction(FROM - DAY, "before the window"),
+        ],
+        ..Store::default()
+    };
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    let text = report.render(&window(), &|_| "day".into());
+    let section = text
+        .split("## Friction agents reported")
+        .nth(1)
+        .expect("a friction section");
+    let gone = section.find("names a script that is gone").unwrap();
+    let pipe = section.find(r"gh \| jq pipe failed").unwrap();
+    assert!(pipe < gone, "newest first: {section}");
+    assert!(section.starts_with("\n\n2 reports"), "{section}");
+    assert!(!section.contains("before the window"));
+}
+
+#[test]
+fn a_window_with_no_friction_has_no_friction_section() {
+    let store = Store::default();
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    assert!(
+        !report
+            .render(&window(), &|_| "day".into())
+            .contains("Friction")
+    );
 }
