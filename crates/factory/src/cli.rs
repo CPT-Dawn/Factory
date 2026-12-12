@@ -5,11 +5,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser};
-use clap::error::{ContextKind, ContextValue, ErrorKind};
+use clap::builder::NonEmptyStringValueParser;
+use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use factory_core::exit::Exit;
-use factory_core::lead::EFFORTS;
 
 use crate::output::{self, Failure};
 
@@ -36,17 +35,7 @@ pub enum Command {
         #[arg(value_name = "KEY=VALUE")]
         pairs: Vec<String>,
     },
-    /// Say what the leads in herdr are doing
-    Lead {
-        #[command(subcommand)]
-        command: LeadCommand,
-    },
-    /// Watch every lead's and subagent's context; compact idle leads over the threshold
-    Monitor {
-        #[command(subcommand)]
-        command: MonitorCommand,
-    },
-    /// One screen: leases and queue, reviewer quotas, waits, leads and their contexts
+    /// One screen: leases and queue, reviewer quotas, CI and waits
     Status,
     /// Block, silent, until something happens
     Wait {
@@ -93,13 +82,12 @@ pub enum Command {
         #[command(subcommand)]
         command: HookCommand,
     },
-    /// The harness quotas: whether a lead may dispatch on Claude or a review on Codex (exit 0, or 75 naming the reset), and the usage-window history
+    /// The harness quotas: whether a session may dispatch on Claude or a review on Codex (exit 0, or 75 naming the reset), and the usage-window history
     Quota {
         #[command(subcommand)]
         command: QuotaCommand,
     },
     /// The cockpit feed: one line of each section's chip; --json, the v3 document the CockPit tablet shows
-    #[command(alias = "bar")]
     Cockpit,
     /// Measure the agent harness: sessions, reviews, the ledger, commits and CI, in the metrics store
     Stats {
@@ -238,7 +226,7 @@ pub struct StatsWindow {
     /// Where it ends, in the same forms; default: now
     #[arg(long, value_name = "TIME")]
     pub until: Option<String>,
-    /// Only this repo's sessions, reviews, leads, commits, CI runs and PRs
+    /// Only this repo's sessions, reviews, commits, CI runs and PRs
     #[arg(long, value_name = "REPO")]
     pub repo: Option<String>,
 }
@@ -260,59 +248,8 @@ pub enum QuotaCommand {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum LeadCommand {
-    /// Start a lead on a spec in a new herdr workspace, and say where it is
-    Spawn {
-        /// The lead's slug: lowercase letters, digits and -, at most 27
-        slug: String,
-        /// The spec the lead works: an issue number (12), #12 quoted, or an issue URL
-        spec: String,
-        /// The branch the lead's branch is cut from, when it is new
-        #[arg(default_value = "main")]
-        base: String,
-        /// The skill the lead runs: implement-spec works on spec/<n>-<slug>, any other on factory/<slug>
-        #[arg(default_value = "implement-spec")]
-        skill: String,
-        /// The repository to work in (default: the current directory's)
-        #[arg(long, value_name = "PATH")]
-        repo: Option<PathBuf>,
-        /// The model Claude starts with (default: [lead] model)
-        #[arg(long, value_name = "MODEL", value_parser = NonEmptyStringValueParser::new())]
-        model: Option<String>,
-        /// The effort Claude starts with: low, medium, high, xhigh or max (default: [lead] effort)
-        #[arg(long, value_name = "EFFORT", value_parser = PossibleValuesParser::new(EFFORTS))]
-        effort: Option<String>,
-        /// A person is at this lead's pane: its prompt drops "You run unattended"
-        #[arg(long)]
-        attended: bool,
-        /// Spawn the lead though room is short: skips only the room check, and says so in the
-        /// line, the JSON and its lead-start
-        #[arg(long)]
-        force: bool,
-    },
-    /// One line per lead: working, waiting (on what), blocked, asking, finished or dead
-    List,
-    /// One lead's line, and its pane's last lines when it is blocked or asking
-    Status {
-        /// The lead's slug, or lead-<slug>
-        lead: String,
-    },
-    /// Compact a lead as the context steward does: a working lead is asked to pause at its next
-    /// natural break, then it is compacted and told to continue; herdr's idle and done both count
-    /// as paused
-    Compact {
-        /// The lead's slug, or lead-<slug>
-        lead: String,
-        /// Stop waiting after this long with exit 124, the compaction running on: seconds, or
-        /// 90s, 9m or 1h
-        #[arg(long, default_value = "9m", value_parser = duration)]
-        timeout: Duration,
-    },
-}
-
-#[derive(Subcommand, Debug)]
 pub enum WorktreeCommand {
-    /// Install a worktree's deps as lead spawn does: the repo's [lead.setup] command, else
+    /// Install a worktree's deps: the repo's [worktree.setup] command, else
     /// bun install --frozen-lockfile when it has a bun.lock (exit 10 naming the log when it fails)
     Setup {
         /// The worktree: its top or any directory in it
@@ -321,35 +258,7 @@ pub enum WorktreeCommand {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum MonitorCommand {
-    /// Start the context steward in the daemon, watching this herdr pane's session too, as the
-    /// chief of staff's; starting it twice changes nothing but that
-    Start,
-    /// Stop it; a compaction under way still finishes
-    Stop,
-    /// Whether it runs, and the context of the chief of staff and each lead and subagent it watches
-    Status,
-}
-
-#[derive(Subcommand, Debug)]
 pub enum WaitCommand {
-    /// Until the lead finishes (exit 0), blocks, asks or dies (exit 10)
-    Lead {
-        /// The lead's slug, or lead-<slug>; several with --any
-        #[arg(required = true, value_name = "LEAD")]
-        leads: Vec<String>,
-        /// Until the first of the leads finishes, blocks, asks or dies, with its line
-        #[arg(long, conflicts_with = "notify")]
-        any: bool,
-        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h [default: 9m,
-        /// or 2h with --notify]
-        #[arg(long, value_parser = duration)]
-        timeout: Option<Duration>,
-        /// Return at once; the daemon posts the line into this Claude Code session when the
-        /// wait ends (off unless the config switches event delivery on)
-        #[arg(long)]
-        notify: bool,
-    },
     /// Until every check on a PR's head, or main's latest, finished: all passed (exit 0) or
     /// some failed (exit 10)
     Ci {
@@ -360,14 +269,9 @@ pub enum WaitCommand {
         /// A branch of the repo of this checkout, whose latest head it waits on instead
         #[arg(long)]
         branch: Option<String>,
-        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h [default: 9m,
-        /// or 2h with --notify]
-        #[arg(long, value_parser = duration)]
-        timeout: Option<Duration>,
-        /// Return at once; the daemon posts the line into this Claude Code session when the
-        /// wait ends (off unless the config switches event delivery on)
-        #[arg(long)]
-        notify: bool,
+        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
+        #[arg(long, default_value = "9m", value_parser = duration)]
+        timeout: Duration,
     },
     /// Until the review of a label has ended: clean (exit 0), with findings or failed (exit 10)
     Review {
@@ -377,17 +281,8 @@ pub enum WaitCommand {
         #[arg(long, default_value = "9m", value_parser = duration)]
         timeout: Duration,
     },
-    /// Until a lead may dispatch on the Claude plan again: both windows have room (exit 0)
+    /// Until a session may dispatch on the Claude plan again: both windows have room (exit 0)
     Claude {
-        /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
-        #[arg(long, default_value = "9m", value_parser = duration)]
-        timeout: Duration,
-    },
-    /// Until a lead of the repo would be admitted: room less its learned need stays at or above
-    /// the host floor (exit 0)
-    Room {
-        /// The repo, by the name factory lead spawn gives it (its checkout's folder)
-        repo: String,
         /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
         #[arg(long, default_value = "9m", value_parser = duration)]
         timeout: Duration,
@@ -422,15 +317,6 @@ pub fn refuse(refusal: clap::Error, json: bool) -> ExitCode {
         let _ = refusal.print();
         return ExitCode::SUCCESS;
     }
-    if lacks_spec(&refusal) {
-        return output::finish(
-            Err(Failure::usage(
-                "lead spawn needs a spec: pass the issue number (83), not #83 unquoted, which a \
-                 shell reads as a comment; see factory --help",
-            )),
-            json,
-        );
-    }
     let rendered = refusal.render().to_string();
     let reason = rendered.lines().next().unwrap_or_default();
     let reason = reason.strip_prefix("error: ").unwrap_or(reason);
@@ -438,16 +324,6 @@ pub fn refuse(refusal: clap::Error, json: bool) -> ExitCode {
         Err(Failure::usage(format!("{reason}; see factory --help"))),
         json,
     )
-}
-
-/// Whether `refusal` is `lead spawn` missing its spec, as an unquoted `#83` leaves it: the
-/// shell takes the rest of the line for a comment.
-fn lacks_spec(refusal: &clap::Error) -> bool {
-    refusal.kind() == ErrorKind::MissingRequiredArgument
-        && matches!(
-            refusal.get(ContextKind::InvalidArg),
-            Some(ContextValue::Strings(args)) if args.iter().any(|arg| arg == "<SPEC>")
-        )
 }
 
 fn exit_codes() -> String {

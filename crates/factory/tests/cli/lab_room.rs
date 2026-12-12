@@ -1,5 +1,5 @@
 //! Stacks, emulators and CI share one room (#226, ADR 0006): a stack grant or an emulator start
-//! is admitted as a lead is, while room less its learned need stays at or above the host floor;
+//! is admitted while room less its learned need stays at or above the host floor;
 //! a stack's need is learned from its containers' cgroups, read by the stack sweep, and shown by
 //! `factory status --json` with room's parts.
 
@@ -285,7 +285,8 @@ fn needs_learned_under_a_name_written_as_a_number_show_under_that_name() {
             .and_then(|all| all.iter().find(|n| n["of"] == of))
             .map(|n| n["need_mb"].clone())
     };
-    assert_eq!(need("2048"), Some(json!(3000)), "{needs}");
+    // A lead's end an earlier factory logged teaches no need (ADR 0008).
+    assert_eq!(need("2048"), None, "{needs}");
     assert_eq!(need("7"), Some(json!(1500)), "{needs}");
     assert_eq!(need("9"), Some(json!(5000)), "{needs}");
 }
@@ -405,7 +406,6 @@ fn a_stack_is_measured_from_its_containers_and_its_project_then_needs_its_peak()
     let needs = &shown["lab"]["needs"];
     assert_eq!(needs["floor_mb"], 0, "{needs}");
     assert_eq!(needs["defaults"]["stack_mb"], 1024, "{needs}");
-    assert_eq!(needs["defaults"]["lead_mb"], 4096, "{needs}");
     assert_eq!(needs["defaults"]["ci"]["kvm"], 8192, "{needs}");
     assert_eq!(
         needs["needs"],
@@ -418,8 +418,6 @@ fn a_stack_is_measured_from_its_containers_and_its_project_then_needs_its_peak()
         "ci_headroom_mb",
         "stacks",
         "stacks_mb",
-        "leads",
-        "leads_mb",
         "emulators",
         "emulators_mb",
         "free_mb",

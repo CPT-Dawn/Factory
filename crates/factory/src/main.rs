@@ -1,6 +1,5 @@
 //! `factory`: the CLI and the daemon of the agent software factory (spec #1).
 
-mod admission;
 mod agy;
 mod buildinfo;
 mod ci;
@@ -9,7 +8,6 @@ mod claude;
 mod cli;
 mod client;
 mod clock;
-mod close;
 mod cockpit;
 mod codex;
 mod config;
@@ -21,14 +19,9 @@ mod hook;
 mod init;
 mod install;
 mod lab;
-mod lead;
-mod leads;
 mod ledger;
 mod log;
-mod monitor;
 mod needs;
-mod notifier;
-mod notify;
 mod output;
 mod paths;
 mod pollers;
@@ -44,27 +37,18 @@ mod stats;
 #[cfg(test)]
 #[path = "../tests/cli/support/seed.rs"]
 mod seed;
-mod sessions;
-mod spawn;
 mod status;
-mod steward;
 mod store;
+mod waits;
 mod whole;
 mod worktree_setup;
 
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 
-use cli::{
-    Cli, Command, LeadCommand, MonitorCommand, QuotaCommand, StatsCommand, WaitCommand,
-    WorktreeCommand,
-};
+use cli::{Cli, Command, QuotaCommand, StatsCommand, WaitCommand, WorktreeCommand};
 use output::{Done, Failure};
-
-/// How long a `factory wait` blocks without `--timeout`.
-const WAIT_TIMEOUT: Duration = Duration::from_secs(9 * 60);
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
@@ -109,41 +93,6 @@ fn run(command: Command, json: bool) -> ExitCode {
             );
         }
         Command::Log { kind, pairs } => log::run(&kind, &pairs),
-        Command::Lead {
-            command:
-                LeadCommand::Spawn {
-                    slug,
-                    spec,
-                    base,
-                    skill,
-                    repo,
-                    model,
-                    effort,
-                    attended,
-                    force,
-                },
-        } => lead::spawn(&lead::SpawnArgs {
-            slug,
-            spec,
-            base,
-            skill,
-            repo,
-            model,
-            effort,
-            attended,
-            force,
-        })
-        // lead.sh's failures said so, and factory-stats' classifier still matches the text.
-        .map_err(|failure| Failure::new(failure.exit, format!("lead.sh: {}", failure.message))),
-        Command::Lead {
-            command: LeadCommand::List,
-        } => lead::list(),
-        Command::Lead {
-            command: LeadCommand::Status { lead },
-        } => lead::status(&lead),
-        Command::Lead {
-            command: LeadCommand::Compact { lead, timeout },
-        } => lead::compact(&lead, timeout),
         Command::Status => status::run(),
         Command::Quota {
             command: QuotaCommand::Claude,
@@ -218,52 +167,20 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Wait {
             command: WaitCommand::Claude { timeout },
         } => claude::wait(timeout),
-        Command::Monitor { command } => match command {
-            MonitorCommand::Start => monitor::start(),
-            MonitorCommand::Stop => monitor::stop(),
-            MonitorCommand::Status => monitor::status(),
-        },
-        Command::Wait {
-            command:
-                WaitCommand::Lead {
-                    leads,
-                    any,
-                    timeout,
-                    notify,
-                },
-        } => match (leads.as_slice(), any) {
-            (_, true) => lead::wait_any(&leads, timeout.unwrap_or(WAIT_TIMEOUT)),
-            ([lead], false) if notify => lead::notify(lead, timeout.unwrap_or(notify::TIMEOUT)),
-            ([lead], false) => lead::wait(lead, timeout.unwrap_or(WAIT_TIMEOUT)),
-            _ => Err(output::Failure::usage(
-                "factory wait lead takes one lead; wait on several with --any",
-            )),
-        },
         Command::Wait {
             command:
                 WaitCommand::Ci {
                     pr,
                     branch,
                     timeout,
-                    notify,
                 },
-        } => {
-            let target = ci::target(pr.as_deref(), branch.as_deref());
-            if notify {
-                ci::notify(&target, timeout.unwrap_or(notify::TIMEOUT))
-            } else {
-                ci::wait(&target, timeout.unwrap_or(WAIT_TIMEOUT))
-            }
-        }
+        } => ci::wait(&ci::target(pr.as_deref(), branch.as_deref()), timeout),
         Command::Wait {
             command: WaitCommand::Review { label, timeout },
         } => reviews::wait(&label, timeout),
         Command::Wait {
             command: WaitCommand::Lease { lease, timeout },
         } => lab::wait_lease(lease, timeout),
-        Command::Wait {
-            command: WaitCommand::Room { repo, timeout },
-        } => lead::wait_room(&repo, timeout),
         Command::Review {
             base,
             label,

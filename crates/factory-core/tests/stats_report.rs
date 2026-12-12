@@ -4,8 +4,8 @@
 use std::cmp::Ordering;
 
 use factory_core::stats::report::{
-    CiRun, Commit, Event, M, Report, Store, Window, learned_need_mb, locale_compare, number_string,
-    review_refused, round, to_fixed1,
+    CiRun, Commit, Event, M, Report, Store, Window, locale_compare, number_string, review_refused,
+    round, to_fixed1,
 };
 use serde_json::{Value, json};
 
@@ -185,21 +185,6 @@ fn names_sort_as_bun_sorts_them_with_locale_compare() {
         ]
     );
     assert_eq!(locale_compare("x\0y", "xy"), Ordering::Equal);
-}
-
-#[test]
-fn the_learned_need_is_the_90th_percentile_of_the_last_20_peaks() {
-    assert_eq!(learned_need_mb(&[], 4096), 4096);
-    assert_eq!(learned_need_mb(&[1500.0], 4096), 1500);
-    // Ten leads, one a 9 GB outlier: the ninth of the ten, sorted, is the 90th percentile.
-    let ten = [
-        2000.0, 2100.0, 2200.0, 2300.0, 2400.0, 2500.0, 2600.0, 2700.0, 2800.0, 9000.0,
-    ];
-    assert_eq!(learned_need_mb(&ten, 4096), 2800);
-    // Only the last 20 count: an old 9 GB lead has aged out.
-    let mut aged = vec![9000.0];
-    aged.extend(std::iter::repeat_n(1000.0, 20));
-    assert_eq!(learned_need_mb(&aged, 4096), 1000);
 }
 
 #[test]
@@ -458,4 +443,31 @@ fn a_window_with_no_friction_has_no_friction_section() {
             .render(&window(), &|_| "day".into())
             .contains("Friction")
     );
+}
+
+#[test]
+fn the_scorecard_counts_the_stand_ins_afk_logged_in_its_window() {
+    let standin = |ts: i64| Event {
+        ts,
+        kind: "standin".into(),
+        repo: Some("Shop".into()),
+        data: json!({"type": "standin", "slug": "cart", "kind": "answer"}),
+    };
+    let store = Store {
+        sessions: vec![factory_core::stats::report::Session {
+            id: "night".into(),
+            kind: "attended".into(),
+            repo: Some("Shop".into()),
+            started: Some(FROM + 5),
+            ..Default::default()
+        }],
+        events: vec![standin(FROM + 10), standin(FROM + 20), standin(FROM - DAY)],
+        ..Store::default()
+    };
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    let standins = &report.json(&window())["now"]["standins"];
+    assert_eq!(standins["v"], json!(2), "{standins}");
 }

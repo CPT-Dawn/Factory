@@ -1,8 +1,8 @@
 //! `factory status`: one screen of what the daemon holds.
 //!
 //! The CLI sends the configured review backends (the config is the CLI's to read) and the daemon
-//! answers from its own state: the lease store, the router's quotas, the Claude plan's quota, the picture of the leads, the
-//! wait registry and the context steward's table. No call to adb, docker or herdr is made.
+//! answers from its own state: the lease store, the router's quotas, the Claude plan's quota and
+//! the wait registry. No call to adb or docker is made.
 
 use std::fs;
 use std::sync::Arc;
@@ -14,13 +14,12 @@ use crate::client;
 use crate::config;
 use crate::fleet::Fleet;
 use crate::lab::service::Lab;
-use crate::leads::Leads;
 use crate::output::{Done, Failure};
 use crate::paths::{self, Paths};
-use crate::protocol::{BackendSlots, LeadContext, STATUS, StatusParams};
+use crate::protocol::{BackendSlots, STATUS, StatusParams};
 use crate::quotas::{AGY_GLANCE, QuotaKeeper};
 use crate::router::Router;
-use crate::steward::Steward;
+use crate::waits::Registry;
 use factory_core::quota::WhenBusy;
 
 pub fn run() -> Result<Done, Failure> {
@@ -62,8 +61,7 @@ pub async fn gather(
     params: &StatusParams,
     router: &Router,
     lab: &std::sync::Arc<Lab>,
-    leads: &Leads,
-    steward: &Steward,
+    waits: &Registry,
     quotas: &Arc<QuotaKeeper>,
     fleet: &Fleet,
 ) -> Result<Status, Failure> {
@@ -94,54 +92,10 @@ pub async fn gather(
         claude: quotas.claude(params.claude_hold_at),
         codex,
         agy,
-        waits: leads.registered(),
-        leads: leads_seen(leads, steward),
+        waits: waits.registered(),
         ci,
         host: host(),
     })
-}
-
-/// The leads in herdr as the daemon last pictured them, with what the context steward knows.
-pub fn leads_seen(leads: &Leads, steward: &Steward) -> status::Leads {
-    let (error, reports) = leads.picture();
-    let monitor = steward.status();
-    let seen = reports
-        .into_iter()
-        .map(|report| {
-            let context = monitor.leads.iter().find(|ctx| ctx.lead == report.lead);
-            lead(report, context)
-        })
-        .collect();
-    status::Leads {
-        error,
-        monitor: monitor.running,
-        leads: seen,
-    }
-}
-
-fn lead(report: crate::protocol::LeadReport, context: Option<&LeadContext>) -> status::Lead {
-    status::Lead {
-        name: report.lead,
-        state: report.state,
-        status: report.status,
-        pane: report.pane,
-        report: report.report,
-        session: context.and_then(|ctx| ctx.session.clone()),
-        tokens: context.and_then(|ctx| ctx.tokens),
-        asked: context.is_some_and(|ctx| ctx.asked),
-        compacting: context.is_some_and(|ctx| ctx.compacting),
-        subagents: context.map_or_else(Vec::new, |ctx| {
-            ctx.subagents
-                .iter()
-                .map(|sub| status::Subagent {
-                    agent: sub.agent.clone(),
-                    description: sub.description.clone(),
-                    tokens: sub.tokens,
-                    told: sub.told,
-                })
-                .collect()
-        }),
-    }
 }
 
 /// The host's memory, from `/proc/meminfo`, and its CPU load: the 1-minute load average of

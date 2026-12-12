@@ -201,7 +201,7 @@ fn claude_reviews_with_user_settings_only_and_no_plugins_or_mcp_servers() {
     );
 }
 
-/// `sandbox` as a lead's herdr pane: herdr's pane variables are set.
+/// `sandbox` as a herdr pane: herdr's pane variables are set.
 pub(crate) fn in_a_herdr_pane(sandbox: Sandbox) -> Sandbox {
     let socket = sandbox.path("run/herdr.sock");
     sandbox

@@ -356,11 +356,6 @@ impl FakeGitHub {
         );
     }
 
-    /// Makes `gh repo view` fail, as it does once the checkout it ran in is gone.
-    pub fn lose_checkout(&self) {
-        fs::write(self.dir.join("no-repo"), "").expect("write the no-repo marker");
-    }
-
     /// Moves main's head to `sha` right after its next read is served, as a push landing
     /// while a wait reads the checks of the head before it; `sha`'s checks are [`checks`].
     ///
@@ -563,7 +558,6 @@ pr)
     while [ -f "$G/hold" ]; do sleep 0.05; done
     if [ -f "$G/url" ]; then cat "$G/url"; else echo 'no pull requests found for branch "work"' >&2; exit 1; fi ;;
 repo)
-    if [ -f "$G/no-repo" ]; then echo 'failed to run git: not a git repository' >&2; exit 1; fi
     echo 'https://github.com/CPT-Dawn/shop' ;;
 api)
     shift

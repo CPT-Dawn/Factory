@@ -18,6 +18,13 @@ pub fn ci_headroom_mb(max: Option<&str>, current: Option<&str>) -> Option<i64> {
     Some((max - current).max(0) / (1024 * 1024))
 }
 
+/// A cgroup's `memory.peak` (bytes) in whole MB, rounded up; none when it doesn't read as a
+/// number.
+pub fn peak_mb(memory_peak: &str) -> Option<u64> {
+    let bytes: u64 = memory_peak.trim().parse().ok()?;
+    Some(bytes.div_ceil(1024 * 1024))
+}
+
 /// What the watched CI says for the host's memory, as the daemon's CI watcher last saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CiWatch {
@@ -150,6 +157,16 @@ mod tests {
     use super::*;
 
     const GIB: i64 = 1024 * 1024 * 1024;
+
+    #[test]
+    fn a_memory_peak_reads_in_whole_mb_rounded_up() {
+        assert_eq!(peak_mb("1073741824\n"), Some(1024));
+        assert_eq!(peak_mb("1073741825\n"), Some(1025));
+        assert_eq!(peak_mb("1"), Some(1));
+        assert_eq!(peak_mb("0"), Some(0));
+        assert_eq!(peak_mb(""), None);
+        assert_eq!(peak_mb("max"), None);
+    }
 
     #[test]
     fn headroom_is_the_slice_limit_less_what_it_uses() {

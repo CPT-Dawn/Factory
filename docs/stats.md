@@ -49,16 +49,11 @@ one repo. The scorecard goes to `<state>/stats/<first day>_<last day>[_<repo>].m
 names it:
 
 ```
-stats report 2026-11-16 → 2026-11-22: 31 sessions, 34 reviews, 12 leads started → ~/.local/state/factory/stats/2026-11-16_2026-11-22.md
+stats report 2026-11-16 → 2026-11-22: 31 sessions, 34 reviews → ~/.local/state/factory/stats/2026-11-16_2026-11-22.md
 ```
 
 `--json` prints the measures instead (`window`, `now`, `before`, `models`, `reviewers`, the
-bun tool's keys, and `needs`).
-
-After the bun tool's sections, a report adds **Learned needs and peaks**: per repo, the peaks of
-the leads that ended in the window (`peak_mb` on each lead-end) and the learned need (ADR 0006)
-at the window's start and end, the 90th-percentile peak of the repo's last 20 measured leads, 4096
-MB with none. A store with no measured lead has no such section.
+bun tool's keys).
 
 Three measures part from the bun tool's:
 

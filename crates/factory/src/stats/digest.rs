@@ -13,7 +13,6 @@ use factory_core::stats::digest::{self, Options, Session, Subagent};
 use super::report::{Folder, name_part};
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
-use crate::sessions;
 
 /// `factory stats digest`.
 pub fn run(opts: Options) -> Result<Done, Failure> {
@@ -28,9 +27,7 @@ pub fn run(opts: Options) -> Result<Done, Failure> {
             Some(arg) => format!("named {arg} under {}", projects.display()),
             None => format!(
                 "in {}",
-                projects
-                    .join(sessions::project(&cwd.to_string_lossy()))
-                    .display()
+                projects.join(project(&cwd.to_string_lossy())).display()
             ),
         };
         Failure::new(
@@ -62,10 +59,7 @@ pub fn run(opts: Options) -> Result<Done, Failure> {
 /// log of the project Claude Code names after `cwd`.
 fn resolve(arg: Option<&str>, projects: &Path, cwd: &Path) -> Option<PathBuf> {
     match arg {
-        None => newest(logs(
-            &projects.join(sessions::project(&cwd.to_string_lossy())),
-            "",
-        )),
+        None => newest(logs(&projects.join(project(&cwd.to_string_lossy())), "")),
         Some(arg) if Path::new(arg).is_file() => Some(PathBuf::from(arg)),
         Some(arg) => {
             let mut dirs: Vec<PathBuf> = fs::read_dir(projects)
@@ -151,4 +145,12 @@ fn read(file: &Path) -> Result<Session, Failure> {
         log,
         subagents,
     })
+}
+
+/// The project directory Claude Code names after `cwd`: every character but ASCII letters and
+/// digits as `-`.
+fn project(cwd: &str) -> String {
+    cwd.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect()
 }

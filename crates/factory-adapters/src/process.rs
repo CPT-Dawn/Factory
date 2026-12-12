@@ -3,23 +3,17 @@
 
 use std::fmt;
 use std::io;
-use std::os::fd::OwnedFd;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Output};
+use std::process::{Command, Output};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
 
 /// How long a killed group may take to be reaped before the run gives up on it.
 const REAP_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// How long the pipes of a run that has ended may stay open: all it said is in them by then,
-/// and what holds them on is outside its group.
-const DRAIN_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub enum RunError {
@@ -68,66 +62,6 @@ pub fn run(mut cmd: Command, timeout: Duration) -> Result<Output, RunError> {
     }
 }
 
-/// Runs `cmd` in a process group of its own, as [`run`] does, handing it to `talk` to write to
-/// and read from (through the pipes its caller set) while it runs, then waits for its end, its
-/// stdin closed: what `talk` made of it, and the output `talk` left unread. When it outlives
-/// `timeout`, the whole group is killed, which ends any read `talk` waits on; once it has
-/// exited, what its group still holds is killed, as [`run_swept`] does. Its pipes are then read
-/// for what is left in them, until they close or for [`DRAIN_GRACE`] at most, within the
-/// timeout: a child in a session of its own, which the sweep can't reach, may hold them open.
-pub fn run_talking<T>(
-    mut cmd: Command,
-    timeout: Duration,
-    talk: impl FnOnce(&mut Child) -> T,
-) -> Result<(T, Output), RunError> {
-    cmd.process_group(0);
-    let began = Instant::now();
-    let mut child = cmd.spawn().map_err(RunError::Spawn)?;
-    let group = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
-    let (done, watch) = mpsc::channel::<()>();
-    // The leader is reaped only once the watchdog may no longer fire, so the group it kills is
-    // still this one.
-    let watchdog = thread::spawn(move || {
-        let timed_out = matches!(
-            watch.recv_timeout(timeout),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        );
-        if timed_out && let Some(group) = group {
-            let _ = kill_process_group(group, Signal::KILL);
-        }
-        timed_out
-    });
-    let talked = talk(&mut child);
-    drop(child.stdin.take());
-    // Left unreaped until the watchdog is done: a hang past here is the watchdog's to end.
-    let ended = group.map_or(Ok(()), exited);
-    // A child it left, say a hook's, would hold its stderr open: the group is swept while the
-    // leader, unreaped, still keeps its ID.
-    if let Some(group) = group {
-        let _ = kill_process_group(group, Signal::KILL);
-    }
-    drop(done);
-    let timed_out = watchdog.join().unwrap_or(true);
-    let by = (began + timeout).min(Instant::now() + DRAIN_GRACE);
-    let mut pipes = [
-        Pipe::new(child.stdout.take().map(OwnedFd::from)),
-        Pipe::new(child.stderr.take().map(OwnedFd::from)),
-    ];
-    drain(&mut pipes, by);
-    let status = child.wait().map_err(RunError::Wait)?;
-    let [stdout, stderr] = pipes.map(|pipe| pipe.read);
-    let output = Output {
-        status,
-        stdout,
-        stderr,
-    };
-    if timed_out {
-        return Err(RunError::TimedOut(timeout));
-    }
-    ended.map_err(RunError::Wait)?;
-    Ok((talked, output))
-}
-
 /// Runs `cmd` as [`run`] does, then kills what its process group still holds once it has
 /// exited: a program that stops on a timeout of its own can leave its children running. Its
 /// output is read only once it has exited, so its stdout and stderr should go to files.
@@ -163,71 +97,6 @@ pub fn run_swept(mut cmd: Command, timeout: Duration) -> Result<Output, RunError
             Err(RunError::TimedOut(timeout))
         }
         Err(_) => Err(RunError::TimedOut(timeout)),
-    }
-}
-
-/// A pipe from a child, while it is open, and what was read of it.
-struct Pipe {
-    fd: Option<OwnedFd>,
-    read: Vec<u8>,
-}
-
-impl Pipe {
-    fn new(fd: Option<OwnedFd>) -> Pipe {
-        Pipe {
-            fd,
-            read: Vec::new(),
-        }
-    }
-
-    /// Reads what the pipe has now, which poll said it has: data, or its end.
-    fn read_some(&mut self) {
-        let Some(fd) = &self.fd else { return };
-        let mut buffer = [0; 64 * 1024];
-        match rustix::io::read(fd, &mut buffer[..]) {
-            Ok(0) => self.fd = None,
-            Ok(n) => self.read.extend_from_slice(&buffer[..n]),
-            Err(Errno::INTR | Errno::AGAIN) => {}
-            Err(_) => self.fd = None,
-        }
-    }
-}
-
-/// Reads `pipes` until each has closed or `by` has passed, whichever is first; what is in them
-/// then is read once more, though `by` has passed already.
-fn drain(pipes: &mut [Pipe], by: Instant) {
-    loop {
-        let left = by.saturating_duration_since(Instant::now());
-        let wait = Timespec {
-            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
-            tv_nsec: i64::from(left.subsec_nanos()),
-        };
-        let ready: Vec<bool> = {
-            let mut fds: Vec<PollFd<'_>> = pipes
-                .iter()
-                .filter_map(|pipe| pipe.fd.as_ref())
-                .map(|fd| PollFd::new(fd, PollFlags::IN))
-                .collect();
-            if fds.is_empty() {
-                return;
-            }
-            match poll(&mut fds, Some(&wait)) {
-                Ok(0) => return,
-                Ok(_) => {}
-                Err(Errno::INTR) => continue,
-                Err(_) => return,
-            }
-            fds.iter().map(|fd| !fd.revents().is_empty()).collect()
-        };
-        let open = pipes.iter_mut().filter(|pipe| pipe.fd.is_some());
-        for (pipe, ready) in open.zip(ready) {
-            if ready {
-                pipe.read_some();
-            }
-        }
-        if left.is_zero() {
-            return;
-        }
     }
 }
 

@@ -1,12 +1,12 @@
 //! The status screen's layout: what each section shows, what it cuts, and that the lab the
-//! ticket names (three slots, three backends, five leads) fits one terminal screen.
+//! ticket names (three slots, three backends, three waits) fits one terminal screen.
 
 use factory_core::fleet::Ci;
 use factory_core::lab::memory::Memory;
 use factory_core::lab::room::Room;
 use factory_core::status::{
-    Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Lab, Lead, Leads, Lease, Queued,
-    QueuedReview, QuotaState, ROWS, Reservation, Slot, Status, Subagent, Wait, screen,
+    Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Lab, Lease, Queued, QueuedReview,
+    QuotaState, ROWS, Reservation, Slot, Status, Wait, screen,
 };
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{GroupWindow, QuotaGroup, UsageReading, WindowKind, WindowState};
@@ -27,11 +27,6 @@ fn idle() -> Status {
         codex: Codex::default(),
         agy: Agy::default(),
         waits: Vec::new(),
-        leads: Leads {
-            error: None,
-            monitor: false,
-            leads: Vec::new(),
-        },
         ci: Ci::default(),
     }
 }
@@ -77,21 +72,6 @@ fn backend(name: &str, quota: QuotaState, resets: Option<&str>, running: u32, of
     }
 }
 
-fn lead(name: &str, status: &str, tokens: Option<u64>) -> Lead {
-    Lead {
-        name: name.to_owned(),
-        state: status.split(':').next().unwrap_or_default().to_owned(),
-        status: status.to_owned(),
-        pane: "w1:p1".to_owned(),
-        report: None,
-        session: None,
-        tokens,
-        asked: false,
-        compacting: false,
-        subagents: Vec::new(),
-    }
-}
-
 fn rows(status: &Status) -> Vec<String> {
     screen(status)
 }
@@ -108,7 +88,6 @@ fn an_idle_factory_has_a_dated_title_and_one_line_per_section() {
             "codex: no plan window seen",
             "agy: no reading yet",
             "waits: none",
-            "leads: none, monitor off",
         ]
     );
 }
@@ -171,7 +150,7 @@ fn the_lab_says_what_is_free_after_ci_and_which_free_stack_devlab_owns() {
 }
 
 #[test]
-fn the_lab_says_what_a_lead_may_use_once_the_daemon_counts_the_room() {
+fn the_lab_says_what_room_is_left_once_the_daemon_counts_it() {
     let mut status = idle();
     let room = Room::new(
         Memory {
@@ -186,24 +165,24 @@ fn the_lab_says_what_a_lead_may_use_once_the_daemon_counts_the_room() {
         room: Some(room),
         ..Lab::default()
     };
-    assert_eq!(rows(&status)[1], "lab: idle, 16.0 GB free for a lead");
+    assert_eq!(rows(&status)[1], "lab: idle, 16.0 GB room");
 
-    // Two leads just admitted are still owed their needs.
-    status.lab.room = Some(room.with_leads(2, 9728));
+    // Two emulators still booting are owed their RAM.
+    status.lab.room = Some(room.with_emulators(2, 9728));
     status.lab.slots = vec![slot(0, Some(1), None)];
     assert_eq!(
         rows(&status)[1],
-        "lab: 0 leased, 0 free, 0 queued, 6.5 GB free for a lead"
+        "lab: 0 leased, 0 free, 0 queued, 6.5 GB room"
     );
-    status.lab.room = Some(room.with_leads(3, 20 * 1024));
+    status.lab.room = Some(room.with_emulators(3, 20 * 1024));
     assert_eq!(
         rows(&status)[1],
-        "lab: 0 leased, 0 free, 0 queued, -4.0 GB free for a lead"
+        "lab: 0 leased, 0 free, 0 queued, -4.0 GB room"
     );
 }
 
 #[test]
-fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_back() {
+fn idle_ci_leaves_room_the_memory_its_headroom_held_and_queued_jobs_take_it_back() {
     // 2026-12-04 07:23Z: 11563 MB available, 19414 MB of CI headroom, no CI job at all.
     let memory = Memory {
         available_mb: 11_563,
@@ -211,7 +190,7 @@ fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_ba
     };
     let mut status = idle();
     status.lab.room = Some(Room::new(memory, 0, 0));
-    assert_eq!(rows(&status)[1], "lab: idle, -7.7 GB free for a lead");
+    assert_eq!(rows(&status)[1], "lab: idle, -7.7 GB room");
 
     let mut ci = Ci {
         repos: vec![factory_core::fleet::RepoCi {
@@ -222,7 +201,7 @@ fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_ba
         ..Ci::default()
     };
     status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 0, 0));
-    assert_eq!(rows(&status)[1], "lab: idle, 11.3 GB free for a lead");
+    assert_eq!(rows(&status)[1], "lab: idle, 11.3 GB room");
 
     // A PR's kvm job queues: it claims its 8 GB booking again.
     ci.repos[0].jobs = vec![factory_core::fleet::Job {
@@ -238,15 +217,15 @@ fn idle_ci_leaves_a_lead_the_memory_its_headroom_held_and_queued_jobs_take_it_ba
         labels: vec!["self-hosted".to_owned(), "kvm".to_owned()],
     }];
     status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 0, 0));
-    assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB free for a lead");
+    assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB room");
 
     // Running, it keeps its booking; done, CI is idle again.
     ci.repos[0].jobs[0].status = "in_progress".to_owned();
     status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 0, 0));
-    assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB free for a lead");
+    assert_eq!(rows(&status)[1], "lab: idle, 3.3 GB room");
     ci.repos[0].jobs[0].status = "completed".to_owned();
     status.lab.room = Some(Room::new(memory.with_ci_booked(ci.ci_booked_mb()), 0, 0));
-    assert_eq!(rows(&status)[1], "lab: idle, 11.3 GB free for a lead");
+    assert_eq!(rows(&status)[1], "lab: idle, 11.3 GB room");
 }
 
 #[test]
@@ -390,19 +369,16 @@ fn a_wait_names_who_waits_and_what_for() {
     status.waits = vec![
         Wait {
             pane: Some("w1:p1".to_owned()),
-            lead: Some("lead-pay".to_owned()),
             kind: "ci".to_owned(),
             on: "o/r#12".to_owned(),
         },
         Wait {
             pane: Some("w9:p2".to_owned()),
-            lead: None,
-            kind: "lead".to_owned(),
-            on: "lead-ship".to_owned(),
+            kind: "review".to_owned(),
+            on: "t3-r1".to_owned(),
         },
         Wait {
             pane: None,
-            lead: None,
             kind: "ci".to_owned(),
             on: "o/r#13".to_owned(),
         },
@@ -412,69 +388,15 @@ fn a_wait_names_who_waits_and_what_for() {
         &rows(&status)[6..10],
         [
             "waits: 3",
-            "  lead-pay -> ci o/r#12",
-            "  pane w9:p2 -> lead-ship",
+            "  pane w1:p1 -> ci o/r#12",
+            "  pane w9:p2 -> review t3-r1",
             "  outside herdr -> ci o/r#13",
         ]
     );
 }
 
 #[test]
-fn a_lead_shows_its_state_context_and_subagents() {
-    let mut status = idle();
-    status.leads.monitor = true;
-    let mut cart = lead("lead-cart", "working", Some(212_000));
-    cart.subagents = vec![
-        Subagent {
-            agent: "agent-a1".to_owned(),
-            description: None,
-            tokens: Some(170_000),
-            told: false,
-        },
-        Subagent {
-            agent: "agent-a2".to_owned(),
-            description: None,
-            tokens: Some(40_999),
-            told: true,
-        },
-        Subagent {
-            agent: "agent-a3".to_owned(),
-            description: None,
-            tokens: None,
-            told: false,
-        },
-    ];
-    let mut pay = lead("lead-pay", "waiting: lead-ship", Some(90_000));
-    pay.asked = true;
-    let mut ship = lead("lead-ship", "blocked", None);
-    ship.compacting = true;
-    status.leads.leads = vec![cart, pay, ship, lead("lead-docs", "finished", None)];
-
-    assert_eq!(
-        &rows(&status)[7..12],
-        [
-            "leads: 4, monitor on",
-            "  lead-cart  working             212k  3 subs, most 170k",
-            "  lead-pay   waiting: lead-ship  90k asked",
-            "  lead-ship  blocked             compacting",
-            "  lead-docs  finished            -",
-        ]
-    );
-}
-
-#[test]
-fn leads_that_herdr_cannot_tell_are_one_line() {
-    let mut status = idle();
-    status.leads.error = Some("herdr unreachable at /x/herdr.sock: no such file".to_owned());
-
-    assert_eq!(
-        rows(&status)[7],
-        "leads: herdr unavailable, see factory lead list"
-    );
-}
-
-#[test]
-fn five_leads_three_slots_and_three_backends_fit_one_terminal_screen() {
+fn three_slots_three_backends_and_three_waits_fit_one_terminal_screen() {
     let mut status = idle();
     status.lab = Lab {
         leases: (0..3)
@@ -516,7 +438,6 @@ fn five_leads_three_slots_and_three_backends_fit_one_terminal_screen() {
     status.waits = (0..3)
         .map(|n| Wait {
             pane: Some(format!("w{n}:p1")),
-            lead: Some(format!("lead-slug{n}")),
             kind: "ci".to_owned(),
             on: "CPT-Dawn/Factory#123".to_owned(),
         })
@@ -539,24 +460,6 @@ fn five_leads_three_slots_and_three_backends_fit_one_terminal_screen() {
         seen: Some(now() * 1000),
         guard: None,
     };
-    status.leads.monitor = true;
-    status.leads.leads = (0..5)
-        .map(|n| {
-            let mut lead = lead(
-                &format!("lead-slug-number-{n}"),
-                "waiting: lead-slug-number-9",
-                Some(300_000),
-            );
-            lead.subagents = vec![Subagent {
-                agent: "agent-a".to_owned(),
-                description: None,
-                tokens: Some(99_000),
-                told: false,
-            }];
-            lead
-        })
-        .collect();
-
     let shown = rows(&status);
 
     assert!(
@@ -570,7 +473,7 @@ fn five_leads_three_slots_and_three_backends_fit_one_terminal_screen() {
         "{}",
         shown.join("\n")
     );
-    for name in ["codex", "claude", "agy", "lead-slug-number-4"] {
+    for name in ["codex", "claude", "agy", "pane w2:p1"] {
         assert!(
             shown.iter().any(|row| row.contains(name)),
             "{name}: {}",
@@ -598,9 +501,6 @@ fn a_section_with_more_rows_than_its_cap_says_how_many_it_left_out() {
             deadline_ms: None,
         })
         .collect();
-    status.leads.leads = (0..9)
-        .map(|n| lead(&format!("lead-n{n}"), "working", None))
-        .collect();
 
     let shown = rows(&status);
 
@@ -615,11 +515,6 @@ fn a_section_with_more_rows_than_its_cap_says_how_many_it_left_out() {
     );
     assert!(
         shown.contains(&"  +5 more queued".to_owned()),
-        "{}",
-        shown.join("\n")
-    );
-    assert!(
-        shown.contains(&"  +4 more leads".to_owned()),
         "{}",
         shown.join("\n")
     );

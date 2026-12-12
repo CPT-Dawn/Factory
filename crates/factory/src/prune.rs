@@ -2,14 +2,11 @@
 //! is kept in the daemon's database, so a restart doesn't run another) it removes each entry of
 //! a repo's folder in notes, reviews, leads and scratch, whole, once nothing in it has changed for
 //! `[prune] keep_days` (30, the least it can be), and the agents' loose logs beside the herdr
-//! worktrees by the same rule. A lead's notes folder (`notes/<repo>/<slug>`) follows its lead in
-//! the ledger instead when it can: it stays while the lead is open, and goes 14 days after the
-//! lead closed, however recently it changed. It follows no link and removes nothing else: not the worktrees,
-//! the wiki, the ledger, the metrics store or the databases. Each pass that removes anything
+//! worktrees by the same rule. It follows no link and removes nothing else: not the worktrees, the
+//! wiki, the ledger, the metrics store or the databases. Each pass that removes anything
 //! says what and how many bytes in one `prune` event, and the daemon's log has a line for each
 //! thing removed, with its size.
 
-use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -19,7 +16,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_core::event::{Event, Fields};
-use factory_core::prune::{self, NotesRule};
+use factory_core::prune;
 use rustix::fs::{
     AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, openat, renameat_with, statat, unlinkat,
 };
@@ -82,13 +79,7 @@ fn run(paths: &Paths, ledger: &Ledger, now: i64) {
             return;
         }
     };
-    let leads = ledger.leads().unwrap_or_else(|e| {
-        eprintln!(
-            "factory: prune: cannot read the leads from the ledger, so notes go by age alone: {e}"
-        );
-        HashMap::new()
-    });
-    let removed = pass(paths, now, keep_days, &leads);
+    let removed = pass(paths, now, keep_days);
     if removed.is_empty() {
         return;
     }
@@ -116,14 +107,9 @@ fn run(paths: &Paths, ledger: &Ledger, now: i64) {
 /// can't send the prune outside its folders. A candidate's age and size come from one walk just
 /// before it goes, so a file written earlier in the pass keeps its folder, and each file and folder
 /// is judged again just before it goes, so one written while its folder goes keeps it too.
-fn pass(
-    paths: &Paths,
-    now: i64,
-    keep_days: u32,
-    leads: &HashMap<(String, String), prune::Lead>,
-) -> Vec<Removed> {
+fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
     let mut removed = Vec::new();
-    let mut consider = |repo: BorrowedFd<'_>, name: &OsStr, shown: PathBuf, keep_days: u32| {
+    let mut consider = |repo: BorrowedFd<'_>, name: &OsStr, shown: PathBuf| {
         let Some(found) = scan(repo, name) else {
             return;
         };
@@ -159,17 +145,8 @@ fn pass(
                 continue;
             };
             for entry in names(&repo_fd).unwrap_or_default() {
-                // A lead's notes that go with its close go once unchanged since the pass began.
-                let days = match root {
-                    "notes" => match notes_rule(leads, &repo, &entry, now) {
-                        NotesRule::Keep => continue,
-                        NotesRule::Go => 0,
-                        NotesRule::ByAge => keep_days,
-                    },
-                    _ => keep_days,
-                };
                 let shown = paths.state.join(root).join(&repo).join(&entry);
-                consider(repo_fd.as_fd(), &entry, shown, days);
+                consider(repo_fd.as_fd(), &entry, shown);
             }
         }
     }
@@ -187,7 +164,7 @@ fn pass(
                 .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile);
             if is_log && is_file {
                 let shown = paths.worktrees.join(&repo).join(&entry);
-                consider(repo_fd.as_fd(), &entry, shown, keep_days);
+                consider(repo_fd.as_fd(), &entry, shown);
             }
         }
     }
@@ -195,22 +172,9 @@ fn pass(
     removed
 }
 
-/// What becomes at `now` of the notes folder `entry` of `repo`, by the lead it is named for.
-fn notes_rule(
-    leads: &HashMap<(String, String), prune::Lead>,
-    repo: &OsStr,
-    entry: &OsStr,
-    now: i64,
-) -> NotesRule {
-    let lead = match (repo.to_str(), entry.to_str()) {
-        (Some(repo), Some(slug)) => leads.get(&(repo.to_owned(), slug.to_owned())).copied(),
-        _ => None,
-    };
-    prune::notes_rule(lead, now)
-}
-
-/// The folders of working state in the state dir: agents' notes, review rounds, lead reports and
-/// the scratch folder agents send their push, wait and check logs to.
+/// The folders of working state in the state dir: agents' notes, review rounds, the reports the
+/// retired lead layer left (ADR 0008) and the scratch folder agents send their push, wait and
+/// check logs to.
 const WORKING: [&str; 4] = ["notes", "reviews", "leads", "scratch"];
 
 /// When anything in an entry last changed, in ms since the epoch, and the bytes its files hold.

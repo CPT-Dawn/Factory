@@ -2,9 +2,8 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,12 +13,6 @@ use crate::process;
 
 /// How long one git command may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
-/// How long removing a worktree may take: a built one holds gigabytes.
-const REMOVE_TIMEOUT: Duration = Duration::from_secs(300);
-/// How long a push may take, its repository's pre-push hook included.
-const PUSH_TIMEOUT: Duration = Duration::from_secs(600);
-/// How long a ref transaction may hold its locks, what it waits on to commit included.
-const TRANSACTION_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The most untracked files a staged-diff check reads, and the most bytes of them.
 const UNTRACKED_LIMIT: usize = 200;
@@ -97,8 +90,6 @@ pub trait Repo {
     fn numstat(&self, base: &str) -> Result<String, GitError>;
     /// The branch checked out, empty when HEAD is detached.
     fn branch(&self) -> Result<String, GitError>;
-    /// Whether a local branch called `branch` exists.
-    fn branch_exists(&self, branch: &str) -> Result<bool, GitError>;
     /// The top of the working tree.
     fn toplevel(&self) -> Result<PathBuf, GitError>;
     /// The git dir of this worktree, where the implementer leaves its evidence.
@@ -123,84 +114,9 @@ pub trait Repo {
     fn prune_worktrees(&self) -> Result<(), GitError>;
     /// The URL each remote fetches from, in the order git lists the remotes; none without one.
     fn remote_urls(&self) -> Result<Vec<String>, GitError>;
-    /// The branch each worktree of the repository has checked out (none for a detached one),
-    /// this one among them.
-    fn worktree_branches(&self) -> Result<Vec<String>, GitError>;
-}
-
-/// A worktree of a repository, as `git worktree list` names it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Worktree {
-    pub path: PathBuf,
-    /// The branch it has checked out; none when its HEAD is detached.
-    pub branch: Option<String>,
-}
-
-/// What clearing away a merged branch asks of its repository.
-pub trait Cleanup: Repo {
     /// Whether the history of the commit `rev` names has `commit`; false when either names
     /// nothing here.
     fn holds(&self, rev: &str, commit: &str) -> Result<bool, GitError>;
-    /// Whether there is a remote `origin`.
-    fn has_origin(&self) -> Result<bool, GitError>;
-    /// Brings the remote-tracking ref of `origin`'s `branch` up to date.
-    fn fetch(&self, branch: &str) -> Result<(), GitError>;
-    /// The commit `branch` is at on `origin`, asked of it now; none when it has no such branch.
-    fn remote_commit(&self, branch: &str) -> Result<Option<String>, GitError>;
-    /// The local branches whose names start with `prefix`.
-    fn branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError>;
-    /// `origin`'s branches whose names start with `prefix`, asked of it now.
-    fn remote_branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError>;
-    /// Makes the local `branch` from `origin`'s, fetched now, with `origin`'s as its upstream.
-    fn track(&self, branch: &str) -> Result<(), GitError>;
-    /// Deletes `origin`'s `branch`, only while it is still at `commit`. The repository's
-    /// pre-push hook runs, as on any push.
-    fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError>;
-    /// Deletes the local `branch`, merged or not, only while it is still at `commit` and
-    /// `checked_out`, asked while git holds the branch's lock for the deletion, says no worktree
-    /// has it checked out (git would delete it all the same): whether it was deleted. One the
-    /// caller stops before telling git is not. With it goes in, at once, the tip
-    /// [`Cleanup::kept_tip`] says, until [`Cleanup::restore_branch`] or
-    /// [`Cleanup::forget_tip`]; its config stays for [`Cleanup::forget_branch`].
-    fn delete_branch(
-        &self,
-        branch: &str,
-        commit: &str,
-        checked_out: &mut dyn FnMut() -> Result<bool, GitError>,
-    ) -> Result<bool, GitError>;
-    /// The commit the local `branch` was at when [`Cleanup::delete_branch`] deleted it, while
-    /// that is kept; none once it is not.
-    fn kept_tip(&self, branch: &str) -> Result<Option<String>, GitError>;
-    /// Makes the local `branch` again at `tip`, the one kept of it, only while there is no such
-    /// branch; the tip is no longer kept with it.
-    fn restore_branch(&self, branch: &str, tip: &str) -> Result<(), GitError>;
-    /// Stops keeping the tip of the deleted `branch`, while it is `tip`.
-    fn forget_tip(&self, branch: &str, tip: &str) -> Result<(), GitError>;
-    /// Drops the config of the local `branch` (its upstream and such), as `git branch -d` does.
-    fn forget_branch(&self, branch: &str);
-    /// Every worktree of the repository, the main one first.
-    fn worktrees(&self) -> Result<Vec<Worktree>, GitError>;
-    /// Whether this working tree has changes to tracked files, staged or not.
-    fn tracked_changes(&self) -> Result<bool, GitError>;
-    /// The repositories nested in this working tree that git ignores, by their path in it:
-    /// what removing the worktree would take with its ignored files.
-    fn ignored_repositories(&self) -> Result<Vec<PathBuf>, GitError>;
-    /// Removes the worktree at `dir`, its ignored files with it (a repository nested in an
-    /// ignored folder too: the caller asks after those first), and nothing else: no `--force`, so
-    /// git refuses a locked one, one with uncommitted changes, untracked files, a submodule or a
-    /// nested repository not ignored.
-    fn remove_checkout(&self, dir: &Path) -> Result<(), GitError>;
-    /// The names this working tree's HEAD moved from and to on each checkout its reflog keeps,
-    /// newest first: branches mostly, a commit's id where it was detached.
-    fn visited_branches(&self) -> Result<Vec<String>, GitError>;
-    /// Notes, for as long as it is to be deleted, that `ticket` at `commit` is a branch of the
-    /// tickets of the lead on `lead`.
-    fn note_ticket(&self, lead: &str, ticket: &str, commit: &str) -> Result<(), GitError>;
-    /// The branches noted as the tickets of the lead on `lead`.
-    fn noted_tickets(&self, lead: &str) -> Result<Vec<String>, GitError>;
-    /// Drops the note of `ticket` as a branch of the lead on `lead`'s tickets, the ref
-    /// [`ticket_note`] names.
-    fn forget_ticket(&self, lead: &str, ticket: &str) -> Result<(), GitError>;
 }
 
 /// Opens the repository at a directory: how an adapter handed only a directory reaches it.
@@ -301,36 +217,6 @@ impl GitRepo {
             .map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
     }
 
-    /// Makes `updates` (`git update-ref --stdin` commands) as one transaction, committed only
-    /// when `go`, asked while git holds the locks of their refs, says so: whether it was. git
-    /// aborts one it is not told to commit, as when the caller stops first.
-    fn ref_transaction(
-        &self,
-        updates: &str,
-        go: &mut dyn FnMut() -> Result<bool, GitError>,
-    ) -> Result<bool, GitError> {
-        let args = ["update-ref", "--stdin"];
-        let mut cmd = self.command(&args);
-        cmd.stdin(Stdio::piped());
-        let (talked, output) =
-            process::run_talking(cmd, TRANSACTION_TIMEOUT, |child| talk(child, updates, go))
-                .map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))?;
-        match talked {
-            Ok(committed) => Ok(committed),
-            Err(Some(refused)) => Err(refused),
-            Err(None) => Err(failed(&args, &output)),
-        }
-    }
-
-    /// Runs git, allowing it `timeout`, and fails when it exits non-zero.
-    fn done_within(&self, args: &[&str], timeout: Duration) -> Result<(), GitError> {
-        let output = self.output_within(args, timeout)?;
-        if !output.status.success() {
-            return Err(failed(args, &output));
-        }
-        Ok(())
-    }
-
     /// The object `rev` names, full; none when it names none.
     fn object(&self, rev: &str) -> Result<Option<String>, GitError> {
         let args = ["rev-parse", "-q", "--verify", rev];
@@ -399,82 +285,6 @@ impl Drop for Checkout {
     }
 }
 
-/// The branches `refs`, one full ref name a line, names under `refs/heads/` that start with
-/// `prefix`.
-fn named_starting(refs: &str, prefix: &str) -> Vec<String> {
-    refs.lines()
-        .filter_map(|name| name.strip_prefix("refs/heads/"))
-        .filter(|name| name.starts_with(prefix))
-        .map(str::to_owned)
-        .collect()
-}
-
-/// Where [`Cleanup::delete_branch`] keeps the tip of the local `branch` it deleted.
-pub fn kept_tip_ref(branch: &str) -> String {
-    format!("refs/factory/deleted/{branch}")
-}
-
-/// Whether `dir` is a repository's git folder, as git itself tells one: a `HEAD` git takes, and
-/// `objects` and `refs` folders.
-fn is_git_dir(dir: &Path) -> bool {
-    dir.join("objects").is_dir() && dir.join("refs").is_dir() && is_head(&dir.join("HEAD"))
-}
-
-/// Whether `head` is a HEAD as git takes one: a link into `refs/`, or a file that names a ref
-/// there (`ref: refs/…`) or an object id.
-fn is_head(head: &Path) -> bool {
-    if let Ok(to) = fs::read_link(head) {
-        // A link to a ref, not to the `refs` folder itself.
-        return to
-            .to_str()
-            .and_then(|to| to.strip_prefix("refs/"))
-            .is_some_and(|name| !name.is_empty());
-    }
-    if !head.is_file() {
-        return false;
-    }
-    let Ok(said) = fs::read(head) else {
-        return false;
-    };
-    let said = String::from_utf8_lossy(&said);
-    let said = said.trim_end();
-    said.strip_prefix("ref:")
-        .is_some_and(|to| to.trim_start().starts_with("refs/"))
-        || (matches!(said.len(), 40 | 64) && said.bytes().all(|b| b.is_ascii_hexdigit()))
-}
-
-/// Leads a `git update-ref --stdin` transaction of `updates` through to its commit, when `go`
-/// says so once git has locked its refs, or its abort: whether it was committed. An error of
-/// `go` is handed back; none for git stopping, or saying what it should not, on the way.
-fn talk(
-    child: &mut Child,
-    updates: &str,
-    go: &mut dyn FnMut() -> Result<bool, GitError>,
-) -> Result<bool, Option<GitError>> {
-    let (Some(mut stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        return Err(None);
-    };
-    let mut said = BufReader::new(stdout).lines();
-    let mut hear = |want: &str| match said.next() {
-        Some(Ok(line)) if line == want => Ok(()),
-        _ => Err(None),
-    };
-    let mut tell = |what: &str| {
-        stdin
-            .write_all(what.as_bytes())
-            .and_then(|()| stdin.flush())
-            .map_err(|_| None)
-    };
-    tell(&format!("start\n{updates}prepare\n"))?;
-    hear("start: ok")?;
-    hear("prepare: ok")?;
-    let commit = go().map_err(Some)?;
-    let verb = if commit { "commit" } else { "abort" };
-    tell(&format!("{verb}\n"))?;
-    hear(&format!("{verb}: ok"))?;
-    Ok(commit)
-}
-
 /// The error a git command that exited non-zero is: its first stderr line.
 fn failed(args: &[&str], output: &Output) -> GitError {
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -536,12 +346,18 @@ impl Repo for GitRepo {
             .collect())
     }
 
-    fn worktree_branches(&self) -> Result<Vec<String>, GitError> {
-        Ok(self
-            .worktrees()?
-            .into_iter()
-            .filter_map(|worktree| worktree.branch)
-            .collect())
+    fn holds(&self, rev: &str, commit: &str) -> Result<bool, GitError> {
+        let args = ["merge-base", "--is-ancestor", commit, rev];
+        // A name that is nothing here exits 128, as any other failure does: asked first.
+        if self.commit(rev)?.is_none() || self.commit(commit)?.is_none() {
+            return Ok(false);
+        }
+        let output = self.output(&args)?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(failed(&args, &output)),
+        }
     }
 
     fn name(&self) -> Result<String, GitError> {
@@ -652,22 +468,6 @@ impl Repo for GitRepo {
                 ))
             })
             .collect())
-    }
-
-    fn branch_exists(&self, branch: &str) -> Result<bool, GitError> {
-        let args = [
-            "rev-parse",
-            "-q",
-            "--verify",
-            &format!("refs/heads/{branch}"),
-        ];
-        let output = self.output(&args)?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            // `--verify -q` exits 1, silently, for a ref that doesn't exist.
-            Some(1) => Ok(false),
-            _ => Err(failed(&args, &output)),
-        }
     }
 
     fn toplevel(&self) -> Result<PathBuf, GitError> {
@@ -942,225 +742,6 @@ fn untracked_diff(top: &Path, listing: &str, text: &mut String) -> Result<(), Gi
     Ok(())
 }
 
-impl Cleanup for GitRepo {
-    fn holds(&self, rev: &str, commit: &str) -> Result<bool, GitError> {
-        let args = ["merge-base", "--is-ancestor", commit, rev];
-        // A name that is nothing here exits 128, as any other failure does: asked first.
-        if self.commit(rev)?.is_none() || self.commit(commit)?.is_none() {
-            return Ok(false);
-        }
-        let output = self.output(&args)?;
-        match output.status.code() {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            _ => Err(failed(&args, &output)),
-        }
-    }
-
-    fn has_origin(&self) -> Result<bool, GitError> {
-        Ok(self.git(&["remote"])?.lines().any(|name| name == "origin"))
-    }
-
-    fn fetch(&self, branch: &str) -> Result<(), GitError> {
-        let refspec = format!("+refs/heads/{branch}:refs/remotes/origin/{branch}");
-        self.git(&["fetch", "--quiet", "--no-tags", "origin", &refspec])
-            .map(drop)
-    }
-
-    fn remote_commit(&self, branch: &str) -> Result<Option<String>, GitError> {
-        let name = format!("refs/heads/{branch}");
-        let listed = self.git(&["ls-remote", "origin", &name])?;
-        Ok(listed.lines().find_map(|line| {
-            let (commit, listed) = line.split_once('\t')?;
-            (listed == name).then(|| commit.to_owned())
-        }))
-    }
-
-    fn branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
-        let pattern = format!("refs/heads/{prefix}*");
-        let listed = self.git(&["for-each-ref", "--format=%(refname)", &pattern])?;
-        Ok(named_starting(&listed, prefix))
-    }
-
-    fn remote_branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
-        let pattern = format!("refs/heads/{prefix}*");
-        let listed = self.git(&["ls-remote", "--heads", "origin", &pattern])?;
-        let refs: String = listed
-            .lines()
-            .filter_map(|line| line.split_once('\t').map(|(_, name)| format!("{name}\n")))
-            .collect();
-        Ok(named_starting(&refs, prefix))
-    }
-
-    fn track(&self, branch: &str) -> Result<(), GitError> {
-        self.fetch(branch)?;
-        let upstream = format!("refs/remotes/origin/{branch}");
-        self.git(&["branch", "--quiet", "--track", branch, &upstream])
-            .map(drop)
-    }
-
-    fn delete_remote_branch(&self, branch: &str, commit: &str) -> Result<(), GitError> {
-        let name = format!("refs/heads/{branch}");
-        let lease = format!("--force-with-lease={name}:{commit}");
-        let refspec = format!(":{name}");
-        self.done_within(
-            &["push", "--quiet", &lease, "origin", &refspec],
-            PUSH_TIMEOUT,
-        )
-    }
-
-    fn delete_branch(
-        &self,
-        branch: &str,
-        commit: &str,
-        checked_out: &mut dyn FnMut() -> Result<bool, GitError>,
-    ) -> Result<bool, GitError> {
-        let delete = format!(
-            "update {tip} {commit}\ndelete refs/heads/{branch} {commit}\n",
-            tip = kept_tip_ref(branch)
-        );
-        self.ref_transaction(&delete, &mut || checked_out().map(|taken| !taken))
-    }
-
-    fn kept_tip(&self, branch: &str) -> Result<Option<String>, GitError> {
-        self.commit(&kept_tip_ref(branch))
-    }
-
-    fn restore_branch(&self, branch: &str, tip: &str) -> Result<(), GitError> {
-        // `create`: made only where there is no such ref.
-        let restore = format!(
-            "create refs/heads/{branch} {tip}\ndelete {kept} {tip}\n",
-            kept = kept_tip_ref(branch)
-        );
-        match self.ref_transaction(&restore, &mut || Ok(true))? {
-            true => Ok(()),
-            false => Err(GitError("git update-ref --stdin: not committed".to_owned())),
-        }
-    }
-
-    fn forget_tip(&self, branch: &str, tip: &str) -> Result<(), GitError> {
-        self.git(&["update-ref", "-d", &kept_tip_ref(branch), tip])
-            .map(drop)
-    }
-
-    fn forget_branch(&self, branch: &str) {
-        // A branch with none has no section to remove, and a section left behind harms nothing.
-        let _ = self.git(&["config", "--remove-section", &format!("branch.{branch}")]);
-    }
-
-    fn worktrees(&self) -> Result<Vec<Worktree>, GitError> {
-        let listed = self.git(&["worktree", "list", "--porcelain"])?;
-        let mut worktrees: Vec<Worktree> = Vec::new();
-        for line in listed.lines() {
-            if let Some(path) = line.strip_prefix("worktree ") {
-                worktrees.push(Worktree {
-                    path: PathBuf::from(path),
-                    branch: None,
-                });
-            } else if let Some(branch) = line.strip_prefix("branch refs/heads/")
-                && let Some(worktree) = worktrees.last_mut()
-            {
-                worktree.branch = Some(branch.to_owned());
-            }
-        }
-        Ok(worktrees)
-    }
-
-    fn tracked_changes(&self) -> Result<bool, GitError> {
-        let status = self.git(&[
-            "status",
-            "--porcelain",
-            "--untracked-files=no",
-            "--ignore-submodules=none",
-        ])?;
-        Ok(!status.trim().is_empty())
-    }
-
-    fn ignored_repositories(&self) -> Result<Vec<PathBuf>, GitError> {
-        // Without `--directory` git lists each ignored file, and stops at a repository with a
-        // working tree, which it lists as a folder: the one kind of entry that ends in a slash.
-        // A bare one it lists file by file: a folder of them that is a repository is one.
-        let listed = self.git(&[
-            "ls-files",
-            "-z",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-        ])?;
-        let mut found = Vec::new();
-        let mut looked = std::collections::BTreeSet::new();
-        for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
-            if let Some(nested) = entry.strip_suffix('/') {
-                found.push(PathBuf::from(nested));
-                continue;
-            }
-            for folder in Path::new(entry).ancestors().skip(1) {
-                if folder.as_os_str().is_empty() || !looked.insert(folder.to_owned()) {
-                    break;
-                }
-                if is_git_dir(&self.dir.join(folder)) {
-                    found.push(folder.to_owned());
-                }
-            }
-        }
-        found.sort();
-        found.dedup();
-        Ok(found)
-    }
-
-    fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
-        let path = dir
-            .to_str()
-            .ok_or_else(|| GitError(format!("{} is not UTF-8", dir.display())))?;
-        self.done_within(&["worktree", "remove", path], REMOVE_TIMEOUT)
-    }
-
-    fn visited_branches(&self) -> Result<Vec<String>, GitError> {
-        let logged = self.git(&["reflog", "show", "--format=%gs", "HEAD", "--"])?;
-        Ok(checkouts_in(&logged))
-    }
-
-    fn note_ticket(&self, lead: &str, ticket: &str, commit: &str) -> Result<(), GitError> {
-        self.git(&["update-ref", &ticket_note(lead, ticket), commit])
-            .map(drop)
-    }
-
-    fn noted_tickets(&self, lead: &str) -> Result<Vec<String>, GitError> {
-        let notes = ticket_notes(lead);
-        let listed = self.git(&["for-each-ref", "--format=%(refname)", &notes])?;
-        Ok(listed
-            .lines()
-            .filter_map(|name| name.strip_prefix(&notes))
-            .map(str::to_owned)
-            .collect())
-    }
-
-    fn forget_ticket(&self, lead: &str, ticket: &str) -> Result<(), GitError> {
-        self.git(&["update-ref", "-d", &ticket_note(lead, ticket)])
-            .map(drop)
-    }
-}
-
-/// Where the notes of the branches of the tickets of the lead on `lead` are kept.
-fn ticket_notes(lead: &str) -> String {
-    format!("refs/factory/tickets/{lead}/")
-}
-
-/// The ref that notes `ticket` as a branch of the tickets of the lead on `lead`.
-pub fn ticket_note(lead: &str, ticket: &str) -> String {
-    format!("{}{ticket}", ticket_notes(lead))
-}
-
-/// The names a reflog's `checkout: moving from <from> to <to>` lines name, in order.
-fn checkouts_in(reflog: &str) -> Vec<String> {
-    reflog
-        .lines()
-        .filter_map(|line| line.strip_prefix("checkout: moving from "))
-        .filter_map(|moved| moved.split_once(" to "))
-        .flat_map(|(from, to)| [from.to_owned(), to.to_owned()])
-        .collect()
-}
-
 /// A repository held in memory, for tests of code that reads one.
 #[derive(Clone, Debug, Default)]
 pub struct FakeRepo {
@@ -1179,8 +760,6 @@ pub struct FakeRepo {
     pub numstat: String,
     /// The branch checked out.
     pub branch: String,
-    /// The local branches that exist.
-    pub branches: Vec<String>,
     pub toplevel: PathBuf,
     pub git_dir: PathBuf,
     pub staged_diff: String,
@@ -1191,140 +770,8 @@ pub struct FakeRepo {
     pub checkouts: Arc<Mutex<Vec<PathBuf>>>,
     /// Each (rev, commit) pair where the history of `rev` has `commit`.
     pub held: Vec<(String, String)>,
-    /// The branches `origin` has and the commit each is at; none for no `origin`.
-    pub origin: Option<Vec<(String, String)>>,
     /// The URL each remote fetches from.
     pub remotes: Vec<String>,
-    pub worktrees: Vec<Worktree>,
-    /// What [`Cleanup::visited_branches`] answers.
-    pub visited: Vec<String>,
-    /// The tickets noted, as (lead, ticket).
-    pub noted: Arc<Mutex<Vec<(String, String)>>>,
-    /// Whether the working tree has changes to tracked files.
-    pub dirty: bool,
-    /// The repositories nested in the working tree's ignored folders.
-    pub ignored_repositories: Vec<PathBuf>,
-    /// What was deleted or removed, oldest first.
-    pub removed: Arc<Mutex<Vec<String>>>,
-}
-
-impl Cleanup for FakeRepo {
-    fn holds(&self, rev: &str, commit: &str) -> Result<bool, GitError> {
-        Ok(rev == commit || self.held.iter().any(|(r, c)| r == rev && c == commit))
-    }
-
-    fn has_origin(&self) -> Result<bool, GitError> {
-        Ok(self.origin.is_some())
-    }
-
-    fn fetch(&self, _branch: &str) -> Result<(), GitError> {
-        Ok(())
-    }
-
-    fn remote_commit(&self, branch: &str) -> Result<Option<String>, GitError> {
-        Ok(self
-            .origin
-            .iter()
-            .flatten()
-            .find(|(known, _)| known == branch)
-            .map(|(_, commit)| commit.clone()))
-    }
-
-    fn branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
-        Ok(self
-            .branches
-            .iter()
-            .filter(|branch| branch.starts_with(prefix))
-            .cloned()
-            .collect())
-    }
-
-    fn remote_branches_starting(&self, prefix: &str) -> Result<Vec<String>, GitError> {
-        Ok(self
-            .origin
-            .iter()
-            .flatten()
-            .filter(|(branch, _)| branch.starts_with(prefix))
-            .map(|(branch, _)| branch.clone())
-            .collect())
-    }
-
-    fn track(&self, branch: &str) -> Result<(), GitError> {
-        lock(&self.removed).push(format!("tracked {branch}"));
-        Ok(())
-    }
-
-    fn delete_remote_branch(&self, branch: &str, _commit: &str) -> Result<(), GitError> {
-        lock(&self.removed).push(format!("origin/{branch}"));
-        Ok(())
-    }
-
-    fn delete_branch(
-        &self,
-        branch: &str,
-        _commit: &str,
-        checked_out: &mut dyn FnMut() -> Result<bool, GitError>,
-    ) -> Result<bool, GitError> {
-        if checked_out()? {
-            return Ok(false);
-        }
-        lock(&self.removed).push(branch.to_owned());
-        Ok(true)
-    }
-
-    fn kept_tip(&self, _branch: &str) -> Result<Option<String>, GitError> {
-        Ok(None)
-    }
-
-    fn restore_branch(&self, branch: &str, _tip: &str) -> Result<(), GitError> {
-        lock(&self.removed).retain(|removed| removed != branch);
-        Ok(())
-    }
-
-    fn forget_tip(&self, _branch: &str, _tip: &str) -> Result<(), GitError> {
-        Ok(())
-    }
-
-    fn forget_branch(&self, _branch: &str) {}
-
-    fn worktrees(&self) -> Result<Vec<Worktree>, GitError> {
-        Ok(self.worktrees.clone())
-    }
-
-    fn tracked_changes(&self) -> Result<bool, GitError> {
-        Ok(self.dirty)
-    }
-
-    fn ignored_repositories(&self) -> Result<Vec<PathBuf>, GitError> {
-        Ok(self.ignored_repositories.clone())
-    }
-
-    fn remove_checkout(&self, dir: &Path) -> Result<(), GitError> {
-        lock(&self.removed).push(dir.display().to_string());
-        Ok(())
-    }
-
-    fn visited_branches(&self) -> Result<Vec<String>, GitError> {
-        Ok(self.visited.clone())
-    }
-
-    fn note_ticket(&self, lead: &str, ticket: &str, _commit: &str) -> Result<(), GitError> {
-        lock(&self.noted).push((lead.to_owned(), ticket.to_owned()));
-        Ok(())
-    }
-
-    fn noted_tickets(&self, lead: &str) -> Result<Vec<String>, GitError> {
-        Ok(lock(&self.noted)
-            .iter()
-            .filter(|(of, _)| of == lead)
-            .map(|(_, ticket)| ticket.clone())
-            .collect())
-    }
-
-    fn forget_ticket(&self, lead: &str, ticket: &str) -> Result<(), GitError> {
-        lock(&self.noted).retain(|(of, noted)| !(of == lead && noted == ticket));
-        Ok(())
-    }
 }
 
 impl Repos for FakeRepo {
@@ -1356,12 +803,8 @@ impl Repo for FakeRepo {
         Ok(self.remotes.clone())
     }
 
-    fn worktree_branches(&self) -> Result<Vec<String>, GitError> {
-        Ok(self
-            .worktrees
-            .iter()
-            .filter_map(|worktree| worktree.branch.clone())
-            .collect())
+    fn holds(&self, rev: &str, commit: &str) -> Result<bool, GitError> {
+        Ok(rev == commit || self.held.iter().any(|(r, c)| r == rev && c == commit))
     }
 
     fn name(&self) -> Result<String, GitError> {
@@ -1415,10 +858,6 @@ impl Repo for FakeRepo {
 
     fn branch(&self) -> Result<String, GitError> {
         Ok(self.branch.clone())
-    }
-
-    fn branch_exists(&self, branch: &str) -> Result<bool, GitError> {
-        Ok(self.branches.iter().any(|known| known == branch))
     }
 
     fn toplevel(&self) -> Result<PathBuf, GitError> {

@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
 use factory_adapters::adb::{Adb, AdbCli, AdbTrack};
@@ -64,7 +64,6 @@ use super::wire::{
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
-use crate::admission::Admission;
 use crate::ledger::Ledger;
 use crate::needs::Needs;
 use crate::output::Failure;
@@ -149,9 +148,6 @@ pub struct Lab {
     ci: OnceLock<CiBooked>,
     /// The learned needs, from the peaks the ledger holds (#226).
     needs: Arc<Needs>,
-    /// Where the leads just admitted are owed, once the daemon names it ([`Lab::admit_with`]):
-    /// a stack grant or an emulator start counts them, under the lock that admits leads.
-    admission: OnceLock<Weak<Admission>>,
     /// The most memory each running stack's containers were seen to hold, in MB, by project
     /// and slot: what lands in its `stack-end` when the sweep sees it stop. None once a look
     /// could not read the stack whole: it is not measured this run.
@@ -287,7 +283,6 @@ impl Lab {
             wake,
             ci: OnceLock::new(),
             needs,
-            admission: OnceLock::new(),
             stack_peaks: Mutex::new(BTreeMap::new()),
             stacks_mb: Mutex::new(None),
             unstopped: Mutex::new(HashSet::new()),
@@ -297,8 +292,8 @@ impl Lab {
 
     /// Why the stack of a lease's slot may not start now, none when it may (#226): room, the
     /// slot's own stack left out of it, less its project's learned need must stay at or above
-    /// the host floor, and room must not be below zero. Asked under the lock that admits leads,
-    /// as a grant is: `devlab stack up` starts a stack no grant admitted.
+    /// the host floor, and room must not be below zero: `devlab stack up` starts a stack no grant
+    /// admitted.
     fn stack_room(&self, p: &StackRoomParams) -> Answer<Option<String>> {
         let cfg = context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
@@ -306,13 +301,7 @@ impl Lab {
         let mut seen = lock_ignoring_poison(&self.stacks).clone();
         // Its own stack is the claim, not a part of room.
         seen.insert((p.project.clone(), p.slot), true);
-        let admission = self.admission.get().and_then(Weak::upgrade);
-        let admitting = admission.as_deref().map(Admission::hold);
-        let (leads, leads_mb) = admitting.as_ref().map_or((0, 0), |held| held.owed());
-        let room = self
-            .write(|c, _| room::granted(c, memory, &cfg, &seen, &peaks))?
-            .with_leads(leads, leads_mb);
-        drop(admitting);
+        let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &peaks))?;
         let need = peaks.stack_need_mb(&p.project, cfg.stack_ram_mb);
         let fits = room.free_mb >= 0 && admits(room.free_mb, need, cfg.host_floor_mb);
         Ok((!fits).then(|| {
@@ -328,12 +317,6 @@ impl Lab {
     /// The learned needs the lab grants on.
     pub fn needs(&self) -> Arc<Needs> {
         Arc::clone(&self.needs)
-    }
-
-    /// Has the lab count the leads `admission` still owes, and take its lock around each grant
-    /// of a stack or an emulator, so a lead and a stack can't both pass on the same memory.
-    pub fn admit_with(&self, admission: &Arc<Admission>) {
-        let _ = self.admission.set(Arc::downgrade(admission));
     }
 
     /// Has the lab count CI's part of the host's memory as `booked` says (#176): the watched
@@ -1773,15 +1756,8 @@ fn try_grant(
     // Held from a device grant's last check until its transaction has committed: a stream that
     // ends meanwhile waits for the commit to mark its list stale.
     let mut gate = None;
-    // A claim on memory, a stack to start or an emulator to boot, is admitted on room under the
-    // lock that admits leads, taken before the lab's own as a lead's admission takes it, and
-    // held until the grant has committed: a lead and a stack can't pass on the same memory.
+    // A claim on memory, a stack to start or an emulator to boot, is admitted on room.
     let claims_memory = p.devices.is_some() || starts_stack(p);
-    let admission = claims_memory
-        .then(|| lab.admission.get().and_then(Weak::upgrade))
-        .flatten();
-    let admitting = admission.as_deref().map(Admission::hold);
-    let owed = admitting.as_ref().map_or((0, 0), |held| held.owed());
     let looked = lab.write(|c, now| {
         // A probe's age is told on the monotonic clock, a lease's in seconds.
         let probed_by = std::time::Instant::now();
@@ -1837,7 +1813,6 @@ fn try_grant(
         let stopping = lock_ignoring_poison(&lab.stopping).clone();
         let room = if claims_memory {
             room::granted(c, facts.memory, &facts.cfg, &facts.seen, &facts.peaks)?
-                .with_leads(owed.0, owed.1)
         } else {
             Room::default()
         };
@@ -2127,7 +2102,6 @@ fn try_grant(
         }))
     });
     drop(gate);
-    drop(admitting);
     match looked? {
         Err(Refused::Never(message)) => Err(ErrorBody {
             code: Exit::Busy.code(),

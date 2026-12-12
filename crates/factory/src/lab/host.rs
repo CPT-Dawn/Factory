@@ -137,7 +137,7 @@ fn ci_headroom(ci_slice: &str) -> Option<i64> {
     if ci_slice.is_empty() {
         return None;
     }
-    let manager = factory_adapters::scope::manager_cgroup();
+    let manager = factory_adapters::cgroup::manager_cgroup();
     [slice_path(ci_slice), ci_slice.to_owned()]
         .iter()
         .find_map(|path| {

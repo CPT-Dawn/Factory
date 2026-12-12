@@ -3,7 +3,7 @@
 Compared with 2026-11-09 → 2026-11-15. 
 n is the sample behind a number; under 10 it is marked *low n*: read it as an anecdote, not a trend. A dash means no data yet.
 
-Activity: 3 attended, 7 lead, 2 headless, 10 subagent, 3 codex, 6 agy sessions; 34 reviews; 12 leads started.
+Activity: 3 attended, 7 lead, 2 headless, 10 subagent, 3 codex, 6 agy sessions; 34 reviews.
 
 ## Quality
 
@@ -41,7 +41,7 @@ Activity: 3 attended, 7 lead, 2 headless, 10 subagent, 3 codex, 6 agy sessions; 
 | Review duration, minutes (median) | 9.7 | 14.6 | −4.9, better | 25 | Codex model/effort in codex/.codex/config.toml, diff size |
 | Codex tokens per review run (median) | 3308k *low n* | 3525k | −218k, better | 3 | codex/code-review skill size, model_reasoning_effort, diff size |
 | agy tokens per review run (median) | 2968k *low n* | 2792k | +175k, worse | 6 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
-| Chief-of-staff answers per lead | 0.2 | 0.4 | −0.2, better | 12 | to-spec/to-tickets, the night wiki |
+| Stand-in answers and judgements (afk) | 2 | 4 | −2, better | 12 | to-spec/to-tickets, the night wiki |
 
 ## Reliability
 
@@ -50,9 +50,6 @@ Activity: 3 attended, 7 lead, 2 headless, 10 subagent, 3 codex, 6 agy sessions; 
 | Reviews that failed to run | 6% | 3% | +3 pts, worse | 31 | review.sh, Codex, herdr |
 | Reviews the factory CLI refused (usage, review cap, missing escalation) | 9% | 9% | +0 pts, worse | 34 | the lead's call: flags, `factory log escalation` before an escalated round, a follow-up issue past the cap |
 | Codex commands that failed in reviews | 1% | 0% | +0 pts, worse | 618 | codex/.codex/AGENTS.md, the read-only sandbox, review skill steps |
-| Leads that failed to start | 0% | 0% | +0 pts | 12 | factory lead spawn (lead.sh as fallback), herdr, folder trust |
-| Leads that finished | 44% *low n* | 25% | +19 pts, better | 9 | implement-spec, chief-of-staff |
-| Leads parked or stuck | 44% *low n* | 50% | -6 pts, better | 9 | the brief's limits, permissions, spec gaps |
 | Compactions | 11 | 22 | −11, better | 12 | session length, context cost |
 | Lab waits that gave up | 47% | 31% | +15 pts, worse | 15 | factory lab (E60), devlab.json caps |
 | Phone wait, median seconds (granted waits that asked for a phone) | 637.0 *low n* | 232.5 | +404.5, worse | 1 | factory lab (E60), devlab.json caps |

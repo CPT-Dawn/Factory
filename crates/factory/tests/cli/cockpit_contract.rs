@@ -93,7 +93,7 @@ fn the_cockpit_feed_passes_the_pinned_v3_schema() {
 #[test]
 fn the_running_daemons_feed_passes_the_pinned_v3_schema() {
     let sandbox = Sandbox::new();
-    assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
+    assert_eq!(sandbox.factory(&["status"]).code, 0);
 
     assert_feed_keeps_the_contract(&sandbox);
 }

@@ -4,22 +4,6 @@
 use factory_core::cockpit::{self, Docket, DocketRepo, Feed, Row, Snapshot, Tone, age};
 use factory_core::docket::Reading;
 use factory_core::fleet::{Ci, Job, Main, PullState, RepoCi, Runner, RunnerState};
-use factory_core::status::{Lead, Leads};
-
-fn lead(name: &str, state: &str) -> Lead {
-    Lead {
-        name: name.to_owned(),
-        state: state.to_owned(),
-        status: state.to_owned(),
-        pane: "w1:p1".to_owned(),
-        report: None,
-        session: None,
-        tokens: None,
-        asked: false,
-        compacting: false,
-        subagents: Vec::new(),
-    }
-}
 
 fn snapshot() -> Snapshot {
     Snapshot {
@@ -28,11 +12,6 @@ fn snapshot() -> Snapshot {
         codex: Default::default(),
         agy: Default::default(),
         agy_hold_at: factory_core::quota::AGY_HOLD_AT_PERCENT,
-        leads: Leads {
-            error: None,
-            monitor: false,
-            leads: Vec::new(),
-        },
         ci: Default::default(),
         vps_runners: Vec::new(),
         lab: Default::default(),
@@ -82,24 +61,18 @@ fn an_age_is_its_largest_unit_and_the_next() {
 }
 
 #[test]
-fn leads_count_waiting_ones_as_running_finished_ones_as_idle_and_dead_ones_not_at_all() {
-    let mut snapshot = snapshot();
-    snapshot.leads.leads = vec![
-        lead("lead-a", "working"),
-        lead("lead-b", "waiting"),
-        lead("lead-c", "asking"),
-        lead("lead-d", "blocked"),
-        lead("lead-e", "finished"),
-        lead("lead-f", "dead"),
-    ];
-
-    let feed = cockpit::feed(&snapshot);
+fn the_leads_section_is_its_zero_form_with_a_fine_chip() {
+    // The lead layer retired (ADR 0008); feed v3 keeps the section until CockPit v4 drops it.
+    let feed = cockpit::feed(&snapshot());
 
     assert_eq!(
         texts(&feed, "leads"),
-        pairs(&[("running", "2"), ("waiting on owner", "2"), ("idle", "1")])
+        pairs(&[("running", "0"), ("waiting on owner", "0"), ("idle", "0")])
     );
-    assert!(!format!("{feed:?}").contains("lead-"), "{feed:?}");
+    assert_eq!(
+        chip(&feed, "leads"),
+        Some(("0 running".to_owned(), Tone::Ok))
+    );
 }
 
 #[test]

@@ -34,7 +34,6 @@ pub struct Snapshot {
     /// The config's mark for holding agy's quota, in percent of either window.
     #[serde(default = "agy_hold_default")]
     pub agy_hold_at: f64,
-    pub leads: status::Leads,
     /// The watched repos' CI.
     #[serde(default)]
     pub ci: Ci,
@@ -259,7 +258,7 @@ pub fn feed(snapshot: &Snapshot) -> Feed {
         snapshot.now,
         [
             systems(snapshot),
-            leads(snapshot),
+            leads(),
             queue(snapshot),
             harnesses(snapshot),
             lab_part(&snapshot.lab),
@@ -295,7 +294,7 @@ pub fn daemon_down(now: i64) -> Feed {
     )
 }
 
-/// `systems all up · leads 2 running · queue empty · harnesses 41% · lab 1/4 · ci all green`:
+/// `systems all up · leads 0 running · queue empty · harnesses 41% · lab 1/4 · ci all green`:
 /// each chip of the glance, by its section's id.
 pub fn line(feed: &Feed) -> String {
     feed.glance
@@ -459,14 +458,6 @@ fn systems(snapshot: &Snapshot) -> Part {
     };
     let states = [
         ("daemon", Some(State::Up)),
-        (
-            "herdr",
-            Some(if snapshot.leads.error.is_some() {
-                State::Down
-            } else {
-                State::Up
-            }),
-        ),
         ("docker", known(snapshot.lab.docker)),
         ("adb", known(snapshot.lab.adb)),
         (
@@ -530,46 +521,12 @@ fn systems(snapshot: &Snapshot) -> Part {
     }
 }
 
-/// How many leads run, wait on the owner and sit idle. A lead waiting on CI, a review or
-/// another lead runs; one asking or blocked waits on the owner; a finished one is idle until
-/// its pane closes, when the daemon drops it; a dead one is no lead.
-fn leads(snapshot: &Snapshot) -> Part {
-    if snapshot.leads.error.is_some() {
-        return Part {
-            error: Some("herdr down"),
-            ..Part::default()
-        };
-    }
-    let count = |states: &[&str]| {
-        snapshot
-            .leads
-            .leads
-            .iter()
-            .filter(|lead| states.contains(&lead.state.as_str()))
-            .count()
-    };
-    let running = count(&["working", "waiting"]);
-    let owner = count(&["asking", "blocked"]);
-    let idle = count(&["finished"]);
-    let tone = |n: usize, some: Tone| if n > 0 { some } else { Tone::Muted };
+// CockPit v4 removes this section; until then v3 keeps it in its zero form (ADR 0008).
+fn leads() -> Part {
+    let zero = |label: &str| text(label, "0", Tone::Muted);
     Part {
-        chip: Some((
-            format!("{running} running"),
-            if owner > 0 {
-                Tone::Warn
-            } else {
-                tone(running, Tone::Busy)
-            },
-        )),
-        rows: vec![
-            text("running", &running.to_string(), tone(running, Tone::Busy)),
-            text(
-                "waiting on owner",
-                &owner.to_string(),
-                tone(owner, Tone::Warn),
-            ),
-            text("idle", &idle.to_string(), Tone::Muted),
-        ],
+        chip: Some(("0 running".to_owned(), Tone::Ok)),
+        rows: vec![zero("running"), zero("waiting on owner"), zero("idle")],
         ..Part::default()
     }
 }

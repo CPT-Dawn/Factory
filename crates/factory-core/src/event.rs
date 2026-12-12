@@ -152,9 +152,9 @@ pub const NUMERIC_FIELDS: [&str; 38] = [
     "advisory",
     "question",
     "dropped",
-    // A lead-end's measure of its scope (#224).
+    // A measured claim's peak: a stack-end's, a ci-job-end's, or an earlier lead-end's (#224).
     "peak_mb",
-    // The room a lead-start forced over it overrode (#298).
+    // The room an earlier lead-start forced over it overrode (#298).
     "room_mb",
     "need_mb",
     "floor_mb",

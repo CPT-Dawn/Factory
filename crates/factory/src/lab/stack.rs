@@ -179,7 +179,7 @@ pub struct StackMemory {
 /// daemon put it: the system one, or a rootless one under the user manager. Where that can't
 /// be read, the system daemon's places are looked in.
 pub fn memory(project_id: &str) -> Option<StackMemory> {
-    let root = factory_adapters::scope::cgroup_root();
+    let root = factory_adapters::cgroup::cgroup_root();
     let ids = Docker.running_ids(project_id);
     if ids.is_empty() {
         return None;
@@ -204,7 +204,7 @@ pub fn memory(project_id: &str) -> Option<StackMemory> {
     let read = |dirs: &[PathBuf], file: &str| {
         dirs.iter()
             .find_map(|dir| fs::read_to_string(dir.join(file)).ok())
-            .and_then(|text| factory_core::lead::peak_mb(&text))
+            .and_then(|text| factory_core::lab::memory::peak_mb(&text))
     };
     let sum = |file: &str| {
         dirs.iter()

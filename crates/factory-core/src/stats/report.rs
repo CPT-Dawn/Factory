@@ -1,7 +1,8 @@
 //! factory-stats' reports, moved into the factory: measures over a window of the metrics store,
 //! compared with the window before, rendered as the scorecard the bun tool's `report.ts` wrote,
-//! byte for byte, then the lead peaks and learned needs it never had. Every metric names its
-//! lever: the harness file or habit that moves it.
+//! byte for byte, less the measures of the lead layer, which retired (ADR 0008): the
+//! chief-of-staff answers per lead, the leads that failed to start, finished or parked, and the
+//! leads started. Every metric names its lever: the harness file or habit that moves it.
 //!
 //! The rows come in as arguments, in the order SQLite gave them to the bun tool (a table's own
 //! order; events by time, then by row), so ties fall the way they fell there.
@@ -357,13 +358,10 @@ fn defs() -> Vec<Def> {
         one("reviewMin", E, "Review duration, minutes (median)", One, Down, "Codex model/effort in codex/.codex/config.toml, diff size"),
         one("codexTokens", E, "Codex tokens per review run (median)", K, Down, "codex/code-review skill size, model_reasoning_effort, diff size"),
         one("agyTokens", E, "agy tokens per review run (median)", K, Down, "codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size"),
-        one("standins", E, "Chief-of-staff answers per lead", One, Down, "to-spec/to-tickets, the night wiki"),
+        one("standins", E, "Stand-in answers and judgements (afk)", N, Down, "to-spec/to-tickets, the night wiki"),
         one("reviewErr", R, "Reviews that failed to run", P, Down, "review.sh, Codex, herdr"),
         one("reviewRefused", R, "Reviews the factory CLI refused (usage, review cap, missing escalation)", P, Down, "the lead's call: flags, `factory log escalation` before an escalated round, a follow-up issue past the cap"),
         one("codexFail", R, "Codex commands that failed in reviews", P, Down, "codex/.codex/AGENTS.md, the read-only sandbox, review skill steps"),
-        one("leadStartFail", R, "Leads that failed to start", P, Down, "factory lead spawn (lead.sh as fallback), herdr, folder trust"),
-        one("leadDone", R, "Leads that finished", P, Up, "implement-spec, chief-of-staff"),
-        one("parked", R, "Leads parked or stuck", P, Down, "the brief's limits, permissions, spec gaps"),
         one("compactions", R, "Compactions", N, Down, "session length, context cost"),
         one("labGaveUp", R, "Lab waits that gave up", P, Down, "factory lab (E60), devlab.json caps"),
         one("labPhoneWait", R, "Phone wait, median seconds (granted waits that asked for a phone)", One, Down, "factory lab (E60), devlab.json caps"),
@@ -820,13 +818,9 @@ impl Report<'_> {
         )
     }
 
-    /// How many sessions, reviews and lead starts the window holds.
-    pub fn activity(&self, w: &Window) -> (usize, usize, usize) {
-        (
-            self.sessions_in(w).len(),
-            self.events("review", w).len(),
-            self.events("lead-start", w).len(),
-        )
+    /// How many sessions and reviews the window holds.
+    pub fn activity(&self, w: &Window) -> (usize, usize) {
+        (self.sessions_in(w).len(), self.events("review", w).len())
     }
 
     /// The lines a scorecard's notification shows: round-1 clean reviews, failed tool calls and
@@ -1035,8 +1029,6 @@ impl Report<'_> {
         let r1: Vec<&&Event> = ok.iter().filter(|r| round_of(r) <= 1.0).collect();
         let r2: Vec<&&Event> = ok.iter().filter(|r| round_of(r) >= 2.0).collect();
         let with_counts: Vec<&&Event> = ok.iter().filter(|r| counted(r)).collect();
-        let starts = self.events("lead-start", w);
-        let ends = self.events("lead-end", w);
         let standins = self.events("standin", w);
 
         let mut m: Vec<(String, M)> = vec![
@@ -1139,13 +1131,6 @@ impl Report<'_> {
                 ratio(len(xfails), sum(x.iter().map(|s| s.tool_calls))),
             ),
             (
-                "standins".into(),
-                ratio(
-                    len(standins.len()),
-                    len(starts.iter().filter(|s| is_str(s, "outcome", "ok")).count()),
-                ),
-            ),
-            (
                 "reviewErr".into(),
                 ratio(
                     len(ran.iter().filter(|r| is_str(r, "outcome", "error")).count()),
@@ -1160,34 +1145,8 @@ impl Report<'_> {
                 ),
             ),
             (
-                "leadStartFail".into(),
-                ratio(
-                    len(starts
-                        .iter()
-                        .filter(|s| is_str(s, "outcome", "error"))
-                        .count()),
-                    len(starts.len()),
-                ),
-            ),
-            (
-                "leadDone".into(),
-                ratio(
-                    len(ends
-                        .iter()
-                        .filter(|e| is_str(e, "outcome", "finished"))
-                        .count()),
-                    len(ends.len()),
-                ),
-            ),
-            (
-                "parked".into(),
-                ratio(
-                    len(ends
-                        .iter()
-                        .filter(|e| is_str(e, "outcome", "parked") || is_str(e, "outcome", "stuck"))
-                        .count()),
-                    len(ends.len()),
-                ),
+                "standins".into(),
+                count(len(standins.len()), len(top.len())),
             ),
             (
                 "compactions".into(),
@@ -1856,94 +1815,8 @@ impl ReviewerRow {
     }
 }
 
-/// One repo's lead peaks in a window and its learned need at the window's start and end.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Need {
-    pub repo: String,
-    pub leads: usize,
-    pub peak_median_mb: Option<f64>,
-    pub peak_max_mb: Option<f64>,
-    pub need_at_start_mb: i64,
-    pub need_mb: i64,
-}
-
-impl Need {
-    pub fn json(&self) -> Value {
-        json!({
-            "repo": self.repo, "leads": self.leads, "peak_median_mb": self.peak_median_mb.map(num),
-            "peak_max_mb": self.peak_max_mb.map(num), "need_at_start_mb": self.need_at_start_mb, "need_mb": self.need_mb,
-        })
-    }
-}
-
-/// What a lead needs, in MB, while its repo has no measured lead (ADR 0006).
-pub const LEAD_NEED_MB: i64 = 4096;
-/// How many of the latest measured peaks a learned need is read from.
-pub const NEED_WINDOW: usize = 20;
-
-/// A learned need, in MB: the 90th percentile (nearest rank) of the last [`NEED_WINDOW`] of
-/// `peaks`, oldest first, or `default_mb` when there are none.
-pub fn learned_need_mb(peaks: &[f64], default_mb: i64) -> i64 {
-    let mut recent = peaks[peaks.len().saturating_sub(NEED_WINDOW)..].to_vec();
-    recent.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
-    let rank = (recent.len() * 9).div_ceil(10);
-    rank.checked_sub(1)
-        .and_then(|at| recent.get(at))
-        .map_or(default_mb, |p| *p as i64)
-}
-
 impl Report<'_> {
-    /// Each repo's lead peaks in the window, from the `peak_mb` of its lead-ends, and its
-    /// learned need from the peaks before the window's start and before its end.
-    pub fn needs(&self, w: &Window) -> Vec<Need> {
-        let mut peaks: Vec<(&Event, String, f64)> = self
-            .store
-            .events
-            .iter()
-            .filter(|e| e.kind == "lead-end" && e.ts < w.to)
-            .filter_map(|e| {
-                let peak = field(e, "peak_mb").and_then(Value::as_f64)?;
-                Some((e, e.repo.clone().unwrap_or_else(|| "?".into()), peak))
-            })
-            .filter(|(_, repo, _)| w.repo.as_deref().is_none_or(|want| want == repo))
-            .collect();
-        peaks.sort_by_key(|(e, _, _)| e.ts);
-        let mut repos: Vec<String> = Vec::new();
-        for (_, repo, _) in &peaks {
-            if !repos.contains(repo) {
-                repos.push(repo.clone());
-            }
-        }
-        repos.sort_by(|a, b| locale_compare(a, b));
-        repos
-            .into_iter()
-            .map(|repo| {
-                let mine: Vec<&(&Event, String, f64)> =
-                    peaks.iter().filter(|(_, r, _)| *r == repo).collect();
-                let before: Vec<f64> = mine
-                    .iter()
-                    .filter(|(e, _, _)| e.ts < w.from)
-                    .map(|p| p.2)
-                    .collect();
-                let all: Vec<f64> = mine.iter().map(|p| p.2).collect();
-                let within: Vec<f64> = mine
-                    .iter()
-                    .filter(|(e, _, _)| e.ts >= w.from)
-                    .map(|p| p.2)
-                    .collect();
-                Need {
-                    leads: within.len(),
-                    peak_median_mb: median(&within).v,
-                    peak_max_mb: within.iter().copied().reduce(f64::max),
-                    need_at_start_mb: learned_need_mb(&before, LEAD_NEED_MB),
-                    need_mb: learned_need_mb(&all, LEAD_NEED_MB),
-                    repo,
-                }
-            })
-            .collect()
-    }
-
-    /// The JSON the bun tool's `report --json` printed, and the needs.
+    /// The JSON the bun tool's `report --json` printed.
     pub fn json(&self, w: &Window) -> Value {
         let (models, escalations) = self.by_model(w);
         let (rows, tiers) = self.by_reviewer(w);
@@ -1953,7 +1826,6 @@ impl Report<'_> {
             "before": measure_json(&self.measure(&w.previous())),
             "models": {"rows": models.iter().map(ModelRow::json).collect::<Vec<_>>(), "escalations": escalations.iter().map(Escalation::json).collect::<Vec<_>>()},
             "reviewers": {"rows": rows.iter().map(ReviewerRow::json).collect::<Vec<_>>(), "tiers": tiers.iter().map(ReviewerRow::json).collect::<Vec<_>>()},
-            "needs": self.needs(w).iter().map(Need::json).collect::<Vec<_>>(),
         })
     }
 }
@@ -2000,9 +1872,8 @@ impl Report<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         out.push(format!(
-            "Activity: {kinds} sessions; {} reviews; {} leads started.",
-            self.events("review", w).len(),
-            self.events("lead-start", w).len()
+            "Activity: {kinds} sessions; {} reviews.",
+            self.events("review", w).len()
         ));
         out.push(String::new());
         for (area, name) in [
@@ -2045,7 +1916,6 @@ impl Report<'_> {
         out.extend(self.by_harness(w));
         let mut text = out.join("\n");
         text.push('\n');
-        text.push_str(&self.needs_section(w));
         text
     }
 
@@ -2383,40 +2253,6 @@ impl Report<'_> {
         out.extend(rows.into_iter().map(|(_, l)| l));
         out.push(String::new());
         out
-    }
-
-    fn needs_section(&self, w: &Window) -> String {
-        let needs = self.needs(w);
-        if needs.is_empty() {
-            return String::new();
-        }
-        let mb =
-            |v: Option<f64>| v.map_or_else(|| "–".to_owned(), |v| format!("{} MB", rounded(v)));
-        let mut out = vec![
-            "## Learned needs and peaks".to_owned(),
-            String::new(),
-            format!(
-                "Each lead's peak memory is logged with its lead-end (`peak_mb`). A repo's learned need is the 90th-percentile peak of its last {NEED_WINDOW} measured leads (ADR 0006), {LEAD_NEED_MB} MB while it has none: at the window's start and at its end."
-            ),
-            String::new(),
-            "| repo | leads measured | peak (median) | peak (max) | need at start | need at end |"
-                .to_owned(),
-            "|---|---|---|---|---|---|".to_owned(),
-        ];
-        out.extend(needs.iter().map(|n| {
-            format!(
-                "| {} | {} | {} | {} | {} MB | {} MB |",
-                n.repo,
-                n.leads,
-                mb(n.peak_median_mb),
-                mb(n.peak_max_mb),
-                n.need_at_start_mb,
-                n.need_mb
-            )
-        }));
-        out.push(String::new());
-        out.push(String::new());
-        out.join("\n")
     }
 }
 

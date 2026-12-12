@@ -41,12 +41,12 @@ What the watched CI's jobs queued or running book: each self-hosted job its clas
 _Avoid_: CI reserve, CI floor
 
 **Room**:
-What memory one more claim may still use: `MemAvailable` less every promise not yet in use, namely CI jobs' bookings, stacks granted but not yet up, and leads just spawned. Below 0 when more is promised than there is. A lead, a stack or an emulator is let in only while room less its need stays above the host floor.
-_Avoid_: room for a lead, free memory, n
+What memory one more claim may still use: `MemAvailable` less every promise not yet in use, namely CI jobs' bookings and stacks granted but not yet up. Below 0 when more is promised than there is. A stack or an emulator is let in only while room less its need stays above the host floor.
+_Avoid_: free memory, n
 
 **Learned need**:
-What one more lead, stack or CI job is expected to use, learned from the peaks of recent ones of its kind in the same repo, so a claim books what such work really uses rather than a fixed guess.
-_Avoid_: lead RAM, stackRamMB, cap
+What one more stack or CI job is expected to use, learned from the peaks of recent ones of its kind in the same repo, so a claim books what such work really uses rather than a fixed guess.
+_Avoid_: stackRamMB, cap
 
 **Host floor**:
 The memory room never lends out, so the desktop and the daemon stay responsive however full the factory runs.
@@ -59,9 +59,9 @@ The one document the factory gives the CockPit, the owner's at-a-glance display:
 _Avoid_: bar feed, status feed
 
 **Docket**:
-The owner's open issues and PRs across all their GitHub repos except archived ones and forks, in counts only: Yours (to triage, to build, to review), Agents' (waiting, in progress), Parked, and what opened and closed today. A lead holds its spec issue, its tickets and the PRs from its branches: a held ready-for-agent issue is in progress, and a held PR is no one's to review yet. The factory reads it from GitHub every 5 minutes.
+The owner's open issues and PRs across all their GitHub repos except archived ones and forks, in counts only: Yours (to triage, to build, to review), Agents' (waiting, in progress), Parked, and what opened and closed today. Agents' in progress reads 0 since the lead layer retired (ADR 0008), and every open PR that is not a draft is Yours to review. The factory reads it from GitHub every 5 minutes.
 _Avoid_: backlog, inbox
 
 **Agent surface**:
-What the factory tells agents and its own tuning: every lead, wait, holder, slot and measured need, in full detail.
+What the factory tells agents and its own tuning: every wait, holder, slot and measured need, in full detail.
 _Avoid_: status feed, cockpit feed

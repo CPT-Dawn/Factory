@@ -99,8 +99,7 @@ pub(super) fn granted(
 
 /// Whether the project config of `worktree` names a local stack (`supabase` in its
 /// `devlab.json`). One that can't be read counts as naming one: its lease or request named the
-/// project, and a stack set aside that never starts costs a lead less than one started on a full
-/// host.
+/// project, and a stack set aside that never starts costs less than one started on a full host.
 fn worktree_has_stack(worktree: &str) -> bool {
     match context::project_config(worktree) {
         Ok(Some(project)) => project.supabase.is_some(),

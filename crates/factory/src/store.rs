@@ -1,8 +1,7 @@
 //! The daemon's SQLite database, `<state>/factory.db`, in WAL mode: what a daemon restart must
-//! not lose: each review backend's quota, the Claude and Codex plans' quotas, the leads spawned whose end is not yet in the
-//! ledger, whether the context steward runs and what it has done to each session, each wait
-//! that outlives its CLI (`--notify`), each blocking `factory wait` the daemon holds, each
-//! review slot granted and not yet given back, each review waiting for one, and the
+//! not lose: each review backend's quota, the Claude and Codex plans' quotas, each blocking
+//! `factory wait` the daemon holds, each review slot granted and not yet given back, each review
+//! waiting for one, and the
 //! watched repos' CI as GitHub last answered it, with every job's queued, started and finished
 //! times.
 
@@ -15,7 +14,6 @@ use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
 use factory_core::fleet::{Job, Main, Pull, PullState, RepoCi, Runner, RunnerState};
 use factory_core::history::{self, HistoryRow};
-use factory_core::lead;
 use factory_core::quota::Quota;
 use factory_core::status::QueuedReview;
 use factory_core::timestamp::Timestamp;
@@ -25,7 +23,6 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::lab::wire::Process;
 use crate::output::Failure;
-use crate::protocol::{NotifyOn, SessionParam};
 
 /// A review waiting for a slot, at place `id`, and its process, which may ask again for the
 /// place under the next daemon.
@@ -48,7 +45,19 @@ pub struct ReviewSlot {
 }
 
 /// The schema version this daemon writes, kept in `PRAGMA user_version`.
-const VERSION: i64 = 7;
+const VERSION: i64 = 8;
+
+/// The tables schema 8 drops: what the lead layer and its context steward kept, and the waits
+/// `--notify` kept, all retired (ADR 0008).
+const RETIRED_TABLES: [&str; 7] = [
+    "lead",
+    "lead_pending",
+    "lead_promise",
+    "scope_stamp",
+    "monitor",
+    "context",
+    "notify_wait",
+];
 
 /// What schema 7 adds to the quota table an older schema made: how a cooldown was recorded
 /// (#284).
@@ -83,8 +92,8 @@ impl Store {
             ))
         };
         let mut db = Connection::open(path).map_err(cannot)?;
-        // It holds the inbox tokens of the sessions that wait with --notify; SQLite gives its WAL
-        // files the database's mode.
+        // Private to its owner, as the rest of the state is; SQLite gives its WAL files the
+        // database's mode.
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
             Failure::precondition(format!(
                 "cannot make the database {} private: {e}; check its owner",
@@ -115,47 +124,6 @@ impl Store {
                  until_ms INTEGER,
                  shown INTEGER,
                  cooled_ms INTEGER
-             );
-             CREATE TABLE IF NOT EXISTS lead (
-                 name TEXT PRIMARY KEY,
-                 repo TEXT NOT NULL,
-                 report TEXT NOT NULL,
-                 ended INTEGER NOT NULL DEFAULT 0,
-                 checkout TEXT,
-                 closing TEXT
-             );
-             CREATE TABLE IF NOT EXISTS lead_pending (
-                 name TEXT NOT NULL,
-                 repo TEXT NOT NULL,
-                 run INTEGER NOT NULL,
-                 checkout TEXT NOT NULL,
-                 PRIMARY KEY (name, repo, run)
-             );
-             CREATE TABLE IF NOT EXISTS monitor (
-                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                 running INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS context (
-                 log TEXT PRIMARY KEY,
-                 lead TEXT NOT NULL,
-                 agent TEXT,
-                 tokens INTEGER,
-                 asked INTEGER NOT NULL DEFAULT 0,
-                 told INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE TABLE IF NOT EXISTS notify_wait (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 kind TEXT NOT NULL CHECK (kind IN ('ci', 'lead')),
-                 target TEXT NOT NULL,
-                 cwd TEXT,
-                 poll_secs INTEGER,
-                 waiter TEXT,
-                 socket TEXT NOT NULL,
-                 token TEXT NOT NULL,
-                 pid INTEGER,
-                 start TEXT,
-                 deadline_ms INTEGER NOT NULL,
-                 limit_secs INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS claude_quota (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -252,18 +220,9 @@ impl Store {
                  start TEXT,
                  told INTEGER NOT NULL DEFAULT 0
              );
-             CREATE TABLE IF NOT EXISTS scope_stamp (
-                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                 last INTEGER NOT NULL
-             );
              CREATE TABLE IF NOT EXISTS prune_pass (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  began_ms INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS lead_promise (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 need_mb INTEGER NOT NULL,
-                 started_ms INTEGER
              );
              CREATE TABLE IF NOT EXISTS wait (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -272,221 +231,25 @@ impl Store {
                  waiter TEXT,
                  deadline_ms INTEGER NOT NULL,
                  limit_secs INTEGER NOT NULL,
-                 since_ms INTEGER,
-                 lead_pane TEXT,
-                 lead_report TEXT
+                 since_ms INTEGER
              );
              ",
             )
             .map_err(cannot)?;
         add_late_columns(&migration).map_err(cannot)?;
-        move_pending_runs(&migration).map_err(cannot)?;
         drop_other_vendors_agy_history(&migration).map_err(cannot)?;
         if version < VERSION {
             add_columns(&migration, "claude_quota", &WEEKLY_COLUMNS).map_err(cannot)?;
             // A cooldown kept before schema 7 says nothing of how it was recorded: a reading
             // with room lifts it, as it did then.
             add_columns(&migration, "quota", &COOLED_COLUMNS).map_err(cannot)?;
+            drop_lead_layer(&migration).map_err(cannot)?;
             migration
                 .pragma_update(None, "user_version", VERSION)
                 .map_err(cannot)?;
         }
         migration.commit().map_err(cannot)?;
         Ok(Store { db })
-    }
-
-    /// Records that the lead `name` was spawned in `repo` and will leave its final report at
-    /// `report`; its end is not in the ledger yet. `checkout` is the JSON of what the spawn made,
-    /// which closing the lead once it finishes needs.
-    pub fn lead_started(
-        &self,
-        name: &str,
-        repo: &str,
-        report: &str,
-        checkout: Option<&str>,
-        scope: Option<&str>,
-    ) -> rusqlite::Result<()> {
-        self.db.execute(
-            "INSERT INTO lead (name, repo, report, ended, checkout, scope)
-             VALUES (?1, ?2, ?3, 0, ?4, ?5)
-             ON CONFLICT (name) DO UPDATE
-             SET repo = ?2, report = ?3, ended = 0, checkout = ?4, closing = NULL, scope = ?5,
-                 peak_mb = NULL",
-            params![name, repo, report, checkout, scope],
-        )?;
-        Ok(())
-    }
-
-    /// The stamp of the next lead scope with the clock at `now_ms` (see [`lead::next_stamp`]), kept
-    /// as the last one handed out before it is: no daemon hands it out again, whatever the clock
-    /// does after. The last is the kept one, or a later one a lead's row names, as a build that
-    /// kept none left them. An error once no stamp is left that the database can keep.
-    pub fn next_scope_stamp(&self, now_ms: u64) -> rusqlite::Result<u64> {
-        self.atomically(|store| {
-            let kept: Option<i64> = store
-                .db
-                .query_row("SELECT last FROM scope_stamp WHERE id = 1", [], |row| {
-                    row.get(0)
-                })
-                .optional()?;
-            let mut last = kept.and_then(|last| u64::try_from(last).ok()).unwrap_or(0);
-            let mut scopes = store
-                .db
-                .prepare("SELECT scope FROM lead WHERE scope IS NOT NULL")?;
-            for scope in scopes.query_map([], |row| row.get::<_, String>(0))? {
-                last = last.max(lead::scope_stamp(&scope?).unwrap_or(0));
-            }
-            let spent = || {
-                rusqlite::Error::ToSqlConversionFailure(
-                    "the lead scopes' stamps are spent: no later one fits the database".into(),
-                )
-            };
-            let next = lead::next_stamp(last, now_ms).ok_or_else(spent)?;
-            let kept = i64::try_from(next).map_err(|_| spent())?;
-            store.db.execute(
-                "INSERT INTO scope_stamp (id, last) VALUES (1, ?1)
-                 ON CONFLICT (id) DO UPDATE SET last = ?1",
-                params![kept],
-            )?;
-            Ok(next)
-        })
-    }
-
-    /// Keeps `peak_mb` as the peak of the lead `name` of `repo` running in the scope `scope`,
-    /// unless it has a higher one already; a respawn of the name, in another scope, keeps its own.
-    pub fn lead_peak(
-        &self,
-        name: &str,
-        repo: &str,
-        scope: &str,
-        peak_mb: u64,
-    ) -> rusqlite::Result<()> {
-        let peak = i64::try_from(peak_mb).unwrap_or(i64::MAX);
-        self.db.execute(
-            "UPDATE lead SET peak_mb = MAX(COALESCE(peak_mb, 0), ?4)
-             WHERE name = ?1 AND repo = ?2 AND scope = ?3",
-            params![name, repo, scope, peak],
-        )?;
-        Ok(())
-    }
-
-    /// Records that the end of the lead `name` of `repo` is in the ledger; a lead of that name
-    /// spawned since in another repo keeps its record.
-    pub fn lead_ended(&self, name: &str, repo: &str) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE lead SET ended = 1 WHERE name = ?1 AND repo = ?2",
-            params![name, repo],
-        )?;
-        Ok(())
-    }
-
-    /// As [`Store::lead_ended`], and keeps that the end of the `run`th run said `pending=branch`,
-    /// with the checkout it is to be settled by: kept apart from the lead's row, which a respawn
-    /// of its name takes over, until [`Store::lead_settled`] says it is settled.
-    pub fn lead_ended_pending(&self, name: &str, repo: &str, run: usize) -> rusqlite::Result<()> {
-        self.atomically(|store| {
-            store.lead_ended(name, repo)?;
-            store.db.execute(
-                "INSERT OR IGNORE INTO lead_pending (name, repo, run, checkout)
-                 SELECT name, repo, ?3, checkout FROM lead
-                 WHERE name = ?1 AND repo = ?2 AND checkout IS NOT NULL",
-                params![name, repo, i64::try_from(run).unwrap_or(i64::MAX)],
-            )?;
-            Ok(())
-        })
-    }
-
-    /// Records that the branch the `run`th run of the lead `name` of `repo` left pending is
-    /// settled in the ledger.
-    pub fn lead_settled(&self, name: &str, repo: &str, run: usize) -> rusqlite::Result<()> {
-        self.db.execute(
-            "DELETE FROM lead_pending WHERE name = ?1 AND repo = ?2 AND run = ?3",
-            params![name, repo, i64::try_from(run).unwrap_or(i64::MAX)],
-        )?;
-        Ok(())
-    }
-
-    /// The runs of ended leads whose branch the end left pending, with the JSON of what their
-    /// spawn made: a respawn of the name since leaves them be.
-    pub fn leads_pending(&self) -> rusqlite::Result<Vec<PendingRow>> {
-        let mut rows = self
-            .db
-            .prepare("SELECT name, repo, checkout, run FROM lead_pending ORDER BY name, run")?;
-        rows.query_map([], |row| {
-            Ok(PendingRow {
-                name: row.get(0)?,
-                repo: row.get(1)?,
-                checkout: row.get(2)?,
-                run: usize::try_from(row.get::<_, i64>(3)?).unwrap_or(usize::MAX),
-            })
-        })?
-        .collect()
-    }
-
-    /// Keeps the parts of the lead `name` of `repo` the daemon is about to have removed, as a
-    /// `lead-end` lists parts.
-    pub fn lead_closing(&self, name: &str, repo: &str, closing: &str) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE lead SET closing = ?3 WHERE name = ?1 AND repo = ?2",
-            params![name, repo, closing],
-        )?;
-        Ok(())
-    }
-
-    /// The leads spawned whose end is not in the ledger yet.
-    pub fn leads_running(&self) -> rusqlite::Result<Vec<LeadRow>> {
-        let mut rows = self.db.prepare(
-            "SELECT name, repo, report, checkout, closing, scope, peak_mb FROM lead
-             WHERE ended = 0 ORDER BY name",
-        )?;
-        rows.query_map([], |row| {
-            Ok(LeadRow {
-                name: row.get(0)?,
-                repo: row.get(1)?,
-                report: row.get(2)?,
-                checkout: row.get(3)?,
-                closing: row.get(4)?,
-                scope: row.get(5)?,
-                peak_mb: row
-                    .get::<_, Option<i64>>(6)?
-                    .and_then(|peak| u64::try_from(peak).ok()),
-            })
-        })?
-        .collect()
-    }
-
-    /// Keeps that a lead was admitted needing `need_mb`, not started yet; its row's id.
-    pub fn promise_lead(&self, need_mb: i64) -> rusqlite::Result<i64> {
-        self.db.execute(
-            "INSERT INTO lead_promise (need_mb, started_ms) VALUES (?1, NULL)",
-            params![need_mb],
-        )?;
-        Ok(self.db.last_insert_rowid())
-    }
-
-    /// Keeps that the lead promised in row `id` started at `started_ms`.
-    pub fn promised_lead_started(&self, id: i64, started_ms: i64) -> rusqlite::Result<()> {
-        self.db.execute(
-            "UPDATE lead_promise SET started_ms = ?2 WHERE id = ?1",
-            params![id, started_ms],
-        )?;
-        Ok(())
-    }
-
-    /// Forgets the lead promised in row `id`.
-    pub fn unpromise_lead(&self, id: i64) -> rusqlite::Result<()> {
-        self.db
-            .execute("DELETE FROM lead_promise WHERE id = ?1", params![id])?;
-        Ok(())
-    }
-
-    /// The leads promised: each row's id, need in MB and start, none for one not started.
-    pub fn lead_promises(&self) -> rusqlite::Result<Vec<(i64, i64, Option<i64>)>> {
-        let mut rows = self
-            .db
-            .prepare("SELECT id, need_mb, started_ms FROM lead_promise ORDER BY id")?;
-        rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-            .collect()
     }
 
     /// The review slots granted and not given back, oldest first.
@@ -1105,20 +868,6 @@ fn add_columns(db: &Connection, table: &str, columns: &[(&str, &str)]) -> rusqli
     Ok(())
 }
 
-/// Moves the pending runs an earlier build kept in `lead.pending_run` (at this same schema) to
-/// `lead_pending`, where a respawn of the name leaves them be; that column is then left empty.
-fn move_pending_runs(db: &Connection) -> rusqlite::Result<()> {
-    if has_column(db, "lead", "pending_run")? {
-        db.execute_batch(
-            "INSERT OR IGNORE INTO lead_pending (name, repo, run, checkout)
-                 SELECT name, repo, pending_run, checkout FROM lead
-                 WHERE ended = 1 AND pending_run IS NOT NULL AND checkout IS NOT NULL;
-             UPDATE lead SET pending_run = NULL WHERE pending_run IS NOT NULL;",
-        )?;
-    }
-    Ok(())
-}
-
 /// Drops the usage history an earlier build kept of agy's groups other than Gemini, such as
 /// `Claude and GPT models`: agy runs Gemini only (ADR 0007), and those rows are no longer kept.
 fn drop_other_vendors_agy_history(db: &Connection) -> rusqlite::Result<()> {
@@ -1134,6 +883,21 @@ fn drop_other_vendors_agy_history(db: &Connection) -> rusqlite::Result<()> {
             "DELETE FROM usage_history WHERE harness = 'agy' AND quota_group = ?1",
             [group],
         )?;
+    }
+    Ok(())
+}
+
+/// Drops what schema 8 retires (ADR 0008): [`RETIRED_TABLES`], the kept waits on a lead or on
+/// room for one, which no daemon answers now, and the wait table's columns those kept.
+fn drop_lead_layer(db: &Connection) -> rusqlite::Result<()> {
+    for table in RETIRED_TABLES {
+        db.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
+    }
+    db.execute_batch("DELETE FROM wait WHERE kind IN ('lead', 'room');")?;
+    for column in ["lead_pane", "lead_report"] {
+        if has_column(db, "wait", column)? {
+            db.execute_batch(&format!("ALTER TABLE wait DROP COLUMN {column};"))?;
+        }
     }
     Ok(())
 }
@@ -1162,12 +926,6 @@ fn add_column(db: &Connection, table: &str, column: &str, decl: &str) -> rusqlit
 ///   after it asks nothing.
 /// - `ci_main.unfinished`: 0 until the next read of main says otherwise.
 /// - `ci_job.labels`: a job kept without them asks for no label until the next read of it (#166).
-/// - `lead.checkout`, which a lead spawned before then lacks and is never closed for, and
-///   `lead.closing`, which nothing was being closed before.
-/// - `lead.scope` and `lead.peak_mb`: a lead spawned before then ran in no scope, and ends with
-///   no peak (#224).
-/// - `monitor.chief` and `monitor.chief_session`: no chief of staff watched until a
-///   `monitor start` names one.
 /// - `review_queue.told`: a review queued before then was never told its place's id, so it
 ///   asks for the place by its process and the review it names (#209).
 fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
@@ -1180,262 +938,11 @@ fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
     for (table, column, decl) in [
         ("ci_main", "unfinished", "INTEGER NOT NULL DEFAULT 0"),
         ("ci_job", "labels", "TEXT"),
-        ("lead", "checkout", "TEXT"),
-        ("lead", "closing", "TEXT"),
-        ("lead", "scope", "TEXT"),
-        ("lead", "peak_mb", "INTEGER"),
-        ("monitor", "chief", "TEXT"),
-        ("monitor", "chief_session", "TEXT"),
         ("review_queue", "told", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         add_column(db, table, column, decl)?;
     }
     Ok(())
-}
-
-/// A spawned lead whose end is not in the ledger yet, as the database keeps it.
-pub struct LeadRow {
-    pub name: String,
-    pub repo: String,
-    pub report: String,
-    /// The JSON of what its spawn made; none for one kept without it.
-    pub checkout: Option<String>,
-    /// The parts of it a daemon was about to have removed, as a `lead-end` lists parts; none
-    /// before any.
-    pub closing: Option<String>,
-    /// The systemd scope it runs in; none for one that runs in none.
-    pub scope: Option<String>,
-    /// The most memory its scope was seen to hold, in MB; none before any was.
-    pub peak_mb: Option<u64>,
-}
-
-/// An ended lead whose branch is not settled yet, as the database keeps it.
-pub struct PendingRow {
-    pub name: String,
-    pub repo: String,
-    /// The JSON of what its spawn made.
-    pub checkout: String,
-    /// Which run of its slug the end was, by the count of `lead-start` events in the ledger.
-    pub run: usize,
-}
-
-/// A wait that outlives its CLI, as the database keeps it.
-#[derive(Clone, Debug)]
-pub struct NotifyRow {
-    pub id: i64,
-    pub on: NotifyOn,
-    pub waiter: Option<String>,
-    pub session: SessionParam,
-    /// When it gives up, in milliseconds since the epoch.
-    pub deadline_ms: i64,
-    /// How long it was given, for the line that says it ran out.
-    pub limit_secs: u64,
-}
-
-impl Store {
-    /// Keeps a wait that outlives its CLI; its `id` is the database's, never reused.
-    pub fn add_notify(&self, row: &NotifyRow) -> rusqlite::Result<i64> {
-        let (kind, target, cwd, poll) = match &row.on {
-            NotifyOn::Ci { pr, cwd, poll_secs } => ("ci", pr, Some(cwd), Some(*poll_secs)),
-            NotifyOn::Lead { lead } => ("lead", lead, None, None),
-        };
-        self.db.execute(
-            "INSERT INTO notify_wait (kind, target, cwd, poll_secs, waiter, socket, token, pid,
-                                      start, deadline_ms, limit_secs)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            params![
-                kind,
-                target,
-                cwd,
-                poll.map(sql_int),
-                row.waiter,
-                row.session.socket,
-                row.session.token,
-                row.session.pid,
-                row.session.start,
-                row.deadline_ms,
-                sql_int(row.limit_secs),
-            ],
-        )?;
-        Ok(self.db.last_insert_rowid())
-    }
-
-    /// Every wait that outlives its CLI, oldest first.
-    pub fn notifies(&self) -> rusqlite::Result<Vec<NotifyRow>> {
-        let mut rows = self.db.prepare(
-            "SELECT id, kind, target, cwd, poll_secs, waiter, socket, token, pid, start,
-                    deadline_ms, limit_secs
-             FROM notify_wait ORDER BY id",
-        )?;
-        rows.query_map([], |row| {
-            let kind: String = row.get(1)?;
-            let target: String = row.get(2)?;
-            let on = if kind == "ci" {
-                NotifyOn::Ci {
-                    pr: target,
-                    cwd: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
-                    poll_secs: row.get::<_, Option<i64>>(4)?.map_or(0, unsigned),
-                }
-            } else {
-                NotifyOn::Lead { lead: target }
-            };
-            Ok(NotifyRow {
-                id: row.get(0)?,
-                on,
-                waiter: row.get(5)?,
-                session: SessionParam {
-                    socket: row.get(6)?,
-                    token: row.get(7)?,
-                    pid: row.get(8)?,
-                    start: row.get(9)?,
-                },
-                deadline_ms: row.get(10)?,
-                limit_secs: unsigned(row.get(11)?),
-            })
-        })?
-        .collect()
-    }
-
-    /// Forgets a wait that outlives its CLI: it ended, or its session went away.
-    pub fn remove_notify(&self, id: i64) -> rusqlite::Result<()> {
-        self.db
-            .execute("DELETE FROM notify_wait WHERE id = ?1", params![id])?;
-        Ok(())
-    }
-}
-
-impl Store {
-    /// Whether the context steward was left running.
-    pub fn monitor_running(&self) -> rusqlite::Result<bool> {
-        let running: Option<bool> = self
-            .db
-            .query_row("SELECT running FROM monitor WHERE id = 1", [], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(running.unwrap_or(false))
-    }
-
-    /// Turns the steward on, registering `chief` as the chief of staff in the same write; none
-    /// keeps the one registered.
-    pub fn start_monitor(&self, chief: Option<&MonitorChief>) -> rusqlite::Result<()> {
-        match chief {
-            Some(chief) => self.db.execute(
-                "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 1, ?1, ?2)
-                 ON CONFLICT (id) DO UPDATE SET running = 1, chief = ?1, chief_session = ?2",
-                params![chief.pane, chief.session],
-            )?,
-            None => self.db.execute(
-                "INSERT INTO monitor (id, running) VALUES (1, 1)
-                 ON CONFLICT (id) DO UPDATE SET running = 1",
-                [],
-            )?,
-        };
-        Ok(())
-    }
-
-    /// Turns the steward off and forgets the chief of staff, in one write.
-    pub fn stop_monitor(&self) -> rusqlite::Result<()> {
-        self.db.execute(
-            "INSERT INTO monitor (id, running) VALUES (1, 0)
-             ON CONFLICT (id) DO UPDATE SET running = 0, chief = NULL, chief_session = NULL",
-            [],
-        )?;
-        Ok(())
-    }
-
-    /// The chief of staff the context steward watches, if it watches one. A pane registered
-    /// without a session, which an earlier build kept, is none: whoever is in it now may not be
-    /// the session that registered.
-    pub fn monitor_chief(&self) -> rusqlite::Result<Option<MonitorChief>> {
-        let chief: Option<(Option<String>, Option<String>)> = self
-            .db
-            .query_row(
-                "SELECT chief, chief_session FROM monitor WHERE id = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
-        Ok(chief.and_then(|(pane, session)| {
-            Some(MonitorChief {
-                pane: pane?,
-                session: session?,
-            })
-        }))
-    }
-
-    /// Registers `chief` as the chief of staff the running steward watches.
-    pub fn set_monitor_chief(&self, chief: &MonitorChief) -> rusqlite::Result<()> {
-        self.db.execute(
-            "INSERT INTO monitor (id, running, chief, chief_session) VALUES (1, 0, ?1, ?2)
-             ON CONFLICT (id) DO UPDATE SET chief = ?1, chief_session = ?2",
-            params![chief.pane, chief.session],
-        )?;
-        Ok(())
-    }
-
-    /// The context table's row for the session logged at `log`, if it has one.
-    pub fn context(&self, log: &str) -> rusqlite::Result<Option<Context>> {
-        self.db
-            .query_row(
-                "SELECT lead, agent, tokens, asked, told FROM context WHERE log = ?1",
-                params![log],
-                |row| {
-                    Ok(Context {
-                        log: log.to_owned(),
-                        lead: row.get(0)?,
-                        agent: row.get(1)?,
-                        tokens: row
-                            .get::<_, Option<i64>>(2)?
-                            .and_then(|tokens| u64::try_from(tokens).ok()),
-                        asked: row.get(3)?,
-                        told: row.get(4)?,
-                    })
-                },
-            )
-            .optional()
-    }
-
-    pub fn set_context(&self, context: &Context) -> rusqlite::Result<()> {
-        self.db.execute(
-            "INSERT INTO context (log, lead, agent, tokens, asked, told)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (log) DO UPDATE
-             SET lead = ?2, agent = ?3, tokens = ?4, asked = ?5, told = ?6",
-            params![
-                context.log,
-                context.lead,
-                context.agent,
-                context.tokens.and_then(|tokens| i64::try_from(tokens).ok()),
-                context.asked,
-                context.told
-            ],
-        )?;
-        Ok(())
-    }
-}
-
-/// The chief of staff the context steward watches: its herdr pane, and the session in it that
-/// registered. Another session in the pane later is not the chief of staff.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MonitorChief {
-    pub pane: String,
-    pub session: String,
-}
-
-/// One session in the context table: a lead's own (no agent) or one of its subagents'.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Context {
-    /// The session's log, which names it.
-    pub log: String,
-    pub lead: String,
-    /// The subagent's `agent-<id>`; none for the lead's own session.
-    pub agent: Option<String>,
-    pub tokens: Option<u64>,
-    /// Whether the lead has been asked to stop and not compacted since.
-    pub asked: bool,
-    /// Whether the subagent's lead has been told it passed the threshold.
-    pub told: bool,
 }
 
 /// A blocking `factory wait` the daemon holds, as the database keeps it, so a CLI that lost
@@ -1451,9 +958,6 @@ pub struct WaitRow {
     pub limit_secs: u64,
     /// For a review: when the run it waits for began, so an older run's end does not answer it.
     pub since: Option<Timestamp>,
-    /// For a lead: its pane and report, so a lead gone while no daemon ran still answers.
-    pub lead_pane: Option<String>,
-    pub lead_report: Option<String>,
 }
 
 impl Store {
@@ -1461,9 +965,8 @@ impl Store {
     pub fn add_wait(&self, row: &WaitRow) -> rusqlite::Result<i64> {
         let (kind, target) = row.on.parts();
         self.db.execute(
-            "INSERT INTO wait (kind, target, waiter, deadline_ms, limit_secs, since_ms,
-                               lead_pane, lead_report)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO wait (kind, target, waiter, deadline_ms, limit_secs, since_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 kind,
                 target,
@@ -1471,8 +974,6 @@ impl Store {
                 row.deadline_ms,
                 sql_int(row.limit_secs),
                 row.since.map(Timestamp::unix_millis),
-                row.lead_pane,
-                row.lead_report,
             ],
         )?;
         Ok(self.db.last_insert_rowid())
@@ -1481,8 +982,7 @@ impl Store {
     /// Every blocking wait kept, oldest first; a row this daemon cannot read is left out.
     pub fn waits(&self) -> rusqlite::Result<Vec<WaitRow>> {
         let mut rows = self.db.prepare(
-            "SELECT id, kind, target, waiter, deadline_ms, limit_secs, since_ms,
-                    lead_pane, lead_report
+            "SELECT id, kind, target, waiter, deadline_ms, limit_secs, since_ms
              FROM wait ORDER BY id",
         )?;
         let read = rows.query_map([], |row| {
@@ -1499,8 +999,6 @@ impl Store {
                         since: row
                             .get::<_, Option<i64>>(6)?
                             .map(Timestamp::from_unix_millis),
-                        lead_pane: row.get(7)?,
-                        lead_report: row.get(8)?,
                     })
                 }),
             )

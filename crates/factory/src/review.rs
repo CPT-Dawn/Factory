@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use factory_adapters::gh::{Gh, Issues};
-use factory_adapters::git::{Cleanup, GitError, GitRepo, Repo};
+use factory_adapters::git::{GitError, GitRepo, Repo};
 use factory_adapters::reviewer::{
     Agy, AgyModelsCli, Claude, Codex, Job, Reviewer, ReviewerError, home_of,
 };
@@ -1037,7 +1037,7 @@ fn escalated(label: &str, paths: &Paths, repo: &str, prefix: &str) -> Result<(),
 /// reviewed to its cap. The same work is the same head, or the same tree reviewed from the
 /// same base commit (a commit that changes nothing).
 fn held(
-    repo: &impl Cleanup,
+    repo: &impl Repo,
     args: &Args,
     name: &str,
     events: &Path,

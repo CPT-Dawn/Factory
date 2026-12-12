@@ -5,7 +5,6 @@ use crate::support::Sandbox;
 
 /// Every factory command that takes a `--timeout`.
 const TIMED: &[&[&str]] = &[
-    &["wait", "lead", "cart"],
     &["wait", "ci", "12"],
     &["wait", "review", "t1-r1"],
     &["wait", "claude"],

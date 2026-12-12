@@ -13,7 +13,6 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use factory_adapters::systemd::{Systemctl, SystemdError, UserManager};
-use factory_core::lead;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 
@@ -25,26 +24,18 @@ use crate::paths::Paths;
 const UNITS: [&str; 2] = [SOCKET, SERVICE];
 const SOCKET: &str = "factory.socket";
 const SERVICE: &str = "factory.service";
-/// The slices factory writes itself: the leads' (#224), and `factory.slice`, which systemd nests
-/// it in after the dash in its name. CPU weight counts only among a slice's siblings, so the
-/// parent carries the lower weight against the desktop's `app.slice` and `session.slice`
-/// (systemd's default, 100) as well: under contention a lead slows, not the owner's session.
-/// systemd-oomd watches the leads' slice (#227): once memory pressure in it stays above the limit
-/// (for oomd's `DefaultMemoryPressureDurationSec`, 30 s unless the machine says otherwise), it
-/// kills one lead's scope whole, so the worst case costs one lead, not the desktop or CI.
-const SLICES: [(&str, &str); 2] = [
-    (
-        "factory.slice",
-        "[Unit]\nDescription=factory's work, below the desktop's CPU weight\n\n\
-         [Slice]\nCPUWeight=20\nMemoryAccounting=yes\n",
-    ),
-    (
-        lead::LEADS_SLICE,
-        "[Unit]\nDescription=factory leads, each in a scope of its own\n\n\
-         [Slice]\nCPUWeight=20\nMemoryAccounting=yes\n\
-         ManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=60%\n",
-    ),
-];
+/// The slice factory writes itself, `factory.slice`. CPU weight counts only among a slice's
+/// siblings, so it carries the lower weight against the desktop's `app.slice` and
+/// `session.slice` (systemd's default, 100): under contention factory's work slows, not the
+/// owner's session.
+const SLICES: [(&str, &str); 1] = [(
+    "factory.slice",
+    "[Unit]\nDescription=factory's work, below the desktop's CPU weight\n\n\
+     [Slice]\nCPUWeight=20\nMemoryAccounting=yes\n",
+)];
+/// Slices an earlier factory wrote that nothing runs in any more: install and uninstall remove
+/// them. The leads' slice went with the lead layer (ADR 0008).
+const RETIRED_SLICES: [&str; 1] = ["factory-leads.slice"];
 /// How long a daemon the CLI started may take to answer what it holds and stop.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -96,6 +87,7 @@ pub fn uninstall() -> Result<Done, Failure> {
     let present: Vec<PathBuf> = UNITS
         .iter()
         .chain(SLICES.iter().map(|(slice, _)| slice))
+        .chain(RETIRED_SLICES.iter())
         .map(|unit| paths.units.join(unit))
         .filter(|unit| fs::symlink_metadata(unit).is_ok())
         .collect();
@@ -263,6 +255,20 @@ fn write_slices(unit_dir: &Path) -> Result<(), Failure> {
                     unit_dir.display()
                 ))
             })?;
+    }
+    for slice in RETIRED_SLICES {
+        let path = unit_dir.join(slice);
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(Failure::precondition(format!(
+                    "cannot remove {}: {e}; check that {} is writable",
+                    path.display(),
+                    unit_dir.display()
+                )));
+            }
+        }
     }
     Ok(())
 }

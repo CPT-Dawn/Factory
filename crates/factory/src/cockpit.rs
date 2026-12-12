@@ -1,7 +1,7 @@
-//! `factory cockpit` (alias `factory bar`, for one release): the cockpit feed. One daemon call
-//! for the whole snapshot, and no other process; factory-core's feed builder turns it into one
-//! line, or with `--json` into the v3 document the CockPit repo's contract pins (ADR 0005). The
-//! factory measures, the cockpit displays (ADR 0001).
+//! `factory cockpit`: the cockpit feed. One daemon call for the whole snapshot, and no other
+//! process; factory-core's feed builder turns it into one line, or with `--json` into the v3
+//! document the CockPit repo's contract pins (ADR 0005). The factory measures, the cockpit
+//! displays (ADR 0001).
 //!
 //! With the daemon unreachable (nothing listens, it hangs up or it doesn't answer in time),
 //! `--json` still prints a valid document that says the daemon is down, and exits 0: the tablet
@@ -15,18 +15,14 @@ use std::time::Duration;
 use factory_core::cockpit::{self, Snapshot};
 use serde_json::{Value, json};
 
-use crate::admission::Admission;
 use crate::client::{self, ANSWER_TIMEOUT, Unanswered};
 use crate::clock;
 use crate::config;
 use crate::fleet::Fleet;
-use crate::leads::Leads;
 use crate::output::{self, Done, Failure};
 use crate::paths::Paths;
 use crate::protocol::{COCKPIT, CockpitParams};
 use crate::quotas::QuotaKeeper;
-use crate::status;
-use crate::steward::Steward;
 
 pub fn run(json: bool) -> ExitCode {
     let (paths, params) = match request() {
@@ -82,22 +78,17 @@ fn request() -> Result<(Paths, CockpitParams), Failure> {
 /// run: the feed shows what the keeper holds meanwhile.
 pub async fn snapshot(
     params: &CockpitParams,
-    leads: &Leads,
-    steward: &Steward,
     quotas: &Arc<QuotaKeeper>,
     fleet: &Fleet,
-    admission: &Admission,
-    mut lab: cockpit::lab::Lab,
+    lab: cockpit::lab::Lab,
 ) -> Snapshot {
     let ci = fleet.snapshot();
-    lab.room = lab.room.map(|room| admission.owing(room));
     Snapshot {
         now: clock::now().unix_millis(),
         claude: quotas.claude(params.claude_hold_at),
         codex: quotas.codex_glance(&params.codex),
         agy: quotas.agy(Duration::ZERO).await,
         agy_hold_at: params.agy_hold_at,
-        leads: status::leads_seen(leads, steward),
         ci,
         vps_runners: params.vps_runners.clone(),
         lab,

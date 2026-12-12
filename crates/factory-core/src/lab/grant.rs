@@ -52,7 +52,7 @@ pub struct Board {
     /// TCP ports something listens on.
     pub listening: BTreeSet<u32>,
     /// Room for one more claim ([`crate::lab::room::Room::free_mb`]): the memory available less
-    /// the CI booking, the stacks granted that don't run yet and the leads just admitted.
+    /// the CI booking and the stacks granted that don't run yet.
     pub room_mb: i64,
     /// The host floor room less a claim's need must stay at or above.
     pub floor_mb: i64,

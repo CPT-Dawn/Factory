@@ -1,7 +1,7 @@
-//! The Claude plan's quota (spec #1's quota state machine, for the plan every lead and subagent
-//! draws on), the CLI's side: `factory hook statusline` and the `StopFailure` hook tell the
-//! quota keeper what they saw, and `factory quota claude` and `factory wait claude` tell a lead
-//! whether to dispatch.
+//! The Claude plan's quota (spec #1's quota state machine, for the plan every session and
+//! subagent draws on), the CLI's side: `factory hook statusline` and the `StopFailure` hook tell
+//! the quota keeper what they saw, and `factory quota claude` and `factory wait claude` tell a
+//! session whether to dispatch.
 
 use std::io::{self, Read};
 use std::process::ExitCode;
@@ -40,7 +40,7 @@ pub fn quota() -> Result<Done, Failure> {
     judged(&verdict)
 }
 
-/// `factory wait claude`: blocks, silent, until a lead may dispatch.
+/// `factory wait claude`: blocks, silent, until a session may dispatch.
 pub fn wait(timeout: Duration) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let (hold_at, waiter) = (config::claude_hold_at(&paths)?, client::waiter());

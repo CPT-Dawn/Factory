@@ -171,8 +171,7 @@ fn docker_down_is_a_system_down() {
         "critical",
         "{last}"
     );
-    // herdr is down too: no herdr runs in the lab's world.
-    assert_eq!(chip(&last, "systems")["text"], "2 down", "{last}");
+    assert_eq!(chip(&last, "systems")["text"], "1 down", "{last}");
     assert_eq!(chip(&last, "systems")["tone"], "critical", "{last}");
 
     world.apply("mend docker").unwrap();

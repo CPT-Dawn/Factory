@@ -225,8 +225,7 @@ pub struct PlanInput {
     pub emulators_running: u32,
     pub max_emulators: u32,
     /// Room for one more claim ([`crate::lab::room::Room::free_mb`]): the memory available less
-    /// CI's booking, the stacks granted and not up, the leads just admitted and the emulators
-    /// still booting.
+    /// CI's booking, the stacks granted and not up and the emulators still booting.
     pub mem_available_mb: i64,
     /// The CI headroom already taken from `mem_available_mb`, in MB, to explain a wait.
     pub ci_headroom_mb: i64,
