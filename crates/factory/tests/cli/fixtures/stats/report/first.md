@@ -12,9 +12,10 @@ Activity: 8 attended, 9 lead, 5 headless, 14 subagent, 2 codex, 3 agy sessions; 
 | Reviews clean on round 1 | 58% | – |  | 12 | tdd/implement skills, the repo's CODING_STANDARDS.md and checks |
 | Findings per review | 2.3 | – |  | 44 | same; the recurring tags below name the check or rule to add |
 | Round-2 reviews still with findings | 54% | – |  | 35 | to-spec/to-tickets (ticket size, clarity) |
-| CI runs passing | 72% | – |  | 18 | run the CI command locally before push (hook or skill step) |
-| Branches whose first CI run failed | 44% *low n* | – |  | 9 | pre-push hook that matches CI |
-| Feat commits followed by a fix to the same files within 7 days | 100% *low n* | – |  | 4 | review depth, tests at the seam |
+| CI runs passing (Dependabot branches apart) | 72% | – |  | 18 | run the CI command locally before push (hook or skill step) |
+| Branches whose first CI run failed (Dependabot's apart) | 44% *low n* | – |  | 9 | pre-push hook that matches CI |
+| Dependabot branches whose first CI run failed | – | – |  | 0 | dependency bumps that break the build: fix, pin or close the PR |
+| Feat commits a week before the window followed by a fix to the same files within 7 days | – | – |  | 0 | review depth, tests at the seam |
 | Reverts | 4 | – |  | 30 | review, CI |
 | PRs opened that merged | 50% *low n* | – |  | 8 | spec quality, review |
 
@@ -128,7 +129,7 @@ Escalations: sonnet-high → ?-high 1 of 2 tickets (50%); sonnet-high → opus-h
 
 ## By reviewer
 
-Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. Downstream, for branches whose last review was clean: the first CI run after it failed, and a fix touched its files within 7 days; escalations per ticket reviewed. Tier ? is before review-diet.
+Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. Downstream, for branches whose last review was clean: the first CI run after it failed, and (for the same row a week earlier, whose week has passed) a fix touched its files within 7 days; escalations per ticket reviewed. Tier ? is before review-diet.
 
 | tier | pool | model | effort | reviews | tokens per review (median) | blocking per r1 (n) | r2+ clean (n) | first CI failed after clean (n) | fixed within 7 days (n) | escalations (n) |
 |---|---|---|---|---|---|---|---|---|---|---|
@@ -151,7 +152,7 @@ Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. D
 | hard | agy-gemini | gemini-3-pro | medium | 1 | – | – | 0% (1) | – | – | 0% (1) |
 | hard | claude | claude-opus-4-5 | ? | 1 | – | 1.0 (1) | – | – | – | 0% (1) |
 | hard | claude | gemini-3-pro | medium | 1 | – | – | 0% (1) | – | – | 0% (1) |
-| hard | codex | gemini-3-pro | ? | 1 | – | – | 100% (1) | 0% (1) | 100% (1) | 0% (1) |
+| hard | codex | gemini-3-pro | ? | 1 | – | – | 100% (1) | 0% (1) | – | 0% (1) |
 | hard | codex | gemini-3-pro | high | 1 | – | – | 100% (1) | – | – | 0% (1) |
 | hard | codex | gpt-5.2-codex | ? | 1 | – | – | 0% (1) | – | – | 0% (1) |
 | hard | codex | gpt-5.2-codex | high | 1 | – | – | 100% (1) | – | – | 0% (1) |
@@ -175,7 +176,7 @@ Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. D
 | trivial | codex | gemini-3-pro | medium | 2 | – | – | 0% (2) | – | – | 0% (2) |
 | trivial | codex | gpt-5.2-codex | medium | 1 | – | – | 0% (1) | – | – | 0% (1) |
 | ? | all | all | all | 15 | 324k | 1.0 (3) | 55% (11) | 0% (1) | – | 0% (15) |
-| hard | all | all | all | 9 | – | 1.0 (1) | 63% (8) | 0% (2) | 100% (1) | 0% (9) |
+| hard | all | all | all | 9 | – | 1.0 (1) | 63% (8) | 0% (2) | – | 0% (9) |
 | standard | all | all | all | 14 | 734k | 2.8 (4) | 50% (10) | 0% (1) | – | 0% (13) |
 | trivial | all | all | all | 9 | – | 1.3 (3) | 0% (6) | – | – | 0% (9) |
 

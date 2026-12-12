@@ -12,9 +12,10 @@ Activity: 0 attended, 0 lead, 2 headless, 2 subagent, 1 codex, 4 agy sessions; 1
 | Reviews clean on round 1 | 50% *low n* | 25% | +25 pts, better | 2 | tdd/implement skills, the repo's CODING_STANDARDS.md and checks |
 | Findings per review | 2.2 *low n* | 2.0 | +0.2, worse | 5 | same; the recurring tags below name the check or rule to add |
 | Round-2 reviews still with findings | 33% *low n* | 56% | -22 pts, better | 6 | to-spec/to-tickets (ticket size, clarity) |
-| CI runs passing | 67% *low n* | 100% | -33 pts, worse | 3 | run the CI command locally before push (hook or skill step) |
-| Branches whose first CI run failed | 33% *low n* | 0% | +33 pts, worse | 3 | pre-push hook that matches CI |
-| Feat commits followed by a fix to the same files within 7 days | 100% *low n* | 100% | +0 pts | 3 | review depth, tests at the seam |
+| CI runs passing (Dependabot branches apart) | 67% *low n* | 100% | -33 pts, worse | 3 | run the CI command locally before push (hook or skill step) |
+| Branches whose first CI run failed (Dependabot's apart) | 33% *low n* | 0% | +33 pts, worse | 3 | pre-push hook that matches CI |
+| Dependabot branches whose first CI run failed | – | – |  | 0 | dependency bumps that break the build: fix, pin or close the PR |
+| Feat commits a week before the window followed by a fix to the same files within 7 days | 100% *low n* | 100% | +0 pts | 2 | review depth, tests at the seam |
 | Reverts | 0 | 3 | −3, better | 11 | review, CI |
 | PRs opened that merged | 40% *low n* | – |  | 5 | spec quality, review |
 
@@ -96,20 +97,20 @@ Escalations: sonnet-high → opus-high 1 of 1 tickets (100%); unlabelled → opu
 
 ## By reviewer
 
-Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. Downstream, for branches whose last review was clean: the first CI run after it failed, and a fix touched its files within 7 days; escalations per ticket reviewed. Tier ? is before review-diet.
+Reviews by tier, pool, model and effort (E32, E33), then each tier as a whole. Downstream, for branches whose last review was clean: the first CI run after it failed, and (for the same row a week earlier, whose week has passed) a fix touched its files within 7 days; escalations per ticket reviewed. Tier ? is before review-diet.
 
 | tier | pool | model | effort | reviews | tokens per review (median) | blocking per r1 (n) | r2+ clean (n) | first CI failed after clean (n) | fixed within 7 days (n) | escalations (n) |
 |---|---|---|---|---|---|---|---|---|---|---|
 | ? | agy-gemini | gemini-3-pro | medium | 1 | – | – | 100% (1) | – | – | 0% (1) |
 | ? | claude | ? | medium | 1 | 362k | 3.0 (1) | – | – | – | 0% (1) |
 | standard | agy-gemini | ? | medium | 1 | 507k | – | 100% (1) | – | – | 0% (1) |
-| standard | agy-gemini | gpt-5.2-codex | medium | 2 | 463k | – | 50% (2) | 0% (1) | 100% (1) | 0% (2) |
+| standard | agy-gemini | gpt-5.2-codex | medium | 2 | 463k | – | 50% (2) | 0% (1) | – | 0% (2) |
 | standard | codex | claude-opus-4-5 | medium | 1 | – | 3.0 (1) | – | – | – | 0% (1) |
 | trivial | agy-gemini | ? | medium | 1 | – | – | 0% (1) | – | – | 0% (1) |
-| trivial | codex | gemini-3-pro | ? | 1 | – | – | 100% (1) | 0% (1) | 100% (1) | 0% (1) |
+| trivial | codex | gemini-3-pro | ? | 1 | – | – | 100% (1) | 0% (1) | – | 0% (1) |
 | ? | all | all | all | 2 | 362k | 3.0 (1) | 100% (1) | – | – | 0% (2) |
-| standard | all | all | all | 4 | 507k | 3.0 (1) | 67% (3) | 0% (1) | 100% (1) | 0% (4) |
-| trivial | all | all | all | 2 | – | – | 50% (2) | 0% (1) | 100% (1) | 0% (2) |
+| standard | all | all | all | 4 | 507k | 3.0 (1) | 67% (3) | 0% (1) | 0% (1) | 0% (4) |
+| trivial | all | all | all | 2 | – | – | 50% (2) | 0% (1) | – | 0% (2) |
 
 ## By harness version
 
