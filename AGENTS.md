@@ -4,7 +4,7 @@ One Rust binary, `factory`, and the daemon it runs, for an agent software factor
 
 - Layout: a Cargo workspace of three crates. `crates/factory-core` is the pure domain: no I/O, no clock, no processes. `crates/factory-adapters` puts each external tool behind a trait that has a fake. `crates/factory` is the CLI, the daemon and the `devlab` multicall. Spec #1, "Workspace of three crates".
 - Every command keeps the **output contract**: one line on stdout by default (about 200 characters, naming a file when there is more), silent while waiting, `--json` everywhere, and exit codes from the one table in the code. Spec #1, "Output contract".
-- **Parity**: invoked as `devlab`, the binary matches the golden transcripts (#13) byte for byte in stdout, stderr and exit code. Error text that factory-stats' classifier matches stays exactly as it is. A change to a golden file is a behaviour change: the commit says so.
+- **Parity**: invoked as `devlab`, the binary matches the golden transcripts (#13) byte for byte in stdout, stderr and exit code. Error text that `factory stats`' classifier (`crates/factory-core/src/stats/classify.rs`) matches stays exactly as it is. A change to a golden file is a behaviour change: the commit says so.
 
 ## Done
 
