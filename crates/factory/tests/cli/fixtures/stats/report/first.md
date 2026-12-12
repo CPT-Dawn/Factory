@@ -3,7 +3,7 @@
 Compared with 2026-10-26 → 2026-11-01. Nothing was recorded in that window, so every before cell is a dash. 
 n is the sample behind a number; under 10 it is marked *low n*: read it as an anecdote, not a trend. A dash means no data yet.
 
-Activity: 8 attended, 9 lead, 5 headless, 14 subagent, 2 codex, 3 agy sessions; 55 reviews; 9 leads started.
+Activity: 8 attended, 9 lead, 5 headless, 14 subagent, 2 codex, 3 agy sessions; 55 reviews.
 
 ## Quality
 
@@ -41,7 +41,6 @@ Activity: 8 attended, 9 lead, 5 headless, 14 subagent, 2 codex, 3 agy sessions; 
 | Review duration, minutes (median) | 13.4 | – |  | 42 | Codex model/effort in codex/.codex/config.toml, diff size |
 | Codex tokens per review run (median) | 976k *low n* | – |  | 2 | codex/code-review skill size, model_reasoning_effort, diff size |
 | agy tokens per review run (median) | 4004k *low n* | – |  | 2 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
-| Chief-of-staff answers per lead | 0.3 *low n* | – |  | 8 | to-spec/to-tickets, the night wiki |
 
 ## Reliability
 
@@ -50,9 +49,6 @@ Activity: 8 attended, 9 lead, 5 headless, 14 subagent, 2 codex, 3 agy sessions; 
 | Reviews that failed to run | 6% | – |  | 50 | review.sh, Codex, herdr |
 | Reviews the factory CLI refused (usage, review cap, missing escalation) | 9% | – |  | 55 | the lead's call: flags, `factory log escalation` before an escalated round, a follow-up issue past the cap |
 | Codex commands that failed in reviews | 0% | – |  | 360 | codex/.codex/AGENTS.md, the read-only sandbox, review skill steps |
-| Leads that failed to start | 11% *low n* | – |  | 9 | factory lead spawn (lead.sh as fallback), herdr, folder trust |
-| Leads that finished | 40% | – |  | 10 | implement-spec, chief-of-staff |
-| Leads parked or stuck | 60% | – |  | 10 | the brief's limits, permissions, spec gaps |
 | Compactions | 25 | – |  | 21 | session length, context cost |
 | Lab waits that gave up | 25% | – |  | 12 | factory lab (E60), devlab.json caps |
 | Phone wait, median seconds (granted waits that asked for a phone) | 562.0 *low n* | – |  | 6 | factory lab (E60), devlab.json caps |

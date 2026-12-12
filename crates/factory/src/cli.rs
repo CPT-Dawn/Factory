@@ -226,7 +226,7 @@ pub struct StatsWindow {
     /// Where it ends, in the same forms; default: now
     #[arg(long, value_name = "TIME")]
     pub until: Option<String>,
-    /// Only this repo's sessions, reviews, leads, commits, CI runs and PRs
+    /// Only this repo's sessions, reviews, commits, CI runs and PRs
     #[arg(long, value_name = "REPO")]
     pub repo: Option<String>,
 }

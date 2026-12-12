@@ -379,10 +379,10 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
     );
     let path = dir.path.join(&name);
     dir.write(&name, &report.render(&w, &day))?;
-    let (sessions, reviews, leads) = report.activity(&w);
+    let (sessions, reviews) = report.activity(&w);
     let mut done = Done::new(
         format!(
-            "stats report {} → {}{}: {sessions} sessions, {reviews} reviews, {leads} leads started → {}",
+            "stats report {} → {}{}: {sessions} sessions, {reviews} reviews → {}",
             day(w.from),
             day(w.to - 1),
             w.repo
@@ -390,7 +390,7 @@ pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
                 .map_or_else(String::new, |r| format!(" ({r})")),
             path.display()
         ),
-        json!({"window": w.json(), "sessions": sessions, "reviews": reviews, "leads": leads, "path": path}),
+        json!({"window": w.json(), "sessions": sessions, "reviews": reviews, "path": path}),
     );
     done.whole = true;
     Ok(done)

@@ -3,7 +3,7 @@
 Compared with 2026-11-08 → 2026-11-19. 
 n is the sample behind a number; under 10 it is marked *low n*: read it as an anecdote, not a trend. A dash means no data yet.
 
-Activity: 5 attended, 8 lead, 2 headless, 24 subagent, 4 codex, 8 agy sessions; 82 reviews; 15 leads started.
+Activity: 5 attended, 8 lead, 2 headless, 24 subagent, 4 codex, 8 agy sessions; 82 reviews.
 
 ## Quality
 
@@ -41,7 +41,6 @@ Activity: 5 attended, 8 lead, 2 headless, 24 subagent, 4 codex, 8 agy sessions; 
 | Review duration, minutes (median) | 12.7 | 14.5 | −1.8, better | 64 | Codex model/effort in codex/.codex/config.toml, diff size |
 | Codex tokens per review run (median) | 2916k *low n* | 3985k | −1070k, better | 4 | codex/code-review skill size, model_reasoning_effort, diff size |
 | agy tokens per review run (median) | 3364k *low n* | 2620k | +744k, worse | 8 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
-| Chief-of-staff answers per lead | 0.5 | 0.2 | +0.3, worse | 12 | to-spec/to-tickets, the night wiki |
 
 ## Reliability
 
@@ -50,9 +49,6 @@ Activity: 5 attended, 8 lead, 2 headless, 24 subagent, 4 codex, 8 agy sessions; 
 | Reviews that failed to run | 5% | 4% | +1 pts, worse | 77 | review.sh, Codex, herdr |
 | Reviews the factory CLI refused (usage, review cap, missing escalation) | 6% | 8% | -2 pts, better | 82 | the lead's call: flags, `factory log escalation` before an escalated round, a follow-up issue past the cap |
 | Codex commands that failed in reviews | 1% | 0% | +0 pts, worse | 541 | codex/.codex/AGENTS.md, the read-only sandbox, review skill steps |
-| Leads that failed to start | 20% | 0% | +20 pts, worse | 15 | factory lead spawn (lead.sh as fallback), herdr, folder trust |
-| Leads that finished | 47% | 25% | +22 pts, better | 15 | implement-spec, chief-of-staff |
-| Leads parked or stuck | 47% | 50% | -3 pts, better | 15 | the brief's limits, permissions, spec gaps |
 | Compactions | 19 | 29 | −10, better | 13 | session length, context cost |
 | Lab waits that gave up | 30% | 36% | -7 pts, better | 27 | factory lab (E60), devlab.json caps |
 | Phone wait, median seconds (granted waits that asked for a phone) | 637.0 *low n* | 180.0 | +457.0, worse | 1 | factory lab (E60), devlab.json caps |
