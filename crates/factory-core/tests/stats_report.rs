@@ -444,3 +444,30 @@ fn a_window_with_no_friction_has_no_friction_section() {
             .contains("Friction")
     );
 }
+
+#[test]
+fn the_scorecard_counts_the_stand_ins_afk_logged_in_its_window() {
+    let standin = |ts: i64| Event {
+        ts,
+        kind: "standin".into(),
+        repo: Some("Shop".into()),
+        data: json!({"type": "standin", "slug": "cart", "kind": "answer"}),
+    };
+    let store = Store {
+        sessions: vec![factory_core::stats::report::Session {
+            id: "night".into(),
+            kind: "attended".into(),
+            repo: Some("Shop".into()),
+            started: Some(FROM + 5),
+            ..Default::default()
+        }],
+        events: vec![standin(FROM + 10), standin(FROM + 20), standin(FROM - DAY)],
+        ..Store::default()
+    };
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    let standins = &report.json(&window())["now"]["standins"];
+    assert_eq!(standins["v"], json!(2), "{standins}");
+}

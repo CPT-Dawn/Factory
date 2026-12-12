@@ -358,6 +358,7 @@ fn defs() -> Vec<Def> {
         one("reviewMin", E, "Review duration, minutes (median)", One, Down, "Codex model/effort in codex/.codex/config.toml, diff size"),
         one("codexTokens", E, "Codex tokens per review run (median)", K, Down, "codex/code-review skill size, model_reasoning_effort, diff size"),
         one("agyTokens", E, "agy tokens per review run (median)", K, Down, "codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size"),
+        one("standins", E, "Stand-in answers and judgements (afk)", N, Down, "to-spec/to-tickets, the night wiki"),
         one("reviewErr", R, "Reviews that failed to run", P, Down, "review.sh, Codex, herdr"),
         one("reviewRefused", R, "Reviews the factory CLI refused (usage, review cap, missing escalation)", P, Down, "the lead's call: flags, `factory log escalation` before an escalated round, a follow-up issue past the cap"),
         one("codexFail", R, "Codex commands that failed in reviews", P, Down, "codex/.codex/AGENTS.md, the read-only sandbox, review skill steps"),
@@ -1028,6 +1029,7 @@ impl Report<'_> {
         let r1: Vec<&&Event> = ok.iter().filter(|r| round_of(r) <= 1.0).collect();
         let r2: Vec<&&Event> = ok.iter().filter(|r| round_of(r) >= 2.0).collect();
         let with_counts: Vec<&&Event> = ok.iter().filter(|r| counted(r)).collect();
+        let standins = self.events("standin", w);
 
         let mut m: Vec<(String, M)> = vec![
             (
@@ -1141,6 +1143,10 @@ impl Report<'_> {
                     len(reviews.iter().filter(|r| review_refused(r)).count()),
                     len(reviews.len()),
                 ),
+            ),
+            (
+                "standins".into(),
+                count(len(standins.len()), len(top.len())),
             ),
             (
                 "compactions".into(),
