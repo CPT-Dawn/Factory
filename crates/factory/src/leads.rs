@@ -2295,8 +2295,6 @@ fn reported(path: &Path) -> bool {
     lead::is_final_report(&String::from_utf8_lossy(&head))
 }
 
-/// Clears what an earlier lead of the same name left, its report and its draft, and makes the
-/// directory its report goes in.
 /// Writes a lead's brief to `path`, beside its report, before its prompt points at it.
 fn write_brief(path: &Path, brief: &str) -> Result<(), Failure> {
     std::fs::write(path, format!("{brief}\n")).map_err(|e| {
@@ -2307,6 +2305,8 @@ fn write_brief(path: &Path, brief: &str) -> Result<(), Failure> {
     })
 }
 
+/// Clears what an earlier lead of the same name left, its report and its draft, and makes the
+/// directory its report goes in.
 fn prepare(report: &Path) -> Result<(), Failure> {
     let cannot = |e: std::io::Error| {
         Failure::precondition(format!(
