@@ -1,5 +1,5 @@
 //! `factory cockpit`: one daemon call, one line,
-//! or with `--json` the v3 document the pinned schema takes; a valid document even with the
+//! or with `--json` the v4 document the pinned schema takes; a valid document even with the
 //! daemon down. Each section from fakes: no row names a lead, holder or waiter.
 
 use serde_json::Value;
@@ -104,7 +104,7 @@ fn start(sandbox: &Sandbox) {
 }
 
 #[test]
-fn the_line_is_each_sections_chip_with_the_leads_at_zero() {
+fn the_line_is_each_sections_chip() {
     // The lab's world: adb and docker answer, so every system is up.
     let (sandbox, _world) = lab();
     hook(
@@ -115,8 +115,7 @@ fn the_line_is_each_sections_chip_with_the_leads_at_zero() {
     assert!(
         poll_until(|| {
             out = cockpit(&sandbox, false);
-            out.stdout
-                == "systems all up · leads 0 running · queue empty · harnesses 40% · lab 0/0\n"
+            out.stdout == "systems all up · queue empty · harnesses 40% · lab 0/0\n"
         }),
         "{out:?}"
     );
@@ -124,25 +123,15 @@ fn the_line_is_each_sections_chip_with_the_leads_at_zero() {
 }
 
 #[test]
-fn the_leads_section_keeps_its_zero_form_and_no_system_is_herdr() {
-    // The lead layer retired (ADR 0008); feed v3 keeps the section until CockPit v4 drops it.
+fn the_feed_names_no_leads_and_no_system_is_herdr() {
+    // The lead layer retired (ADR 0008), and feed v4 has no leads section.
     let sandbox = Sandbox::new();
     start(&sandbox);
 
     let document = feed(&sandbox);
 
-    assert_eq!(
-        rows(&document, "leads"),
-        [
-            ("running".to_owned(), "0".to_owned()),
-            ("waiting on owner".to_owned(), "0".to_owned()),
-            ("idle".to_owned(), "0".to_owned()),
-        ],
-        "{document}"
-    );
-    assert_eq!(chip(&document, "leads")["text"], "0 running", "{document}");
-    assert_eq!(chip(&document, "leads")["tone"], "ok", "{document}");
-    assert!(section(&document, "leads")["error"].is_null(), "{document}");
+    assert!(section(&document, "leads").is_null(), "{document}");
+    assert!(chip(&document, "leads").is_null(), "{document}");
     assert!(row(&document, "systems", "herdr").is_null(), "{document}");
 }
 
@@ -153,7 +142,7 @@ fn the_json_feed_has_every_section_in_order_with_a_glyph_on_each_chip() {
 
     let document = feed(&sandbox);
 
-    assert_eq!(document["version"], 3, "{document}");
+    assert_eq!(document["version"], 4, "{document}");
     assert!(
         document["generated"]
             .as_str()
@@ -168,15 +157,7 @@ fn the_json_feed_has_every_section_in_order_with_a_glyph_on_each_chip() {
         .collect();
     assert_eq!(
         ids,
-        [
-            "systems",
-            "leads",
-            "queue",
-            "harnesses",
-            "lab",
-            "ci",
-            "docket"
-        ],
+        ["systems", "queue", "harnesses", "lab", "ci", "docket"],
         "{document}"
     );
     assert_eq!(
@@ -326,7 +307,7 @@ fn with_the_daemon_down_the_feed_is_still_valid_says_so_and_exits_0() {
         [("daemon".to_owned(), "down".to_owned())],
         "{document}"
     );
-    for id in ["leads", "queue", "harnesses", "lab", "ci", "docket"] {
+    for id in ["queue", "harnesses", "lab", "ci", "docket"] {
         assert_eq!(section(&document, id)["error"], "daemon down", "{document}");
     }
     assert!(

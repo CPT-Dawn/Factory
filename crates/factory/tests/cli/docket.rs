@@ -1,6 +1,6 @@
 //! The Docket (#265) at the binary seam: the daemon reads the owner's repos and their issues on
 //! the fake GitHub, and `factory cockpit --json` shows their counts, checked against the pinned
-//! v3 schema. Reads land every 5 minutes on the lab's clock, each conditional, and a cockpit run
+//! v4 schema. Reads land every 5 minutes on the lab's clock, each conditional, and a cockpit run
 //! never reads GitHub.
 
 use serde_json::{Value, json};
@@ -114,7 +114,7 @@ fn the_docket_counts_the_owners_open_work_by_the_rules_and_names_no_title_or_aut
             "id": "docket",
             "title": "Docket",
             "yours": {"triage": 2, "build": 1, "review": 1, "opened_today": 1, "closed_today": 0},
-            "agents": {"waiting": 1, "in_progress": 0, "opened_today": 0, "closed_today": 1},
+            "agents": {"waiting": 1, "opened_today": 0, "closed_today": 1},
             "parked": 1,
             "repos": [
                 {"repo": "CPT-Dawn/shop", "yours": 3, "agents": 1},

@@ -7,5 +7,5 @@ On 2026-12-13 the owner's harness dropped the lead layer. No session spawns a le
 - The config loses `[lead]`. `[lead.setup]` moves to `[worktree.setup]` with the same shape.
 - Store schema 8 adds a migration that drops the `lead`, `lead_pending`, `lead_promise`, `scope_stamp`, `monitor`, `context` and `notify_wait` tables and the registered waits on leads and room. The older migrations stay as they were.
 - `factory install` removes `factory-leads.slice`, and `factory uninstall` removes it when it is still there.
-- The cockpit feed stays v3. Its leads section is a constant zero form with a "0 running" chip in the ok tone. The Docket counts 0 agents in progress, and every open PR that is not a draft is Yours to review. CockPit v4 removes the leads section.
+- The cockpit feed moved to v4 (CockPit#104, Factory#304), which has no leads section and no Docket count of agents in progress. Every open PR that is not a draft is Yours to review. Until the tablet ran v4, the feed stayed v3 with a constant zero leads section.
 - A ledger with `lead-start` and `lead-end` events still reads, and stats still counts lead sessions by kind. Room, the host floor and learned needs for stacks and CI jobs stay as ADR 0006 set them.

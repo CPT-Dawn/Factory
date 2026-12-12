@@ -1,5 +1,5 @@
 //! The cockpit feed: what `factory cockpit` prints for the owner's glance. The daemon's snapshot
-//! comes in; the v3 document (`version`, `generated`, `glance`, `sections`) whose schema the CockPit
+//! comes in; the v4 document (`version`, `generated`, `glance`, `sections`) whose schema the CockPit
 //! repo owns (ADR 0005), or the one-line summary, goes out. Sections hold counts and states only:
 //! no row names a holder, slot owner or waiter, and only what is not fine gets a row of its own
 //! (CI's green repos are a count). The host's memory and load are no section: `factory status`
@@ -15,7 +15,7 @@ use crate::timestamp::Timestamp;
 use crate::usage::{UsageReading, WindowKind, WindowState};
 
 /// The feed's version, as the pinned schema names it.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// A share from which a meter's tone is `warn`.
 const WARN_AT: u32 = 75;
@@ -64,7 +64,7 @@ fn agy_hold_default() -> f64 {
     crate::quota::AGY_HOLD_AT_PERCENT
 }
 
-/// A v3 cockpit document.
+/// A v4 cockpit document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Feed {
     pub version: u32,
@@ -167,7 +167,6 @@ pub struct Yours {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agents {
     pub waiting: u32,
-    pub in_progress: u32,
     pub opened_today: u32,
     pub closed_today: u32,
 }
@@ -215,8 +214,6 @@ pub enum Tone {
 pub mod glyph {
     /// md-server.
     pub const SYSTEMS: char = '\u{f048b}';
-    /// md-account_group.
-    pub const LEADS: char = '\u{f0849}';
     /// md-timer_sand.
     pub const QUEUE: char = '\u{f051f}';
     /// md-gauge.
@@ -229,9 +226,8 @@ pub mod glyph {
 
 /// The sections, in the order the feed gives them: each id with its title and its chip's glyph.
 /// The Docket has no chip: a pile of work is never an Alert.
-const SECTIONS: [(&str, &str, Option<char>); 7] = [
+const SECTIONS: [(&str, &str, Option<char>); 6] = [
     ("systems", "Systems", Some(glyph::SYSTEMS)),
-    ("leads", "Leads", Some(glyph::LEADS)),
     ("queue", "Queue", Some(glyph::QUEUE)),
     ("harnesses", "Harnesses", Some(glyph::HARNESSES)),
     ("lab", "Lab", Some(glyph::LAB)),
@@ -258,7 +254,6 @@ pub fn feed(snapshot: &Snapshot) -> Feed {
         snapshot.now,
         [
             systems(snapshot),
-            leads(),
             queue(snapshot),
             harnesses(snapshot),
             lab_part(&snapshot.lab),
@@ -282,19 +277,11 @@ pub fn daemon_down(now: i64) -> Feed {
     };
     assemble(
         now,
-        [
-            systems,
-            unread(),
-            unread(),
-            unread(),
-            unread(),
-            unread(),
-            unread(),
-        ],
+        [systems, unread(), unread(), unread(), unread(), unread()],
     )
 }
 
-/// `systems all up · leads 0 running · queue empty · harnesses 41% · lab 1/4 · ci all green`:
+/// `systems all up · queue empty · harnesses 41% · lab 1/4 · ci all green`:
 /// each chip of the glance, by its section's id.
 pub fn line(feed: &Feed) -> String {
     feed.glance
@@ -304,7 +291,7 @@ pub fn line(feed: &Feed) -> String {
         .join(" · ")
 }
 
-fn assemble(now: i64, parts: [Part; 7]) -> Feed {
+fn assemble(now: i64, parts: [Part; 6]) -> Feed {
     let mut glance = Vec::new();
     let mut sections = Vec::new();
     for ((id, title, glyph), part) in SECTIONS.into_iter().zip(parts) {
@@ -517,16 +504,6 @@ fn systems(snapshot: &Snapshot) -> Part {
     Part {
         chip: Some(chip),
         rows,
-        ..Part::default()
-    }
-}
-
-// CockPit v4 removes this section; until then v3 keeps it in its zero form (ADR 0008).
-fn leads() -> Part {
-    let zero = |label: &str| text(label, "0", Tone::Muted);
-    Part {
-        chip: Some(("0 running".to_owned(), Tone::Ok)),
-        rows: vec![zero("running"), zero("waiting on owner"), zero("idle")],
         ..Part::default()
     }
 }

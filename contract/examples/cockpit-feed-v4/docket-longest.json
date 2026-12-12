@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "generated": "2026-12-07T18:00:00.000Z",
   "glance": [
     {
@@ -7,12 +7,6 @@
       "label": "󰒋",
       "text": "1 down",
       "tone": "critical"
-    },
-    {
-      "id": "leads",
-      "label": "󰈇",
-      "text": "3 running",
-      "tone": "busy"
     },
     {
       "id": "queue",
@@ -56,30 +50,6 @@
           "value": 0.75,
           "text": "3/4 up",
           "tone": "warn"
-        }
-      ]
-    },
-    {
-      "id": "leads",
-      "title": "Leads",
-      "rows": [
-        {
-          "kind": "text",
-          "label": "running",
-          "text": "3",
-          "tone": "busy"
-        },
-        {
-          "kind": "text",
-          "label": "waiting on owner",
-          "text": "1",
-          "tone": "warn"
-        },
-        {
-          "kind": "text",
-          "label": "idle",
-          "text": "0",
-          "tone": "muted"
         }
       ]
     },
@@ -183,56 +153,66 @@
       "id": "ci",
       "title": "CI",
       "error": "vps runners unreachable",
-      "stale_since": "2026-12-07T17:50:00.000Z",
-      "green": 31,
+      "stale_since": "2026-12-06T17:50:00.000Z",
+      "green": 9999,
+      "jobs": {
+        "queued": 9999,
+        "queued_since": "2025-01-01T00:00:00.000Z",
+        "running": 9999
+      },
+      "runners": {
+        "busy": 9999,
+        "idle": 0,
+        "total": 9999
+      },
       "rows": [
         {
           "kind": "text",
-          "label": "OWNER/REPO",
-          "text": "red",
-          "tone": "critical"
+          "label": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW/DWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+          "text": "unknown",
+          "tone": "muted"
         },
         {
           "kind": "text",
-          "label": "OWNER/OTHER-REPO",
-          "text": "unknown",
-          "tone": "muted"
+          "label": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW/EWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+          "text": "red",
+          "tone": "critical"
         }
       ]
     },
     {
       "id": "docket",
       "title": "Docket",
+      "error": "vps runners unreachable",
+      "stale_since": "2026-12-06T17:55:00.000Z",
       "yours": {
-        "triage": 4,
-        "build": 2,
-        "review": 3,
-        "opened_today": 2,
-        "closed_today": 5
+        "triage": 9999,
+        "build": 9999,
+        "review": 9999,
+        "opened_today": 9999,
+        "closed_today": 9999
       },
       "agents": {
-        "waiting": 6,
-        "in_progress": 2,
-        "opened_today": 3,
-        "closed_today": 4
+        "waiting": 9999,
+        "opened_today": 9999,
+        "closed_today": 9999
       },
-      "parked": 3,
+      "parked": 9999,
       "repos": [
         {
-          "repo": "OWNER/REPO",
-          "yours": 4,
-          "agents": 5,
-          "title": "Fix the login bug"
+          "repo": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW/AWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+          "yours": 9999,
+          "agents": 9999
         },
         {
-          "repo": "OWNER/OTHER-REPO",
-          "yours": 3,
-          "agents": 2
+          "repo": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW/BWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+          "yours": 9999,
+          "agents": 9999
         },
         {
-          "repo": "OWNER/THIRD-REPO",
-          "yours": 2,
-          "agents": 1
+          "repo": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW/CWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+          "yours": 9999,
+          "agents": 9999
         }
       ]
     }

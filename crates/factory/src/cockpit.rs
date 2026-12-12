@@ -1,5 +1,5 @@
 //! `factory cockpit`: the cockpit feed. One daemon call for the whole snapshot, and no other
-//! process; factory-core's feed builder turns it into one line, or with `--json` into the v3
+//! process; factory-core's feed builder turns it into one line, or with `--json` into the v4
 //! document the CockPit repo's contract pins (ADR 0005). The factory measures, the cockpit
 //! displays (ADR 0001).
 //!

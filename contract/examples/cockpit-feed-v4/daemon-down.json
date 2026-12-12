@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "generated": "2026-12-07T18:00:00.000Z",
   "glance": [
     {
@@ -21,12 +21,6 @@
           "tone": "critical"
         }
       ]
-    },
-    {
-      "id": "leads",
-      "title": "Leads",
-      "error": "daemon down",
-      "rows": []
     },
     {
       "id": "queue",
