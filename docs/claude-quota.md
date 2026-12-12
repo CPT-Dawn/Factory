@@ -1,6 +1,6 @@
 # The Claude plan's quota
 
-At 08:30 IST on 2026-11-23 the plan's 5-hour limit (HTTP 429) ended six subagents mid-ticket. The daemon's quota keeper now keeps the Claude plan's two usage windows, the 5-hour and the weekly, beside the reviewer quotas, so a lead holds new dispatches when either window is nearly spent and resumes once it resets.
+At 08:30 IST on 2026-11-23 the plan's 5-hour limit (HTTP 429) ended six subagents mid-ticket. The daemon's quota keeper now keeps the Claude plan's two usage windows, the 5-hour and the weekly, beside the reviewer quotas, so a session holds new dispatches when either window is nearly spent and resumes once it resets.
 
 ## Signals, and the one chosen
 
@@ -23,9 +23,9 @@ The statusline is the only documented signal that gives both the share spent and
 - Dispatch holds once `[claude] hold_at_percent` (default 90) of either window is spent, until that window resets; with both over the mark, until the later reset. A limit holds as well, and the later of the two holds wins.
 - A reading whose window has reset since is unknown, not 0%: `5h unknown (seen 3h ago)`. It holds nothing.
 - `factory quota claude` exits 0 to dispatch, naming both windows (`claude: 5h 40% resets …, weekly 12% resets …; dispatch`), or 75 naming what holds and every window read so far, a stale one with its age: `claude: hold: weekly 91%; hold new dispatches until <time>; 5h unknown (seen 3h ago), weekly 91%; …`, or `claude: hit its limit; …`.
-- `factory wait claude [--timeout 9m]` blocks, silent, until a lead may dispatch (exit 0), or exits 124 to wait again.
+- `factory wait claude [--timeout 9m]` blocks, silent, until a session may dispatch (exit 0), or exits 124 to wait again.
 - `factory status` shows one `claude:` row (`claude: hold: weekly 91% until 11-30 02:00Z; 5h 41%, weekly 91%`), and `--json` shows a `claude` object with each window's reading.
-- `factory cockpit` (alias `factory bar`) prints each section's chip on one line, the Harnesses chip the worst share standing, and `factory cockpit --json` the v3 cockpit feed with a `claude 5h` and a `claude weekly` meter counting down to each reset. Like the hook, the cockpit asks only a daemon that runs, and starts none. Only an unreachable daemon gives the exit-0 document that says the daemon is down; a bad config exits 3 as usual.
+- `factory cockpit` prints each section's chip on one line, the Harnesses chip the worst share standing, and `factory cockpit --json` the v3 cockpit feed with a `claude 5h` and a `claude weekly` meter counting down to each reset. Like the hook, the cockpit asks only a daemon that runs, and starts none. Only an unreachable daemon gives the exit-0 document that says the daemon is down; a bad config exits 3 as usual.
 - The daemon's database keeps the quota (table `claude_quota`, with the weekly window's columns since schema 6), so a restart forgets no hold. A schema 5 store migrates in place.
 
 ## agy's quota (spec #67)

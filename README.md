@@ -23,24 +23,22 @@ does the polling, pacing and bookkeeping, so no agent burns tokens watching a sp
 
 ## What it does
 
-- **Waits so the agents don't.** `factory wait ci|review|lead|lease` blocks on the daemon in silence and prints one line when the thing finishes. A pending CI run costs an agent zero tokens instead of a polling loop.
-- **Runs leads unattended.** `factory lead spawn` gives a spec its branch, worktree and herdr workspace and gets the worktree ready. Once the branch merges, it cleans all of that up. A context steward compacts a lead at a natural break, before it runs out of room.
+- **Waits so the agents don't.** `factory wait ci|review|claude|lease` blocks on the daemon in silence and prints one line when the thing finishes. A pending CI run costs an agent zero tokens instead of a polling loop.
+- **Readies worktrees.** `factory worktree setup` runs a repo's install step in a fresh worktree before an agent starts in it.
 - **Gets a second opinion from another vendor.** `factory review` sends the diff to Gemini (agy), then Codex, then Claude, whichever has quota left first, and holds the round cap so a review can't loop forever.
 - **Paces the work to the plans.** The quota keeper tracks each harness's 5-hour and weekly windows and holds new work before the plan runs dry. A surprise 429 once stopped six subagents mid-ticket, and [there's a write-up](docs/claude-quota.md).
-- **Lends out the lab.** `factory lab` (also `devlab`) leases phones, emulators and local Supabase stacks to one holder at a time. A new lead, stack or emulator gets in only while there's memory to spare, measured against what similar work actually used.
-- **Guards the PC from its own agents.** `factory hook` answers Claude Code's hooks in about 2 ms. Among other things, it refuses `npm`, `killall`, a CPU burner with no quota on it, a commit that adds a private address, and a lead editing the harness it runs on.
+- **Lends out the lab.** `factory lab` (also `devlab`) leases phones, emulators and local Supabase stacks to one holder at a time. A new stack or emulator gets in only while there's memory to spare, measured against what similar work actually used.
+- **Guards the PC from its own agents.** `factory hook` answers Claude Code's hooks in about 2 ms. Among other things, it refuses `npm`, `killall`, a CPU burner with no quota on it, a commit that adds a private address, and an agent in a herdr worktree editing the harness it runs on.
 - **Feeds the desk display.** The daemon publishes one feed to the [CockPit](https://github.com/CPT-Dawn/CockPit) on the tablet next to the monitor. It holds only counts of quotas, work in flight, red CI and the Docket.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    spec([Spec issue]) --> lead["Lead<br/><sub>Claude Code</sub>"]
-    lead -->|tickets| impl["Implementers<br/><sub>one worktree each</sub>"]
+    spec([Spec issue]) -->|tickets| impl["Implementers<br/><sub>Claude Code, one worktree each</sub>"]
     impl -->|diff| review{{factory review}}
     review --> agy[Gemini] & codex[Codex] & claude[Claude]
     impl -. "factory wait ci" .-> daemon[("factory daemon")]
-    lead -. "factory wait lead" .-> daemon
     daemon <--> gh[GitHub]
     daemon --> lab["Lab<br/><sub>phones · emulators · stacks</sub>"]
     daemon --> cockpit["CockPit<br/><sub>desk tablet</sub>"]
@@ -70,8 +68,8 @@ The hooks are the one exception. They speak Claude Code's hook protocol, not the
 
 | Crate | What it holds |
 | --- | --- |
-| [`factory-core`](crates/factory-core) | The pure domain: admission, quotas, leads, reviews, the cockpit feed. No I/O, no clock, no processes. |
-| [`factory-adapters`](crates/factory-adapters) | Every external tool (adb, docker, systemd, gh, git, herdr, the reviewers) behind a trait that has a fake. |
+| [`factory-core`](crates/factory-core) | The pure domain: admission, quotas, reviews, stats, the cockpit feed. No I/O, no clock, no processes. |
+| [`factory-adapters`](crates/factory-adapters) | Every external tool (adb, docker, systemd, gh, git, the reviewers) behind a trait that has a fake. |
 | [`factory`](crates/factory) | The CLI, the daemon, and the `devlab` multicall, which matches the old tool byte for byte. |
 
 ```sh
@@ -79,13 +77,13 @@ cargo build --release
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
 
-The tests drive the built binary against scripted fakes of adb, docker, systemctl, gh, herdr, agy, codex and claude. They need no phone, stack or API key. No phones were harmed in the running of this test suite.
+The tests drive the built binary against scripted fakes of adb, docker, systemctl, gh, agy, codex and claude. They need no phone, stack or API key. No phones were harmed in the running of this test suite.
 
 ## Documentation
 
 | Page | What it covers |
 | --- | --- |
-| [Command reference](docs/commands.md) | Every command in full detail: leads, worktrees, hooks, waits |
+| [Command reference](docs/commands.md) | Every command in full detail: waits, worktrees, hooks |
 | [Glossary](GLOSSARY.md) | The words the code and docs use, and the ones they avoid |
 | [Decisions](docs/adr/) | Why it's built the way it is, one ADR at a time |
 | [Quotas](docs/claude-quota.md) | How the Claude and [Codex](docs/codex-quota.md) usage windows are kept |
