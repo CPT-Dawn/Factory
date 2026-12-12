@@ -326,17 +326,24 @@ pub fn spec_of(branch: &str) -> Option<u64> {
     spec_number(digits)
 }
 
-/// What a freshly started lead `slug` is told: run `skill` on `spec`, name its tickets'
-/// branches for it, so that its close finds them, work unattended unless `attended` says a person
-/// is at its pane, and leave the final report at `report`.
-pub fn prompt(
-    skill: &str,
-    spec: &str,
-    slug: &str,
-    branch: &str,
-    report: &str,
-    attended: bool,
-) -> String {
+/// The most characters a lead's typed prompt may have. Claude Code takes typed input of about
+/// 800 characters or more as a paste, which runs no slash command: a lead sent one never starts
+/// its skill. The brief, which grows with every note, goes in a file instead.
+pub const PROMPT_BUDGET: usize = 600;
+
+/// What a freshly started lead is typed: run `skill` on `spec`, reading its brief at `brief`
+/// first. It stays under [`PROMPT_BUDGET`] for any brief path a spawn makes.
+pub fn prompt(skill: &str, spec: &str, brief: &str) -> String {
+    format!(
+        "/{skill} {spec}. Read your brief before anything else: {brief}. It holds your branch, \
+         your report path and your limits."
+    )
+}
+
+/// What a freshly started lead `slug` reads in its brief: its integration branch, its tickets'
+/// branch names, so that its close finds them, that it works unattended unless `attended` says a
+/// person is at its pane, and where its final report goes. A spawn adds its notes after it.
+pub fn brief(slug: &str, branch: &str, report: &str, attended: bool) -> String {
     let tickets = ticket_prefix(slug);
     let unattended = if attended {
         ""
@@ -346,13 +353,21 @@ pub fn prompt(
     };
     let draft = draft_of(report);
     format!(
-        "/{skill} {spec}. Integration branch: {branch}, already checked out here. \
+        "Integration branch: {branch}, already checked out here. \
          Name each ticket's branch {tickets}t<its issue number>, such as {tickets}t12. \
          {unattended}When everything is finished, run devlab release (a finished lead must not \
          hold a stack slot or a phone), then write your final report to {report}. Anything you \
          write before then, at a pause or a compaction, goes to {draft}: a file at the report \
          path means finished."
     )
+}
+
+/// Where lead `report`'s brief goes: `<slug>.brief.md` beside the report.
+pub fn brief_of(report: &str) -> String {
+    match report.strip_suffix(".md") {
+        Some(stem) => format!("{stem}.brief.md"),
+        None => format!("{report}.brief"),
+    }
 }
 
 /// Where lead `report`'s in-progress state goes (#267): `<slug>.draft.md` beside the report, so

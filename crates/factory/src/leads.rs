@@ -745,18 +745,14 @@ impl<H: HerdrApi> Leads<H> {
         let report = self.paths.lead_report(&params.repo_name, slug);
         // A report left by an earlier lead of this name would read as this one finished.
         prepare(&report)?;
-        let prompt = lead::prompt(
-            &params.skill,
-            &params.spec,
-            slug,
-            &branch,
-            &report.to_string_lossy(),
-            params.attended,
-        );
-        let prompt = match over_room {
-            Some(_) => format!("{prompt} {}", lead::OVER_ROOM_NOTE),
-            None => prompt,
+        let brief = lead::brief(slug, &branch, &report.to_string_lossy(), params.attended);
+        let brief = match over_room {
+            Some(_) => format!("{brief} {}", lead::OVER_ROOM_NOTE),
+            None => brief,
         };
+        let brief_path = PathBuf::from(lead::brief_of(&report.to_string_lossy()));
+        write_brief(&brief_path, &brief)?;
+        let prompt = lead::prompt(&params.skill, &params.spec, &brief_path.to_string_lossy());
         let plan = spawn::Plan {
             name: &name,
             repo: Path::new(&params.repo_path),
@@ -808,20 +804,15 @@ impl<H: HerdrApi> Leads<H> {
                     )
                     .await;
                 }
-                let noted;
-                let plan = match setup.as_ref().filter(|setup| setup.failed()) {
-                    Some(failed) => {
-                        noted = format!(
-                            "{prompt} {}",
-                            lead::setup_note(&failed.command, &failed.log)
-                        );
-                        spawn::Plan {
-                            prompt: &noted,
-                            ..plan
-                        }
+                // The brief written before the setup ran gets its note; should that write fail,
+                // the lead still starts on the brief it has, and the daemon's log says why.
+                if let Some(failed) = setup.as_ref().filter(|setup| setup.failed()) {
+                    let noted =
+                        format!("{brief} {}", lead::setup_note(&failed.command, &failed.log));
+                    if let Err(failure) = write_brief(&brief_path, &noted) {
+                        eprintln!("factory: {}", failure.message);
                     }
-                    None => plan,
-                };
+                }
                 match spawn::scope(&self.herdr, &self.scopes, &name, &made, &unit).await {
                     Err(failed) => Err(failed),
                     Ok(()) => {
@@ -2306,6 +2297,16 @@ fn reported(path: &Path) -> bool {
 
 /// Clears what an earlier lead of the same name left, its report and its draft, and makes the
 /// directory its report goes in.
+/// Writes a lead's brief to `path`, beside its report, before its prompt points at it.
+fn write_brief(path: &Path, brief: &str) -> Result<(), Failure> {
+    std::fs::write(path, format!("{brief}\n")).map_err(|e| {
+        Failure::precondition(format!(
+            "cannot write the brief {}: {e}; check FACTORY_STATE",
+            path.display()
+        ))
+    })
+}
+
 fn prepare(report: &Path) -> Result<(), Failure> {
     let cannot = |e: std::io::Error| {
         Failure::precondition(format!(
