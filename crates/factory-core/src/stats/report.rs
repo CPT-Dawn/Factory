@@ -627,14 +627,27 @@ fn builders<'s>(all: &[&'s Session]) -> Vec<&'s Session> {
 }
 
 /// A review the factory CLI turned away: an error at once, with no reviewer behind it.
-fn refused(r: &Event) -> bool {
-    is_str(r, "outcome", "error")
-        && field(r, "duration_s")
-            .and_then(Value::as_f64)
-            .is_some_and(|d| d <= 1.0)
-        && !["stream", "pool", "backend", "reviewer", "tokens"]
-            .iter()
-            .any(|k| present(r, k).is_some())
+/// What `factory review` says when it refuses a review before any reviewer sees it, after reading
+/// git, so it can take longer than a second: a fix round with no commit since the last round's
+/// head, and a base that names no commit.
+const REFUSALS: [&str; 2] = ["no committed changes since ", "unknown ref: "];
+
+/// Whether a review event is one the factory CLI refused rather than one that ran and failed: an
+/// error within a second that no backend touched, or one whose reason is a [`REFUSALS`] text.
+pub fn review_refused(r: &Event) -> bool {
+    if !is_str(r, "outcome", "error") {
+        return false;
+    }
+    let untouched = !["stream", "pool", "backend", "reviewer", "tokens"]
+        .iter()
+        .any(|k| present(r, k).is_some());
+    let quick = field(r, "duration_s")
+        .and_then(Value::as_f64)
+        .is_some_and(|d| d <= 1.0);
+    let said = field(r, "reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| REFUSALS.iter().any(|text| reason.starts_with(text)));
+    untouched && (quick || said)
 }
 
 fn round_of(r: &Event) -> f64 {
@@ -964,7 +977,7 @@ impl Report<'_> {
         let reds = errs.iter().filter(|e| e.kind == "red").count();
 
         let reviews = self.events("review", w);
-        let ran: Vec<&&Event> = reviews.iter().filter(|r| !refused(r)).collect();
+        let ran: Vec<&&Event> = reviews.iter().filter(|r| !review_refused(r)).collect();
         let ok: Vec<&Event> = reviews
             .iter()
             .copied()
@@ -1093,7 +1106,7 @@ impl Report<'_> {
             (
                 "reviewRefused".into(),
                 ratio(
-                    len(reviews.iter().filter(|r| refused(r)).count()),
+                    len(reviews.iter().filter(|r| review_refused(r)).count()),
                     len(reviews.len()),
                 ),
             ),
