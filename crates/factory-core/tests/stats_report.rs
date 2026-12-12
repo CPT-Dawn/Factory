@@ -4,8 +4,9 @@
 use std::cmp::Ordering;
 
 use factory_core::stats::report::{
-    learned_need_mb, locale_compare, number_string, round, to_fixed1,
+    Event, learned_need_mb, locale_compare, number_string, review_refused, round, to_fixed1,
 };
+use serde_json::{Value, json};
 
 #[test]
 fn a_tenth_is_rounded_as_to_fixed_rounds_it_a_tie_going_up() {
@@ -223,4 +224,58 @@ fn a_combining_accent_sorts_as_an_accent_on_its_letter() {
     let mut names = vec!["e\u{301}quipe", "er", "eq", "equipe", "ez"];
     names.sort_by(|a, b| locale_compare(a, b));
     assert_eq!(names, ["eq", "equipe", "e\u{301}quipe", "er", "ez"]);
+}
+
+fn review(data: Value) -> Event {
+    Event {
+        ts: 0,
+        kind: "review".into(),
+        repo: Some("Shop".into()),
+        data,
+    }
+}
+
+#[test]
+fn a_fix_round_with_nothing_committed_is_a_refusal_however_long_git_took() {
+    let event = review(json!({
+        "label": "t12-r2", "round": 2, "outcome": "error", "duration_s": 5,
+        "reason": "no committed changes since the previous review's head 1b97f373 (commit the fix first)",
+    }));
+
+    assert!(review_refused(&event));
+}
+
+#[test]
+fn a_base_that_names_no_commit_is_a_refusal() {
+    let event = review(json!({
+        "label": "t12-r1", "round": 1, "outcome": "error", "duration_s": 6,
+        "reason": "unknown ref: f3400054; name a branch, tag or commit",
+    }));
+
+    assert!(review_refused(&event));
+}
+
+#[test]
+fn an_error_within_a_second_that_no_backend_touched_is_still_a_refusal() {
+    let event = review(json!({"label": "t12", "outcome": "error", "duration_s": 0}));
+
+    assert!(review_refused(&event));
+}
+
+#[test]
+fn a_review_a_backend_ran_and_failed_is_no_refusal_whatever_its_reason() {
+    let timed_out = review(json!({
+        "label": "t12-r1", "outcome": "error", "duration_s": 300, "pool": "agy-gemini",
+        "reason": "agy timed out",
+    }));
+    let said = review(json!({
+        "label": "t12-r1", "outcome": "error", "duration_s": 3, "backend": "codex",
+        "reason": "no committed changes since abc (commit first)",
+    }));
+    let slow = review(json!({"label": "t12-r1", "outcome": "error", "duration_s": 40}));
+    let ran = review(json!({"label": "t12-r1", "outcome": "ok", "duration_s": 0}));
+
+    for event in [timed_out, said, slow, ran] {
+        assert!(!review_refused(&event), "{event:?}");
+    }
 }
