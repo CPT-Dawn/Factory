@@ -58,7 +58,6 @@ fn open_issues_and_prs_count_by_their_triage_label() {
         counted.agents,
         Agents {
             waiting: 2,
-            in_progress: 0,
             ..Agents::default()
         }
     );

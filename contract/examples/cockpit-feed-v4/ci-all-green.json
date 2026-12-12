@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "generated": "2026-12-07T18:00:00.000Z",
   "glance": [
     {
@@ -7,12 +7,6 @@
       "label": "󰒋",
       "text": "1 down",
       "tone": "critical"
-    },
-    {
-      "id": "leads",
-      "label": "󰈇",
-      "text": "3 running",
-      "tone": "busy"
     },
     {
       "id": "queue",
@@ -34,9 +28,9 @@
     },
     {
       "id": "ci",
-      "label": "󰅙",
-      "text": "1 red",
-      "tone": "critical"
+      "label": "󰄬",
+      "text": "all green",
+      "tone": "ok"
     }
   ],
   "sections": [
@@ -60,37 +54,13 @@
       ]
     },
     {
-      "id": "leads",
-      "title": "Leads",
-      "rows": [
-        {
-          "kind": "text",
-          "label": "running",
-          "text": "3",
-          "tone": "busy"
-        },
-        {
-          "kind": "text",
-          "label": "waiting on owner",
-          "text": "1",
-          "tone": "warn"
-        },
-        {
-          "kind": "text",
-          "label": "idle",
-          "text": "0",
-          "tone": "muted"
-        }
-      ]
-    },
-    {
       "id": "queue",
       "title": "Queue",
       "rows": [
         {
           "kind": "text",
           "label": "waiting",
-          "text": "2 (lead-c, lead-d)",
+          "text": "2",
           "tone": "busy"
         },
         {
@@ -182,23 +152,17 @@
     {
       "id": "ci",
       "title": "CI",
-      "error": "vps runners unreachable",
-      "stale_since": "2026-12-07T17:50:00.000Z",
-      "green": 31,
-      "rows": [
-        {
-          "kind": "text",
-          "label": "OWNER/REPO",
-          "text": "red",
-          "tone": "critical"
-        },
-        {
-          "kind": "text",
-          "label": "OWNER/OTHER-REPO",
-          "text": "unknown",
-          "tone": "muted"
-        }
-      ]
+      "green": 32,
+      "jobs": {
+        "queued": 0,
+        "running": 0
+      },
+      "runners": {
+        "busy": 0,
+        "idle": 7,
+        "total": 7
+      },
+      "rows": []
     },
     {
       "id": "docket",
@@ -212,7 +176,6 @@
       },
       "agents": {
         "waiting": 6,
-        "in_progress": 2,
         "opened_today": 3,
         "closed_today": 4
       },

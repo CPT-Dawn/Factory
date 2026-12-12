@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "generated": "2026-12-07T18:00:00.000Z",
   "glance": [
     {
@@ -7,12 +7,6 @@
       "label": "󰒋",
       "text": "1 down",
       "tone": "critical"
-    },
-    {
-      "id": "leads",
-      "label": "󰈇",
-      "text": "3 running",
-      "tone": "busy"
     },
     {
       "id": "queue",
@@ -56,30 +50,6 @@
           "value": 0.75,
           "text": "3/4 up",
           "tone": "warn"
-        }
-      ]
-    },
-    {
-      "id": "leads",
-      "title": "Leads",
-      "rows": [
-        {
-          "kind": "text",
-          "label": "running",
-          "text": "3",
-          "tone": "busy"
-        },
-        {
-          "kind": "text",
-          "label": "waiting on owner",
-          "text": "1",
-          "tone": "warn"
-        },
-        {
-          "kind": "text",
-          "label": "idle",
-          "text": "0",
-          "tone": "muted"
         }
       ]
     },
@@ -193,11 +163,7 @@
       "runners": {
         "busy": 2,
         "idle": 1,
-        "total": 4,
-        "busy_names": [
-          "runner-1",
-          "runner-2"
-        ]
+        "total": 4
       },
       "rows": [
         {
@@ -226,7 +192,6 @@
       },
       "agents": {
         "waiting": 6,
-        "in_progress": 2,
         "opened_today": 3,
         "closed_today": 4
       },

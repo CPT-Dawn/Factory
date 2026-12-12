@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v3.schema.json",
-  "title": "Cockpit feed, version 3",
-  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, each harness's quota, the work in counts, the repos whose CI is not green, CI's jobs and runners in counts, and the Docket's counts of the owner's open issues and PRs. The Host relays it as a Snapshot's bar_feed.feed. It is version 2 without the Host section, whose readings the CockPit's own panels show, with CI's green repos as a count and the Docket added. It is closed, so there is no place for a holder, slot owner or waiter, nor for an issue's title or author: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, a repo is named only as owner/name, every count is a whole number, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
+  "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v4.schema.json",
+  "title": "Cockpit feed, version 4",
+  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, each harness's quota, the work in counts, the repos whose CI is not green, CI's jobs and runners in counts, and the Docket's counts of the owner's open issues and PRs. The Host relays it as a Snapshot's bar_feed.feed. It is version 3 without the Leads section and its chip, and without the Docket's count of agents' issues in progress: the factory runs no leads, so both would always be 0. It is closed, so there is no place for a holder, slot owner or waiter, nor for an issue's title or author: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, a repo is named only as owner/name, every count is a whole number, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
   "type": "object",
   "required": [
     "version",
@@ -13,7 +13,7 @@
   "additionalProperties": false,
   "properties": {
     "version": {
-      "const": 3
+      "const": 4
     },
     "generated": {
       "description": "When the factory built the feed, RFC 3339 in UTC.",
@@ -21,7 +21,7 @@
       "format": "date-time"
     },
     "glance": {
-      "description": "The chips, at most one per section other than the Docket, with the section's id. A section that is fine shows as its chip's one tone. Each chip's text has its section's own form: systems \"all up\", \"daemon down\" or \"<n> down\"; leads \"<n> running\"; queue \"<n> waiting\" or \"empty\"; harnesses \"<n>%\"; lab \"<n>/<n>\"; ci \"all green\", \"<n> red\" or \"unknown\". The Docket has no chip: a pile of work never raises an Alert.",
+      "description": "The chips, at most one per section other than the Docket, with the section's id. A section that is fine shows as its chip's one tone. Each chip's text has its section's own form: systems \"all up\", \"daemon down\" or \"<n> down\"; queue \"<n> waiting\" or \"empty\"; harnesses \"<n>%\"; lab \"<n>/<n>\"; ci \"all green\", \"<n> red\" or \"unknown\". The Docket has no chip: a pile of work never raises an Alert.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/chip",
@@ -34,17 +34,6 @@
               "text": {
                 "type": "string",
                 "pattern": "^(all up|daemon down|(0|[1-9][0-9]*) down)$"
-              }
-            }
-          },
-          {
-            "properties": {
-              "id": {
-                "const": "leads"
-              },
-              "text": {
-                "type": "string",
-                "pattern": "^(0|[1-9][0-9]*) running$"
               }
             }
           },
@@ -110,17 +99,6 @@
           "contains": {
             "properties": {
               "id": {
-                "const": "leads"
-              }
-            }
-          },
-          "minContains": 0,
-          "maxContains": 1
-        },
-        {
-          "contains": {
-            "properties": {
-              "id": {
                 "const": "queue"
               }
             }
@@ -164,16 +142,13 @@
       ]
     },
     "sections": {
-      "description": "Systems, Leads, Queue, Harnesses, Lab, CI and Docket, each exactly once; the app shows them in the order given, each in its own panel or stack.",
+      "description": "Systems, Queue, Harnesses, Lab, CI and Docket, each exactly once; the app shows them in the order given, each in its own panel or stack.",
       "type": "array",
-      "maxItems": 7,
+      "maxItems": 6,
       "items": {
         "oneOf": [
           {
             "$ref": "#/$defs/systems"
-          },
-          {
-            "$ref": "#/$defs/leads"
           },
           {
             "$ref": "#/$defs/queue"
@@ -198,15 +173,6 @@
             "properties": {
               "id": {
                 "const": "systems"
-              }
-            }
-          }
-        },
-        {
-          "contains": {
-            "properties": {
-              "id": {
-                "const": "leads"
               }
             }
           }
@@ -284,7 +250,6 @@
           "description": "The section the chip stands for.",
           "enum": [
             "systems",
-            "leads",
             "queue",
             "harnesses",
             "lab",
@@ -508,40 +473,6 @@
                 }
               }
             ]
-          }
-        }
-      }
-    },
-    "leads": {
-      "description": "How many leads run, wait on the owner, and sit idle: counts only.",
-      "allOf": [
-        {
-          "$ref": "#/$defs/section"
-        }
-      ],
-      "properties": {
-        "id": {
-          "const": "leads"
-        },
-        "title": {
-          "const": "Leads"
-        },
-        "rows": {
-          "items": {
-            "properties": {
-              "label": {
-                "enum": [
-                  "running",
-                  "waiting on owner",
-                  "idle"
-                ]
-              },
-              "text": {
-                "description": "A whole number, as digits.",
-                "type": "string",
-                "pattern": "^(0|[1-9][0-9]*)$"
-              }
-            }
           }
         }
       }
@@ -917,7 +848,7 @@
               "$ref": "#/$defs/count"
             },
             "review": {
-              "description": "Open PRs, not drafts, that no lead holds.",
+              "description": "Open PRs, not drafts.",
               "$ref": "#/$defs/count"
             },
             "opened_today": {
@@ -935,18 +866,13 @@
           "type": "object",
           "required": [
             "waiting",
-            "in_progress",
             "opened_today",
             "closed_today"
           ],
           "additionalProperties": false,
           "properties": {
             "waiting": {
-              "description": "Open issues labelled ready-for-agent that no lead holds.",
-              "$ref": "#/$defs/count"
-            },
-            "in_progress": {
-              "description": "Open issues labelled ready-for-agent that a lead holds.",
+              "description": "Open issues labelled ready-for-agent.",
               "$ref": "#/$defs/count"
             },
             "opened_today": {

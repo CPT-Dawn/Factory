@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 4,
   "generated": "2026-12-07T18:00:00.000Z",
   "glance": [
     {
@@ -7,12 +7,6 @@
       "label": "󰒋",
       "text": "1 down",
       "tone": "critical"
-    },
-    {
-      "id": "leads",
-      "label": "󰈇",
-      "text": "3 running",
-      "tone": "busy"
     },
     {
       "id": "queue",
@@ -60,37 +54,13 @@
       ]
     },
     {
-      "id": "leads",
-      "title": "Leads",
-      "rows": [
-        {
-          "kind": "text",
-          "label": "running",
-          "text": "3",
-          "tone": "busy"
-        },
-        {
-          "kind": "text",
-          "label": "waiting on owner",
-          "text": "1",
-          "tone": "warn"
-        },
-        {
-          "kind": "text",
-          "label": "idle",
-          "text": "0",
-          "tone": "muted"
-        }
-      ]
-    },
-    {
       "id": "queue",
       "title": "Queue",
       "rows": [
         {
           "kind": "text",
           "label": "waiting",
-          "text": "2",
+          "text": "2 (lead-c, lead-d)",
           "tone": "busy"
         },
         {
@@ -197,12 +167,6 @@
           "label": "OWNER/OTHER-REPO",
           "text": "unknown",
           "tone": "muted"
-        },
-        {
-          "kind": "text",
-          "label": "OWNER/GREEN-REPO",
-          "text": "green",
-          "tone": "ok"
         }
       ]
     },
@@ -218,7 +182,6 @@
       },
       "agents": {
         "waiting": 6,
-        "in_progress": 2,
         "opened_today": 3,
         "closed_today": 4
       },

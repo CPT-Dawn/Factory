@@ -61,37 +61,23 @@ fn an_age_is_its_largest_unit_and_the_next() {
 }
 
 #[test]
-fn the_leads_section_is_its_zero_form_with_a_fine_chip() {
-    // The lead layer retired (ADR 0008); feed v3 keeps the section until CockPit v4 drops it.
+fn the_feed_has_no_leads_section_since_the_lead_layer_retired() {
     let feed = cockpit::feed(&snapshot());
 
-    assert_eq!(
-        texts(&feed, "leads"),
-        pairs(&[("running", "0"), ("waiting on owner", "0"), ("idle", "0")])
-    );
-    assert_eq!(
-        chip(&feed, "leads"),
-        Some(("0 running".to_owned(), Tone::Ok))
-    );
+    assert_eq!(feed.version, 4);
+    assert!(feed.sections.iter().all(|s| s.id != "leads"));
+    assert!(feed.glance.iter().all(|c| c.id != "leads"));
 }
 
 #[test]
 fn the_daemon_down_feed_has_every_section_and_only_the_systems_chip() {
     let feed = cockpit::daemon_down(1_800_000_000_000);
 
-    assert_eq!(feed.version, 3);
+    assert_eq!(feed.version, 4);
     let ids: Vec<&str> = feed.sections.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(
         ids,
-        [
-            "systems",
-            "leads",
-            "queue",
-            "harnesses",
-            "lab",
-            "ci",
-            "docket"
-        ]
+        ["systems", "queue", "harnesses", "lab", "ci", "docket"]
     );
     assert_eq!(cockpit::line(&feed), "systems daemon down");
     let docket = section(&feed, "docket");
@@ -623,7 +609,7 @@ fn a_stale_ci_section_keeps_the_last_known_jobs_and_runners() {
 #[test]
 fn the_pinned_examples_read_back_as_the_same_documents() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../contract/examples/cockpit-feed-v3");
+        .join("../../contract/examples/cockpit-feed-v4");
     let mut read = 0;
     for entry in std::fs::read_dir(&dir).unwrap() {
         let path = entry.unwrap().path();

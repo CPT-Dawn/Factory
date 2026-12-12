@@ -35,7 +35,7 @@ pub struct Status {
     /// The watched repos' runner fleets, queued jobs and open factory pull requests.
     #[serde(default)]
     pub ci: crate::fleet::Ci,
-    /// The PC's memory and CPU load; the cockpit feed shows neither (v3), so they stay here.
+    /// The PC's memory and CPU load; the cockpit feed shows neither (v3 on), so they stay here.
     #[serde(default)]
     pub host: Host,
 }

@@ -5,8 +5,7 @@
 //!
 //! An issue counts by its triage label: `needs-triage` or none of the five is the owner's to
 //! triage, `ready-for-human` theirs to build, `ready-for-agent` the agents' (waiting), `needs-info`
-//! parked, and `wontfix` nowhere. A PR that is no draft is the owner's to review. Since the lead
-//! layer retired (ADR 0008) nothing counts as held: the agents' in-progress count is 0.
+//! parked, and `wontfix` nowhere. A PR that is no draft is the owner's to review.
 
 use std::collections::BTreeMap;
 
@@ -165,7 +164,6 @@ pub fn count(open: &[Found], today: &[Found], midnight: i64) -> Docket {
         },
         agents: Agents {
             waiting: of(Kind::Waiting),
-            in_progress: 0,
             opened_today: capped(agents_today.0),
             closed_today: capped(agents_today.1),
         },

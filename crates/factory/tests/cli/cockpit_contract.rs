@@ -1,6 +1,6 @@
 //! The cockpit feed's contract at the binary seam: what `factory cockpit --json` prints for the
-//! CockPit, checked against the pinned copy of the CockPit repo's v3 schema
-//! (`contract/cockpit-feed.v3.schema.json`, ADR 0005). Every feed test checks its feed here.
+//! CockPit, checked against the pinned copy of the CockPit repo's v4 schema
+//! (`contract/cockpit-feed.v4.schema.json`, ADR 0005). Every feed test checks its feed here.
 
 use std::fs;
 use std::path::Path;
@@ -11,10 +11,10 @@ use sha2::{Digest, Sha256};
 use crate::support::Sandbox;
 
 /// The pinned copy, as CockPit published it. Changing it is a contract change.
-const SCHEMA: &str = include_str!("../../../../contract/cockpit-feed.v3.schema.json");
+const SCHEMA: &str = include_str!("../../../../contract/cockpit-feed.v4.schema.json");
 
-/// The SHA-256 of CockPit's `contract/cockpit-feed.v3.schema.json` that the copy pins.
-const PINNED: &str = "e500d92492e3d32eac4c02c2f39d70603e214707acd694f9fe0cfd4ed676a63e";
+/// The SHA-256 of CockPit's `contract/cockpit-feed.v4.schema.json` that the copy pins.
+const PINNED: &str = "2508880d3c40e4eb5eb8bb6e7568528b966622e50c1268424f82c1aaef968241";
 
 /// The pinned schema, once the copy is checked to be the one it pins.
 fn pinned_schema() -> jsonschema::Validator {
@@ -24,7 +24,7 @@ fn pinned_schema() -> jsonschema::Validator {
         .collect();
     assert_eq!(
         digest, PINNED,
-        "contract/cockpit-feed.v3.schema.json is not the copy it pins; re-pin it from CockPit (contract/README.md)"
+        "contract/cockpit-feed.v4.schema.json is not the copy it pins; re-pin it from CockPit (contract/README.md)"
     );
     let schema: Value = serde_json::from_str(SCHEMA).unwrap();
     jsonschema::options()
@@ -33,7 +33,7 @@ fn pinned_schema() -> jsonschema::Validator {
         .unwrap()
 }
 
-/// Fails unless `feed` is a document the pinned v3 schema takes.
+/// Fails unless `feed` is a document the pinned v4 schema takes.
 pub(crate) fn assert_valid(feed: &Value) {
     let errors: Vec<String> = pinned_schema()
         .iter_errors(feed)
@@ -66,32 +66,32 @@ fn examples(dir: &str) -> Vec<(String, Value)> {
 #[test]
 fn the_pinned_schema_takes_its_examples_and_refuses_what_it_must() {
     let schema = pinned_schema();
-    for (name, example) in examples("cockpit-feed-v3") {
+    for (name, example) in examples("cockpit-feed-v4") {
         assert!(schema.is_valid(&example), "{name} refused");
     }
-    for (name, example) in examples("cockpit-feed-v3-refused") {
+    for (name, example) in examples("cockpit-feed-v4-refused") {
         assert!(!schema.is_valid(&example), "{name} taken");
     }
 }
 
 /// Fails unless `factory cockpit --json` in `sandbox` exits 0, says nothing on stderr and prints a
-/// v3 feed the pinned schema takes.
+/// v4 feed the pinned schema takes.
 fn assert_feed_keeps_the_contract(sandbox: &Sandbox) {
     let out = sandbox.factory(&["cockpit", "--json"]);
 
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
     let feed: Value = serde_json::from_str(&out.stdout).unwrap();
-    assert_eq!(feed["version"], 3, "{feed}");
+    assert_eq!(feed["version"], 4, "{feed}");
     assert_valid(&feed);
 }
 
 #[test]
-fn the_cockpit_feed_passes_the_pinned_v3_schema() {
+fn the_cockpit_feed_passes_the_pinned_v4_schema() {
     assert_feed_keeps_the_contract(&Sandbox::new());
 }
 
 #[test]
-fn the_running_daemons_feed_passes_the_pinned_v3_schema() {
+fn the_running_daemons_feed_passes_the_pinned_v4_schema() {
     let sandbox = Sandbox::new();
     assert_eq!(sandbox.factory(&["status"]).code, 0);
 
