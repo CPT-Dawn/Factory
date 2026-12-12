@@ -1,4 +1,4 @@
-//! `factory cockpit` (and `factory bar`, its alias for one release): one daemon call, one line,
+//! `factory cockpit`: one daemon call, one line,
 //! or with `--json` the v3 document the pinned schema takes; a valid document even with the
 //! daemon down. Each section from fakes: no row names a lead, holder or waiter.
 
@@ -7,9 +7,7 @@ use serde_json::Value;
 use crate::claude::{HOUR, hook, now_secs, statusline_input};
 use crate::cockpit_contract::assert_valid;
 use crate::lab::{Agent, for_owner, lab};
-use crate::monitor;
 use crate::router::configure;
-use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Run, Sandbox, run};
 
@@ -100,18 +98,15 @@ pub(crate) fn sweep_over(sandbox: &Sandbox) -> bool {
         .is_ok_and(|status| status["lab"]["stacks_checking"] == false)
 }
 
-/// Starts the daemon, which the cockpit never does: `factory monitor status` does.
+/// Starts the daemon, which the cockpit never does: `factory status` does.
 fn start(sandbox: &Sandbox) {
-    assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
+    assert_eq!(sandbox.factory(&["status"]).code, 0);
 }
 
 #[test]
-fn the_line_is_each_sections_chip_and_counts_leads_without_naming_them() {
+fn the_line_is_each_sections_chip_with_the_leads_at_zero() {
     // The lab's world: adb and docker answer, so every system is up.
     let (sandbox, _world) = lab();
-    let herdr = FakeHerdr::start(&sandbox);
-    monitor::lead(&sandbox, &herdr, 1, "cart", "working");
-    monitor::lead(&sandbox, &herdr, 2, "pay", "working");
     hook(
         &sandbox,
         &statusline_input(12.4, now_secs() + 2 * HOUR, 40.0),
@@ -121,57 +116,34 @@ fn the_line_is_each_sections_chip_and_counts_leads_without_naming_them() {
         poll_until(|| {
             out = cockpit(&sandbox, false);
             out.stdout
-                == "systems all up · leads 2 running · queue empty · harnesses 40% · lab 0/0\n"
+                == "systems all up · leads 0 running · queue empty · harnesses 40% · lab 0/0\n"
         }),
         "{out:?}"
     );
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-
-    // A lead that needs the owner is counted apart, and turns the chip.
-    herdr.status("w2:p1", "blocked");
-    let (asked, last) = feed_until(&sandbox, |f| {
-        rows(f, "leads")
-            == [
-                ("running".to_owned(), "1".to_owned()),
-                ("waiting on owner".to_owned(), "1".to_owned()),
-                ("idle".to_owned(), "0".to_owned()),
-            ]
-    });
-    assert!(asked, "{last}");
-    assert_eq!(chip(&last, "leads")["text"], "1 running", "{last}");
-    assert_eq!(chip(&last, "leads")["tone"], "warn", "{last}");
-    let text = last.to_string();
-    assert!(!text.contains("cart") && !text.contains("pay"), "{last}");
 }
 
 #[test]
-fn a_finished_lead_whose_workspace_closes_is_no_longer_idle_or_listed() {
-    let (sandbox, _world) = lab();
-    let herdr = FakeHerdr::start(&sandbox);
-    monitor::lead(&sandbox, &herdr, 1, "cart", "idle");
-    monitor::lead(&sandbox, &herdr, 2, "pay", "working");
-    let report = sandbox.path("state/factory/leads/app/cart.md");
-    std::fs::create_dir_all(report.parent().unwrap()).unwrap();
-    std::fs::write(&report, "# Report\n").unwrap();
+fn the_leads_section_keeps_its_zero_form_and_no_system_is_herdr() {
+    // The lead layer retired (ADR 0008); feed v3 keeps the section until CockPit v4 drops it.
+    let sandbox = Sandbox::new();
     start(&sandbox);
-    let idle = |n: &'static str| {
-        move |f: &Value| {
-            row(f, "leads", "idle")["text"] == n && row(f, "leads", "running")["text"] == "1"
-        }
-    };
-    let (seen, last) = feed_until(&sandbox, idle("1"));
-    assert!(seen, "{last}");
 
-    herdr.close("w1:p1");
+    let document = feed(&sandbox);
 
-    let (gone, last) = feed_until(&sandbox, idle("0"));
-    assert!(gone, "{last}");
-    let out = sandbox.factory(&["lead", "list"]);
     assert_eq!(
-        (out.code, out.stdout.as_str()),
-        (0, "lead-pay working\n"),
-        "{out:?}"
+        rows(&document, "leads"),
+        [
+            ("running".to_owned(), "0".to_owned()),
+            ("waiting on owner".to_owned(), "0".to_owned()),
+            ("idle".to_owned(), "0".to_owned()),
+        ],
+        "{document}"
     );
+    assert_eq!(chip(&document, "leads")["text"], "0 running", "{document}");
+    assert_eq!(chip(&document, "leads")["tone"], "ok", "{document}");
+    assert!(section(&document, "leads")["error"].is_null(), "{document}");
+    assert!(row(&document, "systems", "herdr").is_null(), "{document}");
 }
 
 #[test]
@@ -215,28 +187,12 @@ fn the_json_feed_has_every_section_in_order_with_a_glyph_on_each_chip() {
 }
 
 #[test]
-fn factory_bar_is_the_same_document() {
+fn factory_bar_is_no_longer_a_command() {
     let sandbox = Sandbox::new();
-    start(&sandbox);
-    hook(
-        &sandbox,
-        &statusline_input(30.0, now_secs() + 2 * HOUR, 10.0),
-    );
-    let without_time = |out: &Run| {
-        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-        let mut feed: Value = serde_json::from_str(&out.stdout).unwrap();
-        feed["generated"] = Value::Null;
-        feed
-    };
 
-    let cockpit = without_time(&sandbox.factory(&["cockpit", "--json"]));
-    let bar = without_time(&sandbox.factory(&["bar", "--json"]));
+    let out = sandbox.factory(&["bar"]);
 
-    assert_eq!(bar, cockpit);
-    assert_eq!(
-        sandbox.factory(&["bar"]).stdout,
-        sandbox.factory(&["cockpit"]).stdout
-    );
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{out:?}");
 }
 
 #[test]
@@ -330,25 +286,6 @@ fn a_docket_not_yet_searched_is_valid_with_an_error_no_counts_and_no_chip() {
         "{document}"
     );
     assert!(chip(&document, "docket").is_null(), "{document}");
-}
-
-#[test]
-fn herdr_down_is_a_system_down_and_leaves_the_leads_unread() {
-    let sandbox = Sandbox::new();
-    start(&sandbox);
-
-    let (down, document) = feed_until(&sandbox, |f| section(f, "leads")["error"] == "herdr down");
-
-    assert!(down, "{document}");
-    assert_eq!(rows(&document, "leads"), [], "{document}");
-    let herdr = row(&document, "systems", "herdr");
-    assert_eq!(
-        (herdr["text"].as_str(), herdr["tone"].as_str()),
-        (Some("down"), Some("critical")),
-        "{document}"
-    );
-    assert_eq!(chip(&document, "systems")["tone"], "critical", "{document}");
-    assert!(chip(&document, "leads").is_null(), "{document}");
 }
 
 #[test]
@@ -562,7 +499,7 @@ fn a_reply_that_never_ends_its_line_keeps_the_hook_no_longer_than_its_patience()
 #[test]
 fn a_bad_config_is_no_daemon_down_and_keeps_the_exit_table() {
     let sandbox = Sandbox::new();
-    assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
+    assert_eq!(sandbox.factory(&["status"]).code, 0);
     configure(&sandbox, "[claude]\nhold_at_percent = 0\n");
 
     let plain = cockpit(&sandbox, false);
@@ -584,10 +521,8 @@ fn a_bad_config_is_no_daemon_down_and_keeps_the_exit_table() {
 }
 
 #[test]
-fn the_cockpit_runs_no_external_command_and_asks_herdr_nothing() {
+fn the_cockpit_runs_no_external_command() {
     let (sandbox, world) = lab();
-    let herdr = FakeHerdr::start(&sandbox);
-    monitor::lead(&sandbox, &herdr, 1, "cart", "working");
     let a = Agent::start();
     let held = run(for_owner(
         &sandbox,
@@ -599,8 +534,7 @@ fn the_cockpit_runs_no_external_command_and_asks_herdr_nothing() {
     world
         .apply("plug FAKEPHONE01 device usb:1-1 model:Pixel_8")
         .unwrap();
-    // The daemon's first look at herdr is its own, at its start; its stacks' sweep is its own
-    // too, once the lease is granted. A phone showing up or being probed wakes waiters, not that
+    // The daemon's stacks' sweep is its own, once the lease is granted. A phone showing up or being probed wakes waiters, not that
     // sweep, so the sweep the grant woke is the last, and it is over once the daemon says so.
     let mut last = Value::Null;
     assert!(
@@ -608,25 +542,15 @@ fn the_cockpit_runs_no_external_command_and_asks_herdr_nothing() {
             last = feed(&sandbox);
             slot_checked(&sandbox)
                 && sweep_over(&sandbox)
-                && chip(&last, "leads")["text"] == "1 running"
                 && row(&last, "lab", "phones")["text"] == "1/1 ready"
         }),
         "{last}"
     );
-    let tools = [
-        "adb",
-        "docker",
-        "systemctl",
-        "gh",
-        "herdr",
-        "codex",
-        "claude",
-        "agy",
-    ];
+    let tools = ["adb", "docker", "systemctl", "gh", "codex", "claude", "agy"];
     let calls = |sandbox: &Sandbox| -> Vec<usize> {
         tools.iter().map(|tool| sandbox.calls(tool).len()).collect()
     };
-    let (before, herdr_before) = (calls(&sandbox), herdr.methods());
+    let before = calls(&sandbox);
 
     for _ in 0..3 {
         assert_eq!(cockpit(&sandbox, false).code, 0);
@@ -634,7 +558,6 @@ fn the_cockpit_runs_no_external_command_and_asks_herdr_nothing() {
     }
 
     assert_eq!(calls(&sandbox), before);
-    assert_eq!(herdr.methods(), herdr_before);
 }
 
 #[test]

@@ -32,18 +32,15 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use factory_adapters::herdr::Herdr;
 use factory_adapters::reviewer::{AgyAuth, AgyUsageCli};
 use listenfd::ListenFd;
 
-use crate::admission::{Admission, Look};
 use crate::clock;
 use crate::docket::DocketKeeper;
 use crate::fleet::Fleet;
 use crate::lab::host;
 use crate::lab::service::{self, Lab};
 use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
-use crate::leads::{Leads, Registered};
 use crate::ledger::Ledger;
 use crate::output::{self, Done, Failure};
 use crate::paths::Paths;
@@ -51,34 +48,29 @@ use crate::pollers::Pollers;
 use crate::protocol::{
     AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
     ClaudeQuotaParams, ClaudeWindowParams, CockpitParams, CodexQuotaParams, ErrorBody,
-    HistoryParams, LEAD_COMPACT, LEAD_LIST, LEAD_SPAWN, LEAD_STATUS, LOG, LeadCompactParams,
-    LeadParams, LogParams, LogResult, MISMATCH, MONITOR_START, MONITOR_STATUS, MONITOR_STOP,
-    MonitorStartParams, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_QUOTA, Request, Response,
-    ReviewRef, STATUS, SpawnParams, StatusParams, WAIT_CI, WAIT_CLAUDE, WAIT_LEAD, WAIT_LEASE,
-    WAIT_REVIEW, WAIT_ROOM, WaitCiParams, WaitCiResult, WaitClaudeParams, WaitLeadParams,
-    WaitLeaseParams, WaitReviewParams, WaitRoomParams,
+    HistoryParams, LOG, LogParams, LogResult, MISMATCH, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE,
+    REVIEW_QUOTA, Request, Response, ReviewRef, STATUS, StatusParams, WAIT_CI, WAIT_CLAUDE,
+    WAIT_LEASE, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams, WaitLeaseParams,
+    WaitReviewParams,
 };
 use crate::quotas::QuotaKeeper;
 use crate::reviews::Reviews;
 use crate::router::{Held as Slot, Router};
 use crate::status;
-use crate::steward::Steward;
 use crate::store::{Store, WaitRow};
+use crate::waits::{Registered, Registry};
 
-/// What every connection answers from: the ledger, the picture of the leads, the reviewer
-/// router, the lab's lease store, the CI pollers, the waits that outlive their CLI and the quota
-/// keeper.
+/// What every connection answers from: the ledger, the wait registry, the reviewer router, the
+/// lab's lease store, the CI pollers and the quota keeper.
 struct Daemon {
     ledger: Arc<Ledger>,
-    leads: Arc<Leads>,
+    waits: Arc<Registry>,
     router: Arc<Router>,
     reviews: Arc<Reviews>,
     lab: Arc<Lab>,
     pollers: Arc<Pollers>,
-    steward: Arc<Steward>,
     quotas: Arc<QuotaKeeper>,
     fleet: Arc<Fleet>,
-    admission: Arc<Admission>,
     docket: Arc<DocketKeeper>,
 }
 
@@ -103,12 +95,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
     })?;
     let ledger = Arc::new(Ledger::open(paths.ledger()));
     let _lock = take_daemon_lock(&paths)?;
-    let leads = Leads::new(
-        paths.clone(),
-        Herdr::new(paths.herdr.clone()),
-        Arc::clone(&ledger),
-        Store::open(&paths.database())?,
-    )?;
+    let waits = Registry::new(Store::open(&paths.database())?)?;
     let pollers = Arc::new(Pollers::new(paths.clone(), Gh));
     let router = Router::open(Store::open(&paths.database())?)?;
     // Said once, here: without the guard's programs every agy review is skipped, and each skip
@@ -135,11 +122,6 @@ pub fn run(json: bool) -> Result<(), Failure> {
         Store::open(&paths.database())?,
         GhActions::default(),
     ));
-    let steward = Steward::new(
-        paths.clone(),
-        Arc::clone(&leads),
-        Store::open(&paths.database())?,
-    );
     let prune_store = Store::open(&paths.database())?;
     // Opened under the lock: it forgets the waiters a dead daemon left.
     let lab = Lab::open(&paths.lab_db(), Arc::clone(&ledger)).map_err(|e| {
@@ -187,24 +169,12 @@ pub fn run(json: bool) -> Result<(), Failure> {
             ),
             json,
         );
-        tokio::spawn(Arc::clone(&leads).start());
-        tokio::spawn(Arc::clone(&steward).resume());
+        tokio::spawn(Arc::clone(&waits).forget_unclaimed());
         tokio::spawn(Arc::clone(&quotas).keep());
         if crate::paths::stats_passes() {
             tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
         }
         crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
-        let working = Arc::clone(&leads);
-        let live_work = move |repos: &[String]| {
-            // The cwd of each lead whose agent herdr still shows; none while herdr is away.
-            let cwds = working
-                .seen()
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|lead| lead.agent.is_some())
-                .filter_map(|lead| lead.cwd);
-            crate::fleet::live_repos(&factory_adapters::git::Git, repos, cwds)
-        };
         tokio::spawn(crate::ci_meter::run(
             Arc::clone(&fleet),
             Arc::clone(&ledger),
@@ -212,39 +182,14 @@ pub fn run(json: bool) -> Result<(), Failure> {
         ));
         let docket = Arc::new(DocketKeeper::new(GhActions::default()));
         if crate::paths::docket_searches() {
-            let holding = Arc::clone(&leads);
-            let said = std::sync::Mutex::new(std::collections::HashSet::new());
-            tokio::spawn(Arc::clone(&docket).run(
-                Arc::new(move || {
-                    crate::docket::holds(holding.holders(), &factory_adapters::git::Git, &said)
-                }),
-                leads.changes(),
-            ));
+            tokio::spawn(Arc::clone(&docket).run());
         }
         let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
-            leads.changes(),
-            Arc::new(live_work),
             Arc::new(move || crate::config::ci_watch(&kode)),
         ));
         let lab = Arc::new(lab);
-        let admission = {
-            // Room as the spec counts it: the CI booking is in the lab's memory already, and
-            // there is no kvm floor (ADR 0006).
-            let lab = Arc::clone(&lab);
-            Admission::new(
-                Arc::clone(&ledger),
-                Store::open(&paths.database())?,
-                move || {
-                    let (room, floor_mb) = lab
-                        .room_now()
-                        .map_err(|e| Failure::precondition(e.message))?;
-                    Ok(Look { room, floor_mb })
-                },
-            )?
-        };
-        lab.admit_with(&admission);
         let (watcher, needs) = (Arc::clone(&fleet), lab.needs());
         // Each CI job books its repo's learned need for its class, a kvm job once (#226).
         lab.book_ci_from(Arc::new(move || {
@@ -265,15 +210,13 @@ pub fn run(json: bool) -> Result<(), Failure> {
         lab.sweep_stacks();
         let daemon = Daemon {
             ledger,
-            leads,
+            waits,
             router,
             reviews: Arc::new(Reviews::default()),
             lab,
             pollers,
-            steward,
             quotas,
             fleet,
-            admission,
             docket,
         };
         serve([listener, live], Arc::new(daemon), stop).await;
@@ -281,7 +224,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
     })?;
     // Nothing listens on it any more: a call there is refused, as with no daemon.
     let _ = fs::remove_file(paths.live_socket());
-    // Nothing is left to answer; the herdr watcher and any stray task may go.
+    // Nothing is left to answer; any stray task may go.
     runtime.shutdown_timeout(Duration::from_secs(1));
     Ok(())
 }
@@ -398,7 +341,7 @@ async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
     drop(listener);
     drop(live);
     // Before the connections hear of it: the waits they hold stay for the next daemon.
-    daemon.leads.stop();
+    daemon.waits.stop();
     let _ = hang_up.send(true);
     let drained = async { while connections.join_next().await.is_some() {} };
     if tokio::time::timeout(DRAIN_TIMEOUT, drained).await.is_err() {
@@ -536,35 +479,6 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
         }
     };
     let outcome = match request.method.as_str() {
-        LEAD_LIST => answered(daemon.leads.list().await),
-        LEAD_STATUS => match params::<LeadParams>(LEAD_STATUS, request.params) {
-            Ok(params) => answered(daemon.leads.status(&params.lead).await),
-            Err(refused) => refused,
-        },
-        LEAD_COMPACT => match params::<LeadCompactParams>(LEAD_COMPACT, request.params) {
-            Ok(params) => answered(
-                daemon
-                    .steward
-                    .compact_lead(&params.lead, Duration::from_secs(params.timeout_secs))
-                    .await,
-            ),
-            Err(refused) => refused,
-        },
-        LEAD_SPAWN => match params::<SpawnParams>(LEAD_SPAWN, request.params) {
-            // Its own task, so a CLI that hangs up mid-spawn doesn't leave a worktree without
-            // its lead: the spawn runs to its end either way.
-            Ok(params) => {
-                let (leads, admission) = (Arc::clone(&daemon.leads), Arc::clone(&daemon.admission));
-                match tokio::spawn(async move { leads.spawn(params, &admission).await }).await {
-                    Ok(result) => answered(result),
-                    Err(e) => Outcome::Error(refusal(
-                        Exit::Precondition,
-                        format!("spawning a lead failed in the daemon: {e}; see factory lead list"),
-                    )),
-                }
-            }
-            Err(refused) => refused,
-        },
         CLAUDE_WINDOW => match params::<ClaudeWindowParams>(CLAUDE_WINDOW, request.params) {
             Ok(params) => answered(daemon.quotas.see_claude(&params)),
             Err(refused) => refused,
@@ -589,28 +503,17 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
             Ok(params) => answered(daemon.quotas.history(&params)),
             Err(refused) => refused,
         },
-        MONITOR_START => match params::<MonitorStartParams>(MONITOR_START, request.params) {
-            Ok(params) => answered(daemon.steward.start(params.pane, params.session).await),
-            Err(refused) => refused,
-        },
-        MONITOR_STOP => answered(daemon.steward.stop().await),
-        MONITOR_STATUS => answered(Ok::<_, Failure>(daemon.steward.status())),
         STATUS => match params::<StatusParams>(STATUS, request.params) {
             Ok(params) => answered(
                 status::gather(
                     &params,
                     &daemon.router,
                     &daemon.lab,
-                    &daemon.leads,
-                    &daemon.steward,
+                    &daemon.waits,
                     &daemon.quotas,
                     &daemon.fleet,
                 )
-                .await
-                .map(|mut status| {
-                    status.lab.room = status.lab.room.map(|room| daemon.admission.owing(room));
-                    status
-                }),
+                .await,
             ),
             Err(refused) => refused,
         },
@@ -621,17 +524,9 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
             Ok(params) => {
                 let lab = daemon.lab.cockpit().await;
                 answered(Ok::<_, Failure>(
-                    crate::cockpit::snapshot(
-                        &params,
-                        &daemon.leads,
-                        &daemon.steward,
-                        &daemon.quotas,
-                        &daemon.fleet,
-                        &daemon.admission,
-                        lab,
-                    )
-                    .await
-                    .with_docket(daemon.docket.snapshot()),
+                    crate::cockpit::snapshot(&params, &daemon.quotas, &daemon.fleet, lab)
+                        .await
+                        .with_docket(daemon.docket.snapshot()),
                 ))
             }
             Err(refused) => refused,
@@ -680,33 +575,22 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
 
 /// The blocking waits: each is kept in the database while the daemon holds it, so its CLI can
 /// carry on with it from the next daemon.
-const WAITS: [&str; 6] = [
-    WAIT_LEAD,
-    WAIT_CI,
-    WAIT_REVIEW,
-    WAIT_LEASE,
-    WAIT_CLAUDE,
-    WAIT_ROOM,
-];
+const WAITS: [&str; 4] = [WAIT_CI, WAIT_REVIEW, WAIT_LEASE, WAIT_CLAUDE];
 
 /// A blocking wait's params.
 enum Asked {
-    Lead(WaitLeadParams),
     Ci(WaitCiParams),
     Review(WaitReviewParams),
     Lease(WaitLeaseParams),
     Claude(WaitClaudeParams),
-    Room(WaitRoomParams),
 }
 
 impl Asked {
     fn read(method: &str, value: Value) -> Result<Asked, Outcome> {
         Ok(match method {
-            WAIT_LEAD => Asked::Lead(params(method, value)?),
             WAIT_CI => Asked::Ci(params(method, value)?),
             WAIT_REVIEW => Asked::Review(params(method, value)?),
             WAIT_LEASE => Asked::Lease(params(method, value)?),
-            WAIT_ROOM => Asked::Room(params(method, value)?),
             _ => Asked::Claude(params(method, value)?),
         })
     }
@@ -714,12 +598,6 @@ impl Asked {
     /// Who waits, on what, for how many seconds, and the kept wait it carries on with, if any.
     fn wait(&self) -> (Option<String>, WaitOn, u64, Option<i64>) {
         match self {
-            Asked::Lead(p) => (
-                p.waiter.clone(),
-                WaitOn::Lead(p.lead.clone()),
-                p.timeout_secs,
-                p.resume,
-            ),
             Asked::Ci(p) => (
                 p.waiter.clone(),
                 WaitOn::Ci(p.pr.clone()),
@@ -739,24 +617,17 @@ impl Asked {
                 p.resume,
             ),
             Asked::Claude(p) => (p.waiter.clone(), WaitOn::Claude, p.timeout_secs, p.resume),
-            Asked::Room(p) => (
-                p.waiter.clone(),
-                WaitOn::Room(p.repo.clone()),
-                p.timeout_secs,
-                p.resume,
-            ),
         }
     }
 }
 
-/// A blocking wait the daemon holds: until when, how long it was given, for a review when the
-/// run it waits on began, and for a lead its pane and report when the wait began.
+/// A blocking wait the daemon holds: until when, how long it was given, and for a review when
+/// the run it waits on began.
 struct Held {
-    registered: Registered<Herdr>,
+    registered: Registered,
     deadline: tokio::time::Instant,
     limit: Duration,
     since: Option<Timestamp>,
-    lead: (Option<String>, Option<String>),
 }
 
 /// Serves one `review.acquire`: the review's slot, or its refusal. The database keeps the
@@ -886,14 +757,6 @@ where
         Ok(asked) => asked,
         Err(outcome) => return send(writer, &Response { id, outcome }).await,
     };
-    // A wait an earlier daemon held answers even for a lead gone since; a new one needs it.
-    if let Asked::Lead(p) = &asked
-        && p.resume.is_none()
-        && let Err(failure) = daemon.leads.find(&p.lead).await
-    {
-        let outcome = answered::<()>(Err(failure));
-        return send(writer, &Response { id, outcome }).await;
-    }
     let held = match hold(daemon, &asked) {
         Ok(held) => held,
         Err(outcome) => return send(writer, &Response { id, outcome }).await,
@@ -903,35 +766,16 @@ where
         deadline,
         limit,
         since,
-        lead: (pane, report),
     } = held;
-    if let Some(row) = registered.row()
-        && !send(
-            writer,
-            &Response {
-                id,
-                outcome: Outcome::Queued(row),
-            },
-        )
-        .await
-    {
+    let queued = Response {
+        id,
+        outcome: Outcome::Queued(registered.row()),
+    };
+    if !send(writer, &queued).await {
         return false;
     }
     let waited = async {
         match &asked {
-            Asked::Lead(p) => answered(match p.resume {
-                // The link that found the lead is the one a new wait watches: losing it after
-                // the wait is held fails the wait, as losing it later does, where checking the
-                // link again here would bring it back up and wait on.
-                None => daemon.leads.settled(&p.lead, deadline, limit).await,
-                // A resumed wait's daemon is new: its link may not be up yet.
-                Some(_) => {
-                    daemon
-                        .leads
-                        .resettled(&p.lead, pane, report, deadline, limit)
-                        .await
-                }
-            }),
             Asked::Ci(p) => answered(wait_ci(daemon, p, &registered, deadline, limit).await),
             Asked::Review(p) => answered(
                 daemon
@@ -941,7 +785,6 @@ where
             ),
             Asked::Lease(p) => answered(service::wait_lease(&daemon.lab, p, deadline, limit).await),
             Asked::Claude(p) => answered(daemon.quotas.wait_claude(p, deadline, limit).await),
-            Asked::Room(p) => answered(daemon.admission.wait(&p.repo, deadline, limit).await),
         }
     };
     // Biased: a stopping daemon answers no wait, even one that ends as it stops; the next
@@ -960,7 +803,7 @@ where
 fn hold(daemon: &Daemon, asked: &Asked) -> Result<Held, Outcome> {
     let (waiter, on, timeout_secs, resume) = asked.wait();
     if let Some(row) = resume {
-        let Some((registered, kept)) = daemon.leads.resume(row) else {
+        let Some((registered, kept)) = daemon.waits.resume(row) else {
             return Err(Outcome::Error(refusal(
                 Exit::Precondition,
                 format!("the daemon restarted and no longer holds wait {row}; run the wait again"),
@@ -976,7 +819,6 @@ fn hold(daemon: &Daemon, asked: &Asked) -> Result<Held, Outcome> {
                 + Duration::from_millis(u64::try_from(left).unwrap_or(0)),
             limit: Duration::from_secs(kept.limit_secs),
             since: kept.since,
-            lead: (kept.lead_pane, kept.lead_report),
         });
     }
     let limit = Duration::from_secs(timeout_secs);
@@ -989,15 +831,8 @@ fn hold(daemon: &Daemon, asked: &Asked) -> Result<Held, Outcome> {
         Asked::Review(p) => daemon.reviews.began(p.repo.as_deref(), &p.label),
         _ => None,
     };
-    let (lead_pane, lead_report) = match asked {
-        Asked::Lead(p) => daemon
-            .leads
-            .whereabouts(&p.lead)
-            .map_or((None, None), |(pane, report)| (Some(pane), report)),
-        _ => (None, None),
-    };
     let registered = daemon
-        .leads
+        .waits
         .hold(&WaitRow {
             id: 0,
             on,
@@ -1005,8 +840,6 @@ fn hold(daemon: &Daemon, asked: &Asked) -> Result<Held, Outcome> {
             deadline_ms,
             limit_secs: timeout_secs,
             since,
-            lead_pane: lead_pane.clone(),
-            lead_report: lead_report.clone(),
         })
         .map_err(|failure| answered::<()>(Err(failure)))?;
     Ok(Held {
@@ -1014,7 +847,6 @@ fn hold(daemon: &Daemon, asked: &Asked) -> Result<Held, Outcome> {
         deadline,
         limit,
         since,
-        lead: (lead_pane, lead_report),
     })
 }
 
@@ -1027,12 +859,12 @@ async fn send<W: AsyncWrite + Unpin>(writer: &mut W, response: &Response) -> boo
     writer.write_all(out.as_bytes()).await.is_ok()
 }
 
-/// Joins the pull request's poller, then shows the waiter's lead as waiting on the pull request
-/// it found until the checks finish.
+/// Joins the pull request's poller, then registers the wait as on the pull request it found
+/// until the checks finish.
 async fn wait_ci(
     daemon: &Daemon,
     params: &WaitCiParams,
-    registered: &Registered<Herdr>,
+    registered: &Registered,
     deadline: tokio::time::Instant,
     limit: Duration,
 ) -> Result<WaitCiResult, Failure> {

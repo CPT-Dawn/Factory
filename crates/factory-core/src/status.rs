@@ -1,14 +1,13 @@
 //! `factory status`: what the daemon holds, as one record and as one screen.
 //!
 //! The record ([`Status`]) is what `--json` prints, every field of it. The screen ([`screen`])
-//! is the same record cut to fit [`ROWS`] rows of [`COLUMNS`] columns for a lab of three slots,
-//! three review backends and five leads: a section that has more rows than its cap says how many
+//! is the same record cut to fit [`ROWS`] rows of [`COLUMNS`] columns for a lab of three slots and
+//! three review backends: a section that has more rows than its cap says how many
 //! it left out.
 
 use serde::{Deserialize, Serialize};
 
 use crate::lab::{ago, base_name};
-use crate::steward::kilo;
 use crate::timestamp::Timestamp;
 use crate::usage::{QuotaGroup, UsageReading, WindowKind, WindowState};
 
@@ -24,7 +23,7 @@ pub struct Status {
     /// were shown.
     #[serde(default)]
     pub review_queue: Vec<QueuedReview>,
-    /// The Claude plan's 5-hour window, and whether a lead may dispatch.
+    /// The Claude plan's 5-hour window, and whether a session may dispatch.
     pub claude: Claude,
     /// The Codex plan's windows, and whether a review may dispatch on it.
     #[serde(default)]
@@ -33,7 +32,6 @@ pub struct Status {
     #[serde(default)]
     pub agy: Agy,
     pub waits: Vec<Wait>,
-    pub leads: Leads,
     /// The watched repos' runner fleets, queued jobs and open factory pull requests.
     #[serde(default)]
     pub ci: crate::fleet::Ci,
@@ -68,7 +66,7 @@ pub struct Lab {
     /// daemon from before it was counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mem_after_ci_mb: Option<i64>,
-    /// What one more lead may use, part by part (#166); none from a daemon from before it was
+    /// What one more claim may use, part by part (#166); none from a daemon from before it was
     /// counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<crate::lab::room::Room>,
@@ -322,7 +320,7 @@ impl Agy {
     }
 }
 
-/// Whether a lead may dispatch on a harness's plan: the Claude plan's, and the Codex plan's.
+/// Whether a session may dispatch on a harness's plan: the Claude plan's, and the Codex plan's.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClaudeState {
@@ -338,48 +336,11 @@ pub enum ClaudeState {
 pub struct Wait {
     /// The herdr pane it was registered from; none outside herdr.
     pub pane: Option<String>,
-    /// The lead in that pane, when there is one.
-    pub lead: Option<String>,
-    /// `lead`, `ci` or `review`.
+    /// `ci`, `review`, `lease` or `claude`.
     pub kind: String,
-    /// The lead's name, the pull request as `<owner>/<repo>#<number>`, or the review's label.
+    /// The pull request as `<owner>/<repo>#<number>`, the review's label, the lease's id or
+    /// `quota`.
     pub on: String,
-}
-
-/// The leads in herdr and what the context steward knows of them.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Leads {
-    /// Why the leads can't be told, when herdr is not reachable.
-    pub error: Option<String>,
-    /// Whether the context steward runs.
-    pub monitor: bool,
-    pub leads: Vec<Lead>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Lead {
-    pub name: String,
-    /// Working, waiting, blocked, asking, finished or dead.
-    pub state: String,
-    /// The state as `factory lead list` says it, such as `waiting: lead-b`.
-    pub status: String,
-    pub pane: String,
-    pub report: Option<String>,
-    /// The Claude Code session the steward found for it.
-    pub session: Option<String>,
-    /// The latest context; none before the steward has read one.
-    pub tokens: Option<u64>,
-    pub asked: bool,
-    pub compacting: bool,
-    pub subagents: Vec<Subagent>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Subagent {
-    pub agent: String,
-    pub description: Option<String>,
-    pub tokens: Option<u64>,
-    pub told: bool,
 }
 
 /// The rows a screen may take.
@@ -388,14 +349,13 @@ pub const ROWS: usize = 24;
 pub const COLUMNS: usize = 80;
 
 /// The most rows each section lists before it says how many it left out. The lab the ticket
-/// names (three slots, three backends, five leads) takes at most 24 rows with every section at
+/// names (three slots, three backends) takes at most 24 rows with every section at
 /// its cap, the Claude plan's row and the CI row included, and agy's quota is one row more at
 /// most: the screen holds each group's worst window, and `factory quota agy` and the bar hold the
 /// rest.
 const LAB_ROWS: usize = 5;
 const QUEUE_ROWS: usize = 2;
 const WAIT_ROWS: usize = 3;
-const LEAD_ROWS: usize = 5;
 
 /// The record as rows of at most [`COLUMNS`] characters.
 pub fn screen(status: &Status) -> Vec<String> {
@@ -407,7 +367,6 @@ pub fn screen(status: &Status) -> Vec<String> {
     ci(status, &mut rows);
     agy(status, &mut rows);
     waits(status, &mut rows);
-    leads(status, &mut rows);
     rows.iter().map(|row| fit(row)).collect()
 }
 
@@ -425,10 +384,7 @@ fn ci(status: &Status, rows: &mut Vec<String>) {
 fn lab(status: &Status, rows: &mut Vec<String>) {
     let lab = &status.lab;
     let after_ci = match (lab.room, lab.mem_after_ci_mb) {
-        (Some(room), _) => format!(
-            ", {} GB free for a lead",
-            crate::lab::memory::gb(room.free_mb)
-        ),
+        (Some(room), _) => format!(", {} GB room", crate::lab::memory::gb(room.free_mb)),
         (None, Some(mb)) => format!(", {} GB free after CI", crate::lab::memory::gb(mb)),
         (None, None) => String::new(),
     };
@@ -675,77 +631,14 @@ fn waits(status: &Status, rows: &mut Vec<String>) {
         .waits
         .iter()
         .map(|wait| {
-            let waiter = match (&wait.lead, &wait.pane) {
-                (Some(lead), _) => lead.clone(),
-                (None, Some(pane)) => format!("pane {pane}"),
-                (None, None) => "outside herdr".to_owned(),
+            let waiter = match &wait.pane {
+                Some(pane) => format!("pane {pane}"),
+                None => "outside herdr".to_owned(),
             };
-            let on = match wait.kind.as_str() {
-                kind @ ("ci" | "review" | "lease" | "claude") => format!("{kind} {}", wait.on),
-                _ => wait.on.clone(),
-            };
-            format!("  {waiter} -> {on}")
+            format!("  {waiter} -> {} {}", wait.kind, wait.on)
         })
         .collect();
     listed(rows, each, WAIT_ROWS, "waits");
-}
-
-fn leads(status: &Status, rows: &mut Vec<String>) {
-    let leads = &status.leads;
-    if leads.error.is_some() {
-        rows.push("leads: herdr unavailable, see factory lead list".to_owned());
-        return;
-    }
-    let monitor = if leads.monitor { "on" } else { "off" };
-    if leads.leads.is_empty() {
-        rows.push(format!("leads: none, monitor {monitor}"));
-        return;
-    }
-    rows.push(format!("leads: {}, monitor {monitor}", leads.leads.len()));
-    let shown = &leads.leads[..leads.leads.len().min(LEAD_ROWS)];
-    let name_width = shown
-        .iter()
-        .map(|l| l.name.chars().count())
-        .max()
-        .unwrap_or(0);
-    let status_width = shown
-        .iter()
-        .map(|l| l.status.chars().count())
-        .max()
-        .unwrap_or(0);
-    let each = leads
-        .leads
-        .iter()
-        .map(|lead| {
-            let mut context: Vec<String> = lead.tokens.map(kilo).into_iter().collect();
-            if lead.asked {
-                context.push("asked".to_owned());
-            }
-            if lead.compacting {
-                context.push("compacting".to_owned());
-            }
-            let mut context = if context.is_empty() {
-                "-".to_owned()
-            } else {
-                context.join(" ")
-            };
-            if !lead.subagents.is_empty() {
-                let most = lead.subagents.iter().filter_map(|sub| sub.tokens).max();
-                let most =
-                    most.map_or_else(String::new, |tokens| format!(", most {}", kilo(tokens)));
-                let n = lead.subagents.len();
-                let noun = if n == 1 { "sub" } else { "subs" };
-                context.push_str(&format!("  {n} {noun}{most}"));
-            }
-            format!(
-                "  {:<name_width$}  {:<status_width$}  {context}",
-                lead.name, lead.status
-            )
-            .trim_end()
-            .to_owned()
-        })
-        .collect();
-    listed(rows, each, LEAD_ROWS, "leads");
 }
 
 /// Adds the first `cap` of `each`, then a row that says how many it left out.

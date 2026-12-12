@@ -1,16 +1,14 @@
-//! `factory status`: leases, the queue, reviewer quotas, waits, leads and session contexts on one
-//! screen, read from the daemon's own state.
+//! `factory status`: leases, the queue, reviewer quotas, CI and waits on one screen, read from
+//! the daemon's own state.
 
 use rustix::process::Signal;
 use serde_json::{Value, json};
 
 use crate::cockpit::{slot_checked, sweep_over};
 use crate::lab::{Agent, for_owner, lab, waiting, write_machine_config};
-use crate::monitor::{self, append, subagent_log, usage};
 use crate::router::{
     CLEAN_REPORT, claude_writes, codex_out_of_quota, configure, reset_in_two_hours,
 };
-use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Run, Sandbox, finish, kill_group, run, seed, spawn, stop_daemon};
 
@@ -57,15 +55,15 @@ fn an_idle_factory_says_so_in_every_section() {
     assert_eq!(
         sections,
         [
-            "factory", "lab", "review", "claude", "codex", "agy", "waits", "leads"
+            "factory", "lab", "review", "claude", "codex", "agy", "waits"
         ],
         "{out:?}"
     );
-    // The lab counts what a lead may use, all of it with no CI slice, stack or kvm job (#166).
+    // The lab counts the room left, all of it with no CI slice, stack or kvm job (#166).
     assert!(
         lines
             .iter()
-            .any(|line| line.starts_with("lab: idle, ") && line.ends_with(" GB free for a lead")),
+            .any(|line| line.starts_with("lab: idle, ") && line.ends_with(" GB room")),
         "{out:?}"
     );
     assert!(lines.contains(&"waits: none"), "{out:?}");
@@ -98,7 +96,6 @@ fn json_gives_every_field_of_every_section() {
             "codex",
             "host",
             "lab",
-            "leads",
             "now",
             "review",
             "review_queue",
@@ -143,8 +140,6 @@ fn json_gives_every_field_of_every_section() {
             "emulators",
             "emulators_mb",
             "free_mb",
-            "leads",
-            "leads_mb",
             "stacks",
             "stacks_mb"
         ]
@@ -153,7 +148,6 @@ fn json_gives_every_field_of_every_section() {
         keys(&shown["lab"]["needs"]),
         ["defaults", "floor_mb", "needs"]
     );
-    assert_eq!(keys(&shown["leads"]), ["error", "leads", "monitor"]);
     assert!(
         shown["now"].as_i64().unwrap() > 1_700_000_000_000,
         "{shown}"
@@ -246,113 +240,83 @@ fn a_cooled_backend_shows_when_it_resets_and_the_other_is_available() {
 }
 
 #[test]
-fn leads_show_their_context_and_their_subagents_when_the_steward_runs() {
-    let sandbox = Sandbox::new();
-    let herdr = FakeHerdr::start(&sandbox);
-    let log = monitor::lead(&sandbox, &herdr, 1, "cart", "working");
-    append(&log, &[usage(212_000, false)]);
-    let sub = subagent_log(&log, "a1");
-    append(&sub, &[usage(170_000, true)]);
-    monitor::start(&sandbox);
-    monitor::await_status(&sandbox, "the subagent at 170k", |s| {
-        s["leads"][0]["subagents"][0]["tokens"] == 170_000 && s["leads"][0]["tokens"] == 212_000
-    });
-
-    let out = status(&sandbox);
-
-    let lines = out.stdout_lines();
-    assert!(lines.contains(&"leads: 1, monitor on"), "{out:?}");
-    let cart = lines.iter().find(|l| l.starts_with("  lead-cart")).unwrap();
-    assert_eq!(
-        cart.split_whitespace().collect::<Vec<_>>(),
-        ["lead-cart", "working", "212k", "1", "sub,", "most", "170k"],
-        "{out:?}"
-    );
-    let shown = record(&sandbox);
-    let lead = &shown["leads"]["leads"][0];
-    assert_eq!(shown["leads"]["monitor"], true, "{shown}");
-    assert_eq!(shown["leads"]["error"], Value::Null, "{shown}");
-    assert_eq!(lead["name"], "lead-cart", "{shown}");
-    assert_eq!(lead["state"], "working", "{shown}");
-    assert_eq!(lead["pane"], "w1:p1", "{shown}");
-    assert_eq!(lead["session"], "s1", "{shown}");
-    assert_eq!(lead["tokens"], 212_000, "{shown}");
-    assert_eq!(lead["subagents"][0]["tokens"], 170_000, "{shown}");
-    assert_eq!(lead["subagents"][0]["agent"], "agent-a1", "{shown}");
-}
-
-#[test]
-fn leads_show_without_context_while_the_steward_is_off() {
-    let sandbox = Sandbox::new();
-    let herdr = FakeHerdr::start(&sandbox);
-    monitor::lead(&sandbox, &herdr, 1, "cart", "working");
-
-    let out = screen_until(&sandbox, "the lead", |lines| {
-        lines.contains(&"leads: 1, monitor off")
-    });
-
-    let cart = out
-        .stdout_lines()
-        .into_iter()
-        .find(|l| l.starts_with("  lead-cart"))
-        .unwrap();
-    assert_eq!(
-        cart.split_whitespace().collect::<Vec<_>>(),
-        ["lead-cart", "working", "-"],
-        "{out:?}"
-    );
-    assert_eq!(record(&sandbox)["leads"]["leads"][0]["tokens"], Value::Null);
-}
-
-#[test]
-fn leads_say_so_in_one_line_when_herdr_is_not_there() {
-    let sandbox = Sandbox::new();
-
-    let out = status(&sandbox);
-
-    assert!(
-        out.stdout_lines()
-            .contains(&"leads: herdr unavailable, see factory lead list"),
-        "{out:?}"
-    );
-    let shown = record(&sandbox);
-    assert!(
-        shown["leads"]["error"]
-            .as_str()
-            .is_some_and(|why| why.contains("herdr")),
-        "{shown}"
-    );
-}
-
-#[test]
 fn a_registered_wait_shows_who_waits_on_what_until_it_ends() {
     let sandbox = Sandbox::new();
-    let herdr = FakeHerdr::start(&sandbox);
-    monitor::lead(&sandbox, &herdr, 1, "cart", "working");
-    monitor::lead(&sandbox, &herdr, 2, "pay", "working");
-    let mut cmd = sandbox.factory_command(&["wait", "lead", "pay"]);
-    cmd.env("HERDR_PANE_ID", "w1:p1");
+    let repo = sandbox.repo();
+    let mut cmd = sandbox.factory_command(&["wait", "review", "t9-r1"]);
+    cmd.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
     let child = spawn(cmd);
 
     screen_until(&sandbox, "the wait", |lines| {
-        lines.contains(&"  lead-cart -> lead-pay")
+        lines.contains(&"  pane w1:p1 -> review t9-r1")
     });
 
     let shown = record(&sandbox);
     assert_eq!(
         shown["waits"],
-        serde_json::json!([
-            {"pane": "w1:p1", "lead": "lead-cart", "kind": "lead", "on": "lead-pay"}
-        ]),
+        serde_json::json!([{"pane": "w1:p1", "kind": "review", "on": "t9-r1"}]),
         "{shown}"
     );
     assert!(status(&sandbox).stdout_lines().contains(&"waits: 1"));
-    herdr.status("w2:p1", "blocked");
-    assert_eq!(finish(child).code, 10);
+    kill_group(child.id(), Signal::KILL);
+    let _ = finish(child);
     let out = screen_until(&sandbox, "the wait to end", |lines| {
         lines.contains(&"waits: none")
     });
-    assert!(!out.stdout.contains("lead-pay ->"), "{out:?}");
+    assert!(!out.stdout.contains("t9-r1"), "{out:?}");
+}
+
+#[test]
+fn a_store_the_lead_layer_left_opens_without_its_tables_or_its_waits() {
+    let sandbox = Sandbox::new();
+    let path = sandbox.path("state/factory/factory.db");
+    // The store a schema-7 build made while leads ran: their tables, and a wait on a lead kept
+    // with the lead's pane.
+    seed::write(
+        &path,
+        "CREATE TABLE lead (
+                 name TEXT PRIMARY KEY,
+                 repo TEXT NOT NULL,
+                 report TEXT NOT NULL,
+                 ended INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE monitor (id INTEGER PRIMARY KEY CHECK (id = 1), running INTEGER NOT NULL);
+             CREATE TABLE wait (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 kind TEXT NOT NULL,
+                 target TEXT NOT NULL,
+                 waiter TEXT,
+                 deadline_ms INTEGER NOT NULL,
+                 limit_secs INTEGER NOT NULL,
+                 since_ms INTEGER,
+                 lead_pane TEXT,
+                 lead_report TEXT
+             );
+             INSERT INTO lead (name, repo, report) VALUES ('lead-cart', 'shop', 'cart.md');
+             INSERT INTO monitor (id, running) VALUES (1, 1);
+             INSERT INTO wait (kind, target, deadline_ms, limit_secs, lead_pane)
+                 VALUES ('lead', 'lead-cart', 4102444800000, 540, 'w1:p1');
+             PRAGMA user_version = 7;",
+    );
+
+    let shown = record(&sandbox);
+
+    assert_eq!(shown["waits"], json!([]), "{shown}");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let names = |sql: &str| -> Vec<String> {
+        let mut rows = db.prepare(sql).unwrap();
+        rows.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let tables = names("SELECT name FROM sqlite_master WHERE type = 'table'");
+    for gone in ["lead", "monitor"] {
+        assert!(!tables.contains(&gone.to_owned()), "{gone}: {tables:?}");
+    }
+    assert_eq!(names("SELECT kind FROM wait"), Vec::<String>::new());
+    let columns = names("SELECT name FROM pragma_table_info('wait')");
+    assert!(!columns.contains(&"lead_pane".to_owned()), "{columns:?}");
 }
 
 #[test]
@@ -430,7 +394,7 @@ fn leases_slots_and_the_queue_come_from_the_lab() {
 }
 
 #[test]
-fn the_room_for_a_lead_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued() {
+fn the_room_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""stackRamMB": 1024, "readinessCheckSec": 0.1"#);
     let (a, b, c) = (Agent::start(), Agent::start(), Agent::start());
@@ -452,25 +416,19 @@ fn the_room_for_a_lead_sets_aside_each_stack_granted_that_does_not_run_yet_and_n
     ));
     assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-c"]));
 
-    // Two slots leased with no stack up, and one request queued for a slot. The room shown is
-    // the room a lead is admitted on: the two stacks granted alone, the queued request being
-    // promised nothing yet (#225).
+    // Two slots leased with no stack up, and one request queued for a slot. The room shown sets
+    // aside the two stacks granted alone, the queued request being promised nothing yet (#225).
     let room = room_when(&sandbox, |room| room["stacks"].is_number());
     assert_eq!(
         (&room["stacks"], &room["stacks_mb"]),
         (&json!(2), &json!(2 * 1024)),
         "{room}"
     );
-    // 6.5 GB less those 2 GB leaves a 4 GB lead room above the floor of 0; with the queued
-    // stack's 1 GB too it would not fit.
-    sandbox.mem_available_mb(6 * 1024 + 512);
-    let admitted = sandbox.factory(&["wait", "room", "demo", "--timeout", "1s"]);
-    assert_eq!(admitted.code, 0, "{admitted:?}");
     sandbox.mem_available_mb(64 * 1024);
     let out = status(&sandbox);
     assert!(
         out.stdout_lines()
-            .contains(&"lab: 2 leased, 0 free, 1 queued, 62.0 GB free for a lead"),
+            .contains(&"lab: 2 leased, 0 free, 1 queued, 62.0 GB room"),
         "{out:?}"
     );
     assert_eq!(record(&sandbox)["lab"]["room"]["free_mb"], 62 * 1024);
@@ -680,7 +638,7 @@ fn a_project_with_no_stack_sets_none_aside() {
     assert_eq!(finish(queued).code, 0);
 }
 
-/// `factory status --json`'s room for a lead once `done` accepts it, checked to be the
+/// `factory status --json`'s room once `done` accepts it, checked to be the
 /// available memory less its parts.
 fn room_when(sandbox: &Sandbox, done: impl Fn(&Value) -> bool) -> Value {
     let mut room = Value::Null;
@@ -696,11 +654,7 @@ fn room_when(sandbox: &Sandbox, done: impl Fn(&Value) -> bool) -> Value {
     };
     assert_eq!(
         part("free_mb"),
-        part("available_mb")
-            - part("ci_headroom_mb")
-            - part("stacks_mb")
-            - part("leads_mb")
-            - part("emulators_mb"),
+        part("available_mb") - part("ci_headroom_mb") - part("stacks_mb") - part("emulators_mb"),
         "{room}"
     );
     room
@@ -731,26 +685,13 @@ fn a_freed_slot_shows_as_free_with_the_worktree_that_had_it() {
 }
 
 #[test]
-fn five_leads_three_backends_and_a_busy_lab_fit_one_terminal_screen() {
+fn three_backends_and_a_busy_lab_fit_one_terminal_screen() {
     let (sandbox, world) = lab();
     configure(
         &sandbox,
         "[[review.backend]]\ncli = \"codex\"\n\n[[review.backend]]\ncli = \"claude\"\n\n\
          [[review.backend]]\ncli = \"agy\"\nname = \"gemini\"\n",
     );
-    let herdr = FakeHerdr::start(&sandbox);
-    let slugs = [
-        "checkout",
-        "payments",
-        "search-index",
-        "onboarding",
-        "docs-site",
-    ];
-    for (n, slug) in (1..).zip(slugs) {
-        let log = monitor::lead(&sandbox, &herdr, n, slug, "working");
-        append(&log, &[usage(200_000 + u64::from(n) * 1_000, false)]);
-    }
-    monitor::start(&sandbox);
     let (a, b, c) = (Agent::start(), Agent::start(), Agent::start());
     let [wa, wb, wc] = ["demo-a", "demo-b", "demo-c"].map(|n| world.worktree(n));
     for (agent, wt) in [(&a, &wa), (&b, &wb)] {
@@ -770,9 +711,8 @@ fn five_leads_three_backends_and_a_busy_lab_fit_one_terminal_screen() {
     ));
     assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-c"]));
 
-    let out = screen_until(&sandbox, "all five leads with a context", |lines| {
-        lines.iter().filter(|l| l.starts_with("  lead-")).count() == 5
-            && lines.iter().all(|l| !l.ends_with("  -"))
+    let out = screen_until(&sandbox, "the queued request", |lines| {
+        shows_lab(lines, "2 leased, 0 free, 1 queued")
     });
 
     let lines = out.stdout_lines();
@@ -780,13 +720,7 @@ fn five_leads_three_backends_and_a_busy_lab_fit_one_terminal_screen() {
     for line in &lines {
         assert!(line.chars().count() <= 80, "{line:?} in\n{}", out.stdout);
     }
-    for name in [
-        "codex",
-        "claude",
-        "gemini",
-        "lead-checkout",
-        "lead-docs-site",
-    ] {
+    for name in ["codex", "claude", "gemini"] {
         assert!(out.stdout.contains(name), "{name} in\n{}", out.stdout);
     }
     let freed = run(for_owner(&sandbox, &wa, a.pid(), &["release"]));
@@ -839,10 +773,8 @@ fn a_status_says_the_stack_sweep_is_checking_until_its_look_is_over() {
 }
 
 #[test]
-fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
+fn a_status_runs_no_external_command() {
     let (sandbox, world) = lab();
-    let herdr = FakeHerdr::start(&sandbox);
-    monitor::lead(&sandbox, &herdr, 1, "cart", "working");
     let a = Agent::start();
     let held = run(for_owner(
         &sandbox,
@@ -851,12 +783,9 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
         &["acquire", "--no-device"],
     ));
     assert_eq!(held.code, 0, "{held:?}");
-    // The daemon's first look at herdr is its own, at its start; so is its stacks' sweep, which
-    // the lease just granted wakes: its docker calls are over once it has asked docker of the slot
-    // and the daemon says the sweep has nothing left to look at (see `slot_checked`).
-    screen_until(&sandbox, "the daemon to know its lead", |lines| {
-        lines.contains(&"leads: 1, monitor off")
-    });
+    // The daemon's stacks' sweep, which the lease just granted wakes, is its own: its docker
+    // calls are over once it has asked docker of the slot and the daemon says the sweep has
+    // nothing left to look at (see `slot_checked`).
     let mut last = Value::Null;
     assert!(
         poll_until(|| {
@@ -869,7 +798,7 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
     let calls = |sandbox: &Sandbox| -> Vec<usize> {
         tools.iter().map(|tool| sandbox.calls(tool).len()).collect()
     };
-    let (before, herdr_before) = (calls(&sandbox), herdr.methods());
+    let before = calls(&sandbox);
 
     for _ in 0..3 {
         status(&sandbox);
@@ -877,7 +806,6 @@ fn a_status_runs_no_external_command_and_asks_herdr_nothing() {
     }
 
     assert_eq!(calls(&sandbox), before);
-    assert_eq!(herdr.methods(), herdr_before);
 }
 
 #[test]
@@ -935,7 +863,7 @@ fn a_reserved_slot_is_the_leads_and_not_free() {
 }
 
 #[test]
-fn a_reserved_slot_sets_its_stack_aside_from_the_room_for_a_lead() {
+fn a_reserved_slot_sets_its_stack_aside_from_the_room() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""stackRamMB": 512"#);
     let lead = Agent::start();
@@ -952,11 +880,11 @@ fn a_reserved_slot_sets_its_stack_aside_from_the_room_for_a_lead() {
     assert_eq!(room["stacks_mb"], 512, "{room}");
 }
 
-/// Whether `lines` hold the lab's line with `counts`, which ends on the memory left for a lead.
+/// Whether `lines` hold the lab's line with `counts`, which ends on the room left.
 fn shows_lab(lines: &[&str], counts: &str) -> bool {
     lines.iter().any(|line| {
         line.strip_prefix("lab: ")
             .and_then(|rest| rest.strip_prefix(counts))
-            .is_some_and(|rest| rest.starts_with(", ") && rest.ends_with(" GB free for a lead"))
+            .is_some_and(|rest| rest.starts_with(", ") && rest.ends_with(" GB room"))
     })
 }

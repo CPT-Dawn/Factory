@@ -1,25 +1,16 @@
 //! **Admission on learned needs** (ADR 0006): the factory, not skill text, decides whether a
-//! claim on memory may go ahead. A claim is admitted while room less its learned need stays at
-//! or above the host floor. A lead's learned need is the 90th-percentile peak of the last
-//! [`NEED_WINDOW`] measured leads of its repo, [`LEAD_NEED_MB`] while there are none, and a lead
-//! admitted in the last [`PROMISE_FOR`] is still owed its need: its memory may not show yet.
+//! claim on memory, a stack or a CI job, may go ahead. A claim is admitted while room less its
+//! learned need stays at or above the host floor. A learned need is the 90th-percentile peak of
+//! the last [`NEED_WINDOW`] measured claims like it.
 
 use std::collections::BTreeMap;
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::fleet::JobClass;
 
-/// What a lead needs, in MB, while its repo has no measured lead: 4 GB.
-pub const LEAD_NEED_MB: i64 = 4096;
-
 /// How many of the latest measured peaks a learned need is read from.
 pub const NEED_WINDOW: usize = 20;
-
-/// How long an admitted lead stays promised at its learned need: what it will use may not be
-/// out of `MemAvailable` yet.
-pub const PROMISE_FOR: Duration = Duration::from_secs(5 * 60);
 
 /// The learned need of a claim, in MB: the 90th percentile (nearest rank) of the last
 /// [`NEED_WINDOW`] of `peaks`, oldest first, or `default_mb` when there are none. A peak past
@@ -36,23 +27,6 @@ pub fn learned_need_mb(peaks: &[u64], default_mb: i64) -> i64 {
     }
 }
 
-/// A lead's learned need, in MB, from the peaks of its repo's measured leads, oldest first.
-pub fn lead_need_mb(peaks: &[u64]) -> i64 {
-    learned_need_mb(peaks, LEAD_NEED_MB)
-}
-
-/// The leads room still owes, from how long ago each was admitted and its need in MB: how many
-/// were admitted less than [`PROMISE_FOR`] ago, and their needs together. A sum past the range
-/// stops at its most.
-pub fn promised(leads: impl IntoIterator<Item = (Duration, i64)>) -> (u32, i64) {
-    leads
-        .into_iter()
-        .filter(|(age, _)| *age < PROMISE_FOR)
-        .fold((0, 0), |(count, mb), (_, need)| {
-            (count.saturating_add(1), mb.saturating_add(need.max(0)))
-        })
-}
-
 /// Whether a claim needing `need_mb` is admitted with `room_mb` of room: room less its need
 /// stays at or above the host floor `floor_mb`.
 pub fn admits(room_mb: i64, need_mb: i64, floor_mb: i64) -> bool {
@@ -60,11 +34,10 @@ pub fn admits(room_mb: i64, need_mb: i64, floor_mb: i64) -> bool {
 }
 
 /// The peaks, in MB, the measured claims left, oldest first, by kind and repo: what a learned
-/// need is read from. A lead's repo is the one `factory lead spawn` names, a stack's the project
-/// its `devlab.json` names, a CI job's its GitHub `owner/name`.
+/// need is read from. A stack's are kept by the project its `devlab.json` names, a CI job's by
+/// its GitHub `owner/name` and class.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Peaks {
-    pub leads: BTreeMap<String, Vec<u64>>,
     pub stacks: BTreeMap<String, Vec<u64>>,
     pub ci: BTreeMap<(String, JobClass), Vec<u64>>,
 }
@@ -101,10 +74,6 @@ impl Peaks {
                 need_mb: learned_need_mb(peaks, default),
                 measured: peaks.len().min(NEED_WINDOW),
             };
-        let leads = self
-            .leads
-            .iter()
-            .map(|(repo, peaks)| need("lead", repo, None, peaks, LEAD_NEED_MB));
         let stacks = self
             .stacks
             .iter()
@@ -115,14 +84,13 @@ impl Peaks {
         LearnedNeeds {
             floor_mb,
             defaults: NeedDefaults {
-                lead_mb: LEAD_NEED_MB,
                 stack_mb: stack_ram_mb,
                 ci: JobClass::ALL
                     .into_iter()
                     .map(|class| (class.word().to_owned(), class.booking_mb()))
                     .collect(),
             },
-            needs: leads.chain(stacks).chain(ci).collect(),
+            needs: stacks.chain(ci).collect(),
             measuring: None,
         }
     }
@@ -143,7 +111,6 @@ pub struct LearnedNeeds {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NeedDefaults {
-    pub lead_mb: i64,
     pub stack_mb: i64,
     /// By CI job class: `kvm`, `web`, `small`.
     pub ci: BTreeMap<String, i64>,
@@ -152,7 +119,7 @@ pub struct NeedDefaults {
 /// One learned need.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Need {
-    /// `lead`, `stack` or `ci`.
+    /// `stack` or `ci`.
     pub kind: String,
     /// The repo, or for a stack its project.
     pub of: String,

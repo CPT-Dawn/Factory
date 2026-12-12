@@ -72,30 +72,12 @@ mod lab_usb;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod lab_share;
-mod lead;
-// cfg(test) for the same reason as support: its helpers unwrap.
-#[cfg(test)]
-mod lead_close;
-// cfg(test) for the same reason as support: its helpers unwrap.
-#[cfg(test)]
-mod lead_compact;
-mod lead_oomd;
-// cfg(test) for the same reason as support: its helpers unwrap.
-#[cfg(test)]
-mod lead_room;
-// cfg(test) for the same reason as support: its helpers unwrap.
-#[cfg(test)]
-mod lead_scope;
 mod log;
-// cfg(test) for the same reason as support: its helpers unwrap.
-#[cfg(test)]
-mod monitor;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod prune;
 mod reserve;
 mod router;
-mod spawn;
 mod wait_review;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]

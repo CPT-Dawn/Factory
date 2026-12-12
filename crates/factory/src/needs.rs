@@ -1,7 +1,7 @@
-//! Learned needs (ADR 0006, #226): what a lead, a stack or a CI job of each class needs, from
-//! the peaks their measured claims left in the ledger. A lead's peak lands with its `lead-end`
-//! (#224), a stack's with a `stack-end` once the stack sweep sees it stop, a CI job's with a
-//! `ci-job-end` once the CI meter saw it run alone ([`factory_core::ci_meter`]).
+//! Learned needs (ADR 0006, #226): what a stack or a CI job of each class needs, from the peaks
+//! their measured claims left in the ledger. A stack's peak lands with a `stack-end` once the
+//! stack sweep sees it stop, a CI job's with a `ci-job-end` once the CI meter saw it run alone
+//! ([`factory_core::ci_meter`]). The `lead-end`s an earlier factory logged teach nothing (ADR 0008).
 
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;

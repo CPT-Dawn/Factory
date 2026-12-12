@@ -8,30 +8,21 @@ use serde_json::Value;
 
 use crate::review::{CLEAN_REPORT, FINDINGS_REPORT, codex_writes};
 use crate::router::configure;
-use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, freeze, kill_group, spawn, stop_daemon, thaw, waited_on};
 
-/// A herdr with the lead `cart` in pane w1:p1, so a wait that names the pane shows up in `lead
-/// status` once the daemon holds it.
-fn shop(sandbox: &Sandbox) -> FakeHerdr {
-    let herdr = FakeHerdr::start(sandbox);
-    herdr.workspace("w1", "Shop");
-    herdr.agent(Some("lead-cart"), "w1:p1", "working");
-    herdr
-}
-
-/// Waits until the daemon holds a wait of the lead `cart` on the review `label`: from then on
-/// an answer that has not come is the wait's own doing.
+/// Waits until the daemon holds the wait from pane w1:p1 on the review `label`, as `factory
+/// status --json` lists it: from then on an answer that has not come is the wait's own doing.
 fn await_registered(sandbox: &Sandbox, label: &str) {
-    let want = format!("lead-cart waiting: review {label}");
+    let want = serde_json::json!({"pane": "w1:p1", "kind": "review", "on": label});
     assert!(
         poll_until(|| {
-            sandbox
-                .factory(&["lead", "status", "cart"])
-                .stdout_lines()
-                .first()
-                == Some(&want.as_str())
+            let out = sandbox.factory(&["status", "--json"]);
+            serde_json::from_str::<Value>(&out.stdout).is_ok_and(|status| {
+                status["waits"]
+                    .as_array()
+                    .is_some_and(|waits| waits.contains(&want))
+            })
         }),
         "the daemon never held the wait"
     );
@@ -99,7 +90,6 @@ fn it_blocks_silent_while_the_review_runs_then_prints_its_result() {
         poll_until(|| !sandbox.calls("codex").is_empty()),
         "codex never started"
     );
-    let _herdr = shop(&sandbox);
     let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
     waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
     let mut waiter = spawn(waiter);
@@ -134,7 +124,6 @@ fn a_rerun_under_the_same_label_is_waited_for_not_answered_from_the_last_run() {
         poll_until(|| sandbox.calls("codex").len() == 2),
         "codex never started"
     );
-    let _herdr = shop(&sandbox);
     let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
     waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
     let mut waiter = spawn(waiter);

@@ -1,11 +1,9 @@
-//! **Room** (ADR 0006): one number for every claim on memory, whether a lead, a stack or an
-//! emulator. It is the host's `MemAvailable` less what is already promised elsewhere: the CI
-//! slice's headroom, cut to the CI booking (#176), in which each CI job counts once at its class's
-//! learned need; the learned need of each stack devlab has granted whose stack doesn't run yet (a
-//! running stack's memory is in `MemAvailable` already); and the leads admitted in the last five
-//! minutes, at their learned needs (#225); and the RAM of each emulator still booting. There is
-//! no kvm floor (#226): a kvm job is in the CI
-//! booking alone. Swap isn't counted.
+//! **Room** (ADR 0006): one number for every claim on memory, whether a stack or an emulator.
+//! It is the host's `MemAvailable` less what is already promised elsewhere: the CI slice's
+//! headroom, cut to the CI booking (#176), in which each CI job counts once at its class's learned
+//! need; the learned need of each stack devlab has granted whose stack doesn't run yet (a running
+//! stack's memory is in `MemAvailable` already); and the RAM of each emulator still booting.
+//! There is no kvm floor (#226): a kvm job is in the CI booking alone. Swap isn't counted.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,16 +19,8 @@ pub struct Room {
     pub ci_headroom_mb: i64,
     /// The learned needs of the stacks to start together.
     pub stacks_mb: i64,
-    /// The stacks to start: one per slot granted whose stack isn't seen running, and, where
-    /// room is shown for a lead, one per request queued for a slot.
+    /// The stacks to start: one per slot granted whose stack isn't seen running.
     pub stacks: u32,
-    /// The learned needs of the leads admitted in the last five minutes, whose memory may not
-    /// be out of `MemAvailable` yet (ADR 0006): 0 when none was.
-    #[serde(default)]
-    pub leads_mb: i64,
-    /// The leads admitted in the last five minutes.
-    #[serde(default)]
-    pub leads: u32,
     /// The RAM of the emulators still booting, whose memory isn't taken yet but will be.
     #[serde(default)]
     pub emulators_mb: i64,
@@ -51,8 +41,6 @@ impl Room {
             ci_headroom_mb: memory.headroom_mb(),
             stacks_mb: stacks_mb.max(0),
             stacks,
-            leads_mb: 0,
-            leads: 0,
             emulators_mb: 0,
             emulators: 0,
             free_mb: 0,
@@ -71,18 +59,6 @@ impl Room {
         .counted()
     }
 
-    /// The room with `leads` leads admitted in the last five minutes still promised, at
-    /// `leads_mb` together ([`crate::admission::promised`]).
-    #[must_use]
-    pub fn with_leads(self, leads: u32, leads_mb: i64) -> Room {
-        Room {
-            leads_mb: leads_mb.max(0),
-            leads,
-            ..self
-        }
-        .counted()
-    }
-
     /// The free part, from the others. Each part is 0 or more, so a sum past `i64`'s range
     /// stops at its least: the room is never wrapped round to a large one.
     fn counted(self) -> Room {
@@ -91,7 +67,6 @@ impl Room {
                 .available_mb
                 .saturating_sub(self.ci_headroom_mb)
                 .saturating_sub(self.stacks_mb)
-                .saturating_sub(self.leads_mb)
                 .saturating_sub(self.emulators_mb),
             ..self
         }

@@ -15,7 +15,7 @@
 //! Waits hold the poller; when the last one ends, the poller stops and its listener is killed.
 //!
 //! A wait on CI is kept in the database while its CLI waits, like every blocking wait (see
-//! [`crate::leads`]): a restarted daemon starts the poller again when the CLI comes back for
+//! [`crate::waits`]): a restarted daemon starts the poller again when the CLI comes back for
 //! it.
 
 use std::collections::HashMap;

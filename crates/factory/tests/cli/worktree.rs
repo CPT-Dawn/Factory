@@ -1,5 +1,5 @@
-//! `factory worktree setup`: a ticket's new worktree readied as a lead's is, against a real git
-//! repo and a fake bun.
+//! `factory worktree setup`: a ticket's new worktree readied, against a real git repo and a fake
+//! bun.
 
 use std::fs;
 use std::path::PathBuf;
@@ -108,7 +108,7 @@ fn the_repos_configured_setup_runs_in_place_of_bun_from_any_dir_in_the_worktree(
     let sandbox = Sandbox::new();
     let worktree = ticket_worktree(&sandbox, true);
     sandbox.fake("bun", "exit 0");
-    configure(&sandbox, "[lead.setup]\nrepo = \"touch readied\"\n");
+    configure(&sandbox, "[worktree.setup]\nrepo = \"touch readied\"\n");
     let inside = worktree.join("src");
     fs::create_dir(&inside).expect("create a dir in the worktree");
 
@@ -148,14 +148,15 @@ fn an_empty_configured_setup_leaves_even_a_bun_worktree_alone() {
     let sandbox = Sandbox::new();
     let worktree = ticket_worktree(&sandbox, true);
     sandbox.fake("bun", "exit 0");
-    configure(&sandbox, "[lead.setup]\nrepo = \"\"\n");
+    configure(&sandbox, "[worktree.setup]\nrepo = \"\"\n");
 
     let out = sandbox.factory(&["worktree", "setup", worktree.to_str().expect("UTF-8")]);
 
     assert_eq!(out.code, 0, "{out:?}");
     assert!(out.stdout.contains("nothing to set up"), "{out:?}");
     assert!(
-        out.stdout.contains("[lead.setup] disables setup for repo"),
+        out.stdout
+            .contains("[worktree.setup] disables setup for repo"),
         "{out:?}"
     );
     assert!(!out.stdout.contains("no bun.lock"), "{out:?}");
@@ -210,7 +211,10 @@ fn a_long_configured_setup_keeps_the_line_short_and_its_log_whole() {
     for (command, code) in [(format!("true {long}"), 0), (format!("false {long}"), 10)] {
         let sandbox = Sandbox::new();
         let worktree = ticket_worktree(&sandbox, false);
-        configure(&sandbox, &format!("[lead.setup]\nrepo = \"{command}\"\n"));
+        configure(
+            &sandbox,
+            &format!("[worktree.setup]\nrepo = \"{command}\"\n"),
+        );
 
         let out = sandbox.factory(&["worktree", "setup", worktree.to_str().expect("UTF-8")]);
 
@@ -255,7 +259,10 @@ fn a_long_configured_setup_gives_way_to_long_paths_however_little_room_they_leav
             let worktree = sandbox.path(&name);
             let path = worktree.to_str().expect("a UTF-8 path");
             sandbox.git(&repo, &["worktree", "add", "-q", "-b", "t12", path]);
-            configure(&sandbox, &format!("[lead.setup]\nrepo = \"{command}\"\n"));
+            configure(
+                &sandbox,
+                &format!("[worktree.setup]\nrepo = \"{command}\"\n"),
+            );
 
             let out = sandbox.factory(&["worktree", "setup", path]);
 

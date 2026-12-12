@@ -50,15 +50,12 @@ fn with_nothing_promised_a_claim_may_use_what_ci_leaves() {
 }
 
 #[test]
-fn room_is_available_memory_less_the_ci_booking_the_stacks_to_start_and_the_leads_owed() {
-    // 20 GB available, 2 GB booked by CI, two stacks to start needing 1 GB and 1.5 GB, and two
-    // leads spawned in the last five minutes that need 4 GB and 3 GB.
-    let room = Room::new(memory(20_480, Some(2_048)), 2, 2_560).with_leads(2, 7_168);
+fn room_is_available_memory_less_the_ci_booking_and_the_stacks_to_start() {
+    // 20 GB available, 2 GB booked by CI, two stacks to start needing 1 GB and 1.5 GB.
+    let room = Room::new(memory(20_480, Some(2_048)), 2, 2_560);
 
     assert_eq!((room.stacks, room.stacks_mb), (2, 2_560));
-    assert_eq!((room.leads, room.leads_mb), (2, 7_168));
-    assert_eq!(room.free_mb, 20_480 - 2_048 - 2_560 - 7_168);
-    assert_eq!(room.with_leads(0, 0).free_mb, 20_480 - 2_048 - 2_560);
+    assert_eq!(room.free_mb, 20_480 - 2_048 - 2_560);
 }
 
 #[test]
@@ -68,17 +65,13 @@ fn each_emulator_still_booting_is_taken_from_room_at_its_ram() {
 
     assert_eq!((room.emulators, room.emulators_mb), (2, 6_144));
     assert_eq!(room.free_mb, 20_480 - 6_144);
-    // The parts stay when another is added after them.
-    assert_eq!(room.with_leads(1, 4_096).free_mb, 20_480 - 6_144 - 4_096);
-    assert_eq!(
-        room.with_leads(1, 4_096).with_emulators(0, 0).free_mb,
-        20_480 - 4_096
-    );
+    // Emulators given again replace the ones before.
+    assert_eq!(room.with_emulators(0, 0).free_mb, 20_480);
 }
 
 #[test]
 fn a_claim_may_be_left_less_than_nothing() {
-    let room = Room::new(memory(4_000, Some(1_000)), 1, 1_024).with_leads(1, 4_096);
+    let room = Room::new(memory(4_000, Some(1_000)), 1, 5_120);
 
     assert_eq!(room.free_mb, -2_120);
 }
@@ -88,7 +81,7 @@ fn parts_past_the_range_leave_the_least_room_not_a_wrapped_one() {
     let room = Room::new(memory(1_024, Some(i64::MAX)), u32::MAX, i64::MAX);
     assert_eq!(room.stacks_mb, i64::MAX);
     assert_eq!(room.free_mb, i64::MIN);
-    let room = Room::new(memory(1_024, None), 1, 2_048).with_leads(1, i64::MAX);
+    let room = Room::new(memory(1_024, None), 1, 2_048).with_emulators(1, i64::MAX);
     assert_eq!(room.free_mb, i64::MIN);
 }
 
@@ -132,7 +125,7 @@ fn a_sum_of_needs_past_the_range_stops_at_its_most() {
 
 #[test]
 fn the_record_names_each_part_and_no_kvm_floor() {
-    let room = Room::new(memory(20_000, Some(2_048)), 1, 1_024).with_leads(1, 4_096);
+    let room = Room::new(memory(20_000, Some(2_048)), 1, 1_024);
 
     let mut keys: Vec<String> = serde_json::to_value(room)
         .unwrap()
@@ -150,8 +143,6 @@ fn the_record_names_each_part_and_no_kvm_floor() {
             "emulators",
             "emulators_mb",
             "free_mb",
-            "leads",
-            "leads_mb",
             "stacks",
             "stacks_mb"
         ]

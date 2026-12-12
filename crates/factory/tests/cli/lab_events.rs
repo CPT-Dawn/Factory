@@ -2,7 +2,6 @@
 //! readiness change as it happens, one line each, and a ledger it can't write changes nothing
 //! any lab command does.
 
-use std::fs;
 use std::path::Path;
 
 use serde_json::Value;
@@ -11,7 +10,6 @@ use super::lab::{
     FullDemo, SLOTS_HELD, await_lease_on, devlab, lab, lease_id, owned, queued_acquire,
     write_machine_config,
 };
-use crate::support::herdr::FakeHerdr;
 use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, run, stop_daemon};
 
@@ -330,42 +328,4 @@ fn waiting_in(sandbox: &Sandbox, wt: &Path) -> i64 {
         .collect();
     assert_eq!(ids.len(), 1, "{board}");
     ids[0]
-}
-
-#[test]
-fn an_unreadable_ledger_with_a_lead_to_settle_still_starts_the_daemon_and_settles_it_later() {
-    let sandbox = Sandbox::new();
-    let herdr = FakeHerdr::start(&sandbox);
-    let repo = sandbox.repo();
-    let spawned = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
-    assert_eq!(spawned.code, 0, "{spawned:?}");
-    stop_daemon(&sandbox);
-    // The lab's world goes in once the repo is made: it fakes git.
-    let world = World::install(&sandbox);
-    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory"), sandbox.path("bin/devlab"))
-        .expect("link devlab");
-    // The ledger can't be read, as a dir in its place: the lead's standing can't be known.
-    let ledger = sandbox.ledger();
-    let kept = fs::read_to_string(&ledger).expect("read the ledger");
-    fs::remove_file(&ledger).expect("remove the ledger");
-    fs::create_dir(&ledger).expect("make the ledger a dir");
-
-    let wt = world.worktree("demo-unread");
-    let status = run(devlab(&sandbox, &wt, &["status"]));
-    assert_eq!(status.code, 0, "{status:?}");
-    let acquired = owned(&sandbox, &wt, &["acquire", "--no-device"]);
-    assert_eq!(acquired.code, 0, "{acquired:?}");
-    let released = owned(&sandbox, &wt, &["release"]);
-    assert_eq!(released.code, 0, "{released:?}");
-
-    // Readable again, the lead finishes: the daemon settles it then.
-    fs::remove_dir(&ledger).expect("remove the dir");
-    fs::write(&ledger, kept).expect("put the ledger back");
-    fs::write(sandbox.path("state/factory/leads/repo/cart.md"), "done\n").expect("report");
-    herdr.status("w1:p1", "idle");
-    let listed = sandbox.factory(&["lead", "list"]);
-    assert_eq!(listed.code, 0, "{listed:?}");
-    let ends = await_events(&sandbox, "lead-end", 1, |e| e["slug"] == "cart");
-    assert_eq!(ends.len(), 1, "{:?}", sandbox.ledger_lines());
-    assert_eq!(ends[0]["outcome"], "finished");
 }

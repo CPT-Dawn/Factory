@@ -25,7 +25,6 @@ use tempfile::TempDir;
 
 pub mod github;
 pub mod golden;
-pub mod herdr;
 pub mod proc;
 pub mod seed;
 pub mod socket_unit;
@@ -37,7 +36,6 @@ pub const FAKED_TOOLS: &[&str] = &[
     "docker",
     "systemctl",
     "gh",
-    "herdr",
     "agy",
     "codex",
     "claude",
@@ -98,7 +96,7 @@ impl Sandbox {
         for sub in ["home", "state", "config", "bin", "calls"] {
             fs::create_dir(sandbox.path(sub)).expect("create a sandbox subdir");
         }
-        // A host with 64 GB available, so a lead is admitted unless a test says otherwise: the
+        // A host with 64 GB available, so a claim is admitted unless a test says otherwise: the
         // machine's own memory is never read.
         sandbox.mem_available_mb(64 * 1024);
         // An idle CPU: the machine's own load is never read.

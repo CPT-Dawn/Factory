@@ -8,7 +8,6 @@ use serde_json::{Value, json};
 use crate::cockpit::{feed, feed_until, section};
 use crate::support::Sandbox;
 use crate::support::github::{FORBIDDEN, FakeGitHub};
-use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 
 /// A sandbox whose daemon reads for the Docket, on a clock a test moves with [`move_clock`].
@@ -60,7 +59,7 @@ fn pull(number: u64, draft: bool) -> Value {
 }
 
 fn start(sandbox: &Sandbox) {
-    assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
+    assert_eq!(sandbox.factory(&["status"]).code, 0);
 }
 
 /// The feed once the Docket has counts with no error.
@@ -159,88 +158,6 @@ fn a_list_on_more_than_one_page_counts_every_page() {
 }
 
 #[test]
-fn a_lead_holding_an_issue_moves_it_from_waiting_to_in_progress() {
-    let sandbox = sandbox();
-    let github = FakeGitHub::install(&sandbox);
-    github.owned_repos(&[("shop", false, false)]);
-    github.issues_open(
-        "shop",
-        None,
-        &[
-            issue(12, &["ready-for-agent"]),
-            issue(13, &["ready-for-agent"]),
-        ],
-    );
-    let herdr = FakeHerdr::start(&sandbox);
-    let repo = sandbox.repo();
-    sandbox.git(
-        &repo,
-        // Not origin, which a spawn on a spec asks for its spec branches.
-        &[
-            "remote",
-            "add",
-            "github",
-            "git@github.com:CPT-Dawn/shop.git",
-        ],
-    );
-    start(&sandbox);
-    let before = read_docket(&sandbox);
-    assert_eq!(
-        section(&before, "docket")["agents"],
-        json!({"waiting": 2, "in_progress": 0, "opened_today": 0, "closed_today": 0}),
-        "{before}"
-    );
-    let reads = github.docket_reads(&sandbox).len();
-
-    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
-    assert_eq!(out.code, 0, "{out:?}");
-    herdr.await_watch("w1:p1");
-
-    // The lead's hold counts as soon as the leads change: no new read of GitHub is needed.
-    let (moved, after) = feed_until(&sandbox, |f| {
-        section(f, "docket")["agents"]["in_progress"] == 1
-    });
-    assert!(moved, "{after}");
-    assert_eq!(section(&after, "docket")["agents"]["waiting"], 1, "{after}");
-    assert!(
-        !after.to_string().contains("cart"),
-        "names no holder: {after}"
-    );
-    assert_eq!(github.docket_reads(&sandbox).len(), reads);
-}
-
-#[test]
-fn a_pr_on_a_leads_ticket_branch_leaves_the_owners_review_pile() {
-    let sandbox = sandbox();
-    let github = FakeGitHub::install(&sandbox);
-    github.owned_repos(&[("shop", false, false)]);
-    github.issues_open("shop", None, &[pull(20, false)]);
-    // The issues listing names no head: the Docket joins it to the pulls listing for that.
-    github.pulls(&[(20, "factory/cart-t12")]);
-    let herdr = FakeHerdr::start(&sandbox);
-    let repo = sandbox.repo();
-    sandbox.git(
-        &repo,
-        &[
-            "remote",
-            "add",
-            "github",
-            "git@github.com:CPT-Dawn/shop.git",
-        ],
-    );
-    start(&sandbox);
-    let before = read_docket(&sandbox);
-    assert_eq!(section(&before, "docket")["yours"]["review"], 1, "{before}");
-
-    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
-    assert_eq!(out.code, 0, "{out:?}");
-    herdr.await_watch("w1:p1");
-
-    let (left, after) = feed_until(&sandbox, |f| section(f, "docket")["yours"]["review"] == 0);
-    assert!(left, "{after}");
-}
-
-#[test]
 fn a_failed_read_forgets_no_etag_so_the_read_after_it_is_still_conditional() {
     let sandbox = sandbox();
     let github = FakeGitHub::install(&sandbox);
@@ -288,49 +205,6 @@ fn gh_signed_in_as_someone_else_is_an_error_not_an_empty_docket() {
         section(&document, "docket")["yours"].is_null(),
         "{document}"
     );
-}
-
-#[test]
-fn a_lead_whose_git_cannot_be_read_is_said_once_in_the_daemons_log() {
-    let sandbox = sandbox();
-    let github = FakeGitHub::install(&sandbox);
-    github.owned_repos(&[("shop", false, false)]);
-    github.issues_open("shop", None, &[issue(12, &["ready-for-agent"])]);
-    let herdr = FakeHerdr::start(&sandbox);
-    let repo = sandbox.repo();
-    sandbox.git(
-        &repo,
-        &[
-            "remote",
-            "add",
-            "github",
-            "git@github.com:CPT-Dawn/shop.git",
-        ],
-    );
-    start(&sandbox);
-    read_docket(&sandbox);
-    let out = sandbox.factory_in(&repo, &["lead", "spawn", "cart", "#12"]);
-    assert_eq!(out.code, 0, "{out:?}");
-    herdr.await_watch("w1:p1");
-    let (held, document) = feed_until(&sandbox, |f| {
-        section(f, "docket")["agents"]["in_progress"] == 1
-    });
-    assert!(held, "{document}");
-
-    std::fs::rename(repo.join(".git"), repo.join("git-away")).expect("hide the repo's git");
-    move_clock(&sandbox, 301);
-    let log =
-        || std::fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
-    let said = "factory: docket: cannot read the remotes of lead cart";
-    assert!(poll_until(|| log().contains(said)), "{}", log());
-    move_clock(&sandbox, 602);
-    let reads = github.docket_reads(&sandbox).len();
-    assert!(
-        poll_until(|| github.docket_reads(&sandbox).len() > reads),
-        "no read after the first that said so"
-    );
-
-    assert_eq!(log().matches(said).count(), 1, "{}", log());
 }
 
 #[test]

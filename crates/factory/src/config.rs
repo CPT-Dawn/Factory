@@ -36,8 +36,7 @@
 //! and which repos the daemon leaves out of the CI it watches for the status screen and the cockpit:
 //! it watches the runner fleets, jobs and open `factory/*` pull requests of every git checkout
 //! directly in `~/Kode` with a remote on a `CPT-Dawn` repo on github.com, looked for again (with
-//! this table) every minute and on each change to the leads, so a repo cloned meanwhile is
-//! watched without a restart; its `[monitor]` table the context steward's thresholds.
+//! this table) every minute, so a repo cloned meanwhile is watched without a restart.
 //! Its `[codex]` table sets `hold_at_percent` (default 90), the share of Codex's 5-hour or weekly
 //! window from which reviews hold off Codex (with what the review will spend of it counted), and `timeout_seconds` (default 20, at most 20), how
 //! long its `app-server` may take to give the windows. Its `[agy]` table sets `hold_at_percent`
@@ -51,11 +50,6 @@
 //!                          # every 60s while something needs watching
 //! expected = 7             # self-hosted runners the owner runs across the watched repos
 //! vps_runners = ["ci-v"]   # name prefixes of the self-hosted runners on the VPS, for the cockpit
-//!
-//! [monitor]
-//! ask = 300000             # context at which an idle lead is asked to stop, then compacted
-//! grace = "2m"             # how long an asked lead stays idle before it is compacted
-//! subagent = 200000        # context at which a subagent is told about to its lead; "off" or false: never
 //!
 //! [[review.backend]]
 //! cli = "codex"            # which adapter runs it: agy, codex or claude
@@ -117,18 +111,14 @@
 //! A `[guard]` the hook cannot read leaves the default in place: a typo in a hint's setting must
 //! not cost the guards that run beside it.
 //!
-//! Its `[lead]` table sets how `factory lead spawn` starts Claude, and whether the daemon closes
-//! a finished lead whose branch is merged:
+//! Its `[worktree.setup]` table names the command `factory worktree setup` runs in a new
+//! worktree, by repo name. A repo it doesn't name gets `bun install --frozen-lockfile` when it
+//! has a `bun.lock`; an empty command turns setup off:
 //!
 //! ```toml
-//! [lead]
-//! model = "opus"                                # default: opus
-//! effort = "medium"                             # default: medium
-//! disable_plugins = ["expo@claude-plugins-official", "cloudflare@cloudflare"]  # the default
-//! retry_pause = 2                               # seconds between tries to submit the prompt
-//! close_merged = true                           # default: true
-//! settle_every = "10m"                          # how often the daemon asks origin again after
-//!                                               # a branch a lead-end left pending; default: 10m
+//! [worktree.setup]
+//! Api = "cargo fetch"
+//! Site = ""   # no setup
 //! ```
 //!
 //! Its `[stats]` table says where a stats pass (`factory stats collect`, and the daemon's own
@@ -159,7 +149,6 @@ use factory_adapters::reviewer::{AgyAuth, AgyModels};
 use factory_core::agy::{self, Listed};
 use factory_core::hook::{Template, Templates};
 use factory_core::quota::WhenBusy;
-use factory_core::steward::Policy;
 use factory_core::tier::Tier;
 use serde::Deserialize;
 
@@ -170,15 +159,8 @@ use crate::protocol::CodexParams;
 const DEFAULT_TIMEOUT_S: u64 = 1800;
 const DEFAULT_CONCURRENCY: u32 = 2;
 const DEFAULT_POLL: Duration = Duration::from_secs(30);
-/// How often the daemon asks `origin` after a pending branch, unless `[lead] settle_every` says.
-pub const DEFAULT_SETTLE_EVERY: Duration = Duration::from_secs(600);
-/// Today's ctx-monitor.sh threshold; Claude Code's own auto-compact near 380k is the backstop.
-const DEFAULT_ASK: u64 = 300_000;
-const DEFAULT_GRACE: Duration = Duration::from_secs(120);
 /// How long a review waits on a busy agy pool that queues before it steps over to a later one.
 const DEFAULT_STEP_OVER: Duration = Duration::from_secs(180);
-/// Below the spec's target for the largest subagent context, 250k.
-const DEFAULT_SUBAGENT: u64 = 200_000;
 
 /// The CLI a backend runs on, which picks its adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -251,11 +233,9 @@ struct ConfigFile {
     #[serde(default)]
     review: Review,
     #[serde(default)]
-    lead: LeadSection,
+    worktree: WorktreeSection,
     #[serde(default)]
     ci: CiSection,
-    #[serde(default)]
-    monitor: MonitorSection,
     #[serde(default)]
     claude: ClaudeSection,
     #[serde(default)]
@@ -366,57 +346,6 @@ struct CodexSection {
 #[serde(deny_unknown_fields)]
 struct ClaudeSection {
     hold_at_percent: Option<f64>,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(deny_unknown_fields)]
-struct MonitorSection {
-    ask: Option<u64>,
-    grace: Option<String>,
-    subagent: Option<SubagentAt>,
-}
-
-/// `[monitor] subagent`: a context size in tokens, or `"off"` (or `false`) for no subagent
-/// messages at all.
-#[derive(Clone, Copy)]
-enum SubagentAt {
-    Off,
-    At(u64),
-}
-
-impl<'de> Deserialize<'de> for SubagentAt {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Visitor;
-        const EXPECTED: &str = "monitor.subagent: a context size in tokens, \"off\" or false";
-        impl serde::de::Visitor<'_> for Visitor {
-            type Value = SubagentAt;
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str(EXPECTED)
-            }
-            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<SubagentAt, E> {
-                Ok(SubagentAt::At(v))
-            }
-            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<SubagentAt, E> {
-                u64::try_from(v)
-                    .map(SubagentAt::At)
-                    .map_err(|_| E::custom(EXPECTED))
-            }
-            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<SubagentAt, E> {
-                match v {
-                    "off" => Ok(SubagentAt::Off),
-                    _ => Err(E::custom(EXPECTED)),
-                }
-            }
-            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<SubagentAt, E> {
-                if v {
-                    Err(E::custom(EXPECTED))
-                } else {
-                    Ok(SubagentAt::Off)
-                }
-            }
-        }
-        deserializer.deserialize_any(Visitor)
-    }
 }
 
 #[derive(Deserialize, Default)]
@@ -575,42 +504,12 @@ pub fn push_timeout_ms(config_dir: &Path) -> u64 {
         .unwrap_or(factory_core::hook::DEFAULT_PUSH_TIMEOUT_MS)
 }
 
+/// `[worktree]`: how `factory worktree setup` readies a new worktree.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct LeadSection {
-    model: Option<String>,
-    effort: Option<String>,
-    disable_plugins: Option<Vec<String>>,
-    retry_pause: Option<u64>,
-    close_merged: Option<bool>,
-    settle_every: Option<String>,
+struct WorktreeSection {
     setup: Option<BTreeMap<String, String>>,
 }
-
-/// How a lead's Claude is started, as configured.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LeadSetup {
-    pub model: String,
-    pub effort: String,
-    /// Plugins (`name@marketplace`) the lead starts with turned off: the ones the factory never
-    /// uses, whose skills would otherwise ride along on every request.
-    pub disable_plugins: Vec<String>,
-    /// How long to wait between tries to get the lead's prompt submitted.
-    pub retry_pause: Duration,
-    /// `[lead.setup]`: the command that readies a new worktree, by repo name; an empty one
-    /// turns setup off. A repo it doesn't name gets `bun install` when it has a `bun.lock`.
-    pub setup: BTreeMap<String, String>,
-}
-
-const DEFAULT_LEAD_MODEL: &str = "opus";
-const DEFAULT_LEAD_EFFORT: &str = "medium";
-const DEFAULT_RETRY_PAUSE_S: u64 = 2;
-/// The most a pause may be: a spawn tries the prompt up to five times, and the CLI waits for
-/// all of them, so a longer pause only keeps a lead that needs one enter from its work.
-const MAX_RETRY_PAUSE_S: u64 = 30;
-/// The plugins the 2026-11-23 retro measured at about 6.3k tokens of skill listings per request.
-const DEFAULT_DISABLED_PLUGINS: [&str; 2] =
-    ["expo@claude-plugins-official", "cloudflare@cloudflare"];
 
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
@@ -672,30 +571,6 @@ pub fn ci_poll(paths: &Paths) -> Result<Duration, Failure> {
     }
 }
 
-/// The context steward's thresholds.
-pub fn monitor_policy(paths: &Paths) -> Result<Policy, Failure> {
-    let (path, file) = load_config(paths)?;
-    let monitor = file.monitor;
-    let grace = match monitor.grace {
-        None => DEFAULT_GRACE,
-        Some(grace) => factory_core::duration::parse(&grace).map_err(|e| {
-            Failure::precondition(format!(
-                "{}: monitor.grace: {e}; fix the config",
-                path.display()
-            ))
-        })?,
-    };
-    Ok(Policy {
-        ask_at: monitor.ask.unwrap_or(DEFAULT_ASK),
-        grace,
-        subagent_at: match monitor.subagent {
-            None => Some(DEFAULT_SUBAGENT),
-            Some(SubagentAt::At(at)) => Some(at),
-            Some(SubagentAt::Off) => None,
-        },
-    })
-}
-
 /// The config file's path and contents; an absent file is an empty config.
 fn load_config(paths: &Paths) -> Result<(PathBuf, ConfigFile), Failure> {
     let path = paths.config_file();
@@ -703,8 +578,7 @@ fn load_config(paths: &Paths) -> Result<(PathBuf, ConfigFile), Failure> {
     Ok((path, file))
 }
 
-/// The share of the Claude plan's 5-hour window, in percent, past which a lead holds new
-/// dispatches: `[claude] hold_at_percent`, more than 0 and at most 100.
+/// The share of the Claude plan's 5-hour window, in percent, past which new dispatches hold: `[claude] hold_at_percent`, more than 0 and at most 100.
 pub fn claude_hold_at(paths: &Paths) -> Result<f64, Failure> {
     let (path, file) = load_config(paths)?;
     hold_at(
@@ -996,59 +870,11 @@ fn read(path: &Path) -> Result<String, Failure> {
     Ok(text)
 }
 
-/// Whether the daemon closes a finished lead whose branch is merged: `[lead] close_merged`, on
-/// unless it says otherwise.
-pub fn close_merged(paths: &Paths) -> Result<bool, Failure> {
+/// `[worktree.setup]`: the command that readies a new worktree, by repo name; an empty one
+/// turns setup off. A repo it doesn't name gets `bun install` when it has a `bun.lock`.
+pub fn worktree_setup(paths: &Paths) -> Result<BTreeMap<String, String>, Failure> {
     let (_, file) = load_config(paths)?;
-    Ok(file.lead.close_merged.unwrap_or(true))
-}
-
-/// How often the daemon asks `origin` again after the branches `lead-end`s left pending:
-/// `[lead] settle_every`, [`DEFAULT_SETTLE_EVERY`] when it says nothing.
-pub fn settle_every(paths: &Paths) -> Result<Duration, Failure> {
-    let (path, file) = load_config(paths)?;
-    let Some(every) = file.lead.settle_every else {
-        return Ok(DEFAULT_SETTLE_EVERY);
-    };
-    match factory_core::duration::parse(&every) {
-        Ok(every) if !every.is_zero() => Ok(every),
-        Ok(_) => Err(Failure::precondition(format!(
-            "{}: lead.settle_every is 0s; give it 1s or more",
-            path.display()
-        ))),
-        Err(e) => Err(Failure::precondition(format!(
-            "{}: lead.settle_every: {e}; fix the config",
-            path.display()
-        ))),
-    }
-}
-
-/// How `factory lead spawn` starts Claude.
-pub fn lead_setup(paths: &Paths) -> Result<LeadSetup, Failure> {
-    let (path, file) = load_config(paths)?;
-    let lead = file.lead;
-    let pause = lead.retry_pause.unwrap_or(DEFAULT_RETRY_PAUSE_S);
-    if pause > MAX_RETRY_PAUSE_S {
-        return Err(Failure::usage(format!(
-            "{}: [lead] retry_pause is {pause}s, more than the {MAX_RETRY_PAUSE_S}s a stalled \
-             prompt is worth; lower it",
-            path.display()
-        )));
-    }
-    Ok(LeadSetup {
-        model: lead.model.unwrap_or_else(|| DEFAULT_LEAD_MODEL.to_owned()),
-        effort: lead
-            .effort
-            .unwrap_or_else(|| DEFAULT_LEAD_EFFORT.to_owned()),
-        disable_plugins: lead.disable_plugins.unwrap_or_else(|| {
-            DEFAULT_DISABLED_PLUGINS
-                .iter()
-                .map(|plugin| (*plugin).to_owned())
-                .collect()
-        }),
-        retry_pause: Duration::from_secs(pause),
-        setup: lead.setup.unwrap_or_default(),
-    })
+    Ok(file.worktree.setup.unwrap_or_default())
 }
 
 fn backend(entry: Entry) -> Backend {

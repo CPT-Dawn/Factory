@@ -61,7 +61,7 @@ fn codex_row(sandbox: &Sandbox) -> String {
 
 fn bar_document(sandbox: &Sandbox) -> Value {
     // The cockpit starts no daemon: the first look wakes it.
-    assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
+    assert_eq!(sandbox.factory(&["status"]).code, 0);
     crate::cockpit::feed(sandbox)
 }
 
@@ -330,7 +330,7 @@ fn a_cockpit_run_waits_on_no_codex_ask_and_shows_the_reading_once_it_lands() {
         ),
     );
     // The daemon's first look gives up on the ask after its patience; the ask stays out.
-    assert_eq!(sandbox.factory(&["monitor", "status"]).code, 0);
+    assert_eq!(sandbox.factory(&["status"]).code, 0);
 
     let started = std::time::Instant::now();
     let out = sandbox.factory(&["cockpit", "--json"]);

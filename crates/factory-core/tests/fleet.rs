@@ -8,7 +8,7 @@ use factory_core::fleet::{
     Ci, Job, Main, Mark, Pull, PullState, RepoCi, Runner, RunnerState, github_repo,
     is_factory_branch, is_repo,
 };
-use factory_core::status::{self, Claude, Leads, Status};
+use factory_core::status::{self, Claude, Status};
 use factory_core::timestamp::Timestamp;
 use serde_json::{Value, json};
 
@@ -93,14 +93,6 @@ fn ci(repo: RepoCi) -> Ci {
     }
 }
 
-fn no_leads() -> Leads {
-    Leads {
-        error: None,
-        monitor: false,
-        leads: Vec::new(),
-    }
-}
-
 fn snapshot(ci: Ci) -> Snapshot {
     Snapshot {
         now: now(),
@@ -108,7 +100,6 @@ fn snapshot(ci: Ci) -> Snapshot {
         codex: Default::default(),
         agy: Default::default(),
         agy_hold_at: factory_core::quota::AGY_HOLD_AT_PERCENT,
-        leads: no_leads(),
         ci,
         vps_runners: Vec::new(),
         lab: Default::default(),
@@ -389,7 +380,6 @@ fn the_status_screen_sums_the_ci_in_one_line() {
         codex: Default::default(),
         agy: Default::default(),
         waits: Vec::new(),
-        leads: no_leads(),
         ci: ci(repo),
     };
     let screen = status::screen(&status);

@@ -1,4 +1,4 @@
-//! The daemon protocol: newline-delimited JSON over the unix socket, the shape herdr uses.
+//! The daemon protocol: newline-delimited JSON over the unix socket.
 //!
 //! A client writes one request per line, `{"id", "method", "params"}`, and reads one response
 //! line per request, `{"id", "result"}` or `{"id", "error": {"code", "message"}}`, where
@@ -23,19 +23,6 @@ pub const LOG: &str = "log";
 pub const REVIEW_ACQUIRE: &str = "review.acquire";
 /// Records what a review learned of a backend's quota: [`QuotaParams`] in, the same out.
 pub const REVIEW_QUOTA: &str = "review.quota";
-/// Every lead herdr knows: no params, [`LeadList`] out.
-pub const LEAD_LIST: &str = "lead.list";
-/// One lead: [`LeadParams`] in, [`LeadReport`] out.
-pub const LEAD_STATUS: &str = "lead.status";
-/// Compacts one lead as the context steward does: [`LeadCompactParams`] in, [`LeadCompacted`]
-/// out once it is told to continue; an error with exit 124 while it is still under way when the
-/// time runs out.
-pub const LEAD_COMPACT: &str = "lead.compact";
-/// Starts a lead in a new herdr workspace: [`SpawnParams`] in, [`SpawnResult`] out.
-pub const LEAD_SPAWN: &str = "lead.spawn";
-/// Answered once a lead finishes, blocks, asks or dies: [`WaitLeadParams`] in,
-/// [`WaitLeadResult`] out; an error with exit 124 when the time runs out first.
-pub const WAIT_LEAD: &str = "wait.lead";
 /// Answered once every check on a pull request's head has finished: [`WaitCiParams`] in,
 /// [`WaitCiResult`] out; an error with exit 124 when the time runs out first.
 pub const WAIT_CI: &str = "wait.ci";
@@ -46,21 +33,13 @@ pub const WAIT_REVIEW: &str = "wait.review";
 /// [`WaitLeaseParams`] in, [`WaitLeaseResult`] out; an error with exit 4 for an id never
 /// granted, and with exit 124 when the time runs out first.
 pub const WAIT_LEASE: &str = "wait.lease";
-/// Starts the context steward unless it runs, and watches the caller's session as the chief of
-/// staff's: [`MonitorStartParams`] in, [`MonitorSwitch`] out.
-pub const MONITOR_START: &str = "monitor.start";
-/// Stops the context steward if it runs: no params, [`MonitorSwitch`] out.
-pub const MONITOR_STOP: &str = "monitor.stop";
-/// Whether the context steward runs, and what it watches: no params, [`MonitorStatus`] out.
-pub const MONITOR_STATUS: &str = "monitor.status";
-
 /// Records the Claude plan's usage windows a status line saw: [`ClaudeWindowParams`] in,
 /// nothing out.
 pub const CLAUDE_WINDOW: &str = "claude.window";
 /// Records that a turn ended on the plan's limit: [`ClaudeLimitParams`] in, [`ClaudeVerdict`]
 /// out.
 pub const CLAUDE_LIMIT: &str = "claude.limit";
-/// Whether a lead may dispatch now: [`ClaudeQuotaParams`] in, [`ClaudeVerdict`] out.
+/// Whether a session may dispatch now: [`ClaudeQuotaParams`] in, [`ClaudeVerdict`] out.
 pub const CLAUDE_QUOTA: &str = "claude.quota";
 /// Whether a review may dispatch on Codex now, asking `codex app-server` when its reading is
 /// older than 5 minutes: [`CodexQuotaParams`] in, [`CodexVerdict`] out.
@@ -71,13 +50,9 @@ pub const QUOTA_HISTORY: &str = "quota.history";
 /// agy's quota groups and their windows, from the keeper's reading of its usage query: no
 /// params in, [`factory_core::status::Agy`] out. It waits for a query that is under way.
 pub const AGY_QUOTA: &str = "agy.quota";
-/// Answered once a lead may dispatch: [`WaitClaudeParams`] in, [`ClaudeVerdict`] out; an error
+/// Answered once a session may dispatch: [`WaitClaudeParams`] in, [`ClaudeVerdict`] out; an error
 /// with exit 124 when the time runs out first.
 pub const WAIT_CLAUDE: &str = "wait.claude";
-/// Answered once a lead of a repo would be admitted (#225): [`WaitRoomParams`] in,
-/// [`crate::admission::Verdict`] out; an error with exit 124 when the time runs out first.
-pub const WAIT_ROOM: &str = "wait.room";
-
 /// What the daemon holds, as one record, read from its own state; it runs no command but, when
 /// agy's reading is stale, the one usage query the quota keeper makes in the background:
 /// [`StatusParams`] in, [`factory_core::status::Status`] out.
@@ -112,7 +87,7 @@ pub enum Outcome {
     /// `{"id", "queued": n}`: a request that waits in a queue the daemon keeps across restarts
     /// (`lab.acquire`, `review.acquire`) holds place `n`, which it names to keep it when it
     /// asks again; a
-    /// blocking wait (`wait.lead`, `wait.ci`, `wait.review`, `wait.lease`, `wait.claude`) is
+    /// blocking wait (`wait.ci`, `wait.review`, `wait.lease`, `wait.claude`) is
     /// kept as wait `n`, which it names as `resume` to carry on with it.
     Queued(i64),
 }
@@ -284,7 +259,7 @@ pub struct ClaudeQuotaParams {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WaitClaudeParams {
     pub hold_at: f64,
-    /// The herdr pane the wait comes from, so the lead in it shows as waiting.
+    /// The herdr pane the wait comes from, which `factory status` names as its waiter.
     pub waiter: Option<String>,
     pub timeout_secs: u64,
     /// The wait an earlier daemon held for this CLI, by the id its `queued` line gave: the
@@ -293,7 +268,7 @@ pub struct WaitClaudeParams {
     pub resume: Option<i64>,
 }
 
-/// Whether a lead may dispatch: `unknown`, `go` or `hold`, with the windows and what holds.
+/// Whether a session may dispatch: `unknown`, `go` or `hold`, with the windows and what holds.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ClaudeVerdict {
     #[serde(flatten)]
@@ -426,192 +401,12 @@ impl From<&QuotaParam> for Quota {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct LeadParams {
-    /// The lead's herdr agent name, `lead-<slug>`.
-    pub lead: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct LeadCompactParams {
-    /// The lead's herdr agent name, `lead-<slug>`.
-    pub lead: String,
-    /// How long the caller waits for the compaction to end; it runs on past that.
-    pub timeout_secs: u64,
-}
-
-/// A lead compacted and told to continue.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LeadCompacted {
-    pub lead: String,
-    /// Whether it was working, so it was asked to pause at its next natural break first.
-    pub paused: bool,
-}
-
-/// What the daemon needs to start a lead, checked by the CLI against the repo already.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SpawnParams {
-    /// The lead's herdr agent name, `lead-<slug>`.
-    pub lead: String,
-    /// The repository to cut the lead's worktree from.
-    pub repo_path: String,
-    pub repo_name: String,
-    pub base: String,
-    pub skill: String,
-    pub spec: String,
-    /// What Claude starts with, after its own name.
-    pub claude_args: Vec<String>,
-    pub model: String,
-    pub effort: String,
-    /// Whether a person is at the lead's pane, so its prompt does not say it runs unattended.
-    #[serde(default)]
-    pub attended: bool,
-    pub retry_pause_ms: u64,
-    /// The Claude Code session that asked, for the ledger.
-    pub session: Option<String>,
-    /// The setup command the repo's config names for a new worktree (empty: none); none when
-    /// it names nothing, so a worktree with a `bun.lock` gets `bun install`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup: Option<String>,
-    /// The spec branch an implement-spec lead works on; none for a lead on `factory/<slug>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub spec_lead: Option<SpecLead>,
-    /// Admit the lead though room says no (#298): only the room gate is skipped.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub force: bool,
-}
-
-/// What the CLI found of the spec branch a lead is to work on.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SpecLead {
-    /// The spec's issue number: no second lead may run on it.
-    pub number: u64,
-    /// The lead's integration branch, `spec/<n>-<slug>`.
-    pub branch: String,
-    /// The worktree that already has the branch checked out, to open rather than cut.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub worktree: Option<String>,
-    /// Why the spawn can't go on, said once no lead running on the spec is to be named instead.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refused: Option<Refusal>,
-}
-
-/// A refusal the CLI found and the daemon says: its exit code and its line.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct Refusal {
-    pub exit: u8,
-    pub message: String,
-}
-
-/// The lead a spawn started, as the night page takes it.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SpawnResult {
-    pub lead: String,
-    pub workspace: String,
-    pub branch: String,
-    pub worktree: String,
-    pub report: String,
-    /// How the new worktree's setup went; none when it had none to run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub setup: Option<SetupReport>,
-    /// The lead was let in over room by `--force` (#298).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub forced: bool,
-    /// The room a forced lead overrode; none for a lead that fit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub over_room: Option<OverRoom>,
-}
-
-/// Room at a forced spawn, which said no (#298): room less the need is under the floor.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct OverRoom {
-    /// Room, the leads still owed taken from it.
-    pub room_mb: i64,
-    /// The lead's learned need.
-    pub need_mb: i64,
-    /// The host floor.
-    pub floor_mb: i64,
-}
-
-/// A new worktree's setup, as a spawn reports it: a failed one leaves the lead started.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SetupReport {
-    pub command: String,
-    /// `ok` or `failed`.
-    pub outcome: String,
-    /// Why it failed, in one line.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    /// Where its output is.
-    pub log: String,
-}
-
-impl SetupReport {
-    pub fn failed(&self) -> bool {
-        self.outcome != "ok"
-    }
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct WaitLeadParams {
-    pub lead: String,
-    /// The herdr pane the wait comes from, so the lead in it shows as waiting.
-    pub waiter: Option<String>,
-    pub timeout_secs: u64,
-    /// The wait an earlier daemon held for this CLI, by the id its `queued` line gave: the
-    /// wait carries on with what is left of its time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume: Option<i64>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct LeadList {
-    pub leads: Vec<LeadReport>,
-}
-
-/// What the daemon knows of one lead.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct LeadReport {
-    pub lead: String,
-    /// One word: working, waiting, blocked, asking, finished or dead.
-    pub state: String,
-    /// The state as the line shows it, such as `waiting: lead-b`.
-    pub status: String,
-    pub pane: String,
-    /// Where the lead writes its final report, when its repo is known.
-    pub report: Option<String>,
-    /// The pane's last lines, when the lead is blocked or asking.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub lines: Vec<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct WaitLeadResult {
-    #[serde(flatten)]
-    pub lead: LeadReport,
-    /// 0 when the lead finished, 10 when it needs attention.
-    pub exit: u8,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
 pub struct WaitReviewParams {
     pub label: String,
     /// The repo the caller works in; none when its working directory is no repo, which waits
     /// for the label in any.
     pub repo: Option<String>,
-    /// The herdr pane the wait comes from, so the lead in it shows as waiting.
-    pub waiter: Option<String>,
-    pub timeout_secs: u64,
-    /// The wait an earlier daemon held for this CLI, by the id its `queued` line gave: the
-    /// wait carries on with what is left of its time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume: Option<i64>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct WaitRoomParams {
-    /// The repo whose lead is to fit, as `factory lead spawn` names it.
-    pub repo: String,
-    /// The herdr pane the wait comes from, so the lead in it shows as waiting.
+    /// The herdr pane the wait comes from, which `factory status` names as its waiter.
     pub waiter: Option<String>,
     pub timeout_secs: u64,
     /// The wait an earlier daemon held for this CLI, by the id its `queued` line gave: the
@@ -623,7 +418,7 @@ pub struct WaitRoomParams {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct WaitLeaseParams {
     pub lease: i64,
-    /// The herdr pane the wait comes from, so the lead in it shows as waiting.
+    /// The herdr pane the wait comes from, which `factory status` names as its waiter.
     pub waiter: Option<String>,
     pub timeout_secs: u64,
     /// The wait an earlier daemon held for this CLI, by the id its `queued` line gave: the
@@ -645,7 +440,7 @@ pub struct WaitCiParams {
     pub pr: String,
     /// The caller's working directory, where `gh` finds the repo a number belongs to.
     pub cwd: String,
-    /// The herdr pane the wait comes from, so the lead in it shows as waiting.
+    /// The herdr pane the wait comes from, which `factory status` names as its waiter.
     pub waiter: Option<String>,
     pub timeout_secs: u64,
     /// How often to poll GitHub when it can't listen for events; the first wait on a pull
@@ -677,74 +472,4 @@ pub struct WaitCiResult {
     pub file: Option<String>,
     /// 0 when every check passed or was skipped, 10 when one failed or was cancelled.
     pub exit: u8,
-}
-
-/// Who starts the context steward.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct MonitorStartParams {
-    /// The herdr pane the caller runs in: the chief of staff's, whose context the steward
-    /// watches beside the leads'. None outside herdr, which keeps the one it watched.
-    #[serde(default)]
-    pub pane: Option<String>,
-    /// The caller's Claude Code session, which pins the registration to it: another session in
-    /// the pane later is not the chief of staff. None when the caller isn't Claude Code.
-    #[serde(default)]
-    pub session: Option<String>,
-}
-
-/// What a start or stop of the context steward did.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct MonitorSwitch {
-    pub running: bool,
-    /// False when the steward already ran (start) or already stood still (stop).
-    pub changed: bool,
-}
-
-/// The context steward and its context table.
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct MonitorStatus {
-    pub running: bool,
-    /// Every lead it watches, by name.
-    pub leads: Vec<LeadContext>,
-    /// While it runs, the context at which a subagent is told about to its lead; none when
-    /// subagent messages are off, or the steward is.
-    #[serde(default)]
-    pub subagent_at: Option<u64>,
-}
-
-/// One lead's context, and its subagents'.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LeadContext {
-    /// The lead's name, or `chief` for the chief of staff.
-    pub lead: String,
-    /// Whether this is the chief of staff's session, which started the steward, not a lead's.
-    #[serde(default)]
-    pub chief: bool,
-    /// The Claude Code session herdr reports for it.
-    pub session: Option<String>,
-    /// The session log the context is read from, once it is found.
-    pub log: Option<String>,
-    /// The latest context; none before the log has said.
-    pub tokens: Option<u64>,
-    /// Whether the steward has asked it to stop and not yet compacted it.
-    pub asked: bool,
-    /// Whether a compaction of it is under way.
-    pub compacting: bool,
-    /// Whether `factory lead compact` has asked to compact it, from when the steward takes the
-    /// request (before it waits for a notice on its way to the lead) until it ends.
-    #[serde(default)]
-    pub by_hand: bool,
-    pub subagents: Vec<SubagentContext>,
-}
-
-/// One subagent of a lead.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SubagentContext {
-    /// Its session log's name, `agent-<id>`.
-    pub agent: String,
-    /// What it was started to do, when Claude Code recorded it.
-    pub description: Option<String>,
-    pub tokens: Option<u64>,
-    /// Whether its lead has been told it passed the threshold.
-    pub told: bool,
 }

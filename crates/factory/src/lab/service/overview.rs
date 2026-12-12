@@ -1,9 +1,8 @@
 //! The lab as `factory status` shows it: leases, slots and queue from the lease store, and the
-//! room for a lead from the host's memory, the stack sweep's last look and each project's
+//! room for one more claim from the host's memory, the stack sweep's last look and each project's
 //! `devlab.json`. Unlike the lab's own status table it never asks adb, so a call runs no command.
 
 use factory_core::admission::LearnedNeeds;
-use factory_core::lab::room::Room;
 use factory_core::status::{self, Queued};
 
 use super::{Answer, Lab, store};
@@ -17,18 +16,6 @@ impl Lab {
         tokio::task::spawn_blocking(move || lab.overview_now())
             .await
             .unwrap_or_else(|e| Err(super::failed(&e)))
-    }
-
-    /// The room for one more claim now, before the leads just admitted are taken from it, and
-    /// the host floor: the lab's part of admitting a lead (#225). Only the stacks granted and not
-    /// up count; a request still queued is promised nothing yet. Blocks on the lease store.
-    pub fn room_now(&self) -> Answer<(Room, i64)> {
-        let cfg = crate::lab::context::machine_config().unwrap_or_default();
-        let memory = self.memory(&cfg.ci_slice);
-        let seen = super::lock_ignoring_poison(&self.stacks).clone();
-        let peaks = self.needs.peaks();
-        let room = self.write(|c, _| super::room::granted(c, memory, &cfg, &seen, &peaks))?;
-        Ok((room, cfg.host_floor_mb))
     }
 
     fn overview_now(&self) -> Answer<status::Lab> {

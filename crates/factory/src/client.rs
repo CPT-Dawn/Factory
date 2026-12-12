@@ -66,25 +66,10 @@ pub fn call_streaming<P: Serialize, R: DeserializeOwned>(
     Session::open(paths)?.call_streaming(method, params, read_timeout, on_note)
 }
 
-/// Sends a request the daemon answers when an event fires, at most `limit` from now. The daemon
-/// keeps the time; past `limit` and a grace period the CLI gives up with exit 124 on its own.
-pub fn wait<P: Serialize, R: DeserializeOwned>(
-    paths: &Paths,
-    method: &str,
-    params: &P,
-    limit: Duration,
-) -> Result<R, Failure> {
-    Session::open(paths)?.exchange(
-        method,
-        params,
-        Some(limit + ANSWER_TIMEOUT),
-        Exit::Timeout,
-        &mut |_| {},
-    )
-}
-
-/// [`wait`] for a blocking wait the daemon keeps across its restarts (`wait.lead`, `wait.ci`,
-/// `wait.review`, `wait.lease`, `wait.claude`). The daemon says the wait's id in a `queued`
+/// Sends a request the daemon answers when an event fires, at most `limit` from now, for a
+/// blocking wait the daemon keeps across its restarts (`wait.ci`, `wait.review`, `wait.lease`,
+/// `wait.claude`). The daemon keeps the time; past `limit` and a grace period the CLI gives up
+/// with exit 124 on its own. The daemon says the wait's id in a `queued`
 /// line; when the daemon goes away, the CLI connects again (starting a daemon if none runs) for
 /// up to [`RESUME_TIMEOUT`] and asks with `params(Some(id), _)`, and the wait carries on with
 /// what is left of its time. Lost before it heard an id, it asks afresh with

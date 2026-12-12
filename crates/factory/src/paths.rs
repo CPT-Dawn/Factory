@@ -31,9 +31,6 @@ pub struct Paths {
     pub state: PathBuf,
     pub runtime: PathBuf,
     pub config: PathBuf,
-    /// herdr's socket: `$HERDR_SOCKET_PATH`, as herdr sets it in its panes, else herdr's
-    /// default `${XDG_CONFIG_HOME:-$HOME/.config}/herdr/herdr.sock`.
-    pub herdr: PathBuf,
     /// Claude Code's config dir, where it logs its sessions: `$CLAUDE_CONFIG_DIR`, else
     /// `$HOME/.claude`.
     pub claude: PathBuf,
@@ -206,8 +203,6 @@ impl Paths {
         };
         let config_home = var("XDG_CONFIG_HOME")
             .map_or_else(|| Path::new(&home()).join(".config"), PathBuf::from);
-        let herdr = var("HERDR_SOCKET_PATH")
-            .map_or_else(|| config_home.join("herdr/herdr.sock"), PathBuf::from);
         let config = config_dir();
         let claude = var("CLAUDE_CONFIG_DIR")
             .map_or_else(|| Path::new(&home()).join(".claude"), PathBuf::from);
@@ -218,7 +213,6 @@ impl Paths {
             state,
             runtime,
             config,
-            herdr,
             claude,
             bin: Path::new(&home()).join(".local/bin"),
             units: config_home.join("systemd/user"),
@@ -280,23 +274,6 @@ impl Paths {
 
     pub fn config_file(&self) -> PathBuf {
         self.config.join("config.toml")
-    }
-
-    /// The pane's last lines of the lead `name`, as the last wait that found it blocked or
-    /// asking read them.
-    pub fn lead_screen(&self, name: &str) -> PathBuf {
-        self.state
-            .join("leads")
-            .join("screens")
-            .join(format!("{name}.txt"))
-    }
-
-    /// The final report of the lead `slug` working in `repo`, as lead.sh names it.
-    pub fn lead_report(&self, repo: &str, slug: &str) -> PathBuf {
-        self.state
-            .join("leads")
-            .join(repo)
-            .join(format!("{slug}.md"))
     }
 
     pub fn socket(&self) -> PathBuf {

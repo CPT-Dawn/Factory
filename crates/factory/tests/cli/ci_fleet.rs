@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use crate::support::github::{
     FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT,
 };
-use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, seed, spawn, stop_daemon};
 
@@ -350,7 +349,7 @@ fn every_page_of_a_long_list_is_asked_again_with_its_own_etag() {
     assert_eq!(shop(&sandbox)["pulls"][0]["state"], "passing");
 }
 
-/// `factory status --json`'s room for a lead, checked to be the available memory less its parts:
+/// `factory status --json`'s room, checked to be the available memory less its parts:
 /// there is no kvm floor among them (#226).
 fn room(sandbox: &Sandbox) -> Value {
     let room = status(sandbox)["lab"]["room"].clone();
@@ -361,11 +360,7 @@ fn room(sandbox: &Sandbox) -> Value {
     };
     assert_eq!(
         part("free_mb"),
-        part("available_mb")
-            - part("ci_headroom_mb")
-            - part("stacks_mb")
-            - part("leads_mb")
-            - part("emulators_mb"),
+        part("available_mb") - part("ci_headroom_mb") - part("stacks_mb") - part("emulators_mb"),
         "{room}"
     );
     assert!(room.get("kvm_floor_mb").is_none(), "{room}");
@@ -403,21 +398,6 @@ fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
 
     // The 8 GB booking alone, where a 9.5 GB kvm floor used to come on top (ADR 0006).
     assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
-    // A lead, of the 4 GB default need, is admitted on 14 GB: less the 8 GB booking and the
-    // lead, 2 GB is left, the host floor. A kvm floor on top would have kept it out.
-    crate::lab::write_machine_config(
-        &sandbox,
-        r#""ciSlice": "runners-ci.slice", "hostFloorMB": 2048"#,
-    );
-    sandbox.mem_available_mb(14 * 1024 - 1);
-    let short = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
-    assert_ne!(
-        short.code, 0,
-        "a MB short of the floor was admitted: {short:?}"
-    );
-    sandbox.mem_available_mb(14 * 1024);
-    let admitted = sandbox.factory(&["wait", "room", "shop", "--timeout", "1s"]);
-    assert_eq!(admitted.code, 0, "{admitted:?}");
 }
 
 /// Writes the CI slice's `memory.peak`: the most it has held, `mb`.
@@ -995,15 +975,6 @@ fn waits_on_two_repos_heard_during_one_read_both_wake_a_read_of_their_main() {
     );
 }
 
-/// A git checkout at `dir` on `branch`, its origin `origin`. The sandbox's git runs with a
-/// clean environment, so a `GIT_DIR` the caller has (a pre-push hook's) never points it at
-/// the repository under test.
-fn checkout(sandbox: &Sandbox, dir: &std::path::Path, branch: &str, origin: &str) {
-    std::fs::create_dir_all(dir).unwrap();
-    sandbox.git(dir, &["init", "-q", "-b", branch]);
-    sandbox.git(dir, &["remote", "add", "origin", origin]);
-}
-
 /// The names of the repos `factory status --json` shows CI for.
 fn watched(sandbox: &Sandbox) -> Vec<String> {
     status(sandbox)["ci"]["repos"]
@@ -1071,14 +1042,15 @@ fn a_repo_named_in_ci_repos_is_left_unwatched() {
 fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
     let sandbox = watching(2);
     let _github = FakeGitHub::install(&sandbox);
-    let herdr = FakeHerdr::start(&sandbox);
-    lead_in(&herdr, 1, "notes", &sandbox.path("work/notes"));
     shop(&sandbox);
+    // Any wait wakes the watcher, whatever it ends in.
+    let wake = || {
+        sandbox.factory(&["wait", "ci", "12", "--timeout", "1s"]);
+    };
 
     sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
-    // The watcher looks at ~/Kode again each time it looks for live work: every minute, and
-    // on each change to the leads, as here.
-    herdr.status("w1:p1", "idle");
+    // The watcher looks at ~/Kode again every minute, and each time a wait wakes it, as here.
+    wake();
 
     assert!(
         poll_until(|| watched(&sandbox) == ["CPT-Dawn/cart", "CPT-Dawn/shop"]),
@@ -1097,76 +1069,12 @@ fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
     let config = sandbox.path("config/factory/config.toml");
     let text = std::fs::read_to_string(&config).unwrap();
     std::fs::write(&config, format!("{text}repos = [\"CPT-Dawn/shop\"]\n")).unwrap();
-    herdr.status("w1:p1", "working");
+    wake();
     assert!(
         poll_until(|| watched(&sandbox) == ["CPT-Dawn/cart"]),
         "shop still watched: {:?}",
         watched(&sandbox)
     );
-}
-
-/// A herdr with the lead `lead-<slug>` in workspace `w<n>`, at work in `cwd`.
-fn lead_in(herdr: &FakeHerdr, n: u32, slug: &str, cwd: &std::path::Path) {
-    let pane = format!("w{n}:p1");
-    herdr.workspace(&format!("w{n}"), slug);
-    herdr.agent(Some(&format!("lead-{slug}")), &pane, "working");
-    herdr.session(&pane, cwd.to_str().unwrap(), &format!("s{n}"));
-}
-
-#[test]
-fn a_live_lead_on_a_factory_branch_of_the_repo_wakes_the_watcher_with_no_wait() {
-    let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
-    let shop = sandbox.path("work/shop");
-    checkout(
-        &sandbox,
-        &shop,
-        "factory/s1",
-        "git@github.com:CPT-Dawn/shop.git",
-    );
-    let herdr = FakeHerdr::start(&sandbox);
-    lead_in(&herdr, 1, "s1", &shop);
-
-    // No wait: the lead's work is something to watch, and its pull request is found.
-    let shown = shop_when(&sandbox, |shop| shop["pulls"][0]["number"] == 12);
-    assert_eq!(shown["pulls"][0]["state"], "passing", "{shown}");
-    assert!(!status(&sandbox)["ci"]["next"].is_null());
-}
-
-#[test]
-fn a_lead_on_another_repo_or_off_the_factory_branches_wakes_no_read_past_the_one_at_start() {
-    let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
-    // No open factory pull request, so the read at start finds nothing to watch.
-    github.pulls(&[(12, "feature/by-hand")]);
-    let blog = sandbox.path("work/blog");
-    checkout(
-        &sandbox,
-        &blog,
-        "factory/b1",
-        "git@github.com:CPT-Dawn/blog.git",
-    );
-    let by_hand = sandbox.path("work/shop");
-    checkout(
-        &sandbox,
-        &by_hand,
-        "main",
-        "https://github.com/CPT-Dawn/shop.git",
-    );
-    let herdr = FakeHerdr::start(&sandbox);
-    lead_in(&herdr, 1, "blog", &blog);
-    lead_in(&herdr, 2, "shop", &by_hand);
-
-    // The read at start is the only one: these leads wake none.
-    idle(&sandbox);
-    let at_start = github.watcher_reads(&sandbox);
-    for minutes in [1, 3, 10] {
-        move_clock(&sandbox, minutes * 60);
-        assert!(status(&sandbox)["ci"]["next"].is_null());
-    }
-    assert_eq!(github.watcher_reads(&sandbox), at_start);
 }
 
 #[test]
@@ -1334,18 +1242,9 @@ fn a_pull_request_workflow_finishing_and_failing_between_the_reads_is_not_shown_
         (1, "test", "completed", Some("success")),
         (2, "e2e", "completed", Some("failure")),
     ]);
-    let shop = sandbox.path("work/shop");
-    checkout(
-        &sandbox,
-        &shop,
-        "factory/s1",
-        "git@github.com:CPT-Dawn/shop.git",
-    );
-    let herdr = FakeHerdr::start(&sandbox);
-    lead_in(&herdr, 1, "s1", &shop);
 
-    // No wait, whose own read of the head would serve the later checks first: the watcher
-    // reads the head's workflow runs, then its checks, which the finished run has made.
+    // No wait, whose own read of the head would serve the later checks first: the read at
+    // start reads the head's workflow runs, then its checks, which the finished run has made.
     let shown = shop_when(&sandbox, |shop| shop["pulls"][0]["number"] == 12);
     assert_eq!(shown["pulls"][0]["state"], "failing", "{shown}");
 }
@@ -1631,7 +1530,7 @@ fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
     let busy = room(&sandbox);
     assert_eq!(busy["ci_headroom_mb"], 8192, "{busy}");
 
-    // Nothing queued or running: CI holds no memory against stacks and leads.
+    // Nothing queued or running: CI holds no memory against stacks.
     github.workflow_runs("in_progress", &[]);
     github.jobs(7, &[done(mobile), done(check)]);
     move_clock(&sandbox, 122);

@@ -10,8 +10,8 @@ use std::time::Duration;
 use factory_core::ci_meter::{CiMeter, Running, Slice};
 use factory_core::event::{Event, Fields};
 use factory_core::fleet::Ci;
+use factory_core::lab::memory::peak_mb;
 use factory_core::lab::memory::slice_path;
-use factory_core::lead::peak_mb;
 
 use crate::fleet::Fleet;
 use crate::ledger::Ledger;
@@ -88,7 +88,7 @@ fn slice(ci_slice: &str) -> Option<Slice> {
     if ci_slice.is_empty() {
         return None;
     }
-    let manager = factory_adapters::scope::manager_cgroup();
+    let manager = factory_adapters::cgroup::manager_cgroup();
     [slice_path(ci_slice), ci_slice.to_owned()]
         .iter()
         .find_map(|path| {

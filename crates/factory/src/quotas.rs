@@ -77,7 +77,7 @@ pub struct QuotaKeeper {
     /// When the usage history was last pruned, by the wall clock and by one that never steps
     /// back; none until this daemon has.
     pruned: Mutex<Option<(Timestamp, Instant)>>,
-    /// Woken when Claude's quota changes, so a waiting lead looks again.
+    /// Woken when Claude's quota changes, so a waiting session looks again.
     changed: Notify,
     codex: Mutex<CodexQuota>,
     codex_usage: Arc<dyn CodexUsage>,
@@ -522,7 +522,7 @@ impl QuotaKeeper {
         }
     }
 
-    /// Whether a lead may dispatch on Claude now, holding at `hold_at` percent of either window.
+    /// Whether a session may dispatch on Claude now, holding at `hold_at` percent of either window.
     pub fn claude_verdict(&self, hold_at: f64) -> ClaudeVerdict {
         ClaudeVerdict {
             claude: self.claude(hold_at),
@@ -535,7 +535,7 @@ impl QuotaKeeper {
         lock(&self.claude).record(clock::now(), hold_at)
     }
 
-    /// Answers once a lead may dispatch on Claude, or with exit 124 at `deadline`, `limit`
+    /// Answers once a session may dispatch on Claude, or with exit 124 at `deadline`, `limit`
     /// after the wait began.
     pub async fn wait_claude(
         &self,

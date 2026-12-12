@@ -1,24 +1,22 @@
-//! Readying a new worktree before work starts in it: its dependencies installed by the setup
-//! command its repo's config names or, for a repo with a `bun.lock`, by `bun install`. A lead's
-//! is readied by its spawn, which reports a failed setup and starts the lead all the same; a
-//! ticket's by `factory worktree setup`, which exits 10 naming the log.
+//! `factory worktree setup`: readies a new worktree before work starts in it, its dependencies
+//! installed by the setup command its repo's config names or, for a repo with a `bun.lock`, by
+//! `bun install`. A failed setup exits 10 naming the log.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use factory_adapters::git::{GitRepo, Repo};
 use factory_adapters::setup::{SetupShell, Sh};
 use factory_core::exit::Exit;
-use factory_core::lead::{self, SETUP_TIMEOUT};
+use factory_core::setup::{SETUP_TIMEOUT, setup_command};
+use serde::Serialize;
 use serde_json::json;
 
 use crate::config;
 use crate::output::{Done, Failure, LINE_LIMIT};
 use crate::paths::Paths;
-use crate::protocol::SetupReport;
 
-/// `factory worktree setup PATH`: readies the worktree at `path` as a lead's spawn readies its
-/// own, with its output in `factory-setup.log` in the worktree's own git dir, which no other
+/// `factory worktree setup PATH`: readies the worktree at `path`, with its output in `factory-setup.log` in the worktree's own git dir, which no other
 /// worktree shares and which goes when the worktree does.
 pub fn setup(path: &Path) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
@@ -36,15 +34,15 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
     let worktree = git.toplevel().map_err(|e| not_worktree(&e))?;
     let repo = git.name().map_err(|e| not_worktree(&e))?;
     let log = git.git_dir().map_err(|e| not_worktree(&e))?.join(SETUP_LOG);
-    let configured = config::lead_setup(&paths)?.setup.get(&repo).cloned();
+    let configured = config::worktree_setup(&paths)?.get(&repo).cloned();
     let report = ready(&Sh, &worktree, configured.as_deref(), &log);
     let shown = worktree.display();
     let body = json!({"worktree": shown.to_string(), "repo": repo, "setup": report});
     let Some(report) = report else {
         let why = if configured.is_some() {
-            format!("[lead.setup] disables setup for {repo}")
+            format!("[worktree.setup] disables setup for {repo}")
         } else {
-            format!("no [lead.setup] for {repo}, no bun.lock")
+            format!("no [worktree.setup] for {repo}, no bun.lock")
         };
         return Ok(Done::new(
             format!("{shown}: nothing to set up ({why})"),
@@ -100,25 +98,6 @@ fn fitted(command: &str, line: impl Fn(&str) -> String) -> Option<String> {
 /// What `factory worktree setup` names its log in the worktree's git dir.
 const SETUP_LOG: &str = "factory-setup.log";
 
-/// Runs the setup `worktree` needs, if any, with `sh`, its output in `log`.
-pub async fn run(
-    worktree: PathBuf,
-    configured: Option<String>,
-    log: PathBuf,
-) -> Option<SetupReport> {
-    let named = log.to_string_lossy().into_owned();
-    tokio::task::spawn_blocking(move || ready(&Sh, &worktree, configured.as_deref(), &log))
-        .await
-        .unwrap_or_else(|e| {
-            Some(SetupReport {
-                command: String::from("setup"),
-                outcome: String::from("failed"),
-                reason: Some(format!("its runner was lost: {e}")),
-                log: named,
-            })
-        })
-}
-
 /// Runs the setup `worktree` needs through `shell`; none when it needs none.
 fn ready(
     shell: &impl SetupShell,
@@ -126,8 +105,8 @@ fn ready(
     configured: Option<&str>,
     log: &Path,
 ) -> Option<SetupReport> {
-    let Some(command) = lead::setup_command(configured, worktree.join("bun.lock").is_file()) else {
-        // A log left by an earlier lead of this name would read as this one's.
+    let Some(command) = setup_command(configured, worktree.join("bun.lock").is_file()) else {
+        // A log left by an earlier setup would read as this one's.
         let _ = fs::remove_file(log);
         return None;
     };
@@ -138,4 +117,17 @@ fn ready(
         reason: ran.err(),
         log: log.to_string_lossy().into_owned(),
     })
+}
+
+/// A worktree's setup: how it went, and where its output is.
+#[derive(Clone, Debug, Serialize)]
+pub struct SetupReport {
+    pub command: String,
+    /// `ok` or `failed`.
+    pub outcome: String,
+    /// Why it failed, in one line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Where its output is.
+    pub log: String,
 }

@@ -1,5 +1,5 @@
 //! The Claude plan's quota: its 5-hour and weekly windows as Claude Code's status line reports
-//! them, the limit a 429 says was hit, and whether a lead may dispatch another agent now.
+//! them, the limit a 429 says was hit, and whether a session may dispatch another agent now.
 //!
 //! The status line's `rate_limits.five_hour` and `rate_limits.seven_day` (`used_percentage`,
 //! `resets_at`) are the documented signal; a limit message (`You've hit your session limit ·
@@ -14,7 +14,7 @@ use crate::usage::{self, UsageWindow, WindowKind};
 
 const MILLIS_PER_HOUR: i64 = 3_600_000;
 
-/// How much of either window may be spent before a lead holds new dispatches, by default.
+/// How much of either window may be spent before a session holds new dispatches, by default.
 pub const HOLD_AT_PERCENT: f64 = 90.0;
 
 /// A limit a turn hit: dispatches hold until `until`.
@@ -33,7 +33,7 @@ pub struct ClaudeQuota {
     pub limit: Option<Limit>,
 }
 
-/// Whether a lead may dispatch now.
+/// Whether a session may dispatch now.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Verdict {
     /// No window's reading stands, and no limit holds: dispatch.
@@ -134,7 +134,7 @@ impl ClaudeQuota {
         usage::back(&self.windows(), now, hold_at)
     }
 
-    /// Whether a lead may dispatch at `now`, holding once `hold_at` percent of either window
+    /// Whether a session may dispatch at `now`, holding once `hold_at` percent of either window
     /// is spent or while a limit holds; of both, whichever ends last.
     pub fn verdict(&self, now: Timestamp, hold_at: f64) -> Verdict {
         let windows = usage::verdict(&self.windows(), now, hold_at);

@@ -5,7 +5,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
 use crate::support::github::{FakeGitHub, HEAD, MAIN_HEAD, PR_URL};
-use crate::support::herdr::FakeHerdr;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, freeze, spawn, stop_daemon, thaw};
 
@@ -392,19 +391,23 @@ fn repeated_polls_of_unchanged_checks_send_the_previous_etag() {
     );
 }
 
-/// Shows the lead in `pane` (`lead-<slug>`) as waiting once its wait is registered.
+/// Returns once `factory status --json` lists the wait from `pane` on CPT-Dawn/shop#12.
 // cfg(test), as the harness is, so clippy lets it unwrap.
 #[cfg(test)]
-fn await_waiting(sandbox: &Sandbox, slug: &str) {
-    let want = format!("lead-{slug} waiting: ci CPT-Dawn/shop#12\n");
+fn await_waiting(sandbox: &Sandbox, pane: &str) {
+    let want = serde_json::json!({"pane": pane, "kind": "ci", "on": "CPT-Dawn/shop#12"});
     let mut last = None;
     let seen = poll_until(|| {
-        let out = sandbox.factory(&["lead", "status", slug]);
-        let done = out.stdout == want;
+        let out = sandbox.factory(&["status", "--json"]);
+        let done = serde_json::from_str::<serde_json::Value>(&out.stdout).is_ok_and(|status| {
+            status["waits"]
+                .as_array()
+                .is_some_and(|waits| waits.contains(&want))
+        });
         last = Some(out);
         done
     });
-    assert!(seen, "never saw {want:?}; last {last:?}");
+    assert!(seen, "never saw {want}; last {last:?}");
 }
 
 #[test]
@@ -412,22 +415,17 @@ fn three_waiters_on_one_pr_share_one_poll_per_interval() {
     let sandbox = polling_every(1);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "in_progress", None)]);
-    let herdr = FakeHerdr::start(&sandbox);
-    herdr.workspace("w1", "shop");
-    let leads = [("a", "w1:p1"), ("b", "w1:p2"), ("c", "w1:p3")];
-    for (slug, pane) in leads {
-        herdr.agent(Some(&format!("lead-{slug}")), pane, "working");
-    }
-    let children: Vec<_> = leads
+    let panes = ["w1:p1", "w1:p2", "w1:p3"];
+    let children: Vec<_> = panes
         .iter()
-        .map(|(_, pane)| {
+        .map(|pane| {
             let mut cmd = sandbox.factory_command(&["wait", "ci", "12"]);
             cmd.env("HERDR_PANE_ID", pane);
             spawn(cmd)
         })
         .collect();
-    for (slug, _) in leads {
-        await_waiting(&sandbox, slug);
+    for pane in panes {
+        await_waiting(&sandbox, pane);
     }
     assert!(
         poll_until(|| github.polls().len() >= 3),
@@ -454,10 +452,12 @@ fn three_waiters_on_one_pr_share_one_poll_per_interval() {
         let gap_ms = (pair[1].at_ns - pair[0].at_ns) / 1_000_000;
         assert!(gap_ms >= 900, "two polls {gap_ms} ms apart: {polls:?}");
     }
+    let status: serde_json::Value =
+        serde_json::from_str(&sandbox.factory(&["status", "--json"]).stdout).unwrap();
     assert_eq!(
-        sandbox.factory(&["lead", "status", "a"]).stdout,
-        "lead-a working\n",
-        "the wait is cleared once answered"
+        status["waits"],
+        serde_json::json!([]),
+        "the waits are cleared once answered"
     );
 }
 
