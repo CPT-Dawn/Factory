@@ -41,6 +41,7 @@ Activity: 5 attended, 8 lead, 2 headless, 24 subagent, 4 codex, 8 agy sessions; 
 | Review duration, minutes (median) | 12.7 | 14.5 | −1.8, better | 64 | Codex model/effort in codex/.codex/config.toml, diff size |
 | Codex tokens per review run (median) | 2916k *low n* | 3985k | −1070k, better | 4 | codex/code-review skill size, model_reasoning_effort, diff size |
 | agy tokens per review run (median) | 3364k *low n* | 2620k | +744k, worse | 8 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
+| Stand-in answers and judgements (afk) | 6 | 4 | +2, worse | 13 | to-spec/to-tickets, the night wiki |
 
 ## Reliability
 
