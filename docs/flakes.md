@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-14: ci_fleet::an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes
+
+- **Symptom**: the push run of #318 (e251dd3, run 49349432439, attempt 1) failed at `ci_fleet.rs:253`: after `wait ci 12`, the reads did not end with main's two reads (`branches/main`, then `runs?head_sha=<main head>`). The wait's `runs?head_sha=c0ffee…` read came last. The pull_request run of the same commit passed, and #318 touched none of the CI watcher.
+- **Cause**: the test, not the watcher. `Pollers::watch` tells the watcher about the wait before it starts the wait's poller, so the read the wait wakes and the poller's read of the pull request's head run side by side. Neither uses the other's answer, so their order means nothing. The test read every `actions/runs?head_sha=` path as the watcher's, though the poller asks the same path for its head, and `FakeGitHub::watcher_reads` said it held no wait's reads. The poller usually wins by a few `gh` calls, so the natural order showed up only on a loaded runner: 180 runs of the old test (12 and 30 copies at once in a 50% CPU scope) passed.
+- **Fix**: the test checks the order of the watcher's reads alone, leaving out the reads of the wait's head, and forces the slow order: the fake GitHub holds the poller's read of pull request 12 (`FakeGitHub::hold_pull`) until the woken read has ended whole. With that hold and the old assertion, 60 of 60 runs failed (12 copies at once in a 50% CPU scope); with the new one, 60 of 60 passed. `watcher_reads` now says which wait reads it holds.
+
 ## 2026-12-08: adb_stream::a_quiet_stream_whose_adb_answers_at_length_is_left_alone
 
 - **Symptom**: the push run of #273 (d5ab37d, attempt 2) failed at `adb_stream.rs:444`: a second `adb track-devices` started (`pid.2`), and the daemon's log said `adb did not answer in 500ms; restarting`. The pull_request run of the same commit passed.
