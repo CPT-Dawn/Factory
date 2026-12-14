@@ -132,18 +132,32 @@ fn an_emulator_whose_unit_never_started_keeps_its_avds_snapshot() {
         snapshot(&sandbox).exists(),
         "a boot that never began lost its snapshot"
     );
+
+    world.apply("mend systemd-run").unwrap();
+    let again = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
+    assert_eq!(again.code, 0, "{again:?}");
+    assert_eq!(world.read("boots"), "devlab-emu-0 quick\n");
+}
+
+/// Makes AVD `devlab-0`'s folder and its snapshots folder read-only (`0o555`) or writable
+/// again (`0o755`), as a read-only mount would.
+fn lock_avd(sandbox: &Sandbox, mode: u32) {
+    let snapshots = snapshot(sandbox).parent().unwrap().to_path_buf();
+    for dir in [snapshots.parent().unwrap(), &snapshots] {
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    }
 }
 
 #[test]
 fn a_snapshot_that_cannot_be_removed_is_logged_and_fails_the_next_start_until_it_is() {
     let (sandbox, world) = lab();
     seed_snapshot(&sandbox);
-    let snapshots = snapshot(&sandbox).parent().unwrap().to_path_buf();
-    let lock = |mode| fs::set_permissions(&snapshots, fs::Permissions::from_mode(mode)).unwrap();
-    lock(0o555);
+    let lock = |mode| lock_avd(&sandbox, mode);
     let wt = world.worktree("plain-a");
     world.apply("stall emulator-5580").unwrap();
     let child = boot_in_background(&sandbox, &wt, "--emulator");
+    // The AVD's folder turns read-only while it boots: the cleanup can write nothing there.
+    lock(0o555);
 
     let died = run(sandbox.command("systemctl", &["--user", "stop", "devlab-emu-0"]));
     assert_eq!(died.code, 0, "{died:?}");
@@ -180,6 +194,8 @@ fn an_emulator_that_would_not_stop_fails_the_next_start_until_it_does() {
     world.apply("stall emulator-5580").unwrap();
     let child = boot_in_background(&sandbox, &wt, "--emulator");
     world.apply("break systemctl kill").unwrap();
+    // The AVD's folder turns read-only too: the cleanup can write nothing there.
+    lock_avd(&sandbox, 0o555);
     stop_daemon(&sandbox);
 
     // The next daemon cannot stop the half-booted emulator its dead one left, so the caller's
@@ -192,6 +208,7 @@ fn an_emulator_that_would_not_stop_fails_the_next_start_until_it_does() {
     assert!(out.stderr.contains(said), "{out:?}");
     assert_eq!(world.read("boots"), "devlab-emu-0 quick\n");
 
+    lock_avd(&sandbox, 0o755);
     world.apply("mend systemctl kill").unwrap();
     fs::write(sandbox.path("world/stalled"), "").unwrap();
     let again = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
@@ -199,5 +216,34 @@ fn an_emulator_that_would_not_stop_fails_the_next_start_until_it_does() {
     assert_eq!(
         world.read("boots"),
         "devlab-emu-0 quick\ndevlab-emu-0 cold\n"
+    );
+}
+
+#[test]
+fn an_avd_whose_folder_is_read_only_does_not_boot() {
+    let (sandbox, world) = lab();
+    seed_snapshot(&sandbox);
+    let wt = world.worktree("plain-a");
+    lock_avd(&sandbox, 0o555);
+
+    let out = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
+    lock_avd(&sandbox, 0o755);
+
+    // Its start could not note that a boot began, so a boot that failed could not be cleaned up.
+    assert_eq!(out.code, 77, "{out:?}");
+    let avd = sandbox.path("home/.android/avd/devlab-0.avd");
+    let said = format!(
+        "could not start devlab-emu-0: could not write {}",
+        avd.join("devlab-discard-pending").display()
+    );
+    assert!(out.stderr.contains(&said), "{out:?}");
+    assert!(
+        sandbox.calls("systemd-run").is_empty(),
+        "{:?}",
+        sandbox.calls("systemd-run")
+    );
+    assert!(
+        snapshot(&sandbox).exists(),
+        "a boot that never began lost its snapshot"
     );
 }

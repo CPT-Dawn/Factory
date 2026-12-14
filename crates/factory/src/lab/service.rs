@@ -2394,6 +2394,9 @@ impl Lab {
             })?;
             if handed.is_ok() {
                 for spec in &specs {
+                    if let Err(why) = SystemdEmulators.booted(&spec.avd) {
+                        eprintln!("factory: lab: {why}");
+                    }
                     let _ = AdbCli.shell(&spec.serial, "input keyevent 82");
                 }
             }
