@@ -242,16 +242,25 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
     assert_eq!(github.watcher_reads(&sandbox), at_start);
 
     // A wait on a pull request no longer open wakes one read, which finds nothing to watch.
+    // The wait's own read of its head runs beside that read, and here ends after it.
     github.checks(&[(1, "test", "completed", Some("success"))]);
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    github.hold_pull();
+    let wait = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
     // One whole read, main last (its head, then that head's workflow runs): a wait reads
     // main too.
     await_whole_read(&sandbox, &first["repos"][0]["seen"]);
+    github.answer_pull();
+    assert_eq!(finish(wait).code, 0);
     idle(&sandbox);
     let reads = github.watcher_reads(&sandbox);
     assert_eq!(reads[..at_start.len()], at_start[..], "{reads:?}");
+    let woken: Vec<_> = reads[at_start.len()..]
+        .iter()
+        .filter(|path| !path.contains(HEAD))
+        .cloned()
+        .collect();
     assert!(
-        reads[at_start.len()..].ends_with(&[
+        woken.ends_with(&[
             "repos/CPT-Dawn/shop/branches/main".to_owned(),
             format!("repos/CPT-Dawn/shop/actions/runs?head_sha={MAIN_HEAD}&per_page=100"),
         ]),

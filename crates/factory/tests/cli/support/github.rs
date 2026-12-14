@@ -295,8 +295,9 @@ impl FakeGitHub {
     }
 
     /// Every `gh api` path the fake was asked for that reads the runner fleet, workflow runs,
-    /// jobs, open pull requests or main's head: the CI watcher's reads, and no wait's on a
-    /// pull request.
+    /// jobs, open pull requests or main's head: the CI watcher's reads, and a wait's reads of
+    /// the workflow runs on its head (and of main's head, for a wait on main), which run beside
+    /// the watcher's in either order and only the head's sha tells apart.
     pub fn watcher_reads(&self, sandbox: &Sandbox) -> Vec<String> {
         sandbox
             .calls("gh")
@@ -511,6 +512,16 @@ impl FakeGitHub {
         fs::remove_file(self.dir.join("hold-runners")).expect("let the runners answer");
     }
 
+    /// Makes reads of pull request 12, a wait's read of its head, hang until
+    /// [`FakeGitHub::answer_pull`].
+    pub fn hold_pull(&self) {
+        fs::write(self.dir.join("hold-pull"), "").expect("hold the pull request");
+    }
+
+    pub fn answer_pull(&self) {
+        fs::remove_file(self.dir.join("hold-pull")).expect("let the pull request answer");
+    }
+
     /// Makes the repo a repo without a `main` branch: GitHub answers its branch 404.
     pub fn no_main(&self) {
         fs::write(self.dir.join("no-main"), "Branch not found").expect("remove main");
@@ -580,7 +591,9 @@ api)
         if [ -f "$G/fail-docket.sh" ]; then . "$G/fail-docket.sh"; exit $?; fi ;;
     esac
     case "$path" in
-    repos/CPT-Dawn/*/pulls/12) file="$G/pull.json" ;;
+    repos/CPT-Dawn/*/pulls/12)
+        while [ -f "$G/hold-pull" ]; do sleep 0.05; done
+        file="$G/pull.json" ;;
     repos/CPT-Dawn/*/pulls\?*) file="$G/pulls.json" ;;
     repos/CPT-Dawn/*/actions/runs\?head_sha=*)
         sha="${{path#*head_sha=}}"; sha="${{sha%%&*}}"
