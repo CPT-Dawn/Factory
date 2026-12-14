@@ -1083,8 +1083,9 @@ fn quota_of(state: &str, until: Option<i64>) -> Quota {
 // drive the store itself where a race no command can time is the behaviour.
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use super::*;
 
@@ -1121,9 +1122,19 @@ mod tests {
 
     #[test]
     fn a_write_that_looks_first_lands_beside_another_connections_write() {
+        // Stands in for another writer meeting the store's lock, a race the binary can't time
+        // (ADR 0004). SQLite calls the other connection's busy handler when it meets the lock, so
+        // the write goes on only once the race has happened.
+        static MET_THE_LOCK: AtomicBool = AtomicBool::new(false);
+        fn met_the_lock(_tries: i32) -> bool {
+            MET_THE_LOCK.store(true, Ordering::SeqCst);
+            thread::yield_now();
+            true
+        }
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("factory.db");
-        let (ours, theirs) = (Store::open(&db).unwrap(), Store::open(&db).unwrap());
+        let (ours, mut theirs) = (Store::open(&db).unwrap(), Store::open(&db).unwrap());
+        theirs.db.busy_handler(Some(met_the_lock)).unwrap();
 
         let mut other = None;
         let written = ours.atomically(|store| {
@@ -1131,7 +1142,14 @@ mod tests {
             store.usage_history(None)?;
             // Meanwhile another connection writes, as the daemon's prune pass does at its start.
             other = Some(thread::spawn(move || theirs.pruned(1)));
-            thread::sleep(Duration::from_millis(300));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !MET_THE_LOCK.load(Ordering::SeqCst) {
+                assert!(
+                    Instant::now() < deadline,
+                    "the other write never met the lock"
+                );
+                thread::yield_now();
+            }
             store.append_history(&row("agy"))
         });
 
