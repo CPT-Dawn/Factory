@@ -82,6 +82,8 @@ const ADB_RESTARTING: &str = "adb is restarting";
 const FIRST_LIST: Duration = Duration::from_secs(15);
 /// How often a booting emulator is looked at without a change to the device list.
 const BOOT_LOOK: Duration = Duration::from_secs(2);
+/// How long a discard whose emulator's unit ran on waits before it tries again.
+const DISCARD_RETRY: Duration = Duration::from_secs(5);
 /// How long past its deadline a waiter whose caller is away keeps its place, so a caller that
 /// lost the daemon as its wait ran out still hears that it gave up.
 const AWAY_GRACE_MS: i64 = 30_000;
@@ -362,14 +364,8 @@ impl Lab {
             .name("lab-recover".to_owned())
             .spawn(move || {
                 for row in orphans {
-                    if let Err(why) =
-                        SystemdEmulators.discard(&unit_name(row.idx), &avd_name(row.idx))
-                    {
-                        eprintln!("factory: lab: {why}");
-                    }
-                    let _ = lab.write(|c, _| store::delete_emulator(c, row.idx, "booting"));
+                    lab.discard(row.idx);
                 }
-                lab.notify();
             });
     }
 
@@ -2410,8 +2406,8 @@ impl Lab {
         }
     }
 
-    /// Stops the emulators in `booting`, whose boots began and won't finish, and forgets them
-    /// with those in `unstarted`, whose units never started and whose snapshots stay.
+    /// Discards the emulators in `booting`, whose boots began and won't finish ([`Lab::discard`]),
+    /// and forgets those in `unstarted`, whose units never started and whose snapshots stay.
     async fn forget(self: &Arc<Self>, booting: Vec<EmulatorSpec>, unstarted: Vec<EmulatorSpec>) {
         if booting.is_empty() && unstarted.is_empty() {
             return;
@@ -2419,17 +2415,52 @@ impl Lab {
         let lab = Arc::clone(self);
         let _ = blocking(move || {
             for spec in &booting {
-                if let Err(why) = SystemdEmulators.discard(&spec.unit, &spec.avd) {
-                    eprintln!("factory: lab: {why}");
-                }
+                lab.discard(spec.idx);
             }
-            for spec in booting.iter().chain(&unstarted) {
+            for spec in &unstarted {
                 lab.write(|c, _| store::delete_emulator(c, spec.idx, "booting"))?;
             }
             lab.notify();
             Ok(())
         })
         .await;
+    }
+
+    /// Stops the emulator at `idx`, whose boot began and won't finish, without saving a snapshot,
+    /// then forgets it ([`Emulators::discard`]). While its unit runs on after a discard that
+    /// failed, its row stays booting, so no grant starts that unit again, and a thread tries the
+    /// discard again every [`DISCARD_RETRY`] until the unit has ended (#309). Blocks.
+    fn discard(self: &Arc<Self>, idx: u32) {
+        let (unit, avd) = (unit_name(idx), avd_name(idx));
+        // Done with the unit: the discard finished, or the unit ended though the snapshot stays,
+        // which the AVD's mark keeps its next start from loading.
+        let ended = |unit: &str, avd: &str| match SystemdEmulators.discard(unit, avd) {
+            Ok(()) => true,
+            Err(why) => {
+                eprintln!("factory: lab: {why}");
+                SystemdEmulators.unit_active(unit) == Some(false)
+            }
+        };
+        let forget = move |lab: &Lab| {
+            let _ = lab.write(|c, _| store::delete_emulator(c, idx, "booting"));
+            lab.notify();
+        };
+        if ended(&unit, &avd) {
+            forget(self);
+            return;
+        }
+        let lab = Arc::clone(self);
+        let _ = std::thread::Builder::new()
+            .name("lab-discard".to_owned())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(DISCARD_RETRY);
+                    if ended(&unit, &avd) {
+                        break;
+                    }
+                }
+                forget(&lab);
+            });
     }
 }
 

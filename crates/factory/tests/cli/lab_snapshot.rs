@@ -2,25 +2,40 @@
 //! `default_boot` snapshot and its next start loads it; one whose boot never finished is
 //! stopped without saving one and its AVD's snapshot is removed, so its next start boots cold
 //! instead of loading the state that failed. The world's systemd-run notes each start as
-//! `<unit> quick` or `<unit> cold` in `world/boots`, by whether the snapshot was there.
+//! `<unit> quick` or `<unit> cold` in `world/boots`, by whether the snapshot was there. The AVDs
+//! live in a folder whose name holds a space, so the commands devlab suggests must quote it.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::time::Duration;
 
-use super::lab::{boot_in_background, lab, owned, stop_daemon, write_machine_config};
-use crate::support::world::poll_until;
-use crate::support::{Sandbox, finish, finish_within, run};
+use super::lab::{boot_in_background, lab_in, owned, stop_daemon, write_machine_config};
+use crate::support::world::{World, poll_until};
+use crate::support::{Sandbox, finish, run};
+
+/// The folder ANDROID_AVD_HOME names.
+const AVDS: &str = "home/Android AVDs";
+
+/// [`lab_in`] a sandbox whose AVDs live in [`AVDS`].
+fn lab() -> (Sandbox, World) {
+    let sandbox = Sandbox::new();
+    let avds = sandbox.path(AVDS);
+    lab_in(sandbox.env("ANDROID_AVD_HOME", avds))
+}
+
+/// AVD `devlab-0`'s folder.
+fn avd(sandbox: &Sandbox) -> PathBuf {
+    sandbox.path(AVDS).join("devlab-0.avd")
+}
 
 /// AVD `devlab-0`'s quick-boot snapshot.
 fn snapshot(sandbox: &Sandbox) -> PathBuf {
-    sandbox.path("home/.android/avd/devlab-0.avd/snapshots/default_boot")
+    avd(sandbox).join("snapshots/default_boot")
 }
 
 /// AVD `devlab-0` as an earlier boot left it: made, with a quick-boot snapshot saved.
 fn seed_snapshot(sandbox: &Sandbox) {
-    let avd = sandbox.path("home/.android/avd/devlab-0.avd");
+    let avd = avd(sandbox);
     fs::create_dir_all(snapshot(sandbox)).expect("make the snapshot");
     fs::write(avd.join("config.ini"), "avd.ini.encoding=UTF-8\n").expect("write config.ini");
 }
@@ -173,10 +188,24 @@ fn a_snapshot_that_cannot_be_removed_is_logged_and_fails_the_next_start_until_it
     fs::write(sandbox.path("world/stalled"), "").unwrap();
     lock(0o555);
     let refused = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
-    lock(0o755);
     assert_eq!(refused.code, 77, "{refused:?}");
     let said = format!("devlab: could not start devlab-emu-0: {named}");
     assert!(refused.stderr.contains(&said), "{refused:?}");
+
+    // The command it suggests removes the snapshot from the read-only folder whose name holds
+    // a space.
+    let suggested = refused
+        .stderr
+        .lines()
+        .find_map(|l| l.split_once("; run: ").map(|(_, cmd)| cmd.to_owned()))
+        .expect("a command to run");
+    let ran = run(sandbox.command("sh", &["-c", &suggested]));
+    lock(0o755);
+    assert_eq!(ran.code, 0, "{suggested}: {ran:?}");
+    assert!(
+        !snapshot(&sandbox).exists(),
+        "{suggested} left the snapshot"
+    );
 
     let again = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
     assert_eq!(again.code, 0, "{again:?}");
@@ -187,29 +216,37 @@ fn a_snapshot_that_cannot_be_removed_is_logged_and_fails_the_next_start_until_it
 }
 
 #[test]
-fn an_emulator_that_would_not_stop_fails_the_next_start_until_it_does() {
+fn an_emulator_that_would_not_stop_holds_its_place_until_a_later_try_stops_it() {
     let (sandbox, world) = lab();
     seed_snapshot(&sandbox);
     let wt = world.worktree("plain-a");
     world.apply("stall emulator-5580").unwrap();
-    let child = boot_in_background(&sandbox, &wt, "--emulator");
+    let mut child = boot_in_background(&sandbox, &wt, "--emulator");
     world.apply("break systemctl kill").unwrap();
     // The AVD's folder turns read-only too: the cleanup can write nothing there.
     lock_avd(&sandbox, 0o555);
+    // The caller gives up, so no ask is left to start the AVD again, and the daemon dies.
+    child.kill().unwrap();
+    child.wait().unwrap();
     stop_daemon(&sandbox);
 
-    // The next daemon cannot stop the half-booted emulator its dead one left, so the caller's
-    // ask does not take that emulator as it runs: it fails, saying what to do. Each try waits
-    // 10 s for the unit to end.
-    let out = finish_within(child, Duration::from_secs(90));
-    assert_eq!(out.code, 77, "{out:?}");
-    let said = "devlab: could not start devlab-emu-0: devlab-emu-0 would not stop; \
+    // The next daemon cannot stop the half-booted emulator its dead one left. It says what to
+    // do, and the emulator keeps its place, booting. Each try waits 10 s for the unit to end.
+    let said = "devlab-emu-0 would not stop; \
                 run: systemctl --user kill --signal=SIGKILL devlab-emu-0";
-    assert!(out.stderr.contains(said), "{out:?}");
-    assert_eq!(world.read("boots"), "devlab-emu-0 quick\n");
+    let status = || owned(&sandbox, &wt, &["status"]).stdout;
+    let logged =
+        poll_until(|| status().contains(" booting ") && daemon_log(&sandbox).contains(said));
+    assert!(logged, "{}\n{}", status(), daemon_log(&sandbox));
 
+    // Once systemd can stop it, a later try does, though no start asks for the AVD.
     lock_avd(&sandbox, 0o755);
     world.apply("mend systemctl kill").unwrap();
+    let stopped = poll_until(|| !world.read("units").lines().any(|u| u == "devlab-emu-0"));
+    assert!(stopped, "{:?}", world.read("units"));
+    let forgotten = poll_until(|| status().starts_with("devices: none attached\n"));
+    assert!(forgotten, "{}", status());
+
     fs::write(sandbox.path("world/stalled"), "").unwrap();
     let again = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
     assert_eq!(again.code, 0, "{again:?}");
@@ -231,10 +268,9 @@ fn an_avd_whose_folder_is_read_only_does_not_boot() {
 
     // Its start could not note that a boot began, so a boot that failed could not be cleaned up.
     assert_eq!(out.code, 77, "{out:?}");
-    let avd = sandbox.path("home/.android/avd/devlab-0.avd");
     let said = format!(
         "could not start devlab-emu-0: could not write {}",
-        avd.join("devlab-discard-pending").display()
+        avd(&sandbox).join("devlab-discard-pending").display()
     );
     assert!(out.stderr.contains(&said), "{out:?}");
     assert!(

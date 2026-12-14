@@ -135,7 +135,7 @@ track-devices)
       ) 9> "$w/devices.lock"
       streamed "$serial" || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
       if [ -n "$unit" ]; then
-        avd=$(awk -v u="$unit" '$1 == u { print $2 }' "$w/unit-avds" | tail -1)
+        avd=$(awk -v u="$unit" '$1 == u { sub(/^[^ ]* /, ""); print }' "$w/unit-avds" | tail -1)
         [ -n "$avd" ] && mkdir -p "$avd/snapshots/default_boot"
         (
           flock 9

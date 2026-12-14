@@ -371,8 +371,9 @@ impl SystemdEmulators {
 fn remove_snapshot(dir: &Path) -> Result<(), String> {
     match fs::remove_dir_all(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
-            "could not remove {}: {e}; run: rm -r {}",
+            "could not remove {}: {e}; run: chmod -R u+w {} && rm -r {}",
             dir.display(),
+            sh(&dir.parent().unwrap_or(dir).to_string_lossy()),
             sh(&dir.to_string_lossy())
         )),
         _ => Ok(()),
@@ -384,8 +385,9 @@ fn remove_mark(avd: &Path) -> Result<(), String> {
     let mark = avd.join(DISCARD_PENDING);
     match fs::remove_file(&mark) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
-            "could not remove {}: {e}; run: rm {}",
+            "could not remove {}: {e}; run: chmod u+w {} && rm {}",
             mark.display(),
+            sh(&avd.to_string_lossy()),
             sh(&mark.to_string_lossy())
         )),
         _ => Ok(()),
@@ -491,48 +493,5 @@ impl Emulators for FakeEmulators {
     fn booted(&self, avd: &str) -> Result<(), String> {
         self.record(format!("booted {avd}"));
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_word_the_shell_would_split_or_expand_is_single_quoted() {
-        assert_eq!(sh("devlab-emu-0"), "devlab-emu-0");
-        assert_eq!(
-            sh("/home/u/.android/avd/devlab-0.avd"),
-            "/home/u/.android/avd/devlab-0.avd"
-        );
-        assert_eq!(sh("/home/u/Android AVDs"), "'/home/u/Android AVDs'");
-        assert_eq!(sh("it's $HOME"), r"'it'\''s $HOME'");
-        assert_eq!(sh(""), "''");
-    }
-
-    #[test]
-    fn the_removals_a_cleanup_suggests_name_a_folder_with_a_space_as_one_operand() {
-        let home = std::env::temp_dir().join(format!("factory-emulator-{}", std::process::id()));
-        let avd = home.join("Android AVDs/devlab-0.avd");
-        let snapshot = avd.join("snapshots/default_boot");
-        fs::create_dir_all(&snapshot).unwrap();
-        fs::write(avd.join(DISCARD_PENDING), "").unwrap();
-        let lock = |mode| {
-            for dir in [&avd, &avd.join("snapshots")] {
-                fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(mode))
-                    .unwrap();
-            }
-        };
-        lock(0o555);
-        let (snapshot_said, mark_said) = (remove_snapshot(&snapshot), remove_mark(&avd));
-        lock(0o755);
-        fs::remove_dir_all(&home).unwrap();
-
-        let snapshot_said = snapshot_said.unwrap_err();
-        let want = format!("; run: rm -r '{}'", snapshot.display());
-        assert!(snapshot_said.ends_with(&want), "{snapshot_said}");
-        let mark_said = mark_said.unwrap_err();
-        let want = format!("; run: rm '{}'", avd.join(DISCARD_PENDING).display());
-        assert!(mark_said.ends_with(&want), "{mark_said}");
     }
 }

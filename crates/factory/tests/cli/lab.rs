@@ -17,7 +17,11 @@ use crate::support::{Run, Sandbox, finish, freeze, kill_group, run, seed, spawn,
 
 /// The sandbox with the golden world installed and the built binary on PATH as `devlab`.
 pub(super) fn lab() -> (Sandbox, World) {
-    let sandbox = Sandbox::new();
+    lab_in(Sandbox::new())
+}
+
+/// [`lab`] in `sandbox`.
+pub(super) fn lab_in(sandbox: Sandbox) -> (Sandbox, World) {
     let world = World::install(&sandbox);
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory"), sandbox.path("bin/devlab"))
         .expect("link devlab");
