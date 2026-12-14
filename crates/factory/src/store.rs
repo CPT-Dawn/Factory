@@ -1121,8 +1121,6 @@ mod tests {
 
     #[test]
     fn a_write_that_looks_first_lands_beside_another_connections_write() {
-        // Stands in for another writer holding the store's lock, a race the binary can't time
-        // (ADR 0004).
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("factory.db");
         let (ours, theirs) = (Store::open(&db).unwrap(), Store::open(&db).unwrap());

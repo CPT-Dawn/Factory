@@ -400,18 +400,19 @@ fn reviewed_on_a_test_clock() -> (Sandbox, PathBuf, PathBuf) {
     (sandbox, skew, repo)
 }
 
-/// A rerun of t1-r1 in `repo`, held at codex until the test opens the returned gate, then
+/// A run of t1-r1 in `repo`, held at codex until the test opens the returned gate, then
 /// writing `report`.
-fn rerun_held_at_codex(sandbox: &Sandbox, repo: &Path, report: &str) -> (Child, PathBuf) {
+fn run_held_at_codex(sandbox: &Sandbox, repo: &Path, report: &str) -> (Child, PathBuf) {
     let gate = gated_codex(sandbox, report);
-    let mut rerun = sandbox.factory_command(&["review", "main", "t1-r1"]);
-    rerun.current_dir(repo);
-    let rerun = spawn(rerun);
+    let started = sandbox.calls("codex").len();
+    let mut run = sandbox.factory_command(&["review", "main", "t1-r1"]);
+    run.current_dir(repo);
+    let run = spawn(run);
     assert!(
-        poll_until(|| sandbox.calls("codex").len() == 2),
-        "the rerun never started codex"
+        poll_until(|| sandbox.calls("codex").len() == started + 1),
+        "the run never started codex"
     );
-    (rerun, gate)
+    (run, gate)
 }
 
 /// Logs the end of t1-r1, with findings, by hand: with no `began`.
@@ -432,7 +433,7 @@ fn an_end_logged_by_hand_answers_a_rerun_begun_after_the_clock_stepped_back() {
     let (sandbox, skew, repo) = reviewed_on_a_test_clock();
     // The clock steps back a minute, so the rerun's start is noted ahead of the wall clock.
     fs::write(&skew, "-60").unwrap();
-    let (rerun, gate) = rerun_held_at_codex(&sandbox, &repo, FINDINGS_REPORT);
+    let (rerun, gate) = run_held_at_codex(&sandbox, &repo, FINDINGS_REPORT);
     let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1", "--timeout", "5"]);
     waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
     let waiter = spawn(waiter);
@@ -457,7 +458,7 @@ fn an_end_logged_by_hand_before_the_clock_stepped_back_does_not_answer_a_later_r
     // The clock steps back a minute: the end logged by hand now reads as later than the rerun's
     // start on the wall clock, though it landed before the rerun began.
     fs::write(&skew, "-60").unwrap();
-    let (rerun, gate) = rerun_held_at_codex(&sandbox, &repo, CLEAN_REPORT);
+    let (rerun, gate) = run_held_at_codex(&sandbox, &repo, CLEAN_REPORT);
     let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
     waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
     let mut waiter = spawn(waiter);
@@ -475,6 +476,39 @@ fn an_end_logged_by_hand_before_the_clock_stepped_back_does_not_answer_a_later_r
     assert_eq!(
         out.stdout,
         rerun.stdout_lines()[0].to_owned() + "\n",
+        "{out:?}"
+    );
+}
+
+#[test]
+fn an_end_logged_by_hand_before_any_run_does_not_answer_the_first_run_after_the_clock_stepped_back()
+{
+    let sandbox = Sandbox::new();
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let repo = sandbox.repo();
+    log_findings_by_hand(&sandbox);
+    // The clock steps back a minute: the end logged by hand reads as later than the first
+    // run's start on the wall clock, though it landed before any run began.
+    fs::write(&skew, "-60").unwrap();
+    let (run, gate) = run_held_at_codex(&sandbox, &repo, CLEAN_REPORT);
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let mut waiter = spawn(waiter);
+
+    await_registered(&sandbox, "t1-r1");
+    assert!(
+        waiter.try_wait().unwrap().is_none(),
+        "answered from the end logged before any run"
+    );
+    fs::write(&gate, "").unwrap();
+    let run = finish(run);
+    let out = finish(waiter);
+
+    assert_eq!((run.code, out.code), (0, 0), "{run:?} {out:?}");
+    assert_eq!(
+        out.stdout,
+        run.stdout_lines()[0].to_owned() + "\n",
         "{out:?}"
     );
 }

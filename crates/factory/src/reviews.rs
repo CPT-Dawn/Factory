@@ -82,11 +82,7 @@ impl Reviews {
         let began = self
             .lock()
             .review_began(&review.repo, &review.label, clock::now().unix_millis())
-            .map_err(|e| {
-                Failure::precondition(format!(
-                    "cannot note the review's start in the database: {e}; check FACTORY_STATE"
-                ))
-            })?;
+            .map_err(unnoted_start)?;
         Ok(Timestamp::from_unix_millis(began))
     }
 
@@ -95,35 +91,40 @@ impl Reviews {
         self.changed.notify_waiters();
     }
 
-    /// Names in `event`, a `review` event that names no moment as `began` (one logged by hand),
-    /// the start of its label's latest run as the daemon takes it: the event ends that run by the
-    /// starts' own order, which stays right when the wall clock stepped back after a start.
-    pub fn stamp_began(&self, event: &mut Fields) -> Result<(), Failure> {
-        if event
+    /// Names in `event`, a logged `review` event that names no moment as `began` (one logged by
+    /// hand), the start of its label's latest run, or a start noted now when none of its label
+    /// was: the event ends that run, and none begun after, by the starts' own order, whatever the
+    /// wall clock did. No run begins until the returned hold is dropped, so the caller lands the
+    /// event in the ledger first.
+    pub fn stamp_began(&self, event: &mut Fields) -> Result<StartsHeld<'_>, Failure> {
+        let store = self.lock();
+        let unstamped = event
             .get("began")
             .and_then(Value::as_str)
             .and_then(Timestamp::parse)
-            .is_some()
-        {
-            return Ok(());
+            .is_none();
+        if let (true, Some(label)) = (unstamped, event.get("label").and_then(Value::as_str)) {
+            let repo = event.get("repo").and_then(Value::as_str);
+            let began = match store.review_start(repo, label).map_err(unreadable_starts)? {
+                Some(began) => began,
+                None => store
+                    .review_began(repo.unwrap_or_default(), label, clock::now().unix_millis())
+                    .map_err(unnoted_start)?,
+            };
+            event.insert(
+                "began".to_owned(),
+                Value::from(Timestamp::from_unix_millis(began).to_string()),
+            );
         }
-        let Some(label) = event.get("label").and_then(Value::as_str) else {
-            return Ok(());
-        };
-        let repo = event.get("repo").and_then(Value::as_str);
-        if let Some(began) = self.began(repo, label)? {
-            event.insert("began".to_owned(), Value::from(began.to_string()));
-        }
-        Ok(())
+        Ok(StartsHeld { _store: store })
     }
 
     /// When the latest run of `label` (in `repo`, when one is named) began, if one was noted.
     pub fn began(&self, repo: Option<&str>, label: &str) -> Result<Option<Timestamp>, Failure> {
-        let began = self.lock().review_start(repo, label).map_err(|e| {
-            Failure::precondition(format!(
-                "cannot read the reviews' starts from the database: {e}; check FACTORY_STATE"
-            ))
-        })?;
+        let began = self
+            .lock()
+            .review_start(repo, label)
+            .map_err(unreadable_starts)?;
         Ok(began.map(Timestamp::from_unix_millis))
     }
 
@@ -178,10 +179,27 @@ impl Reviews {
     }
 }
 
+/// Holds off every start of a review while it lives.
+#[must_use]
+pub struct StartsHeld<'a> {
+    _store: std::sync::MutexGuard<'a, Store>,
+}
+
+fn unnoted_start(e: rusqlite::Error) -> Failure {
+    Failure::precondition(format!(
+        "cannot note the review's start in the database: {e}; check FACTORY_STATE"
+    ))
+}
+
+fn unreadable_starts(e: rusqlite::Error) -> Failure {
+    Failure::precondition(format!(
+        "cannot read the reviews' starts from the database: {e}; check FACTORY_STATE"
+    ))
+}
+
 /// Whether `event` ends the run that began at `began`: one that names when its run began ends
-/// that run or a later one, and one that does not (logged by an older factory, or by hand before
-/// any start of its label was noted) ends whatever run it landed after on the wall clock. Any
-/// event ends a run no one saw begin.
+/// that run or a later one, and one that does not (logged by an older factory) ends whatever run
+/// it landed after on the wall clock. Any event ends a run no one saw begin.
 fn ended_since(event: &Fields, began: Option<Timestamp>) -> bool {
     let at = |key| {
         event

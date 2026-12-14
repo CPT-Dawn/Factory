@@ -879,14 +879,20 @@ async fn wait_ci(
 /// wakes the waits on reviews.
 async fn log_landing(mut params: Value, daemon: &Daemon) -> Outcome {
     let is_review = params["type"] == "review";
-    if is_review
-        && let Some(fields) = params.get_mut("fields").and_then(Value::as_object_mut)
-        && let Err(failure) = daemon.reviews.stamp_began(fields)
-    {
-        return answered::<()>(Err(failure));
-    }
-    let ledger = Arc::clone(&daemon.ledger);
-    match tokio::task::spawn_blocking(move || log(params, &ledger)).await {
+    let (ledger, reviews) = (Arc::clone(&daemon.ledger), Arc::clone(&daemon.reviews));
+    let landed = tokio::task::spawn_blocking(move || {
+        let held = match params.get_mut("fields").and_then(Value::as_object_mut) {
+            Some(fields) if is_review => match reviews.stamp_began(fields) {
+                Ok(held) => Some(held),
+                Err(failure) => return answered::<()>(Err(failure)),
+            },
+            _ => None,
+        };
+        let outcome = log(params, &ledger);
+        drop(held);
+        outcome
+    });
+    match landed.await {
         Ok(outcome) => {
             if is_review {
                 daemon.reviews.landed();

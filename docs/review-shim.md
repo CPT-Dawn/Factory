@@ -152,7 +152,8 @@ timeout is 9 minutes.
   running is waited for. A run begins as its first step, once it has named its repo, before any slow step and
   before it asks for a slot; the daemon keeps that moment in its database, each later than the label's last, and
   the run's event names it as `began`. The daemon stamps a `review` event logged without `began` (by hand) with
-  the start of its label's latest run as the event lands, so it ends the run it landed after by the starts' order,
+  the start of its label's latest run as the event lands, or with a start it notes then when its label has none, and
+  no run begins until the event is in the ledger. The event so ends the run it landed after by the starts' order,
   whatever the wall clock did.
 
 ## Limits
