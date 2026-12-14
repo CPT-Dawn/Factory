@@ -60,7 +60,7 @@ use super::wire::{
     LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
     RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT,
     STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams, Stopping, UNRESERVE,
-    Waiter,
+    UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
@@ -793,6 +793,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         STATUS => |lab, _, seen| reply(status(lab, seen)),
         SLOT => |lab, p, _| reply(slot(lab, parse(p)?)),
         UNRESERVE => |lab, p, _| reply(reserve::unreserve(lab, parse(p)?)),
+        UNRESERVE_IDS => |lab, p, _| reply(reserve::unreserve_ids(lab, parse(p)?)),
         CHECK => |lab, p, _| reply(lab.check_phones(parse::<CheckParams>(p)?.serials)),
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         STACK_ROOM => |lab, p, _| reply(lab.stack_room(&parse(p)?)),

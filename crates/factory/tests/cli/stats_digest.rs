@@ -144,12 +144,102 @@ fn a_digest_says_in_one_line_what_it_holds_and_where_it_is() {
         line.starts_with("stats digest sess0001-aaaa: 5 matching calls → "),
         "{line}"
     );
-    assert!(line.ends_with("digest_sess0001-aaaa_grep.txt"), "{line}");
+    assert!(
+        file_name(&line).starts_with("digest_sess0001-aaaa_grep~"),
+        "{line}"
+    );
     let (line, _) = digest(&sandbox, &["sess0001", "--polling"]);
     assert!(
         line.starts_with("stats digest sess0001-aaaa: 9 polls → "),
         "{line}"
     );
+}
+
+/// The file name a digest's one line names.
+fn file_name(line: &str) -> &str {
+    line.rsplit('/').next().unwrap()
+}
+
+#[test]
+fn each_query_writes_its_own_file_and_the_same_query_the_same_file() {
+    let (sandbox, projects) = sessions();
+    let (first, _) = digest(&sandbox, &["sess0001", "--grep", "devlab (run|release)"]);
+    let (second, second_text) = digest(&sandbox, &["sess0001", "--grep", "devlab"]);
+    let path = |line: &str| line.rsplit(" → ").next().unwrap().to_owned();
+    assert_ne!(path(&first), path(&second));
+    assert_eq!(
+        fs::read_to_string(path(&first)).unwrap(),
+        golden("grep.txt", &projects)
+    );
+    assert_eq!(fs::read_to_string(path(&second)).unwrap(), second_text);
+    let (again, _) = digest(&sandbox, &["sess0001", "--grep", "devlab (run|release)"]);
+    assert_eq!(path(&again), path(&first));
+
+    let names: Vec<String> = [
+        &["sess0001", "--agent", "b2"][..],
+        &["sess0001", "--agent", "b2y"],
+        &["sess0001", "--from", "10:00", "--to", "10:00:03"],
+        &["sess0001", "--from", "10:00", "--to", "10:00:04"],
+        &["sess0001", "--from", "10:00"],
+        &["sess0001", "--to", "10:00:03"],
+        &["sess0001", "--grep", "devlab", "--agent", "b2y"],
+        &["sess0001", "--polling"],
+        &["sess0001", "--polling", "--agent", "main"],
+    ]
+    .iter()
+    .map(|args| file_name(&digest(&sandbox, args).0).to_owned())
+    .collect();
+    let mut unique = names.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "{names:?}");
+    assert!(names[0].ends_with("+b2.txt"), "{names:?}");
+    assert!(names[1].ends_with("+b2y.txt"), "{names:?}");
+    assert_eq!(names[7], "digest_sess0001-aaaa_polling.txt");
+    assert_eq!(names[8], "digest_sess0001-aaaa_polling+main.txt");
+    // A grep pattern or time range shows as a hash after `~`, a mark no agent name carries.
+    for name in &names[2..7] {
+        let hash = name.rsplit('~').next().unwrap().trim_end_matches(".txt");
+        assert_eq!(hash.len(), 24, "{name}");
+        assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+    }
+    assert!(names[6].contains("+b2y~"), "{names:?}");
+}
+
+#[test]
+fn a_long_session_or_agent_name_still_fits_one_file_name() {
+    let (sandbox, projects) = sessions();
+    let demo = projects.join("-tmp-demo");
+    let stem = "é".repeat(120);
+    fs::copy(
+        demo.join("sess0001-aaaa.jsonl"),
+        demo.join(format!("{stem}.jsonl")),
+    )
+    .unwrap();
+    let subagents = demo.join(format!("{stem}/subagents"));
+    fs::create_dir_all(&subagents).unwrap();
+    let long = |tail: &str| format!("{}{tail}", "a".repeat(220));
+    for id in [long("1"), long("2")] {
+        fs::copy(
+            demo.join("sess0001-aaaa/subagents/agent-b2y.jsonl"),
+            subagents.join(format!("agent-{id}.jsonl")),
+        )
+        .unwrap();
+    }
+    let session = demo.join(format!("{stem}.jsonl"));
+    let session = session.to_str().unwrap();
+    let mut names = Vec::new();
+    for args in [
+        vec![session],
+        vec![session, "--agent", &long("1")],
+        vec![session, "--agent", &long("2")],
+    ] {
+        let (line, _) = digest(&sandbox, &args);
+        let name = file_name(&line).to_owned();
+        assert!(name.len() <= 255, "{} bytes: {name}", name.len());
+        names.push(name);
+    }
+    assert_ne!(names[1], names[2]);
 }
 
 #[test]

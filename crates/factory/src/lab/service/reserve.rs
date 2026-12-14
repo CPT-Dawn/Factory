@@ -21,7 +21,7 @@ use super::{
 };
 use crate::lab::reservations;
 use crate::lab::store;
-use crate::lab::wire::{ReserveParams, Reserved, UnreserveParams};
+use crate::lab::wire::{ReserveParams, Reserved, UnreserveIdsParams, UnreserveParams};
 use crate::protocol::{ErrorBody, Outcome, Request, Response};
 use factory_core::lab::base_name;
 
@@ -37,6 +37,16 @@ enum Tried {
 pub(super) fn unreserve(lab: &Lab, p: UnreserveParams) -> Answer<usize> {
     let freed = lab.write(|c, now| reservations::release(c, &p.owner, &p.project, now))?;
     if freed > 0 {
+        lab.notify();
+    }
+    Ok(freed)
+}
+
+/// Gives back the owner's reservations of a project that the params name; the ids it gave back.
+pub(super) fn unreserve_ids(lab: &Lab, p: UnreserveIdsParams) -> Answer<Vec<i64>> {
+    let freed =
+        lab.write(|c, now| reservations::release_ids(c, &p.owner, &p.project, &p.ids, now))?;
+    if !freed.is_empty() {
         lab.notify();
     }
     Ok(freed)

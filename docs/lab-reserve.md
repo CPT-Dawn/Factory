@@ -6,7 +6,7 @@ context.
 
 ```
 devlab reserve [--slots N] [--wait SEC] [--json]   # grant up to the owner's cap
-devlab reserve --release [--json]                  # give this owner's reservations back
+devlab reserve --release [<id>...] [--json]        # give this owner's reservations back
 ```
 
 - `reserve` grants as many of the `--slots` (default 1) as the owner's per-owner cap leaves room
@@ -51,3 +51,5 @@ Not made here; the harness repo is edited by its owner.
 4. On exit 75 from `reserve` the lead dispatches fewer implementers (or waits for one to finish);
    it never retries in a loop.
 5. When the implementers are done, `devlab reserve --release` frees any reservation left unused.
+   `devlab reserve --release <id>...` frees only the named ones, say when one implementer finishes
+   early; an id that is not this owner's exits 2 naming it, and the other ids still go back.
