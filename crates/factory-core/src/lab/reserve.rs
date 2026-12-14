@@ -183,8 +183,10 @@ pub fn parse_reserve(args: &[String]) -> Result<ReserveOpts, String> {
             "--json" => opts.json = true,
             "--release" => opts.release = true,
             other => match other.parse::<i64>() {
-                Ok(id) if id >= 1 => opts.ids.push(id),
-                _ => {
+                // An id no reservation has, 0 or below included, is refused by the daemon's
+                // answer, so the other ids still go back.
+                Ok(id) => opts.ids.push(id),
+                Err(_) => {
                     return Err(format!(
                         "unknown option {other}; factory lab reserve --help"
                     ));
@@ -435,8 +437,8 @@ mod tests {
             Err("reservation ids go with --release; factory lab reserve --help".to_owned())
         );
         assert_eq!(
-            args(&["--release", "0"]),
-            Err("unknown option 0; factory lab reserve --help".to_owned())
+            args(&["--release", "0", "-3"]).map(|o| o.ids),
+            Ok(vec![0, -3])
         );
         assert_eq!(
             args(&["--lots", "2"]),
