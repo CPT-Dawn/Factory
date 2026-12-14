@@ -43,7 +43,7 @@ fn gated_codex(sandbox: &Sandbox, report: &str) -> std::path::PathBuf {
 }
 
 /// A fake gh that hands out spec #12 to its n-th call only once the test opens gate n with
-/// [`open_gh`]: a review given that spec is held there, before it asks for a slot.
+/// [`gh_gate`]: a review given that spec is held there, before it asks for a slot.
 fn gated_gh(sandbox: &Sandbox) {
     let gates = sandbox.path("gh.gate");
     sandbox.fake(
@@ -57,9 +57,9 @@ fn gated_gh(sandbox: &Sandbox) {
     );
 }
 
-/// Lets gh's `call`-th call, counted from 1, hand out its spec.
-fn open_gh(sandbox: &Sandbox, call: usize) {
-    fs::write(sandbox.path(&format!("gh.gate.{call}")), "").unwrap();
+/// The gate of gh's `call`-th call, counted from 1: the call hands out its spec once it exists.
+fn gh_gate(sandbox: &Sandbox, call: usize) -> std::path::PathBuf {
+    sandbox.path(format!("gh.gate.{call}"))
 }
 
 #[test]
@@ -170,7 +170,7 @@ fn a_rerun_held_before_it_asks_for_a_slot_is_waited_for_not_answered_from_the_la
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
     gated_gh(&sandbox);
-    open_gh(&sandbox, 1);
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
     sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
     let first = sandbox.factory_in(&repo, &["review", "main", "t1-r1", "#12"]);
     assert_eq!(first.code, 0, "{first:?}");
@@ -191,7 +191,7 @@ fn a_rerun_held_before_it_asks_for_a_slot_is_waited_for_not_answered_from_the_la
         waiter.try_wait().unwrap().is_none(),
         "answered from the first run"
     );
-    open_gh(&sandbox, 2);
+    fs::write(gh_gate(&sandbox, 2), "").unwrap();
     let rerun = finish(rerun);
     let out = finish(waiter);
 
@@ -231,7 +231,7 @@ fn a_rerun_held_before_its_slot_across_a_daemon_restart_is_still_waited_for() {
         waiter.try_wait().unwrap().is_none(),
         "answered from the first run"
     );
-    open_gh(&sandbox, 1);
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
     let rerun = finish(rerun);
     let out = finish(waiter);
 
@@ -285,7 +285,7 @@ fn an_older_run_that_ends_after_a_rerun_began_does_not_answer_the_rerun_s_wait()
     let older = finish(older);
     assert_eq!(older.code, 0, "{older:?}");
     fs::write(&flag, "").unwrap();
-    open_gh(&sandbox, 1);
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
     let rerun = finish(rerun);
     let out = finish(waiter);
 
@@ -338,10 +338,10 @@ fn a_wait_answers_the_run_under_way_when_it_began_not_a_run_begun_after_it() {
         "the later run never asked gh for its spec"
     );
 
-    open_gh(&sandbox, 1);
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
     let run = finish(run);
     fs::remove_file(&flag).unwrap();
-    open_gh(&sandbox, 2);
+    fs::write(gh_gate(&sandbox, 2), "").unwrap();
     let later = finish(later);
     let out = finish(waiter);
 
@@ -371,7 +371,7 @@ fn a_wait_after_overlapping_runs_ended_answers_at_once_from_the_latest_begun() {
     );
     let newer = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
     fs::remove_file(&flag).unwrap();
-    open_gh(&sandbox, 1);
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
     let older = finish(older);
     assert_eq!((older.code, newer.code), (0, 10), "{older:?} {newer:?}");
 
