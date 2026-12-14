@@ -523,6 +523,101 @@ fn reserve_release_gives_the_owners_reservations_back() {
 }
 
 #[test]
+fn reserve_release_with_ids_gives_back_only_those() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""maxSlotsPerOwner": 2"#);
+    let (lead, wt) = (Agent::new(), world.worktree("demo-lead"));
+    let granted = as_agent(&sandbox, &wt, &lead, &["reserve", "--slots", "2"]);
+    assert_eq!(granted.code, 0, "{granted:?}");
+
+    let released = as_agent(&sandbox, &wt, &lead, &["reserve", "--release", "2"]);
+    assert_eq!(
+        (
+            released.code,
+            released.stdout.as_str(),
+            released.stderr.as_str()
+        ),
+        (0, "released 1 demo reservation: 2\n", "")
+    );
+    // Reservation 1 is the lead's still: a release of all finds it alone.
+    let rest = as_agent(&sandbox, &wt, &lead, &["reserve", "--release", "--json"]);
+    assert_eq!(
+        (rest.code, rest.stdout.as_str()),
+        (0, "{\"project\":\"demo\",\"released\":1}\n")
+    );
+}
+
+#[test]
+fn reserve_release_refuses_ids_not_the_callers_and_gives_the_rest_back() {
+    let (sandbox, world) = lab();
+    let (lead, other) = (Agent::new(), Agent::new());
+    let (wt, theirs) = (world.worktree("demo-lead"), world.worktree("demo-other"));
+    let mine = reservation(&as_agent(&sandbox, &wt, &lead, &["reserve"]));
+    let foreign = reservation(&as_agent(&sandbox, &theirs, &other, &["reserve"]));
+
+    let out = as_agent(
+        &sandbox,
+        &wt,
+        &lead,
+        &["reserve", "--release", &mine, &foreign, "9"],
+    );
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (
+            2,
+            "",
+            format!("devlab: no demo reservations {foreign}, 9 of yours; released 1 demo reservation: {mine}\n").as_str()
+        )
+    );
+    // An id no reservation could have is refused the same way, and stops nothing.
+    let again = reservation(&as_agent(&sandbox, &wt, &lead, &["reserve"]));
+    let out = as_agent(
+        &sandbox,
+        &wt,
+        &lead,
+        &["reserve", "--release", "0", &again, "-3"],
+    );
+    assert_eq!(
+        (out.code, out.stderr.as_str()),
+        (
+            2,
+            format!("devlab: no demo reservations -3, 0 of yours; released 1 demo reservation: {again}\n").as_str()
+        )
+    );
+    // The other owner's reservation is untouched.
+    let kept = as_agent(&sandbox, &theirs, &other, &["reserve", "--release"]);
+    assert_eq!(kept.stdout, "released 1 demo reservation\n", "{kept:?}");
+
+    let json = as_agent(
+        &sandbox,
+        &wt,
+        &lead,
+        &["reserve", "--release", "--json", &mine],
+    );
+    let json: serde_json::Value = serde_json::from_str(&json.stdout).expect("a json object");
+    assert_eq!(json["exit"], 2, "{json}");
+    assert!(
+        json["error"]
+            .as_str()
+            .is_some_and(|e| e.contains(&format!("reservation {mine} of yours"))),
+        "{json}"
+    );
+}
+
+#[test]
+fn reserve_help_shows_release_by_id() {
+    let (sandbox, world) = lab();
+    let (lead, wt) = (Agent::new(), world.worktree("demo-lead"));
+    let help = as_agent(&sandbox, &wt, &lead, &["reserve", "--help"]);
+    assert_eq!(help.code, 0, "{help:?}");
+    assert!(
+        help.stdout
+            .contains("factory lab reserve --release [<id>...] [--json]"),
+        "{help:?}"
+    );
+}
+
+#[test]
 fn reserve_needs_a_project_and_a_readable_count() {
     let (sandbox, world) = lab();
     let (lead, bare) = (Agent::new(), world.worktree("bare"));
