@@ -683,6 +683,29 @@ mod tests {
     }
 
     #[test]
+    fn a_waiter_for_any_device_at_its_phone_cap_holds_up_no_phone_request() {
+        let short_any = Some(need(Mode::Any, 1, true));
+        let phone = Some(need(Mode::Phone, 1, false));
+        let b = board(
+            vec![phones_lease(1, 0, 2)],
+            vec![device_entry(1, 0, short_any), device_entry(2, 1, phone)],
+            2,
+        );
+        assert_eq!(decide(&device_ask(2, phone), &b, 0), NEW);
+        // It still waits on emulators: a request for one queues behind it.
+        let emulator = Some(need(Mode::Emulator, 1, false));
+        let b = board(
+            vec![phones_lease(1, 0, 2)],
+            vec![device_entry(1, 0, short_any), device_entry(2, 1, emulator)],
+            2,
+        );
+        assert_eq!(
+            decide(&device_ask(2, emulator), &b, 0),
+            Decision::Wait("queued behind claude:0 @ wt0 (waiting since 0 min)".to_owned())
+        );
+    }
+
+    #[test]
     fn a_top_up_within_what_the_owner_has_left_is_served() {
         let phone = Some(need(Mode::Phone, 1, false));
         let b = board(

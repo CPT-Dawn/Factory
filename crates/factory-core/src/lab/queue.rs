@@ -105,6 +105,16 @@ pub fn over_device_cap(d: &DeviceNeed, held: u32) -> bool {
     d.mode == Mode::Phone && d.lacks > 0 && held.saturating_add(d.lacks) > d.cap
 }
 
+/// The kind of device `d` can take, its owner holding `held` phones: past its phone cap, a
+/// request for any device can take only an emulator.
+pub fn takes(d: &DeviceNeed, held: u32) -> Mode {
+    if d.mode == Mode::Any && held >= d.cap {
+        Mode::Emulator
+    } else {
+        d.mode
+    }
+}
+
 /// Whether a request for `mine` (none: no device) competes with a waiter short of `theirs`:
 /// a phone and an emulator are not the same device, but `any` takes either.
 pub fn competes(mine: Option<Mode>, theirs: Mode) -> bool {
@@ -133,7 +143,8 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
     {
         return Some(why);
     }
-    let wants = mine.and_then(|e| e.devices).map(|d| d.mode);
+    let kind = |e: &QueueEntry| e.devices.map(|d| takes(&d, (counts.phones)(&e.owner)));
+    let wants = mine.and_then(kind);
     // The kinds of device the waiters stepping aside so far wait for: a waiter is short of
     // devices, or queued behind one that is and that it competes with. Either waits on devices,
     // and lets a request that doesn't compete for its own go ahead of it.
@@ -145,12 +156,12 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
         if capped(e, counts) {
             return false;
         }
-        let on_devices = e
-            .devices
-            .filter(|d| d.short || held.iter().any(|kind| competes(Some(d.mode), *kind)));
+        let on_devices = kind(e).filter(|theirs| {
+            e.devices.is_some_and(|d| d.short) || held.iter().any(|k| competes(Some(*theirs), *k))
+        });
         match on_devices {
-            Some(d) if !competes(wants, d.mode) => {
-                held.push(d.mode);
+            Some(theirs) if !competes(wants, theirs) => {
+                held.push(theirs);
                 false
             }
             _ => true,

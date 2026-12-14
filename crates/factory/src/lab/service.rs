@@ -38,7 +38,9 @@ use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
-use factory_core::lab::queue::{DeviceNeed, Holding, QueueEntry, over_device_cap, phones_held_by};
+use factory_core::lab::queue::{
+    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_held_by, takes,
+};
 use factory_core::lab::ready::{Readiness, for_grant};
 use factory_core::lab::room::Room;
 use factory_core::lab::run::{End, Phase};
@@ -1958,13 +1960,7 @@ fn try_grant(
         // so. One that won't wait takes nothing from anyone.
         let reclaim = match (&devices, &devices_wait) {
             (Some(d), Some(why)) if why != ADB_RESTARTING && p.wait_sec > 0.0 && !capped => {
-                // Past its phone cap, a request for any device can take only an emulator.
-                let mode = if d.mode == Mode::Any && phones_held >= d.cap {
-                    Mode::Emulator
-                } else {
-                    d.mode
-                };
-                Some((mode.as_str(), d.lacks))
+                Some((takes(d, phones_held).as_str(), d.lacks))
             }
             _ => None,
         };

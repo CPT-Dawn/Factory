@@ -201,6 +201,35 @@ fn an_owner_at_its_phone_cap_waits_for_another_phone_naming_the_cap() {
 }
 
 #[test]
+fn a_waiter_for_any_device_at_its_phone_cap_lets_another_owner_take_a_free_phone() {
+    // Two phones: a cap of one phone per owner; no emulator for the request for any device.
+    let (sandbox, world) = phones(2);
+    write_machine_config(&sandbox, r#""maxEmulators": 0"#);
+    let (lead, other) = (Agent::start(), Agent::start());
+    let [a, a2, b] = ["plain-a", "plain-a2", "plain-b"].map(|n| world.worktree(n));
+    held(&sandbox, &a, &lead, &["acquire", "--phone", "--quiet"]);
+    let any = spawn(for_owner(
+        &sandbox,
+        &a2,
+        lead.pid(),
+        &["acquire", "--wait", "8"],
+    ));
+    assert!(poll_until(|| waiting(&sandbox, &a) == ["plain-a2"]));
+
+    let phone = run(for_owner(
+        &sandbox,
+        &b,
+        other.pid(),
+        &["acquire", "--phone", "--wait", "4"],
+    ));
+    let any = finish(any);
+
+    assert_eq!(phone.code, 0, "{phone:?}");
+    assert_eq!(granted_serial(&phone.stdout), "FAKEPHONE02", "{phone:?}");
+    assert_eq!(any.code, 75, "{any:?}");
+}
+
+#[test]
 fn a_request_for_more_devices_than_the_phone_cap_takes_emulators_for_the_rest() {
     // One phone: a cap of one phone per owner.
     let (sandbox, world) = phones(1);
