@@ -88,6 +88,10 @@ pub const SLOT: &str = "lab.slot";
 pub const RESERVE: &str = "lab.reserve";
 /// Gives the caller's reservations of a project back: [`UnreserveParams`] in, how many out.
 pub const UNRESERVE: &str = "lab.unreserve";
+/// Gives back the caller's reservations of a project that [`UnreserveIdsParams`] names: the ids
+/// it gave back out. A method of its own, so a daemon that lacks it refuses the call instead of
+/// giving back every reservation.
+pub const UNRESERVE_IDS: &str = "lab.unreserve-ids";
 
 /// Who a lease belongs to: a process by pid and start time (pids get reused).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,6 +177,13 @@ pub struct ReserveParams {
 pub struct UnreserveParams {
     pub owner: Owner,
     pub project: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreserveIdsParams {
+    pub owner: Owner,
+    pub project: String,
+    pub ids: Vec<i64>,
 }
 
 /// A slot set aside for one of an owner's implementers.

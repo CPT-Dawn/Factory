@@ -107,14 +107,36 @@ fn forget(c: &Connection, id: i64) -> rusqlite::Result<()> {
 
 /// Gives the owner's reservations of `project` back; how many there were.
 pub fn release(c: &Connection, owner: &Owner, project: &str, now: i64) -> rusqlite::Result<usize> {
-    let mine: Vec<Reservation> = all(c)?
-        .into_iter()
-        .filter(|r| r.project == project && r.owner_key() == owner.key())
-        .collect();
+    let mine = owned(c, owner, project)?;
     for r in &mine {
         drop_reservation(c, r, now)?;
     }
     Ok(mine.len())
+}
+
+/// Gives back those of the owner's reservations of `project` that `ids` names; their ids.
+pub fn release_ids(
+    c: &Connection,
+    owner: &Owner,
+    project: &str,
+    ids: &[i64],
+    now: i64,
+) -> rusqlite::Result<Vec<i64>> {
+    let named: Vec<Reservation> = owned(c, owner, project)?
+        .into_iter()
+        .filter(|r| ids.contains(&r.id))
+        .collect();
+    for r in &named {
+        drop_reservation(c, r, now)?;
+    }
+    Ok(named.iter().map(|r| r.id).collect())
+}
+
+fn owned(c: &Connection, owner: &Owner, project: &str) -> rusqlite::Result<Vec<Reservation>> {
+    Ok(all(c)?
+        .into_iter()
+        .filter(|r| r.project == project && r.owner_key() == owner.key())
+        .collect())
 }
 
 /// Gives one reservation back, when it is still there.
