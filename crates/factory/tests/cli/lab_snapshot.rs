@@ -7,10 +7,11 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use super::lab::{boot_in_background, lab, owned, stop_daemon, write_machine_config};
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, finish, run};
+use crate::support::{Sandbox, finish, finish_within, run};
 
 /// AVD `devlab-0`'s quick-boot snapshot.
 fn snapshot(sandbox: &Sandbox) -> PathBuf {
@@ -134,7 +135,7 @@ fn an_emulator_whose_unit_never_started_keeps_its_avds_snapshot() {
 }
 
 #[test]
-fn a_snapshot_that_cannot_be_removed_is_named_in_the_daemon_log() {
+fn a_snapshot_that_cannot_be_removed_is_logged_and_fails_the_next_start_until_it_is() {
     let (sandbox, world) = lab();
     seed_snapshot(&sandbox);
     let snapshots = snapshot(&sandbox).parent().unwrap().to_path_buf();
@@ -153,4 +154,50 @@ fn a_snapshot_that_cannot_be_removed_is_named_in_the_daemon_log() {
     let named = format!("could not remove {}", snapshot(&sandbox).display());
     let logged = poll_until(|| daemon_log(&sandbox).contains(&named));
     assert!(logged, "{}", daemon_log(&sandbox));
+
+    // The next start does not load the snapshot that failed: while it stays, the start fails.
+    fs::write(sandbox.path("world/stalled"), "").unwrap();
+    lock(0o555);
+    let refused = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
+    lock(0o755);
+    assert_eq!(refused.code, 77, "{refused:?}");
+    let said = format!("devlab: could not start devlab-emu-0: {named}");
+    assert!(refused.stderr.contains(&said), "{refused:?}");
+
+    let again = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
+    assert_eq!(again.code, 0, "{again:?}");
+    assert_eq!(
+        world.read("boots"),
+        "devlab-emu-0 quick\ndevlab-emu-0 cold\n"
+    );
+}
+
+#[test]
+fn an_emulator_that_would_not_stop_fails_the_next_start_until_it_does() {
+    let (sandbox, world) = lab();
+    seed_snapshot(&sandbox);
+    let wt = world.worktree("plain-a");
+    world.apply("stall emulator-5580").unwrap();
+    let child = boot_in_background(&sandbox, &wt, "--emulator");
+    world.apply("break systemctl kill").unwrap();
+    stop_daemon(&sandbox);
+
+    // The next daemon cannot stop the half-booted emulator its dead one left, so the caller's
+    // ask does not take that emulator as it runs: it fails, saying what to do. Each try waits
+    // 10 s for the unit to end.
+    let out = finish_within(child, Duration::from_secs(90));
+    assert_eq!(out.code, 77, "{out:?}");
+    let said = "devlab: could not start devlab-emu-0: devlab-emu-0 would not stop; \
+                run: systemctl --user kill --signal=SIGKILL devlab-emu-0";
+    assert!(out.stderr.contains(said), "{out:?}");
+    assert_eq!(world.read("boots"), "devlab-emu-0 quick\n");
+
+    world.apply("mend systemctl kill").unwrap();
+    fs::write(sandbox.path("world/stalled"), "").unwrap();
+    let again = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
+    assert_eq!(again.code, 0, "{again:?}");
+    assert_eq!(
+        world.read("boots"),
+        "devlab-emu-0 quick\ndevlab-emu-0 cold\n"
+    );
 }

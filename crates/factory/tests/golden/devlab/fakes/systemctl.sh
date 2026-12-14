@@ -28,7 +28,12 @@ if [ "$1" = --user ]; then
     exit 0 ;;
   stop|kill)
     # `stop <unit>`, or `kill --signal=SIGKILL <unit>`: the unit's emulator ends with it, saving
-    # no snapshot, and adb no longer lists it.
+    # no snapshot, and adb no longer lists it. While world/broken says "systemctl kill", both
+    # fail and the unit runs on.
+    if grep -sqxF "systemctl kill" "$w/broken"; then
+      echo "Failed to $2 unit: Connection timed out" >&2
+      exit 1
+    fi
     # Adb forgets it first, and its track streams show it gone, before the unit ends, as with
     # `adb emu kill`.
     for unit; do :; done

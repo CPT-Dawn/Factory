@@ -20,6 +20,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const AVD_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long `systemctl stop` may take on an emulator.
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+/// The file in an AVD's folder that says a discard of its emulator could not finish (#309).
+const DISCARD_PENDING: &str = "devlab-discard-pending";
 
 /// One emulator to boot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +116,11 @@ fn avd_homes() -> Vec<PathBuf> {
     );
     out.push(home.join(".android/avd"));
     out
+}
+
+/// The folder of AVD `name`, which holds its config.ini and its snapshots.
+fn avd_dir(name: &str) -> Option<PathBuf> {
+    avd_ini(name)?.parent().map(Path::to_path_buf)
 }
 
 fn avd_ini(name: &str) -> Option<PathBuf> {
@@ -222,6 +229,13 @@ impl Emulators for SystemdEmulators {
     }
 
     fn start(&self, spec: &EmulatorSpec) -> Result<(), String> {
+        // A discard that could not finish left its mark: it finishes before the AVD boots
+        // again, so the start neither takes the half-booted emulator as it runs nor loads its
+        // snapshot.
+        if avd_dir(&spec.avd).is_some_and(|dir| dir.join(DISCARD_PENDING).exists()) {
+            self.discard(&spec.unit, &spec.avd)
+                .map_err(|why| format!("could not start {}: {why}", spec.unit))?;
+        }
         if self.unit_active(&spec.unit) == Some(true) {
             // One that runs on another GPU, or on one systemd doesn't show, boots again.
             if running_gpu(&spec.unit).as_deref() == Some(spec.gpu.as_str()) {
@@ -233,8 +247,8 @@ impl Emulators for SystemdEmulators {
         let sdk = android_home().to_string_lossy().into_owned();
         // The emulator looks only in ANDROID_AVD_HOME and ~/.android/avd: name the folder
         // avdmanager used.
-        let avd_home = avd_ini(&spec.avd)
-            .and_then(|ini| ini.parent()?.parent().map(Path::to_path_buf))
+        let avd_home = avd_dir(&spec.avd)
+            .and_then(|dir| dir.parent().map(Path::to_path_buf))
             .map(|dir| dir.to_string_lossy().into_owned())
             .unwrap_or_default();
         let mut cmd = Command::new("systemd-run");
@@ -285,17 +299,44 @@ impl Emulators for SystemdEmulators {
 
     fn discard(&self, unit: &str, avd: &str) -> Result<(), String> {
         systemctl(&["kill", "--signal=SIGKILL", unit], TIMEOUT);
-        let ended = self.await_end(unit);
-        let removed = avd_ini(avd)
-            .as_deref()
-            .and_then(Path::parent)
-            .map_or(Ok(()), |dir| {
-                remove_snapshot(&dir.join("snapshots/default_boot"))
-            });
-        match (ended, removed) {
-            (true, removed) => removed,
-            (false, Ok(())) => Err(format!("{unit} would not stop")),
-            (false, Err(why)) => Err(format!("{unit} would not stop; {why}")),
+        let mut why = Vec::new();
+        if !self.await_end(unit) {
+            why.push(format!(
+                "{unit} would not stop; run: systemctl --user kill --signal=SIGKILL {unit}"
+            ));
+        }
+        if let Some(dir) = avd_dir(avd) {
+            if let Err(e) = remove_snapshot(&dir.join("snapshots/default_boot")) {
+                why.push(e);
+            }
+            // The mark stays until a discard finishes: the AVD's next start finishes it first.
+            let mark = dir.join(DISCARD_PENDING);
+            let marked = if why.is_empty() {
+                fs::remove_file(&mark).or_else(|e| match e.kind() {
+                    std::io::ErrorKind::NotFound => Ok(()),
+                    _ => Err(format!(
+                        "could not remove {}: {e}; run: rm {}",
+                        mark.display(),
+                        mark.display()
+                    )),
+                })
+            } else {
+                fs::write(&mark, "").map_err(|e| {
+                    format!(
+                        "could not write {}: {e}; make {} writable",
+                        mark.display(),
+                        dir.display()
+                    )
+                })
+            };
+            if let Err(e) = marked {
+                why.push(e);
+            }
+        }
+        if why.is_empty() {
+            Ok(())
+        } else {
+            Err(why.join("; "))
         }
     }
 }
@@ -316,9 +357,11 @@ impl SystemdEmulators {
 /// Removes quick-boot snapshot `dir`; one that is not there is removed already.
 fn remove_snapshot(dir: &Path) -> Result<(), String> {
     match fs::remove_dir_all(dir) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            Err(format!("could not remove {}: {e}", dir.display()))
-        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "could not remove {}: {e}; run: rm -r {}",
+            dir.display(),
+            dir.display()
+        )),
         _ => Ok(()),
     }
 }
