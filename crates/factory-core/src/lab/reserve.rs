@@ -156,15 +156,18 @@ pub struct ReserveOpts {
     pub wait_sec: Option<f64>,
     pub json: bool,
     pub release: bool,
+    /// The reservations `--release` names; none names every one of the caller's.
+    pub ids: Vec<i64>,
 }
 
-/// The options of `reserve`: `--slots N` (default 1), `--wait SEC`, `--json`, `--release`.
+/// The options of `reserve`: `--slots N` (default 1), `--wait SEC`, `--json`, `--release [<id>...]`.
 pub fn parse_reserve(args: &[String]) -> Result<ReserveOpts, String> {
     let mut opts = ReserveOpts {
         slots: 1,
         wait_sec: None,
         json: false,
         release: false,
+        ids: Vec::new(),
     };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -179,12 +182,18 @@ pub fn parse_reserve(args: &[String]) -> Result<ReserveOpts, String> {
             "--wait" => opts.wait_sec = Some(wait_arg(rest.next())?),
             "--json" => opts.json = true,
             "--release" => opts.release = true,
-            other => {
-                return Err(format!(
-                    "unknown option {other}; factory lab reserve --help"
-                ));
-            }
+            other => match other.parse::<i64>() {
+                Ok(id) if id >= 1 => opts.ids.push(id),
+                _ => {
+                    return Err(format!(
+                        "unknown option {other}; factory lab reserve --help"
+                    ));
+                }
+            },
         }
+    }
+    if !opts.ids.is_empty() && !opts.release {
+        return Err("reservation ids go with --release; factory lab reserve --help".to_owned());
     }
     Ok(opts)
 }
@@ -382,7 +391,8 @@ mod tests {
                 slots: 3,
                 wait_sec: Some(5.0),
                 json: true,
-                release: false
+                release: false,
+                ids: Vec::new()
             })
         );
         assert_eq!(
@@ -391,10 +401,15 @@ mod tests {
                 slots: 1,
                 wait_sec: None,
                 json: false,
-                release: false
+                release: false,
+                ids: Vec::new()
             })
         );
         assert!(args(&["--release"]).unwrap().release);
+        assert_eq!(
+            args(&["--release", "244", "7"]).map(|o| (o.release, o.ids)),
+            Ok((true, vec![244, 7]))
+        );
         assert_eq!(args(&["--wait", "9m"]).unwrap().wait_sec, Some(540.0));
     }
 
@@ -414,6 +429,14 @@ mod tests {
         assert_eq!(
             args(&["--wait", "soon"]),
             Err(crate::lab::args::WAIT_REFUSAL.to_owned())
+        );
+        assert_eq!(
+            args(&["244"]),
+            Err("reservation ids go with --release; factory lab reserve --help".to_owned())
+        );
+        assert_eq!(
+            args(&["--release", "0"]),
+            Err("unknown option 0; factory lab reserve --help".to_owned())
         );
         assert_eq!(
             args(&["--lots", "2"]),
