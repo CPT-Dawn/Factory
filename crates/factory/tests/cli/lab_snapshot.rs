@@ -90,8 +90,9 @@ fn an_emulator_a_dead_daemon_left_booting_is_killed_unsaved_and_boots_cold_again
     stop_daemon(&sandbox);
 
     // The next daemon stops the half-booted emulator its dead one left, and the caller's
-    // acquire boots a new one.
-    let rebooted = poll_until(|| sandbox.calls("systemd-run").len() == 2);
+    // acquire boots a new one. The fake logs its call before it notes the boot, so wait for
+    // the boot note itself.
+    let rebooted = poll_until(|| world.read("boots").lines().count() == 2);
     assert!(rebooted, "{:?}", sandbox.calls("systemd-run"));
     assert_eq!(
         world.read("boots"),
