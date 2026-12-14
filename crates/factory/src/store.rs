@@ -1101,6 +1101,8 @@ mod tests {
 
     #[test]
     fn a_review_start_noted_in_the_same_millisecond_as_the_last_comes_after_it() {
+        // Stands in for two runs of one label that start in the same millisecond, a race the
+        // binary can't make (ADR 0004).
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("factory.db")).unwrap();
 
@@ -1119,6 +1121,8 @@ mod tests {
 
     #[test]
     fn a_write_that_looks_first_lands_beside_another_connections_write() {
+        // Stands in for another writer holding the store's lock, a race the binary can't time
+        // (ADR 0004).
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("factory.db");
         let (ours, theirs) = (Store::open(&db).unwrap(), Store::open(&db).unwrap());

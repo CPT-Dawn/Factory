@@ -95,6 +95,28 @@ impl Reviews {
         self.changed.notify_waiters();
     }
 
+    /// Names in `event`, a `review` event that names no moment as `began` (one logged by hand),
+    /// the start of its label's latest run as the daemon takes it: the event ends that run by the
+    /// starts' own order, which stays right when the wall clock stepped back after a start.
+    pub fn stamp_began(&self, event: &mut Fields) -> Result<(), Failure> {
+        if event
+            .get("began")
+            .and_then(Value::as_str)
+            .and_then(Timestamp::parse)
+            .is_some()
+        {
+            return Ok(());
+        }
+        let Some(label) = event.get("label").and_then(Value::as_str) else {
+            return Ok(());
+        };
+        let repo = event.get("repo").and_then(Value::as_str);
+        if let Some(began) = self.began(repo, label)? {
+            event.insert("began".to_owned(), Value::from(began.to_string()));
+        }
+        Ok(())
+    }
+
     /// When the latest run of `label` (in `repo`, when one is named) began, if one was noted.
     pub fn began(&self, repo: Option<&str>, label: &str) -> Result<Option<Timestamp>, Failure> {
         let began = self.lock().review_start(repo, label).map_err(|e| {
@@ -157,8 +179,9 @@ impl Reviews {
 }
 
 /// Whether `event` ends the run that began at `began`: one that names when its run began ends
-/// that run or a later one, and one that does not (logged by hand, or by an older factory) ends
-/// whatever run it landed after. Any event ends a run no one saw begin.
+/// that run or a later one, and one that does not (logged by an older factory, or by hand before
+/// any start of its label was noted) ends whatever run it landed after on the wall clock. Any
+/// event ends a run no one saw begin.
 fn ended_since(event: &Fields, began: Option<Timestamp>) -> bool {
     let at = |key| {
         event
