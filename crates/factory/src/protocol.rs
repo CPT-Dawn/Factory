@@ -21,6 +21,10 @@ pub const LOG: &str = "log";
 /// to: [`AcquireParams`] in, [`AcquireResult`] out. The connection holds the slot until it
 /// asks for another or closes.
 pub const REVIEW_ACQUIRE: &str = "review.acquire";
+/// Notes that a review is under way, from its first step: [`ReviewRef`] in, [`ReviewBegun`]
+/// out. A wait on its label from then on waits for this run's `review` event, not an earlier
+/// run's; the run's event names the moment, which tells it from another run's.
+pub const REVIEW_BEGIN: &str = "review.begin";
 /// Records what a review learned of a backend's quota: [`QuotaParams`] in, the same out.
 pub const REVIEW_QUOTA: &str = "review.quota";
 /// Answered once every check on a pull request's head has finished: [`WaitCiParams`] in,
@@ -280,7 +284,7 @@ pub struct ClaudeVerdict {
 pub struct AcquireParams {
     /// The configured backends, in the order they are tried.
     pub backends: Vec<BackendSlots>,
-    /// The review asking, so the daemon can tell a wait on its label that it is still running.
+    /// The review asking, which its place in the queue names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewRef>,
     /// The review's tier, which `factory status` names while it holds a slot.
@@ -305,6 +309,12 @@ pub struct AcquireParams {
     /// review waits on there, from when it first asked (#209). None asks afresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<i64>,
+}
+
+/// When the daemon noted a review's start, in milliseconds since the epoch.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct ReviewBegun {
+    pub began_ms: i64,
 }
 
 /// A review by the repo it runs in and its label.

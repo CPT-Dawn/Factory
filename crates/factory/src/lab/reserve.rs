@@ -12,11 +12,13 @@ use serde_json::json;
 use super::cli::note;
 use super::context::{Ctx, context};
 use super::lease::{ANSWER_GRACE, paths, project_ask};
-use super::wire::{RESERVE, ReserveParams, Reserved, UNRESERVE, UnreserveParams};
+use super::wire::{
+    RESERVE, ReserveParams, Reserved, UNRESERVE, UNRESERVE_IDS, UnreserveIdsParams, UnreserveParams,
+};
 use crate::client;
 use crate::output::Failure;
 
-pub(super) const USAGE: &str = "usage: factory lab reserve [--slots N] [--wait SEC] [--json]\n       factory lab reserve --release [--json]\n\nreserve sets N stack slots of this project aside for implementers (up to your per-owner cap)\nand prints their ids; give each implementer one as DEVLAB_RESERVATION=<id> and its devlab\nacquire takes the slot at once. An owner with no room under its cap exits 75 with an ETA.\n--release gives every reservation of yours back. --wait takes seconds, or 90s, 9m or 1h.\nA reservation no lease has used for 20 min (since it was granted or its last lease ended)\ngoes back to the pool; devlab status shows when.\n";
+pub(super) const USAGE: &str = "usage: factory lab reserve [--slots N] [--wait SEC] [--json]\n       factory lab reserve --release [<id>...] [--json]\n\nreserve sets N stack slots of this project aside for implementers (up to your per-owner cap)\nand prints their ids; give each implementer one as DEVLAB_RESERVATION=<id> and its devlab\nacquire takes the slot at once. An owner with no room under its cap exits 75 with an ETA.\n--release gives every reservation of yours back, or only the ids it names (exit 2 naming\nany id that is not yours; the others still go back). --wait takes seconds, or 90s, 9m or 1h.\nA reservation no lease has used for 20 min (since it was granted or its last lease ended)\ngoes back to the pool; devlab status shows when.\n";
 
 pub fn main(args: &[String]) -> Result<u8, Failure> {
     if args.iter().any(|a| a == "-h" || a == "--help") {
@@ -51,6 +53,9 @@ fn run(ctx: &Ctx, opts: &ReserveOpts) -> Result<(String, serde_json::Value), Fai
         )));
     };
     let ask = project_ask(ctx, project, false)?;
+    if opts.release && !opts.ids.is_empty() {
+        return release_ids(ctx, &project.name, &opts.ids);
+    }
     if opts.release {
         let released: usize = client::call(
             &paths()?,
@@ -105,6 +110,62 @@ fn run(ctx: &Ctx, opts: &ReserveOpts) -> Result<(String, serde_json::Value), Fai
         )
     };
     Ok((line, value))
+}
+
+/// Gives back the named reservations; a usage failure naming any id that was not the caller's.
+fn release_ids(
+    ctx: &Ctx,
+    project: &str,
+    ids: &[i64],
+) -> Result<(String, serde_json::Value), Failure> {
+    let released: Vec<i64> = client::call(
+        &paths()?,
+        UNRESERVE_IDS,
+        &UnreserveIdsParams {
+            owner: ctx.owner.clone(),
+            project: project.to_owned(),
+            ids: ids.to_vec(),
+        },
+    )?;
+    let line = format!(
+        "released {} {project} reservation{}{}",
+        released.len(),
+        plural(released.len()),
+        if released.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", joined(&released))
+        }
+    );
+    let mut refused: Vec<i64> = ids
+        .iter()
+        .copied()
+        .filter(|id| !released.contains(id))
+        .collect();
+    refused.sort_unstable();
+    refused.dedup();
+    if !refused.is_empty() {
+        return Err(Failure::usage(format!(
+            "no {project} reservation{} {} of yours; {line}",
+            plural(refused.len()),
+            joined(&refused)
+        )));
+    }
+    Ok((
+        line,
+        json!({"project": project, "released": released.len(), "ids": released}),
+    ))
+}
+
+fn plural(n: usize) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+fn joined(ids: &[i64]) -> String {
+    ids.iter()
+        .map(i64::to_string)
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `factory lab reserve` under the output contract: the line, and the same as JSON.

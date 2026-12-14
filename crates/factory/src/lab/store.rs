@@ -420,17 +420,6 @@ pub fn insert_emulator(
     Ok(())
 }
 
-/// The emulators each lease has booting, by lease id.
-pub fn booting_per_lease(c: &Connection) -> rusqlite::Result<BTreeMap<i64, u32>> {
-    let mut q = c.prepare(
-        "SELECT b.lease, COUNT(*) FROM emulator_boots b
-         JOIN emulators e ON e.idx = b.idx AND e.state = 'booting'
-         GROUP BY b.lease",
-    )?;
-    q.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect()
-}
-
 /// Marks a booting emulator ready, idle since `idle_since` (none: a lease holds it).
 pub fn set_emulator_ready(
     c: &Connection,

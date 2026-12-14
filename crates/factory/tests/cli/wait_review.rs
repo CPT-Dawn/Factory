@@ -42,6 +42,26 @@ fn gated_codex(sandbox: &Sandbox, report: &str) -> std::path::PathBuf {
     gate
 }
 
+/// A fake gh that hands out spec #12 to its n-th call only once the test opens gate n with
+/// [`gh_gate`]: a review given that spec is held there, before it asks for a slot.
+fn gated_gh(sandbox: &Sandbox) {
+    let gates = sandbox.path("gh.gate");
+    sandbox.fake(
+        "gh",
+        &format!(
+            "n=$(( $(cat '{gates}.count' 2>/dev/null || echo 0) + 1 ))\necho $n > '{gates}.count'\n\
+             while [ ! -e '{gates}.'$n ]; do sleep 0.05; done\n\
+             printf '# #12 Add a\\n\\nAdd a.txt.\\n'",
+            gates = gates.display()
+        ),
+    );
+}
+
+/// The gate of gh's `call`-th call, counted from 1: the call hands out its spec once it exists.
+fn gh_gate(sandbox: &Sandbox, call: usize) -> std::path::PathBuf {
+    sandbox.path(format!("gh.gate.{call}"))
+}
+
 #[test]
 fn a_review_that_already_ended_answers_at_once_with_the_reviews_own_line() {
     let sandbox = Sandbox::new();
@@ -141,6 +161,226 @@ fn a_rerun_under_the_same_label_is_waited_for_not_answered_from_the_last_run() {
     assert_eq!(out.code, 10, "{out:?}");
     assert!(
         out.stdout.starts_with("review t1-r1: findings ("),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_rerun_held_before_it_asks_for_a_slot_is_waited_for_not_answered_from_the_last_run() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    gated_gh(&sandbox);
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "main", "t1-r1", "#12"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    sandbox.fake("codex", &codex_writes(FINDINGS_REPORT));
+    let mut rerun = sandbox.factory_command(&["review", "main", "t1-r1", "#12"]);
+    rerun.current_dir(&repo);
+    let rerun = spawn(rerun);
+    assert!(
+        poll_until(|| sandbox.calls("gh").len() == 2),
+        "the rerun never asked gh for its spec"
+    );
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let mut waiter = spawn(waiter);
+
+    await_registered(&sandbox, "t1-r1");
+    assert!(
+        waiter.try_wait().unwrap().is_none(),
+        "answered from the first run"
+    );
+    fs::write(gh_gate(&sandbox, 2), "").unwrap();
+    let rerun = finish(rerun);
+    let out = finish(waiter);
+
+    assert_eq!(rerun.code, 10, "{rerun:?}");
+    assert_eq!(out.code, 10, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        rerun.stdout_lines()[0].to_owned() + "\n",
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_rerun_held_before_its_slot_across_a_daemon_restart_is_still_waited_for() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    gated_gh(&sandbox);
+    sandbox.fake("codex", &codex_writes(FINDINGS_REPORT));
+    let mut rerun = sandbox.factory_command(&["review", "main", "t1-r1", "#12"]);
+    rerun.current_dir(&repo);
+    let rerun = spawn(rerun);
+    assert!(
+        poll_until(|| sandbox.calls("gh").len() == 1),
+        "the rerun never asked gh for its spec"
+    );
+
+    // The daemon that saw the rerun begin is gone; the wait asks the next one.
+    stop_daemon(&sandbox);
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let mut waiter = spawn(waiter);
+    await_registered(&sandbox, "t1-r1");
+    assert!(
+        waiter.try_wait().unwrap().is_none(),
+        "answered from the first run"
+    );
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
+    let rerun = finish(rerun);
+    let out = finish(waiter);
+
+    assert_eq!(rerun.code, 10, "{rerun:?}");
+    assert_eq!(out.code, 10, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        rerun.stdout_lines()[0].to_owned() + "\n",
+        "{out:?}"
+    );
+}
+
+#[test]
+fn an_older_run_that_ends_after_a_rerun_began_does_not_answer_the_rerun_s_wait() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    // The older run is held at codex and writes a clean report; the rerun, which comes once
+    // the flag is set, writes findings.
+    let (codex_gate, flag) = (sandbox.path("codex.gate"), sandbox.path("findings.flag"));
+    sandbox.fake(
+        "codex",
+        &format!(
+            "while [ ! -e '{gate}' ]; do sleep 0.05; done\nif [ -e '{flag}' ]; then\n{findings}\nelse\n{clean}\nfi",
+            gate = codex_gate.display(),
+            flag = flag.display(),
+            findings = codex_writes(FINDINGS_REPORT),
+            clean = codex_writes(CLEAN_REPORT),
+        ),
+    );
+    let mut older = sandbox.factory_command(&["review", "main", "t1-r1"]);
+    older.current_dir(&repo);
+    let older = spawn(older);
+    assert!(
+        poll_until(|| sandbox.calls("codex").len() == 1),
+        "the older run never started codex"
+    );
+    gated_gh(&sandbox);
+    let mut rerun = sandbox.factory_command(&["review", "main", "t1-r1", "#12"]);
+    rerun.current_dir(&repo);
+    let rerun = spawn(rerun);
+    assert!(
+        poll_until(|| sandbox.calls("gh").len() == 1),
+        "the rerun never asked gh for its spec"
+    );
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let waiter = spawn(waiter);
+    await_registered(&sandbox, "t1-r1");
+
+    fs::write(&codex_gate, "").unwrap();
+    let older = finish(older);
+    assert_eq!(older.code, 0, "{older:?}");
+    fs::write(&flag, "").unwrap();
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
+    let rerun = finish(rerun);
+    let out = finish(waiter);
+
+    assert_eq!(rerun.code, 10, "{rerun:?}");
+    assert_eq!(out.code, 10, "answered from the older run: {out:?}");
+    assert_eq!(
+        out.stdout,
+        rerun.stdout_lines()[0].to_owned() + "\n",
+        "{out:?}"
+    );
+}
+
+/// A fake codex that writes a clean report, or findings once the test has made `flag`.
+fn codex_flagged(sandbox: &Sandbox, flag: &std::path::Path) {
+    sandbox.fake(
+        "codex",
+        &format!(
+            "if [ -e '{flag}' ]; then\n{findings}\nelse\n{clean}\nfi",
+            flag = flag.display(),
+            findings = codex_writes(FINDINGS_REPORT),
+            clean = codex_writes(CLEAN_REPORT),
+        ),
+    );
+}
+
+#[test]
+fn a_wait_answers_the_run_under_way_when_it_began_not_a_run_begun_after_it() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    gated_gh(&sandbox);
+    let flag = sandbox.path("findings.flag");
+    fs::write(&flag, "").unwrap();
+    codex_flagged(&sandbox, &flag);
+    let mut run = sandbox.factory_command(&["review", "main", "t1-r1", "#12"]);
+    run.current_dir(&repo);
+    let run = spawn(run);
+    assert!(
+        poll_until(|| sandbox.calls("gh").len() == 1),
+        "the run never asked gh for its spec"
+    );
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let waiter = spawn(waiter);
+    await_registered(&sandbox, "t1-r1");
+    let mut later = sandbox.factory_command(&["review", "main", "t1-r1", "#12"]);
+    later.current_dir(&repo);
+    let later = spawn(later);
+    assert!(
+        poll_until(|| sandbox.calls("gh").len() == 2),
+        "the later run never asked gh for its spec"
+    );
+
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
+    let run = finish(run);
+    fs::remove_file(&flag).unwrap();
+    fs::write(gh_gate(&sandbox, 2), "").unwrap();
+    let later = finish(later);
+    let out = finish(waiter);
+
+    assert_eq!((run.code, later.code), (10, 0), "{run:?} {later:?}");
+    assert_eq!(
+        out.stdout,
+        run.stdout_lines()[0].to_owned() + "\n",
+        "answered from the later run: {out:?}"
+    );
+}
+
+#[test]
+fn a_wait_after_overlapping_runs_ended_answers_at_once_from_the_latest_begun() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    gated_gh(&sandbox);
+    let flag = sandbox.path("findings.flag");
+    fs::write(&flag, "").unwrap();
+    codex_flagged(&sandbox, &flag);
+    // The older run is held before its slot while the newer one runs to its end.
+    let mut older = sandbox.factory_command(&["review", "main", "t1-r1", "#12"]);
+    older.current_dir(&repo);
+    let older = spawn(older);
+    assert!(
+        poll_until(|| sandbox.calls("gh").len() == 1),
+        "the older run never asked gh for its spec"
+    );
+    let newer = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+    fs::remove_file(&flag).unwrap();
+    fs::write(gh_gate(&sandbox, 1), "").unwrap();
+    let older = finish(older);
+    assert_eq!((older.code, newer.code), (0, 10), "{older:?} {newer:?}");
+
+    let out = sandbox.factory_in(&repo, &["wait", "review", "t1-r1", "--timeout", "5s"]);
+
+    assert_eq!(out.code, 10, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        newer.stdout_lines()[0].to_owned() + "\n",
         "{out:?}"
     );
 }

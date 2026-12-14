@@ -3,8 +3,9 @@
 
 use std::collections::BTreeSet;
 
+use super::devices::Mode;
 use super::queue::{
-    Counts, DeviceNeed, Holding, QueueEntry, devices_held_by, held_by, live_queue, queue_turn,
+    Counts, DeviceNeed, Holding, QueueEntry, held_by, live_queue, phones_held_by, queue_turn,
 };
 use super::slots::{SlotView, pick_slot};
 use crate::admission::admits;
@@ -103,10 +104,11 @@ pub fn held_stack_wait(
 
 pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
     if let Some(d) = &ask.devices
+        && d.mode == Mode::Phone
         && d.want > d.cap
     {
         return Decision::Refuse(format!(
-            "asks for {} devices; one owner may hold at most {} (maxDevicesPerOwner)",
+            "asks for {} phones; one owner may hold at most {} (maxDevicesPerOwner)",
             d.want, d.cap
         ));
     }
@@ -127,10 +129,10 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             }
         })
         .collect();
-    let (slots, devices) = (held_by(&board.leases), devices_held_by(&board.leases));
+    let (slots, phones) = (held_by(&board.leases), phones_held_by(&board.leases));
     let counts = Counts {
         slots: &slots,
-        devices: &devices,
+        phones: &phones,
     };
     if let Some(why) = queue_turn(&queue, ask.waiter, &counts, now) {
         return Decision::Wait(why);
@@ -252,7 +254,7 @@ mod tests {
             id: i64::from(slot) + 1,
             project: Some(PROJECT.to_owned()),
             slot: Some(slot),
-            devices: 0,
+            phones: 0,
             worktree: format!("wt{wt}"),
             owner: owner(o),
             owner_label: format!("claude:{o}"),
@@ -638,13 +640,13 @@ mod tests {
         );
     }
 
-    /// Owner 0's lease holding `devices` devices, with no slot.
-    fn devices_lease(id: i64, o: usize, devices: u32) -> Holding {
+    /// Owner `o`'s lease holding `phones` phones, with no slot.
+    fn phones_lease(id: i64, o: usize, phones: u32) -> Holding {
         Holding {
             id,
             project: None,
             slot: None,
-            devices,
+            phones,
             worktree: format!("wt{id}"),
             owner: owner(o),
             owner_label: format!("claude:{o}"),
@@ -654,7 +656,7 @@ mod tests {
     #[test]
     fn an_owner_at_its_device_cap_waits_naming_it_and_steps_aside_for_other_owners() {
         let phone = Some(need(Mode::Phone, 1, false));
-        let leases = vec![devices_lease(1, 0, 1), devices_lease(2, 0, 1)];
+        let leases = vec![phones_lease(1, 0, 1), phones_lease(2, 0, 1)];
         let b = board(
             leases,
             vec![device_entry(1, 0, phone), device_entry(2, 1, phone)],
@@ -663,7 +665,7 @@ mod tests {
         assert_eq!(
             decide(&device_ask(1, phone), &b, 0),
             Decision::Wait(
-                "owner claude:0 already holds 2 device(s); 1 more would pass its cap of 2 (maxDevicesPerOwner; waits for one of its own leases to end)"
+                "owner claude:0 already holds 2 phone(s); 1 more would pass its cap of 2 (maxDevicesPerOwner; waits for one of its own leases to end)"
                     .to_owned()
             )
         );
@@ -671,10 +673,43 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_at_its_phone_cap_is_served_emulators_and_any_device() {
+        let leases = vec![phones_lease(1, 0, 1), phones_lease(2, 0, 1)];
+        for mode in [Mode::Emulator, Mode::Any] {
+            let more = Some(need(mode, 1, false));
+            let b = board(leases.clone(), vec![device_entry(1, 0, more)], 2);
+            assert_eq!(decide(&device_ask(1, more), &b, 0), NEW, "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn a_waiter_for_any_device_at_its_phone_cap_holds_up_no_phone_request() {
+        let short_any = Some(need(Mode::Any, 1, true));
+        let phone = Some(need(Mode::Phone, 1, false));
+        let b = board(
+            vec![phones_lease(1, 0, 2)],
+            vec![device_entry(1, 0, short_any), device_entry(2, 1, phone)],
+            2,
+        );
+        assert_eq!(decide(&device_ask(2, phone), &b, 0), NEW);
+        // It still waits on emulators: a request for one queues behind it.
+        let emulator = Some(need(Mode::Emulator, 1, false));
+        let b = board(
+            vec![phones_lease(1, 0, 2)],
+            vec![device_entry(1, 0, short_any), device_entry(2, 1, emulator)],
+            2,
+        );
+        assert_eq!(
+            decide(&device_ask(2, emulator), &b, 0),
+            Decision::Wait("queued behind claude:0 @ wt0 (waiting since 0 min)".to_owned())
+        );
+    }
+
+    #[test]
     fn a_top_up_within_what_the_owner_has_left_is_served() {
         let phone = Some(need(Mode::Phone, 1, false));
         let b = board(
-            vec![devices_lease(1, 0, 1)],
+            vec![phones_lease(1, 0, 1)],
             vec![device_entry(1, 0, phone)],
             2,
         );
@@ -682,18 +717,24 @@ mod tests {
     }
 
     #[test]
-    fn a_request_for_more_devices_than_the_cap_is_refused_whatever_is_free() {
-        let three = Some(DeviceNeed {
-            want: 3,
-            ..need(Mode::Any, 3, false)
-        });
+    fn a_request_for_more_phones_than_the_cap_is_refused_whatever_is_free() {
+        let three = Some(need(Mode::Phone, 3, false));
         let b = board(vec![], vec![device_entry(1, 0, three)], 2);
         assert_eq!(
             decide(&device_ask(1, three), &b, 0),
             Decision::Refuse(
-                "asks for 3 devices; one owner may hold at most 2 (maxDevicesPerOwner)".to_owned()
+                "asks for 3 phones; one owner may hold at most 2 (maxDevicesPerOwner)".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_request_for_more_devices_than_the_phone_cap_is_no_refusal_when_emulators_may_serve_it() {
+        for mode in [Mode::Emulator, Mode::Any] {
+            let three = Some(need(mode, 3, false));
+            let b = board(vec![], vec![device_entry(1, 0, three)], 2);
+            assert_eq!(decide(&device_ask(1, three), &b, 0), NEW, "{mode:?}");
+        }
     }
 
     #[derive(Debug, Clone)]

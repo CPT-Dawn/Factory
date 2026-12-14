@@ -49,9 +49,9 @@ use crate::protocol::{
     AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
     ClaudeQuotaParams, ClaudeWindowParams, CockpitParams, CodexQuotaParams, ErrorBody,
     HistoryParams, LOG, LogParams, LogResult, MISMATCH, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE,
-    REVIEW_QUOTA, Request, Response, ReviewRef, STATUS, StatusParams, WAIT_CI, WAIT_CLAUDE,
-    WAIT_LEASE, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams, WaitLeaseParams,
-    WaitReviewParams,
+    REVIEW_BEGIN, REVIEW_QUOTA, Request, Response, ReviewBegun, ReviewRef, STATUS, StatusParams,
+    WAIT_CI, WAIT_CLAUDE, WAIT_LEASE, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams,
+    WaitLeaseParams, WaitReviewParams,
 };
 use crate::quotas::QuotaKeeper;
 use crate::reviews::Reviews;
@@ -123,6 +123,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         GhActions::default(),
     ));
     let prune_store = Store::open(&paths.database())?;
+    let reviews_store = Store::open(&paths.database())?;
     // Opened under the lock: it forgets the waiters a dead daemon left.
     let lab = Lab::open(&paths.lab_db(), Arc::clone(&ledger)).map_err(|e| {
         Failure::precondition(format!("{e}; check FACTORY_STATE and XDG_STATE_HOME"))
@@ -212,7 +213,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
             ledger,
             waits,
             router,
-            reviews: Arc::new(Reviews::default()),
+            reviews: Arc::new(Reviews::new(reviews_store)),
             lab,
             pollers,
             quotas,
@@ -548,6 +549,12 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
                 )),
             }
         }
+        REVIEW_BEGIN => match params::<ReviewRef>(REVIEW_BEGIN, request.params) {
+            Ok(review) => answered(daemon.reviews.started(&review).map(|began| ReviewBegun {
+                began_ms: began.unix_millis(),
+            })),
+            Err(refused) => refused,
+        },
         REVIEW_QUOTA => {
             let router = Arc::clone(&daemon.router);
             let params = request.params;
@@ -650,14 +657,6 @@ where
     R: AsyncBufRead + Unpin,
 {
     let id = Some(request.id);
-    // Under way from the moment it asks for a slot, queued or not.
-    if let Some(review) = request
-        .params
-        .get("review")
-        .and_then(|review| serde_json::from_value::<ReviewRef>(review.clone()).ok())
-    {
-        daemon.reviews.started(review);
-    }
     // The place the review waits at, once it waits: settled by its own id, so another ask of
     // the same process keeps its place (#208).
     let mut waits_at = None;
@@ -828,7 +827,10 @@ fn hold(daemon: &Daemon, asked: &Asked) -> Result<Held, Outcome> {
         .unix_millis()
         .saturating_add(i64::try_from(limit.as_millis()).unwrap_or(i64::MAX));
     let since = match asked {
-        Asked::Review(p) => daemon.reviews.began(p.repo.as_deref(), &p.label),
+        Asked::Review(p) => daemon
+            .reviews
+            .began(p.repo.as_deref(), &p.label)
+            .map_err(|failure| answered::<()>(Err(failure)))?,
         _ => None,
     };
     let registered = daemon

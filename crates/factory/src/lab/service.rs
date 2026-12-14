@@ -38,7 +38,9 @@ use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
-use factory_core::lab::queue::{DeviceNeed, QueueEntry, devices_held_by, over_device_cap};
+use factory_core::lab::queue::{
+    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_held_by, takes,
+};
 use factory_core::lab::ready::{Readiness, for_grant};
 use factory_core::lab::room::Room;
 use factory_core::lab::run::{End, Phase};
@@ -60,7 +62,7 @@ use super::wire::{
     LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
     RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT,
     STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams, Stopping, UNRESERVE,
-    Waiter,
+    UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
@@ -793,6 +795,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         STATUS => |lab, _, seen| reply(status(lab, seen)),
         SLOT => |lab, p, _| reply(slot(lab, parse(p)?)),
         UNRESERVE => |lab, p, _| reply(reserve::unreserve(lab, parse(p)?)),
+        UNRESERVE_IDS => |lab, p, _| reply(reserve::unreserve_ids(lab, parse(p)?)),
         CHECK => |lab, p, _| reply(lab.check_phones(parse::<CheckParams>(p)?.serials)),
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         STACK_ROOM => |lab, p, _| reply(lab.stack_room(&parse(p)?)),
@@ -1293,22 +1296,9 @@ impl Free {
     }
 }
 
-/// What the request's device ask plans, or why it waits: the held devices adb no longer lists
-/// as `device` are dropped from the lease first, and only the rest are planned (a top-up).
-fn plan(
-    c: &Connection,
-    ask: &DeviceAsk,
-    lease: Option<&Lease>,
-    sight: Sight<'_>,
-    free: Free,
-    now: std::time::Instant,
-    stopping: &keeper::Stopping,
-) -> rusqlite::Result<Result<Option<Planned>, String>> {
-    let Sight {
-        seen,
-        since,
-        probes,
-    } = sight;
+/// Drops from lease `lease` the devices adb's list `seen` no longer shows as `device`, and
+/// says how many it still holds.
+fn drop_lost(c: &Connection, lease: Option<&Lease>, seen: &[Attached]) -> rusqlite::Result<u32> {
     let mut have = 0u32;
     for held in lease.map_or(&[][..], |l| l.devices.as_slice()) {
         if state_of(seen, &held.serial) == Some("device") {
@@ -1317,7 +1307,26 @@ fn plan(
             store::delete_lease_device(c, &held.serial)?;
         }
     }
-    let want = ask.want.saturating_sub(have);
+    Ok(have)
+}
+
+/// What the request's device ask plans for the `want` devices its lease lacks (a top-up), or
+/// why it waits. `phone_room`: the phones its owner may still take under its cap.
+fn plan(
+    c: &Connection,
+    ask: &DeviceAsk,
+    want: u32,
+    phone_room: u32,
+    sight: Sight<'_>,
+    free: Free,
+    stopping: &keeper::Stopping,
+) -> rusqlite::Result<Result<Option<Planned>, String>> {
+    let Sight {
+        seen,
+        since,
+        probes,
+        now,
+    } = sight;
     if want == 0 {
         return Ok(Ok(None));
     }
@@ -1373,6 +1382,7 @@ fn plan(
         want,
         mode,
         free_phones,
+        phone_room,
         idle_emulators: idle(true),
         other_gpu_emulators: idle(false),
         emulators_running: count(emus.len()),
@@ -1439,12 +1449,7 @@ pub(super) fn grantable(
 
 /// Whether a phone the request may take has a ready probe too old to grant on, which the
 /// grant has made again first.
-fn ready_lapsed(
-    c: &Connection,
-    ask: &DeviceAsk,
-    sight: &Sight<'_>,
-    now: std::time::Instant,
-) -> rusqlite::Result<bool> {
+fn ready_lapsed(c: &Connection, ask: &DeviceAsk, sight: &Sight<'_>) -> rusqlite::Result<bool> {
     if Mode::from_word(&ask.mode) == Mode::Emulator {
         return Ok(false);
     }
@@ -1453,7 +1458,7 @@ fn ready_lapsed(
         a.kind == "phone"
             && a.state == "device"
             && !taken.contains(&a.serial)
-            && grant_readiness(sight.probes, sight.since, a, now).is_none()
+            && grant_readiness(sight.probes, sight.since, a, sight.now).is_none()
     }))
 }
 
@@ -1468,11 +1473,12 @@ impl Lab {
 }
 
 /// What a look at a request sees of the devices: adb's list now, and since when it has shown
-/// each as it does ([`DeviceList::since`]).
+/// each as it does ([`DeviceList::since`]); `now`: the monotonic clock a probe's age is told on.
 struct Sight<'a> {
     seen: &'a [Attached],
     since: &'a BTreeMap<String, i64>,
     probes: &'a Probes,
+    now: std::time::Instant,
 }
 
 /// A device plan, and the emulator indexes in use when it was made.
@@ -1652,8 +1658,16 @@ fn grant_project(project: &ProjectAsk) -> grant::ProjectAsk {
     }
 }
 
-/// The board a request is decided on: the leases and the reservations (both hold a slot of their
-/// owner's), the queue, and the asker's project's slots.
+/// The leases and the reservations as a request is decided on them: both hold a slot of their
+/// owner's, and a lease its phones.
+fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
+    let mut leases: Vec<Holding> = store::leases(c)?.iter().map(Lease::holding).collect();
+    leases.extend(reservations::all(c)?.iter().map(|r| r.holding()));
+    Ok(leases)
+}
+
+/// The board a request is decided on: the leases and the reservations ([`holdings`]), the
+/// queue, and the asker's project's slots.
 fn grant_board(
     c: &Connection,
     project: Option<&ProjectAsk>,
@@ -1662,22 +1676,10 @@ fn grant_board(
     stopping: &keeper::Stopping,
     free: Free,
 ) -> rusqlite::Result<grant::Board> {
-    // An emulator counts against its owner's device cap from its grant, booted or not.
-    let booting = store::booting_per_lease(c)?;
-    let mut leases: Vec<_> = store::leases(c)?
-        .iter()
-        .map(|l| {
-            let mut held = l.holding();
-            let boots = booting.get(&l.id).copied().unwrap_or(0);
-            held.devices = held.devices.saturating_add(boots);
-            held
-        })
-        .collect();
-    leases.extend(reservations::all(c)?.iter().map(|r| r.holding()));
     let rows = store::slots(c)?;
     let asks = activity::asks(c)?;
     Ok(grant::Board {
-        leases,
+        leases: holdings(c)?,
         queue: store::waiters(c)?
             .iter()
             .map(|w| QueueEntry {
@@ -1791,8 +1793,8 @@ fn try_grant(
                     seen,
                     since: &since,
                     probes: &probes,
+                    now: probed_by,
                 },
-                probed_by,
             )?
         {
             return Ok(Err(Refused::Reprobe));
@@ -1883,26 +1885,11 @@ fn try_grant(
             .and_then(|project| project.stack_need_mb)
             .filter(|_| !facts.running.iter().any(|up| *up))
             .unwrap_or(0);
-        let planned = match (&p.devices, &attached) {
-            (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
-            (Some(ask), Some(attached)) => plan(
-                c,
-                ask,
-                lease.as_ref(),
-                Sight {
-                    seen: attached,
-                    since: &since,
-                    probes: &probes,
-                },
-                Free::of(room, stack_need_mb),
-                probed_by,
-                &stopping,
-            )?,
-            (None, _) => Ok(None),
-        };
-        let (planned, devices_wait) = match planned {
-            Ok(planned) => (planned, None),
-            Err(why) => (None, Some(why)),
+        // The held devices adb no longer lists as `device` are dropped from the lease first: no
+        // plan or cap counts them.
+        let have = match (&p.devices, &attached) {
+            (Some(_), Some(seen)) => drop_lost(c, lease.as_ref(), seen)?,
+            _ => 0,
         };
         // All phones but one may go to one owner, of those ready or leased: an offline,
         // unauthorized or locked one is no phone to share, nor one whose ready probe is too old
@@ -1920,6 +1907,29 @@ fn try_grant(
                 .count();
             u32::try_from(n).unwrap_or(u32::MAX)
         });
+        let phones_held = phones_held_by(&holdings(c)?)(&p.owner.key());
+        let planned = match (&p.devices, &attached) {
+            (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
+            (Some(ask), Some(attached)) => plan(
+                c,
+                ask,
+                ask.want.saturating_sub(have),
+                phone_cap(sharable, ask.max_per_owner).saturating_sub(phones_held),
+                Sight {
+                    seen: attached,
+                    since: &since,
+                    probes: &probes,
+                    now: probed_by,
+                },
+                Free::of(room, stack_need_mb),
+                &stopping,
+            )?,
+            (None, _) => Ok(None),
+        };
+        let (planned, devices_wait) = match planned {
+            Ok(planned) => (planned, None),
+            Err(why) => (None, Some(why)),
+        };
         let devices = p.devices.as_ref().map(|ask| {
             device_need(
                 ask,
@@ -1943,16 +1953,15 @@ fn try_grant(
             &stopping,
             Free::of(room, booted_mb),
         )?;
-        // An owner at its device cap waits for one of its own leases, not for a device: the
+        // An owner at its phone cap waits for one of its own leases, not for a phone: the
         // keeper takes none from anyone for it.
-        let capped = devices
-            .is_some_and(|d| over_device_cap(&d, devices_held_by(&board.leases)(&p.owner.key())));
+        let capped = devices.is_some_and(|d| over_device_cap(&d, phones_held));
         // A request short of devices that waits says which it needs, so the keeper may take
         // them from a lease that runs nothing (#57); it looks as soon as the request first says
         // so. One that won't wait takes nothing from anyone.
         let reclaim = match (&devices, &devices_wait) {
             (Some(d), Some(why)) if why != ADB_RESTARTING && p.wait_sec > 0.0 && !capped => {
-                Some((d.mode.as_str(), d.lacks))
+                Some((takes(d, phones_held).as_str(), d.lacks))
             }
             _ => None,
         };
@@ -2143,18 +2152,21 @@ fn device_need(
         .filter(|d| usable(&d.serial))
         .count();
     let have = u32::try_from(have).unwrap_or(u32::MAX);
-    // All phones but one, of those ready or leased, and at least one; while adb's list is
-    // stale, only a cap the configs set holds.
-    let cap = match sharable {
-        Some(phones) => device_cap(phones, ask.max_per_owner),
-        None => ask.max_per_owner.map_or(u32::MAX, |cap| cap.max(1)),
-    };
     DeviceNeed {
         mode: Mode::from_word(&ask.mode),
         want: ask.want,
         lacks: ask.want.saturating_sub(have),
-        cap,
+        cap: phone_cap(sharable, ask.max_per_owner),
         short,
+    }
+}
+
+/// The phones one owner may hold: all phones but one, of the `sharable` ready or leased, and at
+/// least one; while adb's list is stale (none), only a cap the configs set holds.
+fn phone_cap(sharable: Option<u32>, configured: Option<u32>) -> u32 {
+    match sharable {
+        Some(phones) => device_cap(phones, configured),
+        None => configured.map_or(u32::MAX, |cap| cap.max(1)),
     }
 }
 

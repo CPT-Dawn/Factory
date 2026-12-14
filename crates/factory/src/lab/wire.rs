@@ -88,6 +88,10 @@ pub const SLOT: &str = "lab.slot";
 pub const RESERVE: &str = "lab.reserve";
 /// Gives the caller's reservations of a project back: [`UnreserveParams`] in, how many out.
 pub const UNRESERVE: &str = "lab.unreserve";
+/// Gives back the caller's reservations of a project that [`UnreserveIdsParams`] names: the ids
+/// it gave back out. A method of its own, so a daemon that lacks it refuses the call instead of
+/// giving back every reservation.
+pub const UNRESERVE_IDS: &str = "lab.unreserve-ids";
 
 /// Who a lease belongs to: a process by pid and start time (pids get reused).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +179,13 @@ pub struct UnreserveParams {
     pub project: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreserveIdsParams {
+    pub owner: Owner,
+    pub project: String,
+    pub ids: Vec<i64>,
+}
+
 /// A slot set aside for one of an owner's implementers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Reservation {
@@ -205,7 +216,7 @@ impl Reservation {
             id: 0,
             project: Some(self.project.clone()),
             slot: Some(self.slot),
-            devices: 0,
+            phones: 0,
             worktree: String::new(),
             owner: self.owner_key(),
             owner_label: self.owner_label.clone(),
@@ -445,7 +456,8 @@ impl Lease {
             id: self.id,
             project: self.project.clone(),
             slot: self.slot,
-            devices: u32::try_from(self.devices.len()).unwrap_or(u32::MAX),
+            phones: u32::try_from(self.devices.iter().filter(|d| d.kind == "phone").count())
+                .unwrap_or(u32::MAX),
             worktree: self.worktree.clone(),
             owner: self.owner_key(),
             owner_label: self.owner_label.clone(),
