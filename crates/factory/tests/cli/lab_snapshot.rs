@@ -242,8 +242,14 @@ fn an_emulator_that_would_not_stop_holds_its_place_until_a_later_try_stops_it() 
     // Once systemd can stop it, a later try does, though no start asks for the AVD.
     lock_avd(&sandbox, 0o755);
     world.apply("mend systemctl kill").unwrap();
-    let stopped = poll_until(|| !world.read("units").lines().any(|u| u == "devlab-emu-0"));
-    assert!(stopped, "{:?}", world.read("units"));
+    let active = || {
+        run(sandbox.command(
+            "systemctl",
+            &["--user", "is-active", "--quiet", "devlab-emu-0"],
+        ))
+    };
+    let stopped = poll_until(|| active().code != 0);
+    assert!(stopped, "{:?}", active());
     let forgotten = poll_until(|| status().starts_with("devices: none attached\n"));
     assert!(forgotten, "{}", status());
 
