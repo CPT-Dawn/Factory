@@ -2,8 +2,8 @@
 //! its one-line result.
 //!
 //! The ledger's `review` event is the end of a review. The daemon also notes when each review
-//! asked for its slot, so a wait on a label that is being run again waits for that run's event
-//! instead of answering from the last run's.
+//! began (its `review.begin`, sent before any step that can take long), so a wait on a label
+//! that is being run again waits for that run's event instead of answering from the last run's.
 
 use std::collections::HashMap;
 use std::env;
@@ -54,7 +54,7 @@ pub fn wait(label: &str, timeout: Duration) -> Result<Done, Failure> {
     Ok(done)
 }
 
-/// When each review last asked for a slot, and the waits that watch for one to end.
+/// When each review last began, and the waits that watch for one to end.
 #[derive(Default)]
 pub struct Reviews {
     started: Mutex<HashMap<ReviewRef, Timestamp>>,

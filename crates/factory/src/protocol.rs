@@ -21,6 +21,9 @@ pub const LOG: &str = "log";
 /// to: [`AcquireParams`] in, [`AcquireResult`] out. The connection holds the slot until it
 /// asks for another or closes.
 pub const REVIEW_ACQUIRE: &str = "review.acquire";
+/// Notes that a review is under way, from its first step: [`ReviewRef`] in, null out. A wait
+/// on its label from then on waits for this run's `review` event, not an earlier run's.
+pub const REVIEW_BEGIN: &str = "review.begin";
 /// Records what a review learned of a backend's quota: [`QuotaParams`] in, the same out.
 pub const REVIEW_QUOTA: &str = "review.quota";
 /// Answered once every check on a pull request's head has finished: [`WaitCiParams`] in,

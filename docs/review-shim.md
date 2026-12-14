@@ -148,8 +148,8 @@ timeout is 9 minutes.
 - It waits in the repo of the directory it runs in; from a directory that is no repo it takes the label in any
   repo.
 - A review that was running when the wait began is waited for. A review that already ended is answered at once
-  with its last event, unless a newer run of the same label has asked for a slot since: then it waits for that
-  run.
+  with its last event, unless a newer run of the same label has begun since, from the moment its `factory review` was called: then
+  it waits for that run.
 
 ## Limits
 

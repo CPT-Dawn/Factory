@@ -49,9 +49,9 @@ use crate::protocol::{
     AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
     ClaudeQuotaParams, ClaudeWindowParams, CockpitParams, CodexQuotaParams, ErrorBody,
     HistoryParams, LOG, LogParams, LogResult, MISMATCH, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE,
-    REVIEW_QUOTA, Request, Response, ReviewRef, STATUS, StatusParams, WAIT_CI, WAIT_CLAUDE,
-    WAIT_LEASE, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams, WaitLeaseParams,
-    WaitReviewParams,
+    REVIEW_BEGIN, REVIEW_QUOTA, Request, Response, ReviewRef, STATUS, StatusParams, WAIT_CI,
+    WAIT_CLAUDE, WAIT_LEASE, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams,
+    WaitLeaseParams, WaitReviewParams,
 };
 use crate::quotas::QuotaKeeper;
 use crate::reviews::Reviews;
@@ -548,6 +548,13 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
                 )),
             }
         }
+        REVIEW_BEGIN => match params::<ReviewRef>(REVIEW_BEGIN, request.params) {
+            Ok(review) => {
+                daemon.reviews.started(review);
+                answered(Ok::<_, Failure>(()))
+            }
+            Err(refused) => refused,
+        },
         REVIEW_QUOTA => {
             let router = Arc::clone(&daemon.router);
             let params = request.params;
@@ -650,7 +657,7 @@ where
     R: AsyncBufRead + Unpin,
 {
     let id = Some(request.id);
-    // Under way from the moment it asks for a slot, queued or not.
+    // Under way from its `review.begin`, and noted again here for a daemon that started since.
     if let Some(review) = request
         .params
         .get("review")

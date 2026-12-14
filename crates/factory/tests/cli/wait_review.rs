@@ -146,6 +146,55 @@ fn a_rerun_under_the_same_label_is_waited_for_not_answered_from_the_last_run() {
 }
 
 #[test]
+fn a_rerun_held_before_it_asks_for_a_slot_is_waited_for_not_answered_from_the_last_run() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    // gh hands out the spec only while its gate is open: the rerun is held there, before it
+    // asks for a slot.
+    let gate = sandbox.path("gh.gate");
+    fs::write(&gate, "").unwrap();
+    sandbox.fake(
+        "gh",
+        &format!(
+            "while [ ! -e '{}' ]; do sleep 0.05; done\nprintf '# #12 Add a\\n\\nAdd a.txt.\\n'",
+            gate.display()
+        ),
+    );
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "main", "t1-r1", "#12"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    fs::remove_file(&gate).unwrap();
+    sandbox.fake("codex", &codex_writes(FINDINGS_REPORT));
+    let mut rerun = sandbox.factory_command(&["review", "main", "t1-r1", "#12"]);
+    rerun.current_dir(&repo);
+    let rerun = spawn(rerun);
+    assert!(
+        poll_until(|| sandbox.calls("gh").len() == 2),
+        "the rerun never asked gh for its spec"
+    );
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let mut waiter = spawn(waiter);
+
+    await_registered(&sandbox, "t1-r1");
+    assert!(
+        waiter.try_wait().unwrap().is_none(),
+        "answered from the first run"
+    );
+    fs::write(&gate, "").unwrap();
+    let rerun = finish(rerun);
+    let out = finish(waiter);
+
+    assert_eq!(rerun.code, 10, "{rerun:?}");
+    assert_eq!(out.code, 10, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        rerun.stdout_lines()[0].to_owned() + "\n",
+        "{out:?}"
+    );
+}
+
+#[test]
 fn a_wait_carries_on_across_a_daemon_restart_and_hears_what_happened_meanwhile() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
