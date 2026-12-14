@@ -1126,10 +1126,12 @@ mod tests {
         // (ADR 0004). SQLite calls the other connection's busy handler when it meets the lock, so
         // the write goes on only once the race has happened.
         static MET_THE_LOCK: AtomicBool = AtomicBool::new(false);
-        fn met_the_lock(_tries: i32) -> bool {
+        // Waits about ten seconds at most, so a lock that is never let go fails the other
+        // write as busy instead of hanging the test on its join.
+        fn met_the_lock(tries: i32) -> bool {
             MET_THE_LOCK.store(true, Ordering::SeqCst);
-            thread::yield_now();
-            true
+            thread::sleep(Duration::from_millis(1));
+            tries < 10_000
         }
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("factory.db");
