@@ -75,18 +75,19 @@ impl Reviews {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Notes that `review` is under way now, and returns the moment: an event of its label from
-    /// a run that began earlier is the end of that run, not of this one.
+    /// Notes that `review` is under way now, and returns the moment, after every start of its
+    /// label noted before: an event of its label from a run that began earlier is the end of
+    /// that run, not of this one.
     pub fn started(&self, review: &ReviewRef) -> Result<Timestamp, Failure> {
-        let now = clock::now();
-        self.lock()
-            .review_began(&review.repo, &review.label, now.unix_millis())
+        let began = self
+            .lock()
+            .review_began(&review.repo, &review.label, clock::now().unix_millis())
             .map_err(|e| {
                 Failure::precondition(format!(
                     "cannot note the review's start in the database: {e}; check FACTORY_STATE"
                 ))
             })?;
-        Ok(now)
+        Ok(Timestamp::from_unix_millis(began))
     }
 
     /// Wakes the waits: a `review` event landed.
@@ -104,9 +105,10 @@ impl Reviews {
         Ok(began.map(Timestamp::from_unix_millis))
     }
 
-    /// The `review` event that ended the latest run of `label`, a run that began at `since` or
-    /// later (the run the wait began on, which an earlier daemon may have seen). Fails with exit
-    /// 124 when none lands by `deadline`, `limit` after the wait began.
+    /// The latest `review` event of `label` that ends a run begun at `since` or later: `since` is
+    /// when the latest run began as the wait began (as this daemon or an earlier one saw it), so
+    /// that run's end answers, or a later run's, never an earlier run's. Fails with exit 124 when
+    /// none lands by `deadline`, `limit` after the wait began.
     pub async fn wait(
         &self,
         ledger: &Arc<Ledger>,
@@ -119,28 +121,25 @@ impl Reviews {
             // Enabled before the look, so an end that lands during it is not missed.
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
-            let began = self
-                .began(params.repo.as_deref(), &params.label)?
-                .max(since);
             let found = {
                 let ledger = Arc::clone(ledger);
                 let (repo, label) = (params.repo.clone(), params.label.clone());
-                tokio::task::spawn_blocking(move || ledger.last_review(repo.as_deref(), &label))
-                    .await
-                    .map_err(|e| {
-                        Failure::precondition(format!(
-                            "reading the ledger failed in the daemon: {e}; retry"
-                        ))
-                    })?
-                    .map_err(|e| {
-                        Failure::precondition(format!(
-                            "cannot read the ledger: {e}; check FACTORY_STATE and XDG_STATE_HOME"
-                        ))
-                    })?
+                tokio::task::spawn_blocking(move || {
+                    ledger.last_review(repo.as_deref(), &label, |event| ended_since(event, since))
+                })
+                .await
+                .map_err(|e| {
+                    Failure::precondition(format!(
+                        "reading the ledger failed in the daemon: {e}; retry"
+                    ))
+                })?
+                .map_err(|e| {
+                    Failure::precondition(format!(
+                        "cannot read the ledger: {e}; check FACTORY_STATE and XDG_STATE_HOME"
+                    ))
+                })?
             };
-            if let Some(event) = found
-                && ended_since(&event, began)
-            {
+            if let Some(event) = found {
                 return Ok(event);
             }
             if tokio::time::timeout_at(deadline, changed).await.is_err() {

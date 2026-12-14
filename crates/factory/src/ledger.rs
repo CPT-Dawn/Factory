@@ -109,8 +109,14 @@ impl Ledger {
         Ok(peaks)
     }
 
-    /// The latest `review` event of `label` (in `repo`, when one is named) as it landed.
-    pub fn last_review(&self, repo: Option<&str>, label: &str) -> io::Result<Option<Fields>> {
+    /// The latest `review` event of `label` (in `repo`, when one is named) that `ends` takes,
+    /// as it landed.
+    pub fn last_review(
+        &self,
+        repo: Option<&str>,
+        label: &str,
+        ends: impl Fn(&Fields) -> bool,
+    ) -> io::Result<Option<Fields>> {
         let text = match std::fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -126,6 +132,7 @@ impl Ledger {
                 event.get("type").and_then(Value::as_str) == Some("review")
                     && named(event, "label", label)
                     && repo.is_none_or(|repo| named(event, "repo", repo))
+                    && ends(event)
             }))
     }
 
