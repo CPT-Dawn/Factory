@@ -482,18 +482,16 @@ fn an_emulator_a_dead_daemon_left_booting_is_stopped_and_forgotten_never_ready()
     let child = boot_in_background(&sandbox, &wt, "--emulator");
     stop_daemon(&sandbox);
 
-    // The next daemon stops the emulator its dead one left booting, never marking it ready.
-    let kill = vec![
-        "-s".to_owned(),
-        "emulator-5580".to_owned(),
-        "emu".to_owned(),
-        "kill".to_owned(),
-    ];
-    let stopped = poll_until(|| sandbox.calls("adb").contains(&kill));
+    // The next daemon stops the emulator its dead one left booting, never marking it ready:
+    // it kills it, so the half-booted state is not saved as its snapshot (#309).
+    let kill = ["--user", "kill", "--signal=SIGKILL", "devlab-emu-0"]
+        .map(str::to_owned)
+        .to_vec();
+    let stopped = poll_until(|| sandbox.calls("systemctl").contains(&kill));
     assert!(
         stopped,
         "the emulator was not stopped: {:?}",
-        sandbox.calls("adb")
+        sandbox.calls("systemctl")
     );
     // The caller asks the next daemon again, and an emulator that was never ready is not there
     // to reuse: its acquire boots afresh. The new emulator stays stalled until the daemon has

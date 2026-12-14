@@ -59,6 +59,9 @@ mod lab_phones;
 mod lab_ready;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
+mod lab_snapshot;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
 mod lab_reclaim;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]

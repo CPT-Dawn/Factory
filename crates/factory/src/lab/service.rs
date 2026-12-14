@@ -31,8 +31,8 @@ use factory_core::lab::devices::{
     rotate_phones, shown_since,
 };
 use factory_core::lab::emulator::{
-    Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
-    unit_name,
+    Boot, Settle, State, after_restart, avd_name, boot_step, booting_note, free_indexes, index_of,
+    serial_of, unit_name,
 };
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
@@ -362,7 +362,7 @@ impl Lab {
             .name("lab-recover".to_owned())
             .spawn(move || {
                 for row in orphans {
-                    SystemdEmulators.stop(&unit_name(row.idx), &row.serial, &AdbCli);
+                    SystemdEmulators.discard(&unit_name(row.idx), &avd_name(row.idx));
                     let _ = lab.write(|c, _| store::delete_emulator(c, row.idx, "booting"));
                 }
                 lab.notify();
@@ -2401,7 +2401,7 @@ impl Lab {
         let lab = Arc::clone(self);
         let _ = blocking(move || {
             for spec in &specs {
-                SystemdEmulators.stop(&spec.unit, &spec.serial, &AdbCli);
+                SystemdEmulators.discard(&spec.unit, &spec.avd);
                 lab.write(|c, _| store::delete_emulator(c, spec.idx, "booting"))?;
             }
             lab.notify();

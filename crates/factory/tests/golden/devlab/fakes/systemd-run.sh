@@ -1,13 +1,21 @@
 # The world's systemd-run: starting an emulator unit makes it active and its emulator boot at once.
+# Each start is noted in world/boots as "<unit> quick" when it loads its AVD's quick-boot
+# snapshot, else "<unit> cold".
 w='@WORLD@'
 unit=
 port=
 gpu=
+avd=
+avd_home=
 prev=
 for a in "$@"; do
-  case "$a" in --unit=*) unit=${a#--unit=} ;; esac
+  case "$a" in
+  --unit=*) unit=${a#--unit=} ;;
+  --setenv=ANDROID_AVD_HOME=*) avd_home=${a#--setenv=ANDROID_AVD_HOME=} ;;
+  esac
   [ "$prev" = -port ] && port=$a
   [ "$prev" = -gpu ] && gpu=$a
+  [ "$prev" = -avd ] && avd=$a
   prev=$a
 done
 if grep -qxF systemd-run "$w/broken"; then
@@ -21,7 +29,13 @@ fi
   echo "$unit" >> "$w/units"
   echo "$unit $port" >> "$w/unit-ports"
   echo "$unit $gpu" >> "$w/unit-gpus"
+  echo "$unit $avd_home/$avd.avd" >> "$w/unit-avds"
 ) 9> "$w/units.lock"
+if [ -d "$avd_home/$avd.avd/snapshots/default_boot" ]; then
+  echo "$unit quick" >> "$w/boots"
+else
+  echo "$unit cold" >> "$w/boots"
+fi
 (
   flock 9
   echo "emulator-$port device product:sdk_gphone64_x86_64 model:sdk_gphone64_x86_64 device:emu64xa" >> "$w/devices"

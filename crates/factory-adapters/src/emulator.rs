@@ -48,6 +48,10 @@ pub trait Emulators: Send + Sync {
     fn unit_active(&self, unit: &str) -> Option<bool>;
     /// Stops the emulator: `emu kill` first, so it saves its snapshot, then the unit.
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb);
+    /// Stops the emulator of a boot that never finished: its process is killed, so it saves no
+    /// snapshot, and AVD `avd`'s quick-boot snapshot is removed, so its next start boots cold
+    /// instead of loading the state that failed to boot (#309).
+    fn discard(&self, unit: &str, avd: &str);
 }
 
 /// The user's systemd and the Android SDK.
@@ -275,6 +279,21 @@ impl Emulators for SystemdEmulators {
 
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb) {
         adb.emu_kill(serial);
+        self.await_end(unit);
+    }
+
+    fn discard(&self, unit: &str, avd: &str) {
+        systemctl(&["kill", "--signal=SIGKILL", unit], TIMEOUT);
+        self.await_end(unit);
+        if let Some(dir) = avd_ini(avd).as_deref().and_then(Path::parent) {
+            let _ = fs::remove_dir_all(dir.join("snapshots/default_boot"));
+        }
+    }
+}
+
+impl SystemdEmulators {
+    /// Waits up to 10 s for `unit` to end, then stops it.
+    fn await_end(&self, unit: &str) {
         for _ in 0..10 {
             if self.unit_active(unit) == Some(false) {
                 return;
@@ -361,6 +380,11 @@ impl Emulators for FakeEmulators {
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb) {
         self.record(format!("stop {unit}"));
         adb.emu_kill(serial);
+        self.units().remove(unit);
+    }
+
+    fn discard(&self, unit: &str, avd: &str) {
+        self.record(format!("discard {unit} {avd}"));
         self.units().remove(unit);
     }
 }
