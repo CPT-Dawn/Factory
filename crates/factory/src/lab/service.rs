@@ -362,7 +362,11 @@ impl Lab {
             .name("lab-recover".to_owned())
             .spawn(move || {
                 for row in orphans {
-                    SystemdEmulators.discard(&unit_name(row.idx), &avd_name(row.idx));
+                    if let Err(why) =
+                        SystemdEmulators.discard(&unit_name(row.idx), &avd_name(row.idx))
+                    {
+                        eprintln!("factory: lab: {why}");
+                    }
                     let _ = lab.write(|c, _| store::delete_emulator(c, row.idx, "booting"));
                 }
                 lab.notify();
@@ -2263,19 +2267,29 @@ async fn settle<W: AsyncWrite + Unpin>(
 /// ready, and those that finished idle.
 async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Result<(), String> {
     let specs: Vec<EmulatorSpec> = idxs.iter().map(|idx| android::spec(*idx, ask)).collect();
-    let started = {
+    // How many units started, and why the next one could not; a start that panicked may have
+    // started any of them.
+    let (began, started) = {
         let specs = specs.clone();
+        let all = specs.len();
         tokio::task::spawn_blocking(move || {
-            specs.iter().try_for_each(|spec| {
-                SystemdEmulators.ensure_avd(spec)?;
-                SystemdEmulators.start(spec)
-            })
+            for (began, spec) in specs.iter().enumerate() {
+                if let Err(why) = SystemdEmulators
+                    .ensure_avd(spec)
+                    .and_then(|()| SystemdEmulators.start(spec))
+                {
+                    return (began, Err(why));
+                }
+            }
+            (specs.len(), Ok(()))
         })
         .await
-        .unwrap_or_else(|e| Err(daemon_failed(&e)))
+        .unwrap_or_else(|e| (all, Err(daemon_failed(&e))))
     };
     if let Err(why) = started {
-        lab.forget(specs).await;
+        let mut booting = specs;
+        let unstarted = booting.split_off(began);
+        lab.forget(booting, unstarted).await;
         return Err(why);
     }
     let begun = Instant::now();
@@ -2301,7 +2315,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
         let steps = match steps {
             Ok(steps) => steps,
             Err(why) => {
-                lab.forget(pending).await;
+                lab.forget(pending, Vec::new()).await;
                 let _ = lab.hand_over(finished, None).await;
                 return Err(why);
             }
@@ -2319,7 +2333,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
             }
         }
         if let Some(why) = failed {
-            lab.forget(waiting).await;
+            lab.forget(waiting, Vec::new()).await;
             let _ = lab.hand_over(finished, None).await;
             return Err(why);
         }
@@ -2393,15 +2407,20 @@ impl Lab {
         }
     }
 
-    /// Stops emulators that won't boot and forgets them.
-    async fn forget(self: &Arc<Self>, specs: Vec<EmulatorSpec>) {
-        if specs.is_empty() {
+    /// Stops the emulators in `booting`, whose boots began and won't finish, and forgets them
+    /// with those in `unstarted`, whose units never started and whose snapshots stay.
+    async fn forget(self: &Arc<Self>, booting: Vec<EmulatorSpec>, unstarted: Vec<EmulatorSpec>) {
+        if booting.is_empty() && unstarted.is_empty() {
             return;
         }
         let lab = Arc::clone(self);
         let _ = blocking(move || {
-            for spec in &specs {
-                SystemdEmulators.discard(&spec.unit, &spec.avd);
+            for spec in &booting {
+                if let Err(why) = SystemdEmulators.discard(&spec.unit, &spec.avd) {
+                    eprintln!("factory: lab: {why}");
+                }
+            }
+            for spec in booting.iter().chain(&unstarted) {
                 lab.write(|c, _| store::delete_emulator(c, spec.idx, "booting"))?;
             }
             lab.notify();

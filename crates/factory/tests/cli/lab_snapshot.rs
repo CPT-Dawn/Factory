@@ -5,6 +5,7 @@
 //! `<unit> quick` or `<unit> cold` in `world/boots`, by whether the snapshot was there.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 use super::lab::{boot_in_background, lab, owned, stop_daemon, write_machine_config};
@@ -21,6 +22,10 @@ fn seed_snapshot(sandbox: &Sandbox) {
     let avd = sandbox.path("home/.android/avd/devlab-0.avd");
     fs::create_dir_all(snapshot(sandbox)).expect("make the snapshot");
     fs::write(avd.join("config.ini"), "avd.ini.encoding=UTF-8\n").expect("write config.ini");
+}
+
+fn daemon_log(sandbox: &Sandbox) -> String {
+    fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default()
 }
 
 /// Whether adb was asked to `emu kill` emulator-5580, which saves its snapshot.
@@ -110,4 +115,42 @@ fn a_booted_emulator_stopped_when_idle_saves_its_snapshot_and_boots_quick_again(
         world.read("boots"),
         "devlab-emu-0 cold\ndevlab-emu-0 quick\n"
     );
+}
+
+#[test]
+fn an_emulator_whose_unit_never_started_keeps_its_avds_snapshot() {
+    let (sandbox, world) = lab();
+    seed_snapshot(&sandbox);
+    let wt = world.worktree("plain-a");
+    world.apply("break systemd-run").unwrap();
+
+    let out = owned(&sandbox, &wt, &["acquire", "--emulator", "--quiet"]);
+
+    assert_eq!(out.code, 77, "{out:?}");
+    assert!(
+        snapshot(&sandbox).exists(),
+        "a boot that never began lost its snapshot"
+    );
+}
+
+#[test]
+fn a_snapshot_that_cannot_be_removed_is_named_in_the_daemon_log() {
+    let (sandbox, world) = lab();
+    seed_snapshot(&sandbox);
+    let snapshots = snapshot(&sandbox).parent().unwrap().to_path_buf();
+    let lock = |mode| fs::set_permissions(&snapshots, fs::Permissions::from_mode(mode)).unwrap();
+    lock(0o555);
+    let wt = world.worktree("plain-a");
+    world.apply("stall emulator-5580").unwrap();
+    let child = boot_in_background(&sandbox, &wt, "--emulator");
+
+    let died = run(sandbox.command("systemctl", &["--user", "stop", "devlab-emu-0"]));
+    assert_eq!(died.code, 0, "{died:?}");
+    let out = finish(child);
+    lock(0o755);
+
+    assert_eq!(out.code, 77, "{out:?}");
+    let named = format!("could not remove {}", snapshot(&sandbox).display());
+    let logged = poll_until(|| daemon_log(&sandbox).contains(&named));
+    assert!(logged, "{}", daemon_log(&sandbox));
 }

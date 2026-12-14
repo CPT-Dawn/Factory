@@ -50,8 +50,9 @@ pub trait Emulators: Send + Sync {
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb);
     /// Stops the emulator of a boot that never finished: its process is killed, so it saves no
     /// snapshot, and AVD `avd`'s quick-boot snapshot is removed, so its next start boots cold
-    /// instead of loading the state that failed to boot (#309).
-    fn discard(&self, unit: &str, avd: &str);
+    /// instead of loading the state that failed to boot (#309). Else why not: the unit would
+    /// not stop, or the snapshot stays.
+    fn discard(&self, unit: &str, avd: &str) -> Result<(), String>;
 }
 
 /// The user's systemd and the Android SDK.
@@ -282,25 +283,43 @@ impl Emulators for SystemdEmulators {
         self.await_end(unit);
     }
 
-    fn discard(&self, unit: &str, avd: &str) {
+    fn discard(&self, unit: &str, avd: &str) -> Result<(), String> {
         systemctl(&["kill", "--signal=SIGKILL", unit], TIMEOUT);
-        self.await_end(unit);
-        if let Some(dir) = avd_ini(avd).as_deref().and_then(Path::parent) {
-            let _ = fs::remove_dir_all(dir.join("snapshots/default_boot"));
+        let ended = self.await_end(unit);
+        let removed = avd_ini(avd)
+            .as_deref()
+            .and_then(Path::parent)
+            .map_or(Ok(()), |dir| {
+                remove_snapshot(&dir.join("snapshots/default_boot"))
+            });
+        match (ended, removed) {
+            (true, removed) => removed,
+            (false, Ok(())) => Err(format!("{unit} would not stop")),
+            (false, Err(why)) => Err(format!("{unit} would not stop; {why}")),
         }
     }
 }
 
 impl SystemdEmulators {
-    /// Waits up to 10 s for `unit` to end, then stops it.
-    fn await_end(&self, unit: &str) {
+    /// Waits up to 10 s for `unit` to end, then stops it; whether it ended.
+    fn await_end(&self, unit: &str) -> bool {
         for _ in 0..10 {
             if self.unit_active(unit) == Some(false) {
-                return;
+                return true;
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        systemctl(&["stop", unit], STOP_TIMEOUT);
+        systemctl(&["stop", unit], STOP_TIMEOUT)
+    }
+}
+
+/// Removes quick-boot snapshot `dir`; one that is not there is removed already.
+fn remove_snapshot(dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("could not remove {}: {e}", dir.display()))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -383,8 +402,9 @@ impl Emulators for FakeEmulators {
         self.units().remove(unit);
     }
 
-    fn discard(&self, unit: &str, avd: &str) {
+    fn discard(&self, unit: &str, avd: &str) -> Result<(), String> {
         self.record(format!("discard {unit} {avd}"));
         self.units().remove(unit);
+        Ok(())
     }
 }
