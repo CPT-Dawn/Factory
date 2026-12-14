@@ -87,10 +87,12 @@ the bun tool's words, so its scorecards read the same.
 retro, as the bun tool's `factory-stats digest` did, byte for byte on its fixtures (#255). It
 reads the logs, not the store. The session is a log's path, a session id or id prefix (the newest
 match under `~/.claude/projects`), or by default the newest session of the working directory.
-The digest goes to `<state>/stats/digest_<session>_<mode>[_<agent>][_<hash>].txt` and the line
-names it. `<agent>` is `--agent` as given, and `<hash>` is 8 hex digits of a SHA-256 of
-`--grep`, `--from` and `--to` when any is given, so the same query writes the same file and
-agents that digest one session in parallel each get their own (#312):
+The digest goes to `<state>/stats/digest_<session>_<mode>[+<agent>][~<hash>].txt` and the line
+names it. `<session>` and `<agent>` are the log's name and `--agent` with each character other
+than a letter, a digit, `.`, `-` or `_` written as `%XX`, cut to 120 and 64 bytes. `<hash>` is
+24 hex digits of a SHA-256 of the whole query. It shows when `--grep`, `--from` or `--to` is
+given or a name was cut. The same query writes the same file, and agents that digest one session
+in parallel each get their own (#312):
 
 ```
 stats digest 7f3c…: 412 requests, 388 tool calls, 6 errors, 3 subagents → ~/.local/state/factory/stats/digest_7f3c…_summary.txt

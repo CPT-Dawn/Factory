@@ -1,15 +1,15 @@
 //! `factory stats digest`: one Claude Code session log and its subagents' boiled down for a
 //! retro, as the bun tool's `factory-stats digest` did (#255). The digest goes to
-//! `<state>/stats/digest_<session>_<mode>[_<agent>][_<hash>].txt` and the line names it;
-//! `--json` prints the bun tool's JSON. The name carries what selects the digest, so digests of
-//! one session that agents run in parallel never write over each other (#312).
+//! `<state>/stats/`, named by [`file_name`], and the line names it; `--json` prints the bun tool's JSON. The
+//! name carries what selects the digest, so digests of one session that agents run in parallel
+//! never write over each other (#312).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use factory_core::exit::Exit;
-use factory_core::stats::digest::{self, Options, Session, Subagent};
+use factory_core::stats::digest::{self, Mode, Options, Session, Subagent};
 use sha2::{Digest, Sha256};
 
 use super::report::{Folder, name_part};
@@ -20,7 +20,7 @@ use crate::paths::Paths;
 pub fn run(opts: Options) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let arg = opts.arg.clone();
-    let selects = selects(&opts);
+    let selectors = opts.clone();
     let query = opts.query().map_err(Failure::usage)?;
     let cwd = std::env::current_dir()
         .map_err(|e| Failure::precondition(format!("cannot read the working directory: {e}")))?;
@@ -45,11 +45,7 @@ pub fn run(opts: Options) -> Result<Done, Failure> {
         .map(|n| n.to_string_lossy().trim_end_matches(".jsonl").to_owned())
         .unwrap_or_default();
     let dir = Folder::open(&paths.state, &["stats"])?;
-    let name = format!(
-        "digest_{}_{}{selects}.txt",
-        name_part(&stem),
-        d.mode.as_str()
-    );
+    let name = file_name(&stem, d.mode, &selectors);
     dir.write(&name, &format!("{}\n", d.text))?;
     let path = dir.path.join(&name);
     let json_text = d.json();
@@ -62,27 +58,53 @@ pub fn run(opts: Options) -> Result<Done, Failure> {
     Ok(done)
 }
 
-/// The file name's part after the mode: `_<agent>` when one is named, then `_<hash>`, the first
-/// 8 hex digits of a SHA-256 of the grep pattern and time range, when any is given.
-fn selects(opts: &Options) -> String {
-    let mut part = String::new();
+/// A digest's file name, `digest_<session>_<mode>[+<agent>][~<hash>].txt`: the same query names
+/// the same file, and two queries share one only when their hashes collide. [`name_part`] never
+/// writes `+` or `~`, so neither mark comes from a session or agent name. The hash, 24 hex digits
+/// of a SHA-256 of the whole query, shows when a grep pattern or time range is given, or when a
+/// session part over 120 bytes or an agent part over 64 is cut to keep the name within 255 bytes.
+fn file_name(stem: &str, mode: Mode, opts: &Options) -> String {
+    let (session, mut hashed) = cut(name_part(stem), 120);
+    hashed |= opts.grep.is_some() || opts.from.is_some() || opts.to.is_some();
+    let mut name = format!("digest_{session}_{}", mode.as_str());
     if let Some(agent) = &opts.agent {
-        part.push('_');
-        part.push_str(&name_part(agent));
+        let (agent, agent_cut) = cut(name_part(agent), 64);
+        hashed |= agent_cut;
+        name.push('+');
+        name.push_str(&agent);
     }
-    let picked = [("grep", &opts.grep), ("from", &opts.from), ("to", &opts.to)];
-    if picked.iter().any(|(_, v)| v.is_some()) {
+    if hashed {
         let mut hasher = Sha256::new();
-        for (key, value) in picked {
+        for (key, value) in [
+            ("session", Some(stem)),
+            ("mode", Some(mode.as_str())),
+            ("agent", opts.agent.as_deref()),
+            ("grep", opts.grep.as_deref()),
+            ("from", opts.from.as_deref()),
+            ("to", opts.to.as_deref()),
+        ] {
             if let Some(value) = value {
-                hasher.update(format!("{key}={value}\n"));
+                hasher.update(format!("{key}={value}\0"));
             }
         }
-        let hash = hasher.finalize();
-        part.push('_');
-        part.extend(hash[..4].iter().map(|b| format!("{b:02x}")));
+        name.push('~');
+        name.extend(hasher.finalize()[..12].iter().map(|b| format!("{b:02x}")));
     }
-    part
+    name.push_str(".txt");
+    name
+}
+
+/// `part` cut to at most `max` bytes on a character boundary, and whether it was cut.
+fn cut(mut part: String, max: usize) -> (String, bool) {
+    if part.len() <= max {
+        return (part, false);
+    }
+    let mut end = max;
+    while !part.is_char_boundary(end) {
+        end -= 1;
+    }
+    part.truncate(end);
+    (part, true)
 }
 
 /// The session log an argument names: a path, a session id or id prefix, or (none) the newest
