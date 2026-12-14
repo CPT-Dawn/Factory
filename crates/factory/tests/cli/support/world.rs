@@ -44,6 +44,8 @@ const STATE_FILES: &[&str] = &[
     "units",
     "unit-ports",
     "unit-gpus",
+    "unit-avds",
+    "boots",
     "broken",
     "locked",
     "stalled",
@@ -110,7 +112,9 @@ impl World {
     /// - `container <name>`: docker runs it, as a stack started outside devlab is run,
     /// - `pid <name> <pid>`: docker gives `<pid>` as the container's main PID,
     /// - `break <operation>` / `mend <operation>`: `supabase start`, `supabase stop` or `systemd-run` fails,
-    ///   or works again; a broken `systemctl is-active` dies by SIGTERM before it answers, and with
+    ///   or works again; a broken `systemctl kill` makes both `systemctl kill` and `systemctl stop`
+    ///   fail with the unit running on, a broken `systemctl is-active` dies by SIGTERM before it
+    ///   answers, and with
     ///   a broken `systemctl bus` it fails to reach the user's bus (exit 1). A broken
     ///   `track-devices first-frame` stops each new `adb track-devices -l` between its first
     ///   frame and noting it, and a broken `track-devices poll` stops each one between a look

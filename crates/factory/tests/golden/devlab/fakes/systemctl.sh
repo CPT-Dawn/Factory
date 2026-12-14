@@ -26,11 +26,18 @@ if [ "$1" = --user ]; then
       echo "{ path=emulator ; argv[]=emulator -avd devlab -no-window -gpu $gpu ; ignore_errors=no ; pid=1 ; code=(null) ; status=0/0 }"
     fi
     exit 0 ;;
-  stop)
-    # The unit's emulator ends with it: adb no longer lists it.
+  stop|kill)
+    # `stop <unit>`, or `kill --signal=SIGKILL <unit>`: the unit's emulator ends with it, saving
+    # no snapshot, and adb no longer lists it. While world/broken says "systemctl kill", both
+    # fail and the unit runs on.
+    if grep -sqxF "systemctl kill" "$w/broken"; then
+      echo "Failed to $2 unit: Connection timed out" >&2
+      exit 1
+    fi
     # Adb forgets it first, and its track streams show it gone, before the unit ends, as with
     # `adb emu kill`.
-    port=$(awk -v u="$3" '$1 == u { print $2 }' "$w/unit-ports" | tail -1)
+    for unit; do :; done
+    port=$(awk -v u="$unit" '$1 == u { print $2 }' "$w/unit-ports" | tail -1)
     if [ -n "$port" ]; then
       (
         flock 9
@@ -41,7 +48,7 @@ if [ "$1" = --user ]; then
     fi
     (
       flock 9
-      grep -vxF "$3" "$w/units" > "$w/units.new"
+      grep -vxF "$unit" "$w/units" > "$w/units.new"
       mv "$w/units.new" "$w/units"
     ) 9> "$w/units.lock"
     exit 0 ;;

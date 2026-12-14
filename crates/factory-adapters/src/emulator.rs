@@ -20,6 +20,9 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const AVD_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long `systemctl stop` may take on an emulator.
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+/// The file in an AVD's folder that says its emulator's last boot began and neither finished
+/// nor was discarded: the next start discards it first (#309).
+const DISCARD_PENDING: &str = "devlab-discard-pending";
 
 /// One emulator to boot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +51,14 @@ pub trait Emulators: Send + Sync {
     fn unit_active(&self, unit: &str) -> Option<bool>;
     /// Stops the emulator: `emu kill` first, so it saves its snapshot, then the unit.
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb);
+    /// Stops the emulator of a boot that never finished: its process is killed, so it saves no
+    /// snapshot, and AVD `avd`'s quick-boot snapshot is removed, so its next start boots cold
+    /// instead of loading the state that failed to boot (#309). Else why not: the unit would
+    /// not stop, or the snapshot stays.
+    fn discard(&self, unit: &str, avd: &str) -> Result<(), String>;
+    /// AVD `avd`'s emulator finished booting: its snapshot is worth keeping again, so its next
+    /// start loads it. Else why it could not say so; that next start then boots cold.
+    fn booted(&self, avd: &str) -> Result<(), String>;
 }
 
 /// The user's systemd and the Android SDK.
@@ -109,6 +120,11 @@ fn avd_homes() -> Vec<PathBuf> {
     );
     out.push(home.join(".android/avd"));
     out
+}
+
+/// The folder of AVD `name`, which holds its config.ini and its snapshots.
+fn avd_dir(name: &str) -> Option<PathBuf> {
+    avd_ini(name)?.parent().map(Path::to_path_buf)
 }
 
 fn avd_ini(name: &str) -> Option<PathBuf> {
@@ -217,6 +233,26 @@ impl Emulators for SystemdEmulators {
     }
 
     fn start(&self, spec: &EmulatorSpec) -> Result<(), String> {
+        // A boot that began and neither finished nor was discarded left its mark: its discard
+        // finishes before the AVD boots again, so the start neither takes the half-booted
+        // emulator as it runs nor loads its snapshot. The mark is made before the boot begins,
+        // so a cleanup that can write nothing still leaves it.
+        let avd = avd_dir(&spec.avd);
+        if let Some(dir) = &avd {
+            let mark = dir.join(DISCARD_PENDING);
+            if mark.exists() {
+                self.discard(&spec.unit, &spec.avd)
+                    .map_err(|why| format!("could not start {}: {why}", spec.unit))?;
+            }
+            fs::write(&mark, "").map_err(|e| {
+                format!(
+                    "could not start {}: could not write {}: {e}; run: chmod u+w {}",
+                    spec.unit,
+                    mark.display(),
+                    sh(&dir.to_string_lossy())
+                )
+            })?;
+        }
         if self.unit_active(&spec.unit) == Some(true) {
             // One that runs on another GPU, or on one systemd doesn't show, boots again.
             if running_gpu(&spec.unit).as_deref() == Some(spec.gpu.as_str()) {
@@ -228,8 +264,9 @@ impl Emulators for SystemdEmulators {
         let sdk = android_home().to_string_lossy().into_owned();
         // The emulator looks only in ANDROID_AVD_HOME and ~/.android/avd: name the folder
         // avdmanager used.
-        let avd_home = avd_ini(&spec.avd)
-            .and_then(|ini| ini.parent()?.parent().map(Path::to_path_buf))
+        let avd_home = avd
+            .as_ref()
+            .and_then(|dir| dir.parent().map(Path::to_path_buf))
             .map(|dir| dir.to_string_lossy().into_owned())
             .unwrap_or_default();
         let mut cmd = Command::new("systemd-run");
@@ -260,11 +297,18 @@ impl Emulators for SystemdEmulators {
         .stderr(Stdio::piped());
         match process::run(cmd, TIMEOUT) {
             Ok(out) if out.status.success() => Ok(()),
-            Ok(out) => Err(format!(
-                "could not start {}: {}",
-                spec.unit,
-                one_line(&String::from_utf8_lossy(&out.stderr))
-            )),
+            Ok(out) => {
+                // systemd-run said no: the boot never began, so its snapshot stays. A mark left
+                // behind costs only a cold boot.
+                if let Some(dir) = &avd {
+                    let _ = fs::remove_file(dir.join(DISCARD_PENDING));
+                }
+                Err(format!(
+                    "could not start {}: {}",
+                    spec.unit,
+                    one_line(&String::from_utf8_lossy(&out.stderr))
+                ))
+            }
             Err(e) => Err(format!("could not start {}: systemd-run: {e}", spec.unit)),
         }
     }
@@ -275,13 +319,89 @@ impl Emulators for SystemdEmulators {
 
     fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb) {
         adb.emu_kill(serial);
+        self.await_end(unit);
+    }
+
+    fn discard(&self, unit: &str, avd: &str) -> Result<(), String> {
+        systemctl(&["kill", "--signal=SIGKILL", unit], TIMEOUT);
+        let mut why = Vec::new();
+        if !self.await_end(unit) {
+            why.push(format!(
+                "{unit} would not stop; run: systemctl --user kill --signal=SIGKILL {}",
+                sh(unit)
+            ));
+        }
+        if let Some(dir) = avd_dir(avd) {
+            if let Err(e) = remove_snapshot(&dir.join("snapshots/default_boot")) {
+                why.push(e);
+            }
+            // The start's mark stays until a discard finishes: the AVD's next start finishes it.
+            if why.is_empty()
+                && let Err(e) = remove_mark(&dir)
+            {
+                why.push(e);
+            }
+        }
+        if why.is_empty() {
+            Ok(())
+        } else {
+            Err(why.join("; "))
+        }
+    }
+
+    fn booted(&self, avd: &str) -> Result<(), String> {
+        avd_dir(avd).map_or(Ok(()), |dir| remove_mark(&dir))
+    }
+}
+
+impl SystemdEmulators {
+    /// Waits up to 10 s for `unit` to end, then stops it; whether it ended.
+    fn await_end(&self, unit: &str) -> bool {
         for _ in 0..10 {
             if self.unit_active(unit) == Some(false) {
-                return;
+                return true;
             }
             std::thread::sleep(Duration::from_secs(1));
         }
-        systemctl(&["stop", unit], STOP_TIMEOUT);
+        systemctl(&["stop", unit], STOP_TIMEOUT)
+    }
+}
+
+/// Removes quick-boot snapshot `dir`; one that is not there is removed already.
+fn remove_snapshot(dir: &Path) -> Result<(), String> {
+    match fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "could not remove {}: {e}; run: chmod -R u+w {} && rm -r {}",
+            dir.display(),
+            sh(&dir.parent().unwrap_or(dir).to_string_lossy()),
+            sh(&dir.to_string_lossy())
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Removes the discard mark of the AVD in folder `avd`; one that is not there is removed already.
+fn remove_mark(avd: &Path) -> Result<(), String> {
+    let mark = avd.join(DISCARD_PENDING);
+    match fs::remove_file(&mark) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
+            "could not remove {}: {e}; run: chmod u+w {} && rm {}",
+            mark.display(),
+            sh(&avd.to_string_lossy()),
+            sh(&mark.to_string_lossy())
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// `word` as one shell word: bare when it holds only characters no shell reads specially,
+/// else in single quotes.
+fn sh(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=+:,@%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', r"'\''"))
     }
 }
 
@@ -362,5 +482,16 @@ impl Emulators for FakeEmulators {
         self.record(format!("stop {unit}"));
         adb.emu_kill(serial);
         self.units().remove(unit);
+    }
+
+    fn discard(&self, unit: &str, avd: &str) -> Result<(), String> {
+        self.record(format!("discard {unit} {avd}"));
+        self.units().remove(unit);
+        Ok(())
+    }
+
+    fn booted(&self, avd: &str) -> Result<(), String> {
+        self.record(format!("booted {avd}"));
+        Ok(())
     }
 }

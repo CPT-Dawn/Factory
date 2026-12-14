@@ -120,7 +120,7 @@ track-devices)
     done
     exit 0 ;;
   emu)
-    # emu kill: the emulator saves its snapshot and exits, and its unit with it. Adb forgets
+    # emu kill: the emulator saves its quick-boot snapshot and exits, and its unit with it. Adb forgets
     # it first, and every track stream has shown it gone, before the unit ends: whoever sees
     # the unit end (the daemon that stops an emulator waits for that) may start a new emulator
     # on the serial at once, and neither one line of the world nor a stale frame of a stream
@@ -135,6 +135,8 @@ track-devices)
       ) 9> "$w/devices.lock"
       streamed "$serial" || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
       if [ -n "$unit" ]; then
+        avd=$(awk -v u="$unit" '$1 == u { sub(/^[^ ]* /, ""); print }' "$w/unit-avds" | tail -1)
+        [ -n "$avd" ] && mkdir -p "$avd/snapshots/default_boot"
         (
           flock 9
           grep -vxF "$unit" "$w/units" > "$w/units.new"
