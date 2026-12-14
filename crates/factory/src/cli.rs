@@ -115,7 +115,7 @@ pub enum Command {
         /// Declare the repo's Supabase stack, in this directory, in a new devlab.json
         #[arg(long, value_name = "DIR", value_parser = NonEmptyStringValueParser::new())]
         stack: Option<String>,
-        /// Declare the devices one owner may hold, in a new devlab.json
+        /// Declare the phones one owner may hold, in a new devlab.json
         #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
         devices: Option<u32>,
     },

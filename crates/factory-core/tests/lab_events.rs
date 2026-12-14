@@ -147,7 +147,7 @@ fn a_wait_on_a_cap_says_which_cap_and_its_size() {
     );
     assert_eq!(
         object(&wait_reason(
-            "owner claude:1 already holds 2 device(s); 1 more would pass its cap of 2 (maxDevicesPerOwner; waits for one of its own leases to end)"
+            "owner claude:1 already holds 2 phone(s); 1 more would pass its cap of 2 (maxDevicesPerOwner; waits for one of its own leases to end)"
         )),
         json!({"wait": "device-cap", "cap": 2})
     );

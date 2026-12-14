@@ -199,7 +199,7 @@ static CAPS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
             "emulator-cap",
             cap(r"the emulator cap \((\d+)\) is reached"),
         ),
-        ("device-cap", cap(r"device\(s\); .* its cap of (\d+)")),
+        ("device-cap", cap(r"phone\(s\); .* its cap of (\d+)")),
         ("slot-cap", cap(r"stack slots; cap (\d+)")),
     ]
 });

@@ -105,7 +105,7 @@ pub fn plan(ask: &Reserve, board: &Board, now: i64) -> Plan {
                     worktree: String::new(),
                     project: Some(ask.project.name.clone()),
                     slot: Some(slot),
-                    devices: 0,
+                    phones: 0,
                     owner: ask.owner.clone(),
                     owner_label: ask.owner_label.clone(),
                 });
@@ -214,7 +214,7 @@ mod tests {
             worktree: String::new(),
             project: Some("demo".to_owned()),
             slot: Some(slot),
-            devices: 0,
+            phones: 0,
             owner: owner.to_owned(),
             owner_label: format!("claude:{}", owner.split(':').next().unwrap_or("")),
         }

@@ -25,7 +25,7 @@ pub struct Args {
     pub verify: Option<String>,
     /// A Supabase stack's directory, to declare in `devlab.json`.
     pub stack: Option<String>,
-    /// How many devices one owner may hold, to declare in `devlab.json`.
+    /// How many phones one owner may hold, to declare in `devlab.json`.
     pub devices: Option<u32>,
 }
 

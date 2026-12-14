@@ -219,6 +219,8 @@ pub struct PlanInput {
     pub mode: Mode,
     /// Phones that are ready and held by nobody, by serial.
     pub free_phones: Vec<String>,
+    /// Phones the request's owner may still take under its cap (`maxDevicesPerOwner`).
+    pub phone_room: u32,
     /// Emulators devlab booted, attached and held by nobody, on the GPU the request asks for.
     pub idle_emulators: Vec<String>,
     /// Such emulators on another GPU: one is booted again, on the asked GPU, before a new one.
@@ -290,22 +292,30 @@ pub fn rotate_phones(phones: &mut [String], last_granted: &BTreeMap<String, i64>
     });
 }
 
-/// All or nothing: free ready phones first, then idle emulators, then idle emulators on another
-/// GPU booted again, then new emulators while the emulator cap and the memory floor allow; else
-/// why the request waits.
+/// All or nothing: free ready phones first, as many as the owner's phone cap leaves it, then
+/// idle emulators, then idle emulators on another GPU booted again, then new emulators while the
+/// emulator cap and the memory floor allow; else why the request waits.
 pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
     let take = |from: &[String], n: u32| -> Vec<String> {
         from.iter().take(n as usize).cloned().collect()
     };
-    let phones = if p.mode == Mode::Emulator {
-        Vec::new()
+    let (phones, past_cap) = if p.mode == Mode::Emulator {
+        (Vec::new(), 0)
     } else {
-        take(&p.free_phones, p.want)
+        let free = take(&p.free_phones, p.want);
+        let phones = take(&free, p.phone_room);
+        let past_cap = free.len() - phones.len();
+        (phones, past_cap)
     };
     let mut need = p.want - u32::try_from(phones.len()).unwrap_or(p.want);
     let why = || {
+        let past_cap = if past_cap > 0 {
+            format!(", {past_cap} free past the owner's cap (maxDevicesPerOwner)")
+        } else {
+            String::new()
+        };
         format!(
-            "{} phone(s) busy{}",
+            "{} phone(s) busy{}{past_cap}",
             p.busy_phones,
             p.unready.wait_details()
         )
@@ -567,6 +577,7 @@ mod tests {
     fn base() -> PlanInput {
         PlanInput {
             want: 1,
+            phone_room: u32::MAX,
             max_emulators: 2,
             mem_available_mb: 32000,
             host_floor_mb: 5120,
@@ -593,6 +604,40 @@ mod tests {
         let mut none = s(&["Z", "M", "A"]);
         rotate_phones(&mut none, &BTreeMap::new());
         assert_eq!(none, s(&["A", "M", "Z"]));
+    }
+
+    #[test]
+    fn phones_past_the_owners_cap_are_left_for_emulators() {
+        let capped = |mode, phone_room| PlanInput {
+            want: 2,
+            mode,
+            phone_room,
+            free_phones: s(&["P1", "P2"]),
+            idle_emulators: s(&["emulator-5554"]),
+            ..base()
+        };
+        assert_eq!(
+            plan_devices(&capped(Mode::Any, 1)),
+            Ok(Plan {
+                phones: s(&["P1"]),
+                reuse: s(&["emulator-5554"]),
+                ..Plan::default()
+            })
+        );
+        assert_eq!(
+            plan_devices(&PlanInput {
+                max_emulators: 0,
+                ..capped(Mode::Any, 0)
+            }),
+            Err("no free phone (0 phone(s) busy, 2 free past the owner's cap (maxDevicesPerOwner)) and the emulator cap (0) is reached".into())
+        );
+        assert_eq!(
+            plan_devices(&capped(Mode::Phone, 1)),
+            Err(
+                "no free phone: 0 phone(s) busy, 1 free past the owner's cap (maxDevicesPerOwner)"
+                    .into()
+            )
+        );
     }
 
     #[test]

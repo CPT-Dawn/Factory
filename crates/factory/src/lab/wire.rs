@@ -216,7 +216,7 @@ impl Reservation {
             id: 0,
             project: Some(self.project.clone()),
             slot: Some(self.slot),
-            devices: 0,
+            phones: 0,
             worktree: String::new(),
             owner: self.owner_key(),
             owner_label: self.owner_label.clone(),
@@ -456,7 +456,8 @@ impl Lease {
             id: self.id,
             project: self.project.clone(),
             slot: self.slot,
-            devices: u32::try_from(self.devices.len()).unwrap_or(u32::MAX),
+            phones: u32::try_from(self.devices.iter().filter(|d| d.kind == "phone").count())
+                .unwrap_or(u32::MAX),
             worktree: self.worktree.clone(),
             owner: self.owner_key(),
             owner_label: self.owner_label.clone(),
