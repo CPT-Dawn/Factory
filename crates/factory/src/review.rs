@@ -59,7 +59,7 @@ use crate::output::{Done, Failure};
 use crate::paths::Paths;
 use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, QuotaParam, QuotaParams, REVIEW_ACQUIRE,
-    REVIEW_BEGIN, REVIEW_QUOTA, ReviewRef,
+    REVIEW_BEGIN, REVIEW_QUOTA, ReviewBegun, ReviewRef,
 };
 
 /// Lines of context around each change in the bundle's diff, so the reviewer rarely opens a
@@ -181,6 +181,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         from: &run.from,
         build: buildinfo::BUILD,
         follow_up: &run.follow_up,
+        began: run.began,
         result: match (&run.reading, &failed) {
             (Some(reading), None) => Ok(reading),
             _ => Err(failed
@@ -286,12 +287,14 @@ struct Run {
     follow_up: String,
     /// The commit the base named.
     base_commit: String,
+    /// When the daemon noted the run's start, which its event names.
+    began: Option<Timestamp>,
     reading: Option<Reading>,
 }
 
-/// Tells the daemon the review of the repo in the working directory is under way, before any
-/// step that can take long, so a wait on its label from now on waits for this run's end, not
-/// an earlier run's (#308). The session it opens holds the review's slot later.
+/// Tells the daemon the review of the repo in the working directory is under way, as soon as
+/// the repo is named and before any other step, so a wait on its label from now on waits for
+/// this run's end, not an earlier run's (#308). The session it opens holds the review's slot later.
 fn begin(
     args: &Args,
     paths: &Paths,
@@ -308,15 +311,16 @@ fn begin(
             "{e}; run factory review inside the repo under review"
         ))
     })?;
-    run.branch = repo.branch().unwrap_or_default();
     let mut daemon = client::Session::open(paths)?;
-    daemon.call::<_, ()>(
+    let begun: ReviewBegun = daemon.call(
         REVIEW_BEGIN,
         &ReviewRef {
             repo: run.repo.clone(),
             label: args.label.clone(),
         },
     )?;
+    run.began = Some(Timestamp::from_unix_millis(begun.began_ms));
+    run.branch = repo.branch().unwrap_or_default();
     Ok((Checkout { cwd, repo }, daemon))
 }
 

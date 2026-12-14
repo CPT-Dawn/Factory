@@ -220,6 +220,12 @@ impl Store {
                  start TEXT,
                  told INTEGER NOT NULL DEFAULT 0
              );
+             CREATE TABLE IF NOT EXISTS review_start (
+                 repo TEXT NOT NULL,
+                 label TEXT NOT NULL,
+                 began_ms INTEGER NOT NULL,
+                 PRIMARY KEY (repo, label)
+             );
              CREATE TABLE IF NOT EXISTS prune_pass (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  began_ms INTEGER NOT NULL
@@ -649,6 +655,26 @@ impl Store {
                 history::window_of(&window).map(|window| HistoryRow { window, ..row })
             })
             .collect())
+    }
+
+    /// Records that the latest run of `label` in `repo` began at `began_ms`.
+    pub fn review_began(&self, repo: &str, label: &str, began_ms: i64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO review_start (repo, label, began_ms) VALUES (?1, ?2, ?3)
+             ON CONFLICT (repo, label) DO UPDATE SET began_ms = ?3",
+            params![repo, label, began_ms],
+        )?;
+        Ok(())
+    }
+
+    /// When the latest run of `label` (in `repo`, when one is named) began, in milliseconds
+    /// since the epoch; none before the first.
+    pub fn review_start(&self, repo: Option<&str>, label: &str) -> rusqlite::Result<Option<i64>> {
+        self.db.query_row(
+            "SELECT MAX(began_ms) FROM review_start WHERE label = ?1 AND (?2 IS NULL OR repo = ?2)",
+            params![label, repo],
+            |row| row.get(0),
+        )
     }
 
     /// When the last prune pass began (in milliseconds since the epoch); none before the first.

@@ -124,7 +124,7 @@ Every run, failed ones too, logs one `review` event with review.sh's fields: `re
 branch spec outcome verdict reason reviewer tier tier_source pool model effort tokens duration_s report stream
 bundle_bytes files` and the report's `FINDINGS:` words, `from` and `head` as 8 characters. `reviewer` is the
 CLI (`agy`, `codex`, `claude`), `pool` the backend. factory adds `backend`, `fallback_from`, `skipped`,
-`failed`, `same_vendor`, `findings` and the counts.
+`failed`, `same_vendor`, `findings`, `began` (when the daemon noted the run's start) and the counts.
 
 ## What the shim prints and returns
 
@@ -148,8 +148,9 @@ timeout is 9 minutes.
 - It waits in the repo of the directory it runs in; from a directory that is no repo it takes the label in any
   repo.
 - A review that was running when the wait began is waited for. A review that already ended is answered at once
-  with its last event, unless a newer run of the same label has begun since, from the moment its `factory review` was called: then
-  it waits for that run.
+  with its last event, unless a newer run of the same label has begun since: then it waits for that run, and only that run's event
+  answers it, also across a daemon restart. A run begins as its first step, once it has named its repo, before
+  any slow step and before it asks for a slot; its event names that moment as `began`.
 
 ## Limits
 
