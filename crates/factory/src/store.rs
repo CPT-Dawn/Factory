@@ -220,6 +220,12 @@ impl Store {
                  start TEXT,
                  told INTEGER NOT NULL DEFAULT 0
              );
+             CREATE TABLE IF NOT EXISTS review_start (
+                 repo TEXT NOT NULL,
+                 label TEXT NOT NULL,
+                 began_ms INTEGER NOT NULL,
+                 PRIMARY KEY (repo, label)
+             );
              CREATE TABLE IF NOT EXISTS prune_pass (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  began_ms INTEGER NOT NULL
@@ -651,6 +657,31 @@ impl Store {
             .collect())
     }
 
+    /// Records that the latest run of `label` in `repo` began at `at_ms`, or just after the
+    /// last start of `label` in any repo when that is not earlier, so no two starts of a label
+    /// are the same moment; returns the start it recorded.
+    pub fn review_began(&self, repo: &str, label: &str, at_ms: i64) -> rusqlite::Result<i64> {
+        self.db.query_row(
+            "INSERT INTO review_start (repo, label, began_ms)
+             VALUES (?1, ?2, MAX(?3, COALESCE(
+                 (SELECT MAX(began_ms) + 1 FROM review_start WHERE label = ?2), ?3)))
+             ON CONFLICT (repo, label) DO UPDATE SET began_ms = excluded.began_ms
+             RETURNING began_ms",
+            params![repo, label, at_ms],
+            |row| row.get(0),
+        )
+    }
+
+    /// When the latest run of `label` (in `repo`, when one is named) began, in milliseconds
+    /// since the epoch; none before the first.
+    pub fn review_start(&self, repo: Option<&str>, label: &str) -> rusqlite::Result<Option<i64>> {
+        self.db.query_row(
+            "SELECT MAX(began_ms) FROM review_start WHERE label = ?1 AND (?2 IS NULL OR repo = ?2)",
+            params![label, repo],
+            |row| row.get(0),
+        )
+    }
+
     /// When the last prune pass began (in milliseconds since the epoch); none before the first.
     pub fn last_prune(&self) -> rusqlite::Result<Option<i64>> {
         self.db
@@ -1066,6 +1097,24 @@ mod tests {
             resets: 4_000_000_000_000,
             seen: 1_000,
         }
+    }
+
+    #[test]
+    fn a_review_start_noted_in_the_same_millisecond_as_the_last_comes_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("factory.db")).unwrap();
+
+        let first = store.review_began("repo", "t1-r1", 1_000).unwrap();
+        let same = store.review_began("repo", "t1-r1", 1_000).unwrap();
+        let earlier = store.review_began("elsewhere", "t1-r1", 900).unwrap();
+        let later = store.review_began("repo", "t1-r1", 5_000).unwrap();
+
+        assert_eq!((first, same, earlier, later), (1_000, 1_001, 1_002, 5_000));
+        assert_eq!(
+            store.review_start(Some("repo"), "t1-r1").unwrap(),
+            Some(5_000)
+        );
+        assert_eq!(store.review_start(None, "t1-r1").unwrap(), Some(5_000));
     }
 
     #[test]

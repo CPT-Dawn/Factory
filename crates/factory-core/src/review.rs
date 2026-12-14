@@ -7,6 +7,8 @@ use std::fmt;
 
 use serde_json::Value;
 
+use crate::timestamp::Timestamp;
+
 /// A label that would not make a safe file name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadLabel(pub String);
@@ -1169,6 +1171,9 @@ pub struct Record<'a> {
     pub build: &'a str,
     /// The follow-up issue a new round 1 reviews, past another prefix's cap.
     pub follow_up: &'a str,
+    /// When the daemon noted the run's start: a wait on the label tells this run's event from
+    /// an overlapping run's by it.
+    pub began: Option<Timestamp>,
     /// What the report says, or why the run failed.
     pub result: Result<&'a Reading, &'a str>,
 }
@@ -1221,6 +1226,10 @@ impl Record<'_> {
             format!("report={}", self.report),
             format!("stream={}", self.stream),
             format!("build={}", self.build),
+            format!(
+                "began={}",
+                self.began.map_or_else(String::new, |at| at.to_string())
+            ),
         ];
         if let Ok(reading) = self.result {
             let Counts {
@@ -2153,6 +2162,7 @@ diff --git a/README.md b/README.md
             from: "",
             build: "ed05528-dirty",
             follow_up: "",
+            began: Some(Timestamp::from_unix_millis(1_000)),
             result,
         }
     }
@@ -2186,6 +2196,7 @@ diff --git a/README.md b/README.md
             "standards_hard=1",
             "tags=x",
             "build=ed05528-dirty",
+            "began=1970-01-01T00:00:01.000Z",
         ] {
             assert!(pairs.iter().any(|p| p == pair), "{pair} in {pairs:?}");
         }

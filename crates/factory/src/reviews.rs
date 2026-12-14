@@ -1,11 +1,11 @@
 //! `factory wait review`: blocks, silent, until the review of a label has ended, and prints
 //! its one-line result.
 //!
-//! The ledger's `review` event is the end of a review. The daemon also notes when each review
-//! asked for its slot, so a wait on a label that is being run again waits for that run's event
-//! instead of answering from the last run's.
+//! The ledger's `review` event is the end of a review. The daemon also keeps, in its database,
+//! when the latest run of each label began (its `review.begin`, sent before any step that can
+//! take long), so a wait on a label that is being run again waits for that run's event instead
+//! of answering from an earlier run's, across a daemon restart too.
 
-use std::collections::HashMap;
 use std::env;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,6 +25,7 @@ use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
 use crate::protocol::{ReviewRef, WAIT_REVIEW, WaitReviewParams};
+use crate::store::Store;
 use factory_core::event::Fields;
 
 pub fn wait(label: &str, timeout: Duration) -> Result<Done, Failure> {
@@ -54,24 +55,39 @@ pub fn wait(label: &str, timeout: Duration) -> Result<Done, Failure> {
     Ok(done)
 }
 
-/// When each review last asked for a slot, and the waits that watch for one to end.
-#[derive(Default)]
+/// When each review last began, and the waits that watch for one to end.
 pub struct Reviews {
-    started: Mutex<HashMap<ReviewRef, Timestamp>>,
+    store: Mutex<Store>,
     changed: Notify,
 }
 
 impl Reviews {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ReviewRef, Timestamp>> {
-        self.started
+    pub fn new(store: Store) -> Reviews {
+        Reviews {
+            store: Mutex::new(store),
+            changed: Notify::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
+        self.store
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Notes that `review` is under way now: an event of its label older than this is the end
-    /// of an earlier run, not of this one.
-    pub fn started(&self, review: ReviewRef) {
-        self.lock().insert(review, clock::now());
+    /// Notes that `review` is under way now, and returns the moment, after every start of its
+    /// label noted before: an event of its label from a run that began earlier is the end of
+    /// that run, not of this one.
+    pub fn started(&self, review: &ReviewRef) -> Result<Timestamp, Failure> {
+        let began = self
+            .lock()
+            .review_began(&review.repo, &review.label, clock::now().unix_millis())
+            .map_err(|e| {
+                Failure::precondition(format!(
+                    "cannot note the review's start in the database: {e}; check FACTORY_STATE"
+                ))
+            })?;
+        Ok(Timestamp::from_unix_millis(began))
     }
 
     /// Wakes the waits: a `review` event landed.
@@ -79,20 +95,20 @@ impl Reviews {
         self.changed.notify_waiters();
     }
 
-    /// When the latest run of `label` (in `repo`, when one is named) began, if this daemon saw it.
-    pub fn began(&self, repo: Option<&str>, label: &str) -> Option<Timestamp> {
-        self.lock()
-            .iter()
-            .filter(|(review, _)| {
-                review.label == label && repo.is_none_or(|repo| review.repo == repo)
-            })
-            .map(|(_, began)| *began)
-            .max()
+    /// When the latest run of `label` (in `repo`, when one is named) began, if one was noted.
+    pub fn began(&self, repo: Option<&str>, label: &str) -> Result<Option<Timestamp>, Failure> {
+        let began = self.lock().review_start(repo, label).map_err(|e| {
+            Failure::precondition(format!(
+                "cannot read the reviews' starts from the database: {e}; check FACTORY_STATE"
+            ))
+        })?;
+        Ok(began.map(Timestamp::from_unix_millis))
     }
 
-    /// The `review` event that ended the latest run of `label`, a run that began at `since` or
-    /// later (the run the wait began on, which an earlier daemon may have seen). Fails with exit
-    /// 124 when none lands by `deadline`, `limit` after the wait began.
+    /// The latest `review` event of `label` that ends a run begun at `since` or later: `since` is
+    /// when the latest run began as the wait began (as this daemon or an earlier one saw it), so
+    /// that run's end answers, or a later run's, never an earlier run's. Fails with exit 124 when
+    /// none lands by `deadline`, `limit` after the wait began.
     pub async fn wait(
         &self,
         ledger: &Arc<Ledger>,
@@ -105,26 +121,25 @@ impl Reviews {
             // Enabled before the look, so an end that lands during it is not missed.
             let mut changed = std::pin::pin!(self.changed.notified());
             changed.as_mut().enable();
-            let began = self.began(params.repo.as_deref(), &params.label).max(since);
             let found = {
                 let ledger = Arc::clone(ledger);
                 let (repo, label) = (params.repo.clone(), params.label.clone());
-                tokio::task::spawn_blocking(move || ledger.last_review(repo.as_deref(), &label))
-                    .await
-                    .map_err(|e| {
-                        Failure::precondition(format!(
-                            "reading the ledger failed in the daemon: {e}; retry"
-                        ))
-                    })?
-                    .map_err(|e| {
-                        Failure::precondition(format!(
-                            "cannot read the ledger: {e}; check FACTORY_STATE and XDG_STATE_HOME"
-                        ))
-                    })?
+                tokio::task::spawn_blocking(move || {
+                    ledger.last_review(repo.as_deref(), &label, |event| ended_since(event, since))
+                })
+                .await
+                .map_err(|e| {
+                    Failure::precondition(format!(
+                        "reading the ledger failed in the daemon: {e}; retry"
+                    ))
+                })?
+                .map_err(|e| {
+                    Failure::precondition(format!(
+                        "cannot read the ledger: {e}; check FACTORY_STATE and XDG_STATE_HOME"
+                    ))
+                })?
             };
-            if let Some(event) = found
-                && ended_since(&event, began)
-            {
+            if let Some(event) = found {
                 return Ok(event);
             }
             if tokio::time::timeout_at(deadline, changed).await.is_err() {
@@ -141,15 +156,18 @@ impl Reviews {
     }
 }
 
-/// Whether `event` landed after the run that began at `began`; any event ends a run no one saw
-/// begin.
+/// Whether `event` ends the run that began at `began`: one that names when its run began ends
+/// that run or a later one, and one that does not (logged by hand, or by an older factory) ends
+/// whatever run it landed after. Any event ends a run no one saw begin.
 fn ended_since(event: &Fields, began: Option<Timestamp>) -> bool {
-    let landed = event
-        .get("ts")
-        .and_then(Value::as_str)
-        .and_then(Timestamp::parse);
-    match (began, landed) {
-        (Some(began), Some(landed)) => landed >= began,
+    let at = |key| {
+        event
+            .get(key)
+            .and_then(Value::as_str)
+            .and_then(Timestamp::parse)
+    };
+    match (began, at("began").or_else(|| at("ts"))) {
+        (Some(began), Some(ended)) => ended >= began,
         _ => true,
     }
 }

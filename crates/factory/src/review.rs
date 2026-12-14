@@ -59,7 +59,7 @@ use crate::output::{Done, Failure};
 use crate::paths::Paths;
 use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, QuotaParam, QuotaParams, REVIEW_ACQUIRE,
-    REVIEW_QUOTA, ReviewRef,
+    REVIEW_BEGIN, REVIEW_QUOTA, ReviewBegun, ReviewRef,
 };
 
 /// Lines of context around each change in the bundle's diff, so the reviewer rarely opens a
@@ -127,12 +127,11 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         .transpose()?;
     let paths = Paths::from_env()?;
     let started = Instant::now();
-    let setup = config::review_setup_checked(&paths, &AgyModelsCli);
     let mut run = Run::default();
-    let result = match &setup {
-        Ok(setup) => review(args, caller, &paths, setup, &mut run),
-        Err(failure) => Err(Failure::new(failure.exit, failure.message.clone())),
-    };
+    let result = begin(args, &paths, &mut run).and_then(|(checkout, daemon)| {
+        let setup = config::review_setup_checked(&paths, &AgyModelsCli)?;
+        review(args, caller, &paths, &setup, &checkout, daemon, &mut run)
+    });
     // A skip the spec has reported (an inactive sandbox) stays in the line of a run that fails.
     let result = result.map_err(|failure| match run.notes.is_empty() {
         true => failure,
@@ -182,6 +181,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         from: &run.from,
         build: buildinfo::BUILD,
         follow_up: &run.follow_up,
+        began: run.began,
         result: match (&run.reading, &failed) {
             (Some(reading), None) => Ok(reading),
             _ => Err(failed
@@ -287,17 +287,19 @@ struct Run {
     follow_up: String,
     /// The commit the base named.
     base_commit: String,
+    /// When the daemon noted the run's start, which its event names.
+    began: Option<Timestamp>,
     reading: Option<Reading>,
 }
 
-fn review(
+/// Tells the daemon the review of the repo in the working directory is under way, as soon as
+/// the repo is named and before any other step, so a wait on its label from now on waits for
+/// this run's end, not an earlier run's (#308). The session it opens holds the review's slot later.
+fn begin(
     args: &Args,
-    caller: Option<Tier>,
     paths: &Paths,
-    setup: &ReviewSetup,
     run: &mut Run,
-) -> Result<Done, Failure> {
-    bounded(args.timeout, &setup.backends)?;
+) -> Result<(Checkout, client::Session), Failure> {
     let cwd = env::current_dir().map_err(|e| {
         Failure::precondition(format!(
             "cannot read the working directory: {e}; cd into the repo under review"
@@ -309,13 +311,42 @@ fn review(
             "{e}; run factory review inside the repo under review"
         ))
     })?;
+    let mut daemon = client::Session::open(paths)?;
+    let begun: ReviewBegun = daemon.call(
+        REVIEW_BEGIN,
+        &ReviewRef {
+            repo: run.repo.clone(),
+            label: args.label.clone(),
+        },
+    )?;
+    run.began = Some(Timestamp::from_unix_millis(begun.began_ms));
     run.branch = repo.branch().unwrap_or_default();
+    Ok((Checkout { cwd, repo }, daemon))
+}
+
+/// The working directory the review runs in, and its repo.
+struct Checkout {
+    cwd: PathBuf,
+    repo: GitRepo,
+}
+
+fn review(
+    args: &Args,
+    caller: Option<Tier>,
+    paths: &Paths,
+    setup: &ReviewSetup,
+    checkout: &Checkout,
+    mut daemon: client::Session,
+    run: &mut Run,
+) -> Result<Done, Failure> {
+    bounded(args.timeout, &setup.backends)?;
+    let Checkout { cwd, repo } = checkout;
     let files = Files::new(paths, &run.repo, &args.label)?;
     let followed = follow_up(args)?;
-    let mut escalate = held(&repo, args, &run.repo, &files.events, followed.as_ref())?;
+    let mut escalate = held(repo, args, &run.repo, &files.events, followed.as_ref())?;
     run.follow_up = followed.map(|(issue, _)| issue).unwrap_or_default();
     let previous = previous_report(args, &files)?;
-    let inputs = Inputs::gather(&repo, args, previous.as_deref(), &files)?;
+    let inputs = Inputs::gather(repo, args, previous.as_deref(), &files)?;
     run.base_commit = inputs.base_commit.clone();
     let (tier, source) = tier::tier(&args.label, caller, &inputs.whole);
     run.tier = Some(tier);
@@ -344,8 +375,6 @@ fn review(
     // The steps tried and done with: one whose model ran out while its pool's next model
     // is next in the chain.
     let mut spent = vec![false; chain.len()];
-    // The daemon holds the backend's slot for as long as this session lives.
-    let mut daemon = client::Session::open(paths)?;
     let codex = config::codex_params(paths)?;
     let (text, reading) = loop {
         let pools = candidates(&setup.backends, chain, &spent, run);
