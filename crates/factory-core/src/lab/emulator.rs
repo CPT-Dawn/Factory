@@ -122,6 +122,17 @@ pub const HOST_GPU: &str = "host";
 /// The `-gpu` an emulator renders with on a host with no GPU that works, or none devlab is sure of.
 pub const SOFTWARE_GPU: &str = "swiftshader_indirect";
 
+/// The `-gpu` an emulator boots with: the machine config's `emulatorGpu` when it names one, else
+/// [HOST_GPU] when `host_gpu_works` says so, else [SOFTWARE_GPU]. The host is probed only when
+/// the config names none.
+pub fn pick_gpu(configured: Option<&str>, host_gpu_works: impl FnOnce() -> bool) -> String {
+    match configured {
+        Some(gpu) => gpu.to_owned(),
+        None if host_gpu_works() => HOST_GPU.to_owned(),
+        None => SOFTWARE_GPU.to_owned(),
+    }
+}
+
 /// The `-gpu` a unit's emulator runs with, read from its command line as
 /// `systemctl show --property=ExecStart --value` shows it (`{ path=... ; argv[]=... ; ... }`);
 /// none when it names none.
@@ -222,6 +233,18 @@ mod tests {
             boot_step(0, "emulator-5580", look(None, true, false, 240)),
             Boot::Failed("emulator-5580 did not finish booting in 240 s".into())
         );
+    }
+
+    #[test]
+    fn the_configured_gpu_wins_else_the_host_gpu_when_it_works_else_software() {
+        let unasked = || -> bool { panic!("the host was probed although the config names a GPU") };
+        assert_eq!(
+            pick_gpu(Some("swiftshader_indirect"), unasked),
+            "swiftshader_indirect"
+        );
+        assert_eq!(pick_gpu(Some("host"), unasked), "host");
+        assert_eq!(pick_gpu(None, || true), "host");
+        assert_eq!(pick_gpu(None, || false), "swiftshader_indirect");
     }
 
     #[test]
