@@ -297,7 +297,8 @@ impl FakeGitHub {
     /// Every `gh api` path the fake was asked for that reads the runner fleet, workflow runs,
     /// jobs, open pull requests or main's head: the CI watcher's reads, and a wait's reads of
     /// the workflow runs on its head (and of main's head, for a wait on main), which run beside
-    /// the watcher's in either order and only the head's sha tells apart.
+    /// the watcher's in either order. The head's sha tells them apart only when the wait's head
+    /// is not main's: during a wait on main, both ask for the same paths.
     pub fn watcher_reads(&self, sandbox: &Sandbox) -> Vec<String> {
         sandbox
             .calls("gh")
