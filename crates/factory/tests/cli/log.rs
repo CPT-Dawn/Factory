@@ -32,9 +32,16 @@ fn log_appends_one_event_with_a_timestamp() {
     let lines = sandbox.ledger_lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     let (ts, rest) = split_ts(&lines[0]);
+    // A review logged by hand names the run it ends: none of its label was noted, so the daemon
+    // notes one as it lands.
+    let began = rest
+        .split_once(r#""began":""#)
+        .and_then(|(_, after)| after.get(..24))
+        .unwrap_or_else(|| panic!("no began in {rest}"));
+    assert!(began <= ts, "began {began} after ts {ts}");
     assert_eq!(
-        rest,
-        r#"{"ts":"<ts>","type":"review","repo":"X","label":"Y","round":1}"#
+        rest.replacen(began, "<began>", 1),
+        r#"{"ts":"<ts>","type":"review","repo":"X","label":"Y","round":1,"began":"<began>"}"#
     );
     assert_eq!(out.stdout_lines(), vec![format!("logged review at {ts}")]);
     assert_eq!(out.stderr, "");

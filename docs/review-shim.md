@@ -151,7 +151,10 @@ timeout is 9 minutes.
   run's, never an earlier run's, across a daemon restart too. A run that already ended answers at once; one still
   running is waited for. A run begins as its first step, once it has named its repo, before any slow step and
   before it asks for a slot; the daemon keeps that moment in its database, each later than the label's last, and
-  the run's event names it as `began`. An event with no `began` (logged by hand) ends the run it landed after.
+  the run's event names it as `began`. The daemon stamps a `review` event logged without `began` (by hand) with
+  the start of its label's latest run as the event lands, or with a start it notes then when its label has none, and
+  no run begins until the event is in the ledger. The event so ends the run it landed after by the starts' order,
+  whatever the wall clock did.
 
 ## Limits
 
@@ -159,4 +162,8 @@ timeout is 9 minutes.
 - review.sh's cooldown files (`~/.local/state/factory/*-cooldown`) and flock slots are not read: the daemon keeps
   each pool's cooldown and slots.
 - A review whose CLI died before it logged the event leaves a `wait review` blocked until its timeout.
+- A wait that begins while a rerun is still starting, before the run has told the daemon it began, answers from
+  the label's earlier run. The window is review.sh's shell, the process start, the repo lookup and the socket's
+  open: a start is kept per repo, so the daemon can't note it before the repo is named, and review.sh runs before
+  factory does. Each round has a label of its own, so only a rerun under the same label meets it.
 - The live `review.sh` serves every review on the machine. The shim goes live only once `factory` is installed.

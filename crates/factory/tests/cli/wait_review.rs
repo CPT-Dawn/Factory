@@ -3,6 +3,8 @@
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::Child;
 
 use serde_json::Value;
 
@@ -381,6 +383,132 @@ fn a_wait_after_overlapping_runs_ended_answers_at_once_from_the_latest_begun() {
     assert_eq!(
         out.stdout,
         newer.stdout_lines()[0].to_owned() + "\n",
+        "{out:?}"
+    );
+}
+
+/// A sandbox whose clock a test steps by writing seconds into the returned file, and its repo,
+/// once a clean run of t1-r1 has ended there.
+fn reviewed_on_a_test_clock() -> (Sandbox, PathBuf, PathBuf) {
+    let sandbox = Sandbox::new();
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let repo = sandbox.repo();
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    let first = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    (sandbox, skew, repo)
+}
+
+/// A run of t1-r1 in `repo`, held at codex until the test opens the returned gate, then
+/// writing `report`.
+fn run_held_at_codex(sandbox: &Sandbox, repo: &Path, report: &str) -> (Child, PathBuf) {
+    let gate = gated_codex(sandbox, report);
+    let started = sandbox.calls("codex").len();
+    let mut run = sandbox.factory_command(&["review", "main", "t1-r1"]);
+    run.current_dir(repo);
+    let run = spawn(run);
+    assert!(
+        poll_until(|| sandbox.calls("codex").len() == started + 1),
+        "the run never started codex"
+    );
+    (run, gate)
+}
+
+/// Logs the end of t1-r1, with findings, by hand: with no `began`.
+fn log_findings_by_hand(sandbox: &Sandbox) {
+    let logged = sandbox.factory(&[
+        "log",
+        "review",
+        "repo=repo",
+        "label=t1-r1",
+        "outcome=ok",
+        "verdict=findings",
+    ]);
+    assert_eq!(logged.code, 0, "{logged:?}");
+}
+
+#[test]
+fn an_end_logged_by_hand_answers_a_rerun_begun_after_the_clock_stepped_back() {
+    let (sandbox, skew, repo) = reviewed_on_a_test_clock();
+    // The clock steps back a minute, so the rerun's start is noted ahead of the wall clock.
+    fs::write(&skew, "-60").unwrap();
+    let (rerun, gate) = run_held_at_codex(&sandbox, &repo, FINDINGS_REPORT);
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1", "--timeout", "5"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let waiter = spawn(waiter);
+    await_registered(&sandbox, "t1-r1");
+
+    log_findings_by_hand(&sandbox);
+    let out = finish(waiter);
+    fs::write(&gate, "").unwrap();
+    finish(rerun);
+
+    assert_eq!(
+        out.code, 10,
+        "the end logged by hand did not answer: {out:?}"
+    );
+    assert!(out.stdout.starts_with("review t1-r1: findings"), "{out:?}");
+}
+
+#[test]
+fn an_end_logged_by_hand_before_the_clock_stepped_back_does_not_answer_a_later_rerun() {
+    let (sandbox, skew, repo) = reviewed_on_a_test_clock();
+    log_findings_by_hand(&sandbox);
+    // The clock steps back a minute: the end logged by hand now reads as later than the rerun's
+    // start on the wall clock, though it landed before the rerun began.
+    fs::write(&skew, "-60").unwrap();
+    let (rerun, gate) = run_held_at_codex(&sandbox, &repo, CLEAN_REPORT);
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let mut waiter = spawn(waiter);
+
+    await_registered(&sandbox, "t1-r1");
+    assert!(
+        waiter.try_wait().unwrap().is_none(),
+        "answered from the end logged before the rerun"
+    );
+    fs::write(&gate, "").unwrap();
+    let rerun = finish(rerun);
+    let out = finish(waiter);
+
+    assert_eq!((rerun.code, out.code), (0, 0), "{rerun:?} {out:?}");
+    assert_eq!(
+        out.stdout,
+        rerun.stdout_lines()[0].to_owned() + "\n",
+        "{out:?}"
+    );
+}
+
+#[test]
+fn an_end_logged_by_hand_before_any_run_does_not_answer_the_first_run_after_the_clock_stepped_back()
+{
+    let sandbox = Sandbox::new();
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let repo = sandbox.repo();
+    log_findings_by_hand(&sandbox);
+    // The clock steps back a minute: the end logged by hand reads as later than the first
+    // run's start on the wall clock, though it landed before any run began.
+    fs::write(&skew, "-60").unwrap();
+    let (run, gate) = run_held_at_codex(&sandbox, &repo, CLEAN_REPORT);
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1"]);
+    waiter.current_dir(&repo).env("HERDR_PANE_ID", "w1:p1");
+    let mut waiter = spawn(waiter);
+
+    await_registered(&sandbox, "t1-r1");
+    assert!(
+        waiter.try_wait().unwrap().is_none(),
+        "answered from the end logged before any run"
+    );
+    fs::write(&gate, "").unwrap();
+    let run = finish(run);
+    let out = finish(waiter);
+
+    assert_eq!((run.code, out.code), (0, 0), "{run:?} {out:?}");
+    assert_eq!(
+        out.stdout,
+        run.stdout_lines()[0].to_owned() + "\n",
         "{out:?}"
     );
 }

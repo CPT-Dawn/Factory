@@ -532,23 +532,7 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
             }
             Err(refused) => refused,
         },
-        LOG => {
-            let ledger = Arc::clone(&daemon.ledger);
-            let params = request.params;
-            let is_review = params["type"] == "review";
-            match tokio::task::spawn_blocking(move || log(params, &ledger)).await {
-                Ok(outcome) => {
-                    if is_review {
-                        daemon.reviews.landed();
-                    }
-                    outcome
-                }
-                Err(e) => Outcome::Error(refusal(
-                    Exit::Precondition,
-                    format!("log failed in the daemon: {e}; retry"),
-                )),
-            }
-        }
+        LOG => log_landing(request.params, daemon).await,
         REVIEW_BEGIN => match params::<ReviewRef>(REVIEW_BEGIN, request.params) {
             Ok(review) => answered(daemon.reviews.started(&review).map(|began| ReviewBegun {
                 began_ms: began.unix_millis(),
@@ -889,6 +873,37 @@ async fn wait_ci(
         })??;
     registered.retarget(WaitOn::Ci(watch.pr().to_string()));
     watch.finished(deadline, limit).await
+}
+
+/// Lands a logged event in the ledger; a `review` event is stamped with the run it ends, and
+/// wakes the waits on reviews.
+async fn log_landing(mut params: Value, daemon: &Daemon) -> Outcome {
+    let is_review = params["type"] == "review";
+    let (ledger, reviews) = (Arc::clone(&daemon.ledger), Arc::clone(&daemon.reviews));
+    let landed = tokio::task::spawn_blocking(move || {
+        let held = match params.get_mut("fields").and_then(Value::as_object_mut) {
+            Some(fields) if is_review => match reviews.stamp_began(fields) {
+                Ok(held) => Some(held),
+                Err(failure) => return answered::<()>(Err(failure)),
+            },
+            _ => None,
+        };
+        let outcome = log(params, &ledger);
+        drop(held);
+        outcome
+    });
+    match landed.await {
+        Ok(outcome) => {
+            if is_review {
+                daemon.reviews.landed();
+            }
+            outcome
+        }
+        Err(e) => Outcome::Error(refusal(
+            Exit::Precondition,
+            format!("log failed in the daemon: {e}; retry"),
+        )),
+    }
 }
 
 fn log(params: Value, ledger: &Ledger) -> Outcome {
