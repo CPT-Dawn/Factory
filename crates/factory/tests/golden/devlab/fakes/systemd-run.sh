@@ -2,10 +2,12 @@
 w='@WORLD@'
 unit=
 port=
+gpu=
 prev=
 for a in "$@"; do
   case "$a" in --unit=*) unit=${a#--unit=} ;; esac
   [ "$prev" = -port ] && port=$a
+  [ "$prev" = -gpu ] && gpu=$a
   prev=$a
 done
 if grep -qxF systemd-run "$w/broken"; then
@@ -18,6 +20,7 @@ fi
   flock 9
   echo "$unit" >> "$w/units"
   echo "$unit $port" >> "$w/unit-ports"
+  echo "$unit $gpu" >> "$w/unit-gpus"
 ) 9> "$w/units.lock"
 (
   flock 9

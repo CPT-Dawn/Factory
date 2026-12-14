@@ -62,6 +62,8 @@ database. `adb track-devices -l` streams `world/devices` and writes what it stre
 frame); after a `plug` or `unplug` the replay waits until every running stream has
 streamed the change, so the daemon's device tracker has seen it before the next call. An
 emulator's unit and its adb listing end together, on `systemctl --user stop` or `adb emu kill`.
+`systemctl --user show --property=ExecStart --value` shows an active unit's command line with
+the `-gpu` its `systemd-run` was given.
 The machine config is `machine.json` (one emulator, no memory floor); a worktree whose name
 starts with `demo-` holds `project/` (devlab.json and a supabase config), any other is empty.
 

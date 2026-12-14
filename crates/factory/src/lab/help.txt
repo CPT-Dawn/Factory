@@ -43,3 +43,5 @@ Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased 
 Also: devlab stack up|down|status, devlab prep [serial...], devlab watch (the daemon is the watcher), devlab gc.
 Config: ~/.config/devlab/config.json (machine), devlab.json at a repo root (ports, stack, reverse,
 maxSlotsPerOwner and maxDevicesPerOwner, which win over the machine's).
+Emulators render with -gpu host when this PC has a GPU that works, else swiftshader_indirect; the
+machine config's "emulatorGpu" picks one, as "emulatorGpu": "swiftshader_indirect" forces software.

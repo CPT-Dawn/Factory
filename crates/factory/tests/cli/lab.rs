@@ -3736,3 +3736,54 @@ fn stop_stack_leaves_a_stack_alone_when_the_folder_now_names_another_project() {
     );
     assert!(out.stderr.contains("other"), "{out:?}");
 }
+
+/// The `-gpu` each start of emulator 0's unit was given, in order.
+fn gpus_started(sandbox: &Sandbox) -> Vec<String> {
+    sandbox
+        .calls("systemd-run")
+        .iter()
+        .filter_map(|call| {
+            let at = call.iter().position(|a| a == "-gpu")?;
+            call.get(at + 1).cloned()
+        })
+        .collect()
+}
+
+#[test]
+fn an_emulator_boots_with_the_gpu_the_machine_config_names() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""emulatorGpu": "angle_indirect""#);
+    let wt = world.worktree("plain-a");
+
+    let out = owned(&sandbox, &wt, &["acquire", "--emulator"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(gpus_started(&sandbox), ["angle_indirect"]);
+}
+
+#[test]
+fn an_idle_emulator_running_another_gpu_boots_again_with_the_asked_one() {
+    let (sandbox, world) = lab();
+    let wt = world.worktree("plain-a");
+    write_machine_config(&sandbox, r#""emulatorGpu": "swiftshader_indirect""#);
+    lease_id(&owned(&sandbox, &wt, &["acquire", "--emulator"]));
+    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+
+    // The same GPU takes the idle emulator as it runs.
+    let same = owned(&sandbox, &wt, &["acquire", "--emulator"]);
+    assert!(!same.stderr.contains("booting"), "{same:?}");
+    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+    assert_eq!(gpus_started(&sandbox), ["swiftshader_indirect"]);
+
+    // Another GPU stops it and boots it again with that one.
+    write_machine_config(&sandbox, r#""emulatorGpu": "host""#);
+    let other = owned(&sandbox, &wt, &["acquire", "--emulator"]);
+
+    assert_eq!(other.code, 0, "{other:?}");
+    assert!(other.stderr.contains("booting 1 emulator(s)"), "{other:?}");
+    assert!(
+        other.stdout.contains("ANDROID_SERIAL=emulator-5580"),
+        "{other:?}"
+    );
+    assert_eq!(gpus_started(&sandbox), ["swiftshader_indirect", "host"]);
+}

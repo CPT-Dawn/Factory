@@ -103,7 +103,8 @@ CREATE TABLE IF NOT EXISTS emulators (
   idx INTEGER PRIMARY KEY,
   serial TEXT NOT NULL,
   state TEXT NOT NULL,
-  idle_since INTEGER
+  idle_since INTEGER,
+  gpu TEXT
 );
 CREATE TABLE IF NOT EXISTS emulator_boots (
   idx INTEGER PRIMARY KEY,
@@ -164,6 +165,8 @@ pub struct EmulatorRow {
     pub state: String,
     /// Since when no lease holds it; none while one does, or before its first lease ends.
     pub idle_since: Option<i64>,
+    /// The `-gpu` it was booted with; none for one a daemon before Factory#306 booted.
+    pub gpu: Option<String>,
 }
 /// The schema's version, in `PRAGMA user_version`. Version 0 kept waiters only while the
 /// daemon that queued them ran, so their table is rebuilt; `stoppers` is new. Version 2 adds
@@ -192,6 +195,9 @@ impl Store {
         conn.execute_batch(events::SCHEMA)?;
         if version < 3 && !has_column(&conn, "slots", "stack_id")? {
             conn.execute_batch("ALTER TABLE slots ADD COLUMN stack_id TEXT")?;
+        }
+        if !has_column(&conn, "emulators", "gpu")? {
+            conn.execute_batch("ALTER TABLE emulators ADD COLUMN gpu TEXT")?;
         }
         // A waiter queued before these were kept is an acquire's (a reserve's lives only with its
         // connection), and names no reservation until its caller comes back to it (`place`); a
@@ -380,24 +386,32 @@ pub fn set_abi(c: &Connection, serial: &str, abi: Option<&str>) -> rusqlite::Res
 }
 
 pub fn emulators(c: &Connection) -> rusqlite::Result<Vec<EmulatorRow>> {
-    let mut q = c.prepare("SELECT idx, serial, state, idle_since FROM emulators ORDER BY idx")?;
+    let mut q =
+        c.prepare("SELECT idx, serial, state, idle_since, gpu FROM emulators ORDER BY idx")?;
     q.query_map([], |row| {
         Ok(EmulatorRow {
             idx: row.get(0)?,
             serial: row.get(1)?,
             state: row.get(2)?,
             idle_since: row.get(3)?,
+            gpu: row.get(4)?,
         })
     })?
     .collect()
 }
 
-/// Records emulator `idx` booting for lease `lease`, which counts it as held until it has
-/// booted (or is forgotten).
-pub fn insert_emulator(c: &Connection, idx: u32, serial: &str, lease: i64) -> rusqlite::Result<()> {
+/// Records emulator `idx` booting on `gpu` for lease `lease`, which counts it as held until it
+/// has booted (or is forgotten). An idle one at `idx` boots again.
+pub fn insert_emulator(
+    c: &Connection,
+    idx: u32,
+    serial: &str,
+    gpu: &str,
+    lease: i64,
+) -> rusqlite::Result<()> {
     c.execute(
-        "INSERT INTO emulators (idx, serial, state) VALUES (?1, ?2, 'booting')",
-        params![idx, serial],
+        "INSERT OR REPLACE INTO emulators (idx, serial, state, gpu) VALUES (?1, ?2, 'booting', ?3)",
+        params![idx, serial, gpu],
     )?;
     c.execute(
         "INSERT OR REPLACE INTO emulator_boots (idx, lease) VALUES (?1, ?2)",

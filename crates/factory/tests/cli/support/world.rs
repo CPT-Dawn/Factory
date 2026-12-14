@@ -43,6 +43,7 @@ const STATE_FILES: &[&str] = &[
     "containers",
     "units",
     "unit-ports",
+    "unit-gpus",
     "broken",
     "locked",
     "stalled",
