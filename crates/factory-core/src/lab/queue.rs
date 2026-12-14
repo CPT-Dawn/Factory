@@ -16,7 +16,8 @@ pub struct DeviceNeed {
     pub want: u32,
     /// The devices it still has to take: `want` less those its lease holds already.
     pub lacks: u32,
-    /// The devices, phones and emulators together, one owner may hold at once.
+    /// The phones one owner may hold at once (`maxDevicesPerOwner`): an emulator counts
+    /// against no owner's cap.
     pub cap: u32,
     /// No free device of its kind was there for it.
     pub short: bool,
@@ -85,21 +86,23 @@ pub fn waiter_capped(e: &QueueEntry, held: &dyn Fn(&str, &str) -> u32) -> Option
     cap_wait(e, held(&e.owner, project))
 }
 
-/// Why a waiter's owner may not take the devices it lacks yet, given how many it holds; none
-/// when it may.
+/// Why a waiter's owner may not take the phones it lacks yet, given how many phones it holds;
+/// none when it may.
 pub fn device_cap_wait(e: &QueueEntry, held: u32) -> Option<String> {
     let d = e.devices?;
     over_device_cap(&d, held).then(|| {
         format!(
-            "owner {} already holds {held} device(s); {} more would pass its cap of {} (maxDevicesPerOwner; waits for one of its own leases to end)",
+            "owner {} already holds {held} phone(s); {} more would pass its cap of {} (maxDevicesPerOwner; waits for one of its own leases to end)",
             e.owner_label, d.lacks, d.cap
         )
     })
 }
 
-/// Whether taking the devices `d` lacks would put an owner holding `held` over its cap.
+/// Whether taking the phones `d` lacks would put an owner holding `held` phones over its cap.
+/// Only a request for phones alone waits at the cap: one for any device takes phones up to its
+/// owner's room under the cap and emulators for the rest, and one for emulators takes no phone.
 pub fn over_device_cap(d: &DeviceNeed, held: u32) -> bool {
-    d.lacks > 0 && held.saturating_add(d.lacks) > d.cap
+    d.mode == Mode::Phone && d.lacks > 0 && held.saturating_add(d.lacks) > d.cap
 }
 
 /// Whether a request for `mine` (none: no device) competes with a waiter short of `theirs`:
@@ -111,13 +114,13 @@ pub fn competes(mine: Option<Mode>, theirs: Mode) -> bool {
 /// Whether waiter `e`'s owner is at a cap, so that only one of its own leases ending serves it.
 fn capped(e: &QueueEntry, counts: &Counts<'_>) -> bool {
     waiter_capped(e, counts.slots).is_some()
-        || device_cap_wait(e, (counts.devices)(&e.owner)).is_some()
+        || device_cap_wait(e, (counts.phones)(&e.owner)).is_some()
 }
 
-/// What each owner holds: `slots(owner, project)` stack slots, `devices(owner)` devices.
+/// What each owner holds: `slots(owner, project)` stack slots, `phones(owner)` phones.
 pub struct Counts<'a> {
     pub slots: &'a dyn Fn(&str, &str) -> u32,
-    pub devices: &'a dyn Fn(&str) -> u32,
+    pub phones: &'a dyn Fn(&str) -> u32,
 }
 
 /// Whose turn it is: none when it is waiter `me`'s (devices and slots are checked next), else
@@ -125,8 +128,8 @@ pub struct Counts<'a> {
 pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) -> Option<String> {
     let mine = queue.iter().find(|e| e.id == me);
     if let Some(e) = mine
-        && let Some(why) = waiter_capped(e, counts.slots)
-            .or_else(|| device_cap_wait(e, (counts.devices)(&e.owner)))
+        && let Some(why) =
+            waiter_capped(e, counts.slots).or_else(|| device_cap_wait(e, (counts.phones)(&e.owner)))
     {
         return Some(why);
     }
@@ -162,14 +165,14 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
     })
 }
 
-/// A lease as the queue counts it: which slot and how many devices it holds, and for whom.
+/// A lease as the queue counts it: which slot and how many phones it holds, and for whom.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Holding {
     pub id: i64,
     pub project: Option<String>,
     pub slot: Option<u32>,
-    /// Phones and emulators.
-    pub devices: u32,
+    /// Its phones: the device cap counts no emulator.
+    pub phones: u32,
     pub worktree: String,
     /// The owner's key, `<pid>:<start>`.
     pub owner: String,
@@ -219,12 +222,9 @@ pub fn held_by(leases: &[Holding]) -> impl Fn(&str, &str) -> u32 + use<> {
     }
 }
 
-/// Devices held per owner, phones and emulators together, as a lookup `held(owner)`.
-pub fn devices_held_by(leases: &[Holding]) -> impl Fn(&str) -> u32 + use<> {
-    let counts: Vec<(String, u32)> = leases
-        .iter()
-        .map(|l| (l.owner.clone(), l.devices))
-        .collect();
+/// Phones held per owner, as a lookup `held(owner)`.
+pub fn phones_held_by(leases: &[Holding]) -> impl Fn(&str) -> u32 + use<> {
+    let counts: Vec<(String, u32)> = leases.iter().map(|l| (l.owner.clone(), l.phones)).collect();
     move |owner| {
         counts
             .iter()
@@ -281,14 +281,14 @@ mod tests {
         }
     }
 
-    fn no_devices(_: &str) -> u32 {
+    fn no_phones(_: &str) -> u32 {
         0
     }
 
     fn counts(slots: &dyn Fn(&str, &str) -> u32) -> Counts<'_> {
         Counts {
             slots,
-            devices: &no_devices,
+            phones: &no_phones,
         }
     }
 
@@ -369,7 +369,7 @@ mod tests {
             id: 0,
             project: project.map(str::to_owned),
             slot,
-            devices: 0,
+            phones: 0,
             worktree: "wt".to_owned(),
             owner: owner.to_owned(),
             owner_label: label.to_owned(),

@@ -1,7 +1,7 @@
-//! One kind of waiter never blocks another, and one owner can't hold every device (#58): a
+//! One kind of waiter never blocks another, and one owner can't hold every phone (#58): a
 //! waiter short of a phone lets a waiter for no device go first, an owner holds at most
-//! `maxDevicesPerOwner` devices (all phones but one by default), and a request for more than
-//! that is refused at once.
+//! `maxDevicesPerOwner` phones (all phones but one by default), and a request for more than
+//! that is refused at once. Emulators count against no owner's cap (#310).
 
 use std::fs;
 use std::time::{Duration, Instant};
@@ -63,14 +63,14 @@ fn one_owner_gets_two_of_three_phones_waits_naming_the_cap_and_another_owner_get
     assert_eq!(third.code, 75, "{third:?}");
     assert!(
         third.stderr.contains(
-            "already holds 2 device(s); 1 more would pass its cap of 2 (maxDevicesPerOwner; waits for one of its own leases to end)"
+            "already holds 2 phone(s); 1 more would pass its cap of 2 (maxDevicesPerOwner; waits for one of its own leases to end)"
         ),
         "{third:?}"
     );
 }
 
 #[test]
-fn a_request_for_more_devices_than_the_cap_exits_75_at_once() {
+fn a_request_for_more_phones_than_the_cap_exits_75_at_once() {
     let (sandbox, world) = phones(3);
     let lead = Agent::start();
     let wt = world.worktree("plain-many");
@@ -80,14 +80,14 @@ fn a_request_for_more_devices_than_the_cap_exits_75_at_once() {
         &sandbox,
         &wt,
         lead.pid(),
-        &["acquire", "--devices", "3", "--wait", "60"],
+        &["acquire", "--devices", "3", "--phone", "--wait", "60"],
     ));
 
     assert_eq!(refused.code, 75, "{refused:?}");
     assert!(
         refused
             .stderr
-            .contains("asks for 3 devices; one owner may hold at most 2 (maxDevicesPerOwner)"),
+            .contains("asks for 3 phones; one owner may hold at most 2 (maxDevicesPerOwner)"),
         "{refused:?}"
     );
     assert!(started.elapsed() < Duration::from_secs(20), "{refused:?}");
@@ -118,7 +118,7 @@ fn the_default_cap_counts_only_phones_that_are_ready_or_leased() {
     assert!(
         refused
             .stderr
-            .contains("asks for 2 devices; one owner may hold at most 1 (maxDevicesPerOwner)"),
+            .contains("asks for 2 phones; one owner may hold at most 1 (maxDevicesPerOwner)"),
         "{refused:?}"
     );
 
@@ -129,6 +129,95 @@ fn the_default_cap_counts_only_phones_that_are_ready_or_leased() {
         "{:?}",
         run(for_owner(&sandbox, &wt, lead.pid(), &ask))
     );
+}
+
+/// `devlab acquire` for `owner` in `dir`, which must be served at once.
+fn held(sandbox: &Sandbox, dir: &std::path::Path, owner: &Agent, args: &[&str]) -> String {
+    let out = run(for_owner(sandbox, dir, owner.pid(), args));
+    assert_eq!(out.code, 0, "{out:?}");
+    out.stdout
+}
+
+#[test]
+fn an_owner_holding_an_emulator_takes_a_free_phone_at_once() {
+    // One phone: a cap of one phone per owner.
+    let (sandbox, world) = phones(1);
+    let lead = Agent::start();
+    let [a, b] = ["plain-a", "plain-b"].map(|n| world.worktree(n));
+    held(&sandbox, &a, &lead, &["acquire", "--emulator", "--quiet"]);
+
+    let phone = held(&sandbox, &b, &lead, &["acquire", "--phone", "--wait", "0"]);
+
+    assert_eq!(granted_serial(&phone), "FAKEPHONE01", "{phone}");
+}
+
+#[test]
+fn an_owner_holding_a_phone_takes_a_free_emulator_at_once() {
+    // Two phones: a cap of one phone per owner, and a second phone free past it.
+    let (sandbox, world) = phones(2);
+    write_machine_config(&sandbox, r#""maxEmulators": 2"#);
+    let lead = Agent::start();
+    let [a, b, c] = ["plain-a", "plain-b", "plain-c"].map(|n| world.worktree(n));
+    held(&sandbox, &a, &lead, &["acquire", "--phone", "--quiet"]);
+
+    let emulator = held(
+        &sandbox,
+        &b,
+        &lead,
+        &["acquire", "--emulator", "--wait", "0"],
+    );
+    // Phones first, but not past the cap: the rest of the ask goes to an emulator.
+    let any = held(&sandbox, &c, &lead, &["acquire", "--wait", "0"]);
+
+    assert!(
+        granted_serial(&emulator).starts_with("emulator"),
+        "{emulator}"
+    );
+    assert!(granted_serial(&any).starts_with("emulator"), "{any}");
+}
+
+#[test]
+fn an_owner_at_its_phone_cap_waits_for_another_phone_naming_the_cap() {
+    let (sandbox, world) = phones(2);
+    let lead = Agent::start();
+    let [a, b, c] = ["plain-a", "plain-b", "plain-c"].map(|n| world.worktree(n));
+    held(&sandbox, &a, &lead, &["acquire", "--emulator", "--quiet"]);
+    held(&sandbox, &b, &lead, &["acquire", "--phone", "--quiet"]);
+
+    let more = run(for_owner(
+        &sandbox,
+        &c,
+        lead.pid(),
+        &["acquire", "--phone", "--wait", "0"],
+    ));
+
+    assert_eq!(more.code, 75, "{more:?}");
+    assert!(
+        more.stderr.contains(
+            "already holds 1 phone(s); 1 more would pass its cap of 1 (maxDevicesPerOwner; waits for one of its own leases to end)"
+        ),
+        "{more:?}"
+    );
+}
+
+#[test]
+fn a_request_for_more_devices_than_the_phone_cap_takes_emulators_for_the_rest() {
+    // One phone: a cap of one phone per owner.
+    let (sandbox, world) = phones(1);
+    write_machine_config(&sandbox, r#""maxEmulators": 3"#);
+    let lead = Agent::start();
+    let [a, b] = ["plain-a", "plain-b"].map(|n| world.worktree(n));
+
+    let emulators = held(
+        &sandbox,
+        &a,
+        &lead,
+        &["acquire", "--devices", "2", "--emulator", "--wait", "0"],
+    );
+    let pair = held(&sandbox, &b, &lead, &["acquire", "--pair", "--wait", "0"]);
+
+    assert!(!emulators.contains("FAKEPHONE01"), "{emulators}");
+    assert!(pair.contains("FAKEPHONE01"), "{pair}");
 }
 
 #[test]

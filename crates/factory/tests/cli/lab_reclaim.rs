@@ -578,6 +578,31 @@ fn a_lease_that_lost_one_of_two_phones_is_whole_again_once_it_asks_for_one() {
 }
 
 #[test]
+fn an_owner_at_its_phone_cap_takes_no_idle_phone_from_another_lease() {
+    let (sandbox, world) = one_phone();
+    // Two phones: a cap of one phone per owner; no emulator for a request for any device.
+    write_machine_config(&sandbox, r#""deviceIdleMin": 0, "maxEmulators": 0"#);
+    world
+        .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_7")
+        .unwrap();
+    let (a, b) = (Owner::new(), Owner::new());
+    let [wt_a, wt_a2, wt_b] = ["plain-a", "plain-a2", "plain-b"].map(|n| world.worktree(n));
+    let held = owned_by(&sandbox, &wt_a, &a, &["acquire", "--phone", "--quiet"]);
+    assert_eq!(held.code, 0, "{held:?}");
+    let idle = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--quiet"]);
+    assert_eq!(idle.code, 0, "{idle:?}");
+
+    let more = owned_by(&sandbox, &wt_a2, &a, &["acquire", "--wait", "5"]);
+    let exec = owned_by(&sandbox, &wt_b, &b, &["exec", "--", "true"]);
+
+    assert_eq!(more.code, 75, "{more:?}");
+    assert_eq!(
+        exec.code, 0,
+        "the idle phone was taken for nothing: {exec:?}"
+    );
+}
+
+#[test]
 fn a_lease_whose_phone_is_reclaimed_keeps_its_stack_slot() {
     let (sandbox, world) = one_phone();
     let (a, b, c) = (Owner::new(), Owner::new(), Owner::new());

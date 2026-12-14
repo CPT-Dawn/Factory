@@ -26,7 +26,7 @@ pub struct MachineConfig {
     pub wait_sec: f64,
     /// Stack slots of a project one owner may hold, for projects whose devlab.json sets none.
     pub max_slots_per_owner: Option<u32>,
-    /// Devices one owner may hold, for projects whose devlab.json sets none.
+    /// Phones one owner may hold, for projects whose devlab.json sets none.
     pub max_devices_per_owner: Option<u32>,
     /// RAM a stack is expected to take, and what the host must keep free after it.
     pub stack_ram_mb: i64,
@@ -432,8 +432,8 @@ pub fn owner_cap(machine: &MachineConfig, project: &ProjectConfig) -> u32 {
     )
 }
 
-/// How many devices, phones and emulators together, one owner may hold at once, on a machine
-/// with `phones` phones attached: `configured` when set, else all phones but one; at least 1.
+/// How many phones one owner may hold at once, on a machine with `phones` phones attached:
+/// `configured` when set, else all phones but one; at least 1. No emulator counts against it.
 pub fn device_cap(phones: u32, configured: Option<u32>) -> u32 {
     configured
         .unwrap_or_else(|| phones.saturating_sub(1))

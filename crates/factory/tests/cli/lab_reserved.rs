@@ -127,7 +127,7 @@ fn the_per_owner_device_cap_counts_no_reserved_device() {
     assert!(
         second
             .stderr
-            .contains("already holds 1 device(s); 1 more would pass its cap of 1"),
+            .contains("already holds 1 phone(s); 1 more would pass its cap of 1"),
         "{second:?}"
     );
 }
