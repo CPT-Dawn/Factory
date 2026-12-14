@@ -219,8 +219,10 @@ pub struct PlanInput {
     pub mode: Mode,
     /// Phones that are ready and held by nobody, by serial.
     pub free_phones: Vec<String>,
-    /// Emulators devlab booted, attached and held by nobody.
+    /// Emulators devlab booted, attached and held by nobody, on the GPU the request asks for.
     pub idle_emulators: Vec<String>,
+    /// Such emulators on another GPU: one is booted again, on the asked GPU, before a new one.
+    pub other_gpu_emulators: Vec<String>,
     /// Every devlab emulator: booting, idle or held.
     pub emulators_running: u32,
     pub max_emulators: u32,
@@ -270,6 +272,8 @@ impl Unready {
 pub struct Plan {
     pub phones: Vec<String>,
     pub reuse: Vec<String>,
+    /// Idle emulators to stop and boot again on the asked GPU.
+    pub reboot: Vec<String>,
     /// New emulators to boot.
     pub boot: u32,
 }
@@ -286,8 +290,9 @@ pub fn rotate_phones(phones: &mut [String], last_granted: &BTreeMap<String, i64>
     });
 }
 
-/// All or nothing: free ready phones first, then idle emulators, then new emulators while the
-/// emulator cap and the memory floor allow; else why the request waits.
+/// All or nothing: free ready phones first, then idle emulators, then idle emulators on another
+/// GPU booted again, then new emulators while the emulator cap and the memory floor allow; else
+/// why the request waits.
 pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
     let take = |from: &[String], n: u32| -> Vec<String> {
         from.iter().take(n as usize).cloned().collect()
@@ -310,6 +315,8 @@ pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
     }
     let reuse = take(&p.idle_emulators, need);
     need -= u32::try_from(reuse.len()).unwrap_or(need);
+    let reboot = take(&p.other_gpu_emulators, need);
+    need -= u32::try_from(reboot.len()).unwrap_or(need);
     if need > 0 {
         if p.emulators_running + need > p.max_emulators {
             return Err(format!(
@@ -332,6 +339,7 @@ pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
     Ok(Plan {
         phones,
         reuse,
+        reboot,
         boot: need,
     })
 }
@@ -599,7 +607,8 @@ mod tests {
             Plan {
                 phones: s(&["P1"]),
                 reuse: vec![],
-                boot: 0
+                boot: 0,
+                ..Plan::default()
             }
         );
         assert_eq!(
@@ -611,7 +620,8 @@ mod tests {
             Plan {
                 phones: vec![],
                 reuse: s(&["emulator-5580"]),
-                boot: 0
+                boot: 0,
+                ..Plan::default()
             }
         );
         assert_eq!(
@@ -619,7 +629,8 @@ mod tests {
             Plan {
                 phones: vec![],
                 reuse: vec![],
-                boot: 1
+                boot: 1,
+                ..Plan::default()
             }
         );
         assert_eq!(
@@ -631,10 +642,44 @@ mod tests {
             Plan {
                 phones: s(&["P1"]),
                 reuse: vec![],
-                boot: 1
+                boot: 1,
+                ..Plan::default()
             }
         );
         assert_eq!(plan(PlanInput { want: 0, ..base() }), Plan::default());
+    }
+
+    #[test]
+    fn an_idle_emulator_on_another_gpu_boots_again_before_a_new_one_boots() {
+        let plan = |p: PlanInput| plan_devices(&p).unwrap();
+        // It counts toward the cap already: booting it again needs no room under it.
+        assert_eq!(
+            plan(PlanInput {
+                want: 2,
+                idle_emulators: s(&["emulator-5580"]),
+                other_gpu_emulators: s(&["emulator-5582"]),
+                emulators_running: 2,
+                ..base()
+            }),
+            Plan {
+                reuse: s(&["emulator-5580"]),
+                reboot: s(&["emulator-5582"]),
+                ..Plan::default()
+            }
+        );
+        assert_eq!(
+            plan(PlanInput {
+                want: 2,
+                other_gpu_emulators: s(&["emulator-5580"]),
+                emulators_running: 1,
+                ..base()
+            }),
+            Plan {
+                reboot: s(&["emulator-5580"]),
+                boot: 1,
+                ..Plan::default()
+            }
+        );
     }
 
     #[test]

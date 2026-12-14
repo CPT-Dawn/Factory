@@ -15,6 +15,7 @@ pub mod docker;
 pub mod emulator;
 pub mod gh;
 pub mod git;
+pub mod gpu;
 pub mod guard;
 pub mod process;
 pub mod procfs;

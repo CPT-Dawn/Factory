@@ -116,6 +116,34 @@ pub fn boot_step(idx: u32, serial: &str, look: Look) -> Boot {
     Boot::Wait
 }
 
+/// The `-gpu` an emulator renders with when the machine config names none and the host has a
+/// GPU that works: about half the CPU of software rendering (Factory#306).
+pub const HOST_GPU: &str = "host";
+/// The `-gpu` an emulator renders with on a host with no GPU that works, or none devlab is sure of.
+pub const SOFTWARE_GPU: &str = "swiftshader_indirect";
+
+/// The `-gpu` an emulator boots with: the machine config's `emulatorGpu` when it names one, else
+/// [HOST_GPU] when `host_gpu_works` says so, else [SOFTWARE_GPU]. The host is probed only when
+/// the config names none.
+pub fn pick_gpu(configured: Option<&str>, host_gpu_works: impl FnOnce() -> bool) -> String {
+    match configured {
+        Some(gpu) => gpu.to_owned(),
+        None if host_gpu_works() => HOST_GPU.to_owned(),
+        None => SOFTWARE_GPU.to_owned(),
+    }
+}
+
+/// The `-gpu` a unit's emulator runs with, read from its command line as
+/// `systemctl show --property=ExecStart --value` shows it (`{ path=... ; argv[]=... ; ... }`);
+/// none when it names none.
+pub fn gpu_of_exec_start(shown: &str) -> Option<&str> {
+    let (_, argv) = shown.split_once("argv[]=")?;
+    let argv = argv.split(" ; ").next()?;
+    let mut args = argv.split_whitespace();
+    args.find(|a| *a == "-gpu")?;
+    args.next()
+}
+
 /// What a daemon that starts does with an emulator an earlier daemon left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settle {
@@ -205,6 +233,32 @@ mod tests {
             boot_step(0, "emulator-5580", look(None, true, false, 240)),
             Boot::Failed("emulator-5580 did not finish booting in 240 s".into())
         );
+    }
+
+    #[test]
+    fn the_configured_gpu_wins_else_the_host_gpu_when_it_works_else_software() {
+        let unasked = || -> bool { panic!("the host was probed although the config names a GPU") };
+        assert_eq!(
+            pick_gpu(Some("swiftshader_indirect"), unasked),
+            "swiftshader_indirect"
+        );
+        assert_eq!(pick_gpu(Some("host"), unasked), "host");
+        assert_eq!(pick_gpu(None, || true), "host");
+        assert_eq!(pick_gpu(None, || false), "swiftshader_indirect");
+    }
+
+    #[test]
+    fn a_units_gpu_is_read_from_the_command_line_systemd_shows() {
+        let shown = "{ path=/sdk/emulator/emulator ; argv[]=/sdk/emulator/emulator -avd devlab-0 -port 5580 -no-window -gpu host ; ignore_errors=no ; start_time=[n/a] ; pid=4242 ; code=(null) ; status=0/0 }\n";
+        assert_eq!(gpu_of_exec_start(shown), Some("host"));
+        let none = "{ path=/sdk/emulator/emulator ; argv[]=/sdk/emulator/emulator -avd devlab-0 ; ignore_errors=no }";
+        assert_eq!(gpu_of_exec_start(none), None);
+        // A flag past argv[] is no flag of the emulator's.
+        assert_eq!(
+            gpu_of_exec_start("{ argv[]=emulator -gpu ; path=-gpu host }"),
+            None
+        );
+        assert_eq!(gpu_of_exec_start(""), None);
     }
 
     #[test]

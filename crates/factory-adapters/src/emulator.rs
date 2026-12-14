@@ -10,8 +10,9 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::adb::{Adb, android_home, tool};
+use crate::adb::{Adb, AdbCli, android_home, tool};
 use crate::process;
+use factory_core::lab::emulator::gpu_of_exec_start;
 
 /// How long `systemctl` and `systemd-run` may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -66,6 +67,17 @@ fn systemctl_exit(args: &[&str], timeout: Duration) -> Option<i32> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     process::run(cmd, timeout).ok()?.status.code()
+}
+
+/// The `-gpu` the emulator of active unit `unit` runs with; none when systemd shows none.
+fn running_gpu(unit: &str) -> Option<String> {
+    let mut cmd = Command::new("systemctl");
+    cmd.args(["--user", "show", "--property=ExecStart", "--value", unit])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let out = process::run(cmd, TIMEOUT).ok()?;
+    gpu_of_exec_start(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
 }
 
 /// What `systemctl is-active`'s exit says of a unit: 0 that it runs, 3 (systemd's "program is
@@ -206,7 +218,11 @@ impl Emulators for SystemdEmulators {
 
     fn start(&self, spec: &EmulatorSpec) -> Result<(), String> {
         if self.unit_active(&spec.unit) == Some(true) {
-            return Ok(());
+            // One that runs on another GPU, or on one systemd doesn't show, boots again.
+            if running_gpu(&spec.unit).as_deref() == Some(spec.gpu.as_str()) {
+                return Ok(());
+            }
+            self.stop(&spec.unit, &spec.serial, &AdbCli);
         }
         systemctl(&["reset-failed", &spec.unit], TIMEOUT);
         let sdk = android_home().to_string_lossy().into_owned();

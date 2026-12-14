@@ -18,6 +18,14 @@ if [ "$1" = --user ]; then
     exit 3 ;;
   reset-failed)
     exit 0 ;;
+  show)
+    # `show --property=ExecStart --value <unit>`: the command line of an active unit, as systemd
+    # shows it; nothing for one that is not.
+    if grep -qxF "$5" "$w/units"; then
+      gpu=$(awk -v u="$5" '$1 == u { print $2 }' "$w/unit-gpus" | tail -1)
+      echo "{ path=emulator ; argv[]=emulator -avd devlab -no-window -gpu $gpu ; ignore_errors=no ; pid=1 ; code=(null) ; status=0/0 }"
+    fi
+    exit 0 ;;
   stop)
     # The unit's emulator ends with it: adb no longer lists it.
     # Adb forgets it first, and its track streams show it gone, before the unit ends, as with

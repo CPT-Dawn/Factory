@@ -45,6 +45,8 @@ $ a@plain-a devlab
 1> Also: devlab stack up|down|status, devlab prep [serial...], devlab watch (the daemon is the watcher), devlab gc.
 1> Config: ~/.config/devlab/config.json (machine), devlab.json at a repo root (ports, stack, reverse,
 1> maxSlotsPerOwner and maxDevicesPerOwner, which win over the machine's).
+1> Emulators render with -gpu host when this PC has a GPU that works, else swiftshader_indirect; the
+1> machine config's "emulatorGpu" picks one, as "emulatorGpu": "swiftshader_indirect" forces software.
 ? 0
 $ a@plain-a devlab help
 1> devlab: lease this PC's phones, emulators and local stack slots, one holder at a time.
@@ -92,6 +94,8 @@ $ a@plain-a devlab help
 1> Also: devlab stack up|down|status, devlab prep [serial...], devlab watch (the daemon is the watcher), devlab gc.
 1> Config: ~/.config/devlab/config.json (machine), devlab.json at a repo root (ports, stack, reverse,
 1> maxSlotsPerOwner and maxDevicesPerOwner, which win over the machine's).
+1> Emulators render with -gpu host when this PC has a GPU that works, else swiftshader_indirect; the
+1> machine config's "emulatorGpu" picks one, as "emulatorGpu": "swiftshader_indirect" forces software.
 ? 0
 $ a@plain-a devlab frobnicate
 2> devlab: unknown command frobnicate; devlab help

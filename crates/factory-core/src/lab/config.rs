@@ -36,7 +36,9 @@ pub struct MachineConfig {
     /// The system image a new AVD is made from; empty picks the newest installed.
     pub emulator_image: String,
     pub emulator_device: String,
-    pub emulator_gpu: String,
+    /// The emulator's `-gpu` (`emulatorGpu`); none, the default, picks `host` on a host whose
+    /// GPU works and `swiftshader_indirect` elsewhere.
+    pub emulator_gpu: Option<String>,
     /// Console port of emulator 0; emulator i uses base + 2i.
     pub emulator_port_base: u32,
     /// RAM an emulator is expected to take.
@@ -78,7 +80,7 @@ impl Default for MachineConfig {
             max_emulators: 2,
             emulator_image: String::new(),
             emulator_device: "pixel_6".to_owned(),
-            emulator_gpu: "swiftshader_indirect".to_owned(),
+            emulator_gpu: None,
             emulator_port_base: 5580,
             emulator_ram_mb: 3072,
             prep_stay_awake: true,
@@ -207,7 +209,6 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
     for (key, at) in [
         ("emulatorImage", &mut cfg.emulator_image),
         ("emulatorDevice", &mut cfg.emulator_device),
-        ("emulatorGpu", &mut cfg.emulator_gpu),
         ("ciSlice", &mut cfg.ci_slice),
     ] {
         if let Some(v) = raw.get(key) {
@@ -216,6 +217,18 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
                 .map(str::to_owned)
                 .ok_or_else(|| ConfigError(format!("{file}: \"{key}\" must be a string")))?;
         }
+    }
+    if let Some(v) = raw.get("emulatorGpu") {
+        cfg.emulator_gpu = Some(
+            v.as_str()
+                .filter(|gpu| !gpu.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| {
+                    ConfigError(format!(
+                        "{file}: \"emulatorGpu\" must be a -gpu mode of the emulator"
+                    ))
+                })?,
+        );
     }
     if let Some(prep) = raw.get("prep") {
         let prep = prep
@@ -690,9 +703,15 @@ mod tests {
             ),
             (1, "img", 0)
         );
+        // No `emulatorGpu`: devlab picks the GPU from the host.
+        assert_eq!((cfg.emulator_port_base, cfg.emulator_gpu), (5580, None));
+        let forced = machine_config("m", r#"{"emulatorGpu":"swiftshader_indirect"}"#).unwrap();
+        assert_eq!(forced.emulator_gpu.as_deref(), Some("swiftshader_indirect"));
         assert_eq!(
-            (cfg.emulator_port_base, cfg.emulator_gpu.as_str()),
-            (5580, "swiftshader_indirect")
+            machine_config("m", r#"{"emulatorGpu":""}"#),
+            Err(ConfigError(
+                "m: \"emulatorGpu\" must be a -gpu mode of the emulator".to_owned()
+            ))
         );
         assert!(cfg.prep_stay_awake && !cfg.prep_animations_off);
         assert_eq!(

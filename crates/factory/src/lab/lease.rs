@@ -3,12 +3,13 @@
 use std::time::Duration;
 
 use factory_adapters::adb::{Adb, AdbCli};
+use factory_adapters::gpu::{HostGpu, SysfsHostGpu};
 use factory_core::exit::Exit;
 use factory_core::lab::args::{Opts, wait_span};
 use factory_core::lab::base_name;
 use factory_core::lab::config::{MachineConfig, ProjectConfig, devices_per_owner, owner_cap};
 use factory_core::lab::devices::Mode;
-use factory_core::lab::emulator::BOOT_TIMEOUT_SEC;
+use factory_core::lab::emulator::{BOOT_TIMEOUT_SEC, pick_gpu};
 use factory_core::lab::slots::{Env, slot_env};
 
 use super::context::Ctx;
@@ -177,7 +178,7 @@ fn device_ask(cfg: &MachineConfig, project: Option<&ProjectConfig>, opts: &Opts)
         port_base: cfg.emulator_port_base,
         image: cfg.emulator_image.clone(),
         device: cfg.emulator_device.clone(),
-        gpu: cfg.emulator_gpu.clone(),
+        gpu: pick_gpu(cfg.emulator_gpu.as_deref(), || SysfsHostGpu.works()),
         stay_awake: cfg.prep_stay_awake,
         animations_off: cfg.prep_animations_off,
         max_per_owner: devices_per_owner(cfg, project),

@@ -1355,20 +1355,26 @@ fn plan(
             None | Some(Readiness::Offline | Readiness::UsbDebuggingOff) => unready.offline += 1,
         }
     }
-    let input = PlanInput {
-        want,
-        mode,
-        free_phones,
-        idle_emulators: emus
-            .iter()
+    // An idle emulator whose row names another GPU than the ask's, or none, is booted again on
+    // the ask's rather than handed over as it runs.
+    let idle = |on_asked_gpu: bool| -> Vec<String> {
+        emus.iter()
             .filter(|e| {
                 State::from_word(&e.state) == State::Ready
                     && !is_taken(&e.serial)
                     && !stopping.emulators.contains(&e.idx)
                     && state_of(seen, &e.serial) == Some("device")
+                    && (e.gpu.as_deref() == Some(ask.gpu.as_str())) == on_asked_gpu
             })
             .map(|e| e.serial.clone())
-            .collect(),
+            .collect()
+    };
+    let input = PlanInput {
+        want,
+        mode,
+        free_phones,
+        idle_emulators: idle(true),
+        other_gpu_emulators: idle(false),
         emulators_running: count(emus.len()),
         max_emulators: ask.max_emulators,
         mem_available_mb: free.room_mb,
@@ -2045,8 +2051,13 @@ fn try_grant(
                     .iter()
                     .filter_map(|serial| index_of(serial, ask.port_base)),
             );
-            for idx in free_indexes(&skipped, plan.boot) {
-                store::insert_emulator(c, idx, &serial_of(idx, ask.port_base), lease.id)?;
+            let rebooted = plan
+                .reboot
+                .iter()
+                .filter_map(|serial| index_of(serial, ask.port_base));
+            for idx in rebooted.chain(free_indexes(&skipped, plan.boot)) {
+                let serial = serial_of(idx, ask.port_base);
+                store::insert_emulator(c, idx, &serial, &ask.gpu, lease.id)?;
                 boots.push(idx);
             }
         }
