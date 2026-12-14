@@ -88,8 +88,8 @@ retro, as the bun tool's `factory-stats digest` did, byte for byte on its fixtur
 reads the logs, not the store. The session is a log's path, a session id or id prefix (the newest
 match under `~/.claude/projects`), or by default the newest session of the working directory.
 The digest goes to `<state>/stats/digest_<session>_<mode>[+<agent>][~<hash>].txt` and the line
-names it. `<session>` and `<agent>` are the log's name and `--agent` with each character other
-than a letter, a digit, `.`, `-` or `_` written as `%XX`, cut to 120 and 64 bytes. `<hash>` is
+names it. `<session>` and `<agent>` are the log's name and `--agent`, each character other than
+a letter, a digit, `.`, `-` or `_` written as one `%XX` per UTF-8 byte, cut to 120 and 64 bytes. `<hash>` is
 24 hex digits of a SHA-256 of the whole query. It shows when `--grep`, `--from` or `--to` is
 given or a name was cut. The same query writes the same file, and agents that digest one session
 in parallel each get their own (#312):
