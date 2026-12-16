@@ -128,6 +128,25 @@ fn a_json_digest_is_the_bun_tools_json() {
 }
 
 #[test]
+fn a_digest_counts_no_synthetic_message_as_a_request() {
+    let (sandbox, projects) = sessions();
+    fs::write(
+        projects.join("-tmp-demo/sess0002-repl.jsonl"),
+        [
+            r#"{"type":"assistant","timestamp":"2026-12-01T10:00:00.000Z","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":5},"content":[]}}"#,
+            r#"{"type":"assistant","timestamp":"2026-12-01T10:00:01.000Z","message":{"id":"m2","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0},"content":[]}}"#,
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let (line, _) = digest(&sandbox, &["sess0002"]);
+    assert!(
+        line.starts_with("stats digest sess0002-repl: 1 requests, 0 tool calls"),
+        "{line}"
+    );
+}
+
+#[test]
 fn a_digest_says_in_one_line_what_it_holds_and_where_it_is() {
     let (sandbox, _) = sessions();
     let (line, _) = digest(&sandbox, &["sess0001"]);

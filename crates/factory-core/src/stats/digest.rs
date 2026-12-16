@@ -16,6 +16,7 @@ use serde_json::{Map, Value, json};
 use super::classify::{js_regex, try_js_regex};
 use super::js;
 use super::report::{js_string, locale_compare, num, number_string, round, to_fixed1};
+use super::session::is_synthetic;
 
 /// Every section is cut to this many lines, with a line saying how many were left out.
 pub const CAP: usize = 40;
@@ -503,7 +504,11 @@ fn scan(id: &str, entries: Vec<Value>, description: String) -> Log {
             let empty = Value::Object(Map::new());
             let m = get(e, "message").unwrap_or(&empty);
             let rid = get(e, "requestId").or_else(|| m.get("id"));
-            if js::truthy(m.get("usage")) && js::truthy(rid) && seen.insert(key(rid)) {
+            if !is_synthetic(m)
+                && js::truthy(m.get("usage"))
+                && js::truthy(rid)
+                && seen.insert(key(rid))
+            {
                 let usage = &m["usage"];
                 tokens.requests += 1.0;
                 add(&mut tokens.input, usage, "input_tokens");

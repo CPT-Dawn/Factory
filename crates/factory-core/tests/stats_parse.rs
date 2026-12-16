@@ -42,6 +42,27 @@ fn each_session_log_reads_as_the_bun_tool_read_it() {
     }
 }
 
+/// A tool call a REPL script makes is logged as a message of its own, model `<synthetic>` with a
+/// usage block of zeros: no API request.
+#[test]
+fn a_synthetic_message_is_no_request() {
+    let text = [
+        r#"{"type":"assistant","requestId":"r1","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":5},"content":[]}}"#,
+        r#"{"type":"assistant","message":{"id":"m2","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0},"content":[]}}"#,
+    ]
+    .join("\n");
+    let meta = SessionMeta {
+        id: "s".to_owned(),
+        parent: None,
+        file: "/s.jsonl".to_owned(),
+        size: 1,
+        mtime: 1,
+    };
+    let row = parse_session(&text, &meta).row;
+    assert_eq!((row.requests, row.input, row.output), (1, 3, 5));
+    assert_eq!(row.model.as_deref(), Some("claude-opus-5-5"));
+}
+
 #[cfg(test)]
 fn review_meta(m: &Value) -> ReviewMeta {
     ReviewMeta {

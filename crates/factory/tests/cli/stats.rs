@@ -608,7 +608,7 @@ fn a_store_an_older_parser_wrote_has_its_claude_sessions_read_again_once() {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(parser, "5");
+    assert_eq!(parser, "6");
 }
 
 #[test]
