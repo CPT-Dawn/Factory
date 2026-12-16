@@ -199,6 +199,9 @@ pub struct Claude {
 /// said.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Codex {
+    /// The config turned Codex off: nothing asks its plan, and no review runs on it.
+    #[serde(default)]
+    pub off: bool,
     pub verdict: ClaudeState,
     /// When a hold ends, in milliseconds since the epoch.
     pub until: Option<i64>,
@@ -216,6 +219,14 @@ pub struct Codex {
 }
 
 impl Codex {
+    /// What the config's `[codex] enabled = false` shows.
+    pub fn turned_off() -> Codex {
+        Codex {
+            off: true,
+            ..Codex::default()
+        }
+    }
+
     /// `codex usage unreadable: <reason>`, while the last ask could not be read.
     pub fn unreadable_line(&self) -> Option<String> {
         self.unreadable
@@ -551,6 +562,10 @@ fn claude(status: &Status, rows: &mut Vec<String>) {
 
 fn codex(status: &Status, rows: &mut Vec<String>) {
     let codex = &status.codex;
+    if codex.off {
+        rows.push("codex: off in the config".to_owned());
+        return;
+    }
     let now = status.now;
     let windows: Vec<String> = codex
         .windows

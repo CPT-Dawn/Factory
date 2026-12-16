@@ -37,7 +37,8 @@
 //! it watches the runner fleets, jobs and open `factory/*` pull requests of every git checkout
 //! directly in `~/Kode` with a remote on a `CPT-Dawn` repo on github.com, looked for again (with
 //! this table) every minute, so a repo cloned meanwhile is watched without a restart.
-//! Its `[codex]` table sets `hold_at_percent` (default 90), the share of Codex's 5-hour or weekly
+//! Its `[codex]` table's `enabled = false` (default true) turns Codex off: no pool or chain step runs
+//! on it and nothing asks its plan. The table also sets `hold_at_percent` (default 90), the share of Codex's 5-hour or weekly
 //! window from which reviews hold off Codex (with what the review will spend of it counted), and `timeout_seconds` (default 20, at most 20), how
 //! long its `app-server` may take to give the windows. Its `[agy]` table sets `hold_at_percent`
 //! (default 90), the share of either bucket of an agy model group from which reviews hold off
@@ -338,6 +339,7 @@ struct AgySection {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct CodexSection {
+    enabled: Option<bool>,
     hold_at_percent: Option<f64>,
     timeout_seconds: Option<u64>,
 }
@@ -622,7 +624,7 @@ fn hold_at(path: &Path, table: &str, given: Option<f64>, default: f64) -> Result
 /// 20 s, after which it is killed, whatever waits on it.
 const MAX_CODEX_TIMEOUT_SECS: u64 = 20;
 
-/// What `[codex]` says: `hold_at_percent` (more than 0 and at most 100, default 90), the share of
+/// What `[codex]` says: `enabled` (default true), `hold_at_percent` (more than 0 and at most 100, default 90), the share of
 /// either window from which reviews hold off Codex, and `timeout_seconds` (at least 1, default
 /// 20, at most 20), how long its app-server may take before it is killed.
 pub fn codex_params(paths: &Paths) -> Result<CodexParams, Failure> {
@@ -640,6 +642,7 @@ pub fn codex_params(paths: &Paths) -> Result<CodexParams, Failure> {
         }
     };
     Ok(CodexParams {
+        enabled: file.codex.enabled.unwrap_or(true),
         hold_at,
         timeout_secs,
     })
@@ -670,6 +673,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         file.agy.hold_at_percent,
         factory_core::quota::AGY_HOLD_AT_PERCENT,
     )?;
+    let codex_on = file.codex.enabled.unwrap_or(true);
     let review = file.review;
     let step_over = match review.step_over.as_deref() {
         None => DEFAULT_STEP_OVER,
@@ -801,7 +805,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
             .collect()
     };
     let chains = review.chains;
-    Ok(ReviewSetup {
+    let setup = ReviewSetup {
         hard: chain(Tier::Hard, chains.hard.clone())?,
         // A config that sets `hard` and not `spec` keeps its spec reviews on that chain, as before
         // the tier existed.
@@ -812,7 +816,39 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         backends,
         agy_hold_at,
         step_over,
-    })
+    };
+    if codex_on {
+        Ok(setup)
+    } else {
+        without_codex(setup).map_err(refuse)
+    }
+}
+
+/// `setup` with `[codex] enabled = false`: no pool that runs on Codex, and no step on one. A tier
+/// that only Codex reviews would have nobody left, so it is refused.
+fn without_codex(mut setup: ReviewSetup) -> Result<ReviewSetup, String> {
+    let kept: Vec<usize> = (0..setup.backends.len())
+        .filter(|&backend| setup.backends[backend].cli != Cli::Codex)
+        .collect();
+    for (tier, chain) in [
+        (Tier::Hard, &mut setup.hard),
+        (Tier::Spec, &mut setup.spec),
+        (Tier::Standard, &mut setup.standard),
+        (Tier::Trivial, &mut setup.trivial),
+    ] {
+        chain.retain_mut(|step| {
+            let at = kept.iter().position(|&backend| backend == step.backend);
+            step.backend = at.unwrap_or_default();
+            at.is_some()
+        });
+        if chain.is_empty() {
+            return Err(format!(
+                "the {tier} chain runs only on Codex, and [codex] enabled is false; name another pool"
+            ));
+        }
+    }
+    setup.backends.retain(|backend| backend.cli != Cli::Codex);
+    Ok(setup)
 }
 
 /// The review backends, the pools the chains run on.

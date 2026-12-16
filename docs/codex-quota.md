@@ -31,8 +31,11 @@ The reply's `result.rateLimits` has `primary` and `secondary` windows, each `use
 
 ```toml
 [codex]
+enabled = true         # false while there is no Codex subscription
 hold_at_percent = 90   # more than 0, at most 100
 timeout_seconds = 20   # 1 to 20: how long app-server may take before it is killed; more is refused
 ```
+
+`enabled = false` turns Codex off. Every review chain drops its Codex steps, the default chains too, and the Codex pool leaves `factory status`. A tier whose chain names only Codex is refused. Nothing asks `codex app-server`. `factory status` says `codex: off in the config`, the cockpit has no Codex meter, and `factory quota codex` exits 75 with no time to wait for. The last reading stays in the database for when Codex comes back.
 
 Each reading joins the usage history (harness `codex`, no quota group) through the keeper's shared store path, as Claude's do: `factory quota history` shows it (see [claude-quota.md](claude-quota.md)). A look that asks nothing adds nothing, nor does a failed ask: the windows it keeps on are no new reading, and are never written back into the history once pruned.

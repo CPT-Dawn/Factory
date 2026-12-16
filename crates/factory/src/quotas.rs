@@ -168,7 +168,11 @@ impl QuotaKeeper {
     /// Codex's quota as `factory status`, the cockpit and `factory quota codex` record it. A reading
     /// older than 5 minutes is asked of Codex first, once however many look at the same time; a
     /// failed ask counts as an ask, so a Codex that is down is not pressed again within 5 minutes.
+    /// Off in the config, it is neither asked nor shown.
     pub async fn codex(self: &Arc<Self>, params: &CodexParams) -> factory_core::status::Codex {
+        if !params.enabled {
+            return factory_core::status::Codex::turned_off();
+        }
         self.keep_codex();
         if self.start_codex_ask(params) {
             self.await_codex_ask(Some(Instant::now() + PATIENCE)).await;
@@ -180,6 +184,9 @@ impl QuotaKeeper {
     /// that lands for the next look. What the cockpit shows, so a cockpit run is one fast call however
     /// slow Codex is.
     pub fn codex_glance(self: &Arc<Self>, params: &CodexParams) -> factory_core::status::Codex {
+        if !params.enabled {
+            return factory_core::status::Codex::turned_off();
+        }
         self.keep_codex();
         self.start_codex_ask(params);
         self.codex_as_asked(params)
