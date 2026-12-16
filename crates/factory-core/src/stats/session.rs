@@ -202,6 +202,12 @@ fn content(record: &Value) -> &[Value] {
         .map_or(&[], Vec::as_slice)
 }
 
+/// Whether Claude Code wrote a message itself, as it logs each tool call a REPL script makes: no
+/// API request, though it carries a usage block of zeros.
+pub(super) fn is_synthetic(message: &Value) -> bool {
+    js::text(message, "model") == Some("<synthetic>")
+}
+
 /// A JavaScript Map key for a JSON value: what `String(value)` tells apart.
 fn key(value: Option<&Value>) -> String {
     match value {
@@ -324,9 +330,8 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
             Some("assistant") => {
                 let empty = Value::Object(Map::new());
                 let m = e.get("message").filter(|m| !m.is_null()).unwrap_or(&empty);
-                if js::truthy(m.get("model"))
-                    && m.get("model").and_then(Value::as_str) != Some("<synthetic>")
-                {
+                let synthetic = is_synthetic(m);
+                if js::truthy(m.get("model")) && !synthetic {
                     row.model = m.get("model").and_then(Value::as_str).map(str::to_owned);
                 }
                 first_string(&mut row.effort, e.get("effort"));
@@ -334,7 +339,11 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
                     None | Some(Value::Null) => m.get("id"),
                     rid => rid,
                 };
-                if js::truthy(m.get("usage")) && js::truthy(rid) && requests.insert(key(rid)) {
+                if !synthetic
+                    && js::truthy(m.get("usage"))
+                    && js::truthy(rid)
+                    && requests.insert(key(rid))
+                {
                     let usage = &m["usage"];
                     row.requests += 1;
                     add(&mut row.input, usage.get("input_tokens"));

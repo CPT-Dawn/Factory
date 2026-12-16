@@ -54,7 +54,7 @@ const ADDED: [(&str, &str); 2] = [("sessions", "agent"), ("sessions", "reviews")
 /// The parser's version, the bun tool's `PARSER`: a store an older parser wrote has its Claude
 /// sessions read again. Bump it when the session parser or the classifier reads an unchanged
 /// log differently.
-const PARSER: u32 = 5;
+const PARSER: u32 = 6;
 
 const SESSION_COLUMNS: [&str; 29] = [
     "id",
