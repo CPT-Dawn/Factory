@@ -69,7 +69,7 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
 - The default pools are `agy-gemini` (agy's one quota group: agy runs Gemini only, ADR 0007), `codex` and `claude`. Every model
   draws on agy's one quota group, the one `factory quota agy` and the cockpit show: `Gemini Models` in agy's `/usage`,
   else the first Gemini group it lists (its older answer listed Argon's apart), so Argon, Carbon and Hydrogen are
-  held with Neon and Flash, and the 20% reserve covers them all. Every default chain walks agy (Gemini), then Codex, then local Claude, at the tier's effort (ADR 0007): hard and spec (`[review.chains] spec`) are Neon high, Codex high, Claude Opus high; a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
+  held with Neon and Flash, and the 20% reserve covers them all. Every default chain walks agy (Gemini), then Codex, then local Claude, at the tier's effort (ADR 0007): hard and spec (`[review.chains] spec`) are Neon high, Codex high, Claude Opus high; `[codex] enabled = false` takes the Codex steps out of every chain ([codex-quota.md](codex-quota.md)); a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
   standard is Neon medium, Codex medium, Claude Sonnet medium; trivial is the light Gemini
   model agy lists (Flash while `agy models` lists it, else Hydrogen, else the first Gemini family with a level it
   lists, whichever that is, Argon too; at high, else medium, else low), then Neon low, Codex low,

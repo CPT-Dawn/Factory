@@ -191,6 +191,9 @@ fn agy_hold_at_default() -> f64 {
 /// marks.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CodexParams {
+    /// Whether Codex is used at all: off, its plan is never asked.
+    #[serde(default = "codex_enabled_default")]
+    pub enabled: bool,
     /// Hold reviews once this share of either window is spent, in percent.
     #[serde(default = "codex_hold_at_default")]
     pub hold_at: f64,
@@ -202,10 +205,15 @@ pub struct CodexParams {
 impl Default for CodexParams {
     fn default() -> Self {
         CodexParams {
+            enabled: codex_enabled_default(),
             hold_at: codex_hold_at_default(),
             timeout_secs: codex_timeout_default(),
         }
     }
+}
+
+fn codex_enabled_default() -> bool {
+    true
 }
 
 fn codex_hold_at_default() -> f64 {

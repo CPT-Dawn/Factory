@@ -359,6 +359,71 @@ fn a_cockpit_run_waits_on_no_codex_ask_and_shows_the_reading_once_it_lands() {
 }
 
 #[test]
+fn codex_off_in_the_config_is_neither_run_nor_asked_nor_shown() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    answers(&sandbox, &reply(18.0, 92.0));
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
+    // A reading from before it was turned off, which no screen shows any more.
+    assert!(codex_row(&sandbox).contains("weekly 92%"));
+    let asked = sandbox.calls(APP_SERVER).len();
+    configure(&sandbox, "[codex]\nenabled = false\n");
+
+    let out = sandbox.factory_in(&repo, &["review", "--json", "main", "t1-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let shown: Value = serde_json::from_str(&out.stdout).unwrap_or(Value::Null);
+    assert_eq!(shown["backend"], "claude", "{shown}");
+    // agy is not installed here; Codex, next in every default chain, is no step at all.
+    let skipped: Vec<&Value> = shown["skipped"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|skip| &skip["backend"])
+        .collect();
+    assert_eq!(skipped, [&json!("agy-gemini")], "{shown}");
+    let rows = status_rows(&sandbox);
+    assert!(
+        rows.contains(&"codex: off in the config".to_owned()),
+        "{rows:?}"
+    );
+    assert!(
+        !rows.iter().any(|row| row.starts_with("  codex ")),
+        "no pool: {rows:?}"
+    );
+    assert_eq!(codex_meters(&bar_document(&sandbox)), Vec::<Value>::new());
+    let out = quota(&sandbox);
+    assert_eq!(out.code, 75, "{out:?}");
+    assert!(out.stderr.contains("codex: off"), "{out:?}");
+    assert!(sandbox.calls("codex").is_empty(), "Codex was not run");
+    assert_eq!(
+        sandbox.calls(APP_SERVER).len(),
+        asked,
+        "its plan was not asked"
+    );
+}
+
+#[test]
+fn a_tier_only_codex_reviews_is_refused_while_codex_is_off() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(
+        &sandbox,
+        "[codex]\nenabled = false\n\n[review.chains]\nhard = [\"codex:gpt-6.2-sol:high\"]\n",
+    );
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("the hard chain runs only on Codex, and [codex] enabled is false"),
+        "{out:?}"
+    );
+}
+
+#[test]
 fn a_held_codex_passes_a_review_to_claude_and_status_says_why() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();

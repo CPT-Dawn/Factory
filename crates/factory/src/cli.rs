@@ -235,7 +235,7 @@ pub struct StatsWindow {
 pub enum QuotaCommand {
     /// The Claude plan's 5-hour and weekly windows: dispatch (exit 0) or hold until the holding one resets (exit 75)
     Claude,
-    /// The Codex plan's 5-hour and weekly windows: dispatch (exit 0) or hold reviews until the holding one resets (exit 75)
+    /// The Codex plan's 5-hour and weekly windows: dispatch (exit 0) or hold reviews until the holding one resets, or while the config has Codex off (exit 75)
     Codex,
     /// Every usage-window reading kept (90 days), oldest first; --json for the rows
     History {

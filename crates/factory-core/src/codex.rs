@@ -242,6 +242,7 @@ impl CodexQuota {
             }
         };
         status::Codex {
+            off: false,
             verdict,
             until,
             hold,

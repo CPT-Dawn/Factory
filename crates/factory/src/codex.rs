@@ -15,10 +15,17 @@ use crate::paths::Paths;
 use crate::protocol::{CODEX_QUOTA, CodexQuotaParams, CodexVerdict};
 
 /// `factory quota codex`: exit 0 to dispatch, 75 to hold, naming until when. A Codex that
-/// could not be read is no hold: its line says why, and the exit is 0.
+/// could not be read is no hold: its line says why, and the exit is 0. Off in the config, it is a 75
+/// with no time to wait for.
 pub fn quota() -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let codex = config::codex_params(&paths)?;
+    if !codex.enabled {
+        return Err(Failure::new(
+            Exit::Busy,
+            "codex: off: [codex] enabled is false in the config; dispatch on another harness",
+        ));
+    }
     let verdict: CodexVerdict = client::call(&paths, CODEX_QUOTA, &CodexQuotaParams { codex })?;
     judged(&verdict)
 }
