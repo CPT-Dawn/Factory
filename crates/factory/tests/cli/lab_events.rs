@@ -312,20 +312,19 @@ fn a_grant_handed_over_after_a_restart_says_the_last_reason_its_wait_had() {
     assert!(resumed["seconds"].is_u64(), "{resumed}");
 }
 
-/// The id of the one request waiting in `wt`, as `factory lab status --json` shows it.
+/// The id of the one request waiting in `wt`, as `factory status --json` shows it.
 fn waiting_in(sandbox: &Sandbox, wt: &Path) -> i64 {
-    let mut cmd = sandbox.factory_command(&["lab", "status", "--json"]);
-    cmd.current_dir(wt);
-    let out = run(cmd);
-    let board: Value = serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
-    let mine = wt.to_string_lossy();
-    let ids: Vec<i64> = board["waiters"]
+    let out = sandbox.factory(&["status", "--json"]);
+    let status: Value =
+        serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let mine = format!(" @ {}", factory_core::lab::base_name(&wt.to_string_lossy()));
+    let ids: Vec<i64> = status["lab"]["queue"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|w| w["worktree"].as_str() == Some(&mine))
+        .filter(|w| w["label"].as_str().is_some_and(|l| l.ends_with(&mine)))
         .filter_map(|w| w["id"].as_i64())
         .collect();
-    assert_eq!(ids.len(), 1, "{board}");
+    assert_eq!(ids.len(), 1, "{status}");
     ids[0]
 }

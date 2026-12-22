@@ -354,7 +354,7 @@ fn a_dead_skill_link_and_a_missing_preload_fail() {
 #[test]
 fn a_quoted_command_the_binary_lacks_fails() {
     let home = Home::new();
-    // Every command of both names, as their help lists them, is one.
+    // Every command of devlab, as its help lists them, is one.
     let lab = home.sandbox.factory(&["lab", "help", "--json"]);
     let help = serde_json::from_str::<Value>(&lab.stdout).unwrap()["help"]
         .as_str()
@@ -364,12 +364,14 @@ fn a_quoted_command_the_binary_lacks_fails() {
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("devlab "))
         .filter_map(|line| line.split_whitespace().next())
-        .map(|command| format!("`devlab {command}` and `factory lab {command}`\n"))
+        .map(|command| format!("`devlab {command}`\n"))
         .collect();
     assert!(commands.contains("devlab acquire"), "{commands}");
     home.put(
         "home/.claude/CLAUDE.md",
-        &format!("{commands}`factory quota claude`, `factory doctor --json`"),
+        &format!(
+            "{commands}`factory lab reserve`, `factory quota claude`, `factory doctor --json`"
+        ),
     );
     assert_eq!(home.found(), []);
     // In a skill, reached through its link.

@@ -741,7 +741,7 @@ pub async fn wait_lease(
             (false, last) if id > last => {
                 return Err(Failure::new(
                     Exit::NoLease,
-                    format!("no lease {id} was ever granted; see factory lab status"),
+                    format!("no lease {id} was ever granted; see devlab status"),
                 ));
             }
             (false, _) => {

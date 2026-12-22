@@ -2,6 +2,12 @@
 
 What changes for whoever runs Factory, newest first. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+### Removed
+
+- `factory lab` keeps only `reserve` and `help`. Every other lab command is `devlab`'s, and `factory lab status` now exits 2 and says so.
+
 ## 1.1.0, 2026-12-22
 
 Run `factory install`, then add `Monitor` to the `PreToolUse` matcher in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit`. `factory doctor` says so when a tool is missing from it.

@@ -154,7 +154,7 @@ pub enum Command {
         #[command(subcommand)]
         command: WorktreeCommand,
     },
-    /// Lease this PC's local stack slots, in devlab's words: factory lab help (or run it as devlab)
+    /// Reserve this PC's local stack slots; every other lab command is devlab's: devlab help
     #[command(disable_help_flag = true)]
     Lab {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
@@ -350,9 +350,9 @@ pub fn trees() -> Vec<factory_core::doctor::Cli> {
             commands: command.get_subcommands().map(tree).collect(),
         }
     }
-    let lab = |name: &str| factory_core::doctor::Cli {
+    let lab = |name: &str, commands: &[&str]| factory_core::doctor::Cli {
         name: name.to_owned(),
-        commands: crate::lab::COMMANDS
+        commands: commands
             .iter()
             .map(|command| factory_core::doctor::Cli {
                 name: (*command).to_owned(),
@@ -362,8 +362,10 @@ pub fn trees() -> Vec<factory_core::doctor::Cli> {
     };
     let mut factory = tree(&Cli::command());
     factory.commands.retain(|command| command.name != "lab");
-    factory.commands.push(lab("lab"));
-    vec![factory, lab("devlab")]
+    factory
+        .commands
+        .push(lab("lab", &crate::lab::NATIVE_COMMANDS));
+    vec![factory, lab("devlab", &crate::lab::COMMANDS)]
 }
 
 /// Prints help or the version when asked, and otherwise refuses in one line with exit 2.

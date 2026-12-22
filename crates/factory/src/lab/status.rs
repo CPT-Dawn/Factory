@@ -93,12 +93,12 @@ pub fn render(json: bool) -> Result<String, Failure> {
 }
 
 /// The daemon's board.
-pub fn board() -> Result<Board, Failure> {
+fn board() -> Result<Board, Failure> {
     client::call(&Paths::from_env()?, STATUS, &())
 }
 
 /// The board as devlab's status screen shows it.
-pub fn screen(board: &Board) -> Result<String, Failure> {
+fn screen(board: &Board) -> Result<String, Failure> {
     let report = report(board, &context::machine_config()?);
     let mut out = Vec::new();
     if report.devices.is_empty() {

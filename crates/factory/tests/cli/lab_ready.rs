@@ -508,49 +508,6 @@ fn a_daemon_with_no_notify_send_says_so_in_its_log_once_and_goes_on_watching() {
 }
 
 #[test]
-fn factory_lab_check_keeps_the_output_contract() {
-    let (sandbox, world, wt) = watching();
-    world.apply("lock FAKEPHONE01").unwrap();
-    world.apply(PIXEL).unwrap();
-    let native = |args: &[&str]| {
-        let mut cmd = sandbox.factory_command(&[&["lab", "check"], args].concat());
-        cmd.current_dir(&wt);
-        run(cmd)
-    };
-    assert!(
-        poll_until(|| native(&[]).stdout.contains("locked")),
-        "{:?}",
-        native(&[])
-    );
-    let one = native(&[]);
-    assert_eq!(
-        (one.code, one.stdout.as_str()),
-        (
-            10,
-            "FAKEPHONE01 (Pixel 8): locked: unlock it once; it then stays awake and unlocked while plugged in\n"
-        ),
-        "{one:?}"
-    );
-    let two = native(&["FAKEPHONE01", "FAKEPHONE09", "--json"]);
-    assert_eq!(two.code, 10, "{two:?}");
-    let json: serde_json::Value =
-        serde_json::from_str(&two.stdout).unwrap_or_else(|e| panic!("{e}: {two:?}"));
-    assert_eq!(json["ready"], false, "{json}");
-    assert_eq!(
-        json["phones"][1]["readiness"],
-        serde_json::Value::Null,
-        "{json}"
-    );
-    let listed = std::fs::read_to_string(json["checkFile"].as_str().unwrap()).unwrap();
-    assert!(listed.contains("FAKEPHONE09: not attached"), "{listed}");
-    let summary = native(&["FAKEPHONE01", "FAKEPHONE09"]);
-    assert!(
-        summary.stdout.starts_with("0 of 2 phones ready; each in "),
-        "{summary:?}"
-    );
-}
-
-#[test]
 fn a_daemon_on_a_machine_with_no_devlab_config_readies_phones_and_notifies_by_default() {
     let (sandbox, world) = lab();
     std::fs::remove_file(sandbox.path("config/devlab/config.json")).unwrap();

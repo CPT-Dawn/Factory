@@ -197,26 +197,6 @@ fn a_phone_whose_lease_runs_a_devlab_run_on_adb_is_not_taken_and_status_shows_th
 }
 
 #[test]
-fn a_phone_whose_lease_runs_a_factory_lab_run_on_adb_is_not_taken() {
-    let (sandbox, world, _server) = one_phone_on_an_adb_server();
-    let (a, b) = (Owner::new(), Owner::new());
-    let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
-    let run = spawned_by(
-        &wt_a,
-        &a,
-        sandbox.factory_command(&["lab", "run", "--phone", "--", "adb-session", "6"]),
-    );
-    until_running(&sandbox, &wt_a, &a, "adb-session 6");
-    until_connected(&sandbox);
-
-    let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
-    let ran = finish(run);
-
-    assert_eq!(refused.code, 75, "{refused:?}");
-    assert_eq!(ran.code, 0, "{ran:?}");
-}
-
-#[test]
 fn a_devlab_run_that_never_touches_adb_loses_its_phone_to_a_waiter_and_keeps_its_stack() {
     let (sandbox, world, _server) = one_phone_on_an_adb_server();
     let (a, b, c) = (Owner::new(), Owner::new(), Owner::new());
@@ -454,28 +434,6 @@ fn an_idle_leases_locked_phone_stays_with_it_while_another_idle_lease_has_a_read
         "{taken:?}"
     );
     assert_eq!(kept.code, 0, "{kept:?}");
-}
-
-#[test]
-fn factory_lab_exec_on_adb_counts_as_using_the_phone_too() {
-    let (sandbox, world, _server) = one_phone_on_an_adb_server();
-    let (a, b) = (Owner::new(), Owner::new());
-    let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
-    let held = owned_by(&sandbox, &wt_a, &a, &["acquire", "--phone", "--quiet"]);
-    assert_eq!(held.code, 0, "{held:?}");
-    let exec = spawned_by(
-        &wt_a,
-        &a,
-        sandbox.factory_command(&["lab", "exec", "--", "adb-session", "6"]),
-    );
-    until_running(&sandbox, &wt_a, &a, "adb-session 6");
-    until_connected(&sandbox);
-
-    let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
-    let ran = finish(exec);
-
-    assert_eq!(refused.code, 75, "{refused:?}");
-    assert_eq!(ran.code, 0, "{ran:?}");
 }
 
 #[test]
