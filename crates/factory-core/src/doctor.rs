@@ -20,7 +20,7 @@ mod record;
 mod repos;
 
 pub use harness::{Cli, Doc, Files, Skill};
-pub use machine::{Daemon, PrivateList};
+pub use machine::{Avd, Avds, Daemon, PrivateList};
 pub use models::Replies;
 pub use paths::quoted as quoted_paths;
 pub use record::Used;
@@ -66,6 +66,8 @@ pub struct Facts<'a> {
     pub state_bytes: Read<u64>,
     /// `[doctor] state_gb`: the most it may take.
     pub state_gb: Read<f64>,
+    /// The AVDs devlab made.
+    pub avds: Read<Avds>,
     /// The Claude plan's weekly window as last read.
     pub weekly: Read<Option<UsageWindow>>,
     /// The text of `harness/EXPERIMENTS.md`.
@@ -151,7 +153,7 @@ struct Check {
     run: fn(&Facts) -> Vec<Finding>,
 }
 
-const CHECKS: [Check; 15] = [
+const CHECKS: [Check; 16] = [
     Check {
         name: "hooks",
         run: harness::hooks,
@@ -183,6 +185,10 @@ const CHECKS: [Check; 15] = [
     Check {
         name: "room",
         run: machine::room,
+    },
+    Check {
+        name: "emulators",
+        run: machine::emulators,
     },
     Check {
         name: "main",

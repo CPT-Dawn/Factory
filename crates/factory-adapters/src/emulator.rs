@@ -12,7 +12,7 @@ use crate::adb::{AdbCli, android_home, tool};
 use crate::process;
 use factory_core::lab::emulator::{
     api_level, arg_of_exec_start, avd_name, image_of_config, image_of_level, level_avd_name,
-    newest_image, ram_of_config,
+    newest_image, ram_of_config, slot_of_avd,
 };
 use factory_core::lab::slots::shq;
 
@@ -243,6 +243,55 @@ fn tune(ini: &Path, guest_mb: i64) -> Result<(), String> {
             shq(&ini.to_string_lossy())
         )
     })
+}
+
+/// An AVD devlab made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Avd {
+    pub name: String,
+    pub dir: PathBuf,
+    /// The slot it is of, and its API level when it is one kept for a level.
+    pub idx: u32,
+    pub api: Option<u32>,
+}
+
+/// The AVDs devlab made, by name: each the one a slot would boot, when two folders hold one of the
+/// name. Else why a folder of them can't be read.
+pub fn avds() -> Result<Vec<Avd>, String> {
+    let mut found = std::collections::BTreeMap::new();
+    for home in avd_homes() {
+        let entries = match fs::read_dir(&home) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            entries => entries.map_err(|e| format!("{}: {e}", home.display()))?,
+        };
+        for entry in entries.flatten() {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let Some(name) = file.strip_suffix(".avd") else {
+                continue;
+            };
+            let dir = entry.path();
+            if let Some((idx, api)) = slot_of_avd(name)
+                && dir.join("config.ini").is_file()
+            {
+                found.entry(name.to_owned()).or_insert(Avd {
+                    name: name.to_owned(),
+                    dir,
+                    idx,
+                    api,
+                });
+            }
+        }
+    }
+    Ok(found.into_values().collect())
+}
+
+/// The command that deletes AVD `name`, its data with it.
+pub fn delete_command(name: &str) -> String {
+    format!(
+        "{} delete avd -n {}",
+        shq(&tool("avdmanager").to_string_lossy()),
+        shq(name)
+    )
 }
 
 /// Makes the spec's AVD from system image `image`, in place of one of the name.

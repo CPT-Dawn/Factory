@@ -1,6 +1,6 @@
 //! The daemon, and the room its state, the disk and the Claude plan have left.
 
-use super::{Facts, Finding, HOUR_MS, Read, age, failure, read, unread, warning};
+use super::{DAY_MS, Facts, Finding, HOUR_MS, Read, age, failure, read, unread, warning};
 
 /// The daemon and what it does each day and week.
 pub struct Daemon {
@@ -12,6 +12,32 @@ pub struct Daemon {
     pub last_prune: Read<Option<i64>>,
     /// The last finished week, and whether its scorecard is there.
     pub scorecard: Read<(String, bool)>,
+}
+
+/// The AVDs devlab made, and what of them its slots can boot.
+#[derive(Clone, Debug)]
+pub struct Avds {
+    /// The machine config's `maxEmulators`.
+    pub max_emulators: u32,
+    /// The slots an emulator can be booted at.
+    pub slots: Vec<u32>,
+    pub made: Vec<Avd>,
+}
+
+/// An AVD devlab made.
+#[derive(Clone, Debug)]
+pub struct Avd {
+    pub name: String,
+    pub slot: u32,
+    /// It is one kept for an API level, beside its slot's own.
+    pub of_level: bool,
+    /// When it last started or stopped, in milliseconds since the epoch.
+    pub used: i64,
+    pub bytes: u64,
+    /// An emulator runs at its slot now.
+    pub running: bool,
+    /// The command that deletes it.
+    pub delete: String,
 }
 
 /// The file the private-address guard reads, as found. It holds no address: none may reach the
@@ -110,6 +136,43 @@ pub(super) fn room(facts: &Facts) -> Vec<Finding> {
         Some(_) => Vec::new(),
     }));
     found
+}
+
+/// How long an AVD kept for an API level may go unused.
+const LEVEL_DAYS: i64 = 30;
+
+/// Each AVD no slot boots any more is named, with the command that deletes it: the doctor deletes
+/// none. One whose slot runs an emulator now is left for when it has stopped.
+pub(super) fn emulators(facts: &Facts) -> Vec<Finding> {
+    read(&facts.avds, |avds| {
+        avds.made
+            .iter()
+            .filter(|avd| !avd.running)
+            .filter_map(|avd| {
+                #[allow(clippy::cast_precision_loss)]
+                let gb = avd.bytes as f64 / 1e9;
+                let (name, delete) = (&avd.name, &avd.delete);
+                if !avds.slots.contains(&avd.slot) {
+                    let most = avds.max_emulators;
+                    return Some(warning(
+                        format!("no slot boots AVD {name} ({gb:.1} GB): maxEmulators is {most}"),
+                        format!("delete it with `{delete}`, or raise `maxEmulators`"),
+                    ));
+                }
+                (avd.of_level && facts.now - avd.used > LEVEL_DAYS * DAY_MS).then(|| {
+                    warning(
+                        format!(
+                            "AVD {name} ({gb:.1} GB) was last used {} ago",
+                            age(facts.now, avd.used)
+                        ),
+                        format!(
+                            "delete it with `{delete}`; the next `--api` run of it makes it anew"
+                        ),
+                    )
+                })
+            })
+            .collect()
+    })
 }
 
 /// The private-address guard: its list is the owner's alone and each line is one address, and no
