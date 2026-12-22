@@ -98,6 +98,12 @@ pub enum Command {
         #[command(subcommand)]
         command: StatsCommand,
     },
+    /// Run the daemon's prune of working state now
+    Prune {
+        /// Remove nothing: say what a pass would remove, and list it in a file
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Run the daemon; other commands start it when it isn't running
     Daemon,
     /// Install or upgrade factory in ~/.local/bin and its systemd units, and start the socket

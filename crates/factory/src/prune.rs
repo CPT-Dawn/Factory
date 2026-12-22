@@ -2,12 +2,15 @@
 //! is kept in the daemon's database, so a restart doesn't run another) it removes each entry of
 //! a repo's folder in notes, reviews, leads and scratch, whole, once nothing in it has changed for
 //! `[prune] keep_days` (30, the least it can be), and the agents' loose logs beside the herdr
-//! worktrees by the same rule. It follows no link and removes nothing else: not the worktrees, the
-//! wiki, the ledger, the metrics store or the databases. Each pass that removes anything
-//! says what and how many bytes in one `prune` event, and the daemon's log has a line for each
-//! thing removed, with its size.
+//! worktrees by the same rule. Inside a younger entry of notes or scratch it removes each big log,
+//! recording or build unchanged for `[prune] big_file_days`. It follows no link and removes nothing
+//! else: not the worktrees, the wiki, the ledger, the metrics store or the databases. Each pass that
+//! removes anything says so in one `prune` event (the whole entries and their bytes, and the big
+//! files' count and bytes), and the daemon's log has a line for each thing removed, with its size.
+//! `factory prune` runs a pass now; with `--dry-run` it only says what one would remove.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt::Write as _;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -18,24 +21,124 @@ use std::time::Duration;
 use factory_core::event::{Event, Fields};
 use factory_core::prune;
 use rustix::fs::{
-    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, openat, renameat_with, statat, unlinkat,
+    AtFlags, CWD, Dir, FileType, Mode, OFlags, RenameFlags, Timespec, Timestamps, UTIME_OMIT,
+    fstat, futimens, openat, renameat_with, statat, unlinkat,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::client;
 use crate::clock;
-use crate::config;
+use crate::config::{self, PruneDays};
 use crate::ledger::Ledger;
+use crate::output::{Done, Failure};
 use crate::paths::Paths;
+use crate::protocol::{LOG, LogParams, LogResult};
 use crate::store::Store;
 
 /// How often the keeper looks whether a pass is due.
 const LOOK: Duration = Duration::from_secs(1);
 
-/// One thing a pass removed and the bytes its files held.
+/// One thing a pass removed, or would, and the bytes its files held.
 #[derive(Debug)]
 struct Removed {
     path: PathBuf,
     bytes: u64,
+}
+
+/// What a pass removed, or with `dry` would remove.
+#[derive(Debug, Default)]
+struct Pass {
+    dry: bool,
+    /// Whole entries and loose logs, by the `keep_days` rule, in path order.
+    entries: Vec<Removed>,
+    /// Single files by the big-file rule.
+    big_files: Vec<Removed>,
+    /// What should have gone and couldn't, each with why.
+    failed: Vec<String>,
+}
+
+impl Pass {
+    fn removed_nothing(&self) -> bool {
+        self.entries.is_empty() && self.big_files.is_empty()
+    }
+
+    /// The fields of the `prune` event.
+    fn event_fields(&self) -> Fields {
+        let names = self
+            .entries
+            .iter()
+            .map(|r| Value::String(r.path.to_string_lossy().into_owned()))
+            .collect();
+        let mut fields = Fields::new();
+        fields.insert("removed".to_owned(), Value::Array(names));
+        fields.insert("count".to_owned(), self.entries.len().into());
+        fields.insert("bytes".to_owned(), bytes(&self.entries).into());
+        fields.insert("big_files".to_owned(), self.big_files.len().into());
+        fields.insert("big_bytes".to_owned(), bytes(&self.big_files).into());
+        fields
+    }
+
+    /// `2 entries (10 bytes) and 1 big file (2000000 bytes)`.
+    fn summary(&self) -> String {
+        let (entries, files) = (self.entries.len(), self.big_files.len());
+        format!(
+            "{entries} {} ({} bytes) and {files} big {} ({} bytes)",
+            if entries == 1 { "entry" } else { "entries" },
+            bytes(&self.entries),
+            if files == 1 { "file" } else { "files" },
+            bytes(&self.big_files),
+        )
+    }
+}
+
+fn bytes(removed: &[Removed]) -> u64 {
+    removed.iter().map(|r| r.bytes).sum()
+}
+
+/// `factory prune`: a pass now, or with `dry_run` what one would remove, listed in a file in the
+/// state folder.
+pub fn command(dry_run: bool) -> Result<Done, Failure> {
+    let paths = Paths::from_env()?;
+    let days = config::prune_days(&paths)?;
+    let found = pass(&paths, clock::now().unix_millis(), &days, dry_run);
+    let mut json = Value::Object(found.event_fields().into_iter().collect());
+    let mut line;
+    if dry_run {
+        let list = paths.state.join("prune-dry-run.txt");
+        let mut listed = String::new();
+        for (rule, removed) in [("entry", &found.entries), ("big file", &found.big_files)] {
+            for r in removed {
+                let _ = writeln!(listed, "{rule}\t{}\t{}", r.bytes, r.path.display());
+            }
+        }
+        std::fs::create_dir_all(&paths.state)
+            .and_then(|()| std::fs::write(&list, listed))
+            .map_err(|e| {
+                Failure::precondition(format!(
+                    "cannot write {}: {e}; check the disk and FACTORY_STATE",
+                    list.display()
+                ))
+            })?;
+        line = format!("would remove {} → {}", found.summary(), list.display());
+        json["list"] = json!(list.to_string_lossy());
+    } else {
+        line = format!("removed {}", found.summary());
+        json["failed"] = json!(found.failed);
+        if !found.failed.is_empty() {
+            let _ = write!(line, ", {} could not be removed", found.failed.len());
+        }
+        if !found.removed_nothing() {
+            let params = LogParams {
+                kind: "prune".to_owned(),
+                fields: found.event_fields(),
+                once_by: Vec::new(),
+            };
+            client::call::<_, LogResult>(&paths, LOG, &params)?;
+        }
+    }
+    let mut done = Done::new(line, json);
+    done.whole = true;
+    Ok(done)
 }
 
 /// Starts the daemon's keeper of the prune on a thread of its own: a pass when it starts if one
@@ -72,27 +175,28 @@ pub fn keep(paths: Paths, ledger: Arc<Ledger>, store: Store) {
 /// One pass at `now` (ms since the epoch), and its event when it removed anything: a pass that
 /// removed nothing has nothing to name, and leaves the ledger as a quiet daemon start leaves it.
 fn run(paths: &Paths, ledger: &Ledger, now: i64) {
-    let keep_days = match config::prune_keep_days(paths) {
+    let days = match config::prune_days(paths) {
         Ok(days) => days,
         Err(failure) => {
             eprintln!("factory: prune: skipped: {}", failure.message);
             return;
         }
     };
-    let removed = pass(paths, now, keep_days);
-    if removed.is_empty() {
+    let done = pass(paths, now, &days, false);
+    for r in done.entries.iter().chain(&done.big_files) {
+        eprintln!(
+            "factory: prune: removed {} ({} bytes)",
+            r.path.display(),
+            r.bytes
+        );
+    }
+    for failed in &done.failed {
+        eprintln!("factory: prune: cannot remove {failed}");
+    }
+    if done.removed_nothing() {
         return;
     }
-    let bytes: u64 = removed.iter().map(|r| r.bytes).sum();
-    let mut fields = Fields::new();
-    let names = removed
-        .iter()
-        .map(|r| Value::String(r.path.to_string_lossy().into_owned()))
-        .collect();
-    fields.insert("removed".to_owned(), Value::Array(names));
-    fields.insert("count".to_owned(), removed.len().into());
-    fields.insert("bytes".to_owned(), bytes.into());
-    let written = Event::new("prune", fields)
+    let written = Event::new("prune", done.event_fields())
         .map_err(|e| e.to_string())
         .and_then(|event| ledger.append(&event).map_err(|e| e.to_string()));
     if let Err(e) = written {
@@ -100,36 +204,17 @@ fn run(paths: &Paths, ledger: &Ledger, now: i64) {
     }
 }
 
-/// Removes what has gone unchanged for `keep_days` by `now`; what went, in path order.
+/// Removes what has gone unchanged for its rule's days by `now`, or with `dry` only finds it.
 ///
 /// Every folder is opened through the one above it, never through a link, and each candidate is
 /// read and removed through its repo folder's handle: a link made anywhere above it meanwhile
 /// can't send the prune outside its folders. A candidate's age and size come from one walk just
 /// before it goes, so a file written earlier in the pass keeps its folder, and each file and folder
 /// is judged again just before it goes, so one written while its folder goes keeps it too.
-fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
-    let mut removed = Vec::new();
-    let mut consider = |repo: BorrowedFd<'_>, name: &OsStr, shown: PathBuf| {
-        let Some(found) = scan(repo, name) else {
-            return;
-        };
-        if !prune::is_stale(found.newest_ms, now, keep_days) {
-            return;
-        }
-        match remove(repo, name, now, keep_days) {
-            Ok(()) => {
-                eprintln!(
-                    "factory: prune: removed {} ({} bytes)",
-                    shown.display(),
-                    found.bytes
-                );
-                removed.push(Removed {
-                    path: shown,
-                    bytes: found.bytes,
-                });
-            }
-            Err(e) => eprintln!("factory: prune: cannot remove {}: {e}", shown.display()),
-        }
+fn pass(paths: &Paths, now: i64, days: &PruneDays, dry: bool) -> Pass {
+    let mut found = Pass {
+        dry,
+        ..Pass::default()
     };
     // The state dir may itself be a link the owner made; nothing under it is followed.
     let state = open_path(&paths.state, OFlags::empty());
@@ -146,36 +231,157 @@ fn pass(paths: &Paths, now: i64, keep_days: u32) -> Vec<Removed> {
             };
             for entry in names(&repo_fd).unwrap_or_default() {
                 let shown = paths.state.join(root).join(&repo).join(&entry);
-                consider(repo_fd.as_fd(), &entry, shown);
+                let at = repo_fd.as_fd();
+                if !found.whole_entry(at, &entry, &shown, now, days.keep)
+                    && BIG_FILES_IN.contains(&root)
+                {
+                    found.big_files(at, &entry, shown, now, days.big_file);
+                }
             }
         }
     }
-    let Some(worktrees) = open_path(&paths.worktrees, OFlags::NOFOLLOW) else {
-        removed.sort_by(|a, b| a.path.cmp(&b.path));
-        return removed;
-    };
-    for repo in names(&worktrees).unwrap_or_default() {
-        let Some(repo_fd) = open_dir(worktrees.as_fd(), &repo) else {
-            continue;
+    if let Some(worktrees) = open_path(&paths.worktrees, OFlags::NOFOLLOW) {
+        for repo in names(&worktrees).unwrap_or_default() {
+            let Some(repo_fd) = open_dir(worktrees.as_fd(), &repo) else {
+                continue;
+            };
+            for entry in names(&repo_fd).unwrap_or_default() {
+                let is_log = entry.to_str().is_some_and(prune::is_loose_log);
+                let is_file = statat(repo_fd.as_fd(), &entry, AtFlags::SYMLINK_NOFOLLOW)
+                    .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile);
+                if is_log && is_file {
+                    let shown = paths.worktrees.join(&repo).join(&entry);
+                    found.whole_entry(repo_fd.as_fd(), &entry, &shown, now, days.keep);
+                }
+            }
+        }
+    }
+    found.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
+impl Pass {
+    /// Takes `name` in the folder `at`, whole, when nothing in it has changed for `keep_days`;
+    /// whether it was that old.
+    fn whole_entry(
+        &mut self,
+        at: BorrowedFd<'_>,
+        name: &OsStr,
+        shown: &Path,
+        now: i64,
+        keep_days: u32,
+    ) -> bool {
+        let Some(found) = scan(at, name) else {
+            return false;
         };
-        for entry in names(&repo_fd).unwrap_or_default() {
-            let is_log = entry.to_str().is_some_and(prune::is_loose_log);
-            let is_file = statat(repo_fd.as_fd(), &entry, AtFlags::SYMLINK_NOFOLLOW)
-                .is_ok_and(|s| FileType::from_raw_mode(s.st_mode) == FileType::RegularFile);
-            if is_log && is_file {
-                let shown = paths.worktrees.join(&repo).join(&entry);
-                consider(repo_fd.as_fd(), &entry, shown);
+        if !prune::is_stale(found.newest_ms, now, keep_days) {
+            return false;
+        }
+        let gone = if self.dry {
+            Ok(())
+        } else {
+            remove(at, name, now, keep_days)
+        };
+        match gone {
+            Ok(()) => self.entries.push(Removed {
+                path: shown.to_owned(),
+                bytes: found.bytes,
+            }),
+            Err(e) => self.failed.push(format!("{}: {e}", shown.display())),
+        }
+        true
+    }
+
+    /// Takes each big file at or under `name` in the folder `at` that is unchanged for `days`,
+    /// links not followed; whether it tried to remove a file of `at` itself, which changed
+    /// `at`'s mtime.
+    fn big_files(
+        &mut self,
+        at: BorrowedFd<'_>,
+        name: &OsStr,
+        shown: PathBuf,
+        now: i64,
+        days: u32,
+    ) -> bool {
+        let Ok(stat) = statat(at, name, AtFlags::SYMLINK_NOFOLLOW) else {
+            return false;
+        };
+        match FileType::from_raw_mode(stat.st_mode) {
+            FileType::Directory => {
+                if let Some(dir) = open_dir(at, name) {
+                    keeping_mtime(&dir, || {
+                        let mut tried = false;
+                        for inner in names(&dir).unwrap_or_default() {
+                            let shown = shown.join(&inner);
+                            tried |= self.big_files(dir.as_fd(), &inner, shown, now, days);
+                        }
+                        tried
+                    });
+                }
+                false
             }
+            FileType::RegularFile => {
+                let bytes = u64::try_from(stat.st_size).unwrap_or(0);
+                let is_big = name
+                    .to_str()
+                    .is_some_and(|name| prune::is_big_file(name, bytes));
+                if !is_big || !prune::is_stale(changed_ms(&stat), now, days) {
+                    return false;
+                }
+                let gone = if self.dry {
+                    Ok(())
+                } else {
+                    remove_file(at, name, now, days)
+                };
+                match gone {
+                    Ok(()) => self.big_files.push(Removed { path: shown, bytes }),
+                    Err(e) => self.failed.push(format!("{}: {e}", shown.display())),
+                }
+                !self.dry
+            }
+            _ => false,
         }
     }
-    removed.sort_by(|a, b| a.path.cmp(&b.path));
-    removed
+}
+
+/// Runs `take` on what is in the folder `dir`, and when it says it removed there, sets the
+/// folder's mtime back: the prune's own removals must not make a folder look changed, or its
+/// entry would be kept another `keep_days`.
+fn keeping_mtime(dir: &OwnedFd, take: impl FnOnce() -> bool) {
+    let before = fstat(dir);
+    if !take() {
+        return;
+    }
+    let restored = before.and_then(|stat| {
+        let omit = Timespec {
+            tv_sec: 0,
+            tv_nsec: UTIME_OMIT,
+        };
+        let changed = Timespec {
+            tv_sec: stat.st_mtime,
+            tv_nsec: stat.st_mtime_nsec.try_into().unwrap_or(0),
+        };
+        futimens(
+            dir,
+            &Timestamps {
+                last_access: omit,
+                last_modification: changed,
+            },
+        )
+    });
+    if let Err(e) = restored {
+        eprintln!("factory: prune: cannot keep a folder's age: {e}");
+    }
 }
 
 /// The folders of working state in the state dir: agents' notes, review rounds, the reports the
 /// retired lead layer left (ADR 0008) and the scratch folder agents send their push, wait and
 /// check logs to.
 const WORKING: [&str; 4] = ["notes", "reviews", "leads", "scratch"];
+
+/// The working folders the big-file rule reads; reviews and leads keep every file for
+/// `keep_days`.
+const BIG_FILES_IN: [&str; 2] = ["notes", "scratch"];
 
 /// When anything in an entry last changed, in ms since the epoch, and the bytes its files hold.
 struct Scan {
