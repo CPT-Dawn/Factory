@@ -274,7 +274,8 @@ impl World {
             .filter_map(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let pid = name.strip_prefix("polled.")?.to_owned();
-                let polls = fs::read_to_string(entry.path()).ok()?.trim().parse().ok()?;
+                let counted = fs::read_to_string(entry.path()).ok()?;
+                let polls = counted.lines().last()?.parse().ok()?;
                 Some((pid, polls))
             })
             .collect()

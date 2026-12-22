@@ -345,7 +345,9 @@ fn a_stop_is_not_answered_by_a_stream_that_never_showed_the_serial_gone() {
     let devices = sandbox.path("world/devices");
     let listed = fs::read_to_string(&devices).expect("read the devices");
 
-    let kill = spawn(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
+    let mut kill = sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]);
+    kill.env("FAKE_STREAM_LOOKS", "40");
+    let kill = spawn(kill);
     assert!(
         poll_until(|| world.stop_looks() >= 2),
         "the kill never waited for the paused stream"
@@ -361,7 +363,7 @@ fn a_stop_is_not_answered_by_a_stream_that_never_showed_the_serial_gone() {
         (killed.code, killed.stderr.as_str()),
         (
             1,
-            "fake adb: an adb track stream never showed emulator-5580 gone within 10 s\n"
+            "fake adb: an adb track stream never showed emulator-5580 gone in time\n"
         ),
         "{killed:?}"
     );
@@ -435,7 +437,9 @@ fn a_stop_no_stream_answers_fails_and_leaves_the_unit_running() {
     world.settle_trackers();
     stream.freeze();
 
-    let stopped = run(sandbox.command("systemctl", &["--user", "stop", "devlab-emu-0"]));
+    let mut stop = sandbox.command("systemctl", &["--user", "stop", "devlab-emu-0"]);
+    stop.env("FAKE_STREAM_LOOKS", "20");
+    let stopped = run(stop);
     let active = run(sandbox.command(
         "systemctl",
         &["--user", "is-active", "--quiet", "devlab-emu-0"],
@@ -446,7 +450,7 @@ fn a_stop_no_stream_answers_fails_and_leaves_the_unit_running() {
         (stopped.code, stopped.stderr.as_str()),
         (
             1,
-            "fake systemctl: an adb track stream never showed emulator-5580 gone within 10 s\n"
+            "fake systemctl: an adb track stream never showed emulator-5580 gone in time\n"
         ),
         "{stopped:?}"
     );
