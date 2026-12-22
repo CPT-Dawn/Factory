@@ -617,6 +617,38 @@ fn the_scorecard_names_the_newest_harness_tag_made_by_its_windows_end() {
 }
 
 #[test]
+fn a_light_review_and_a_spec_review_add_no_ticket() {
+    let mut builder = session(
+        "a",
+        None,
+        "claude-opus-5-6",
+        Some(output_of("claude-opus-5-6", 100_000)),
+    );
+    builder.reviews =
+        Some(r#"["/r/t1-r2.md","/r/t1-r2-light.md","/r/spec-x-r1.md","/r/spec.md"]"#.into());
+    let reviewed = |label: &str| {
+        let mut review = clean_review(FROM + 10, "t1");
+        review.data["label"] = json!(label);
+        review.data["report"] = json!(format!("/r/{label}.md"));
+        review
+    };
+    let store = Store {
+        sessions: vec![builder],
+        events: ["t1-r2", "t1-r2-light", "spec-x-r1", "spec"]
+            .map(reviewed)
+            .into(),
+        ..Store::default()
+    };
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    let (rows, _) = report.by_model(&window());
+    assert_eq!(rows[0].tickets, 1);
+    assert_eq!(rows[0].cost_per_ticket.n, 1.0);
+}
+
+#[test]
 fn an_escalation_from_fable_names_its_family() {
     let store = Store {
         events: vec![Event {

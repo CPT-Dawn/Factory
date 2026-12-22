@@ -13,6 +13,8 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
+use crate::review::{Place, is_spec};
+
 use super::git::{HarnessCommit, HarnessTag};
 use super::js;
 use super::prices::{self, Usage, family};
@@ -748,14 +750,11 @@ fn tier_of(model: &str, effort: Option<&str>) -> String {
 
 const UNLABELLED: &str = "unlabelled";
 
-fn strip_round(label: &str) -> &str {
-    if let Some(at) = label.rfind("-r") {
-        let digits = &label[at + 2..];
-        if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
-            return &label[..at];
-        }
-    }
-    label
+/// The ticket a review's label names, `t1` of `t1-r2` and of `t1-r2-light`; none for a spec's
+/// review.
+fn ticket(label: &str) -> Option<&str> {
+    let ticket = Place::of(label).prefix().unwrap_or(label);
+    (ticket != "spec" && !is_spec(ticket)).then_some(ticket)
 }
 
 fn label_of(r: &Event) -> String {
@@ -765,10 +764,7 @@ fn label_of(r: &Event) -> String {
 /// A review's ticket within its lead (t12-r2 → L/t12); a spec review is none.
 fn ticket_of(r: &Event) -> Option<String> {
     let label = label_of(r);
-    let t = strip_round(&label);
-    if t == "spec" {
-        return None;
-    }
+    let t = ticket(&label)?;
     let lead = present(r, "session").map_or_else(|| repo_str(&r.repo), js_string);
     Some(format!("{lead}/{t}"))
 }
@@ -1438,10 +1434,9 @@ impl Report<'_> {
                 let mut seen: Vec<String> = Vec::new();
                 for e in &mine {
                     let label = label_of(e);
-                    let t = strip_round(&label);
-                    if t == "spec" {
+                    let Some(t) = ticket(&label) else {
                         continue;
-                    }
+                    };
                     let key = format!("{lead}/{t}");
                     if !seen.contains(&key) {
                         seen.push(key);
