@@ -16,6 +16,34 @@ fn bash(command: &str) -> Value {
     json!({"tool_name": "Bash", "tool_input": {"command": command}})
 }
 
+fn monitor(command: &str) -> Value {
+    json!({"tool_name": "Monitor", "tool_input": {"command": command, "timeout_ms": 60000}})
+}
+
+#[test]
+fn a_busy_loop_in_a_monitor_command_is_refused() {
+    assert!(denied(&monitor("while :; do :; done")).is_some());
+}
+
+#[test]
+fn an_rm_under_an_unset_variable_in_a_monitor_command_is_refused() {
+    assert!(denied(&monitor(r#"rm -rf "$D"/x"#)).is_some());
+}
+
+#[test]
+fn a_monitor_call_gets_no_hint_about_the_bash_time_limit() {
+    for call in [
+        monitor("git push"),
+        // A watch on a socket runs no command.
+        json!({"tool_name": "Monitor", "tool_input": {"ws": {"url": "ws://127.0.0.1:1"}}}),
+    ] {
+        match pre_tool(&call, false, default_budget) {
+            PreTool::Check(_, hint) => assert_eq!(hint, None, "{call}"),
+            said => assert_eq!(said, PreTool::Allow, "{call}"),
+        }
+    }
+}
+
 fn repl(code: &str) -> Value {
     json!({"tool_name": "REPL", "tool_input": {"code": code}})
 }

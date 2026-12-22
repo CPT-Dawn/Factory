@@ -735,17 +735,20 @@ pub const FIX_ROUND: &str = r#"This is a fix round: the bundle's diff is only th
 
 /// What the Claude stand-in is told to be, before the reviewer rules.
 const STANDIN_REVIEWER: &str = "You are the reviewer for the review bundle your prompt names. \
-     Follow the review skill in your prompt: cover both of its axes in this one session, write the \
-     report in its format, and end with its FINDINGS and VERDICT lines. Your final message is the \
+     Where your prompt carries the review skill, follow it and write the report in its format. \
+     Where it carries none, judge the diff on two axes, standards (the bundle's coding standards) \
+     and spec (the bundle's spec), and tag each finding with a short word of your own. Cover both \
+     axes in this one session, and end the report as your prompt says. Your final message is the \
      whole report. You read and report, and you change nothing: you edit no file, make no commit \
-     and post no comment.";
+     and post no comment. Bash runs only commands that read, such as git diff, git log, git show, \
+     sed -n and rg. Any other command is refused, and nobody can approve it.";
 
 /// The Claude stand-in's whole system prompt: what it is, and the reviewer `rules` that Codex
 /// and agy read from their own steering, when there are any.
 pub fn standin_prompt(rules: Option<&str>) -> String {
     match rules {
         Some(rules) => format!(
-            "{STANDIN_REVIEWER} The reviewer rules below apply beside the skill.\n\n{}\n",
+            "{STANDIN_REVIEWER} The reviewer rules below apply too.\n\n{}\n",
             rules.trim()
         ),
         None => STANDIN_REVIEWER.to_owned(),

@@ -398,6 +398,46 @@ fn post_tool_answers_a_result_over_the_limit_with_one_line() {
     }
 }
 
+#[test]
+fn post_tool_counts_only_text_the_model_read() {
+    let long = "x".repeat(21_000);
+    let response = |tool: &str, response: Value| {
+        post_tool(&json!({"tool_name": tool, "tool_response": response}))
+    };
+    // The shapes Claude Code 2.1.354 hands the hook.
+    for (tool, silent) in [
+        (
+            "Edit",
+            json!({"filePath": "/a", "oldString": "a", "newString": "b", "originalFile": long, "structuredPatch": []}),
+        ),
+        (
+            "Write",
+            json!({"type": "update", "filePath": "/a", "content": long, "originalFile": long}),
+        ),
+        ("NotebookEdit", json!({"original_file": long})),
+        (
+            "Read",
+            json!({"type": "image", "file": {"base64": long, "type": "image/png", "originalSize": 70}}),
+        ),
+        (
+            "Read",
+            json!({"type": "pdf", "file": {"filePath": "/a.pdf", "base64": long, "originalSize": 193}}),
+        ),
+        (
+            "Bash",
+            json!({"stdout": long, "stderr": "", "interrupted": false, "isImage": true}),
+        ),
+        (
+            "mcp__shot__take",
+            json!([{"type": "image", "data": long, "mimeType": "image/png"}]),
+        ),
+    ] {
+        assert_eq!(response(tool, silent.clone()), None, "{}", preview(&silent));
+    }
+    let bash = json!({"stdout": long, "stderr": "", "interrupted": false, "isImage": false});
+    assert!(response("Bash", bash).is_some());
+}
+
 fn preview(value: &Value) -> String {
     value.to_string().chars().take(60).collect()
 }
@@ -454,6 +494,10 @@ fn subagent_stop_sends_back_a_report_longer_than_the_template() {
         .expect("6 lines is over 5");
     assert!(!reason.contains('\n'), "{reason}");
     assert!(reason.contains('6') && reason.contains('5'), "{reason}");
+    // What the shorter report must keep.
+    for kept in ["change", "failed", "assumed", "not check"] {
+        assert!(reason.contains(kept), "{kept}: {reason}");
+    }
 }
 
 #[test]
@@ -1746,6 +1790,13 @@ fn with_a_ci_slice_a_stacks_slice_process_is_a_stacks_too() {
         reason.contains("a stack's process (in stacks.slice)"),
         "{reason}"
     );
+}
+
+#[test]
+fn a_pkill_of_a_ci_jobs_process_in_a_monitor_command_is_refused() {
+    let mut call = bash("pkill bun");
+    call["tool_name"] = json!("Monitor");
+    assert!(guarded_kill(&call, &machine(), SLICE).is_some());
 }
 
 #[test]

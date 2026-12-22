@@ -29,7 +29,7 @@ fn settings() -> Value {
     json!({
         "modelSettings": {"claude-opus-5-6": {"effortLevel": "medium"}},
         "hooks": {
-            "PreToolUse": [{"matcher": "Bash", "hooks": [
+            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit", "hooks": [
                 {"type": "command", "command": "factory hook pre-tool", "onFailure": "block"}]}],
             "PermissionRequest": hook("factory hook permission-request"),
             "PostToolUse": hook("factory hook post-tool"),

@@ -580,6 +580,13 @@ fn op_is_refused_from_a_worktree_and_from_a_subagent_anywhere() {
 }
 
 #[test]
+fn op_in_a_monitor_command_from_a_subagent_is_refused() {
+    let mut call = bash_in(Some(ELSEWHERE), "op read op://dev/key/password");
+    call["tool_name"] = json!("Monitor");
+    assert_op_refused(&by_agent(call, "agent_id"));
+}
+
+#[test]
 fn op_behind_a_wrapper_named_by_its_path_is_refused() {
     for command in [
         "/usr/bin/env op read op://dev/key/password",

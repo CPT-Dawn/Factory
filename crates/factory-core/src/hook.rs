@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::rc::Rc;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use shell::Part;
 
@@ -115,7 +115,8 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
     let params = input.get("tool_input");
     let text = |key: &str| params?.get(key)?.as_str();
     match tool {
-        Some("Bash") => {
+        // Monitor runs a shell command too.
+        Some(tool @ ("Bash" | "Monitor")) => {
             let Some(command) = text("command") else {
                 return PreTool::Allow;
             };
@@ -138,7 +139,10 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
             match git_actions(command) {
                 actions if actions.is_empty() => PreTool::Allow,
                 actions => {
-                    let hint = guard::bash_hint(&actions, timeout, background, push_timeout);
+                    // The hint is about the Bash tool's own time limit.
+                    let hint = (tool == "Bash")
+                        .then(|| guard::bash_hint(&actions, timeout, background, push_timeout))
+                        .flatten();
                     PreTool::Check(actions, hint)
                 }
             }
@@ -219,10 +223,15 @@ pub fn dialog(input: &Value) -> Option<Dialog> {
 /// itself cuts each part of its result at 30k, so a limit near that only speaks to the large ones.
 pub const RESULT_LIMIT: usize = 20_000;
 
-/// The post-tool rule over Claude Code's hook input: one line for a result over
-/// [`RESULT_LIMIT`] characters, worded as a fact about it (Claude Code hands it to the model
+/// The post-tool rule over Claude Code's hook input: one line for a result with over
+/// [`RESULT_LIMIT`] characters of text the model read, worded as a fact about it (Claude Code hands it to the model
 /// beside the result, and advises facts over orders).
 pub fn post_tool(input: &Value) -> Option<String> {
+    // A write tool's response can hold the whole file, none of which the model is shown.
+    let tool = input.get("tool_name").and_then(Value::as_str);
+    if tool.is_some_and(|tool| harness::WRITE_TOOLS.contains(&tool)) {
+        return None;
+    }
     let chars = text_chars(input.get("tool_response")?);
     (chars > RESULT_LIMIT).then(|| {
         format!(
@@ -231,14 +240,23 @@ pub fn post_tool(input: &Value) -> Option<String> {
     })
 }
 
-/// The characters of every string in a tool's response, whatever its shape.
+/// The characters of every string of text in a tool's response, whatever its shape.
 fn text_chars(response: &Value) -> usize {
     match response {
         Value::String(text) => text.chars().count(),
         Value::Array(items) => items.iter().map(text_chars).sum(),
-        Value::Object(fields) => fields.values().map(text_chars).sum(),
+        Value::Object(fields) if !holds_media(fields) => fields.values().map(text_chars).sum(),
         _ => 0,
     }
+}
+
+/// Whether an object of a response is an image's or a PDF's data: `type` says so, or `isImage`
+/// on a `Bash` result.
+fn holds_media(fields: &Map<String, Value>) -> bool {
+    matches!(
+        fields.get("type").and_then(Value::as_str),
+        Some("image" | "pdf")
+    ) || fields.get("isImage") == Some(&Value::Bool(true))
 }
 
 /// How long a subagent's final report may be. A field left out sets no limit on it.
@@ -289,7 +307,7 @@ pub fn subagent_stop(input: &Value, templates: &Templates, sent_back: bool) -> O
         _ => return None,
     };
     Some(format!(
-        "Your report is {was} {what}; its template allows {limit}. Send it again within the template, with the essentials only."
+        "Your report is {was} {what}; its template allows {limit}. Send it again within the template: keep every change you made and anything that failed, that you assumed or that you did not check, and leave out routine steps."
     ))
 }
 
