@@ -225,6 +225,8 @@ impl Store {
                  began_ms INTEGER NOT NULL,
                  PRIMARY KEY (repo, label)
              );
+             -- The watch on factory pull requests, which is gone, kept them here.
+             DROP TABLE IF EXISTS ci_pull;
              CREATE TABLE IF NOT EXISTS prune_pass (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  began_ms INTEGER NOT NULL
