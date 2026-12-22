@@ -576,9 +576,6 @@ fn scan(id: &str, entries: Vec<Value>, description: String) -> Log {
                     log.evals.entry(n).or_default().push(ev);
                 }
                 let call = by_id.get(&key(b.get("tool_use_id"))).copied();
-                if let Some(i) = call {
-                    log.calls[i].res = Some(res.clone());
-                }
                 log.results.push(ResultRow {
                     chars: res.chars,
                     images: res.images,
@@ -586,6 +583,9 @@ fn scan(id: &str, entries: Vec<Value>, description: String) -> Log {
                 });
                 if res.err {
                     log.errors.push(slice(&squeeze(&res.text), 200));
+                }
+                if let Some(i) = call {
+                    log.calls[i].res = Some(res);
                 }
             }
         }
@@ -1061,10 +1061,9 @@ fn transcript(log: &Log, from: &str, to: &str) -> Capped<String> {
             } else if is(b, "type", "thinking") {
                 line("thinking", &string_or_empty(b.get("thinking")));
             } else if is(b, "type", "tool_use") {
-                let input = get(b, "input").cloned().unwrap_or_else(|| json!({}));
                 line(
                     &format!("tool_use {}", template(b.get("name"))),
-                    &stringify(&input),
+                    &get(b, "input").map_or_else(|| "{}".to_owned(), stringify),
                 );
             } else if is(b, "type", "tool_result") && !truthy(b, "isVirtual") {
                 let name = names
@@ -1156,22 +1155,22 @@ fn summary(s: &Session, main: &Log, subs: &[Log], only_subagents: bool) -> Diges
     }
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| locale_compare(&a.0, &b.0)));
     let tools = cap(&counts);
-    let mut largest: Vec<(usize, usize, String, String)> = main
-        .results
-        .iter()
+    let mut by_size: Vec<&ResultRow> = main.results.iter().collect();
+    by_size.sort_by_key(|r| std::cmp::Reverse(r.chars));
+    let largest: Vec<(usize, usize, String, String)> = by_size
+        .into_iter()
+        .take(10)
         .map(|r| {
             let call = r.call.map(|i| &main.calls[i]);
-            let input = call.map_or_else(|| Value::String(String::new()), |c| c.input.clone());
+            let input = call.map_or_else(|| "\"\"".to_owned(), |c| stringify(&c.input));
             (
                 r.chars,
                 r.images,
                 call.map_or_else(|| "?".to_owned(), |c| c.name.clone()),
-                slice(&stringify(&input), 120),
+                slice(&input, 120),
             )
         })
         .collect();
-    largest.sort_by_key(|a| std::cmp::Reverse(a.0));
-    largest.truncate(10);
     let prompts: Vec<String> = main.prompts.iter().map(|p| slice(p, 240)).collect();
     let prompts = cap(&prompts);
     let errors = cap(&main.errors);
