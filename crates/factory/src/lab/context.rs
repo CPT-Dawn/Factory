@@ -7,8 +7,8 @@ use factory_adapters::git::{GitRepo, Repo};
 use factory_core::exit::Exit;
 use factory_core::lab::config::{self, MachineConfig, ProjectConfig};
 
-use super::owner::find_owner;
-use super::wire::{FindParams, Owner};
+use super::owner::{self, find_owner};
+use super::wire::{FindParams, Owner, Process};
 use crate::output::Failure;
 
 pub struct Ctx {
@@ -21,11 +21,18 @@ pub struct Ctx {
 impl Ctx {
     /// What finds this caller's lease.
     pub fn find(&self) -> FindParams {
+        let lease = forced_lease();
         FindParams {
             worktree: self.worktree.clone(),
             owner: self.owner.clone(),
-            lease: forced_lease(),
+            within: self.within(lease),
+            lease,
         }
+    }
+
+    /// The processes a call that names no lease may run in one of.
+    pub fn within(&self, lease: Option<i64>) -> Vec<Process> {
+        lease.map_or_else(|| owner::within(&self.owner), |_| Vec::new())
     }
 }
 

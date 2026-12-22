@@ -861,9 +861,19 @@ fn failed(e: &dyn std::fmt::Display) -> ErrorBody {
     }
 }
 
+/// The lease a call finds: the one it names, else the lease of its own it runs in, else its
+/// worktree and owner's.
+fn found(c: &Connection, f: &FindParams) -> rusqlite::Result<Option<Lease>> {
+    let lease = match f.lease {
+        Some(id) => Some(id),
+        None => store::own_lease_above(c, &f.within)?,
+    };
+    store::find_lease(c, &f.worktree, &f.owner, lease)
+}
+
 fn lab_lease(lab: &Lab, p: FindParams, seen: &[Attached]) -> Answer<Option<Lease>> {
     let lease = lab.write(|c, now| {
-        let lease = store::find_lease(c, &p.worktree, &p.owner, p.lease)?;
+        let lease = found(c, &p)?;
         if let Some(lease) = &lease {
             store::touch(c, lease.id, now)?;
         }
@@ -875,8 +885,7 @@ fn lab_lease(lab: &Lab, p: FindParams, seen: &[Attached]) -> Answer<Option<Lease
 /// The caller's lease for `devlab exec`, touched; a usable one counts the exec as running on it.
 fn lab_exec(lab: &Lab, p: ExecParams, seen: &[Attached]) -> Answer<Option<Lease>> {
     lab.write(|c, now| {
-        let Some(lease) = store::find_lease(c, &p.find.worktree, &p.find.owner, p.find.lease)?
-        else {
+        let Some(lease) = found(c, &p.find)? else {
             return Ok(None);
         };
         store::touch(c, lease.id, now)?;
@@ -968,7 +977,7 @@ fn state_of<'a>(seen: &'a [Attached], serial: &str) -> Option<&'a str> {
 fn release(lab: &Lab, p: ReleaseParams) -> Answer<Released> {
     let released = lab.write(|c, now| {
         let f = &p.find;
-        let mine = |l: &Lease| held_by(l, &f.owner);
+        let mine = |l: &Lease| owned_by(l, &f.owner);
         let dropped = if p.all {
             store::leases(c)?
                 .into_iter()
@@ -1008,16 +1017,16 @@ fn release(lab: &Lab, p: ReleaseParams) -> Answer<Released> {
     Ok(released)
 }
 
-fn held_by(lease: &Lease, owner: &Owner) -> bool {
+fn owned_by(lease: &Lease, owner: &Owner) -> bool {
     lease.owner_pid == owner.pid && lease.owner_start == owner.start
 }
 
-/// The caller's lease, found as `find_lease` does; a lease named by id that another owner holds
+/// The caller's lease, as [`found`] finds it; a lease named by id that another owner holds
 /// is refused instead.
 fn own_lease(c: &Connection, f: &FindParams) -> rusqlite::Result<Result<Option<Lease>, ErrorBody>> {
-    let lease = store::find_lease(c, &f.worktree, &f.owner, f.lease)?;
+    let lease = found(c, f)?;
     Ok(match lease {
-        Some(lease) if f.lease.is_some() && !held_by(&lease, &f.owner) => Err(not_yours(&lease)),
+        Some(lease) if f.lease.is_some() && !owned_by(&lease, &f.owner) => Err(not_yours(&lease)),
         found => Ok(found),
     })
 }
@@ -1661,17 +1670,37 @@ fn insert(c: &Connection, p: &AcquireParams, now: i64) -> rusqlite::Result<(i64,
             worktree: p.worktree.clone(),
             lease: p.lease,
             project: p.project.as_ref().map(|project| project.name.clone()),
-            slot_cap: p.project.as_ref().map(|project| project.cap),
+            slot_cap: p
+                .project
+                .as_ref()
+                .filter(|_| !(p.own && asks_phones(p)))
+                .map(|project| project.cap),
             max_slots: p.project.as_ref().map_or(0, |project| project.max_slots),
             deadline_ms,
             client_pid: p.client.as_ref().map(|client| client.pid),
             client_start: p.client.as_ref().map(|client| client.start.clone()),
             reservation: p.reservation,
             reserve_slots: None,
+            own: p.own,
         },
     )?;
     activity::forget_waiter(c, id)?;
     Ok((id, deadline_ms))
+}
+
+/// Whether `p` asks for phones alone.
+fn asks_phones(p: &AcquireParams) -> bool {
+    p.devices
+        .as_ref()
+        .is_some_and(|ask| Mode::from_word(&ask.mode) == Mode::Phone)
+}
+
+/// The lease that serves request `p` already: none when it asks for one of its own.
+fn serving(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Lease>> {
+    if p.own {
+        return Ok(None);
+    }
+    store::find_lease(c, &p.worktree, &p.owner, p.lease)
 }
 
 /// What request `p` asks for, as its `lab-wait` says it.
@@ -1850,7 +1879,7 @@ fn try_grant(
         // A request that names a phone nobody has is told so at once.
         let named = match p.devices.as_ref().and_then(|ask| ask.phone.as_ref()) {
             Some(pick) => {
-                let lease = store::find_lease(c, &p.worktree, &p.owner, p.lease)?;
+                let lease = serving(c, p)?;
                 let (lease, seen) = (lease.as_ref(), attached.as_deref());
                 match named::fitting(c, pick, waiter, lease, seen, &probes.rows)? {
                     Ok(named) => Some(named),
@@ -1861,7 +1890,7 @@ fn try_grant(
         };
         if let Some(ask) = &p.devices
             && let (Some(api), Some(seen)) = (ask.api, &attached)
-            && let Some(lease) = store::find_lease(c, &p.worktree, &p.owner, p.lease)?
+            && let Some(lease) = serving(c, p)?
             && let Some(refused) = named::other_level(c, api, ask, &lease, seen)?
         {
             return Ok(Err(refused));
@@ -1889,7 +1918,7 @@ fn try_grant(
         // What a device grant writes from here is undone when it turns out to come too late, or
         // from a list whose stream ended meanwhile.
         c.execute_batch("SAVEPOINT look")?;
-        let mut lease = store::find_lease(c, &p.worktree, &p.owner, p.lease)?;
+        let mut lease = serving(c, p)?;
         // A reservation of the caller's project is used once: it becomes the caller's lease,
         // without a turn in the queue. One that is gone (used, released or its lead exited)
         // asks for a slot the normal way. The claim is undone when the request then waits: its
@@ -1899,9 +1928,12 @@ fn try_grant(
         let mut claimed = None;
         if lease.is_none()
             && let (Some(id), Some(project)) = (p.reservation, &p.project)
-            && let Some((made, from)) =
+            && let Some((mut made, from)) =
                 reservations::claim(c, id, &project.name, &p.worktree, &p.owner, now)?
         {
+            if p.own {
+                store::make_own(c, &mut made, p.client.as_ref())?;
+            }
             lease = Some(made);
             claimed = Some(from);
         }
@@ -1994,13 +2026,15 @@ fn try_grant(
                 .count();
             u32::try_from(n).unwrap_or(u32::MAX)
         });
-        let phones_held = phones_held_by(&holdings(c)?)(&p.owner.key());
-        let entries = queue_entries(c)?;
-        let contested = phones_contested(&entries, &p.owner.key());
+        let held = holdings(c)?;
+        let phones_held = phones_held_by(&held)(&p.owner.key());
+        let queue = queue_entries(c)?;
+        let contested = phones_contested(&queue, &p.owner.key());
         let configured = p.devices.as_ref().and_then(|ask| ask.max_per_owner);
         let cap = phone_cap(sharable, configured, contested);
+        let most_phones = phone_cap(sharable, configured, false);
         let promised = match &p.devices {
-            Some(_) => promised(&entries, waiter, &holdings(c)?),
+            Some(_) => promised(&queue, waiter, &held),
             None => BTreeSet::new(),
         };
         let planned = match (&p.devices, &attached) {
@@ -2029,6 +2063,13 @@ fn try_grant(
             Ok(planned) => (planned, None),
             Err(why) => (None, Some(why)),
         };
+        let on_phones = planned.as_ref().is_some_and(|planned| {
+            let plan = &planned.plan;
+            !plan.phones.is_empty()
+                && plan.boot == 0
+                && plan.reuse.is_empty()
+                && plan.reboot.is_empty()
+        });
         let devices = p.devices.as_ref().map(|ask| {
             device_need(
                 ask,
@@ -2069,8 +2110,9 @@ fn try_grant(
             project: project_ask(p, facts),
             existing: lease.as_ref().map(|l| l.slot),
             devices,
-            most_phones: phone_cap(sharable, configured, false),
+            most_phones,
             devices_wait,
+            on_phones,
         };
         let (slot, new) = match grant::decide(&ask, &board, now) {
             Decision::Wait(why) => {
@@ -2104,14 +2146,20 @@ fn try_grant(
         let from = claimed.filter(|_| !new);
         let lease = match lease {
             Some(lease) if !new => lease,
-            _ => store::insert_lease(
-                c,
-                p.project.as_ref().map(|project| project.name.as_str()),
-                &p.worktree,
-                &p.owner,
-                slot,
-                now,
-            )?,
+            _ => {
+                let mut made = store::insert_lease(
+                    c,
+                    p.project.as_ref().map(|project| project.name.as_str()),
+                    &p.worktree,
+                    &p.owner,
+                    slot,
+                    now,
+                )?;
+                if p.own {
+                    store::make_own(c, &mut made, p.client.as_ref())?;
+                }
+                made
+            }
         };
         let (previous, schema) = match (&p.project, lease.slot) {
             (Some(project), Some(slot)) => (
@@ -2593,7 +2641,7 @@ pub async fn acquire<W, R, S>(
     S: Future<Output = ()>,
 {
     let id = Some(request.id);
-    let p: AcquireParams = match parse(request.params) {
+    let mut p: AcquireParams = match parse(request.params) {
         Ok(p) => p,
         Err(body) => {
             send(
@@ -2614,6 +2662,15 @@ pub async fn acquire<W, R, S>(
             p.worktree,
             p.owner.label
         );
+    }
+    if p.own {
+        p.lease = None;
+    } else if p.lease.is_none() && !p.within.is_empty() {
+        let (lab, within) = (Arc::clone(&lab), std::mem::take(&mut p.within));
+        // A store that can't be read refuses the request as it queues.
+        p.lease = blocking(move || lab.read(|c| store::own_lease_above(c, &within)))
+            .await
+            .unwrap_or_default();
     }
     let p = Arc::new(p);
     tokio::pin!(stopping);

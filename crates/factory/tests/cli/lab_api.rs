@@ -9,7 +9,7 @@ use crate::support::{Run, Sandbox, finish, run, spawn};
 
 /// The lab with system images of API 34 and 35 installed, the machine's own being 35's; one
 /// emulator may run.
-fn with_images() -> (Sandbox, World) {
+pub(crate) fn with_images() -> (Sandbox, World) {
     let (sandbox, world) = lab();
     for image in ["android-34/google_apis", "android-35/google_apis"] {
         fs::create_dir_all(sandbox.path(format!("home/Android/Sdk/system-images/{image}/x86_64")))

@@ -11,7 +11,7 @@ use crate::support::world::{World, poll_until};
 use crate::support::{Sandbox, finish, run, spawn};
 
 /// The lab with phones FAKEPHONE01 to FAKEPHONE0`n` plugged in, each ready.
-fn phones(n: u32) -> (Sandbox, World) {
+pub(crate) fn phones(n: u32) -> (Sandbox, World) {
     let (sandbox, world) = lab();
     for i in 1..=n {
         world

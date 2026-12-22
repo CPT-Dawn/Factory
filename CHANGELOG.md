@@ -10,6 +10,8 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 - `devlab run` and `acquire` take `--serial` and `--model` to lease the phone they name, and `--api LEVEL` to lease an emulator of that Android API level.
 - `devlab check` says which phones have a secure lock, a boot that times out names the journal that says why, and a stack run that never used its phone is told about `--no-device`.
+- `devlab each [options] [--jobs N] -- <cmd> ::: <item>...` runs a command once per item on every ready phone at once, each item on a device and slot of its own. It prints a line as each item ends and keeps each one's output in a log.
+- `devlab run --own` and `devlab acquire --own` take a new lease even when the worktree holds one.
 
 ### Changed
 

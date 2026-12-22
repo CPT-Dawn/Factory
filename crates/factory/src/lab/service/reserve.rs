@@ -73,6 +73,7 @@ fn enqueue(lab: &Lab, p: &ReserveParams) -> Answer<i64> {
                 client_start: None,
                 reservation: None,
                 reserve_slots: Some(p.slots.min(p.project.cap)),
+                own: false,
             },
         )?;
         lab.callers().insert(id);

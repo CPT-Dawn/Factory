@@ -23,6 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use factory_core::exit::Exit;
 use factory_core::lab::args::Opts;
 use factory_core::lab::run::{End, Phase, killed, stopped_queued, stopped_running};
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
@@ -32,6 +33,7 @@ use signal_hook::iterator::Signals;
 
 use super::cli::note;
 use super::context::Ctx;
+use super::item::{self, Link, Said};
 use super::lease::{self, apply_reverses, lease_env, me, wake};
 use super::wire::{
     ACQUIRE, AcquireParams, Granted, Lease, RECEIVED, RUN_END, RUN_END_ID, RUN_RESUME, RUN_START,
@@ -69,6 +71,12 @@ pub fn run(
     let Some(program) = argv.first() else {
         return Err(Failure::usage("devlab run [opts] -- <cmd...>"));
     };
+    let link = Link::take();
+    let say = |said: &Said| {
+        if let Some(link) = &link {
+            link.say(said);
+        }
+    };
     let ask = RunAsk {
         command: argv.join(" "),
         session: std::env::var("CLAUDE_CODE_SESSION_ID")
@@ -79,6 +87,9 @@ pub fn run(
     let (params, listen) = lease::ask(ctx, opts, Some(ask))?;
     let paths = lease::paths()?;
     let watch = Watch::install(program, None, true)?;
+    if let Some(link) = &link {
+        watch.heed(link, program);
+    }
     let ask_at = |resume| AcquireParams {
         resume,
         ..params.clone()
@@ -94,6 +105,9 @@ pub fn run(
         &mut |why| {
             if let Some(reason) = why.strip_prefix("waiting: ") {
                 watch.lock().reason = reason.to_owned();
+                say(&Said::Waiting(reason.to_owned()));
+            } else {
+                say(&Said::Settling);
             }
             if why != said {
                 note(why);
@@ -104,6 +118,7 @@ pub fn run(
     );
     let taken = asked.and_then(|(granted, session)| {
         watch.lock().reason = format!("lease {} granted, not started yet", granted.lease.id);
+        say(&Said::granted(&granted.lease));
         watch.follow(session, paths);
         lease::take(ctx, opts, granted, &mut |why| note(why))
     });
@@ -174,6 +189,19 @@ pub fn run(
             note(&format!("cannot wait for {program}: {e}"));
             (End::Exit(CANNOT_RUN), CANNOT_RUN)
         }
+    };
+    // An item that failed on a device that went away is one `each` runs again.
+    let lost = match &link {
+        Some(_) if code != 0 => lease::lost(ctx, &lease),
+        _ => None,
+    };
+    let (end, code) = match lost {
+        Some(why) => {
+            note(&why);
+            let code = Exit::DeviceLost.code();
+            (End::Exit(code), code)
+        }
+        None => (end, code),
     };
     // The end is in the ledger before devlab exits, whichever daemon follows the run by then.
     watch.end(end, Phase::Running);
@@ -250,6 +278,7 @@ fn spawn(argv: &[String], env: &[(String, String)]) -> std::io::Result<Child> {
     let mut command = Command::new(program);
     command
         .args(args)
+        .env_remove(item::MARK)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
     command.spawn()
 }
@@ -326,6 +355,19 @@ impl Watch {
             }
         });
         Ok(Watch { state })
+    }
+
+    /// Answers the signals `each` passes on over `link` as this process's own. One that stopped
+    /// both of them comes twice, and counts once.
+    fn heed(&self, link: &Link, program: &str) {
+        let watched = Arc::clone(&self.state);
+        let program = program.to_owned();
+        let started = Instant::now();
+        link.on_stop(move |signal| {
+            if lock(&watched.0).stopped.is_none() {
+                stopped(&watched, &program, started, signal);
+            }
+        });
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -514,12 +556,12 @@ fn wait_for(mut child: Child) -> std::io::Result<ExitStatus> {
 }
 
 /// 128 + `signal`, as a shell reports a process the signal ended.
-fn signal_code(signal: i32) -> u8 {
+pub(super) fn signal_code(signal: i32) -> u8 {
     u8::try_from((128 + signal) & 0xff).unwrap_or(1)
 }
 
 /// What the shell would call the status: its code, or 128 + the signal that ended it.
-fn exit_code(status: &ExitStatus) -> u8 {
+pub(super) fn exit_code(status: &ExitStatus) -> u8 {
     match (status.code(), status.signal()) {
         (Some(code), _) => u8::try_from(code & 0xff).unwrap_or(1),
         (None, Some(signal)) => signal_code(signal),
