@@ -39,7 +39,7 @@ use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
-    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_held_by, takes,
+    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_contested, phones_held_by, takes,
 };
 use factory_core::lab::ready::{Readiness, for_grant};
 use factory_core::lab::room::Room;
@@ -1676,16 +1676,9 @@ fn grant_board(
     free: Free,
 ) -> rusqlite::Result<grant::Board> {
     let rows = store::slots(c)?;
-    let asks = activity::asks(c)?;
     Ok(grant::Board {
         leases: holdings(c)?,
-        queue: store::waiters(c)?
-            .iter()
-            .map(|w| QueueEntry {
-                devices: asks.get(&w.id).copied(),
-                ..w.entry()
-            })
-            .collect(),
+        queue: queued(c)?,
         slots: project.map_or_else(Vec::new, |project| {
             (0..project.max_slots)
                 .map(|slot| {
@@ -1717,6 +1710,18 @@ fn grant_board(
         floor_mb: facts.cfg.host_floor_mb,
         ci_headroom_mb: free.ci_headroom_mb,
     })
+}
+
+/// Every waiter, oldest first, each with the devices its last look said it asks for.
+fn queued(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
+    let asks = activity::asks(c)?;
+    Ok(store::waiters(c)?
+        .iter()
+        .map(|w| QueueEntry {
+            devices: asks.get(&w.id).copied(),
+            ..w.entry()
+        })
+        .collect())
 }
 
 /// A run's request (its run kept under the waiter's id) gets lease `lease`, new to it: the lease
@@ -1890,7 +1895,7 @@ fn try_grant(
             (Some(_), Some(seen)) => drop_lost(c, lease.as_ref(), seen)?,
             _ => 0,
         };
-        // All phones but one may go to one owner, of those ready or leased: an offline,
+        // The phones one owner may hold are counted of those ready or leased: an offline,
         // unauthorized or locked one is no phone to share, nor one whose ready probe is too old
         // to grant on (#63).
         let taken = store::taken(c)?;
@@ -1907,13 +1912,16 @@ fn try_grant(
             u32::try_from(n).unwrap_or(u32::MAX)
         });
         let phones_held = phones_held_by(&holdings(c)?)(&p.owner.key());
+        let contested = phones_contested(&queued(c)?, &p.owner.key());
+        let configured = p.devices.as_ref().and_then(|ask| ask.max_per_owner);
+        let cap = phone_cap(sharable, configured, contested);
         let planned = match (&p.devices, &attached) {
             (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
             (Some(ask), Some(attached)) => plan(
                 c,
                 ask,
                 ask.want.saturating_sub(have),
-                phone_cap(sharable, ask.max_per_owner).saturating_sub(phones_held),
+                cap.saturating_sub(phones_held),
                 Sight {
                     seen: attached,
                     since: &since,
@@ -1934,7 +1942,7 @@ fn try_grant(
                 ask,
                 lease.as_ref(),
                 attached.as_deref(),
-                sharable,
+                cap,
                 devices_wait.is_some(),
             )
         });
@@ -1969,6 +1977,7 @@ fn try_grant(
             project: project_ask(p, facts),
             existing: lease.as_ref().map(|l| l.slot),
             devices,
+            most_phones: phone_cap(sharable, configured, false),
             devices_wait,
         };
         let (slot, new) = match grant::decide(&ask, &board, now) {
@@ -2137,7 +2146,7 @@ fn device_need(
     ask: &DeviceAsk,
     lease: Option<&Lease>,
     seen: Option<&[Attached]>,
-    sharable: Option<u32>,
+    cap: u32,
     short: bool,
 ) -> DeviceNeed {
     let usable = |serial: &str| {
@@ -2155,16 +2164,16 @@ fn device_need(
         mode: Mode::from_word(&ask.mode),
         want: ask.want,
         lacks: ask.want.saturating_sub(have),
-        cap: phone_cap(sharable, ask.max_per_owner),
+        cap,
         short,
     }
 }
 
-/// The phones one owner may hold: all phones but one, of the `sharable` ready or leased, and at
-/// least one; while adb's list is stale (none), only a cap the configs set holds.
-fn phone_cap(sharable: Option<u32>, configured: Option<u32>) -> u32 {
+/// The phones one owner may hold ([`device_cap`]), of the `sharable` ready or leased; while adb's
+/// list is stale (none), only a cap the configs set holds.
+fn phone_cap(sharable: Option<u32>, configured: Option<u32>, contested: bool) -> u32 {
     match sharable {
-        Some(phones) => device_cap(phones, configured),
+        Some(phones) => device_cap(phones, configured, contested),
         None => configured.map_or(u32::MAX, |cap| cap.max(1)),
     }
 }

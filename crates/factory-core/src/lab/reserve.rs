@@ -94,6 +94,7 @@ pub fn plan(ask: &Reserve, board: &Board, now: i64) -> Plan {
             project: Some(ask.project.clone()),
             existing: None,
             devices: None,
+            most_phones: 0,
             devices_wait: None,
         };
         match decide(&one, &board, now) {

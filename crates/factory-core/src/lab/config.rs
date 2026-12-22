@@ -433,10 +433,11 @@ pub fn owner_cap(machine: &MachineConfig, project: &ProjectConfig) -> u32 {
 }
 
 /// How many phones one owner may hold at once, on a machine with `phones` phones attached:
-/// `configured` when set, else all phones but one; at least 1. No emulator counts against it.
-pub fn device_cap(phones: u32, configured: Option<u32>) -> u32 {
+/// `configured` when set, else every phone, but all but one while another owner waits for a phone
+/// (`contested`); at least 1. No emulator counts against it.
+pub fn device_cap(phones: u32, configured: Option<u32>, contested: bool) -> u32 {
     configured
-        .unwrap_or_else(|| phones.saturating_sub(1))
+        .unwrap_or_else(|| phones.saturating_sub(u32::from(contested)))
         .max(1)
 }
 
@@ -527,18 +528,19 @@ mod tests {
     }
 
     #[test]
-    fn the_default_device_cap_is_every_phone_but_one_and_at_least_one() {
-        assert_eq!(device_cap(3, None), 2);
-        assert_eq!(device_cap(2, None), 1);
-        assert_eq!(device_cap(1, None), 1);
-        assert_eq!(device_cap(0, None), 1);
+    fn the_default_device_cap_leaves_one_phone_only_while_another_owner_waits_for_one() {
+        assert_eq!(device_cap(3, None, false), 3);
+        assert_eq!(device_cap(3, None, true), 2);
+        assert_eq!(device_cap(2, None, true), 1);
+        assert_eq!(device_cap(1, None, true), 1);
+        assert_eq!(device_cap(0, None, false), 1);
     }
 
     #[test]
     fn a_set_device_cap_holds_however_many_phones_there_are() {
-        assert_eq!(device_cap(3, Some(3)), 3);
-        assert_eq!(device_cap(0, Some(2)), 2);
-        assert_eq!(device_cap(5, Some(0)), 1);
+        assert_eq!(device_cap(3, Some(3), false), 3);
+        assert_eq!(device_cap(0, Some(2), false), 2);
+        assert_eq!(device_cap(5, Some(0), false), 1);
     }
 
     #[test]

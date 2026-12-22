@@ -36,6 +36,8 @@ pub struct Ask {
     pub existing: Option<Option<u32>>,
     /// The devices it asks for; none for no device.
     pub devices: Option<DeviceNeed>,
+    /// The phones its owner may ever hold: its cap with no other owner waiting for one.
+    pub most_phones: u32,
     /// Why the devices it asks for are not to be had now, when they are not: it waits once its
     /// turn in the queue comes, before any slot is looked at.
     pub devices_wait: Option<String>,
@@ -90,26 +92,26 @@ fn too_little(room_mb: i64, at_least: i64, ci_headroom_mb: i64) -> String {
 }
 
 /// Why the stack of a slot already held (a lease's, or a reservation's being redeemed) can't
-/// start on room `room_mb` (#226), or none: never while room is below zero, and when its stack
-/// is not `running`, so room already holds its need as promised, while room is below the floor.
+/// start on room `room_mb` (#226), or none: a stack `running` takes nothing more, and one that is
+/// not waits while room, which already holds its need as promised, is below the floor.
 pub fn held_stack_wait(
     running: bool,
     room_mb: i64,
     floor_mb: i64,
     ci_headroom_mb: i64,
 ) -> Option<String> {
-    let at_least = if running { 0 } else { floor_mb.max(0) };
-    (room_mb < at_least).then(|| too_little(room_mb, at_least, ci_headroom_mb))
+    let at_least = floor_mb.max(0);
+    (!running && room_mb < at_least).then(|| too_little(room_mb, at_least, ci_headroom_mb))
 }
 
 pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
     if let Some(d) = &ask.devices
         && d.mode == Mode::Phone
-        && d.want > d.cap
+        && d.want > ask.most_phones
     {
         return Decision::Refuse(format!(
             "asks for {} phones; one owner may hold at most {} (maxDevicesPerOwner)",
-            d.want, d.cap
+            d.want, ask.most_phones
         ));
     }
     // Every entry is read live: one a lease serves by now asks for no new slot, the asker's
@@ -217,7 +219,7 @@ mod tests {
     use super::*;
     use crate::lab::config::slot_cap;
     use crate::lab::devices::Mode;
-    use crate::lab::queue::waiter_capped;
+    use crate::lab::queue::{phones_contested, waiter_capped};
     use proptest::prelude::*;
 
     const PROJECT: &str = "demo";
@@ -273,6 +275,7 @@ mod tests {
             }),
             existing,
             devices: None,
+            most_phones: 2,
             devices_wait: None,
         }
     }
@@ -376,11 +379,6 @@ mod tests {
         // Its stack runs: below zero it still waits, at zero it is granted.
         b.slots[1].stack_running = true;
         b.room_mb = -1;
-        assert_eq!(
-            decide(&a, &b, 0),
-            Decision::Wait("too little memory to start a stack (-1 MB free, need 0)".to_owned())
-        );
-        b.room_mb = 0;
         assert_eq!(decide(&a, &b, 0), held);
         // A held slot asked for without its stack claims no memory.
         if let Some(p) = a.project.as_mut() {
@@ -499,6 +497,7 @@ mod tests {
             project: None,
             existing: None,
             devices: None,
+            most_phones: 2,
             devices_wait: None,
         };
         assert_eq!(
@@ -550,6 +549,7 @@ mod tests {
             project: None,
             existing: None,
             devices,
+            most_phones: 2,
             devices_wait: None,
         }
     }
@@ -726,6 +726,33 @@ mod tests {
                 "asks for 3 phones; one owner may hold at most 2 (maxDevicesPerOwner)".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_request_past_the_cap_that_another_owner_sets_waits_rather_than_being_refused() {
+        // Three phones, one of them left to an owner who waits: the cap is 2 until it is served.
+        let three = Some(need(Mode::Phone, 3, false));
+        let phone = Some(need(Mode::Phone, 1, false));
+        let queue = vec![device_entry(1, 0, three), device_entry(2, 1, phone)];
+        let ask = Ask {
+            most_phones: 3,
+            ..device_ask(1, three)
+        };
+        let b = board(vec![], queue, 2);
+        assert!(matches!(decide(&ask, &b, 0), Decision::Wait(_)));
+        assert_eq!(decide(&device_ask(2, phone), &b, 0), NEW);
+    }
+
+    #[test]
+    fn phones_are_contested_while_another_owner_waits_for_one_it_lacks() {
+        let queue = |mode, lacks| vec![device_entry(1, 1, Some(need(mode, lacks, false)))];
+        assert!(phones_contested(&queue(Mode::Phone, 1), &owner(0)));
+        assert!(phones_contested(&queue(Mode::Any, 1), &owner(0)));
+        assert!(!phones_contested(&queue(Mode::Emulator, 1), &owner(0)));
+        assert!(!phones_contested(&queue(Mode::Phone, 0), &owner(0)));
+        // An owner doesn't contest its own phones.
+        assert!(!phones_contested(&queue(Mode::Phone, 1), &owner(1)));
+        assert!(!phones_contested(&[device_entry(1, 1, None)], &owner(0)));
     }
 
     #[test]

@@ -16,8 +16,8 @@ pub struct DeviceNeed {
     pub want: u32,
     /// The devices it still has to take: `want` less those its lease holds already.
     pub lacks: u32,
-    /// The phones one owner may hold at once (`maxDevicesPerOwner`): an emulator counts
-    /// against no owner's cap.
+    /// The phones its owner may hold at once now ([`super::config::device_cap`]): an emulator
+    /// counts against no owner's cap.
     pub cap: u32,
     /// No free device of its kind was there for it.
     pub short: bool,
@@ -103,6 +103,16 @@ pub fn device_cap_wait(e: &QueueEntry, held: u32) -> Option<String> {
 /// owner's room under the cap and emulators for the rest, and one for emulators takes no phone.
 pub fn over_device_cap(d: &DeviceNeed, held: u32) -> bool {
     d.mode == Mode::Phone && d.lacks > 0 && held.saturating_add(d.lacks) > d.cap
+}
+
+/// Whether an owner other than `owner` waits in `queue` for a phone it lacks: then `owner` leaves
+/// one of the phones to it, unless the configs set a cap. A waiter for any device wants one too.
+pub fn phones_contested(queue: &[QueueEntry], owner: &str) -> bool {
+    queue.iter().any(|e| {
+        e.owner != owner
+            && e.devices
+                .is_some_and(|d| d.mode != Mode::Emulator && d.lacks > 0)
+    })
 }
 
 /// The kind of device `d` can take, its owner holding `held` phones: past its phone cap, a
