@@ -6,7 +6,7 @@ A Rust harness for an agent software factory: Claude Code agents build, a cross-
 
 One binary, `factory`:
 
-- `devlab`, a link to the same binary: leases phones, emulators and local stack slots between agents. `factory lab reserve` is `devlab reserve` in one line and with `--json`; for any other lab command `factory lab` names the devlab one to use. `--serial <serial>` and `--model <text>` lease the real phone they name. A phone nobody has attached is exit 2 at once, with the list of the phones there are. One that is held or not ready is waited for, and its wait holds up no request that another phone can serve. `--api <level>` leases an emulator of that Android API level. The lab keeps one AVD per emulator slot and level (`devlab-0-api34`), made on first use from the installed system image; a slot whose own AVD (`devlab-0`) is of the level uses that one. `maxEmulators` bounds how many run, whatever their level, and an idle emulator of another level is stopped for it. A level with no installed image is exit 3 at once, with the installed levels and the `sdkmanager` command. `devlab check` says which phones have a secure lock.
+- `devlab`, a link to the same binary: leases phones, emulators and local stack slots between agents. `factory lab reserve` is `devlab reserve` in one line and with `--json`; for any other lab command `factory lab` names the devlab one to use. `--serial <serial>` and `--model <text>` lease the real phone they name. A phone nobody has attached is exit 2 at once, with the list of the phones there are. One that is held or not ready is waited for, and its wait holds up no request that another phone can serve. `--api <level>` leases an emulator of that Android API level. The lab keeps one AVD per emulator slot and level (`devlab-0-api34`), made on first use from the installed system image and following the machine config from then on (see [the lab's emulators](#the-labs-emulators)); a slot whose own AVD (`devlab-0`) is of the level uses that one. `maxEmulators` bounds how many run, whatever their level, and an idle emulator of another level is stopped for it. A level with no installed image is exit 3 at once, with the installed levels and the `sdkmanager` command. `devlab check` says which phones have a secure lock.
   - `devlab run --own` and `devlab acquire --own` take a new lease, with a device and a slot of its own, whatever the worktree holds. A call finds it by `DEVLAB_LEASE`, which the run's command has in its environment, or by running under that `devlab run` or `devlab exec`. No other call finds it: a plain `devlab env` exits 4 when the worktree has no shared lease, and a plain `devlab release` names it as still held. `devlab release --lease <id>` and `--all-mine` end it. The phones an owner may hold bound such requests, not its cap on stack slots; one that takes an emulator or no device stays under that cap.
   - `devlab each [options] [--jobs N] [--json] -- <cmd...> ::: <item>...` runs the command once per item, each as a `devlab run --own` with the options given. `{}` in the command is the item, and without one the item comes last. `--jobs` defaults to the phones that are ready and fit `--serial` or `--model`, within `maxDevicesPerOwner`, to `maxEmulators` with `--emulator`, and to the owner's slot cap with `--no-device`. Each command has `DEVLAB_ITEM`, `DEVLAB_ITEMS` (how many) and `DEVLAB_JOB` (which worker, from 0), and no stdin.
   - As each item ends, `devlab each` prints a line: `ok` or its exit code, the seconds since its lease was granted, the device's model, the item and its log. The logs are in `scratch/<repo>/each-<time>-<pid>/` of the state folder, which the daily prune covers. A last line gives the totals; with `--json` one object at the end holds all of it. It exits 0 when every item passed, else 1. An item that fails while its device is gone runs once more, after the others.
@@ -42,7 +42,7 @@ The same pass fetches each repo the doctor reads (every checkout of the owner's 
 
 `factory prune --dry-run` removes nothing: it fetches, prints one line, and lists each path and branch in `prune-dry-run.txt` in the state folder.
 
-`factory doctor` runs the 15 checks below and prints one line, `doctor: 13 ok, 1 warning, 1 failure, private-address guard holds 2 addresses → <report>`, which counts each check by its worst finding and says what the private-address guard holds, or that it is off. The report, `doctor.md` in the state folder, gives each finding and its fix, and `doctor.json` beside it holds what `--json` prints. It exits 0 when no check failed, else 10. It reads files, git and the daemon's stores, changes nothing but those two files, starts no daemon and uses no network: what it says of main and of the Claude plan is what the daemon last read. A check that can't read what it needs warns, and says what.
+`factory doctor` runs the 16 checks below and prints one line, `doctor: 14 ok, 1 warning, 1 failure, private-address guard holds 2 addresses → <report>`, which counts each check by its worst finding and says what the private-address guard holds, or that it is off. The report, `doctor.md` in the state folder, gives each finding and its fix, and `doctor.json` beside it holds what `--json` prints. It exits 0 when no check failed, else 10. It reads files, git, the daemon's stores and which emulator units run, changes nothing but those two files, starts no daemon and uses no network: what it says of main and of the Claude plan is what the daemon last read. A check that can't read what it needs warns, and says what.
 
 | Check | Fails when | Warns when |
 | --- | --- | --- |
@@ -54,6 +54,7 @@ The same pass fetches each repo the doctor reads (every checkout of the owner's 
 | `daemon` | The daemon doesn't run, runs another version than the installed binary, has not pruned for two days or ever, or left last week's scorecard unwritten | |
 | `repos` | A repo has `.githooks` that git doesn't use, a worktree is left a day after its branch was merged, a branch, local or on origin, is left a day after its last pull request was merged or closed (not one with an open pull request, one checked out in a worktree, one with commits that pull request never had, or a local one the prune deletes), or the harness checkout has a change uncommitted for over a day | |
 | `room` | The disk is 85% full, the state folder has reached `[doctor] state_gb` (default 15), or the Claude plan's weekly window is 90% used | |
+| `emulators` | | An AVD of devlab's is of a slot past `maxEmulators`, or is kept for an API level that no emulator booted for 30 days. The report gives its size and the command that deletes it; the doctor deletes none |
 | `main` | A workflow has failed on a watched repo's main for over 12 hours | A repo's CI was not read in the last 3 hours |
 | `experiments` | An experiment in `EXPERIMENTS.md` has been open for over 21 days | It has no date |
 | `retro` | | The last retro was over 10 days ago |
@@ -68,3 +69,23 @@ Every command prints one line by default, `--json` on request, and uses fixed ex
 
 Status: every command above but `factory hook`, `factory recall`, `factory worktree setup`, `factory doctor` and `factory prune --dry-run` works through the daemon, which `factory install` sets up as a systemd user socket. `factory review` tries its backends in the order `~/.config/factory/config.toml` gives them. The spec is issue #1.
 
+## The lab's emulators
+
+The machine config, `~/.config/devlab/config.json` (`$XDG_CONFIG_HOME`), says what the emulators are made from:
+
+| Key | Default | What it sets |
+| --- | --- | --- |
+| `maxEmulators` | 2 | How many run at once |
+| `emulatorImage` | none | The system image of the slots' own AVDs, such as `system-images;android-36;google_apis;x86_64` |
+| `emulatorGuestMB` | 2560 | The memory the guest has, at least 2560. A 4 GB guest is 4096 |
+| `emulatorRamMB` | `emulatorGuestMB` and 2048 more | What room books for an emulator until it has booted |
+
+The emulator raises a smaller guest to 2560 MB itself, so devlab refuses one. The 2048 MB on top is what an emulator takes on the host beside its guest. On 2026-12-22 two that ran at once held 8.2 to 9.0 GB, with guests of 2560 MB each. A booking that `emulatorRamMB` names is taken as it is, so remove the key, or raise it, when you give the guest more.
+
+An AVD follows the config when its emulator next starts. It is never changed while the emulator runs or is leased, and an idle emulator is still lent as it runs until it stops (`emulatorIdleMin`, 10 minutes).
+
+- **Another `emulatorGuestMB`** keeps the AVD's data. The next boot is a cold one, because the quick-boot snapshot holds the old memory.
+- **Another `emulatorImage`** makes the slot's own AVD (`devlab-0`) anew. Every app, login and file on the old one is gone. An image that is not installed fails the start with exit 77 and keeps the old AVD.
+- **An AVD kept for an API level** (`devlab-0-api34`) is made anew in the same way when another installed image of its level comes first: one with the tag of `emulatorImage`, then `google_apis`, `google_apis_playstore` and the images with 16 KB pages (`_ps16k`).
+
+With no `emulatorImage`, a new AVD is made from the installed image of the highest released API level, with the tags in that same order, and an AVD that exists stays as it is. A preview is never picked, so name it in `emulatorImage` to use one.
