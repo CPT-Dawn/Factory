@@ -21,16 +21,18 @@ pub enum PostError {
     Failed(String),
 }
 
-pub trait Desktop: Send + Sync {
-    /// Posts one notification from `app`, with `urgency` `low`, `normal` or `critical`.
-    fn post(&self, app: &str, urgency: &str, summary: &str, body: &str) -> Result<(), PostError>;
-}
-
 /// `notify-send` from PATH.
 pub struct NotifySend;
 
-impl Desktop for NotifySend {
-    fn post(&self, app: &str, urgency: &str, summary: &str, body: &str) -> Result<(), PostError> {
+impl NotifySend {
+    /// Posts one notification from `app`, with `urgency` `low`, `normal` or `critical`.
+    pub fn post(
+        &self,
+        app: &str,
+        urgency: &str,
+        summary: &str,
+        body: &str,
+    ) -> Result<(), PostError> {
         let mut cmd = Command::new("notify-send");
         cmd.args(["-a", app, "-u", urgency, summary, body])
             .stdin(Stdio::null())
@@ -62,25 +64,4 @@ fn session_bus() -> Option<String> {
         "unix:path={}",
         PathBuf::from(runtime).join("bus").display()
     ))
-}
-
-/// A desktop that keeps what was posted to it, or has no `notify-send`.
-#[derive(Default)]
-pub struct FakeDesktop {
-    /// Each post: app, urgency, summary and body.
-    pub posts: std::sync::Mutex<Vec<[String; 4]>>,
-    pub missing: bool,
-}
-
-impl Desktop for FakeDesktop {
-    fn post(&self, app: &str, urgency: &str, summary: &str, body: &str) -> Result<(), PostError> {
-        if self.missing {
-            return Err(PostError::Missing);
-        }
-        self.posts
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push([app, urgency, summary, body].map(str::to_owned));
-        Ok(())
-    }
 }

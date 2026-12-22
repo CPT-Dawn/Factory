@@ -113,39 +113,17 @@ fn install_puts_the_factory_slice_in_place_below_the_desktops_cpu_weight() {
 }
 
 #[test]
-fn install_removes_the_slice_the_retired_leads_ran_in() {
-    let sandbox = Sandbox::new();
-    sandbox.fake("systemctl", "exit 0");
-    let units = dotfiles_units(&sandbox);
-    let leads = sandbox.path("config/systemd/user/factory-leads.slice");
-    fs::create_dir_all(leads.parent().unwrap()).unwrap();
-    fs::write(&leads, "[Slice]\nCPUWeight=20\n").unwrap();
-
-    let out = sandbox.factory(&["install", "--units", units.to_str().unwrap()]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    assert!(
-        fs::symlink_metadata(&leads).is_err(),
-        "the leads' slice is still there"
-    );
-}
-
-#[test]
-fn uninstall_removes_the_slices() {
+fn uninstall_removes_the_slice() {
     let sandbox = installed();
-    let leads = sandbox.path("config/systemd/user/factory-leads.slice");
-    fs::write(&leads, "[Slice]\nCPUWeight=20\n").unwrap();
 
     let out = sandbox.factory(&["uninstall"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    for slice in ["factory.slice", "factory-leads.slice"] {
-        let path = sandbox.path("config/systemd/user").join(slice);
-        assert!(
-            fs::symlink_metadata(&path).is_err(),
-            "{slice} is still there"
-        );
-    }
+    let slice = sandbox.path("config/systemd/user/factory.slice");
+    assert!(
+        fs::symlink_metadata(&slice).is_err(),
+        "factory.slice is still there"
+    );
 }
 
 #[test]
@@ -173,7 +151,8 @@ fn with_the_units_installed_the_first_log_starts_the_daemon_through_the_socket()
     let out = sandbox.factory(&["log", "review", "repo=X"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(sandbox.ledger_lines().len(), 1);
+    // The installed binary heeds no test switch, so its daemon logs a doctor run after 09:00.
+    assert_eq!(sandbox.events("review").len(), 1);
     assert_eq!(socket.activations(), 1);
 }
 
@@ -220,10 +199,9 @@ fn restarting_the_daemon_mid_run_loses_no_ledger_line() {
     });
 
     let mut landed: Vec<(usize, usize)> = sandbox
-        .ledger_lines()
+        .events("review")
         .iter()
-        .map(|line| {
-            let event: Value = serde_json::from_str(line).unwrap();
+        .map(|event| {
             let field = |key: &str| event[key].as_str().unwrap().parse::<usize>().unwrap();
             (field("w"), field("n"))
         })
@@ -360,7 +338,7 @@ fn install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next() {
     let out = sandbox.factory(&["log", "review", "n=2"]);
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(socket.activations(), 1);
-    assert_eq!(sandbox.ledger_lines().len(), 2);
+    assert_eq!(sandbox.events("review").len(), 2);
 }
 
 #[test]
@@ -488,7 +466,7 @@ fn install_and_uninstall_answer_in_json() {
 
 #[test]
 fn a_call_while_a_daemon_the_cli_started_stops_waits_and_starts_the_next() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new().env("FACTORY_DRAIN_MS", "2000");
     assert_eq!(sandbox.factory(&["log", "review", "n=1"]).code, 0);
     // A caller that connected and has not asked yet keeps the stopping daemon draining.
     let socket = sandbox.path("run/factory/factory.sock");

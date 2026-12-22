@@ -181,12 +181,8 @@ timeout is 9 minutes.
 
 ## Limits
 
-- Codex runs headless: review.sh's herdr tab for Codex is not in `factory review`.
-- review.sh's cooldown files (`~/.local/state/factory/*-cooldown`) and flock slots are not read: the daemon keeps
-  each pool's cooldown and slots.
 - A review whose CLI died before it logged the event leaves a `wait review` blocked until its timeout.
 - A wait that begins while a rerun is still starting, before the run has told the daemon it began, answers from
   the label's earlier run. The window is review.sh's shell, the process start, the repo lookup and the socket's
   open: a start is kept per repo, so the daemon can't note it before the repo is named, and review.sh runs before
   factory does. Each round has a label of its own, so only a rerun under the same label meets it.
-- The live `review.sh` serves every review on the machine. The shim goes live only once `factory` is installed.

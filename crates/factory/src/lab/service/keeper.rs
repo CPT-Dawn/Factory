@@ -12,15 +12,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_adapters::adb::{Adb, AdbCli};
-use factory_adapters::emulator::{Emulators, SystemdEmulators};
+use factory_adapters::adb::AdbCli;
 use factory_core::lab::devices::{Attached, Mode, RESTORE_POWER};
 use factory_core::lab::emulator::{State, unit_name};
 use factory_core::lab::events as event;
 use factory_core::lab::idle::{self, IdleDevice, IdleEmulator, IdleSlot, Need, Timers};
 use factory_core::lab::js_number;
 
-use super::super::{activity, context, events, host, lease, stack};
+use super::super::{activity, android, context, events, host, lease, stack};
 use super::{Lab, Lease, grantable, lock_ignoring_poison, now_ms, reservations, store};
 use crate::lab::wire::{Process, SlotRow};
 
@@ -286,7 +285,7 @@ impl Lab {
 
     /// Stops a claimed emulator and forgets it.
     fn stop_emulator(&self, row: &store::EmulatorRow, minutes: &str) {
-        SystemdEmulators.stop(&unit_name(row.idx), &row.serial, &AdbCli);
+        android::emulators().stop(&unit_name(row.idx), &row.serial, &AdbCli);
         let _ = self.write(|c, _| store::delete_emulator(c, row.idx, "ready"));
         lock_ignoring_poison(&self.stopping)
             .emulators

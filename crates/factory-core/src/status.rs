@@ -1,7 +1,7 @@
 //! `factory status`: what the daemon holds, as one record and as one screen.
 //!
 //! The record ([`Status`]) is what `--json` prints, every field of it. The screen ([`screen`])
-//! is the same record cut to fit [`ROWS`] rows of [`COLUMNS`] columns for a lab of three slots and
+//! is the same record cut to fit 24 rows of [`COLUMNS`] columns for a lab of three slots and
 //! three review backends: a section that has more rows than its cap says how many
 //! it left out.
 
@@ -357,8 +357,6 @@ pub struct Wait {
     pub on: String,
 }
 
-/// The rows a screen may take.
-pub const ROWS: usize = 24;
 /// The columns a row may take.
 pub const COLUMNS: usize = 80;
 

@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use factory_adapters::adb::{Adb, AdbCli};
-use factory_adapters::desktop::{Desktop, NotifySend, PostError};
-use factory_adapters::usb::{Sysfs, Usb};
+use factory_adapters::adb::AdbCli;
+use factory_adapters::desktop::{NotifySend, PostError};
+use factory_adapters::usb::Sysfs;
 use factory_core::lab::config::MachineConfig;
 use factory_core::lab::devices::{Attached, LOCK_PROBE, prep_command};
 use factory_core::lab::events as event;
@@ -76,9 +76,9 @@ impl Lab {
             .spawn(move || {
                 Watcher {
                     lab,
-                    adb: Box::new(AdbCli),
-                    desktop: Box::new(NotifySend),
-                    usb: Box::new(Sysfs::from_env()),
+                    adb: AdbCli,
+                    desktop: NotifySend,
+                    usb: Sysfs::from_env(),
                     following: false,
                     shown: Vec::new(),
                     lost: Vec::new(),
@@ -173,10 +173,10 @@ impl Lab {
 
 struct Watcher {
     lab: Arc<Lab>,
-    adb: Box<dyn Adb>,
-    desktop: Box<dyn Desktop>,
+    adb: AdbCli,
+    desktop: NotifySend,
     /// The USB bus, swept for phones adb doesn't list.
-    usb: Box<dyn Usb>,
+    usb: Sysfs,
     /// Whether adb's stream follows a list now: false before the first and after one ends, when
     /// what adb lists is not known and no phone can be said to be missing from it.
     following: bool,

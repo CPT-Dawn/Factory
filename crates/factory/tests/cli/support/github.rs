@@ -89,7 +89,6 @@ impl FakeGitHub {
         github.workflow_runs("queued", &[]);
         github.workflow_runs("in_progress", &[]);
         github.latest_runs(&[]);
-        github.pulls(&[]);
         github.owned_repos(&[]);
         github.put("no-list.json", &json!([]));
         github.put("no-jobs.json", &json!({"total_count": 0, "jobs": []}));
@@ -197,22 +196,6 @@ impl FakeGitHub {
         );
     }
 
-    /// Sets the repo's open pull requests, each `(number, branch)`, all at [`HEAD`].
-    pub fn pulls(&self, pulls: &[(u64, &str)]) {
-        let pulls: Vec<Value> = pulls
-            .iter()
-            .map(|(number, branch)| {
-                json!({
-                    "number": number,
-                    "state": "open",
-                    "html_url": format!("https://github.com/CPT-Dawn/shop/pull/{number}"),
-                    "head": {"ref": branch, "sha": HEAD},
-                })
-            })
-            .collect();
-        self.put("pulls.json", &Value::Array(pulls));
-    }
-
     /// Sets the repos the owner has, each `(name, archived, fork)`, each with something open.
     pub fn owned_repos(&self, repos: &[(&str, bool, bool)]) {
         let repos: Vec<Value> = repos
@@ -283,8 +266,8 @@ impl FakeGitHub {
             .collect()
     }
 
-    /// Makes every read of the runners, workflow runs, jobs and open pull requests fail: `body`
-    /// is shell run in their place, as [`FORBIDDEN`], [`RATE_LIMITED`] or [`TIMED_OUT`].
+    /// Makes every read of the runners, workflow runs and jobs fail: `body` is shell run in their
+    /// place, as [`FORBIDDEN`], [`RATE_LIMITED`] or [`TIMED_OUT`].
     pub fn fail_actions(&self, body: &str) {
         fs::write(self.dir.join("fail.sh"), body).expect("write the failure script");
     }
@@ -295,7 +278,7 @@ impl FakeGitHub {
     }
 
     /// Every `gh api` path the fake was asked for that reads the runner fleet, workflow runs,
-    /// jobs, open pull requests or main's head: the CI watcher's reads, and a wait's reads of
+    /// jobs or main's head: the CI watcher's reads, and a wait's reads of
     /// the workflow runs on its head (and of main's head, for a wait on main), which run beside
     /// the watcher's in either order. The head's sha tells them apart only when the wait's head
     /// is not main's: during a wait on main, both ask for the same paths.
@@ -307,11 +290,7 @@ impl FakeGitHub {
             // The daily stats pass reads runs and pulls through gh's `{owner}/{repo}` in a
             // repo's checkout, once at the daemon's start: it is not the watcher's read.
             .filter(|path| !path.starts_with("repos/{owner}/{repo}/"))
-            .filter(|path| {
-                path.contains("/actions/run")
-                    || path.contains("/pulls?")
-                    || path.contains("/branches/")
-            })
+            .filter(|path| path.contains("/actions/run") || path.contains("/branches/"))
             .collect()
     }
 
@@ -344,6 +323,16 @@ impl FakeGitHub {
         self.put(
             "main.json",
             &json!({"name": "main", "commit": {"sha": MAIN_HEAD}}),
+        );
+    }
+
+    /// Moves main's head to `sha`, whose checks are [`checks`].
+    ///
+    /// [`checks`]: FakeGitHub::checks
+    pub fn push_main(&self, sha: &str) {
+        self.put(
+            "main.json",
+            &json!({"name": "main", "commit": {"sha": sha}}),
         );
     }
 
@@ -586,7 +575,7 @@ api)
     done
     case "$path" in
     repos/CPT-Dawn/*/actions/runs\?head_sha=*) ;;
-    repos/CPT-Dawn/*/actions/*|repos/CPT-Dawn/*/pulls\?*)
+    repos/CPT-Dawn/*/actions/*)
         if [ -f "$G/fail.sh" ]; then . "$G/fail.sh"; exit $?; fi ;;
     user/repos\?*|repos/CPT-Dawn/*/issues\?*)
         if [ -f "$G/fail-docket.sh" ]; then . "$G/fail-docket.sh"; exit $?; fi ;;
@@ -595,7 +584,6 @@ api)
     repos/CPT-Dawn/*/pulls/12)
         while [ -f "$G/hold-pull" ]; do sleep 0.05; done
         file="$G/pull.json" ;;
-    repos/CPT-Dawn/*/pulls\?*) file="$G/pulls.json" ;;
     repos/CPT-Dawn/*/actions/runs\?head_sha=*)
         sha="${{path#*head_sha=}}"; sha="${{sha%%&*}}"
         file="$G/head-runs-$sha.json"; [ -f "$file" ] || file="$G/no-runs.json"

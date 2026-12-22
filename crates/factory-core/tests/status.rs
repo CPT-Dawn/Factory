@@ -7,7 +7,7 @@ use factory_core::lab::memory::Memory;
 use factory_core::lab::room::Room;
 use factory_core::status::{
     Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Lab, Lease, Queued, QueuedReview,
-    QuotaState, ROWS, Reservation, Slot, Status, Wait, screen,
+    QuotaState, Reservation, Slot, Status, Wait, screen,
 };
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{GroupWindow, QuotaGroup, UsageReading, WindowKind, WindowState};
@@ -475,7 +475,7 @@ fn three_slots_three_backends_and_three_waits_fit_one_terminal_screen() {
         Some("doctor: 10 ok, 2 warnings, 2 failures, 3h ago")
     );
     assert!(
-        shown.len() <= ROWS,
+        shown.len() <= 24,
         "{} rows:\n{}",
         shown.len(),
         shown.join("\n")

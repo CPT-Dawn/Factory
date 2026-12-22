@@ -454,7 +454,7 @@ fn a_daemon_that_only_sends_notes_keeps_the_hook_no_longer_than_its_patience() {
 
 #[test]
 fn a_daemon_that_never_answers_leaves_the_cockpit_a_next_step() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new().env("FACTORY_ANSWER_MS", "1000");
     let daemon = chatter(&sandbox, b"{\"id\":1,\"note\":\"busy\"}\n");
 
     let plain = cockpit(&sandbox, false);
@@ -462,7 +462,7 @@ fn a_daemon_that_never_answers_leaves_the_cockpit_a_next_step() {
     assert_eq!((plain.code, plain.stdout.as_str()), (3, ""), "{plain:?}");
     assert!(
         plain.stderr.starts_with("factory: factory daemon down: ")
-            && plain.stderr.contains("did not answer within 10s; see ")
+            && plain.stderr.contains("did not answer within 1s; see ")
             && plain.stderr.trim_end().ends_with(" and retry"),
         "{plain:?}"
     );

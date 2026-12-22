@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_adapters::codex::AppServer;
-use factory_adapters::gh::{Gh, GhActions};
 use factory_core::duration;
 use factory_core::event::Event;
 use factory_core::exit::Exit;
@@ -43,7 +42,7 @@ use crate::lab::service::{self, Lab};
 use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
 use crate::ledger::Ledger;
 use crate::output::{self, Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, drain_timeout};
 use crate::pollers::Pollers;
 use crate::protocol::{
     AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
@@ -74,9 +73,6 @@ struct Daemon {
     docket: Arc<DocketKeeper>,
 }
 
-/// How long a stopping daemon gives the connections it holds to finish their requests.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
-
 /// Runs the daemon until it is stopped; the ready line is all it prints.
 pub fn run(json: bool) -> Result<(), Failure> {
     // First, while the daemon is one thread: taking the socket clears LISTEN_FDS.
@@ -96,7 +92,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
     let ledger = Arc::new(Ledger::open(paths.ledger()));
     let _lock = take_daemon_lock(&paths)?;
     let waits = Registry::new(Store::open(&paths.database())?)?;
-    let pollers = Arc::new(Pollers::new(paths.clone(), Gh));
+    let pollers = Arc::new(Pollers::new(paths.clone()));
     let router = Router::open(Store::open(&paths.database())?)?;
     // Said once, here: without the guard's programs every agy review is skipped, and each skip
     // is only a line in that review's own result.
@@ -113,14 +109,9 @@ pub fn run(json: bool) -> Result<(), Failure> {
         .with_agy_guard(guard_problem)
         .with_agy_cache(paths.state.join("agy-usage.json")),
     );
-    // Cooldown files an older build kept, which nothing reads now.
-    for legacy in ["agy-cooldown", "agy-claude-cooldown"] {
-        let _ = fs::remove_file(paths.state.join(legacy));
-    }
     let fleet = Arc::new(Fleet::open(
         crate::config::ci_watch(&paths),
         Store::open(&paths.database())?,
-        GhActions::default(),
     ));
     let prune_store = Store::open(&paths.database())?;
     let doctor_store = Store::open(&paths.database())?;
@@ -185,7 +176,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
             Arc::clone(&ledger),
             lab.needs(),
         ));
-        let docket = Arc::new(DocketKeeper::new(GhActions::default()));
+        let docket = Arc::new(DocketKeeper::default());
         if crate::paths::docket_searches() {
             tokio::spawn(Arc::clone(&docket).run());
         }
@@ -312,7 +303,7 @@ fn bind(socket: &Path) -> Result<StdListener, Failure> {
 
 /// Answers connections on both sockets, systemd's or its own and the live one, taking each in a
 /// fair turn, until the daemon is stopping, then lets the ones it took finish, for up to
-/// [`DRAIN_TIMEOUT`]. Connections it never took on systemd's socket stay queued there for the
+/// [`drain_timeout`]. Connections it never took on systemd's socket stay queued there for the
 /// next daemon; those on a socket of its own are refused once it is gone.
 async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
     let [listener, live] = listeners;
@@ -349,12 +340,13 @@ async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
     daemon.waits.stop();
     let _ = hang_up.send(true);
     let drained = async { while connections.join_next().await.is_some() {} };
-    if tokio::time::timeout(DRAIN_TIMEOUT, drained).await.is_err() {
+    let patience = drain_timeout();
+    if tokio::time::timeout(patience, drained).await.is_err() {
         let _ = writeln!(
             io::stderr(),
             "factory: stopped with {} connections unanswered after {}s",
             connections.len(),
-            DRAIN_TIMEOUT.as_secs()
+            patience.as_secs()
         );
     }
 }

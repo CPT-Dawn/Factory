@@ -6,8 +6,8 @@
 //! [`Sandbox::fake`], so a test can never reach the real adb, docker, gh or reviewer.
 //!
 //! The binary runs with a cleared environment: only the variables set here, plus those a test
-//! adds with [`Sandbox::env`], reach it. A daemon the binary starts is stopped when the sandbox
-//! drops.
+//! adds with [`Sandbox::env`], reach it. A daemon the binary starts, and every other process still
+//! running in the sandbox, is killed when the sandbox drops.
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tempfile::TempDir;
 
 pub mod github;
@@ -108,13 +108,30 @@ impl Sandbox {
             .mode(0o700)
             .create(sandbox.path("run"))
             .expect("create the runtime dir");
-        for tool in FAKED_TOOLS.iter().chain(&[APP_SERVER]) {
-            sandbox.fake(
-                tool,
-                &format!("echo \"fake {tool}: no script for: $*\" >&2\nexit 127"),
-            );
-        }
+        sandbox.fake_every_tool();
         sandbox
+    }
+
+    /// Gives every tool a fake that no test has scripted yet, and that says so. One child copies
+    /// them all into the empty `bin`, for the reason [`write_executable`] gives: a child for each
+    /// took most of a small test's time.
+    fn fake_every_tool(&self) {
+        let texts = self.path("texts");
+        fs::create_dir(&texts).expect("create the fakes' texts dir");
+        for tool in FAKED_TOOLS.iter().chain(&[APP_SERVER]) {
+            let body = format!("echo \"fake {tool}: no script for: $*\" >&2\nexit 127");
+            fs::write(texts.join(tool), self.script(tool, &body)).expect("write a fake's text");
+        }
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "cp \"$1\"/* \"$2\" && chmod 755 \"$2\"/* && rm -r \"$1\"",
+            "sh",
+        ])
+        .args([&texts, &self.path("bin")])
+        .stdin(Stdio::null());
+        let wrote = run(cmd);
+        assert_eq!(wrote.code, 0, "write the fakes: {wrote:?}");
     }
 
     /// Gives the sandbox's host `mb` of `MemAvailable`, in the meminfo `FACTORY_MEMINFO` names.
@@ -179,6 +196,11 @@ impl Sandbox {
     /// The fake `codex` hands `codex app-server` (the daemon's reading of the plan's windows) on
     /// to the fake [`APP_SERVER`], so what a test scripts for reviews never sees it.
     pub fn fake(&self, tool: &str, body: &str) {
+        write_executable(&self.path("bin").join(tool), self.script(tool, body));
+    }
+
+    /// The fake `tool`'s text: it records the call, then runs `body`.
+    fn script(&self, tool: &str, body: &str) -> String {
         let calls = self.path("calls").join(tool);
         let hand_on = if tool == "codex" {
             format!(
@@ -188,15 +210,14 @@ impl Sandbox {
         } else {
             String::new()
         };
-        let script = format!(
+        format!(
             "#!/bin/sh\n# Fake {tool}, written by the factory test harness.\n\
              {hand_on}\
              us=$(printf '\\037'); call=''; for a in \"$@\"; do call=\"$call$a$us\"; done\n\
              printf '%s\\036' \"$call\" >> '{calls}'\n\
              {body}\n",
             calls = calls.display()
-        );
-        write_executable(&self.path("bin").join(tool), script);
+        )
     }
 
     /// Every call the fake `tool` received, oldest first, as its arguments.
@@ -351,39 +372,46 @@ impl Sandbox {
 }
 
 impl Drop for Sandbox {
+    /// Kills every process of the sandbox: the daemon, what it runs, and any client that could
+    /// start another daemon. Each has the sandbox's dir in its environment, as whatever starts a
+    /// process in it does, so once two looks in a row find none, none is left to start one: a
+    /// process born behind the first look's back shows in the second.
     fn drop(&mut self) {
-        // The daemon leads its own process group; stop it and anything it started. A test may have
-        // moved the runtime dir with `env`, so the pid file is looked for where the daemon saw it.
-        let runtime = self
-            .env
-            .iter()
-            .rev()
-            .find(|(key, _)| key == "XDG_RUNTIME_DIR")
-            .map_or_else(|| self.path("run"), |(_, dir)| PathBuf::from(dir));
-        let pid_file = runtime.join("factory/daemon.pid");
-        let read_pid = || -> u32 {
-            fs::read_to_string(&pid_file)
-                .ok()
-                .and_then(|pid| pid.trim().parse().ok())
-                .unwrap_or(0)
-        };
-        // A client the dying daemon was serving (a fake that calls devlab, say) can start a new
-        // daemon in a group of its own. Stop each one that turns up for a moment, so none outlives
-        // the sandbox and its fakes.
-        let mut stopped = read_pid();
-        if stopped == 0 {
-            return;
-        }
-        kill_group(stopped, Signal::TERM);
-        for _ in 0..6 {
-            thread::sleep(Duration::from_millis(50));
-            let pid = read_pid();
-            if pid != stopped {
-                kill_group(pid, Signal::TERM);
-                stopped = pid;
+        let by = Instant::now() + DEADLINE;
+        let mut clear = 0;
+        while clear < 2 {
+            let left = processes_naming(self.dir.path());
+            if left.is_empty() {
+                clear += 1;
+                continue;
             }
+            clear = 0;
+            if Instant::now() > by {
+                let said = format!("processes {left:?} outlived their sandbox's SIGKILL");
+                // A second panic while a failed test unwinds would abort every other test.
+                assert!(thread::panicking(), "{said}");
+                eprintln!("{said}");
+                return;
+            }
+            for pid in left {
+                kill(pid, Signal::KILL);
+            }
+            thread::sleep(Duration::from_millis(1));
         }
     }
+}
+
+/// The processes whose environment names `dir`, a sandbox's; one that is exiting has none.
+pub fn processes_naming(dir: &Path) -> Vec<u32> {
+    let dir = dir.to_string_lossy();
+    fs::read_dir("/proc")
+        .expect("list the processes")
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+        .filter(|pid: &u32| {
+            fs::read(format!("/proc/{pid}/environ"))
+                .is_ok_and(|environ| String::from_utf8_lossy(&environ).contains(&*dir))
+        })
+        .collect()
 }
 
 impl Run {
@@ -537,6 +565,12 @@ pub fn waited_on(sandbox: &Sandbox, kind: &str, on: &str) -> bool {
     status["waits"]
         .as_array()
         .is_some_and(|waits| waits.iter().any(|w| w["kind"] == kind && w["on"] == on))
+}
+
+fn kill(pid: u32, signal: Signal) {
+    if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+        let _ = kill_process(pid, signal);
+    }
 }
 
 pub(crate) fn kill_group(leader: u32, signal: Signal) {

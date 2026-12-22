@@ -23,6 +23,9 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 limit=${PRE_PUSH_STEP_TIMEOUT:-1800}
 
+# Most tests wait more than they work, so twice as many run at once as there are cores.
+export RUST_TEST_THREADS=${RUST_TEST_THREADS:-$(($(nproc) * 2))}
+
 # One step of the gate: a process group of its own, killed at the limit. A failure prints one
 # line, with the last line of the step's output; the whole output stays in a file it names.
 step() {

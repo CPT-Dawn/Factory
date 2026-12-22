@@ -1,7 +1,7 @@
 //! `factory cockpit`: the cockpit feed. One daemon call for the whole snapshot, and no other
 //! process; factory-core's feed builder turns it into one line, or with `--json` into the v4
-//! document the CockPit repo's contract pins (ADR 0005). The factory measures, the cockpit
-//! displays (ADR 0001).
+//! document the CockPit repo's contract pins. The factory measures, the cockpit displays
+//! (ADR 0005).
 //!
 //! With the daemon unreachable (nothing listens, it hangs up or it doesn't answer in time),
 //! `--json` still prints a valid document that says the daemon is down, and exits 0: the tablet
@@ -15,12 +15,12 @@ use std::time::Duration;
 use factory_core::cockpit::{self, Snapshot};
 use serde_json::{Value, json};
 
-use crate::client::{self, ANSWER_TIMEOUT, Unanswered};
+use crate::client::{self, Unanswered};
 use crate::clock;
 use crate::config;
 use crate::fleet::Fleet;
 use crate::output::{self, Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, answer_timeout};
 use crate::protocol::{COCKPIT, CockpitParams};
 use crate::quotas::QuotaKeeper;
 
@@ -29,7 +29,7 @@ pub fn run(json: bool) -> ExitCode {
         Ok(request) => request,
         Err(failure) => return output::finish(Err(failure), json),
     };
-    match client::call_running::<_, Snapshot>(&paths, COCKPIT, &params, ANSWER_TIMEOUT) {
+    match client::call_running::<_, Snapshot>(&paths, COCKPIT, &params, answer_timeout()) {
         Ok(snapshot) => {
             let feed = cockpit::feed(&snapshot);
             let line = cockpit::line(&feed);

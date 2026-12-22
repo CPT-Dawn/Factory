@@ -22,7 +22,7 @@ fn row(requests: &[Value]) -> SessionRow {
         size: 1,
         mtime: 1,
     };
-    parse_session(&text.join("\n"), &meta).row
+    parse_session(text, &meta).row
 }
 
 /// One API request's message: its model and its tokens, the cache writes split by lifetime.

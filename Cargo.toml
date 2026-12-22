@@ -18,7 +18,7 @@ listenfd = "1"
 rustix = { version = "1", features = ["process", "fs"] }
 serde = { version = "1", features = ["derive"] }
 signal-hook = "0.4"
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 tokio = { version = "1.54", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros", "process", "signal"] }
 regex = "1"
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -28,6 +28,10 @@ jiff = "1"
 tempfile = "3"
 sha2 = "0.11"
 jsonschema = { version = "0.66", default-features = false }
+
+# Panics keep their file and line; no debugger reads the rest.
+[profile.dev]
+debug = "line-tables-only"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

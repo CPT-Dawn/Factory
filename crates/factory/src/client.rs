@@ -20,7 +20,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::output::Failure;
-use crate::paths::Paths;
+use crate::paths::{Paths, answer_timeout};
 use crate::protocol::{Outcome, Request, Response};
 
 /// How long a started daemon may take to say it is ready.
@@ -29,8 +29,6 @@ const START_TIMEOUT: Duration = Duration::from_secs(10);
 const START_LOCK_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long a stopping daemon may take to exit: its drain, then its runtime's shutdown.
 const STOPPING_TIMEOUT: Duration = Duration::from_secs(15);
-/// How long the daemon may take to answer a request that doesn't wait on an event.
-pub(crate) const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a queued request keeps trying to get back to a daemon it lost.
 pub(crate) const RESUME_TIMEOUT: Duration = Duration::from_secs(20);
 /// The pause between those tries.
@@ -81,7 +79,7 @@ pub fn hold<P: Serialize, R: DeserializeOwned>(
     limit: Duration,
 ) -> Result<R, Failure> {
     let begun = Instant::now();
-    let until = begun + limit + ANSWER_TIMEOUT;
+    let until = begun + limit + answer_timeout();
     let mut kept: Option<i64> = None;
     let mut give_up: Option<Instant> = None;
     let mut retry = false;
@@ -183,7 +181,7 @@ pub fn call_queued_on<P: Serialize, R: DeserializeOwned>(
                     Ok(answer) => match session.exchange_raw::<_, serde_json::Value>(
                         received,
                         &(),
-                        Some(ANSWER_TIMEOUT),
+                        Some(answer_timeout()),
                         Exit::Precondition,
                         &mut |_| {},
                         &mut |_| {},
@@ -231,7 +229,7 @@ pub fn reattach<P: Serialize>(paths: &Paths, method: &str, params: &P) -> Result
             Ok(mut session) => match session.exchange_raw::<_, serde_json::Value>(
                 method,
                 params,
-                Some(ANSWER_TIMEOUT),
+                Some(answer_timeout()),
                 Exit::Precondition,
                 &mut |_| {},
                 &mut |_| {},
@@ -286,7 +284,7 @@ impl Session {
         self.exchange(
             method,
             params,
-            Some(ANSWER_TIMEOUT),
+            Some(answer_timeout()),
             Exit::Precondition,
             &mut |_| {},
         )

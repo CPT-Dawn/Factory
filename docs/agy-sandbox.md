@@ -17,12 +17,6 @@ So its sandbox mounts the workspace (the working directory and each `--add-dir`)
 
 Limits of the finding: one run, on the default Gemini model, on Linux with unprivileged user namespaces. A write outside the workspace still works, which is why the checkout is thrown away and is never the caller's.
 
-## agy-claude, live
-
-History: agy runs Gemini only since ADR 0007, and the `agy-claude` pool is refused.
-
-`agy-claude` (agy on a Claude model) had its first live run since the port on 2026-11-24: `factory review` with one backend `cli = "agy"`, `model = "claude-sonnet-5-5-low"`, on a two-commit scratch repo. It reviewed, wrote a report with a findings ledger, and exited 10 on its one finding. Its quota group (Claude and GPT models) had room.
-
 ## Write guard (#49)
 
 agy's own sandbox leaves everything outside its workspace writable, so `factory review` starts agy inside bubblewrap: `bwrap <guard> -- agy <the review's arguments>`. The guard is built in `crates/factory-adapters/src/guard.rs`. It needs `bwrap`, and for the subscription login also `xdg-dbus-proxy` (Arch: `bubblewrap` and `xdg-dbus-proxy`).

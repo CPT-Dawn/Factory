@@ -18,10 +18,3 @@ pub const REPO_LOCATION: [&str; 10] = [
     "GIT_SHALLOW_FILE",
     "GIT_PREFIX",
 ];
-
-/// Whether the variable `name` says where a repository is, so git run to find the repository
-/// from its directory must not inherit it.
-#[must_use]
-pub fn locates_repo(name: &str) -> bool {
-    REPO_LOCATION.contains(&name)
-}

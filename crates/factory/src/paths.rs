@@ -11,6 +11,7 @@ use std::ffi::OsString;
 use std::fs::DirBuilder;
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use factory_core::ci::Watched;
 
@@ -98,13 +99,40 @@ pub fn meminfo() -> PathBuf {
 
 /// How often the daemon looks for stray adb servers after its first look (#214): every minute,
 /// but in the test build as often as `$FACTORY_ADB_LOOK_MS` says, so a test sees several looks.
-pub fn adb_look_every() -> std::time::Duration {
-    test_path("FACTORY_ADB_LOOK_MS")
+pub fn adb_look_every() -> Duration {
+    test_wait("FACTORY_ADB_LOOK_MS", Duration::from_secs(60))
+}
+
+/// How long the daemon may take to answer a request that doesn't wait on an event: 10 seconds,
+/// but in the test build as long as `$FACTORY_ANSWER_MS` says, so a test need not outwait it.
+pub fn answer_timeout() -> Duration {
+    test_wait("FACTORY_ANSWER_MS", Duration::from_secs(10))
+}
+
+/// How long a stopping daemon gives the connections it holds to finish their requests: 10
+/// seconds, but in the test build as long as `$FACTORY_DRAIN_MS` says.
+pub fn drain_timeout() -> Duration {
+    test_wait("FACTORY_DRAIN_MS", Duration::from_secs(10))
+}
+
+/// How long a look waits for Codex's answer before it goes on with what it has: 8 seconds, but
+/// in the test build as long as `$FACTORY_CODEX_PATIENCE_MS` says. It stays under the client's
+/// own [`answer_timeout`], so a slow Codex never reads as a daemon that is down.
+pub fn codex_patience() -> Duration {
+    test_wait("FACTORY_CODEX_PATIENCE_MS", Duration::from_secs(8))
+}
+
+/// The pause between two looks at whether an emulator's unit has ended: a second, but in the
+/// test build as long as `$FACTORY_UNIT_LOOK_MS` says.
+pub fn unit_look_every() -> Duration {
+    test_wait("FACTORY_UNIT_LOOK_MS", Duration::from_secs(1))
+}
+
+/// The milliseconds the tests give in `var` in place of `usual`, read as [`test_path`] reads one.
+fn test_wait(var: &str, usual: Duration) -> Duration {
+    test_path(var)
         .and_then(|ms| ms.to_str()?.parse().ok())
-        .map_or(
-            std::time::Duration::from_secs(60),
-            std::time::Duration::from_millis,
-        )
+        .map_or(usual, Duration::from_millis)
 }
 
 /// Whether the daemon runs its stats passes (#231): always, but in the test build whose

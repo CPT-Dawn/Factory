@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_adapters::upkeep::{Branch, GitUpkeep, Upkeep};
+use factory_adapters::upkeep::{Branch, GitUpkeep};
 use factory_core::event::{Event, Fields};
 use factory_core::prune;
 use rustix::fs::{
@@ -195,6 +195,7 @@ pub fn keep(paths: Paths, ledger: Arc<Ledger>, store: Store) {
                     Ok(()) => {
                         last = Some(now);
                         said = false;
+                        forget_ci_jobs(&store, now);
                         run(&paths, &ledger, now);
                     }
                     Err(e) if !said => {
@@ -207,6 +208,16 @@ pub fn keep(paths: Paths, ledger: Arc<Ledger>, store: Store) {
             std::thread::sleep(LOOK);
         }
     });
+}
+
+/// Forgets the CI jobs that completed too long ago for any reader at `now`. They are the
+/// daemon's own rows, not a file someone may miss, so the ledger's event does not name them.
+fn forget_ci_jobs(store: &Store, now: i64) {
+    match store.prune_ci_jobs(prune::ci_job_cutoff(now)) {
+        Ok(0) => {}
+        Ok(gone) => eprintln!("factory: prune: forgot {gone} completed CI jobs"),
+        Err(e) => eprintln!("factory: prune: cannot forget old CI jobs: {e}"),
+    }
 }
 
 /// One pass at `now` (ms since the epoch), and its event when it removed anything: a pass that

@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-22: install::install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next, install::with_the_units_installed_the_first_log_starts_the_daemon_through_the_socket, install::restarting_the_daemon_mid_run_loses_no_ledger_line
+
+- **Symptom**: a full run at 64 test threads, after 09:00 local time, failed at `install.rs:363` with 3 ledger lines for 2.
+- **Cause**: the tests, for the reason of the next entry: a daemon started from the installed copy logs its `doctor` run. These three read the whole ledger before that line usually lands. 40 of 96 runs of the three failed, 24 at a time.
+- **Fix**: they read the `review` events they sent. 0 of 96 failed under the same load.
+
 ## 2026-12-22: install::an_upgrade_while_the_socket_listens_keeps_the_socket
 
 - **Symptom**: every run on the PC after 09:00 local time failed at `install.rs:448` with 3 ledger lines for 2, main (6965e5c) included. CI had passed at 01:40 UTC.
@@ -85,9 +91,8 @@ Each test that failed once and passed again, and what made it.
 - **Cause**: the test, not the daemon. It unplugged one phone and locked the other in two steps with nothing between them. The unplug reaches the daemon through adb's stream (polled every 50 ms by the fake) and the lock through the phone's next probe, so the two are told in whichever order the daemon sees them.
 - **Fix**: the test waits for the unplug's notice before it locks the other phone. 0 failures in 192 runs after. This failed the same way before the notify split of the bar flake: it is not a product change.
 
-## 2026-11-26: open, not fixed (all three fixed 2026-11-29, below)
+## 2026-11-26: open, not fixed (both fixed 2026-11-29, below)
 
-- `cutover::the_cutover_says_what_it_did_in_json`: once in 24 full runs beside each other, the cutover said "today's devlab did not answer ... cannot start it: Text file busy (os error 26)". Suspected cause: the test writes its fake devlab script and another thread's fork inherits the still-open write end before the exec (ETXTBSY), so the exec fails; closing the writer before the exec, or a retry, would settle it.
 - `claude::the_statusline_command_is_gone_from_the_cli_and_its_help`: seen once with a BrokenPipe while writing to the command's stdin. Suspected cause: the command exits (unknown subcommand) before the test has written its input. Not looked into.
 - `lab::an_emulator_a_dead_daemon_left_booting_is_stopped_and_forgotten_never_ready`: the load-only failure noted in its entry above.
 
@@ -99,7 +104,7 @@ Each test that failed once and passed again, and what made it.
 
 ## 2026-11-29: cutover::the_cutover_says_what_it_did_in_json, cutover::rollback_gives_devlab_back_and_starts_its_watcher_again
 
-- **Symptom**: the first is the 2026-11-26 open entry ("Text file busy (os error 26)" starting today's devlab). The second failed once in a full run on factory/sweep-t88 at `cutover.rs:218`, the `factory cutover` of its setup, and passed alone; its output was not kept, and the setup is the same exec of a script the test just wrote.
+- **Symptom**: the first failed once in 24 full runs beside each other ("Text file busy (os error 26)" starting today's devlab). The second failed once in a full run on factory/sweep-t88 at `cutover.rs:218`, the `factory cutover` of its setup, and passed alone; its output was not kept, and the setup is the same exec of a script the test just wrote.
 - **Cause**: the test harness. It wrote each script it runs, the fakes on PATH included, with `fs::write` in the test process. Another test's thread that forks meanwhile hands its child the open write end until the child execs, and while any process holds a file open for writing, an exec of it fails with ETXTBSY.
 - **Fix**: `support::write_executable` writes the script's text beside its path, and a child `sh`, run as the harness runs every command (its own process group, killed past `DEADLINE`), copies it to a new file there and renames that over the path, so the test process never holds the script open; `Sandbox::fake`, the cutover's today's devlab, the golden owners (which retried on ETXTBSY), the replay's stand-in, the install test's old binary and the lead-close tests' git hooks use it. `harness::a_script_the_harness_writes_runs_at_once_while_other_threads_fork` had 7 of 300 runs fail with ETXTBSY the old way, none since.
 
@@ -119,10 +124,6 @@ Each test that failed once and passed again, and what made it.
 
 - **Symptom**: the 2026-11-26 open item: a boot's look could use a frame of the fake adb's stream (polled every 50 ms) that still showed a killed emulator's serial, once a new emulator took the serial.
 - **Fix**: the fake's `adb emu kill` and `systemctl stop` wait until every running stream has shown the device gone before the unit ends, as the fake's yank already did; a stop whose wait runs out (10 s) fails and leaves the unit running, so it never ends the unit while a stream may still show the device. A stream writes `polled.<pid>`, how many times it has polled, before its first frame, so it counts from then; it writes `tracked.<pid>`, the list it streamed last, once each frame is out, and `polled.<pid>` again after each poll, each renamed whole into place. A stream has shown a change once it has polled twice since the wait began (so it read the world after the change) and its list is the world's: a list from before the change that happens to match the world again (a kill right after a boot the stream never saw) no longer passes. The harness's `World::settle_trackers` and `restart_trackers` wait the same way. `harness::a_stopped_emulator_is_gone_from_every_adb_stream_when_the_stop_returns` reads the stream's own frames and failed before; `harness::a_stop_waits_for_a_stream_that_has_not_read_the_world_since` freezes the stream and failed on the list-only wait; `harness::a_stop_waits_for_a_stream_whose_first_frame_is_out_before_its_list_is_noted` pauses a stream between its first frame and `tracked.<pid>` and failed while the stops counted streams by `tracked.<pid>`; `harness::a_stop_no_stream_answers_fails_and_leaves_the_unit_running` failed while a stop that ran out went on to end the unit. Each sees a stop wait through `world/stop-looks.<pid>`, the looks it has made, not through a fixed sleep.
-
-## 2026-11-29: open, not fixed
-
-- `lead_close::a_branch_pending_while_origin_is_out_of_reach_settles_once_origin_answers`: failed once in a full run (t92), then passed 3 of 3; its output was not kept. 48 runs, 12 at a time in a 50% CPU scope, all passed. Not looked into further.
 
 ## 2026-12-02: hook_timing::a_hook_call_completes_in_under_5_ms
 

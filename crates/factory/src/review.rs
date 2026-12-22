@@ -39,7 +39,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use factory_adapters::gh::{Gh, Issues};
+use factory_adapters::gh::Gh;
 use factory_adapters::git::{GitError, GitRepo, Repo};
 use factory_adapters::reviewer::{
     Agy, AgyModelsCli, Claude, Codex, Job, Reviewer, ReviewerError, home_of,
@@ -1082,14 +1082,14 @@ fn follow_up(args: &Args) -> Result<Option<(String, String)>, Failure> {
             "--follow-up names an issue (#12, 12, owner/repo#12 or an issue URL), got: {named}"
         ))
     })?;
-    let url = Gh.url(&issue).map_err(|e| {
+    let url = Gh.issue_url(&issue).map_err(|e| {
         Failure::usage(format!(
             "could not fetch follow-up issue {named} with gh: {e}; file it first (gh issue create), then name it"
         ))
     })?;
     // One issue has one URL, however the follow-up and the spec spell it.
     if let Some(spec) = args.spec.as_deref().and_then(review::issue_ref) {
-        let spec_url = Gh.url(&spec).map_err(|e| {
+        let spec_url = Gh.issue_url(&spec).map_err(|e| {
             Failure::usage(format!(
                 "could not fetch the spec's issue {spec} with gh: {e}; check gh auth status and the spec's issue ref, then run the review again"
             ))
@@ -1421,7 +1421,7 @@ fn held(
                     let Some(asked) = review::issue_ref(issue) else {
                         continue;
                     };
-                    let past_url = Gh.url(&asked).map_err(|e| {
+                    let past_url = Gh.issue_url(&asked).map_err(|e| {
                         Failure::usage(format!(
                             "could not fetch {issue}, the issue {prefix} reviewed, with gh: {e}; check gh auth status, then run the review again"
                         ))

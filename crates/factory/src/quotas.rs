@@ -29,15 +29,12 @@ use tokio::time::Instant;
 
 use crate::clock;
 use crate::output::Failure;
+use crate::paths::codex_patience;
 use crate::protocol::{
     ClaudeLimitParams, ClaudeVerdict, ClaudeWindowParams, CodexParams, CodexVerdict, HistoryParams,
     HistoryRows, WaitClaudeParams,
 };
 use crate::store::Store;
-
-/// How long a look waits for Codex's answer before it goes on with what it has. Under the
-/// client's own 10 seconds, so a slow Codex never reads as a daemon that is down.
-const PATIENCE: Duration = Duration::from_secs(8);
 
 /// How often the keeper looks whether the history is due a prune.
 const PRUNE_LOOK: Duration = Duration::from_secs(5);
@@ -175,7 +172,8 @@ impl QuotaKeeper {
         }
         self.keep_codex();
         if self.start_codex_ask(params) {
-            self.await_codex_ask(Some(Instant::now() + PATIENCE)).await;
+            self.await_codex_ask(Some(Instant::now() + codex_patience()))
+                .await;
         }
         self.codex_as_asked(params)
     }

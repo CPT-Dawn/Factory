@@ -2,15 +2,13 @@
 //! systemd user unit (`systemd-run --user`) so it outlives whoever asked for it and can be
 //! stopped cleanly.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::adb::{Adb, AdbCli, android_home, tool};
+use crate::adb::{AdbCli, android_home, tool};
 use crate::process;
 use factory_core::lab::emulator::gpu_of_exec_start;
 
@@ -40,29 +38,11 @@ pub struct EmulatorSpec {
     pub gpu: String,
 }
 
-pub trait Emulators: Send + Sync {
-    /// Makes the spec's AVD if it has none; else why not (exit 77).
-    fn ensure_avd(&self, spec: &EmulatorSpec) -> Result<(), String>;
-    /// Starts the spec's unit, unless it runs; else why not (exit 77).
-    fn start(&self, spec: &EmulatorSpec) -> Result<(), String>;
-    /// Whether the unit runs; none when systemd gave no answer: its `systemctl` could not ask
-    /// (as without the user's bus), could not start, outlived its timeout or was killed, as the
-    /// stop of the daemon that ran it can.
-    fn unit_active(&self, unit: &str) -> Option<bool>;
-    /// Stops the emulator: `emu kill` first, so it saves its snapshot, then the unit.
-    fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb);
-    /// Stops the emulator of a boot that never finished: its process is killed, so it saves no
-    /// snapshot, and AVD `avd`'s quick-boot snapshot is removed, so its next start boots cold
-    /// instead of loading the state that failed to boot (#309). Else why not: the unit would
-    /// not stop, or the snapshot stays.
-    fn discard(&self, unit: &str, avd: &str) -> Result<(), String>;
-    /// AVD `avd`'s emulator finished booting: its snapshot is worth keeping again, so its next
-    /// start loads it. Else why it could not say so; that next start then boots cold.
-    fn booted(&self, avd: &str) -> Result<(), String>;
-}
-
 /// The user's systemd and the Android SDK.
-pub struct SystemdEmulators;
+pub struct SystemdEmulators {
+    /// The pause between two looks at whether a unit has ended.
+    pub look_every: Duration,
+}
 
 fn systemctl(args: &[&str], timeout: Duration) -> bool {
     systemctl_exit(args, timeout) == Some(0)
@@ -193,8 +173,9 @@ fn tune(ini: &Path) {
     let _ = fs::write(ini, lines.join("\n") + "\n");
 }
 
-impl Emulators for SystemdEmulators {
-    fn ensure_avd(&self, spec: &EmulatorSpec) -> Result<(), String> {
+impl SystemdEmulators {
+    /// Makes the spec's AVD if it has none; else why not (exit 77).
+    pub fn ensure_avd(&self, spec: &EmulatorSpec) -> Result<(), String> {
         if avd_ini(&spec.avd).is_some() {
             return Ok(());
         }
@@ -232,7 +213,8 @@ impl Emulators for SystemdEmulators {
         }
     }
 
-    fn start(&self, spec: &EmulatorSpec) -> Result<(), String> {
+    /// Starts the spec's unit, unless it runs; else why not (exit 77).
+    pub fn start(&self, spec: &EmulatorSpec) -> Result<(), String> {
         // A boot that began and neither finished nor was discarded left its mark: its discard
         // finishes before the AVD boots again, so the start neither takes the half-booted
         // emulator as it runs nor loads its snapshot. The mark is made before the boot begins,
@@ -313,16 +295,24 @@ impl Emulators for SystemdEmulators {
         }
     }
 
-    fn unit_active(&self, unit: &str) -> Option<bool> {
+    /// Whether the unit runs; none when systemd gave no answer: its `systemctl` could not ask
+    /// (as without the user's bus), could not start, outlived its timeout or was killed, as the
+    /// stop of the daemon that ran it can.
+    pub fn unit_active(&self, unit: &str) -> Option<bool> {
         is_active_answer(systemctl_exit(&["is-active", "--quiet", unit], TIMEOUT))
     }
 
-    fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb) {
+    /// Stops the emulator: `emu kill` first, so it saves its snapshot, then the unit.
+    pub fn stop(&self, unit: &str, serial: &str, adb: &AdbCli) {
         adb.emu_kill(serial);
         self.await_end(unit);
     }
 
-    fn discard(&self, unit: &str, avd: &str) -> Result<(), String> {
+    /// Stops the emulator of a boot that never finished: its process is killed, so it saves no
+    /// snapshot, and AVD `avd`'s quick-boot snapshot is removed, so its next start boots cold
+    /// instead of loading the state that failed to boot (#309). Else why not: the unit would
+    /// not stop, or the snapshot stays.
+    pub fn discard(&self, unit: &str, avd: &str) -> Result<(), String> {
         systemctl(&["kill", "--signal=SIGKILL", unit], TIMEOUT);
         let mut why = Vec::new();
         if !self.await_end(unit) {
@@ -349,19 +339,21 @@ impl Emulators for SystemdEmulators {
         }
     }
 
-    fn booted(&self, avd: &str) -> Result<(), String> {
+    /// AVD `avd`'s emulator finished booting: its snapshot is worth keeping again, so its next
+    /// start loads it. Else why it could not say so; that next start then boots cold.
+    pub fn booted(&self, avd: &str) -> Result<(), String> {
         avd_dir(avd).map_or(Ok(()), |dir| remove_mark(&dir))
     }
 }
 
 impl SystemdEmulators {
-    /// Waits up to 10 s for `unit` to end, then stops it; whether it ended.
+    /// Waits for `unit` to end, ten looks long, then stops it; whether it ended.
     fn await_end(&self, unit: &str) -> bool {
         for _ in 0..10 {
             if self.unit_active(unit) == Some(false) {
                 return true;
             }
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(self.look_every);
         }
         systemctl(&["stop", unit], STOP_TIMEOUT)
     }
@@ -433,65 +425,4 @@ fn spawn_answering(cmd: Command, input: &'static [u8]) -> Result<(bool, String),
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
     Ok((out.status.success(), text))
-}
-
-/// Emulators whose units run while their names are in `active`; `start` adds one there
-/// unless `refuse` says why it can't. Every call is recorded.
-#[derive(Debug, Default)]
-pub struct FakeEmulators {
-    pub active: Mutex<BTreeSet<String>>,
-    pub refuse: Option<String>,
-    pub calls: Mutex<Vec<String>>,
-}
-
-impl FakeEmulators {
-    fn record(&self, call: String) {
-        self.calls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(call);
-    }
-
-    fn units(&self) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
-        self.active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-}
-
-impl Emulators for FakeEmulators {
-    fn ensure_avd(&self, spec: &EmulatorSpec) -> Result<(), String> {
-        self.record(format!("avd {}", spec.avd));
-        Ok(())
-    }
-
-    fn start(&self, spec: &EmulatorSpec) -> Result<(), String> {
-        self.record(format!("start {}", spec.unit));
-        if let Some(why) = &self.refuse {
-            return Err(format!("could not start {}: {why}", spec.unit));
-        }
-        self.units().insert(spec.unit.clone());
-        Ok(())
-    }
-
-    fn unit_active(&self, unit: &str) -> Option<bool> {
-        Some(self.units().contains(unit))
-    }
-
-    fn stop(&self, unit: &str, serial: &str, adb: &dyn Adb) {
-        self.record(format!("stop {unit}"));
-        adb.emu_kill(serial);
-        self.units().remove(unit);
-    }
-
-    fn discard(&self, unit: &str, avd: &str) -> Result<(), String> {
-        self.record(format!("discard {unit} {avd}"));
-        self.units().remove(unit);
-        Ok(())
-    }
-
-    fn booted(&self, avd: &str) -> Result<(), String> {
-        self.record(format!("booted {avd}"));
-        Ok(())
-    }
 }

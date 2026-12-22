@@ -9,12 +9,13 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use factory_adapters::gh::Fetched;
-use factory_adapters::stats::{GhListings, GitHistory, History, Listing, Listings, PER_PAGE};
+use factory_adapters::stats::{GhListings, GitHistory, Listing, PER_PAGE};
 use factory_core::stats::git::{self as stats_git, HarnessCommit};
 use factory_core::stats::ledger::event_row;
 use factory_core::stats::review::{ReviewMeta, Reviewer};
@@ -350,23 +351,7 @@ impl Pass {
 /// `factory stats collect`: one pass, here and now.
 pub fn run(github: bool) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    collect(&paths, github, &Tools::real()).map(|pass| pass.done())
-}
-
-/// The tools a pass reads git and GitHub through.
-pub struct Tools<'a> {
-    pub history: &'a dyn History,
-    pub listings: &'a dyn Listings,
-}
-
-impl Tools<'static> {
-    /// git and gh themselves.
-    pub fn real() -> Tools<'static> {
-        Tools {
-            history: &GitHistory,
-            listings: &GhListings,
-        }
-    }
+    collect(&paths, github).map(|pass| pass.done())
 }
 
 fn cannot(paths: &Paths) -> impl Fn(rusqlite::Error) -> Failure + '_ {
@@ -379,7 +364,7 @@ fn cannot(paths: &Paths) -> impl Fn(rusqlite::Error) -> Failure + '_ {
 }
 
 /// One pass over every source into the metrics store.
-pub fn collect(paths: &Paths, github: bool, tools: &Tools) -> Result<Pass, Failure> {
+pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
     let sources = config::stats_sources(paths)?;
     fs::create_dir_all(&paths.state).map_err(|e| {
         Failure::precondition(format!(
@@ -388,19 +373,13 @@ pub fn collect(paths: &Paths, github: bool, tools: &Tools) -> Result<Pass, Failu
         ))
     })?;
     let mut metrics = Metrics::open(&paths.metrics()).map_err(cannot(paths))?;
-    let harness = tools
-        .history
+    let harness = GitHistory
         .harness_log(&sources.dotfiles)
         .map(|log| stats_git::harness_commits(&log))
         .unwrap_or_default();
     let mut pass = Pass {
-        sessions: ingest_sessions(
-            &mut metrics,
-            tools.history,
-            &paths.claude_projects(),
-            &harness,
-        )
-        .map_err(cannot(paths))?,
+        sessions: ingest_sessions(&mut metrics, &paths.claude_projects(), &harness)
+            .map_err(cannot(paths))?,
         codex: ingest_reviews(&mut metrics, Reviewer::Codex, &paths.reviews(), &harness)
             .map_err(cannot(paths))?,
         agy: ingest_reviews(&mut metrics, Reviewer::Agy, &paths.reviews(), &harness)
@@ -410,10 +389,10 @@ pub fn collect(paths: &Paths, github: bool, tools: &Tools) -> Result<Pass, Failu
     };
     let now = clock::now().unix_millis().div_euclid(1000);
     for (name, path) in repos(&sources) {
-        let commits = ingest_commits(&mut metrics, tools.history, &name, &path, sources.git_days)
-            .map_err(cannot(paths))?;
+        let commits =
+            ingest_commits(&mut metrics, &name, &path, sources.git_days).map_err(cannot(paths))?;
         let github = if github {
-            ingest_github(&mut metrics, tools.listings, &name, &path, now).map_err(cannot(paths))?
+            ingest_github(&mut metrics, &name, &path, now).map_err(cannot(paths))?
         } else {
             None
         };
@@ -448,7 +427,7 @@ pub async fn keep(paths: Arc<Paths>) {
         if due {
             let run = Arc::clone(&paths);
             let passed = tokio::task::spawn_blocking(move || {
-                collect(&run, true, &Tools::real()).and_then(|_| report::weekly(&run))
+                collect(&run, true).and_then(|_| report::weekly(&run))
             })
             .await
             .unwrap_or_else(|e| Err(Failure::precondition(format!("a stats pass stopped: {e}"))));
@@ -512,6 +491,14 @@ fn read_lossy(path: &Path) -> Option<String> {
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The lines of `log`, one in memory at a time: session logs run to tens of megabytes, and the
+/// allocator would keep that much in each thread's arena that ever read one whole.
+pub(crate) fn lossy_lines(log: fs::File) -> impl Iterator<Item = std::io::Result<String>> {
+    BufReader::new(log)
+        .split(b'\n')
+        .map(|line| line.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
 fn names(dir: &Path) -> Option<Vec<String>> {
     Some(
         fs::read_dir(dir)
@@ -559,7 +546,7 @@ fn agent_type(file: &Path) -> Option<String> {
 
 /// The repo a directory belongs to (a worktree names its main repo); the folder's name when
 /// git can't say.
-fn repo_of(history: &dyn History, cwd: &str, cache: &mut HashMap<String, String>) -> String {
+fn repo_of(cwd: &str, cache: &mut HashMap<String, String>) -> String {
     if let Some(repo) = cache.get(cwd) {
         return repo.clone();
     }
@@ -567,7 +554,7 @@ fn repo_of(history: &dyn History, cwd: &str, cache: &mut HashMap<String, String>
         p.file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
     };
-    let repo = match history.common_dir(Path::new(cwd)) {
+    let repo = match GitHistory.common_dir(Path::new(cwd)) {
         Some(common) => common.parent().map_or_else(String::new, base),
         None => base(Path::new(cwd)),
     };
@@ -578,7 +565,6 @@ fn repo_of(history: &dyn History, cwd: &str, cache: &mut HashMap<String, String>
 /// Reads every session log whose size or mtime changed since the pass that read it.
 fn ingest_sessions(
     metrics: &mut Metrics,
-    history: &dyn History,
     dir: &Path,
     harness: &[HarnessCommit],
 ) -> rusqlite::Result<usize> {
@@ -592,7 +578,7 @@ fn ingest_sessions(
         if known.get(&id) == Some(&(size, mtime)) {
             continue;
         }
-        let Some(text) = read_lossy(&file) else {
+        let Ok(log) = fs::File::open(&file) else {
             continue;
         };
         let meta = SessionMeta {
@@ -602,15 +588,16 @@ fn ingest_sessions(
             size,
             mtime,
         };
-        let mut parsed = parse_session(&text, &meta);
+        let mut broken = false;
+        let lines = lossy_lines(log).map_while(|line| line.map_err(|_| broken = true).ok());
+        let mut parsed = parse_session(lines, &meta);
+        if broken {
+            continue;
+        }
         if meta.parent.is_some() {
             parsed.row.agent = agent_type(&file);
         }
-        parsed.row.repo = parsed
-            .row
-            .cwd
-            .clone()
-            .map(|cwd| repo_of(history, &cwd, &mut repos));
+        parsed.row.repo = parsed.row.cwd.clone().map(|cwd| repo_of(&cwd, &mut repos));
         parsed.row.harness = parsed
             .row
             .started
@@ -770,12 +757,13 @@ fn save(db: &mut Connection, p: &Parsed, old: &[String]) -> rusqlite::Result<()>
 
 /// Copies new ledger lines (a line's hash is its id, so reading one again adds nothing).
 fn ingest_events(metrics: &mut Metrics, ledger: &Path) -> rusqlite::Result<usize> {
-    let Some(text) = read_lossy(ledger) else {
+    let Ok(log) = fs::File::open(ledger) else {
         return Ok(0);
     };
     let tx = metrics.db.transaction()?;
     let mut n = 0;
-    for row in text.split('\n').filter_map(event_row) {
+    let lines = lossy_lines(log).map_while(Result::ok);
+    for row in lines.filter_map(|line| event_row(&line)) {
         n += tx.execute(
             "INSERT OR IGNORE INTO events (id, ts, type, repo, data) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![row.id, row.ts, row.kind, row.repo, row.data],
@@ -787,12 +775,11 @@ fn ingest_events(metrics: &mut Metrics, ledger: &Path) -> rusqlite::Result<usize
 
 fn ingest_commits(
     metrics: &mut Metrics,
-    history: &dyn History,
     repo: &str,
     path: &Path,
     days: u32,
 ) -> rusqlite::Result<usize> {
-    let Some(out) = history.commit_log(path, days) else {
+    let Some(out) = GitHistory.commit_log(path, days) else {
         return Ok(0);
     };
     let commits = stats_git::commits(&out);
@@ -842,7 +829,6 @@ struct Changed {
 /// later page can't, the one before it goes without its ETag, so the next pass reads both again.
 fn changed_pages(
     db: &Connection,
-    listings: &dyn Listings,
     path: &Path,
     listing: Listing,
     pages: usize,
@@ -859,7 +845,7 @@ fn changed_pages(
     let mut whole = true;
     for page in 1..=pages {
         let sent = etag(page)?;
-        match listings.page(path, listing, page, sent.as_deref()) {
+        match GhListings.page(path, listing, page, sent.as_deref()) {
             Err(_) if page == 1 => return Ok(None),
             Err(_) => {
                 whole = false;
@@ -907,28 +893,14 @@ fn pulls_read_key(checkout: &Path) -> String {
 /// repo has no GitHub remote or gh fails.
 fn ingest_github(
     metrics: &mut Metrics,
-    listings: &dyn Listings,
     repo: &str,
     path: &Path,
     now: i64,
 ) -> rusqlite::Result<Option<(usize, usize)>> {
-    let Some(runs) = changed_pages(
-        &metrics.db,
-        listings,
-        path,
-        Listing::Runs,
-        stats_git::RUN_PAGES,
-    )?
-    else {
+    let Some(runs) = changed_pages(&metrics.db, path, Listing::Runs, stats_git::RUN_PAGES)? else {
         return Ok(None);
     };
-    let pulls = changed_pages(
-        &metrics.db,
-        listings,
-        path,
-        Listing::Pulls,
-        stats_git::PR_PAGES,
-    )?;
+    let pulls = changed_pages(&metrics.db, path, Listing::Pulls, stats_git::PR_PAGES)?;
     let pulls_whole = pulls.as_ref().is_some_and(|pulls| pulls.whole);
     let (runs, pulls) = (runs.pages, pulls.map_or_else(Vec::new, |pulls| pulls.pages));
     let tx = metrics.db.transaction()?;

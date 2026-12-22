@@ -1,8 +1,6 @@
 //! The CI watcher: the daemon reads each configured repo's self-hosted runner fleet, its queued
-//! and running jobs and its open `factory/*` pull requests' checks, against a fake GitHub behind
+//! and running jobs and its main's checks, against a fake GitHub behind
 //! the fake `gh`, once as the daemon starts and then only while something needs watching.
-
-use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -10,7 +8,7 @@ use crate::support::github::{
     FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT,
 };
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, finish, seed, spawn, stop_daemon};
+use crate::support::{Sandbox, finish, spawn, stop_daemon};
 
 /// A sandbox whose `~/Kode` holds CPT-Dawn/shop, its CI watched with `expected` runners, on a clock a test
 /// moves with [`move_clock`].
@@ -49,7 +47,7 @@ fn shop(sandbox: &Sandbox) -> Value {
 }
 
 #[test]
-fn status_shows_the_fleet_and_each_open_factory_prs_checks_once_a_wait_wakes_the_watcher() {
+fn status_shows_the_fleet_the_watcher_read() {
     let sandbox = watching(4);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[
@@ -57,14 +55,7 @@ fn status_shows_the_fleet_and_each_open_factory_prs_checks_once_a_wait_wakes_the
         (2, "ci-2", "online", false),
         (3, "ci-3", "offline", false),
     ]);
-    github.pulls(&[(12, "factory/s1-t2"), (13, "feature/by-hand")]);
-    github.checks(&[
-        (1, "lint", "completed", Some("success")),
-        (2, "test", "completed", Some("failure")),
-    ]);
 
-    // A wait on one of the repo's pull requests is something to watch.
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 10);
     let shop = shop(&sandbox);
 
     assert_eq!(status(&sandbox)["ci"]["expected"], 4);
@@ -78,16 +69,6 @@ fn status_shows_the_fleet_and_each_open_factory_prs_checks_once_a_wait_wakes_the
             {"id": 3, "name": "ci-3", "state": "offline"},
         ]),
         "{shop}"
-    );
-    assert_eq!(
-        shop["pulls"],
-        json!([{
-            "number": 12,
-            "branch": "factory/s1-t2",
-            "url": "https://github.com/CPT-Dawn/shop/pull/12",
-            "state": "failing",
-        }]),
-        "only factory/* pull requests: {shop}"
     );
 }
 
@@ -109,12 +90,12 @@ fn move_clock(sandbox: &Sandbox, secs: u64) {
     std::fs::write(sandbox.path("clock-skew"), secs.to_string()).unwrap();
 }
 
-/// How many times the watcher has listed CPT-Dawn/shop's open pull requests.
-fn pull_reads(github: &FakeGitHub, sandbox: &Sandbox) -> usize {
+/// How many times the watcher has read CPT-Dawn/shop, its runners first.
+fn whole_reads(github: &FakeGitHub, sandbox: &Sandbox) -> usize {
     github
         .watcher_reads(sandbox)
         .iter()
-        .filter(|path| path.contains("/pulls?"))
+        .filter(|path| path.contains("/actions/runners?"))
         .count()
 }
 
@@ -171,13 +152,13 @@ fn await_whole_read(sandbox: &Sandbox, before: &Value) {
 }
 
 /// Moves the daemon's clock `secs` seconds past the system's, then waits until the read that
-/// wakes has ended whole and the watcher has listed the open pull requests `count` times.
+/// wakes has ended whole, the repo read `count` times in all.
 fn reads_again_after(github: &FakeGitHub, sandbox: &Sandbox, secs: u64, count: usize) {
     let before = seen(sandbox);
     move_clock(sandbox, secs);
     await_whole_read(sandbox, &before);
     assert_eq!(
-        pull_reads(github, sandbox),
+        whole_reads(github, sandbox),
         count,
         "{:?}",
         github.watcher_reads(sandbox)
@@ -234,14 +215,14 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
         "main is read once at start: {at_start:?}"
     );
 
-    // With no wait, no open factory pull request and no job, no read is due after that.
+    // With no wait, no job and no unfinished run on main, no read is due after that.
     for minutes in [1, 3, 10] {
         move_clock(&sandbox, minutes * 60);
         assert!(status(&sandbox)["ci"]["next"].is_null());
     }
     assert_eq!(github.watcher_reads(&sandbox), at_start);
 
-    // A wait on a pull request no longer open wakes one read, which finds nothing to watch.
+    // A wait on a pull request wakes one read, which finds nothing to watch.
     // The wait's own read of its head runs beside that read, and here ends after it.
     github.checks(&[(1, "test", "completed", Some("success"))]);
     github.hold_pull();
@@ -274,16 +255,26 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
 }
 
 #[test]
-fn the_watcher_reads_each_minute_while_a_factory_pr_is_open_and_stops_once_none_is() {
+fn the_watcher_reads_each_minute_while_a_job_runs_and_stops_once_none_does() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let running = Job {
+        id: 70,
+        name: "test",
+        status: "in_progress",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: Some("2026-01-01T10:02:00Z"),
+        completed: None,
+        runner: Some("ci-1"),
+        labels: &[],
+    };
+    github.workflow_runs("in_progress", &[7]);
+    github.jobs(7, &[running]);
 
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     let ci = awaits_next_read(&sandbox);
     assert_eq!(
-        pull_reads(&github, &sandbox),
+        whole_reads(&github, &sandbox),
         1,
         "a minute has not passed: {ci}"
     );
@@ -302,9 +293,17 @@ fn the_watcher_reads_each_minute_while_a_factory_pr_is_open_and_stops_once_none_
 
     // A restarted daemon resumes the watch from what it kept, with no wait to wake it.
     stop_daemon(&sandbox);
-    github.pulls(&[]);
-    assert_eq!(status(&sandbox)["ci"]["repos"][0]["pulls"][0]["number"], 12);
-    shop_when(&sandbox, |shop| shop["pulls"] == json!([]));
+    github.workflow_runs("in_progress", &[]);
+    github.jobs(
+        7,
+        &[Job {
+            status: "completed",
+            conclusion: Some("success"),
+            completed: Some("2026-01-01T10:07:00Z"),
+            ..running
+        }],
+    );
+    shop_when(&sandbox, |shop| shop["jobs"] == json!([]));
 
     // Nothing is left to watch.
     idle(&sandbox);
@@ -312,14 +311,16 @@ fn the_watcher_reads_each_minute_while_a_factory_pr_is_open_and_stops_once_none_
         move_clock(&sandbox, minutes * 60);
         assert!(status(&sandbox)["ci"]["next"].is_null());
     }
-    assert_eq!(pull_reads(&github, &sandbox), 3);
+    assert_eq!(whole_reads(&github, &sandbox), 3);
 }
 
 #[test]
 fn every_page_of_a_long_list_is_asked_again_with_its_own_etag() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
+    // Main's head has 150 checks, two pages, and a queued run that keeps the watcher reading.
+    github.push_main(HEAD);
+    github.head_workflow_runs(HEAD, &[(46190337023, "queued")]);
     let names: Vec<String> = (1..=150).map(|id| format!("shard-{id}")).collect();
     let runs: Vec<_> = names
         .iter()
@@ -347,7 +348,6 @@ fn every_page_of_a_long_list_is_asked_again_with_its_own_etag() {
             .count()
     };
 
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     awaits_next_read(&sandbox);
     let before = second_pages();
     reads_again_after(&github, &sandbox, 61, 2);
@@ -355,7 +355,7 @@ fn every_page_of_a_long_list_is_asked_again_with_its_own_etag() {
         poll_until(|| second_pages() > before),
         "the second page went out with no ETag"
     );
-    assert_eq!(shop(&sandbox)["pulls"][0]["state"], "passing");
+    assert_eq!(shop(&sandbox)["main"]["state"], "pending");
 }
 
 /// `factory status --json`'s room, checked to be the available memory less its parts:
@@ -378,12 +378,8 @@ fn room(sandbox: &Sandbox) -> Value {
 
 #[test]
 fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
-    // The CI slice may grow by 20 GB. The config still names a kvm floor, as one written
-    // before #226 does: it loads, and the floor counts for nothing.
+    // The CI slice may grow by 20 GB.
     let sandbox = watching(2);
-    let config = sandbox.path("config/factory/config.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, format!("{text}kvm_floor_mb = 9728\n")).unwrap();
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
@@ -585,9 +581,8 @@ fn each_jobs_queued_started_and_finished_times_are_stored() {
 fn a_run_that_queued_and_completed_between_two_reads_keeps_its_jobs_times() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    // A queued run on main's head keeps the watcher reading.
+    github.head_workflow_runs(MAIN_HEAD, &[(46190337023, "queued")]);
     awaits_next_read(&sandbox);
 
     // Never queued nor in progress at a read: only the latest runs updated since the last one
@@ -638,12 +633,55 @@ fn a_run_that_queued_and_completed_between_two_reads_keeps_its_jobs_times() {
 }
 
 #[test]
+fn the_daily_prune_forgets_old_completed_jobs_but_each_repos_latest_ten() {
+    let recent = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(10)).to_string();
+    // Eleven recent jobs: both old ones go. Two recent: the latest eight old ones stay.
+    for recents in [11, 2] {
+        let sandbox = watching(0);
+        let github = FakeGitHub::install(&sandbox);
+        let old = 13 - recents;
+        let jobs: Vec<Job> = (1..=13)
+            .map(|id| {
+                let at = if id <= old {
+                    "2026-01-01T10:00:00Z"
+                } else {
+                    &recent
+                };
+                Job {
+                    id,
+                    name: "gate",
+                    status: "completed",
+                    conclusion: Some("success"),
+                    created: at,
+                    started: Some(at),
+                    completed: Some(at),
+                    runner: None,
+                    labels: &[],
+                }
+            })
+            .collect();
+        github.latest_runs(&[(7, &recent)]);
+        github.jobs(7, &jobs);
+
+        let latest = shop_when(&sandbox, |shop| shop["finished"] != json!([]))["finished"].clone();
+        assert_eq!(latest.as_array().unwrap().len(), 10, "{latest}");
+        move_clock(&sandbox, 86_460);
+
+        let gone = if recents == 11 { 2 } else { 3 };
+        let line = format!("factory: prune: forgot {gone} completed CI jobs");
+        let log =
+            || std::fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+        assert!(poll_until(|| log().contains(&line)), "{line}: {}", log());
+        assert_eq!(status(&sandbox)["ci"]["repos"][0]["finished"], latest);
+    }
+}
+
+#[test]
 fn a_run_past_the_first_page_of_runs_updated_since_the_last_read_keeps_its_jobs_times() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    // A queued run on main's head keeps the watcher reading.
+    github.head_workflow_runs(MAIN_HEAD, &[(46190337023, "queued")]);
     awaits_next_read(&sandbox);
 
     // A busy minute: a full page of newer runs, and the one that ran lint on the next.
@@ -689,10 +727,7 @@ fn a_green_repo_is_a_count_not_a_row_and_runners_online_have_no_system_row() {
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
 
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     shop(&sandbox);
 
     let feed = crate::cockpit::feed(&sandbox);
@@ -764,13 +799,14 @@ fn stale_after(body: &str, why: &str) {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
-    github.pulls(&[(12, "factory/s1-t2")]);
     github.checks(&[(1, "test", "completed", Some("failure"))]);
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 10);
-    let good = shop(&sandbox);
+    let good = idle(&sandbox)["repos"][0].clone();
 
+    // Nothing needs watching: a wait wakes each read.
+    let wakes_a_read = || assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 10);
     github.fail_actions(body);
     move_clock(&sandbox, 61);
+    wakes_a_read();
     let mut seen = Value::Null;
     assert!(
         poll_until(|| {
@@ -787,7 +823,7 @@ fn stale_after(body: &str, why: &str) {
     );
     assert_eq!(seen["seen"], good["seen"]);
     assert_eq!(seen["runners"], good["runners"], "never no runners");
-    assert_eq!(seen["pulls"], good["pulls"]);
+    assert_eq!(seen["main"], good["main"]);
 
     let (_, card) = bar_ci(&sandbox);
     assert_eq!(card["error"], "github unreachable", "{card}");
@@ -807,6 +843,7 @@ fn stale_after(body: &str, why: &str) {
 
     github.heal_actions();
     move_clock(&sandbox, 122);
+    wakes_a_read();
     assert!(
         poll_until(|| status(&sandbox)["ci"]["repos"][0]["error"].is_null()),
         "the good read never cleared it"
@@ -866,8 +903,6 @@ fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
     let github = FakeGitHub::install(&sandbox);
     github.no_main();
     github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
     github.workflow_runs("in_progress", &[7]);
     github.jobs(
         7,
@@ -884,14 +919,11 @@ fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
         }],
     );
 
-    // An open factory pull request: the watcher reads main along with it, and finds none.
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
-    let shop = shop_when(&sandbox, |shop| shop["pulls"][0]["state"] == "passing");
+    let shop = shop(&sandbox);
 
     assert_eq!(shop["error"], Value::Null, "no main is no error: {shop}");
     assert_eq!(shop["main"], Value::Null, "no main state: {shop}");
     assert_eq!(shop["runners"].as_array().map(Vec::len), Some(2), "{shop}");
-    assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
     assert_eq!(shop["jobs"][0]["id"], 70, "{shop}");
     let (_, card) = bar_ci(&sandbox);
     assert_eq!(shop_row(&card), Value::Null, "no main is no row: {card}");
@@ -902,27 +934,23 @@ fn a_repo_without_main_shows_no_main_and_keeps_the_rest_of_its_read() {
 fn a_main_deleted_since_the_last_read_shows_no_main_rather_than_the_old_head() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
     github.checks(&[(1, "test", "completed", Some("success"))]);
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
-    shop_when(&sandbox, |shop| shop["main"]["sha"] == MAIN_HEAD);
+    assert_eq!(idle(&sandbox)["repos"][0]["main"]["sha"], MAIN_HEAD);
 
     github.no_main();
     move_clock(&sandbox, 61);
+    // A wait on a pull request wakes the read.
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     let shop = shop_when(&sandbox, |shop| shop["main"].is_null());
     assert_eq!(shop["error"], Value::Null, "{shop}");
-    assert_eq!(shop["pulls"][0]["number"], 12, "{shop}");
 }
 
 #[test]
 fn a_repo_gone_by_the_time_main_is_read_is_an_error_not_a_repo_without_main() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
     github.repo_gone_at_main();
 
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     let mut seen = Value::Null;
     assert!(
         poll_until(|| {
@@ -1167,7 +1195,7 @@ fn the_watcher_reads_mains_latest_head_and_a_red_main_is_loud_on_status_and_the_
     let line = sandbox.factory(&["status"]);
     assert!(
         line.stdout
-            .contains("ci: main red shop@42fdcd8 · no open PRs"),
+            .contains("ci: main red shop@42fdcd8 · 0/2 busy, 2 missing"),
         "{line:?}"
     );
     let (chip, card) = bar_ci(&sandbox);
@@ -1225,58 +1253,23 @@ fn a_green_main_with_a_workflow_run_still_queued_shows_pending() {
 }
 
 #[test]
-fn a_green_pull_request_head_with_a_workflow_run_still_queued_shows_pending() {
+fn the_workflow_runs_on_mains_head_are_asked_again_with_their_etag() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    // The checks passed, and a run waits behind its concurrency group with none yet (#99).
-    github.checks(&[(1, "test", "completed", Some("success"))]);
-    github.head_workflow_runs(HEAD, &[(46190337024, "queued")]);
-
-    let wait = sandbox.factory(&["wait", "ci", "12", "--timeout", "1s"]);
-    assert_eq!(wait.code, 124, "{wait:?}");
-    let shop = shop(&sandbox);
-
-    assert_eq!(shop["pulls"][0]["state"], "pending", "{shop}");
-}
-
-#[test]
-fn a_pull_request_workflow_finishing_and_failing_between_the_reads_is_not_shown_green() {
-    let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
-    github.head_workflow_runs(HEAD, &[(7, "completed")]);
-    github.checks_after_next_workflow_read(&[
-        (1, "test", "completed", Some("success")),
-        (2, "e2e", "completed", Some("failure")),
-    ]);
-
-    // No wait, whose own read of the head would serve the later checks first: the read at
-    // start reads the head's workflow runs, then its checks, which the finished run has made.
-    let shown = shop_when(&sandbox, |shop| shop["pulls"][0]["number"] == 12);
-    assert_eq!(shown["pulls"][0]["state"], "failing", "{shown}");
-}
-
-#[test]
-fn each_open_factory_pull_requests_workflow_runs_are_asked_again_with_their_etag() {
-    let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
+    // A queued run on main's head keeps the watcher reading.
+    github.head_workflow_runs(MAIN_HEAD, &[(46190337023, "queued")]);
     let head_reads = |conditional: bool| {
         sandbox
             .calls("gh")
             .iter()
             .filter(|call| {
                 call.iter()
-                    .any(|arg| arg.contains(&format!("actions/runs?head_sha={HEAD}&")))
+                    .any(|arg| arg.contains(&format!("actions/runs?head_sha={MAIN_HEAD}&")))
             })
             .filter(|call| call.iter().any(|arg| arg.starts_with("If-None-Match: ")) == conditional)
             .count()
     };
 
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     awaits_next_read(&sandbox);
     let (plain, conditional) = (head_reads(false), head_reads(true));
     reads_again_after(&github, &sandbox, 61, 2);
@@ -1291,16 +1284,12 @@ fn each_open_factory_pull_requests_workflow_runs_are_asked_again_with_their_etag
 fn a_main_workflow_finishing_and_failing_between_the_reads_is_not_shown_green() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    // An open factory pull request: the watcher reads main along with it.
-    github.pulls(&[(12, "factory/s1-t2")]);
-    github.checks(&[(1, "test", "completed", Some("success"))]);
     github.head_workflow_runs(MAIN_HEAD, &[(7, "completed")]);
     github.main_checks_after_next_workflow_read(&[
         (800, "ci", "completed", Some("success")),
         (801, "e2e", "completed", Some("failure")),
     ]);
 
-    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     let shop = shop_when(&sandbox, |shop| !shop["main"].is_null());
 
     assert_eq!(shop["main"]["state"], "failing", "{shop}");
@@ -1310,7 +1299,7 @@ fn a_main_workflow_finishing_and_failing_between_the_reads_is_not_shown_green() 
 fn the_watcher_keeps_reading_while_mains_head_has_an_unfinished_workflow_run() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
-    // No open pull request and no job: only the queued run says there is more to come.
+    // No job: only the queued run says there is more to come.
     github.head_workflow_runs(MAIN_HEAD, &[(46190337023, "queued")]);
     assert_eq!(main_read_at_start(&sandbox, 124)["state"], "pending");
     awaits_next_read(&sandbox);
@@ -1328,40 +1317,6 @@ fn the_watcher_keeps_reading_while_mains_head_has_an_unfinished_workflow_run() {
         assert!(status(&sandbox)["ci"]["next"].is_null());
     }
     assert_eq!(github.watcher_reads(&sandbox), reads);
-}
-
-/// The fixture is the database an earlier build made, at schema 6: only its table of main heads,
-/// without the column for a head's unfinished workflow runs, holding CPT-Dawn/shop's failing head
-/// abc1234def.
-#[test]
-fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
-    let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/cli/fixtures/ci-main-before-unfinished.db");
-    seed::copy(&sandbox.path("state/factory/factory.db"), &fixture);
-
-    // A read at start that fails keeps main as the database kept it.
-    github.fail_actions(FORBIDDEN);
-    let mut kept = Value::Null;
-    assert!(
-        poll_until(|| {
-            kept = status(&sandbox)["ci"]["repos"][0].clone();
-            !kept["error"].is_null()
-        }),
-        "the read at start never failed: {kept}"
-    );
-    assert_eq!(
-        (&kept["main"]["sha"], &kept["main"]["state"]),
-        (&json!("abc1234def"), &json!("failing")),
-        "{kept}"
-    );
-
-    github.heal_actions();
-    move_clock(&sandbox, 60);
-    assert_eq!(sandbox.factory(&["wait", "ci", "main"]).code, 0);
-    let shop = shop_when(&sandbox, |shop| shop["main"]["sha"] == MAIN_HEAD);
-    assert_eq!(shop["error"], Value::Null, "{shop}");
 }
 
 #[test]

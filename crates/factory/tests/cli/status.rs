@@ -10,7 +10,7 @@ use crate::router::{
     CLEAN_REPORT, claude_writes, codex_out_of_quota, configure, reset_in_two_hours,
 };
 use crate::support::world::poll_until;
-use crate::support::{Run, Sandbox, finish, kill_group, run, seed, spawn, stop_daemon};
+use crate::support::{Run, Sandbox, finish, kill_group, run, spawn};
 
 /// `factory status`, which must succeed.
 fn status(sandbox: &Sandbox) -> Run {
@@ -268,59 +268,6 @@ fn a_registered_wait_shows_who_waits_on_what_until_it_ends() {
 }
 
 #[test]
-fn a_store_the_lead_layer_left_opens_without_its_tables_or_its_waits() {
-    let sandbox = Sandbox::new();
-    let path = sandbox.path("state/factory/factory.db");
-    // The store a schema-7 build made while leads ran: their tables, and a wait on a lead kept
-    // with the lead's pane.
-    seed::write(
-        &path,
-        "CREATE TABLE lead (
-                 name TEXT PRIMARY KEY,
-                 repo TEXT NOT NULL,
-                 report TEXT NOT NULL,
-                 ended INTEGER NOT NULL DEFAULT 0
-             );
-             CREATE TABLE monitor (id INTEGER PRIMARY KEY CHECK (id = 1), running INTEGER NOT NULL);
-             CREATE TABLE wait (
-                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                 kind TEXT NOT NULL,
-                 target TEXT NOT NULL,
-                 waiter TEXT,
-                 deadline_ms INTEGER NOT NULL,
-                 limit_secs INTEGER NOT NULL,
-                 since_ms INTEGER,
-                 lead_pane TEXT,
-                 lead_report TEXT
-             );
-             INSERT INTO lead (name, repo, report) VALUES ('lead-cart', 'shop', 'cart.md');
-             INSERT INTO monitor (id, running) VALUES (1, 1);
-             INSERT INTO wait (kind, target, deadline_ms, limit_secs, lead_pane)
-                 VALUES ('lead', 'lead-cart', 4102444800000, 540, 'w1:p1');
-             PRAGMA user_version = 7;",
-    );
-
-    let shown = record(&sandbox);
-
-    assert_eq!(shown["waits"], json!([]), "{shown}");
-    let db = rusqlite::Connection::open(&path).unwrap();
-    let names = |sql: &str| -> Vec<String> {
-        let mut rows = db.prepare(sql).unwrap();
-        rows.query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    };
-    let tables = names("SELECT name FROM sqlite_master WHERE type = 'table'");
-    for gone in ["lead", "monitor"] {
-        assert!(!tables.contains(&gone.to_owned()), "{gone}: {tables:?}");
-    }
-    assert_eq!(names("SELECT kind FROM wait"), Vec::<String>::new());
-    let columns = names("SELECT name FROM pragma_table_info('wait')");
-    assert!(!columns.contains(&"lead_pane".to_owned()), "{columns:?}");
-}
-
-#[test]
 fn leases_slots_and_the_queue_come_from_the_lab() {
     let (sandbox, world) = lab();
     let (a, b, c) = (Agent::start(), Agent::start(), Agent::start());
@@ -482,45 +429,6 @@ fn a_queued_reserve_sets_aside_no_stack_until_it_is_granted() {
         );
     }
     assert_eq!(finish(queued).code, 0);
-}
-
-#[test]
-fn an_acquire_queued_on_a_reservation_before_the_upgrade_takes_no_second_stack_once_resumed() {
-    let (sandbox, world) = lab();
-    write_machine_config(&sandbox, r#""stackRamMB": 1024"#);
-    let (lead, child) = (Agent::start(), Agent::start());
-    let [wl, wc] = ["demo-lead", "demo-child"].map(|n| world.worktree(n));
-    let reserved = run(for_owner(&sandbox, &wl, lead.pid(), &["reserve"]));
-    assert_eq!(reserved.code, 0, "{reserved:?}");
-    // No phone is plugged in: an implementer asks for one with the lead's reservation, and waits.
-    let mut ask = for_owner(
-        &sandbox,
-        &wc,
-        child.pid(),
-        &["acquire", "--phone", "--quiet", "--wait", "120"],
-    );
-    ask.env("DEVLAB_RESERVATION", "1");
-    let queued = spawn(ask);
-    assert!(poll_until(|| waiting(&sandbox, &wl) == ["demo-child"]));
-
-    // The caller sleeps through an upgrade: the store the new daemon opens has the request as a
-    // build before #166 kept it, naming no reservation (the column it adds starts empty).
-    kill_group(queued.id(), Signal::STOP);
-    stop_daemon(&sandbox);
-    seed::write(
-        &sandbox.path("state/factory/lab.db"),
-        "UPDATE waiters SET reservation = NULL",
-    );
-    kill_group(queued.id(), Signal::CONT);
-
-    // Resumed, the request still waits to turn the reservation into its lease: one stack, the
-    // reservation's.
-    let room = room_when(&sandbox, |room| {
-        room["stacks"] == 1 && waiting(&sandbox, &wl) == ["demo-child"]
-    });
-    assert_eq!(room["stacks_mb"], 1024, "{room}");
-    kill_group(queued.id(), Signal::TERM);
-    let _ = finish(queued);
 }
 
 #[test]

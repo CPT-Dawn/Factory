@@ -192,11 +192,15 @@ fn the_wiki_the_ledger_and_the_stores_are_never_touched() {
         "# App\n",
     );
     let stores = ["metrics.db", "factory.db", "lab.db"].map(|db| sandbox.path(state(db)));
-    for db in &stores {
-        // Stands in for the stores an earlier factory left, with a row of its own in each.
+    for (db, version) in stores.iter().zip([0, 8, 3]) {
+        // Stands in for the stores an earlier factory left at the schema this one reads, with a row
+        // of its own in each.
         seed::write(
             db,
-            "CREATE TABLE kept (row TEXT); INSERT INTO kept VALUES ('old');",
+            &format!(
+                "CREATE TABLE kept (row TEXT); INSERT INTO kept VALUES ('old');
+                 PRAGMA user_version = {version};"
+            ),
         );
     }
     // Stands in for the ledger an earlier factory wrote, a year ago.

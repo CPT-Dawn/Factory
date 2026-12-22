@@ -1,4 +1,4 @@
-use factory_core::git_env::locates_repo;
+use factory_core::git_env::REPO_LOCATION;
 
 /// A hook's repository location goes; its command-line config (`git -c`, as GIT_CONFIG_COUNT
 /// and its keys) stays, since a checkout may need its `safe.directory`; so do the variables
@@ -20,6 +20,6 @@ fn a_hooks_repo_location_goes_and_its_config_stays() {
         ("GIT_REPLACE_REF_BASE", false),
         ("PATH", false),
     ] {
-        assert_eq!(locates_repo(name), goes, "{name}");
+        assert_eq!(REPO_LOCATION.contains(&name), goes, "{name}");
     }
 }

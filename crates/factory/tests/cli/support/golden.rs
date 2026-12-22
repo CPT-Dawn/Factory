@@ -1,5 +1,5 @@
-//! Golden transcripts of devlab: scenarios recorded from today's TypeScript devlab, replayed
-//! against any devlab binary, byte for byte.
+//! Golden transcripts of devlab: scenarios recorded from the TypeScript devlab, replayed against
+//! the built `factory`, byte for byte.
 //!
 //! A transcript (`tests/golden/devlab/*.golden`) is a scenario and what each of its devlab
 //! calls showed. One step per line:
@@ -31,35 +31,6 @@ use rustix::process::{Pid, Signal, kill_process};
 pub use super::world::fixtures;
 use super::world::{World, poll_until};
 use super::{DEADLINE, Sandbox, kill_group};
-
-/// The devlab transcript `file` replays against: the path in `GOLDEN_DEVLAB`, else the built
-/// `factory`, which answers to the name `devlab`, for the groups it serves (`slots-*`, `cli-*`);
-/// none skips it. Today's devlab is `GOLDEN_DEVLAB=$HOME/.local/bin/devlab`; see
-/// `tests/golden/devlab/README.md`. The binary is linked as `devlab` in the sandbox, so a
-/// multicall binary sees that name.
-pub fn devlab_under_test(file: &str) -> Option<PathBuf> {
-    match std::env::var_os("GOLDEN_DEVLAB") {
-        Some(path) => Some(resolve_devlab(Path::new(&path))),
-        None => SERVED
-            .iter()
-            .any(|group| file.starts_with(group))
-            .then(|| PathBuf::from(env!("CARGO_BIN_EXE_factory"))),
-    }
-}
-
-/// The transcript groups the built `factory` replays.
-const SERVED: [&str; 3] = ["slots-", "devices-", "cli-"];
-
-/// `path` as given, or read from the workspace root when relative: `cargo test` runs in the
-/// crate's directory, but `GOLDEN_DEVLAB=target/debug/factory` is written from the root.
-pub fn resolve_devlab(path: &Path) -> PathBuf {
-    if path.is_absolute() {
-        return path.to_owned();
-    }
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(path)
-}
 
 /// `GOLDEN_RECORD=1` rewrites each transcript with what the devlab under test showed.
 pub fn recording() -> bool {
@@ -286,10 +257,6 @@ impl Stage {
         let world = World::install(&sandbox);
         let bin = sandbox.path("bin");
         std::os::unix::fs::symlink(devlab, bin.join("devlab")).expect("link the devlab under test");
-        // Today's devlab is a bun script; its launcher finds bun on PATH.
-        if let Some(bun) = on_path("bun") {
-            std::os::unix::fs::symlink(bun, bin.join("bun")).expect("link bun");
-        }
         for dir in ["owners", "background"] {
             fs::create_dir(sandbox.path(dir)).expect("create a stage dir");
         }
@@ -565,12 +532,6 @@ fn hide_memory(text: &str, before: &str, after: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-fn on_path(program: &str) -> Option<PathBuf> {
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|path| path.is_file())
 }
 
 /// Starts an owner in its own process group: a shell script named `claude`, so that the kernel

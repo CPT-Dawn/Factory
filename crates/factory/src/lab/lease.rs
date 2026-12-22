@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use factory_adapters::adb::{Adb, AdbCli};
-use factory_adapters::gpu::{HostGpu, SysfsHostGpu};
+use factory_adapters::adb::AdbCli;
+use factory_adapters::gpu::SysfsHostGpu;
 use factory_core::exit::Exit;
 use factory_core::lab::args::{Opts, wait_span};
 use factory_core::lab::base_name;

@@ -1,28 +1,25 @@
 //! The daemon's CI watcher (spec #67, stories 25 to 29 and 42): it reads each `[ci]` repo's
-//! self-hosted runners, its queued and running workflow jobs, the checks of its open
-//! `factory/*` pull requests, and the checks and workflow runs of its main's latest head, for
-//! the status screen and the cockpit. Main is read with the rest of the repo, so it adds no read
-//! while nothing needs watching.
+//! self-hosted runners, its queued and running workflow jobs, and the checks and workflow
+//! runs of its main's latest head, for the status screen and the cockpit. Main is read with the
+//! rest of the repo, so it adds no read while nothing needs watching.
 //!
 //! It reads every repo once as the daemon starts, main included, so the runner fleet and a red
 //! main show even when nothing needs watching (#79), and once each repo it finds later: it looks for the repos to watch
 //! again every minute and whenever a wait wakes it, so one cloned into `~/Kode` shows up without a
 //! restart. After that it reads only while something needs watching: a
 //! `factory wait ci` on one of the repos'
-//! pull requests wakes it, and it reads a repo every minute while the last answer shows an open
-//! factory pull request, a job not yet completed or an unfinished workflow run on main's head.
+//! pull requests wakes it, and it reads a repo every minute while the last answer shows a job
+//! not yet completed or an unfinished workflow run on main's head.
 //! The repos to watch are looked for again every minute, with git only, so an idle factory
 //! costs GitHub nothing past that first read. A read that fails keeps the last good answer, marked with why, and every answer is kept in the database, so a restarted daemon resumes the watch.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use factory_adapters::gh::{Actions, GhActions, GhError, HOST};
+use factory_adapters::gh::{GhActions, GhError, HOST};
 use factory_adapters::git::Repos;
 use factory_core::ci::{Watched, WorkflowRun};
-use factory_core::fleet::{
-    Ci, Job, MAIN, Main, OWNER, Pull, PullState, RepoCi, github_repo, is_factory_branch,
-};
+use factory_core::fleet::{Ci, Job, MAIN, Main, OWNER, PullState, RepoCi, github_repo};
 use tokio::sync::broadcast::{
     self,
     error::{RecvError, TryRecvError},
@@ -52,18 +49,18 @@ const LOOKBACK_MS: i64 = 3_600_000;
 const RETRY: &str =
     "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
 
-pub struct Fleet<A: Actions = GhActions> {
-    actions: Arc<A>,
+pub struct Fleet {
+    actions: GhActions,
     store: Mutex<Store>,
     ci: Mutex<Ci>,
 }
 
-impl<A: Actions> Fleet<A> {
+impl Fleet {
     /// The watcher of `watch`'s repos, from the answers the database kept; when the config
     /// can't be read (`watch` is that failure), one that watches nothing and says why.
-    pub fn open(watch: Result<CiWatch, Failure>, store: Store, actions: A) -> Fleet<A> {
+    pub fn open(watch: Result<CiWatch, Failure>, store: Store) -> Fleet {
         let fleet = Fleet {
-            actions: Arc::new(actions),
+            actions: GhActions::default(),
             store: Mutex::new(store),
             ci: Mutex::new(Ci::default()),
         };
@@ -262,7 +259,7 @@ impl<A: Actions> Fleet<A> {
             let woke = woken
                 .iter()
                 .any(|repo| repo.eq_ignore_ascii_case(&before.repo));
-            let read = read(&*self.actions, &before, start || woke || watched);
+            let read = read(&self.actions, &before, start || woke || watched);
             let after = match read {
                 Ok((mut after, jobs)) => {
                     after.seen = Some(clock::now().unix_millis());
@@ -309,8 +306,8 @@ impl<A: Actions> Fleet<A> {
 /// The state of commit `head`'s checks, the workflow runs on it, and whether any check or
 /// workflow ran on it at all. The workflow runs are read first: a run seen completed has made
 /// all its check runs, so the checks read after it hold them.
-fn head_state<A: Actions>(
-    actions: &A,
+fn head_state(
+    actions: &GhActions,
     repo: &str,
     head: &str,
 ) -> Result<(PullState, Vec<WorkflowRun>, bool), GhError> {
@@ -323,13 +320,13 @@ fn head_state<A: Actions>(
 
 /// One read of `before`'s repo: its runners, the jobs of its active runs, of the latest runs
 /// updated since the last good answer (one that queued and completed between two reads, or a
-/// re-run, among them) and of the runs whose jobs `before` still waited on, its open factory
-/// pull requests' heads' workflow runs and checks, and its main's latest head's checks and
-/// workflow runs when the repo is `watched` or the read finds it needs watching (else main
+/// re-run, among them) and of the runs whose jobs `before` still waited on, and its main's
+/// latest head's checks and workflow runs when the repo is `watched` or the read finds it needs
+/// watching (else main
 /// stays as `before` saw it, so an idle factory asks nothing of main past its first read).
 /// Also every job read, completed ones too, for the times the database keeps.
-fn read<A: Actions>(
-    actions: &A,
+fn read(
+    actions: &GhActions,
     before: &RepoCi,
     watched: bool,
 ) -> Result<(RepoCi, Vec<Job>), GhError> {
@@ -348,27 +345,13 @@ fn read<A: Actions>(
     for run in runs {
         read.extend(actions.jobs(repo, run)?);
     }
-    let mut pulls = Vec::new();
-    for open in actions.open_pulls(repo)? {
-        if !is_factory_branch(&open.branch) {
-            continue;
-        }
-        let (state, _, _) = head_state(actions, repo, &open.head)?;
-        pulls.push(Pull {
-            number: open.number,
-            branch: open.branch,
-            url: open.url,
-            state,
-        });
-    }
-    pulls.sort_by_key(|pull| pull.number);
     let mut jobs: Vec<Job> = read
         .iter()
         .filter(|job| !job.completed())
         .cloned()
         .collect();
     jobs.sort_by_key(|job| job.id);
-    let main = if watched || !pulls.is_empty() || !jobs.is_empty() {
+    let main = if watched || !jobs.is_empty() {
         // A repo without main, or with no CI run on its head, shows no main, and keeps the rest
         // of its read.
         match actions.branch_head(repo, MAIN)? {
@@ -393,7 +376,6 @@ fn read<A: Actions>(
             error: None,
             runners,
             jobs,
-            pulls,
             finished: Vec::new(),
             main,
         },

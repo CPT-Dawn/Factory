@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use factory_adapters::systemd::{Systemctl, SystemdError, UserManager};
+use factory_adapters::systemd::{Systemctl, SystemdError};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 
@@ -33,9 +33,6 @@ const SLICES: [(&str, &str); 1] = [(
     "[Unit]\nDescription=factory's work, below the desktop's CPU weight\n\n\
      [Slice]\nCPUWeight=20\nMemoryAccounting=yes\n",
 )];
-/// Slices an earlier factory wrote that nothing runs in any more: install and uninstall remove
-/// them. The leads' slice went with the lead layer (ADR 0008).
-const RETIRED_SLICES: [&str; 1] = ["factory-leads.slice"];
 /// How long a daemon the CLI started may take to answer what it holds and stop.
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -87,7 +84,6 @@ pub fn uninstall() -> Result<Done, Failure> {
     let present: Vec<PathBuf> = UNITS
         .iter()
         .chain(SLICES.iter().map(|(slice, _)| slice))
-        .chain(RETIRED_SLICES.iter())
         .map(|unit| paths.units.join(unit))
         .filter(|unit| fs::symlink_metadata(unit).is_ok())
         .collect();
@@ -255,20 +251,6 @@ fn write_slices(unit_dir: &Path) -> Result<(), Failure> {
                     unit_dir.display()
                 ))
             })?;
-    }
-    for slice in RETIRED_SLICES {
-        let path = unit_dir.join(slice);
-        match fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(Failure::precondition(format!(
-                    "cannot remove {}: {e}; check that {} is writable",
-                    path.display(),
-                    unit_dir.display()
-                )));
-            }
-        }
     }
     Ok(())
 }

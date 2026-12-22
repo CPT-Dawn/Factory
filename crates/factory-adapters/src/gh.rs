@@ -13,6 +13,7 @@ use factory_core::fleet::{Job, Runner, RunnerState};
 use factory_core::timestamp::Timestamp;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
+use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc as mpsc_async;
 
@@ -52,10 +53,19 @@ impl Answer {
     /// The body of a 2xx as JSON with its ETag, or [`Fetched::NotModified`] on a 304; gh's
     /// error on any other status.
     fn fetched(self, path: &str) -> Result<Fetched<Value>, GhError> {
+        self.parsed(path, |body| serde_json::from_str(body))
+    }
+
+    /// [`Answer::fetched`] with the body read by `parse`.
+    fn parsed<T>(
+        self,
+        path: &str,
+        parse: impl FnOnce(&str) -> serde_json::Result<T>,
+    ) -> Result<Fetched<T>, GhError> {
         match self.status {
             304 => Ok(Fetched::NotModified),
             200..=299 => {
-                let value = serde_json::from_str(&self.body).map_err(|e| {
+                let value = parse(&self.body).map_err(|e| {
                     GhError(format!("GitHub answered {path} with unreadable JSON: {e}"))
                 })?;
                 Ok(Fetched::Fresh {
@@ -76,27 +86,21 @@ impl Answer {
     }
 }
 
-/// The issue tracker of the repository in the working directory.
-pub trait Issues {
-    /// The issue `issue` names (a number, or an issue URL) as Markdown: `# #<number> <title>`,
-    /// a blank line, then its body.
-    fn issue(&self, issue: &str) -> Result<String, GhError>;
-    /// The URL of the issue `issue` names: one issue under any spelling.
-    fn url(&self, issue: &str) -> Result<String, GhError>;
-}
-
-/// The issues `gh` on PATH sees from the working directory.
+/// The issues, pull requests and checks `gh` on PATH sees: an issue from the working directory.
 pub struct Gh;
 
-impl Issues for Gh {
-    fn issue(&self, issue: &str) -> Result<String, GhError> {
+impl Gh {
+    /// The issue `issue` names (a number, or an issue URL) as Markdown: `# #<number> <title>`,
+    /// a blank line, then its body.
+    pub fn issue(&self, issue: &str) -> Result<String, GhError> {
         view(
             issue,
             &["--json", "number,title,body", "--template", TEMPLATE],
         )
     }
 
-    fn url(&self, issue: &str) -> Result<String, GhError> {
+    /// The URL of the issue `issue` names: one issue under any spelling.
+    pub fn issue_url(&self, issue: &str) -> Result<String, GhError> {
         view(issue, &["--json", "url", "--jq", ".url"]).map(|url| url.trim().to_owned())
     }
 }
@@ -121,33 +125,6 @@ fn view(issue: &str, fields: &[&str]) -> Result<String, GhError> {
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-}
-
-/// Issues held in memory, for tests of code that fetches them.
-#[derive(Clone, Debug, Default)]
-pub struct FakeIssues {
-    /// Each known issue, as the caller names it, and its Markdown.
-    pub issues: Vec<(String, String)>,
-    /// Each known issue, as the caller names it, and its URL.
-    pub urls: Vec<(String, String)>,
-}
-
-impl Issues for FakeIssues {
-    fn issue(&self, issue: &str) -> Result<String, GhError> {
-        self.issues
-            .iter()
-            .find(|(known, _)| known == issue)
-            .map(|(_, text)| text.clone())
-            .ok_or_else(|| GhError(format!("no issue {issue}")))
-    }
-
-    fn url(&self, issue: &str) -> Result<String, GhError> {
-        self.urls
-            .iter()
-            .find(|(known, _)| known == issue)
-            .map(|(_, url)| url.clone())
-            .ok_or_else(|| GhError(format!("no issue {issue}")))
-    }
 }
 
 /// What a conditional GET found: the resource as it is now, or no change since the ETag sent.
@@ -186,11 +163,6 @@ pub struct Listener {
 }
 
 impl Listener {
-    /// A listener fed by `heard` instead of a process, for fakes.
-    pub fn from_channel(heard: mpsc_async::UnboundedReceiver<Heard>) -> Listener {
-        Listener { heard, group: None }
-    }
-
     /// What the listener says next; none once it has said [`Heard::Ended`].
     pub async fn next(&mut self) -> Option<Heard> {
         self.heard.recv().await
@@ -208,46 +180,6 @@ impl Drop for Listener {
             let _ = kill_process_group(group, Signal::KILL);
         }
     }
-}
-
-/// The pull requests and checks of GitHub, as a wait on CI reads them.
-pub trait PullRequests: Send + Sync + 'static {
-    /// The URL of the pull request `pr` names (a number, a URL or a branch), seen from `cwd`.
-    fn url(&self, pr: &str, cwd: &Path) -> Result<String, GhError>;
-    /// The URL of the repo of the checkout at `cwd`.
-    fn repo_url(&self, cwd: &Path) -> Result<String, GhError>;
-    /// The head commit of the pull request, or the branch's latest, unless it has not changed
-    /// since `etag`.
-    fn head(&self, on: &Watched, etag: Option<&str>) -> Result<Fetched<String>, GhError>;
-    /// The check runs on `head`, every page of them, unless they have not changed since `etag`.
-    /// Only a single page carries an ETag: one of page 1 says nothing of page 2.
-    fn check_runs(
-        &self,
-        on: &Watched,
-        head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<CheckRun>>, GhError>;
-    /// The commit statuses on `head`, the latest of each context, as runs: unless they have not
-    /// changed since `etag`.
-    fn statuses(
-        &self,
-        on: &Watched,
-        head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<CheckRun>>, GhError>;
-    /// The GitHub Actions workflow runs on `head`, every page of them, unless they have not
-    /// changed since `etag`: a run queued behind its concurrency group has no check runs yet.
-    fn workflow_runs(
-        &self,
-        on: &Watched,
-        head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<WorkflowRun>>, GhError>;
-    /// The log of a GitHub Actions job.
-    fn job_log(&self, on: &Watched, job: u64) -> Result<String, GhError>;
-    /// Starts listening for the pull request's check suites and head; call it inside the
-    /// daemon's runtime.
-    fn listen(&self, pr: &PullRequest) -> Result<Listener, GhError>;
 }
 
 impl Gh {
@@ -322,10 +254,9 @@ impl Gh {
         }
         Ok(Fetched::Fresh { etag, value: all })
     }
-}
 
-impl PullRequests for Gh {
-    fn url(&self, pr: &str, cwd: &Path) -> Result<String, GhError> {
+    /// The URL of the pull request `pr` names (a number, a URL or a branch), seen from `cwd`.
+    pub fn url(&self, pr: &str, cwd: &Path) -> Result<String, GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(["pr", "view", pr, "--json", "url", "--jq", ".url"])
             .current_dir(cwd)
@@ -339,7 +270,8 @@ impl PullRequests for Gh {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
-    fn repo_url(&self, cwd: &Path) -> Result<String, GhError> {
+    /// The URL of the repo of the checkout at `cwd`.
+    pub fn repo_url(&self, cwd: &Path) -> Result<String, GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(["repo", "view", "--json", "url", "--jq", ".url"])
             .current_dir(cwd)
@@ -353,7 +285,9 @@ impl PullRequests for Gh {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     }
 
-    fn head(&self, on: &Watched, etag: Option<&str>) -> Result<Fetched<String>, GhError> {
+    /// The head commit of the pull request, or the branch's latest, unless it has not changed
+    /// since `etag`.
+    pub fn head(&self, on: &Watched, etag: Option<&str>) -> Result<Fetched<String>, GhError> {
         let (path, sha) = match on {
             Watched::Pull(pr) => (
                 format!("repos/{}/{}/pulls/{}", pr.owner, pr.repo, pr.number),
@@ -382,7 +316,9 @@ impl PullRequests for Gh {
         }
     }
 
-    fn check_runs(
+    /// The check runs on `head`, every page of them, unless they have not changed since `etag`.
+    /// Only a single page carries an ETag: one of page 1 says nothing of page 2.
+    pub fn check_runs(
         &self,
         on: &Watched,
         head: &str,
@@ -402,7 +338,9 @@ impl PullRequests for Gh {
         })
     }
 
-    fn statuses(
+    /// The commit statuses on `head`, the latest of each context, as runs: unless they have not
+    /// changed since `etag`.
+    pub fn statuses(
         &self,
         on: &Watched,
         head: &str,
@@ -422,7 +360,9 @@ impl PullRequests for Gh {
         })
     }
 
-    fn workflow_runs(
+    /// The GitHub Actions workflow runs on `head`, every page of them, unless they have not
+    /// changed since `etag`: a run queued behind its concurrency group has no check runs yet.
+    pub fn workflow_runs(
         &self,
         on: &Watched,
         head: &str,
@@ -442,7 +382,8 @@ impl PullRequests for Gh {
         })
     }
 
-    fn job_log(&self, on: &Watched, job: u64) -> Result<String, GhError> {
+    /// The log of a GitHub Actions job.
+    pub fn job_log(&self, on: &Watched, job: u64) -> Result<String, GhError> {
         let mut cmd = Command::new("gh");
         // A job's log is full of colour codes, which gh only passes through with the flag; the
         // tail strips them.
@@ -462,7 +403,9 @@ impl PullRequests for Gh {
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
-    fn listen(&self, pr: &PullRequest) -> Result<Listener, GhError> {
+    /// Starts listening for the pull request's check suites and head; call it inside the
+    /// daemon's runtime.
+    pub fn listen(&self, pr: &PullRequest) -> Result<Listener, GhError> {
         let mut cmd = tokio::process::Command::new("gh");
         cmd.args(["event", "listen", "--resource", &pr.url()])
             .args(["--event", LISTEN_EVENTS, "--follow"])
@@ -615,44 +558,6 @@ pub(crate) fn failed(stderr: &[u8]) -> GhError {
 /// The host the CI watcher reads its repos on.
 pub const HOST: &str = "github.com";
 
-/// An open pull request: its number, branch, head commit and where a person reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenPull {
-    pub number: u64,
-    pub branch: String,
-    pub head: String,
-    pub url: String,
-}
-
-/// What the CI watcher reads of a repo (`owner/name` on [`HOST`]): its self-hosted runners,
-/// its workflow runs and their jobs, its open pull requests' checks and its main's.
-pub trait Actions: Send + Sync + 'static {
-    fn runners(&self, repo: &str) -> Result<Vec<Runner>, GhError>;
-    /// The ids of the workflow runs queued or in progress.
-    fn active_runs(&self, repo: &str) -> Result<Vec<u64>, GhError>;
-    /// The ids of the latest workflow runs updated at or after `since` (milliseconds since the
-    /// epoch), whatever their status: a run that queued and completed between two reads, or
-    /// the re-run of an earlier one. GitHub lists runs newest created first, so the pages are
-    /// read until one is not full or holds a run created before `since`, at most
-    /// [`RUN_PAGES`] of them: a re-run that queued and completed between two reads, of a run
-    /// created before the first of them and listed past the page where that stops, is missed.
-    fn runs_since(&self, repo: &str, since: i64) -> Result<Vec<u64>, GhError>;
-    /// The jobs of every attempt of the workflow run `run`: a re-run's earlier jobs keep
-    /// their times.
-    fn jobs(&self, repo: &str, run: u64) -> Result<Vec<Job>, GhError>;
-    fn open_pulls(&self, repo: &str) -> Result<Vec<OpenPull>, GhError>;
-    /// The latest head commit of `branch`; none when the repo has no such branch.
-    fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError>;
-    /// The check runs and commit statuses on the commit `head`: a pull request's head, or a
-    /// branch's.
-    fn checks(&self, repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError>;
-    /// The GitHub Actions workflow runs on the commit `head`: a run queued behind its
-    /// concurrency group has no check runs yet.
-    fn head_runs(&self, repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError>;
-    /// Called after each round of reads: forgets what that round didn't read again.
-    fn sweep(&self) {}
-}
-
 /// One of the owner's repos as GitHub lists them, for the Docket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedRepo {
@@ -664,27 +569,41 @@ pub struct OwnedRepo {
     pub open: u64,
 }
 
-/// What the Docket reads of GitHub (#265): the repos `owner` owns, and each one's issues and PRs.
-pub trait DocketReads: Send + Sync + 'static {
-    /// Every repo `owner` owns, private ones included, as gh's signed-in owner sees them.
-    fn owned_repos(&self, owner: &str) -> Result<Vec<OwnedRepo>, GhError>;
-    /// Every open issue and PR of `repo`.
-    fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError>;
-    /// Every issue and PR of `repo` changed at or after `since` (milliseconds since the epoch),
-    /// open or closed.
-    fn issues_since(&self, repo: &str, since: i64) -> Result<Vec<Found>, GhError>;
-    /// Called after each round of reads: forgets what that round didn't read again.
-    fn sweep(&self) {}
-}
-
-/// The Actions API through gh, each read conditional: every page sends back the ETag of the
+/// What the CI watcher reads of a repo (`owner/name` on [`HOST`]), its runners, workflow runs, jobs
+/// and checks, and what the Docket reads (#265), the owner's repos and each one's issues and PRs.
+/// Each read is conditional: every page sends back the ETag of the
 /// last answer to the same path, and GitHub answers an unchanged one with a `304 Not Modified`
 /// that costs no rate limit.
+///
+/// Of each page only the fields read are kept: a page of 100 workflow runs is over a megabyte,
+/// and several times that once parsed.
 #[derive(Default)]
 pub struct GhActions {
-    pages: Cache<Value>,
+    runners: Cache<Page<Runner>>,
+    runs: Cache<Page<RunTimes>>,
+    head_runs: Cache<Page<WorkflowRun>>,
+    jobs: Cache<Page<Job>>,
+    checks: Cache<Page<CheckRun>>,
+    repos: Cache<Page<OwnedRepo>>,
+    issues: Cache<Page<Found>>,
     /// Each branch's head commit; none when the repo has no such branch.
     heads: Cache<Option<String>>,
+}
+
+/// One page of a list, as the reader keeps it.
+#[derive(Clone)]
+struct Page<T> {
+    entries: Vec<T>,
+    /// Whether GitHub filled it, so another page may follow.
+    full: bool,
+}
+
+/// When a workflow run was created and last updated, in milliseconds since the epoch.
+#[derive(Clone, Copy)]
+struct RunTimes {
+    id: u64,
+    created: Option<i64>,
+    updated: Option<i64>,
 }
 
 /// The last answer to each path, with its ETag.
@@ -759,80 +678,65 @@ impl<T: Clone> Cache<T> {
     }
 }
 
-impl Actions for GhActions {
-    fn runners(&self, repo: &str) -> Result<Vec<Runner>, GhError> {
+impl GhActions {
+    pub fn runners(&self, repo: &str) -> Result<Vec<Runner>, GhError> {
         let path = format!("repos/{repo}/actions/runners?per_page={PAGE}");
-        Ok(self
-            .list(&path, "runners")?
-            .iter()
-            .filter_map(runner)
-            .collect())
+        list(&self.runners, &path, "runners", runner)
     }
 
-    fn active_runs(&self, repo: &str) -> Result<Vec<u64>, GhError> {
+    /// The ids of the workflow runs queued or in progress.
+    pub fn active_runs(&self, repo: &str) -> Result<Vec<u64>, GhError> {
         let mut ids = Vec::new();
         for status in ["queued", "in_progress"] {
             let path = format!("repos/{repo}/actions/runs?status={status}&per_page={PAGE}");
-            ids.extend(
-                self.list(&path, "workflow_runs")?
-                    .iter()
-                    .filter_map(|run| run["id"].as_u64()),
-            );
+            let runs = list(&self.runs, &path, "workflow_runs", run_times)?;
+            ids.extend(runs.iter().map(|run| run.id));
         }
         ids.sort_unstable();
         ids.dedup();
         Ok(ids)
     }
 
-    fn runs_since(&self, repo: &str, since: i64) -> Result<Vec<u64>, GhError> {
-        let at = |run: &Value, key: &str| {
-            run[key]
-                .as_str()
-                .and_then(Timestamp::parse)
-                .map(Timestamp::unix_millis)
-        };
+    /// The ids of the latest workflow runs updated at or after `since` (milliseconds since the
+    /// epoch), whatever their status: a run that queued and completed between two reads, or
+    /// the re-run of an earlier one. GitHub lists runs newest created first, so the pages are
+    /// read until one is not full or holds a run created before `since`, at most
+    /// [`RUN_PAGES`] of them: a re-run that queued and completed between two reads, of a run
+    /// created before the first of them and listed past the page where that stops, is missed.
+    pub fn runs_since(&self, repo: &str, since: i64) -> Result<Vec<u64>, GhError> {
         let path = format!("repos/{repo}/actions/runs?per_page={PAGE}");
         let mut ids = Vec::new();
         for number in 1..=RUN_PAGES {
-            let page = if number == 1 {
-                self.page(&path)?
-            } else {
-                self.page(&format!("{path}&page={number}"))?
-            };
-            let runs = entries(&page, "workflow_runs");
+            let runs = page(&self.runs, &path, number, "workflow_runs", run_times)?;
             ids.extend(
-                runs.iter()
-                    .filter(|run| at(run, "updated_at").is_some_and(|updated| updated >= since))
-                    .filter_map(|run| run["id"].as_u64()),
+                runs.entries
+                    .iter()
+                    .filter(|run| run.updated.is_some_and(|updated| updated >= since))
+                    .map(|run| run.id),
             );
             // Newest created first: a page that reaches past `since` is the last that can
             // hold a run created after it.
             let older = runs
+                .entries
                 .last()
-                .and_then(|run| at(run, "created_at"))
+                .and_then(|run| run.created)
                 .is_none_or(|created| created < since);
-            if runs.len() < PAGE || older {
+            if !runs.full || older {
                 break;
             }
         }
         Ok(ids)
     }
 
-    fn jobs(&self, repo: &str, run: u64) -> Result<Vec<Job>, GhError> {
+    /// The jobs of every attempt of the workflow run `run`: a re-run's earlier jobs keep
+    /// their times.
+    pub fn jobs(&self, repo: &str, run: u64) -> Result<Vec<Job>, GhError> {
         let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=all&per_page={PAGE}");
-        Ok(self
-            .list(&path, "jobs")?
-            .iter()
-            .filter_map(|value| job(value, run))
-            .collect())
+        list(&self.jobs, &path, "jobs", |value| job(value, run))
     }
 
-    fn open_pulls(&self, repo: &str) -> Result<Vec<OpenPull>, GhError> {
-        let path = format!("repos/{repo}/pulls?state=open&per_page={PAGE}");
-        Ok(self.list(&path, "")?.iter().filter_map(open_pull).collect())
-    }
-
-    fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
+    /// The latest head commit of `branch`; none when the repo has no such branch.
+    pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
         let path = format!("repos/{repo}/branches/{branch}");
         self.heads.read(&path, |etag| {
             let answer = Gh.answer(HOST, &path, etag)?;
@@ -859,79 +763,54 @@ impl Actions for GhActions {
         })
     }
 
-    fn checks(&self, repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError> {
+    /// The check runs and commit statuses on the commit `head`: a pull request's head, or a
+    /// branch's.
+    pub fn checks(&self, repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError> {
         named(repo)?;
         let runs = format!("repos/{repo}/commits/{head}/check-runs?per_page={PAGE}");
         let statuses = format!("repos/{repo}/commits/{head}/status?per_page={PAGE}");
-        let mut checks: Vec<CheckRun> = self
-            .list(&runs, "check_runs")?
-            .iter()
-            .filter_map(check_run)
-            .collect();
-        checks.extend(self.list(&statuses, "statuses")?.iter().filter_map(status));
+        let mut checks = list(&self.checks, &runs, "check_runs", check_run)?;
+        checks.extend(list(&self.checks, &statuses, "statuses", status)?);
         Ok(checks)
     }
 
-    fn head_runs(&self, repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError> {
+    /// The GitHub Actions workflow runs on the commit `head`: a run queued behind its
+    /// concurrency group has no check runs yet.
+    pub fn head_runs(&self, repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError> {
         named(repo)?;
         let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page={PAGE}");
-        Ok(self
-            .list(&path, "workflow_runs")?
-            .iter()
-            .filter_map(workflow_run)
-            .collect())
+        list(&self.head_runs, &path, "workflow_runs", workflow_run)
     }
 
-    fn sweep(&self) {
-        self.pages.sweep();
-        self.heads.sweep();
-    }
-}
-
-/// The Docket's reads through the same conditional pages as the CI watcher's: an unchanged
-/// list costs a `304 Not Modified` and no rate limit.
-impl DocketReads for GhActions {
-    fn owned_repos(&self, owner: &str) -> Result<Vec<OwnedRepo>, GhError> {
+    /// Every repo `owner` owns, private ones included, as gh's signed-in owner sees them.
+    pub fn owned_repos(&self, owner: &str) -> Result<Vec<OwnedRepo>, GhError> {
         // The signed-in owner's own repos, private ones too: `users/{owner}/repos` lists only
         // the public ones.
         let path = format!("user/repos?affiliation=owner&per_page={PAGE}");
-        Ok(self
-            .list(&path, "")?
-            .iter()
-            .filter_map(owned_repo)
-            .filter(|repo| {
-                repo.name
-                    .split_once('/')
-                    .is_some_and(|(of, _)| of.eq_ignore_ascii_case(owner))
-            })
-            .collect())
+        let mut repos = list(&self.repos, &path, "", owned_repo)?;
+        repos.retain(|repo| {
+            repo.name
+                .split_once('/')
+                .is_some_and(|(of, _)| of.eq_ignore_ascii_case(owner))
+        });
+        Ok(repos)
     }
 
-    fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError> {
+    /// Every open issue and PR of `repo`.
+    pub fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError> {
         named(repo)?;
         let path = format!("repos/{repo}/issues?state=open&per_page={PAGE}");
-        Ok(self
-            .list(&path, "")?
-            .iter()
-            .filter_map(|item| found_issue(repo, item))
-            .collect())
+        list(&self.issues, &path, "", |item| found_issue(repo, item))
     }
 
-    fn issues_since(&self, repo: &str, since: i64) -> Result<Vec<Found>, GhError> {
+    /// Every issue and PR of `repo` changed at or after `since` (milliseconds since the epoch),
+    /// open or closed.
+    pub fn issues_since(&self, repo: &str, since: i64) -> Result<Vec<Found>, GhError> {
         named(repo)?;
         let since = Timestamp::from_unix_millis(since.div_euclid(1000) * 1000).to_string();
         let since = since.replace(".000Z", "Z");
         let path = format!("repos/{repo}/issues?state=all&since={since}&per_page={PAGE}");
-        Ok(self
-            .list(&path, "")?
-            .iter()
-            .filter_map(|item| found_issue(repo, item))
-            .collect())
-    }
-
-    fn sweep(&self) {
-        self.pages.sweep();
-        self.heads.sweep();
+        list(&self.issues, &path, "", |item| found_issue(repo, item))
     }
 }
 
@@ -966,81 +845,83 @@ fn found_issue(repo: &str, value: &Value) -> Option<Found> {
     })
 }
 
-/// The Docket's reads held in memory, for tests of code that reads them.
-#[derive(Default)]
-pub struct FakeDocketReads {
-    pub repos: Vec<OwnedRepo>,
-    /// Each repo's open issues and PRs.
-    pub open: Vec<(String, Vec<Found>)>,
-    /// Each repo's issues and PRs changed since the day began.
-    pub today: Vec<(String, Vec<Found>)>,
-    /// What every read fails with, while set.
-    pub failing: Option<String>,
-}
-
-impl DocketReads for FakeDocketReads {
-    fn owned_repos(&self, _owner: &str) -> Result<Vec<OwnedRepo>, GhError> {
-        self.failing
-            .clone()
-            .map_or_else(|| Ok(self.repos.clone()), |why| Err(GhError(why)))
-    }
-
-    fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError> {
-        Self::of(&self.open, repo, self.failing.as_deref())
-    }
-
-    fn issues_since(&self, repo: &str, _since: i64) -> Result<Vec<Found>, GhError> {
-        Self::of(&self.today, repo, self.failing.as_deref())
-    }
-}
-
-impl FakeDocketReads {
-    fn of(
-        lists: &[(String, Vec<Found>)],
-        repo: &str,
-        failing: Option<&str>,
-    ) -> Result<Vec<Found>, GhError> {
-        if let Some(why) = failing {
-            return Err(GhError(why.to_owned()));
-        }
-        Ok(lists
-            .iter()
-            .find(|(name, _)| name == repo)
-            .map(|(_, found)| found.clone())
-            .unwrap_or_default())
-    }
-}
-
 impl GhActions {
-    /// Every entry of the list `list` in the pages at `path` (`?` and a query, without
-    /// `page`), each page read on its own ETag; `""` for a page that is the list.
-    fn list(&self, path: &str, list: &str) -> Result<Vec<Value>, GhError> {
-        let mut all = Vec::new();
-        for number in 1.. {
-            let page = if number == 1 {
-                self.page(path)?
-            } else {
-                self.page(&format!("{path}&page={number}"))?
-            };
-            let page = if list.is_empty() {
-                page.as_array().cloned().unwrap_or_default()
-            } else {
-                entries(&page, list)
-            };
-            let more = page.len() >= PAGE;
-            all.extend(page);
-            if !more {
-                break;
-            }
-        }
-        Ok(all)
+    /// Called after each round of reads: forgets what that round didn't read again.
+    pub fn sweep(&self) {
+        self.runners.sweep();
+        self.runs.sweep();
+        self.head_runs.sweep();
+        self.jobs.sweep();
+        self.checks.sweep();
+        self.repos.sweep();
+        self.issues.sweep();
+        self.heads.sweep();
     }
+}
 
-    /// The answer at `path`, or the last one while GitHub says it has not changed.
-    fn page(&self, path: &str) -> Result<Value, GhError> {
-        self.pages
-            .read(path, |etag| Gh.conditional(HOST, path, etag))
+/// Every entry `keep` reads of the list `list` in the pages at `path` (`?` and a query, without
+/// `page`), each page read on its own ETag; `""` for a page that is the list.
+fn list<T: Clone>(
+    cache: &Cache<Page<T>>,
+    path: &str,
+    list: &str,
+    keep: impl Fn(&Value) -> Option<T>,
+) -> Result<Vec<T>, GhError> {
+    let mut all = Vec::new();
+    for number in 1.. {
+        let page = page(cache, path, number, list, &keep)?;
+        all.extend(page.entries);
+        if !page.full {
+            break;
+        }
     }
+    Ok(all)
+}
+
+/// Page `number` of the list at `path`, or the last answer while GitHub says it has not changed.
+fn page<T: Clone>(
+    cache: &Cache<Page<T>>,
+    path: &str,
+    number: usize,
+    list: &str,
+    keep: impl Fn(&Value) -> Option<T>,
+) -> Result<Page<T>, GhError> {
+    let path = if number == 1 {
+        path.to_owned()
+    } else {
+        format!("{path}&page={number}")
+    };
+    cache.read(&path, |etag| {
+        Gh.answer(HOST, &path, etag)?
+            .parsed(&path, |body| kept(body, list, &keep))
+    })
+}
+
+/// The entries `keep` reads of the list `list` in the page `body`. Each entry is parsed and
+/// dropped before the next: a page parsed whole takes several times its megabyte, and the
+/// allocator holds on to that much in every arena a read ever ran in.
+fn kept<T>(
+    body: &str,
+    list: &str,
+    keep: impl Fn(&Value) -> Option<T>,
+) -> serde_json::Result<Page<T>> {
+    let raw: Vec<&RawValue> = if list.is_empty() {
+        serde_json::from_str(body)?
+    } else {
+        let page: HashMap<String, &RawValue> = serde_json::from_str(body)?;
+        match page.get(list) {
+            Some(entries) => serde_json::from_str(entries.get())?,
+            None => Vec::new(),
+        }
+    };
+    let mut entries = Vec::new();
+    for entry in &raw {
+        entries.extend(keep(&serde_json::from_str(entry.get())?));
+    }
+    Ok(Page {
+        entries,
+        full: raw.len() >= PAGE,
+    })
 }
 
 /// Refuses a `[ci] repos` entry that would build a path GitHub reads as another.
@@ -1060,6 +941,16 @@ fn runner(value: &Value) -> Option<Runner> {
         id: value["id"].as_u64()?,
         name: value["name"].as_str()?.to_owned(),
         state: RunnerState::of(value["status"].as_str()?, value["busy"].as_bool()?),
+    })
+}
+
+/// One entry of an `actions/runs` response as its times; none when it has no id.
+fn run_times(value: &Value) -> Option<RunTimes> {
+    let at = |key: &str| Timestamp::parse(value[key].as_str()?).map(Timestamp::unix_millis);
+    Some(RunTimes {
+        id: value["id"].as_u64()?,
+        created: at("created_at"),
+        updated: at("updated_at"),
     })
 }
 
@@ -1100,242 +991,4 @@ fn job(value: &Value, run: u64) -> Option<Job> {
         job.finished = None;
     }
     Some(job)
-}
-
-/// One entry of a `pulls` response; none when it lacks a field.
-fn open_pull(value: &Value) -> Option<OpenPull> {
-    Some(OpenPull {
-        number: value["number"].as_u64()?,
-        branch: value["head"]["ref"].as_str()?.to_owned(),
-        head: value["head"]["sha"].as_str()?.to_owned(),
-        url: value["html_url"].as_str()?.to_owned(),
-    })
-}
-
-/// A repo's CI held in memory, for tests of code that watches it.
-#[derive(Default)]
-pub struct FakeActions {
-    pub state: Mutex<FakeFleet>,
-}
-
-#[derive(Default)]
-pub struct FakeFleet {
-    pub runners: Vec<Runner>,
-    /// Each workflow run's id and jobs; a run counts as active while a job of it is not
-    /// completed.
-    pub runs: Vec<(u64, Vec<Job>)>,
-    /// Each open pull request and the runs on its head.
-    pub pulls: Vec<(OpenPull, Vec<CheckRun>)>,
-    /// Each branch's latest head and the runs on it.
-    pub branches: Vec<(String, String, Vec<CheckRun>)>,
-    /// Each head commit and the workflow runs on it.
-    pub workflows: Vec<(String, Vec<WorkflowRun>)>,
-    /// What every read fails with, while set.
-    pub failing: Option<String>,
-    /// How many reads were made.
-    pub reads: u64,
-}
-
-impl FakeActions {
-    fn read(&self) -> Result<std::sync::MutexGuard<'_, FakeFleet>, GhError> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.reads += 1;
-        match &state.failing {
-            Some(why) => Err(GhError(why.clone())),
-            None => Ok(state),
-        }
-    }
-}
-
-impl Actions for FakeActions {
-    fn runners(&self, _repo: &str) -> Result<Vec<Runner>, GhError> {
-        Ok(self.read()?.runners.clone())
-    }
-
-    fn active_runs(&self, _repo: &str) -> Result<Vec<u64>, GhError> {
-        Ok(self
-            .read()?
-            .runs
-            .iter()
-            .filter(|(_, jobs)| jobs.iter().any(|job| !job.completed()))
-            .map(|(id, _)| *id)
-            .collect())
-    }
-
-    fn runs_since(&self, _repo: &str, since: i64) -> Result<Vec<u64>, GhError> {
-        Ok(self
-            .read()?
-            .runs
-            .iter()
-            .filter(|(_, jobs)| jobs.iter().any(|job| job.queued >= Some(since)))
-            .map(|(id, _)| *id)
-            .collect())
-    }
-
-    fn jobs(&self, _repo: &str, run: u64) -> Result<Vec<Job>, GhError> {
-        Ok(self
-            .read()?
-            .runs
-            .iter()
-            .find(|(id, _)| *id == run)
-            .map(|(_, jobs)| jobs.clone())
-            .unwrap_or_default())
-    }
-
-    fn open_pulls(&self, _repo: &str) -> Result<Vec<OpenPull>, GhError> {
-        Ok(self
-            .read()?
-            .pulls
-            .iter()
-            .map(|(pull, _)| pull.clone())
-            .collect())
-    }
-
-    fn branch_head(&self, _repo: &str, branch: &str) -> Result<Option<String>, GhError> {
-        Ok(self
-            .read()?
-            .branches
-            .iter()
-            .find(|(name, _, _)| name == branch)
-            .map(|(_, head, _)| head.clone()))
-    }
-
-    fn checks(&self, _repo: &str, head: &str) -> Result<Vec<CheckRun>, GhError> {
-        let state = self.read()?;
-        let pulls = state
-            .pulls
-            .iter()
-            .filter(|(open, _)| open.head == head)
-            .map(|(_, runs)| runs);
-        let branches = state
-            .branches
-            .iter()
-            .filter(|(_, at, _)| at == head)
-            .map(|(_, _, runs)| runs);
-        Ok(pulls.chain(branches).next().cloned().unwrap_or_default())
-    }
-
-    fn head_runs(&self, _repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError> {
-        Ok(self
-            .read()?
-            .workflows
-            .iter()
-            .find(|(at, _)| at == head)
-            .map(|(_, runs)| runs.clone())
-            .unwrap_or_default())
-    }
-}
-
-/// A GitHub held in memory, for tests of code that waits on CI.
-#[derive(Default)]
-pub struct FakePullRequests {
-    pub state: Mutex<FakeChecks>,
-}
-
-#[derive(Default)]
-pub struct FakeChecks {
-    /// The URL every pull request resolves to; none when no pull request is found.
-    pub url: Option<String>,
-    pub head: String,
-    pub runs: Vec<CheckRun>,
-    pub statuses: Vec<CheckRun>,
-    /// The workflow runs on the head.
-    pub workflows: Vec<WorkflowRun>,
-    /// Each job's log.
-    pub logs: Vec<(u64, String)>,
-    /// Bumped on every change, and served as the ETag.
-    pub version: u64,
-    /// The listener the next `listen` returns; none makes `listen` fail.
-    pub listener: Option<Listener>,
-    /// How many times the check runs were read.
-    pub reads: u64,
-}
-
-impl FakePullRequests {
-    fn state(&self) -> std::sync::MutexGuard<'_, FakeChecks> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-}
-
-impl PullRequests for FakePullRequests {
-    fn url(&self, pr: &str, _cwd: &Path) -> Result<String, GhError> {
-        self.state()
-            .url
-            .clone()
-            .ok_or_else(|| GhError(format!("no pull request {pr}")))
-    }
-
-    fn repo_url(&self, _cwd: &Path) -> Result<String, GhError> {
-        let url = self.state().url.clone().unwrap_or_default();
-        Ok(url.split("/pull/").next().unwrap_or_default().to_owned())
-    }
-
-    fn head(&self, _on: &Watched, etag: Option<&str>) -> Result<Fetched<String>, GhError> {
-        let state = self.state();
-        Ok(fresh(&state, etag, state.head.clone()))
-    }
-
-    fn check_runs(
-        &self,
-        _on: &Watched,
-        _head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<CheckRun>>, GhError> {
-        let mut state = self.state();
-        state.reads += 1;
-        Ok(fresh(&state, etag, state.runs.clone()))
-    }
-
-    fn statuses(
-        &self,
-        _on: &Watched,
-        _head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<CheckRun>>, GhError> {
-        let state = self.state();
-        Ok(fresh(&state, etag, state.statuses.clone()))
-    }
-
-    fn workflow_runs(
-        &self,
-        _on: &Watched,
-        _head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<WorkflowRun>>, GhError> {
-        let state = self.state();
-        Ok(fresh(&state, etag, state.workflows.clone()))
-    }
-
-    fn job_log(&self, _on: &Watched, job: u64) -> Result<String, GhError> {
-        self.state()
-            .logs
-            .iter()
-            .find(|(id, _)| *id == job)
-            .map(|(_, log)| log.clone())
-            .ok_or_else(|| GhError(format!("no log for job {job}")))
-    }
-
-    fn listen(&self, _pr: &PullRequest) -> Result<Listener, GhError> {
-        self.state()
-            .listener
-            .take()
-            .ok_or_else(|| GhError("event subscriptions are not enabled".to_owned()))
-    }
-}
-
-fn fresh<T>(state: &FakeChecks, etag: Option<&str>, value: T) -> Fetched<T> {
-    let current = format!("\"{}\"", state.version);
-    if etag == Some(current.as_str()) {
-        Fetched::NotModified
-    } else {
-        Fetched::Fresh {
-            etag: Some(current),
-            value,
-        }
-    }
 }

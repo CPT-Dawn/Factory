@@ -1,5 +1,5 @@
-//! The golden transcripts of today's devlab (#13): the fake world they run in, the replay that
-//! compares any devlab binary with them, and one test per recorded scenario.
+//! The golden transcripts of devlab (#13): the fake world they run in, the replay that compares
+//! the built binary with them, and one test per recorded scenario.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use crate::support::golden;
 use crate::support::world::{World, poll_until};
 use crate::support::{Sandbox, run, write_executable};
 
-/// A stand-in devlab: a shell script, so the replay itself can be tested without today's devlab.
+/// A stand-in devlab: a shell script, so the replay itself can be tested without the real one.
 #[cfg(test)]
 fn stand_in(dir: &Path, script: &str) -> PathBuf {
     let path = dir.join("stand-in-devlab");
@@ -408,25 +408,11 @@ fn a_devlab_that_is_not_there_is_named_not_replayed() {
     );
 }
 
-#[test]
-fn a_relative_devlab_path_is_read_from_the_workspace_root() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-
-    assert_eq!(
-        golden::resolve_devlab("crates/factory/Cargo.toml".as_ref())
-            .canonicalize()
-            .unwrap(),
-        manifest.join("Cargo.toml").canonicalize().unwrap()
-    );
-    assert_eq!(
-        golden::resolve_devlab("/bin/sh".as_ref()),
-        PathBuf::from("/bin/sh")
-    );
-}
-
-/// One test per transcript, replayed against [`golden::devlab_under_test`]: the built `factory`
-/// unless `GOLDEN_DEVLAB` names another; skipped when there is none. Run one group with `cargo test transcript::slots_` (or `devices_`, `cli_`).
+/// One test per transcript, replayed against the built `factory`. Run one group with
+/// `cargo test transcript::slots_` (or `devices_`, `cli_`).
 pub(crate) mod transcript {
+    use std::path::Path;
+
     use crate::support::golden;
 
     macro_rules! transcripts {
@@ -464,14 +450,9 @@ pub(crate) mod transcript {
     }
 
     fn replay(file: &str) {
-        let Some(devlab) = golden::devlab_under_test(file) else {
-            eprintln!(
-                "skipped {file}: GOLDEN_DEVLAB names no devlab, and factory lab has none of its group yet"
-            );
-            return;
-        };
+        let devlab = Path::new(env!("CARGO_BIN_EXE_factory"));
         let fixture = golden::fixtures().join(file);
-        if let Err(report) = golden::replay(&fixture, &devlab, golden::recording()) {
+        if let Err(report) = golden::replay(&fixture, devlab, golden::recording()) {
             panic!("{} differs from {file}:\n{report}", devlab.display());
         }
     }

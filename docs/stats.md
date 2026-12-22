@@ -97,8 +97,8 @@ notification, in place of the bun tool's timer.
 (`--class C` lists that class's noise too, `--limit N`, 30 by default), and `factory stats sessions`
 the window's sessions with their tokens, alone and with their subagents', calls, failures,
 interrupts and skills. Each writes the bun tool's lines to `<state>/stats/errors_…` or
-`sessions_…` and names the file. The report's hint, "drill in with `factory-stats errors`", keeps
-the bun tool's words, so its scorecards read the same.
+`sessions_…` and names the file. The report's hint, "drill in with `factory stats errors`", names
+this command where the bun tool's named its own.
 
 ## Prices
 

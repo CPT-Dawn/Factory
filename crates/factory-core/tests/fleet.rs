@@ -1,12 +1,11 @@
 //! The watched CI as the cockpit feed and the status screen show it: the CI section's rows and
 //! chip, the runners and GitHub in Systems, how a failed read shows, and the rules that sort
-//! runners, jobs and pull requests.
+//! runners, jobs and checks.
 
 use factory_core::ci::{CheckRun, WorkflowRun};
 use factory_core::cockpit::{self, Snapshot};
 use factory_core::fleet::{
-    Ci, Job, Main, Mark, Pull, PullState, RepoCi, Runner, RunnerState, github_repo,
-    is_factory_branch, is_repo,
+    Ci, Job, Main, PullState, RepoCi, Runner, RunnerState, github_repo, is_repo,
 };
 use factory_core::status::{self, Claude, Status};
 use factory_core::timestamp::Timestamp;
@@ -56,15 +55,6 @@ fn job(id: u64, status: &str, queued: i64) -> Job {
     }
 }
 
-fn pull(number: u64, state: PullState) -> Pull {
-    Pull {
-        number,
-        branch: format!("factory/s1-t{number}"),
-        url: format!("https://github.com/acme/shop/pull/{number}"),
-        state,
-    }
-}
-
 /// acme/shop, read a minute ago: 2 of 3 runners busy, one offline, against 4 expected.
 fn shop() -> RepoCi {
     RepoCi {
@@ -77,7 +67,6 @@ fn shop() -> RepoCi {
             runner(3, RunnerState::Offline),
         ],
         jobs: Vec::new(),
-        pulls: Vec::new(),
         finished: Vec::new(),
         main: None,
     }
@@ -181,9 +170,7 @@ fn runners_are_busy_idle_or_offline() {
 }
 
 #[test]
-fn only_factory_branches_and_owner_name_repos_count() {
-    assert!(is_factory_branch("factory/q67-t74"));
-    assert!(!is_factory_branch("feature/factory/x"));
+fn only_an_owner_and_a_name_make_a_repo() {
     assert!(is_repo("acme/shop.rs"));
     for bad in ["acme", "acme/", "/shop", "acme/shop/x", "acme/sh op"] {
         assert!(!is_repo(bad), "{bad}");
@@ -243,14 +230,6 @@ fn the_chip_is_all_green_once_every_main_is() {
         cockpit::line(&feed).ends_with(" · ci all green"),
         "{feed:?}"
     );
-    // A pull request failing is the pull request's, not main's.
-    let mut failing = shop_main(PullState::Passing);
-    failing.pulls = vec![pull(13, PullState::Failing)];
-    assert_eq!(find(&feed_of(failing), "glance", "ci")["text"], "all green");
-}
-
-fn feed_of(repo: RepoCi) -> Value {
-    feed(ci(repo))
 }
 
 #[test]
@@ -368,7 +347,6 @@ fn the_vps_runners_are_told_from_the_pcs_by_their_name_prefix() {
 fn the_status_screen_sums_the_ci_in_one_line() {
     let mut repo = shop();
     repo.jobs = vec![job(70, "queued", minutes_ago(12))];
-    repo.pulls = vec![pull(12, PullState::Failing), pull(13, PullState::Passing)];
     repo.error = Some("timeout".to_owned());
     let status = Status {
         doctor: None,
@@ -390,8 +368,8 @@ fn the_status_screen_sums_the_ci_in_one_line() {
         .unwrap_or(0);
     let row = &screen[at];
     assert!(
-        row.starts_with("ci: stale 1m · PRs 1 failing, 1 passing · 2/4 busy, 1 offline, 1 missing"),
-        "the failing pull request before the queue the screen cuts: {screen:#?}"
+        row.starts_with("ci: stale 1m · 2/4 busy, 1 offline, 1 missing"),
+        "the runners before the queue the screen cuts: {screen:#?}"
     );
     assert!(row.chars().count() <= 80, "{row}");
     assert!(
@@ -437,9 +415,7 @@ fn shop_main(state: PullState) -> RepoCi {
 
 #[test]
 fn a_red_main_is_loud_on_the_chip_the_row_the_line_and_the_status_screen() {
-    let mut repo = shop_main(PullState::Failing);
-    repo.pulls = vec![pull(12, PullState::Passing)];
-    let snapshot = snapshot(ci(repo.clone()));
+    let snapshot = snapshot(ci(shop_main(PullState::Failing)));
     let built = cockpit::feed(&snapshot);
     let feed = serde_json::to_value(&built).unwrap_or(Value::Null);
 
@@ -448,7 +424,6 @@ fn a_red_main_is_loud_on_the_chip_the_row_the_line_and_the_status_screen() {
         (&chip["text"], &chip["tone"]),
         (&json!("1 red"), &json!("critical"))
     );
-    assert_eq!(ci(repo.clone()).mark(), Mark::MainFailing);
     assert_eq!(
         rows(&feed, "ci"),
         json!([{"kind": "text", "label": "acme/shop", "text": "red", "tone": "critical"}])
@@ -457,25 +432,23 @@ fn a_red_main_is_loud_on_the_chip_the_row_the_line_and_the_status_screen() {
 }
 
 #[test]
-fn a_green_or_pending_main_shows_its_sha_after_the_prs_and_leaves_the_mark_alone() {
+fn a_green_or_pending_main_shows_its_sha_before_the_runners() {
     let green = ci(shop_main(PullState::Passing));
-    assert_eq!(green.mark(), Mark::Passing);
     assert_eq!(
         green.summary(now()),
-        "no open PRs · main green shop@42fdcd8 · 2/4 busy, 1 offline, 1 missing · none queued"
+        "main green shop@42fdcd8 · 2/4 busy, 1 offline, 1 missing · none queued"
     );
     let pending = ci(shop_main(PullState::Pending));
-    assert_eq!(pending.mark(), Mark::Busy, "main's CI still runs");
     assert!(
         pending
             .summary(now())
-            .contains(" · main pending shop@42fdcd8 · "),
+            .starts_with("main pending shop@42fdcd8 · "),
         "{}",
         pending.summary(now())
     );
     assert_eq!(
         ci(shop()).summary(now()),
-        "no open PRs · 2/4 busy, 1 offline, 1 missing · none queued",
+        "2/4 busy, 1 offline, 1 missing · none queued",
         "a repo whose main was never read shows none"
     );
 }
@@ -512,7 +485,6 @@ fn a_head_with_an_unfinished_workflow_run_is_pending_unless_a_check_failed_alrea
 #[test]
 fn a_repo_needs_watching_while_mains_head_has_an_unfinished_workflow_run() {
     let quiet = RepoCi {
-        pulls: Vec::new(),
         jobs: Vec::new(),
         ..shop_main(PullState::Pending)
     };

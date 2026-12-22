@@ -2056,7 +2056,7 @@ impl Report<'_> {
                 .collect::<Vec<_>>()
                 .join(" · "),
             String::new(),
-            "Most repeated (drill in with `factory-stats errors --class <class>`):".to_owned(),
+            "Most repeated (drill in with `factory stats errors --class <class>`):".to_owned(),
             String::new(),
             "| class | times | sessions | tool | example |".to_owned(),
             "|---|---|---|---|---|".to_owned(),

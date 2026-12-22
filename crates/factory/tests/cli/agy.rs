@@ -9,7 +9,7 @@ use factory_core::timestamp::Timestamp;
 use serde_json::{Value, json};
 
 use crate::router::{herdr_seen_by, in_a_herdr_pane, notes_herdr};
-use crate::support::{BWRAP_PASSES, PROXY_LISTENS, Run, Sandbox, finish, seed, spawn};
+use crate::support::{BWRAP_PASSES, PROXY_LISTENS, Run, Sandbox, finish, spawn};
 
 const CLEAN_REPORT: &str = r#"## Standards
 
@@ -1610,43 +1610,6 @@ fn a_failed_usage_query_adds_nothing_to_the_history() {
 }
 
 #[test]
-fn an_earlier_builds_claude_and_gpt_history_is_dropped() {
-    // A database an earlier build made, when agy's Claude and GPT group joined the history.
-    let sandbox = Sandbox::new();
-    let path = sandbox.path("state/factory/factory.db");
-    seed::write(
-        &path,
-        "CREATE TABLE usage_history (
-             id INTEGER PRIMARY KEY AUTOINCREMENT,
-             harness TEXT NOT NULL,
-             quota_group TEXT,
-             window TEXT NOT NULL,
-             used_percent REAL,
-             resets_ms INTEGER,
-             seen_ms INTEGER NOT NULL
-         );",
-    );
-    let seen = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(0));
-    let seeded = seed::write_with(
-        &path,
-        "INSERT INTO usage_history (harness, quota_group, window, used_percent, resets_ms, seen_ms)
-         VALUES ('agy', 'Claude and GPT models', 'weekly', 63.0, ?1, ?2),
-                ('agy', 'Gemini Models', 'weekly', 7.0, ?1, ?2)",
-        [seen + 3_600_000, seen - 60_000],
-    );
-    assert_eq!(seeded, 2);
-    sandbox.fake("agy", "exit 3");
-
-    assert_eq!(
-        agy_history(&sandbox),
-        ["Gemini Models \"weekly\" 7.0"],
-        "only the Gemini row is kept"
-    );
-}
-
-#[test]
 fn the_cockpit_shows_agys_one_quota_as_a_meter_per_window() {
     let sandbox = Sandbox::new();
     sandbox.fake("agy", &agy_says(&two_groups()));
@@ -2206,30 +2169,8 @@ fn factory_status_lifts_a_cooldown_once_the_keeper_reads_the_quota_back() {
 
 #[test]
 fn an_agy_run_time_cooldown_outlives_a_daemon_restart_and_a_reading_with_room() {
-    run_time_cooldown_outlives_a_restart(&sandboxed());
-}
-
-#[test]
-fn a_store_from_before_cooldowns_were_kept_keeps_them_once_migrated() {
-    let sandbox = sandboxed();
-    // The quota table a schema-6 build made, holding codex's quota.
-    let path = sandbox.path("state/factory/factory.db");
-    seed::write(
-        &path,
-        "CREATE TABLE quota (
-             backend TEXT PRIMARY KEY,
-             state TEXT NOT NULL CHECK (state IN ('available', 'cooling')),
-             until_ms INTEGER
-         );
-         INSERT INTO quota (backend, state) VALUES ('codex', 'available');
-         PRAGMA user_version = 6;",
-    );
-    run_time_cooldown_outlives_a_restart(&sandbox);
-}
-
-/// An agy run-time quota error cools `sandbox`'s agy pool; the daemon restarts, and a usage
-/// reading with room leaves the pool cooled until its reset (#284).
-fn run_time_cooldown_outlives_a_restart(sandbox: &Sandbox) {
+    // #284.
+    let sandbox = &sandboxed();
     agy_then_codex(sandbox);
     let repo = sandbox.repo();
     // agy's usage shows room the whole time: the run-time limit is one it does not show.

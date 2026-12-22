@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS slots (
   last_worktree TEXT,
   stack_ours INTEGER NOT NULL DEFAULT 0,
   idle_since INTEGER,
+  stack_id TEXT,
   PRIMARY KEY (project, slot)
 );
 CREATE TABLE IF NOT EXISTS slot_schemas (
@@ -168,10 +169,9 @@ pub struct EmulatorRow {
     /// The `-gpu` it was booted with; none for one a daemon before Factory#306 booted.
     pub gpu: Option<String>,
 }
-/// The schema's version, in `PRAGMA user_version`. Version 0 kept waiters only while the
-/// daemon that queued them ran, so their table is rebuilt; `stoppers` is new. Version 2 adds
-/// `runs`. Version 3 adds `slots.stack_id`, the Supabase project id of the slot's stack (#84). `run_leases` (#53), `lease_stacks` (#63), `phone_grants` and `adb_proxies` (#200) need no new version: `SCHEMA` makes them
-/// on every open.
+
+/// The schema's version, in `PRAGMA user_version`. A new table needs no new version: `SCHEMA` makes
+/// it on every open.
 const VERSION: i64 = 3;
 
 pub struct Store {
@@ -180,37 +180,34 @@ pub struct Store {
 
 impl Store {
     /// Opens (or creates) the store. Waiters keep their places: their callers come back to them.
-    pub fn open(path: &Path) -> rusqlite::Result<Store> {
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(Duration::from_secs(15))?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if version < 1 {
-            conn.execute_batch("DROP TABLE IF EXISTS waiters")?;
-        }
-        conn.execute_batch(SCHEMA)?;
-        conn.execute_batch(reservations::SCHEMA)?;
-        conn.execute_batch(readiness::SCHEMA)?;
-        conn.execute_batch(activity::SCHEMA)?;
-        conn.execute_batch(events::SCHEMA)?;
-        if version < 3 && !has_column(&conn, "slots", "stack_id")? {
-            conn.execute_batch("ALTER TABLE slots ADD COLUMN stack_id TEXT")?;
-        }
-        if !has_column(&conn, "emulators", "gpu")? {
-            conn.execute_batch("ALTER TABLE emulators ADD COLUMN gpu TEXT")?;
-        }
-        // A waiter queued before these were kept is an acquire's (a reserve's lives only with its
-        // connection), and names no reservation until its caller comes back to it (`place`); a
-        // grant committed before `ci_booked_mb` was kept resumes with no booking (#177).
-        for column in ["reservation", "reserve_slots", "ci_booked_mb"] {
-            if !has_column(&conn, "waiters", column)? {
-                conn.execute_batch(&format!("ALTER TABLE waiters ADD COLUMN {column} INTEGER"))?;
-            }
-        }
-        if version < VERSION {
-            conn.pragma_update(None, "user_version", VERSION)?;
-        }
+    pub fn open(path: &Path) -> Result<Store, String> {
+        let cannot = |e| format!("cannot open {}: {e}", path.display());
+        let mut conn = Connection::open(path).map_err(cannot)?;
+        conn.busy_timeout(Duration::from_secs(15)).map_err(cannot)?;
+        // Read before anything is set, so a store this build refuses stays as it was.
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(cannot)?;
+        crate::store::refuse_older(&conn, path, version, VERSION).map_err(|f| f.message)?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(cannot)?;
+        Store::make(&mut conn, version).map_err(cannot)?;
         Ok(Store { conn })
+    }
+
+    /// Makes what the store at `version` does not have yet, in one transaction: a new store is
+    /// whole or not made, never halfway.
+    fn make(conn: &mut Connection, version: i64) -> rusqlite::Result<()> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(reservations::SCHEMA)?;
+        tx.execute_batch(readiness::SCHEMA)?;
+        tx.execute_batch(activity::SCHEMA)?;
+        tx.execute_batch(events::SCHEMA)?;
+        if version < VERSION {
+            tx.pragma_update(None, "user_version", VERSION)?;
+        }
+        tx.commit()
     }
 
     /// Runs `work` in one write transaction, committed when it returns Ok.
@@ -225,15 +222,6 @@ impl Store {
         tx.commit()?;
         Ok(out)
     }
-}
-
-/// Whether `table` has the column `column`.
-fn has_column(c: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
-        params![table, column],
-        |row| row.get(0),
-    )
 }
 
 /// A connection of the store's own that only reads: in WAL mode a read neither waits for a
@@ -547,7 +535,7 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
             .optional()?,
         (None, None) => None,
     };
-    let Some((mut waiter, granted, previous, ci_booked_mb)) =
+    let Some((waiter, granted, previous, ci_booked_mb)) =
         found.filter(|(w, _, _, _)| w.owner == p.owner.key() && w.worktree == p.worktree)
     else {
         return Ok(None);
@@ -575,15 +563,6 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
         },
         None => None,
     };
-    // A request queued before the store kept its reservation (#166) names it again as it comes
-    // back: the room then counts the slot it takes as the reservation's, not as a new one.
-    if waiter.reservation.is_none() && p.reservation.is_some() {
-        c.execute(
-            "UPDATE waiters SET reservation = ?2 WHERE id = ?1",
-            params![waiter.id, p.reservation],
-        )?;
-        waiter.reservation = p.reservation;
-    }
     Ok(Some(Place { waiter, granted }))
 }
 

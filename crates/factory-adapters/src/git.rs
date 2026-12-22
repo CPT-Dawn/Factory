@@ -21,38 +21,6 @@ const UNTRACKED_BYTES: u64 = 16 << 20;
 /// The most links followed from one file of a commit to another.
 const LINKS: usize = 5;
 
-/// What naming a build asks of the checkout it is built from (`factory --version`).
-pub trait Build {
-    /// Where the directory sits in its work tree, as `git rev-parse --show-prefix` says.
-    fn prefix(&self) -> Result<String, GitError>;
-    /// HEAD's short id, at least 7 characters.
-    fn short_head(&self) -> Result<String, GitError>;
-    /// Whether anything tracked or new under `paths` differs from HEAD.
-    fn edited(&self, paths: &[&str]) -> Result<bool, GitError>;
-}
-
-/// A [`Build`] that says what it is given.
-#[derive(Clone, Debug, Default)]
-pub struct FakeBuild {
-    pub prefix: String,
-    pub short_head: String,
-    pub edited: bool,
-}
-
-impl Build for FakeBuild {
-    fn prefix(&self) -> Result<String, GitError> {
-        Ok(self.prefix.clone())
-    }
-
-    fn short_head(&self) -> Result<String, GitError> {
-        Ok(self.short_head.clone())
-    }
-
-    fn edited(&self, _paths: &[&str]) -> Result<bool, GitError> {
-        Ok(self.edited)
-    }
-}
-
 /// A git command that failed: which one, and what it said.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitError(pub String);
@@ -323,19 +291,22 @@ fn failed(args: &[&str], output: &Output) -> GitError {
     ))
 }
 
-impl Build for GitRepo {
-    fn prefix(&self) -> Result<String, GitError> {
+impl GitRepo {
+    /// Where the directory sits in its work tree, as `git rev-parse --show-prefix` says.
+    pub fn prefix(&self) -> Result<String, GitError> {
         Ok(self.git(&["rev-parse", "--show-prefix"])?.trim().to_owned())
     }
 
-    fn short_head(&self) -> Result<String, GitError> {
+    /// HEAD's short id, at least 7 characters.
+    pub fn short_head(&self) -> Result<String, GitError> {
         Ok(self
             .git(&["rev-parse", "--short=7", "HEAD"])?
             .trim()
             .to_owned())
     }
 
-    fn edited(&self, paths: &[&str]) -> Result<bool, GitError> {
+    /// Whether anything tracked or new under `paths` differs from HEAD.
+    pub fn edited(&self, paths: &[&str]) -> Result<bool, GitError> {
         let mut args = vec!["status", "--porcelain", "--"];
         args.extend(paths);
         Ok(!self.git(&args)?.trim().is_empty())
