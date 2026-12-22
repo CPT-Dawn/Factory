@@ -171,6 +171,36 @@ fn a_slow_phone_keeps_its_turn_when_the_one_beside_it_was_slow_too() {
     assert_eq!(phone_of(&held), "FAKEPHONE01", "{held:?}");
 }
 
+/// A look that ends slowly beside one that counts as hanging shows a loaded machine: the request for
+/// that phone looks again at once, and has the phone as soon as its look ends.
+#[test]
+fn a_request_looks_again_once_its_phone_no_longer_counts_as_hanging() {
+    let sandbox = Sandbox::new().env("FACTORY_HANG_MS", "4500");
+    let (sandbox, _world, wt) = phones_in(sandbox, 2);
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE01");
+    let holds = hold_call(&sandbox, "adb", "*'dumpsys power'*", 2);
+    let ask = ["acquire", "--serial", "FAKEPHONE01", "--wait", "40"];
+    let asking = Caller::spawn(for_owner(&sandbox, &wt, std::process::id(), &ask));
+    // It says so once the look has gone on for so long that the phone counts as hanging.
+    asking.await_said("no fresh probe");
+
+    // The status looks at the other phone too, and wakes no request. That look ends before it
+    // counts as hanging itself, just after the request's own recheck, which comes every 3 s.
+    let status = spawn(devlab(&sandbox, &wt, &["status"]));
+    assert!(poll_until(|| holds.began(2)), "nothing looked at the other");
+    std::thread::sleep(Duration::from_millis(3200));
+    holds.open(2);
+    std::thread::sleep(Duration::from_millis(400));
+    let ended = Instant::now();
+    holds.open(1);
+    let held = asking.finish();
+    let took = ended.elapsed();
+
+    assert_eq!(finish(status).code, 0);
+    assert_eq!(held.code, 0, "{held:?}");
+    assert!(took < Duration::from_secs(2), "took {took:?}");
+}
+
 #[test]
 fn a_request_for_one_phone_looks_at_the_one_it_takes_and_a_fresh_look_spares_the_prep() {
     // That phone is looked at alone, however loaded the machine is.
