@@ -226,6 +226,33 @@ fn a_merge_beside_a_large_binary_file_is_judged_the_same() {
 }
 
 #[test]
+fn a_message_file_that_is_not_all_utf_8_is_read() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "a.txt", "clean\n");
+    let message = [b"feat: caf\xe9\n\nfrom ".as_slice(), OWNER.as_bytes()].concat();
+    put(&repo, "message.txt", message);
+
+    let reason = refused(&sandbox, &repo, "git commit -F message.txt");
+
+    assert!(reason.contains("message"), "{reason}");
+}
+
+#[test]
+fn an_add_that_reads_its_paths_from_a_file_is_checked() {
+    let (sandbox, repo) = guarded();
+    put(&repo, "notes.txt", format!("{OWNER}\n"));
+    put(&repo, "paths.txt", "notes.txt\n");
+    for command in [
+        "git add --pathspec-from-file paths.txt && git commit -m x",
+        "git add --pathspec-from-file=paths.txt && git commit -m x",
+    ] {
+        let reason = refused(&sandbox, &repo, command);
+
+        assert!(reason.contains("notes.txt:1"), "{command}: {reason}");
+    }
+}
+
+#[test]
 fn an_address_in_the_commit_message_or_a_named_author_is_refused() {
     let (sandbox, repo) = guarded();
     stage(&sandbox, &repo, "a.txt", "clean\n");
@@ -280,6 +307,59 @@ fn a_private_committer_or_author_identity_is_refused() {
     ] {
         refused(&sandbox, &repo, &command);
     }
+}
+
+#[test]
+fn an_identity_the_command_exports_is_the_one_checked() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "a.txt", "clean\n");
+    sandbox.git(&repo, &["config", "user.name", "Test"]);
+    sandbox.git(&repo, &["config", "user.email", "public@example.invalid"]);
+    let config =
+        format!("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.email GIT_CONFIG_VALUE_0={OWNER}");
+    for command in [
+        format!("export GIT_AUTHOR_EMAIL={OWNER} && git commit -m x"),
+        format!("export GIT_COMMITTER_EMAIL='{OWNER}'; git commit -m x"),
+        format!("GIT_AUTHOR_EMAIL={OWNER}; export GIT_AUTHOR_EMAIL; git commit -m x"),
+        format!("declare -x GIT_AUTHOR_EMAIL={OWNER}\ngit commit -m x"),
+        format!("export GIT_AUTHOR_EMAIL={OWNER}; bash -c 'git commit -m x'"),
+        format!("{config} git commit -m x"),
+        format!("export {config}; git commit -m x"),
+        format!("GIT_CONFIG_PARAMETERS=\"'user.email={OWNER}'\" git commit -m x"),
+    ] {
+        let reason = refused(&sandbox, &repo, &command);
+
+        assert!(reason.contains("this commit's "), "{command}: {reason}");
+    }
+    for command in [
+        // What a child shell exports, and what this one drops or keeps to itself, git never sees.
+        format!("(export GIT_AUTHOR_EMAIL={OWNER}); git commit -m x"),
+        format!("export GIT_AUTHOR_EMAIL={OWNER}; unset GIT_AUTHOR_EMAIL; git commit -m x"),
+        format!("GIT_AUTHOR_EMAIL={OWNER}; git commit -m x"),
+        format!(
+            "export GIT_AUTHOR_EMAIL={OWNER}; GIT_AUTHOR_EMAIL=a@example.invalid git commit -m x"
+        ),
+    ] {
+        passes(&sandbox, &repo, &command);
+    }
+}
+
+#[test]
+fn a_repository_the_command_exports_is_the_one_checked() {
+    let (sandbox, repo) = guarded();
+    let other = sandbox.path("other");
+    fs::create_dir(&other).unwrap();
+    sandbox.git(&other, &["init", "-q", "-b", "main"]);
+    stage(&sandbox, &other, "notes.txt", format!("{OWNER}\n"));
+    let git_dir = other.join(".git");
+
+    let reason = refused(
+        &sandbox,
+        &repo,
+        &format!("export GIT_DIR={}; git commit -m x", git_dir.display()),
+    );
+
+    assert!(reason.contains("notes.txt:1"), "{reason}");
 }
 
 #[test]

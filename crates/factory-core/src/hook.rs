@@ -27,6 +27,7 @@ use std::rc::Rc;
 
 use serde_json::{Map, Value};
 
+use scope::{Scope, Values};
 use shell::Part;
 
 /// The variable that lets one call use a JavaScript package manager: set in the environment the
@@ -449,14 +450,23 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
         forced: Option<Vec<String>>,
     }
     let mut dirs = Directories::default();
+    let mut scope = Scope::new(Values::default());
     let mut staged: BTreeMap<[Option<String>; 3], Staged> = BTreeMap::new();
     let mut actions: Vec<GitAction> = Vec::new();
     for part in all_parts(command) {
         let Part::Command(words) = &part else {
             dirs.part(&part);
+            scope.part(&part);
             continue;
         };
         let call = shell::invocation(words);
+        scope.enter(words);
+        let seen = call
+            .as_ref()
+            .filter(|call| call.program == "git")
+            .map(|call| scope.now.seen_by(call))
+            .unwrap_or_default();
+        scope.leave(words);
         if dirs.command(call.as_ref()) {
             continue;
         }
@@ -467,7 +477,7 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
         for next in &call.chdir {
             dir = Some(join(dir.as_deref(), next));
         }
-        let git = GitGlobals::of(&call, dir);
+        let git = GitGlobals::of(call.args, &seen, dir);
         let Some((sub, args)) = git.rest.split_first() else {
             continue;
         };
@@ -515,7 +525,7 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
                         words: own.words,
                         files: own.files,
                         config: git.config,
-                        variables: identity_variables(&call.assignments),
+                        variables: identity_variables(&seen),
                         author_set: own.author_set,
                     };
                     // `-F -` reads the message from the line itself, or from what feeds it.
@@ -569,8 +579,13 @@ struct AddArgs {
 fn add_args(args: &[String]) -> AddArgs {
     let (mut all, mut update, mut force) = (false, false, false);
     let mut paths = Vec::new();
+    let mut from_file = false;
+    let mut value_next = false;
     let mut options_end = false;
     for arg in args {
+        if std::mem::take(&mut value_next) {
+            continue;
+        }
         if options_end || !arg.starts_with('-') {
             paths.push(arg.clone());
         } else if arg == "--" {
@@ -579,7 +594,13 @@ fn add_args(args: &[String]) -> AddArgs {
             all |= arg == "--all" || is_short_flag(arg, 'A');
             update |= arg == "--update" || is_short_flag(arg, 'u');
             force |= arg == "--force" || is_short_flag(arg, 'f');
+            value_next = arg == "--pathspec-from-file";
+            from_file |= value_next || arg.starts_with("--pathspec-from-file=");
         }
+    }
+    if from_file {
+        // The file could name any.
+        paths.clear();
     }
     AddArgs {
         all,
@@ -710,16 +731,12 @@ fn commit_args(args: &[String]) -> CommitArgs {
     said
 }
 
-/// The variables of a command's assignments that say who commits.
-fn identity_variables(assignments: &[&str]) -> Vec<(String, String)> {
-    assignments
-        .iter()
-        .filter_map(|assignment| assignment.split_once('='))
-        .filter(|(name, _)| {
-            *name == "EMAIL"
-                || name.starts_with("GIT_AUTHOR_")
-                || name.starts_with("GIT_COMMITTER_")
-        })
+/// The variables a git command sees that say who commits, by themselves or as configuration
+/// (`GIT_CONFIG_COUNT`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`).
+fn identity_variables(seen: &Values) -> Vec<(String, String)> {
+    let kinds = ["GIT_AUTHOR_", "GIT_COMMITTER_", "GIT_CONFIG_"];
+    seen.said()
+        .filter(|(name, _)| *name == "EMAIL" || kinds.iter().any(|kind| name.starts_with(kind)))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect()
 }
@@ -860,14 +877,13 @@ struct GitGlobals<'a> {
 }
 
 impl<'a> GitGlobals<'a> {
-    /// `call` runs git; `dir` is where the shell runs it.
-    fn of(call: &shell::Invocation<'a>, mut dir: Option<String>) -> GitGlobals<'a> {
-        let args = call.args;
+    /// `args` are git's, `seen` the variables it sees, and `dir` is where the shell runs it.
+    fn of(args: &'a [String], seen: &Values, mut dir: Option<String>) -> GitGlobals<'a> {
         let (mut git_dir, mut work_tree) = (None, None);
-        for assignment in &call.assignments {
-            match assignment.split_once('=') {
-                Some(("GIT_DIR", value)) => git_dir = Some(value.to_owned()),
-                Some(("GIT_WORK_TREE", value)) => work_tree = Some(value.to_owned()),
+        for (name, value) in seen.said() {
+            match name {
+                "GIT_DIR" => git_dir = Some(value.to_owned()),
+                "GIT_WORK_TREE" => work_tree = Some(value.to_owned()),
                 _ => {}
             }
         }

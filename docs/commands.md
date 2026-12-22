@@ -23,7 +23,7 @@ The private-address guard's list is the file `private-addresses` in the data dir
 
 An address matches whatever its case, and only as a whole: a longer address that contains a listed one passes. The guard looks at what a call adds:
 
-- A commit: the lines and new file names it takes, binary files included, what the command's own `git add` stages first, its message, trailers and `--author`, and the author and committer git would name. A commit that concludes a merge is judged by what neither side has.
+- A commit: the lines and new file names it takes, binary files included, what the command's own `git add` stages first, its message, trailers and `--author`, and the author and committer git would name, with the variables the command sets or exports. A `git add` or `git commit` with `--pathspec-from-file` could name any file, so every change is checked. A commit that concludes a merge is judged by what neither side has.
 - A push: each commit the remote lacks, judged by its remote-tracking refs here (every remote's, when that remote has none), with its author, committer and message, and the annotated tags it sends.
 
 A refusal names the repo, the file and line or the commit, and never the address. The hook runs before the command, so it cannot see what the command itself writes, what `merge`, `rebase`, `cherry-pick`, `revert` or `am` commit (the push checks those), a git alias, or a push that another program makes, such as `gh pr create`.
