@@ -1203,11 +1203,7 @@ fn a_repo_is_read_each_minute_while_a_wait_on_it_is_open() {
     idle(&sandbox);
     github.hold_pull();
     let wait = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
-    move_clock(&sandbox, 61);
-    assert!(
-        poll_until(|| whole_reads(&github, &sandbox) == 2),
-        "the wait never woke a read"
-    );
+    reads_again_after(&github, &sandbox, 61, 2);
     github.workflow_runs("in_progress", &[7]);
     github.jobs(7, &[running_job()]);
     reads_again_after(&github, &sandbox, 122, 3);
