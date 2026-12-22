@@ -38,6 +38,11 @@ if [ "$1" = --user ]; then
       echo "Failed to $2 unit: Connection timed out" >&2
       exit 1
     fi
+    # It waits for a unit that is still ending.
+    if [ "$2" = stop ] && grep -sqxF "systemd-run ending" "$w/broken"; then
+      grep -vxF "systemd-run ending" "$w/broken" > "$w/broken.new"
+      mv "$w/broken.new" "$w/broken"
+    fi
     # Adb forgets it first, and its track streams show it gone, before the unit ends, as with
     # `adb emu kill`.
     for unit; do :; done

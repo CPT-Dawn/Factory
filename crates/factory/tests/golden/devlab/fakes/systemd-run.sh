@@ -22,6 +22,11 @@ if grep -qxF systemd-run "$w/broken"; then
   echo "Failed to start transient service unit: Unit $unit.service was already loaded or has a fragment file." >&2
   exit 1
 fi
+# While the world says so, a unit of the name is still ending: only a stop waits it out.
+if grep -qxF "systemd-run ending" "$w/broken"; then
+  echo "Failed to start transient service unit: Unit $unit.service was already loaded or has a fragment file." >&2
+  exit 1
+fi
 # Each world file changes under its lock, as the harness and the fake adb change them: the unit
 # and its port are one step under the units lock.
 (

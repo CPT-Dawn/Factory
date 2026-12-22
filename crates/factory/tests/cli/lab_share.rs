@@ -331,7 +331,7 @@ fn granted_serial(out: &str) -> String {
 
 #[test]
 fn successive_phone_leases_rotate_through_the_phones_least_recently_granted_first() {
-    let (sandbox, world) = phones(3);
+    let (sandbox, world) = ready_phones(3);
     let lead = Agent::start();
     let wt = world.worktree("plain-rotate");
     let mut granted = Vec::new();
