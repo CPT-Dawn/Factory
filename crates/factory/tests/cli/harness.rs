@@ -11,7 +11,8 @@ use crate::support::world::{Tracking, World, poll_until};
 use rustix::process::Signal;
 
 use crate::support::{
-    DEADLINE, Sandbox, SetOnDrop, finish, kill_group, run, spawn, write_executable,
+    DEADLINE, Sandbox, SetOnDrop, finish, kill_group, processes_naming, run, spawn,
+    write_executable,
 };
 
 #[test]
@@ -39,6 +40,34 @@ fn a_scripted_fake_plays_back_its_script_and_records_each_call() {
         sandbox.calls("adb"),
         vec![vec!["devices", "-l"], vec!["shell", "echo two words"]]
     );
+}
+
+/// A client the dying daemon was serving can start another. The sandbox ends with neither: a loop
+/// of clients that starts a daemon whenever none runs is gone with the daemon it last started.
+#[test]
+fn a_dropped_sandbox_leaves_no_daemon_and_no_client_that_could_start_one() {
+    let sandbox = Sandbox::new();
+    let dir = sandbox.path("");
+    let started = sandbox.path("run/factory/daemon.pid");
+    let client = spawn(sandbox.command(
+        "sh",
+        &[
+            "-c",
+            "while :; do \"$0\" status; done",
+            env!("CARGO_BIN_EXE_factory"),
+        ],
+    ));
+    assert!(
+        poll_until(|| started.exists()),
+        "no client started a daemon"
+    );
+    assert!(!processes_naming(&dir).is_empty());
+
+    drop(sandbox);
+
+    assert_eq!(processes_naming(&dir), Vec::<u32>::new());
+    assert!(!dir.exists(), "{} was left behind", dir.display());
+    assert_eq!(finish(client).code, -1, "the clients ended by themselves");
 }
 
 /// A world step is one change: a fake that reads the world meanwhile sees it from before or
