@@ -44,8 +44,8 @@ pub const WEB_BOOKING_MB: i64 = 6144;
 /// What any other self-hosted job books, in MB: ci-guard's `SMALL_PEAK_MB`.
 pub const SMALL_BOOKING_MB: i64 = 2560;
 
-/// A class of job on the owner's runners: each books its own learned need (ADR 0006), measured
-/// from the CI slice's peaks while one of its jobs ran alone, its booking below until measured.
+/// A class of job on the owner's runners: it gives what a job books until one of its name in its
+/// repo is measured (ADR 0006).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobClass {
@@ -485,6 +485,14 @@ impl Tally {
     }
 }
 
+/// Whether the runner `name` is on the VPS: it starts with one of `prefixes` (`[ci] vps_runners`).
+/// An empty prefix names no runner.
+pub fn is_vps_runner(prefixes: &[String], name: &str) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| !prefix.is_empty() && name.starts_with(prefix.as_str()))
+}
+
 impl Ci {
     /// What CI books, in MB (#176): the class booking of each job waiting or running across
     /// the repos, so idle CI books nothing and holds no memory against stacks.
@@ -521,22 +529,19 @@ impl Ci {
 
     /// Whether `job` runs or ran on the VPS. One still queued has no runner yet, and may land here.
     pub fn on_vps(&self, job: &Job) -> bool {
-        job.runner.as_ref().is_some_and(|runner| {
-            self.vps_runners
-                .iter()
-                .any(|prefix| !prefix.is_empty() && runner.starts_with(prefix.as_str()))
-        })
+        let runner = job.runner.as_ref();
+        runner.is_some_and(|runner| is_vps_runner(&self.vps_runners, runner))
     }
 
     /// Whether self-hosted runners are watched: the config expects some (`[ci] expected`), or a
-    /// job of the watched repos, waiting, running or finished, asked for one.
+    /// job of the watched repos, waiting, running or finished, asked for one and isn't on the VPS.
     pub fn self_hosted_watched(&self) -> bool {
         self.expected > 0
             || self
                 .repos
                 .iter()
                 .flat_map(|repo| repo.jobs.iter().chain(&repo.finished))
-                .any(|job| !job.on_github_runners())
+                .any(|job| !job.on_github_runners() && !self.on_vps(job))
     }
 
     /// Whether self-hosted runners are watched while the machine config names no CI slice: their

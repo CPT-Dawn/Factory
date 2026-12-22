@@ -482,6 +482,28 @@ fn the_vps_runners_are_told_from_the_pcs_by_their_name_prefix() {
 }
 
 #[test]
+fn jobs_on_the_vps_alone_miss_no_ci_slice_here() {
+    let on = |runner: &str| Job {
+        runner: Some(runner.to_owned()),
+        labels: vec!["self-hosted".to_owned()],
+        ..job(70, "in_progress", minutes_ago(12))
+    };
+    let mut repo = shop();
+    repo.jobs = vec![on("ci-v1-7")];
+    repo.finished = vec![on("ci-v2-6")];
+    let mut ci = Ci {
+        expected: 0,
+        vps_runners: vec!["ci-v".to_owned()],
+        no_slice: true,
+        ..ci(repo)
+    };
+    assert!(!ci.slice_missing());
+
+    ci.repos[0].finished.push(on("ci-2"));
+    assert!(ci.slice_missing());
+}
+
+#[test]
 fn the_status_screen_sums_the_ci_in_one_line() {
     let mut repo = shop();
     repo.jobs = vec![job(70, "queued", minutes_ago(12))];
