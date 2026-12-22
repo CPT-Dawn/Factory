@@ -318,6 +318,27 @@ impl CheckRun {
 /// The app whose check runs are GitHub Actions jobs, with logs behind the jobs API.
 pub const ACTIONS: &str = "github-actions";
 
+/// The names of the GitHub Actions jobs that only look the dependencies up in a list of security
+/// notices, so one fails on a new notice with nothing in the repo changed. A job of any other name
+/// counts as a build or a test: a new audit shows red until its name is added here.
+const SECURITY_JOBS: [&str; 3] = ["audit", "bun audit", "cargo-deny advisories"];
+
+/// The workflows that hold security jobs and nothing else: every job in one is a security check,
+/// such as the one of `bun audit` that opens the pull request with the fix.
+const SECURITY_WORKFLOWS: [&str; 1] = ["bun audit"];
+
+/// Whether `run` is a security check: a GitHub Actions job named in [`SECURITY_JOBS`], or one of a
+/// workflow run in `workflows` named in [`SECURITY_WORKFLOWS`]. Whole names only, as written there.
+pub fn is_security(run: &CheckRun, workflows: &[WorkflowRun]) -> bool {
+    run.app.as_deref() == Some(ACTIONS)
+        && (SECURITY_JOBS.contains(&run.name.as_str())
+            || workflows.iter().any(|workflow| {
+                workflow.suite.is_some()
+                    && workflow.suite == run.suite
+                    && SECURITY_WORKFLOWS.contains(&workflow.name.as_str())
+            }))
+}
+
 /// The newest run of each check, in the order GitHub listed them.
 pub fn latest(runs: &[CheckRun]) -> Vec<CheckRun> {
     let mut newest: HashMap<(bool, &str), u64> = HashMap::new();
@@ -383,6 +404,9 @@ pub struct WorkflowRun {
     /// Its `check_suite_id`, the suite its jobs' check runs belong to; none when GitHub
     /// left it out.
     pub suite: Option<u64>,
+    /// When its latest attempt started, in milliseconds since the epoch; none when GitHub
+    /// left it out.
+    pub started: Option<i64>,
 }
 
 impl WorkflowRun {

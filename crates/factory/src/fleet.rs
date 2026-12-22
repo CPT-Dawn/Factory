@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 
 use factory_adapters::gh::{CiReads, GhError, HOST};
 use factory_adapters::git::{GitDir, GitRepo, Repo};
-use factory_core::ci::{Watched, WorkflowRun};
-use factory_core::fleet::{Ci, Job, MAIN, Main, MainState, OWNER, RepoCi, github_repo};
+use factory_core::ci::Watched;
+use factory_core::fleet::{Ci, Job, MAIN, Main, OWNER, RepoCi, github_repo};
 use tokio::sync::broadcast::{
     self,
     error::{RecvError, TryRecvError},
@@ -301,19 +301,19 @@ impl Fleet {
     }
 }
 
-/// The state of commit `head`'s checks, the workflow runs on it, and whether any check or
-/// workflow ran on it at all. The workflow runs are read first: a run seen completed has made
-/// all its check runs, so the checks read after it hold them.
-fn head_state(
+/// Main at commit `head`, after `before`; none when no check or workflow ran on it at all. The
+/// workflow runs are read first: a run seen completed has made all its check runs, so the checks
+/// read after it hold them.
+fn main_at(
     reads: &CiReads,
     repo: &str,
-    head: &str,
-) -> Result<(MainState, Vec<WorkflowRun>, bool), GhError> {
-    let workflows = reads.head_runs(repo, head)?;
-    let checks = reads.checks(repo, head)?;
-    let state = MainState::of(&checks, &workflows);
+    head: String,
+    before: Option<&Main>,
+) -> Result<Option<Main>, GhError> {
+    let workflows = reads.head_runs(repo, &head)?;
+    let checks = reads.checks(repo, &head)?;
     let ran = !checks.is_empty() || !workflows.is_empty();
-    Ok((state, workflows, ran))
+    Ok(ran.then(|| Main::read(head, &checks, &workflows, before)))
 }
 
 /// One read of `before`'s repo: its runners, the jobs of its active runs, of the latest runs
@@ -349,15 +349,7 @@ fn read(reads: &CiReads, before: &RepoCi, watched: bool) -> Result<(RepoCi, Vec<
         // A repo without main, or with no CI run on its head, shows no main, and keeps the rest
         // of its read.
         match reads.branch_head(repo, MAIN)? {
-            Some(sha) => {
-                let (state, workflows, ran) = head_state(reads, repo, &sha)?;
-                let unfinished = workflows.iter().any(WorkflowRun::active);
-                ran.then_some(Main {
-                    sha,
-                    state,
-                    unfinished,
-                })
-            }
+            Some(sha) => main_at(reads, repo, sha, before.main.as_ref())?,
             None => None,
         }
     } else {

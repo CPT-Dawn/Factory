@@ -215,6 +215,13 @@ impl Store {
                  seen_ms INTEGER NOT NULL,
                  unfinished INTEGER NOT NULL DEFAULT 0
              );
+             -- Beside ci_main and not in it, so a store of schema 8 gains it as it opens.
+             CREATE TABLE IF NOT EXISTS ci_main_running (
+                 repo TEXT PRIMARY KEY,
+                 sha TEXT NOT NULL,
+                 since_ms INTEGER,
+                 last TEXT
+             );
              CREATE TABLE IF NOT EXISTS ci_seen (
                  repo TEXT PRIMARY KEY,
                  seen_ms INTEGER NOT NULL
@@ -804,6 +811,16 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![ci.repo, main.sha, main.state.word(), seen, main.unfinished],
             )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO ci_main_running (repo, sha, since_ms, last)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    ci.repo,
+                    main.sha,
+                    main.since,
+                    main.last.map(MainState::word)
+                ],
+            )?;
         }
         tx.execute(
             "INSERT INTO ci_seen (repo, seen_ms) VALUES (?1, ?2)
@@ -846,14 +863,18 @@ impl Store {
         let main = self
             .db
             .query_row(
-                "SELECT sha, state, unfinished FROM ci_main WHERE repo = ?1",
+                "SELECT sha, state, unfinished, since_ms, last
+                 FROM ci_main LEFT JOIN ci_main_running USING (repo, sha) WHERE repo = ?1",
                 params![repo],
                 |row| {
                     let state: String = row.get(1)?;
+                    let last: Option<String> = row.get(4)?;
                     Ok(Main {
                         sha: row.get(0)?,
                         state: MainState::parse(&state),
                         unfinished: row.get(2)?,
+                        since: row.get(3)?,
+                        last: last.as_deref().map(MainState::parse),
                     })
                 },
             )

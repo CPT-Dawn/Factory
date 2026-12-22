@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::support::github::{
     FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT,
 };
+use crate::support::seed;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, spawn, stop_daemon};
 
@@ -1276,7 +1277,7 @@ fn main_read_at_start(sandbox: &Sandbox, wait_exit: i32) -> Value {
 }
 
 #[test]
-fn a_green_main_with_a_workflow_run_still_queued_shows_pending() {
+fn a_green_main_with_a_workflow_run_still_queued_shows_running() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
     // The checks passed, and a run waits behind its concurrency group with none yet (#95).
@@ -1287,16 +1288,90 @@ fn a_green_main_with_a_workflow_run_still_queued_shows_pending() {
     assert_eq!(main["state"], "pending", "{main}");
     let line = sandbox.factory(&["status"]);
     assert!(
-        line.stdout.contains("main pending shop@42fdcd8"),
+        line.stdout.contains("main running shop@42fdcd8"),
         "{line:?}"
     );
     let (chip, card) = bar_ci(&sandbox);
-    assert_eq!(chip["text"], "unknown", "{chip}");
+    assert_eq!(
+        (&chip["text"], &chip["tone"]),
+        (&json!("1 running"), &json!("busy")),
+        "{chip}"
+    );
     assert_eq!(
         (&shop_row(&card)["text"], &shop_row(&card)["tone"]),
-        (&json!("unknown"), &json!("muted")),
+        (&json!("running"), &json!("busy")),
         "a main still checked is no green yet: {card}"
     );
+}
+
+#[test]
+fn a_main_checked_again_shows_its_age_and_last_end_and_a_restarted_daemon_keeps_both() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    let before = shop_when(&sandbox, |shop| shop["main"]["state"] == "passing")["seen"].clone();
+    // A nightly run on the same head, which started 125 minutes before main was read.
+    let started = factory_core::timestamp::Timestamp::from_unix_millis(
+        before.as_i64().unwrap() - 125 * 60_000,
+    )
+    .to_string();
+    github.head_workflow_run_started(MAIN_HEAD, 46190337023, "in_progress", &started);
+    move_clock(&sandbox, 60);
+    sandbox.factory(&["wait", "ci", "main", "--timeout", "1s"]);
+    shop_when(&sandbox, |shop| shop["main"]["state"] == "pending");
+
+    let shown = || {
+        shop_row(&bar_ci(&sandbox).1)["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let running = |text: &str| text.starts_with("running 2h ") && text.ends_with("m, was green");
+    assert!(running(&shown()), "{}", shown());
+
+    // It shows what it kept, before and after a read that fails.
+    stop_daemon(&sandbox);
+    github.fail_actions(FORBIDDEN);
+    status(&sandbox);
+    assert!(running(&shown()), "{}", shown());
+}
+
+#[test]
+fn a_main_with_only_its_audit_failing_is_an_amber_audit_and_no_red() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.main_checks(&[
+        (801, "ci", "completed", Some("success")),
+        (802, "bun audit", "completed", Some("failure")),
+    ]);
+
+    let shop = shop_when(&sandbox, |shop| !shop["main"].is_null());
+
+    assert_eq!(shop["main"]["state"], "audit", "{shop}");
+    let line = sandbox.factory(&["status"]);
+    assert!(
+        line.stdout.contains("ci: main audit shop@42fdcd8 · "),
+        "{line:?}"
+    );
+    let (chip, card) = bar_ci(&sandbox);
+    assert_eq!(
+        (&chip["text"], &chip["tone"]),
+        (&json!("1 audit"), &json!("warn")),
+        "{chip}"
+    );
+    assert_eq!(
+        shop_row(&card),
+        json!({"kind": "text", "label": "CPT-Dawn/shop", "text": "audit", "tone": "warn"}),
+        "{card}"
+    );
+    // The database keeps the word too, and one an earlier factory made at this schema, without
+    // the table of what runs, is still read.
+    stop_daemon(&sandbox);
+    github.fail_actions(FORBIDDEN);
+    seed::write(
+        &sandbox.path("state/factory/factory.db"),
+        "DROP TABLE ci_main_running",
+    );
+    assert_eq!(status(&sandbox)["ci"]["repos"][0]["main"]["state"], "audit");
 }
 
 #[test]

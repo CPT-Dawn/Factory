@@ -70,6 +70,10 @@ _Avoid_: kvm floor, reserve
 The one document the factory gives the CockPit, the owner's at-a-glance display: what is up or down, the harnesses' quotas, the work in counts, the repos whose CI is not green, and the Docket. It names no holder, slot owner or waiter. The machine's load is the CockPit's own to show, and stays on the agent surface.
 _Avoid_: bar feed, status feed
 
+**Audit**:
+The state of a main where only security checks failed: a security notice about a package, and no broken build or test. A security check is a GitHub Actions job named exactly `audit`, `bun audit` or `cargo-deny advisories`, or any job of a workflow named exactly `bun audit`. A check of any other name counts as a build or a test, so its failure is red (`is_security` in `crates/factory-core/src/ci.rs`). Main is otherwise red, running (a check is still going and none failed), green, or unknown (GitHub can't be read, or has not answered yet).
+_Avoid_: security red, soft red
+
 **Docket**:
 The owner's open issues and PRs across all their GitHub repos except archived ones and forks, in counts only: Yours (to triage, to build, to review), Agents' (waiting, in progress), Parked, and what opened and closed today. Agents' in progress reads 0 since the lead layer retired (ADR 0008), and every open PR that is not a draft is Yours to review. The factory reads it from GitHub every 5 minutes.
 _Avoid_: backlog, inbox
