@@ -432,8 +432,8 @@ pub struct CiReads {
     heads: Cache<Option<String>>,
 }
 
-/// What the Docket reads (#265): the owner's repos on [`HOST`] with their issues and PRs, conditionally
-/// as [`CiReads`] does.
+/// What the Docket reads (#265): the owner's repos on [`HOST`] with their issues and PRs,
+/// conditionally as [`CiReads`] does.
 #[derive(Default)]
 pub struct DocketReads {
     repos: Cache<Page<OwnedRepo>>,

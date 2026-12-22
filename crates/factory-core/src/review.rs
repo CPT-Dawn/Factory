@@ -1076,9 +1076,10 @@ impl Reading {
     }
 
     /// Holds a fix round's reading to the round's rules. Each of the `previous` round's open
-    /// findings the reviewer did not mark by its id stays open, as still present: nothing
-    /// shows it fixed. One it returned by its id with no status is still present too. A new finding off the lines `fix` touched is dropped, unless it is hard
-    /// or a security problem. A reading with no findings ledger is returned as it is.
+    /// findings the reviewer did not mark by its id stays open, as still present: nothing shows it
+    /// fixed. One it returned by its id with no status is still present too. A new finding off the
+    /// lines `fix` touched is dropped, unless it is hard or a security problem. A reading with no
+    /// findings ledger is returned as it is.
     pub fn within(self, previous: &[Finding], fix: &Fix) -> Reading {
         let Some(mut findings) = self.findings else {
             return self;

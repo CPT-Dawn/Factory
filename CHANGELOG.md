@@ -13,7 +13,6 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - `devlab each [options] [--jobs N] -- <cmd> ::: <item>...` runs a command once per item on every ready phone at once, each item on a device and slot of its own. It prints a line as each item ends and keeps each one's output in a log.
 - `devlab run --own` and `devlab acquire --own` take a new lease even when the worktree holds one.
 - `devlab run` and `devlab exec` give the command `DEVLAB_COMMAND_START`, the epoch second it started, so a deadline need not count the wait in the queue. A value the caller set is kept.
-
 - The machine config's `emulatorGuestMB` sets the memory an emulator's guest has: 2560 by default, which is what every guest had, and 4096 for a 4 GB one.
 - `factory doctor` names each emulator AVD that no slot boots any more: one past `maxEmulators`, or one kept for an API level that went unused for 30 days. It gives the size and the command that deletes it, and deletes none itself.
 
@@ -21,8 +20,8 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 - An emulator's AVD follows the machine config when it next starts. Another `emulatorGuestMB` keeps its data and costs one cold boot. **Another `emulatorImage` makes the AVD anew, and every app, login and file on it is gone.** An AVD kept for an API level is made anew the same way when a better image of its level is installed. Every AVD from before this version boots cold once.
 - Room books 4608 MB for an emulator that boots, its guest and 2048 MB on the host. It booked 3072 MB, and two emulators at once held 8.2 to 9.0 GB. An emulator now waits for 1536 MB more to be free. Set `emulatorRamMB` to book another amount, and remove it, or raise it, if you give the guest more memory.
-- The private-address guard reads its list from that file, outside git, and `factory doctor` says how many addresses it holds.
-- It checks what a commit or push really adds, binary files, messages, authors, committers and annotated tags included, and matches an address only as a whole. Its refusal names the repo and the file and line or the commit.
+- The private-address guard reads its list from `~/.local/share/factory/private-addresses`, outside git, and `factory doctor` says how many addresses it holds.
+- The guard checks what a commit or push really adds, binary files, messages, authors, committers and annotated tags included, and matches an address only as a whole. Its refusal names the repo and the file and line or the commit.
 - Room counts CI's memory once, in what jobs can't give back. A CI job's need no longer includes its page cache, a job on the VPS (`[ci] vps_runners`) books nothing on this PC, and what running jobs hold already is not set aside again. A need is learned by job name, not by class, from the `ci-job-end` events the CI runner logs: `factory log ci-job-end repo=<owner/name> job=<name> held_mb=<MB>`. The daemon no longer measures jobs itself, `factory status --json` drops `lab.needs.measuring`, and a CI need names its `job`, not its `class`.
 - One owner may lease every phone while no other owner waits for one. Set `maxDevicesPerOwner` to keep a fixed cap.
 - A phone lease adds far less to a command. The lab reads a phone in one adb call instead of five, looks only at the phones a request can take and at all of those at once, and asks docker once for all the slots. A waiter gets a phone as soon as the last lease is cleaned off it.

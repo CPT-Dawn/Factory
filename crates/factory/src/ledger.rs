@@ -98,12 +98,11 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// Adds to `peaks` what each measured claim past byte `from` left, in MB, oldest first
-    /// (#226): each `stack-end`'s peak by its project, and what each `ci-job-end`'s job held by
-    /// its repo and name. Gives where the last whole line ends, to read on from. An event with no
-    /// such number is left out, and so are a `lead-end`'s,
-    /// which only the retired lead layer wrote (ADR 0008), and the `peak_mb` of an earlier
-    /// `ci-job-end`, which counted the job's page cache.
+    /// Adds to `peaks` what each measured claim past byte `from` left, in MB, oldest first (#226):
+    /// each `stack-end`'s peak by its project, and what each `ci-job-end`'s job held by its repo
+    /// and name. Gives where the last whole line ends, to read on from. An event with no such
+    /// number is left out, and so are a `lead-end`'s, which only the retired lead layer wrote (ADR
+    /// 0008), and the `peak_mb` of an earlier `ci-job-end`, which counted the job's page cache.
     pub fn peaks_past(&self, from: u64, peaks: &mut Peaks) -> io::Result<u64> {
         let mut file = File::open(&self.path)?;
         file.seek(SeekFrom::Start(from))?;

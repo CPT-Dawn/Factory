@@ -1,7 +1,7 @@
-//! Learned needs (ADR 0006, #226): what a stack or a CI job needs, from the peaks
-//! their measured claims left in the ledger. A stack's peak lands with a `stack-end` once the
-//! stack sweep sees it stop, a CI job's with a `ci-job-end`, which the CI runner logs
-//! as the job's container exits. The `lead-end`s an earlier factory logged teach nothing (ADR 0008).
+//! Learned needs (ADR 0006, #226): what a stack or a CI job needs, from the peaks their measured
+//! claims left in the ledger. A stack's peak lands with a `stack-end` once the stack sweep sees it
+//! stop, a CI job's with a `ci-job-end`, which the CI runner logs as the job's container exits. The
+//! `lead-end`s an earlier factory logged teach nothing (ADR 0008).
 
 use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex};
