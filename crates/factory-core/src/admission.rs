@@ -39,10 +39,24 @@ pub fn admits(room_mb: i64, need_mb: i64, floor_mb: i64) -> bool {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Peaks {
     pub stacks: BTreeMap<String, Vec<u64>>,
-    pub ci: BTreeMap<(String, String), Vec<u64>>,
+    ci: BTreeMap<(String, String), Vec<u64>>,
 }
 
 impl Peaks {
+    /// The key `repo`'s CI job `name` was measured under: GitHub takes a repo's name in any case,
+    /// and the runner that logs it and the checkout's remote may each write it their own way.
+    fn ci_key(&self, repo: &str, name: &str) -> Option<&(String, String)> {
+        self.ci
+            .keys()
+            .find(|(of, job)| job == name && of.eq_ignore_ascii_case(repo))
+    }
+
+    /// Adds the `held_mb` that `repo`'s CI job `name` was measured at.
+    pub fn add_ci(&mut self, repo: String, name: String, held_mb: u64) {
+        let key = self.ci_key(&repo, &name).cloned().unwrap_or((repo, name));
+        self.ci.entry(key).or_default().push(held_mb);
+    }
+
     /// The learned need of a stack of `project`, in MB: `stack_ram_mb` (the machine config's
     /// `stackRamMB`) until one is measured.
     pub fn stack_need_mb(&self, project: &str, stack_ram_mb: i64) -> i64 {
@@ -56,8 +70,8 @@ impl Peaks {
     /// that name is measured.
     pub fn ci_need_mb(&self, repo: &str, name: &str, class: JobClass) -> i64 {
         learned_need_mb(
-            self.ci
-                .get(&(repo.to_owned(), name.to_owned()))
+            self.ci_key(repo, name)
+                .and_then(|key| self.ci.get(key))
                 .map_or(&[][..], Vec::as_slice),
             class.booking_mb(),
         )

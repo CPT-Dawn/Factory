@@ -385,7 +385,8 @@ fn commit_words(dir: &Path, commit: &Commit) -> Vec<String> {
         let path = dir.join(expand_home(file));
         // Only a file that ends: `-F /dev/zero` never would.
         fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
-        fs::read_to_string(path).ok()
+        let text = fs::read(path).ok()?;
+        Some(String::from_utf8_lossy(&text).into_owned())
     }));
     words
 }

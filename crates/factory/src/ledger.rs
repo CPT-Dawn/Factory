@@ -82,7 +82,7 @@ fn measured(line: &str, peaks: &mut Peaks) {
         Some(CI_JOB_END) => {
             if let (Some(repo), Some(job), Some(held)) = (text("repo"), text("job"), mb("held_mb"))
             {
-                peaks.ci.entry((repo, job)).or_default().push(held);
+                peaks.add_ci(repo, job, held);
             }
         }
         _ => {}

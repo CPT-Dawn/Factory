@@ -84,11 +84,12 @@ fn a_ci_job_needs_its_classs_booking_until_one_of_its_name_is_measured_in_its_re
     let mut peaks = Peaks::default();
     let need = |peaks: &Peaks, repo: &str, name: &str| peaks.ci_need_mb(repo, name, JobClass::Kvm);
     assert_eq!(need(&peaks, "acme/shop", "smoke"), 8_192);
-    peaks.ci.insert(
-        ("acme/shop".to_owned(), "smoke".to_owned()),
-        vec![5_000, 5_500],
-    );
+    for held in [5_000, 5_500] {
+        peaks.add_ci("acme/shop".to_owned(), "smoke".to_owned(), held);
+    }
     assert_eq!(need(&peaks, "acme/shop", "smoke"), 5_500);
+    // GitHub takes the repo's name in any case.
+    assert_eq!(need(&peaks, "Acme/Shop", "smoke"), 5_500);
     // Another job of its class, and its namesake in another repo, were not measured.
     assert_eq!(need(&peaks, "acme/shop", "e2e"), 8_192);
     assert_eq!(need(&peaks, "acme/other", "smoke"), 8_192);
@@ -98,9 +99,7 @@ fn a_ci_job_needs_its_classs_booking_until_one_of_its_name_is_measured_in_its_re
 fn the_learned_needs_name_each_measured_kind_and_the_defaults_and_floor() {
     let mut peaks = Peaks::default();
     peaks.stacks.insert("shop".to_owned(), vec![1_500; 25]);
-    peaks
-        .ci
-        .insert(("acme/shop".to_owned(), "gate".to_owned()), vec![900]);
+    peaks.add_ci("acme/shop".to_owned(), "gate".to_owned(), 900);
 
     let learned = peaks.learned(2_048, 1_024);
 
