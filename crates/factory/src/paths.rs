@@ -54,28 +54,30 @@ pub fn expand_home(path: &str) -> PathBuf {
     factory_core::hook::expand_tilde(path, home.as_deref())
 }
 
+/// An environment variable; an empty one counts as unset, as in factory-stats.
+fn var(key: &str) -> Option<OsString> {
+    env::var_os(key).filter(|value| !value.is_empty())
+}
+
+fn home() -> OsString {
+    var("HOME").unwrap_or_else(|| OsString::from("/"))
+}
+
+/// The XDG base dir `key` names, else `fallback` under the home directory.
+fn xdg(key: &str, fallback: &str) -> PathBuf {
+    var(key).map_or_else(|| Path::new(&home()).join(fallback), PathBuf::from)
+}
+
 /// The config dir, `${XDG_CONFIG_HOME:-$HOME/.config}/factory`: all a hook needs of the paths, since
 /// it never talks to the daemon.
 pub fn config_dir() -> PathBuf {
-    let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
-    var("XDG_CONFIG_HOME")
-        .map_or_else(
-            || Path::new(&var("HOME").unwrap_or_else(|| OsString::from("/"))).join(".config"),
-            PathBuf::from,
-        )
-        .join("factory")
+    xdg("XDG_CONFIG_HOME", ".config").join("factory")
 }
 
 /// The data dir, `${XDG_DATA_HOME:-$HOME/.local/share}/factory`: what outlives a reinstall and is
 /// no config, so no repo holds it.
 pub fn data_dir() -> PathBuf {
-    let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
-    var("XDG_DATA_HOME")
-        .map_or_else(
-            || Path::new(&var("HOME").unwrap_or_else(|| OsString::from("/"))).join(".local/share"),
-            PathBuf::from,
-        )
-        .join("factory")
+    xdg("XDG_DATA_HOME", ".local/share").join("factory")
 }
 
 /// The wiki of the repo named `repo`, where the chief of staff keeps its notes.
@@ -250,16 +252,10 @@ pub fn runtime_dir() -> Option<PathBuf> {
 
 impl Paths {
     pub fn from_env() -> Result<Paths, Failure> {
-        // An empty variable counts as unset, as in factory-stats.
-        let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
-        let home = || var("HOME").unwrap_or_else(|| OsString::from("/"));
-        let state = match (var("FACTORY_STATE"), var("XDG_STATE_HOME")) {
-            (Some(dir), _) => PathBuf::from(dir),
-            (None, Some(dir)) => Path::new(&dir).join("factory"),
-            (None, None) => Path::new(&home()).join(".local/state/factory"),
-        };
-        let config_home = var("XDG_CONFIG_HOME")
-            .map_or_else(|| Path::new(&home()).join(".config"), PathBuf::from);
+        let state = var("FACTORY_STATE").map_or_else(
+            || xdg("XDG_STATE_HOME", ".local/state").join("factory"),
+            PathBuf::from,
+        );
         let config = config_dir();
         let claude = var("CLAUDE_CONFIG_DIR")
             .map_or_else(|| Path::new(&home()).join(".claude"), PathBuf::from);
@@ -272,7 +268,7 @@ impl Paths {
             config,
             claude,
             bin: Path::new(&home()).join(".local/bin"),
-            units: config_home.join("systemd/user"),
+            units: xdg("XDG_CONFIG_HOME", ".config").join("systemd/user"),
             worktrees: Path::new(&home()).join(WORKTREES),
             kode: Path::new(&home()).join("Kode"),
         })
