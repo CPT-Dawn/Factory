@@ -1335,9 +1335,11 @@ fn short(sha: &str) -> &str {
 /// The findings in the report's last fenced `json` block, when it reads as a ledger.
 fn ledger(report: &str) -> Option<Vec<Finding>> {
     let start = report.rfind("```json\n")? + "```json\n".len();
-    let body = &report[start..];
-    let body = &body[..body.find("```")?];
-    let value: Value = serde_json::from_str(body).ok()?;
+    // Read to the end of the JSON value, not to the next fence: a finding may quote one.
+    let value: Value = serde_json::Deserializer::from_str(&report[start..])
+        .into_iter()
+        .next()?
+        .ok()?;
     value
         .get("findings")?
         .as_array()?
@@ -2285,5 +2287,21 @@ diff --git a/README.md b/README.md
             !pairs.iter().any(|p| p.starts_with("blocking=")),
             "{pairs:?}"
         );
+    }
+
+    #[test]
+    fn a_finding_that_quotes_a_fence_does_not_end_the_ledger() {
+        for quoted in ["```", "use ```json\\n{}\\n``` here"] {
+            let entry = entry("advisory", "spec", "t", "a.md:1", "")
+                .replace(r#""summary": "s""#, &format!(r#""summary": "{quoted}""#));
+            for report in [
+                report_of(std::slice::from_ref(&entry)),
+                format!("```json\n{{\"findings\": [{entry}]}}```\nVERDICT: findings\n"),
+            ] {
+                let reading = Reading::of(&report).unwrap();
+                assert_eq!(reading.counts.advisory, 1, "{report}");
+                assert_eq!(reading.verdict, Verdict::Clean, "{report}");
+            }
+        }
     }
 }
