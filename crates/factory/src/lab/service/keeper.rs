@@ -22,8 +22,9 @@ use factory_core::lab::js_number;
 use super::super::at_once;
 use super::super::{activity, android, context, events, host, lease, stack};
 use super::cleanup::Cleanup;
-use super::{Lab, Lease, grantable, lock_ignoring_poison, now_ms, reservations, store};
+use super::{Lab, Lease, grantable, holdings, now_ms, store};
 use crate::lab::wire::{Process, SlotRow};
+use crate::lock;
 
 /// The longest the keeper goes without a look: a changed config is read by then.
 const LOOK: Duration = Duration::from_secs(60);
@@ -55,9 +56,7 @@ impl Lab {
     /// stops it like any other (#84).
     fn adopt_stacks(self: &Arc<Self>) {
         let Ok(unheld) = self.write(|c, _| {
-            let leases = store::leases(c)?;
-            let mut holdings: Vec<_> = leases.iter().map(Lease::holding).collect();
-            holdings.extend(reservations::all(c)?.iter().map(|r| r.holding()));
+            let holdings = holdings(c)?;
             Ok(store::slots(c)?
                 .into_iter()
                 .filter(|s| !s.stack_ours && !s.stopping)
@@ -103,7 +102,7 @@ impl Lab {
     /// Watches the owner of `lease`, once per owner: when it exits, its leases are dropped.
     pub(super) fn watch_owner(self: &Arc<Self>, lease: &Lease) {
         let key = lease.owner_key();
-        if !lock_ignoring_poison(&self.watched).insert(key.clone()) {
+        if !lock(&self.watched).insert(key.clone()) {
             return;
         }
         let lab = Arc::clone(self);
@@ -111,7 +110,7 @@ impl Lab {
         on_thread("lab-owner", move || {
             // One that can't be watched is left to the gc of every write.
             let exited = host::wait_exit(pid, &start);
-            lock_ignoring_poison(&lab.watched).remove(&key);
+            lock(&lab.watched).remove(&key);
             if exited {
                 let _ = lab.write(|_, _| Ok(()));
             }
@@ -156,9 +155,8 @@ impl Lab {
                 let taken = store::taken(c)?;
                 // A slot a lease or a reservation holds, or a release is stopping, isn't idle.
                 let leases = store::leases(c)?;
-                let mut holdings: Vec<_> = leases.iter().map(Lease::holding).collect();
-                holdings.extend(reservations::all(c)?.iter().map(|r| r.holding()));
-                let mut stopping = lock_ignoring_poison(&self.stopping);
+                let holdings = holdings(c)?;
+                let mut stopping = lock(&self.stopping);
                 let emulators: Vec<store::EmulatorRow> = store::emulators(c)?
                     .into_iter()
                     .filter(|e| !stopping.emulators.contains(&e.idx))
@@ -306,9 +304,7 @@ impl Lab {
     fn stop_emulator(&self, row: &store::EmulatorRow, minutes: &str) {
         android::emulators().stop(&unit_name(row.idx), &row.serial, &AdbCli);
         let _ = self.write(|c, _| store::delete_emulator(c, row.idx, "ready"));
-        lock_ignoring_poison(&self.stopping)
-            .emulators
-            .remove(&row.idx);
+        lock(&self.stopping).emulators.remove(&row.idx);
         self.notify_waiters();
         eprintln!(
             "factory: lab: stopped emulator {}, idle for {minutes} min",
@@ -329,7 +325,7 @@ impl Lab {
                 store::idle_again(c, &row.project, row.slot, now_ms() / 1000)
             }
         });
-        lock_ignoring_poison(&self.stopping)
+        lock(&self.stopping)
             .slots
             .remove(&(row.project.clone(), row.slot));
         self.notify();

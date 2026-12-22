@@ -145,28 +145,31 @@ fn ci_file(ci_slice: &str, name: &str) -> Option<String> {
         .find_map(|path| fs::read_to_string(manager.join(path).join(name)).ok())
 }
 
+/// What `pick` finds in the columns of each TCP socket the kernel lists, IPv4 and IPv6.
+fn tcp_sockets<T: Ord>(pick: impl Fn(&[&str]) -> Option<T>) -> BTreeSet<T> {
+    let mut found = BTreeSet::new();
+    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        found.extend(text.lines().skip(1).filter_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            pick(&cols)
+        }));
+    }
+    found
+}
+
+/// The port of the address in column `col`, `<hex address>:<hex port>`.
+fn port_in(cols: &[&str], col: usize) -> Option<u16> {
+    let hex = cols.get(col)?.rsplit(':').next()?;
+    u16::from_str_radix(hex, 16).ok()
+}
+
 /// TCP ports something listens on, IPv4 and IPv6.
 pub fn listening_ports() -> BTreeSet<u32> {
-    let mut ports = BTreeSet::new();
-    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(text) = fs::read_to_string(file) else {
-            continue;
-        };
-        for line in text.lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.get(3) != Some(&"0A") {
-                continue;
-            }
-            if let Some(port) = cols
-                .get(1)
-                .and_then(|local| local.rsplit(':').next())
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            {
-                ports.insert(port);
-            }
-        }
-    }
-    ports
+    tcp_sockets(|cols| {
+        let listens = cols.get(3) == Some(&"0A");
+        listens.then(|| port_in(cols, 1)).flatten().map(u32::from)
+    })
 }
 
 /// The adb server's port, as adb itself finds it: `ANDROID_ADB_SERVER_PORT`, else 5037.
@@ -203,26 +206,12 @@ pub fn adb_session(roots: &[i64], port: u16) -> bool {
 
 /// The inodes of the established TCP connections to `port`, IPv4 and IPv6.
 fn adb_sockets(port: u16) -> BTreeSet<u64> {
-    let mut inodes = BTreeSet::new();
-    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(text) = fs::read_to_string(file) else {
-            continue;
-        };
-        for line in text.lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            let to_port = cols
-                .get(2)
-                .and_then(|remote| remote.rsplit(':').next())
-                .and_then(|hex| u16::from_str_radix(hex, 16).ok());
-            if cols.get(3) != Some(&"01") || to_port != Some(port) {
-                continue;
-            }
-            if let Some(inode) = cols.get(9).and_then(|i| i.parse().ok()) {
-                inodes.insert(inode);
-            }
-        }
-    }
-    inodes
+    tcp_sockets(|cols| {
+        let connected = cols.get(3) == Some(&"01") && port_in(cols, 2) == Some(port);
+        connected
+            .then(|| cols.get(9).and_then(|inode| inode.parse().ok()))
+            .flatten()
+    })
 }
 
 /// `roots` and every process that descends from one of them, but this process and its own.

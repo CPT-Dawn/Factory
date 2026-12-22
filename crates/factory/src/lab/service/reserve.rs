@@ -16,12 +16,12 @@ use tokio::io::{AsyncBufRead, AsyncWrite, Lines};
 use tokio::time::Instant;
 
 use super::{
-    Answer, Facts, Lab, Present, RECHECK, blocking, gather_stack, grant_board, grant_project,
-    lock_ignoring_poison, parse,
+    Answer, Facts, Lab, Present, RECHECK, blocking, gather_stack, grant_board, grant_project, parse,
 };
 use crate::lab::reservations;
 use crate::lab::store;
 use crate::lab::wire::{ReserveParams, Reserved, UnreserveIdsParams, UnreserveParams};
+use crate::lock;
 use crate::protocol::{ErrorBody, Outcome, Request, send};
 use factory_core::lab::base_name;
 
@@ -83,7 +83,7 @@ fn enqueue(lab: &Lab, p: &ReserveParams) -> Answer<i64> {
 
 fn try_reserve(lab: &Lab, p: &ReserveParams, waiter: i64, facts: &Facts) -> Answer<Tried> {
     lab.write(|c, now| {
-        let stopping = lock_ignoring_poison(&lab.stopping).clone();
+        let stopping = lock(&lab.stopping).clone();
         // A reservation starts no stack: it claims no memory (#226).
         let board = grant_board(
             c,

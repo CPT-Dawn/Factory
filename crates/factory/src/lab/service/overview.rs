@@ -6,21 +6,20 @@ use factory_core::status::{self, Queued};
 
 use super::{Answer, Lab, store};
 use crate::lab::reservations;
+use crate::lock;
 
 impl Lab {
     /// The leases, slots and queue now, after the same housekeeping every lab call does (a
     /// dead owner's lease is dropped first).
     pub async fn overview(self: &std::sync::Arc<Self>) -> Answer<status::Lab> {
         let lab = std::sync::Arc::clone(self);
-        tokio::task::spawn_blocking(move || lab.overview_now())
-            .await
-            .unwrap_or_else(|e| Err(super::failed(&e)))
+        super::blocking(move || lab.overview_now()).await
     }
 
     fn overview_now(&self) -> Answer<status::Lab> {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
-        let seen = super::lock_ignoring_poison(&self.stacks).clone();
+        let seen = lock(&self.stacks).clone();
         let peaks = self.needs.peaks();
         self.write(|c, _| {
             let leases = store::leases(c)?;

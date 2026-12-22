@@ -40,6 +40,7 @@ use super::wire::{
     RUN_STOPPING, RunAsk, RunEnd, RunEnded, RunResume,
 };
 use crate::client::{self, Session};
+use crate::lock;
 use crate::output::Failure;
 use crate::paths::{Paths, answer_timeout};
 use crate::protocol::{Outcome, Request, Response};
@@ -458,12 +459,6 @@ fn keep(state: &(Mutex<State>, Condvar), session: Session, paths: &Paths) {
     }
     lock(mutex).settled = true;
     settled.notify_all();
-}
-
-fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
-    state
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 /// devlab got `signal`: it says so before anything else. While the command runs, the command

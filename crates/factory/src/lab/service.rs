@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, Once, OnceLock, mpsc};
 use std::time::Duration;
 
 use factory_adapters::adb::{AdbCli, AdbTrack};
@@ -69,6 +69,7 @@ use super::wire::{
 use super::{activity, events, readiness, reservations};
 use super::{android, at_once, context, host, stack};
 use crate::ledger::Ledger;
+use crate::lock;
 use crate::needs::Needs;
 use crate::output::Failure;
 use crate::paths::drop_grace;
@@ -266,11 +267,6 @@ impl DeviceList {
     }
 }
 
-/// The lock, whether or not a thread panicked while it held it.
-fn lock_ignoring_poison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 mod cockpit;
 mod overview;
 mod room;
@@ -347,7 +343,7 @@ impl Lab {
         let cfg = context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
         let peaks = self.needs.peaks();
-        let mut seen = lock_ignoring_poison(&self.stacks).clone();
+        let mut seen = lock(&self.stacks).clone();
         // Its own stack is the claim, not a part of room.
         seen.insert((p.project.clone(), p.slot), true);
         let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &peaks))?;
@@ -579,13 +575,13 @@ impl Lab {
                             // and one past that check has committed by the time the gate is ours.
                             // Once the store's lock is ours too, none that read it still decides.
                             {
-                                let _gate = lock_ignoring_poison(&lab.list_gate);
+                                let _gate = lock(&lab.list_gate);
                                 lab.attached.send_modify(|d| {
                                     d.stale = true;
                                     d.ends += 1;
                                 });
                             }
-                            drop(lock_ignoring_poison(&lab.store));
+                            drop(lock(&lab.store));
                             lab.phone_stream_ended();
                             lab.notify_waiters();
                         },
@@ -618,12 +614,10 @@ impl Lab {
     /// One read transaction, on a connection of its own: it waits for no write and drops
     /// nothing, so what only looks at the lab (the cockpit, the sweeps) changes none of it.
     fn read<T>(&self, work: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Answer<T> {
-        lock_ignoring_poison(&self.reader)
-            .read(work)
-            .map_err(|e| ErrorBody {
-                code: Exit::Precondition.code(),
-                message: format!("lab store {}: {e}; retry", self.path.display()),
-            })
+        lock(&self.reader).read(work).map_err(|e| ErrorBody {
+            code: Exit::Precondition.code(),
+            message: format!("lab store {}: {e}; retry", self.path.display()),
+        })
     }
 
     /// [`Lab::write`], and a line for each lease this very write dropped because its owner
@@ -682,7 +676,7 @@ impl Lab {
         let notify = !freed.is_empty() || !unreserved.is_empty();
         // Under the store's lock, so no gc misses a reservation another write just dropped.
         let unreserved = {
-            let mut untold = lock_ignoring_poison(&self.untold);
+            let mut untold = lock(&self.untold);
             untold.extend(unreserved.iter().cloned());
             if tell {
                 std::mem::take(&mut *untold)
@@ -743,7 +737,7 @@ impl Lab {
     /// and the stack sweep looks at the stacks again.
     fn notify(&self) {
         self.notify_waiters();
-        lock_ignoring_poison(&self.sweeps).ask();
+        lock(&self.sweeps).ask();
         if let Some(sweep) = self.sweep.get() {
             let _ = sweep.send(());
         }
@@ -752,7 +746,7 @@ impl Lab {
     /// Whether the stack sweep has a change to the lab still to look at: what the cockpit says of
     /// the stacks may be about to change, and docker is about to be asked.
     pub fn stacks_checking(&self) -> bool {
-        lock_ignoring_poison(&self.sweeps).checking()
+        lock(&self.sweeps).checking()
     }
 
     /// Something changed that no slot did (a list from adb, a probe, a stream that ended, a
@@ -1322,7 +1316,7 @@ fn gather(
     };
     let own = gather_stack(p.project.as_ref());
     // This look at the project's own stacks is newer than the sweep's.
-    let mut seen = lock_ignoring_poison(&lab.stacks).clone();
+    let mut seen = lock(&lab.stacks).clone();
     seen.extend(own.seen);
     let facts = Facts {
         memory,
@@ -1745,7 +1739,7 @@ impl Lab {
     pub(super) fn probes(&self, c: &Connection) -> rusqlite::Result<Probes> {
         Ok(Probes {
             rows: readiness::all(c)?,
-            marks: lock_ignoring_poison(&self.marks).clone(),
+            marks: lock(&self.marks).clone(),
         })
     }
 }
@@ -2160,7 +2154,7 @@ fn try_grant(
             lease = Some(made);
             claimed = Some(from);
         }
-        let stopping = lock_ignoring_poison(&lab.stopping).clone();
+        let stopping = lock(&lab.stopping).clone();
         let room = if claims_memory {
             room::granted(c, facts.memory, &facts.cfg, &facts.seen, &facts.peaks)?
         } else {
@@ -2421,7 +2415,7 @@ fn try_grant(
             // The deadline wins over a probe that ended after it, and a stream that ended as
             // this look decided leaves nothing granted from its list: the request waits for the
             // next one (#63).
-            let held = lock_ignoring_poison(&lab.list_gate);
+            let held = lock(&lab.list_gate);
             let late = by.is_some_and(|by| std::time::Instant::now() >= by);
             let lost = {
                 let list = lab.attached.borrow();
@@ -2600,18 +2594,16 @@ impl Lab {
     fn ready(&self, d: &LeaseDevice, ask: &DeviceAsk) -> (Option<&'static str>, Option<String>) {
         let attachment = self.attached.borrow().since.get(&d.serial).copied();
         let now = std::time::Instant::now();
-        let prepped = lock_ignoring_poison(&self.marks)
-            .get_mut(&d.serial)
-            .is_some_and(|mark| {
-                let fresh = Some(mark.attachment) == attachment
-                    && mark.used.is_none()
-                    && !mark.overdue
-                    && mark.age_ms(now) <= PREPPED_FRESH_MS;
-                mark.used = Some(now);
-                let look = mark.look.as_ref().filter(|_| fresh);
-                look.is_some_and(|look| look.prepped(ask.stay_awake, ask.animations_off))
-            });
-        let known = lock_ignoring_poison(&self.abis).get(&d.serial).cloned();
+        let prepped = lock(&self.marks).get_mut(&d.serial).is_some_and(|mark| {
+            let fresh = Some(mark.attachment) == attachment
+                && mark.used.is_none()
+                && !mark.overdue
+                && mark.age_ms(now) <= PREPPED_FRESH_MS;
+            mark.used = Some(now);
+            let look = mark.look.as_ref().filter(|_| fresh);
+            look.is_some_and(|look| look.prepped(ask.stay_awake, ask.animations_off))
+        });
+        let known = lock(&self.abis).get(&d.serial).cloned();
         if prepped && known.is_some() {
             return (None, known);
         }
@@ -2620,7 +2612,7 @@ impl Lab {
         if d.kind == "phone"
             && let Some(abi) = &abi
         {
-            lock_ignoring_poison(&self.abis).insert(d.serial.clone(), abi.clone());
+            lock(&self.abis).insert(d.serial.clone(), abi.clone());
         }
         (warning, abi.or(known))
     }

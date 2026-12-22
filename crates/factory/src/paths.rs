@@ -64,7 +64,7 @@ fn home() -> OsString {
 }
 
 /// The XDG base dir `key` names, else `fallback` under the home directory.
-fn xdg(key: &str, fallback: &str) -> PathBuf {
+pub fn xdg(key: &str, fallback: &str) -> PathBuf {
     var(key).map_or_else(|| Path::new(&home()).join(fallback), PathBuf::from)
 }
 

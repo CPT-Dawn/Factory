@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use super::{Lease, lock_ignoring_poison};
+use super::Lease;
+use crate::lock;
 
 /// How long a look waits for a clean-up: one on a phone that answers takes about 0.1 s.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -39,7 +40,7 @@ impl Cleanups {
 
     /// Work on the devices `serials` that a look at one waits for as for a clean-up.
     pub fn begin_for(self: &Arc<Self>, serials: Vec<String>) -> Cleanup {
-        let mut running = lock_ignoring_poison(&self.running);
+        let mut running = lock(&self.running);
         for serial in &serials {
             *running.entry(serial.clone()).or_default() += 1;
         }
@@ -51,7 +52,7 @@ impl Cleanups {
 
     /// Waits until no clean-up of `serial` runs, or for [`PATIENCE`].
     pub fn wait_for(&self, serial: &str) {
-        let running = lock_ignoring_poison(&self.running);
+        let running = lock(&self.running);
         let _ = self
             .ended
             .wait_timeout_while(running, PATIENCE, |r| r.contains_key(serial));
@@ -60,7 +61,7 @@ impl Cleanups {
 
 impl Drop for Cleanup {
     fn drop(&mut self) {
-        let mut running = lock_ignoring_poison(&self.of.running);
+        let mut running = lock(&self.of.running);
         for serial in &self.serials {
             if let Some(n) = running.get_mut(serial) {
                 *n -= 1;

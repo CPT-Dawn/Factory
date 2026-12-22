@@ -27,9 +27,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{AbortHandle, JoinSet};
 
 use super::super::activity;
-use super::{Answer, Lab, Lease, lock_ignoring_poison, reclaimed_why, store};
+use super::{Answer, Lab, Lease, blocking, reclaimed_why, store};
 use crate::daemon::ACCEPT_PAUSE;
 use crate::lab::wire::AdbPort;
+use crate::lock;
 use crate::protocol::ErrorBody;
 
 /// How long an ended lease's proxy port stays bound, refusing every request: as long as a Gradle
@@ -79,7 +80,7 @@ impl Lab {
             return Ok(None);
         }
         let _starting = self.proxy_start.lock().await;
-        if let Some((port, _)) = lock_ignoring_poison(&self.proxies).listeners.get(&lease) {
+        if let Some((port, _)) = lock(&self.proxies).listeners.get(&lease) {
             return Ok(Some(AdbPort {
                 port: *port,
                 server,
@@ -90,10 +91,7 @@ impl Lab {
             message: format!("cannot listen for lease {lease}'s adb on 127.0.0.1: {e}; retry"),
         };
         let lab = Arc::clone(self);
-        let had =
-            tokio::task::spawn_blocking(move || lab.write(|c, _| store::adb_proxy_port(c, lease)))
-                .await
-                .unwrap_or_else(|e| Err(super::failed(&e)))?;
+        let had = blocking(move || lab.write(|c, _| store::adb_proxy_port(c, lease))).await?;
         let listener = match had {
             Some(port) => match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
                 Ok(listener) => listener,
@@ -108,11 +106,7 @@ impl Lab {
         let port = listener.local_addr().map_err(cannot)?.port();
         if had != Some(port) {
             let lab = Arc::clone(self);
-            tokio::task::spawn_blocking(move || {
-                lab.write(|c, _| store::keep_adb_proxy(c, lease, port))
-            })
-            .await
-            .unwrap_or_else(|e| Err(super::failed(&e)))?;
+            blocking(move || lab.write(|c, _| store::keep_adb_proxy(c, lease, port))).await?;
         }
         self.listen(lease, port, listener);
         Ok(Some(AdbPort { port, server }))
@@ -121,7 +115,7 @@ impl Lab {
     /// Accepts on `listener`, port `port`, as lease `lease`'s adb proxy.
     fn listen(self: &Arc<Self>, lease: i64, port: u16, listener: TcpListener) {
         let task = tokio::spawn(accept(Arc::clone(self), lease, port, listener));
-        lock_ignoring_poison(&self.proxies)
+        lock(&self.proxies)
             .listeners
             .insert(lease, (port, task.abort_handle()));
     }
@@ -131,9 +125,7 @@ impl Lab {
     /// the lease's next command tries it again before it takes a new one.
     pub async fn rebind_adb_proxies(self: &Arc<Self>) {
         let lab = Arc::clone(self);
-        let kept = tokio::task::spawn_blocking(move || lab.write(|c, _| store::adb_proxies(c)))
-            .await
-            .unwrap_or_else(|e| Err(super::failed(&e)));
+        let kept = blocking(move || lab.write(|c, _| store::adb_proxies(c))).await;
         let kept = match kept {
             Ok(kept) => kept,
             Err(e) => {
@@ -157,7 +149,7 @@ impl Lab {
     /// The devices the proxies' open connections use now, as `(lease, serial)`; `leases` are the
     /// leases with what they hold.
     pub(super) fn proxied(&self, leases: &[Lease]) -> Vec<(i64, String)> {
-        let proxies = lock_ignoring_poison(&self.proxies);
+        let proxies = lock(&self.proxies);
         let mut used: Vec<(i64, String)> = Vec::new();
         for (id, uses) in proxies.sessions.values() {
             let Some(lease) = leases.iter().find(|l| l.id == *id) else {
@@ -176,15 +168,13 @@ impl Lab {
     /// Lease `lease` as the store has it now; none once it ended.
     async fn lease_now(self: &Arc<Self>, lease: i64) -> Answer<Option<Lease>> {
         let lab = Arc::clone(self);
-        tokio::task::spawn_blocking(move || lab.read(|c| store::lease(c, lease)))
-            .await
-            .unwrap_or_else(|e| Err(super::failed(&e)))
+        blocking(move || lab.read(|c| store::lease(c, lease))).await
     }
 
     /// A connection opened on lease `lease`'s proxy: until it says otherwise, it uses each of the
     /// lease's devices.
     fn open_session(&self, lease: i64) -> u64 {
-        let mut proxies = lock_ignoring_poison(&self.proxies);
+        let mut proxies = lock(&self.proxies);
         let id = proxies.next;
         proxies.next += 1;
         proxies.sessions.insert(id, (lease, Uses::All));
@@ -196,7 +186,7 @@ impl Lab {
     /// Decided under the store's lock, so no reclaim comes between the answer and the use.
     fn admit(&self, lease: i64, id: u64, target: &Target) -> Answer<Option<String>> {
         let forget = |id| {
-            lock_ignoring_poison(&self.proxies).sessions.remove(&id);
+            lock(&self.proxies).sessions.remove(&id);
         };
         match target {
             Target::Kill => {
@@ -214,13 +204,13 @@ impl Lab {
                     reclaimed_why(&held, &first)
                 });
                 if taken.is_some() {
-                    lock_ignoring_poison(&self.proxies).sessions.remove(&id);
+                    lock(&self.proxies).sessions.remove(&id);
                 }
                 Ok(taken)
             }),
             Target::Device(serial) => self.write(|c, _| {
                 let held = store::lease(c, lease)?;
-                let mut proxies = lock_ignoring_poison(&self.proxies);
+                let mut proxies = lock(&self.proxies);
                 let Some(held) = held else {
                     proxies.sessions.remove(&id);
                     return Ok(None);
@@ -246,7 +236,7 @@ impl Lab {
     /// again. Recorded before the connection is forgotten, so no look finds neither.
     fn end_session(&self, id: u64) {
         let ended = self.write(|c, now| {
-            let mut proxies = lock_ignoring_poison(&self.proxies);
+            let mut proxies = lock(&self.proxies);
             let Some((lease, uses)) = proxies.sessions.get(&id).cloned() else {
                 return Ok(false);
             };
@@ -259,7 +249,7 @@ impl Lab {
             Ok(true)
         });
         if ended.unwrap_or_else(|_| {
-            lock_ignoring_poison(&self.proxies).sessions.remove(&id);
+            lock(&self.proxies).sessions.remove(&id);
             true
         }) {
             self.notify_waiters();
@@ -300,7 +290,7 @@ async fn accept(lab: Arc<Lab>, lease: i64, port: u16, listener: TcpListener) {
         }
     }
     {
-        let mut proxies = lock_ignoring_poison(&lab.proxies);
+        let mut proxies = lock(&lab.proxies);
         if proxies
             .listeners
             .get(&lease)
@@ -361,9 +351,7 @@ struct Open {
 
 impl Drop for Open {
     fn drop(&mut self) {
-        lock_ignoring_poison(&self.lab.proxies)
-            .sessions
-            .remove(&self.id);
+        lock(&self.lab.proxies).sessions.remove(&self.id);
     }
 }
 
@@ -383,9 +371,7 @@ async fn proxy(lab: Arc<Lab>, lease: i64, id: u64, mut client: TcpStream) {
         None => Target::Host,
     };
     let admitting = Arc::clone(&lab);
-    let refused = tokio::task::spawn_blocking(move || admitting.admit(lease, id, &target))
-        .await
-        .unwrap_or_else(|e| Err(super::failed(&e)));
+    let refused = blocking(move || admitting.admit(lease, id, &target)).await;
     let refused = match refused {
         Ok(refused) => refused,
         Err(body) => Some(body.message),

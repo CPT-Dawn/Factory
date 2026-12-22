@@ -27,7 +27,8 @@ use factory_core::lab::usb::{HiddenPhone, hidden_phones, vendor_name};
 use super::super::check::PhoneCheck;
 use super::super::readiness::{self, ReadyRow};
 use super::super::{context, events, store};
-use super::{Answer, Lab, Mark, failed, lock_ignoring_poison, now_ms};
+use super::{Answer, Lab, Mark, failed, now_ms};
+use crate::lock;
 use crate::paths::drop_grace;
 
 /// How old a probe `devlab check` answers from may be.
@@ -114,7 +115,7 @@ impl Lab {
     /// said to be missing from a list that has it. Reads what is kept: it spawns nothing and
     /// reads no sysfs.
     pub(super) fn hidden_phones(&self, listed: &[Attached]) -> Vec<HiddenPhone> {
-        lock_ignoring_poison(&self.hidden)
+        lock(&self.hidden)
             .phones
             .iter()
             .filter(|h| !listed.iter().any(|a| a.serial == h.serial))
@@ -125,7 +126,7 @@ impl Lab {
     /// While the USB bus can't be read, when the watcher last read it: the phones said hidden
     /// are the ones found then. None while it reads.
     pub(super) fn usb_unread_since(&self) -> Option<i64> {
-        let hidden = lock_ignoring_poison(&self.hidden);
+        let hidden = lock(&self.hidden);
         hidden.error.as_ref().map(|_| hidden.at)
     }
 
@@ -360,12 +361,12 @@ impl Watcher {
                     .collect::<Vec<_>>()
             }
             Err(why) => {
-                lock_ignoring_poison(&self.lab.hidden).error = Some(why);
+                lock(&self.lab.hidden).error = Some(why);
                 return;
             }
         };
         if !self.following {
-            let mut hidden = lock_ignoring_poison(&self.lab.hidden);
+            let mut hidden = lock(&self.lab.hidden);
             hidden.error = None;
             // Still the same device: its serial and a vendor of the same maker.
             hidden.phones.retain(|h| {
@@ -382,7 +383,7 @@ impl Watcher {
             .map(|a| a.serial.as_str())
             .collect();
         let found = hidden_phones(&on_bus, &listed);
-        let mut hidden = lock_ignoring_poison(&self.lab.hidden);
+        let mut hidden = lock(&self.lab.hidden);
         *hidden = Hidden {
             at: now_ms(),
             phones: found,
@@ -417,7 +418,7 @@ impl Watcher {
             let holder = self.lab.write(|c, _| {
                 let holder = readiness::holder(c, &gone.serial)?;
                 readiness::drop_row(c, &gone.serial)?;
-                lock_ignoring_poison(&self.lab.marks).remove(&gone.serial);
+                lock(&self.lab.marks).remove(&gone.serial);
                 Ok(holder)
             });
             // Named as it was while attached: the list it was on is still the one shown.
@@ -622,7 +623,7 @@ impl Watcher {
             if !look.overdue && look.begun.elapsed() >= OVERDUE {
                 look.overdue = true;
                 self.hung.insert(serial.clone());
-                if let Some(mark) = lock_ignoring_poison(&self.lab.marks).get_mut(serial) {
+                if let Some(mark) = lock(&self.lab.marks).get_mut(serial) {
                     mark.overdue = true;
                 }
             }
@@ -781,7 +782,7 @@ impl Watcher {
             };
             readiness::put(c, &row)?;
             let leased = store::taken(c)?.contains(&phone.serial);
-            let mut marks = lock_ignoring_poison(&self.lab.marks);
+            let mut marks = lock(&self.lab.marks);
             match mark.clone() {
                 Some(mark) => {
                     // One made while a lease held the phone, or begun before it did, does not
@@ -891,7 +892,7 @@ impl Watcher {
         let (row, mark) = self
             .lab
             .write(|c, _| {
-                let mark = lock_ignoring_poison(&self.lab.marks).get(serial).cloned();
+                let mark = lock(&self.lab.marks).get(serial).cloned();
                 Ok(readiness::get(c, serial)?.map(|row| (row, mark)))
             })
             .ok()
