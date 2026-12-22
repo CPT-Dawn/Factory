@@ -90,6 +90,10 @@ pub enum Command {
         /// A review outside a ticket's rounds, such as a retro's: its label names no -rN round
         #[arg(long, conflicts_with = "escalation")]
         standalone: bool,
+        /// A review that tries a reviewer out, left out of every measure of factory stats: its
+        /// label names no -rN round, and it counts toward no cap
+        #[arg(long, conflicts_with_all = ["escalation", "standalone", "follow_up"])]
+        eval: bool,
         /// The follow-up issue a new round 1 reviews, when its work was reviewed under a prefix
         /// that used its cap: #12, 12, owner/repo#12 or an issue URL
         #[arg(long, value_name = "ISSUE")]
@@ -158,8 +162,10 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum HookCommand {
-    /// Before a tool runs: refuse npm, pkill -f and killall, a leaking commit or push, a REPL script that can't run
+    /// Before a tool runs: refuse npm, pkill -f and killall, a leaking commit or push, op where nobody can approve it, a REPL script that can't run
     PreTool,
+    /// When a command would open an approval dialog: refuse it saying how to write it, and log a dialog event
+    PermissionRequest,
     /// After a tool ran: a note to the model when its result is over 20k characters
     PostTool,
     /// When a subagent stops: send back a report longer than its template

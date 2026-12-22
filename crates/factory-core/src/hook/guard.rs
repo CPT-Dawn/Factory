@@ -1,18 +1,99 @@
 //! The guards over a command line's shell text: what would burn the CPU every agent and CI on
-//! this host share, what stops on an approval dialog nobody answers, and a JS object run as a
-//! command. Each looks at what the line says and lets through what it cannot read: a false
-//! positive stops every agent on the machine.
+//! this host share, a JS object run as a command, and an rm that an empty variable would start at
+//! `/`. Each looks at what the line says and lets through what it cannot read: a false positive
+//! stops every agent on the machine.
 
 use super::GitAction;
 use super::js;
-use super::shell::{self, Invocation, Part};
+use super::scope::{Scope, Values};
+use super::shell::{self, Invocation, Line, Part};
 
 /// The capped scope a CPU-heavy command runs in on this host.
 const CAPPED: &str = "systemd-run --user --scope -p CPUQuota=200% -- <cmd>";
 
 /// The refusal for a command line one of the guards stops, with the fix in it.
 pub fn shell_trap(command: &str) -> Option<String> {
-    trap_in(command, false)
+    trap_in(&shell::line(command), Values::default())
+}
+
+/// [`shell_trap`] over `line`, read where the variables in `values` have one.
+fn trap_in(line: &Line, values: Values) -> Option<String> {
+    let parts = &line.parts;
+    let mut scope = Scope::new(values);
+    if endless_empty_loop(parts) {
+        return Some(burns("an endless loop that never waits"));
+    }
+    for (at, part) in parts.iter().enumerate() {
+        if let Part::Command(words) = part {
+            scope.enter(words);
+        }
+        if let Some(reason) = line
+            .scripts(at)
+            .find_map(|script| trap_in(script, scope.now.clone()))
+        {
+            return Some(reason);
+        }
+        let Part::Command(words) = part else {
+            scope.part(part);
+            continue;
+        };
+        if let Some(reason) = command_trap(line, at, words, &scope.now) {
+            return Some(reason);
+        }
+        scope.leave(words);
+    }
+    None
+}
+
+/// [`trap_in`] for the simple command at `at`.
+fn command_trap(line: &Line, at: usize, words: &[String], values: &Values) -> Option<String> {
+    if words[0].starts_with("[object") {
+        return Some(OBJECT.to_owned());
+    }
+    let call = shell::invocation(words)?;
+    let first = words.len() - call.args.len();
+    if let Some(arg) = shell::script_arg(&call) {
+        // What this shell expands in the script has this shell's values; the rest, the child's.
+        let (script, empty) =
+            line.expanded(at, first + arg, &call.args[arg], |name| values.has(name));
+        let mut seen = values.seen_by(words, &call);
+        empty.iter().for_each(|name| seen.forget(name));
+        return trap_in(&shell::line(&script), seen);
+    }
+    if let Some(what) = burner(&call, backgrounded(&line.parts, at)) {
+        return Some(burns(what));
+    }
+    let name = rm_under_variable(&call, |i| line.variable_root(at, first + i), values)?;
+    Some(format!(
+        "A recursive rm on ${name}/ starts at / when {name} is empty: write ${{{name}:?}}/, which stops there instead, or give {name} its value earlier in the same command."
+    ))
+}
+
+/// The variable a recursive `rm` starts a path at that has no value in `values`. `root` says it of
+/// an argument.
+fn rm_under_variable<'a>(
+    call: &Invocation<'_>,
+    root: impl Fn(usize) -> Option<&'a str>,
+    values: &Values,
+) -> Option<&'a str> {
+    if call.program != "rm" || !recursive(call.args) {
+        return None;
+    }
+    (0..call.args.len())
+        // The word after a redirection is a file the shell opens, not one rm removes.
+        .filter(|i| *i == 0 || !call.args[i - 1].ends_with(['>', '<']))
+        .filter_map(root)
+        .find(|name| !values.has(name))
+}
+
+/// Whether an rm's options say `-r`, `-R` or `--recursive`, which GNU rm also takes cut short.
+fn recursive(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| *arg != "--")
+        .any(|arg| match arg.strip_prefix("--") {
+            Some(long) => !long.is_empty() && "recursive".starts_with(long),
+            None => arg.starts_with('-') && arg.contains(['r', 'R']),
+        })
 }
 
 /// The refusal for a REPL script whose wait loop, or the shell text of one of whose `$`…``
@@ -105,7 +186,7 @@ fn repl_waits(calls: &[js::ShellCall]) -> Option<String> {
             continue;
         };
         return Some(format!(
-            "REPL line {}: this script {why}; one wait per REPL call, or factory wait lead --any.",
+            "REPL line {}: this script {why}; one wait per REPL call.",
             call.line
         ));
     }
@@ -124,216 +205,8 @@ fn waits_in(command: &str) -> usize {
         .count()
 }
 
-/// [`shell_trap`] over `command`, which is the script of a `bash -c` when `in_script`.
-fn trap_in(command: &str, in_script: bool) -> Option<String> {
-    let line = shell::line(command);
-    let parts = &line.parts;
-    if endless_empty_loop(parts) {
-        return Some(burns("an endless loop that never waits"));
-    }
-    for (at, part) in parts.iter().enumerate() {
-        let Part::Command(words) = part else {
-            continue;
-        };
-        if words[0].starts_with("[object") {
-            return Some(OBJECT.to_owned());
-        }
-        let Some(call) = shell::invocation(words) else {
-            continue;
-        };
-        if let Some(script) = shell::shell_script(&call) {
-            if let Some(reason) = trap_in(script, true) {
-                return Some(reason);
-            }
-            continue;
-        }
-        if let Some(what) = burner(&call, backgrounded(parts, at)) {
-            return Some(burns(what));
-        }
-        // The word index of the first argument, as the line's marks count words.
-        let first = words.len() - call.args.len();
-        if call.program == "rm"
-            && (in_script || rm_targets(call.args).any(|i| line.expands(at, first + i)))
-        {
-            return Some(RM_BAIT.to_owned());
-        }
-        if quoted_anchor(&call, |i| line.quoted_dollar(at, words.len() - i)) {
-            return Some(QUOTED_ANCHOR.to_owned());
-        }
-    }
-    None
-}
-
-/// The refusal for an rm that stops on an approval dialog, which bypass mode can't skip.
-const RM_BAIT: &str = "An rm on a variable, glob or $(…), or inside bash -c, stops on an approval dialog nobody answers: run rm on a literal absolute path, as a command of its own.";
-
-/// Which of an rm's arguments it removes: those that are no options.
-fn rm_targets(args: &[String]) -> impl Iterator<Item = usize> + '_ {
-    let end = args.iter().position(|a| a == "--");
-    args.iter()
-        .enumerate()
-        .filter_map(move |(at, arg)| match end {
-            Some(end) if at > end => Some(at),
-            Some(end) if at == end => None,
-            _ => (!arg.starts_with('-')).then_some(at),
-        })
-}
-
 /// The refusal for a command that is a JS object's `[object Object]`.
 const OBJECT: &str = "A JS object was interpolated into the command; pass a string or array.";
-
-/// The refusal for a grep pattern whose `$` sits inside shell quotes.
-const QUOTED_ANCHOR: &str = "A $ in a quoted grep/rg pattern stops on an approval dialog. Blank lines: rg -vx '\\s*'. End anchor: rg -e foo$ unquoted. Fixed text: rg -F 'x'. A ${} value: grep -vxF ${path}.";
-
-/// How a grep reads its options' values.
-struct Grammar {
-    /// The short options that take a value, attached or as the next word.
-    short: &'static str,
-    /// The short options whose value, when there is one, is only the rest of their word.
-    attached: &'static str,
-    /// The long options of `GREP_LONG_VALUES` whose value only `=` gives, as GNU grep's `--color`.
-    optional: &'static [&'static str],
-}
-
-const GREP: Grammar = Grammar {
-    short: "efmABCdD",
-    attached: "",
-    optional: &["color"],
-};
-const RG: Grammar = Grammar {
-    short: "efgmtTjMABCErd",
-    attached: "",
-    optional: &[],
-};
-const GIT_GREP: Grammar = Grammar {
-    short: "efmABC",
-    attached: "O",
-    optional: &["color", "open-files-in-pager"],
-};
-
-/// Their long options that take the next word as their value when no `=` gives it.
-const GREP_LONG_VALUES: &[&str] = &[
-    "after-context",
-    "before-context",
-    "binary-files",
-    "color",
-    "colors",
-    "context",
-    "context-separator",
-    "devices",
-    "dfa-size-limit",
-    "directories",
-    "encoding",
-    "engine",
-    "exclude",
-    "exclude-dir",
-    "exclude-from",
-    "field-context-separator",
-    "field-match-separator",
-    "glob",
-    "group-separator",
-    "hostname-bin",
-    "hyperlink-format",
-    "iglob",
-    "ignore-file",
-    "include",
-    "label",
-    "max-columns",
-    "max-count",
-    "max-depth",
-    "max-filesize",
-    "open-files-in-pager",
-    "path-separator",
-    "pre",
-    "pre-glob",
-    "regex-size-limit",
-    "replace",
-    "sort",
-    "sortr",
-    "threads",
-    "type",
-    "type-add",
-    "type-clear",
-    "type-not",
-];
-
-/// Whether a grep, egrep, rg or git grep call has a pattern with a quoted `$`, unless it matches
-/// fixed strings. `quoted` says it of the argument that many words from the command's end.
-fn quoted_anchor(call: &Invocation<'_>, quoted: impl Fn(usize) -> bool) -> bool {
-    let (args, grammar) = match call.program {
-        "grep" | "egrep" => (call.args, &GREP),
-        "rg" => (call.args, &RG),
-        "git" => match super::GitGlobals::of(call, None).rest.split_first() {
-            Some((sub, rest)) if sub == "grep" => (rest, &GIT_GREP),
-            _ => return false,
-        },
-        _ => return false,
-    };
-    patterns(args, grammar).is_some_and(|patterns| {
-        patterns
-            .into_iter()
-            .any(|at| at < args.len() && quoted(args.len() - at))
-    })
-}
-
-/// Which of a grep's `args` are patterns: the values of `-e` and `--regexp`, or else its first
-/// word that is no option nor an option's value. None when it matches fixed strings.
-fn patterns(args: &[String], grammar: &Grammar) -> Option<Vec<usize>> {
-    let mut patterns = Vec::new();
-    let mut positional = None;
-    // Patterns come from `-e` or `-f`, so the words that are no options are all paths.
-    let mut given = false;
-    let mut fixed = false;
-    let mut options_end = false;
-    let mut at = 0;
-    while let Some(arg) = args.get(at) {
-        at += 1;
-        if options_end || !arg.starts_with('-') || arg == "-" {
-            positional.get_or_insert(at - 1);
-        } else if arg == "--" {
-            options_end = true;
-        } else if let Some(long) = arg.strip_prefix("--") {
-            let (name, value) = long
-                .split_once('=')
-                .map_or((long, None), |(n, v)| (n, Some(v)));
-            fixed |= name == "fixed-strings";
-            given |= matches!(name, "regexp" | "file");
-            let takes = matches!(name, "regexp" | "file")
-                || (GREP_LONG_VALUES.contains(&name) && !grammar.optional.contains(&name));
-            match (name, value) {
-                ("regexp", Some(_)) => patterns.push(at - 1),
-                ("regexp", None) => patterns.push(at),
-                _ => {}
-            }
-            at += usize::from(takes && value.is_none());
-        } else {
-            let group = &arg[1..];
-            for (pos, flag) in group.char_indices() {
-                fixed |= flag == 'F';
-                if grammar.attached.contains(flag) {
-                    break;
-                }
-                if !grammar.short.contains(flag) {
-                    continue;
-                }
-                let attached = pos + flag.len_utf8() < group.len();
-                given |= matches!(flag, 'e' | 'f');
-                if flag == 'e' {
-                    patterns.push(if attached { at - 1 } else { at });
-                }
-                at += usize::from(!attached);
-                break;
-            }
-        }
-    }
-    if fixed {
-        return None;
-    }
-    if !given {
-        patterns.extend(positional);
-    }
-    Some(patterns)
-}
 
 fn burns(what: &str) -> String {
     format!(

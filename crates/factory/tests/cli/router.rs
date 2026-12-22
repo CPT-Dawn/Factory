@@ -145,60 +145,9 @@ pub(crate) fn configure(sandbox: &Sandbox, toml: &str) {
 }
 
 /// The value that follows `flag` in `argv`.
-fn after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+pub(crate) fn after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     let at = argv.iter().position(|arg| arg == flag)?;
     argv.get(at + 1).map(String::as_str)
-}
-
-#[test]
-fn claude_reviews_with_user_settings_only_and_no_plugins_or_mcp_servers() {
-    let sandbox = Sandbox::new().env("CLAUDE_CODE_PLUGIN_DIRS", "/tmp/somewhere");
-    let repo = sandbox.repo();
-    configure(&sandbox, "[[review.backend]]\ncli = \"claude\"\n");
-    fs::create_dir_all(sandbox.path("home/.claude")).unwrap();
-    fs::write(
-        sandbox.path("home/.claude/settings.json"),
-        r#"{"enabledPlugins": {"helper@market": true, "idle@market": false}, "model": "opus"}"#,
-    )
-    .unwrap();
-    sandbox.fake(
-        "claude",
-        &format!(
-            "printf '%s' \"${{CLAUDE_CODE_PLUGIN_DIRS-unset}}\" > \"$0.plugin-dirs\"\n{}",
-            claude_writes(CLEAN_REPORT)
-        ),
-    );
-
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    let calls = sandbox.calls("claude");
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    let argv = &calls[0];
-    assert_eq!(after(argv, "--setting-sources"), Some("user"), "{argv:?}");
-    assert!(
-        argv.iter().any(|arg| arg == "--strict-mcp-config"),
-        "{argv:?}"
-    );
-    for absent in ["--mcp-config", "--plugin-dir", "--bare"] {
-        assert!(
-            !argv.iter().any(|arg| arg == absent),
-            "{absent} in {argv:?}"
-        );
-    }
-    let settings: Value = serde_json::from_str(after(argv, "--settings").unwrap()).unwrap();
-    assert_eq!(
-        settings["enabledPlugins"]["helper@market"], false,
-        "{settings}"
-    );
-    assert_eq!(
-        settings["enabledPlugins"]["idle@market"], false,
-        "{settings}"
-    );
-    assert_eq!(
-        fs::read_to_string(sandbox.path("bin/claude.plugin-dirs")).unwrap(),
-        "unset"
-    );
 }
 
 /// `sandbox` as a herdr pane: herdr's pane variables are set.

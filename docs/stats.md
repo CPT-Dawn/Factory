@@ -6,7 +6,8 @@ same tables and the same rows (#231):
 
 - Claude sessions: every log under `~/.claude/projects/<slug>/` (`$CLAUDE_CONFIG_DIR` moves it),
   subagents under `<session>/subagents/`, read again only when its size or mtime changed.
-- Codex and agy reviews: `<state>/reviews/<repo>/<label>.jsonl` and `<label>.agy.json`.
+- Codex and agy reviews: `<state>/reviews/<repo>/<label>.jsonl` and `<label>.agy.json`. An eval's
+  (`factory review --eval`) are a folder down, in `eval/`, and not read; the report leaves its event out.
 - The event ledger, `<state>/events.jsonl`: each line keeps the id the bun tool gave it,
   `Bun.hash(line)`, so a line either tool copied is never copied twice.
 - Commits of each repo's main, and through `gh api` its completed CI runs (the last 300) and

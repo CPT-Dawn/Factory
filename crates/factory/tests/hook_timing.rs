@@ -174,11 +174,11 @@ mod timing {
         // Spec #1's 5 ms, of CPU and of time blocked, for a call that runs no other program.
         let plain = (Duration::from_millis(5), Duration::from_millis(5));
         // The harness guards' costliest calls: a write through a stow link into the harness,
-        // whose target and every protected root are resolved, and ssh in a lead's worktree.
+        // whose target and every protected root are resolved, and ssh in a worktree.
         let home = sandbox.path("home");
         let checkout = home.join("Kode/DotFiles/claude/.claude");
-        let lead = home.join(".herdr/worktrees/Shop/shop-t1");
-        for dir in [&checkout, &home.join(".claude"), &lead] {
+        let worktree = home.join(".herdr/worktrees/Shop/shop-t1");
+        for dir in [&checkout, &home.join(".claude"), &worktree] {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(checkout.join("settings.json"), "{}\n").unwrap();
@@ -187,15 +187,15 @@ mod timing {
         let write = json!({
             "hook_event_name": "PreToolUse",
             "tool_name": "Write",
-            "cwd": lead,
+            "cwd": worktree,
             "tool_input": {"file_path": live, "content": "{}"},
         });
-        let calls: [(&str, Value, (Duration, Duration)); 6] = [
+        let calls: [(&str, Value, (Duration, Duration)); 7] = [
             ("pre-tool", bash("bun run build && rg -n todo src"), plain),
             ("pre-tool", write, plain),
             (
                 "pre-tool",
-                bash_in(&lead, "cd src && ssh host uptime"),
+                bash_in(&worktree, "cd src && ssh host uptime"),
                 plain,
             ),
             // The costliest check: what is staged, and what the command stages before it commits.
@@ -207,6 +207,18 @@ mod timing {
                 "pre-tool",
                 bash_in(&repo, "git add a.txt new.txt && git commit -m x"),
                 (Duration::from_millis(12), Duration::from_millis(40)),
+            ),
+            // It waits for the daemon to log the event: about 1 ms idle, up to 6 ms at four times
+            // as many busy threads as cores, as the daemon's own waits for a CPU count.
+            (
+                "permission-request",
+                json!({
+                    "session_id": "session-1",
+                    "cwd": repo,
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "rm -rf $(pwd)"},
+                }),
+                (Duration::from_millis(5), Duration::from_millis(20)),
             ),
             (
                 "post-tool",
@@ -224,6 +236,8 @@ mod timing {
                 plain,
             ),
         ];
+        // The daemon runs, as the installed socket has it: no call here is the one that starts it.
+        assert_eq!(finish(spawn(sandbox.factory_command(&["status"]))).code, 0);
         for (hook, call, (cpu_spec, blocked_spec)) in calls {
             let input = call.to_string();
             let fastest = |measure: &dyn Fn() -> (Duration, Run)| {
