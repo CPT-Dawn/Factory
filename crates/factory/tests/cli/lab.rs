@@ -681,9 +681,9 @@ pub(super) fn hold(sandbox: &Sandbox, tool: &str, verb: &str, holds: u32) -> Hol
 }
 
 /// The world's fake of `tool`, except that its first `holds` calls that match `pattern`, a shell
-/// pattern for all their arguments, each mark that they
-/// began, then hold until the test opens their gate (or the test deadline passes). A call that
-/// outlives its sandbox exits rather than counting up forever for a holds dir that is gone.
+/// pattern for all their arguments, each mark that they began, then hold until the test opens
+/// their gate (or the test deadline passes). A call that outlives its sandbox exits rather than
+/// counting up forever for a holds dir that is gone.
 pub(super) fn hold_call(sandbox: &Sandbox, tool: &str, pattern: &str, holds: u32) -> Holds {
     let dir = sandbox.path(format!("holds-{tool}"));
     fs::create_dir_all(&dir).expect("create the holds dir");

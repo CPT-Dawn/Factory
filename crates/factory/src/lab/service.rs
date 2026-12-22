@@ -743,9 +743,9 @@ impl Lab {
     }
 
     /// Something changed that no slot did (a list from adb, a probe, a stream that ended, a
-    /// request queued or gone, an emulator, an adb call's end): waiters look again, and no stack sweep runs, since no stack is one
-    /// phone's or one queued request's (#67 story 47: the cockpit's stack numbers don't move, nor
-    /// docker get asked, on their account).
+    /// request queued or gone, an emulator, an adb call's end): waiters look again, and no stack
+    /// sweep runs, since no stack is one phone's or one queued request's (#67 story 47: the
+    /// cockpit's stack numbers don't move, nor docker get asked, on their account).
     fn notify_waiters(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -892,9 +892,9 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         let lab = Arc::clone(lab);
         let _ = tokio::task::spawn_blocking(move || lab.let_go_of_reserved()).await;
     }
-    // A lease's devices and the status table are told as adb lists them now; a check waits
-    // for adb's first list, which reaches the phone watcher before it.
-    // A lease whose phone just dropped off adb is told once it had time to come back.
+    // A lease's devices and the status table are told as adb lists them now, a lease whose phone
+    // just dropped off adb once it had time to come back; a check waits for adb's first list,
+    // which reaches the phone watcher before it.
     let seen = match method {
         LEASE | EXEC => {
             let find = if method == LEASE {
@@ -1744,7 +1744,7 @@ enum Refused {
     /// It waits, for this.
     Wait(String),
     /// These free phones' ready probes are more than 10 s old, or from before a lease held them:
-    /// have them probed again, and look again. Nothing the look did is kept.
+    /// have them probed again, and look again. Nothing is granted.
     Reprobe(Vec<String>),
     /// It is never served, for this: it gives up at once, with this exit.
     Never(Exit, String),
@@ -2101,7 +2101,8 @@ fn try_grant(
             Some(named) => activity::set_named(c, waiter, named)?,
             None => false,
         };
-        // Before anything is written: a look that has a phone probed again keeps nothing.
+        // Before the grant writes anything: a look that has a phone probed again keeps only the
+        // phones its request names.
         if reprobe && let Some(seen) = &attached {
             let sight = Sight {
                 seen,

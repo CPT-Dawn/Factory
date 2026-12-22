@@ -1,7 +1,8 @@
 //! What each lease does, for the idle reclaim (#57): the device asks of the waiters short of
 //! devices, the `devlab exec` calls running on a lease, when each lease last used each of its
-//! devices through adb (#180), and the devices waiters took from leases that left them idle. And what each waiter asks of devices as its last look found it, for the
-//! queue (#58). Written by the daemon alone, in the lab's short transactions.
+//! devices through adb (#180), and the devices waiters took from leases that left them idle. And
+//! what each waiter asks of devices, from when it queues and then as its last look found it, for
+//! the queue (#58). Written by the daemon alone, in the lab's short transactions.
 
 use std::collections::{BTreeMap, BTreeSet};
 

@@ -2,7 +2,7 @@
 //! the **CI headroom**, what the CI runners' systemd slice may still grow by before it reaches
 //! its `memory.max`. A grant made on memory the runners take back moments later froze the PC.
 //! While the watched CI is known, the headroom is cut to its **CI booking**, what its jobs queued
-//! or running book (#176): idle CI holds nothing against stacks and leads.
+//! or running book (#176): idle CI holds nothing against stacks.
 
 /// What a cgroup holds and can't give back, in whole MB, from its `memory.stat`: its anonymous and
 /// shared memory. Its page cache is left out, as the kernel drops that when memory runs short and

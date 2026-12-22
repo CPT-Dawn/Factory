@@ -69,10 +69,10 @@ impl Lab {
         }) else {
             return;
         };
-        // Docker is asked outside the store's transaction.
         if unheld.is_empty() {
             return;
         }
+        // Docker is asked outside the store's transaction.
         let containers = stack::Containers::now();
         let running: Vec<(SlotRow, String)> = unheld
             .into_iter()

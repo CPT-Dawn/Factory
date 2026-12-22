@@ -266,7 +266,8 @@ pub struct DeviceAsk {
     pub gpu: String,
     pub stay_awake: bool,
     pub animations_off: bool,
-    /// `maxDevicesPerOwner` as the configs set it; none: all phones but one.
+    /// `maxDevicesPerOwner` as the configs set it; none: every phone, but all but one
+    /// while another owner waits for one.
     #[serde(default)]
     pub max_per_owner: Option<u32>,
     /// The real phone it names, with `--serial` or `--model`.

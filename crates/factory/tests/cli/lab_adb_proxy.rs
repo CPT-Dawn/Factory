@@ -211,7 +211,7 @@ fn a_connection_that_closed_between_looks_keeps_its_phone_for_the_idle_timer_fro
 fn a_connection_for_one_of_two_phones_keeps_that_one_and_a_waiter_gets_the_other() {
     let server = AdbServer::start();
     let (sandbox, world) = one_phone_on(&server);
-    // Both phones to one owner: over the default cap of all phones but one.
+    // Both phones to one owner, also while another waits for one.
     write_machine_config(&sandbox, r#""deviceIdleMin": 0, "maxDevicesPerOwner": 2"#);
     world
         .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_7")

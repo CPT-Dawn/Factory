@@ -396,7 +396,7 @@ mod tests {
             new: false,
         };
         assert_eq!(decide(&a, &b, 0), held);
-        // Its stack runs: below zero it still waits, at zero it is granted.
+        // Its stack runs, so it holds its memory already: it is granted below zero too.
         b.slots[1].stack_running = true;
         b.room_mb = -1;
         assert_eq!(decide(&a, &b, 0), held);

@@ -212,8 +212,8 @@ pub struct StackMemory {
 }
 
 /// What the running containers `ids` of a stack hold, their main PIDs `pids`. None unless every
-/// container's cgroup can be read: docker lists none, or puts a cgroup where none is looked for, and a part
-/// of the stack would pass for all of it.
+/// container's cgroup can be read: docker lists none, or puts a cgroup where none is looked for,
+/// and a part of the stack would pass for all of it.
 ///
 /// A container's cgroup is its main PID's, as the kernel's process table says, wherever its
 /// daemon put it: the system one, or a rootless one under the user manager. Where that can't

@@ -416,8 +416,8 @@ pub fn emulators(c: &Connection) -> rusqlite::Result<Vec<EmulatorRow>> {
     .collect()
 }
 
-/// Records emulator `idx` booting AVD `avd` on `gpu` for lease `lease`, which counts it as held until it
-/// has booted (or is forgotten). An idle one at `idx` boots again.
+/// Records emulator `idx` booting AVD `avd` on `gpu` for lease `lease`, which counts it as held
+/// until it has booted (or is forgotten). An idle one at `idx` boots again.
 pub fn insert_emulator(
     c: &Connection,
     idx: u32,

@@ -1,7 +1,8 @@
 //! One kind of waiter never blocks another, and one owner can't hold every phone (#58): a
 //! waiter short of a phone lets a waiter for no device go first, an owner holds at most
 //! `maxDevicesPerOwner` phones (by default every phone, but all but one while another owner waits
-//! for one), and a request for more than it may ever hold is refused at once. Emulators count against no owner's cap (#310).
+//! for one), and a request for more than it may ever hold is refused at once. Emulators count
+//! against no owner's cap (#310).
 
 use std::fs;
 use std::time::{Duration, Instant};

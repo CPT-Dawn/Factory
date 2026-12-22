@@ -179,11 +179,11 @@ impl Lab {
 
 impl Lab {
     /// Keeps the most memory each running stack of `looks` (each slot, its stack's project id,
-    /// and whether it runs) has held, and what they all hold now (`held`, by project id), and writes a `stack-end` with
-    /// its peak for each stack seen to stop since: a measured stack its project's learned need is
-    /// read from (#226). A stack any look could not read whole is not measured until it stops:
-    /// a peak read before a container came, or while one could not be read, would pass a part
-    /// of the stack for all of it.
+    /// and whether it runs) has held, and what they all hold now (`held`, by project id), and
+    /// writes a `stack-end` with its peak for each stack seen to stop since: a measured stack its
+    /// project's learned need is read from (#226). A stack any look could not read whole is not
+    /// measured until it stops: a peak read before a container came, or while one could not be
+    /// read, would pass a part of the stack for all of it.
     fn measure_stacks(
         &self,
         looks: &[((String, u32), String, bool)],
