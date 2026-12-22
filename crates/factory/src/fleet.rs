@@ -16,10 +16,10 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use factory_adapters::gh::{GhActions, GhError, HOST};
+use factory_adapters::gh::{CiReads, GhError, HOST};
 use factory_adapters::git::Repos;
 use factory_core::ci::{Watched, WorkflowRun};
-use factory_core::fleet::{Ci, Job, MAIN, Main, OWNER, PullState, RepoCi, github_repo};
+use factory_core::fleet::{Ci, Job, MAIN, Main, MainState, OWNER, RepoCi, github_repo};
 use tokio::sync::broadcast::{
     self,
     error::{RecvError, TryRecvError},
@@ -50,7 +50,7 @@ const RETRY: &str =
     "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
 
 pub struct Fleet {
-    actions: GhActions,
+    reads: CiReads,
     store: Mutex<Store>,
     ci: Mutex<Ci>,
 }
@@ -60,7 +60,7 @@ impl Fleet {
     /// can't be read (`watch` is that failure), one that watches nothing and says why.
     pub fn open(watch: Result<CiWatch, Failure>, store: Store) -> Fleet {
         let fleet = Fleet {
-            actions: GhActions::default(),
+            reads: CiReads::default(),
             store: Mutex::new(store),
             ci: Mutex::new(Ci::default()),
         };
@@ -260,7 +260,7 @@ impl Fleet {
             let woke = woken
                 .iter()
                 .any(|repo| repo.eq_ignore_ascii_case(&before.repo));
-            let read = read(&self.actions, &before, start || woke || watched);
+            let read = read(&self.reads, &before, start || woke || watched);
             let after = match read {
                 Ok((mut after, jobs)) => {
                     after.seen = Some(clock::now().unix_millis());
@@ -300,7 +300,7 @@ impl Fleet {
                 *slot = after;
             }
         }
-        self.actions.sweep();
+        self.reads.sweep();
     }
 }
 
@@ -308,13 +308,13 @@ impl Fleet {
 /// workflow ran on it at all. The workflow runs are read first: a run seen completed has made
 /// all its check runs, so the checks read after it hold them.
 fn head_state(
-    actions: &GhActions,
+    reads: &CiReads,
     repo: &str,
     head: &str,
-) -> Result<(PullState, Vec<WorkflowRun>, bool), GhError> {
-    let workflows = actions.head_runs(repo, head)?;
-    let checks = actions.checks(repo, head)?;
-    let state = PullState::of_head(&checks, &workflows);
+) -> Result<(MainState, Vec<WorkflowRun>, bool), GhError> {
+    let workflows = reads.head_runs(repo, head)?;
+    let checks = reads.checks(repo, head)?;
+    let state = MainState::of(&checks, &workflows);
     let ran = !checks.is_empty() || !workflows.is_empty();
     Ok((state, workflows, ran))
 }
@@ -326,25 +326,21 @@ fn head_state(
 /// watching (else main
 /// stays as `before` saw it, so an idle factory asks nothing of main past its first read).
 /// Also every job read, completed ones too, for the times the database keeps.
-fn read(
-    actions: &GhActions,
-    before: &RepoCi,
-    watched: bool,
-) -> Result<(RepoCi, Vec<Job>), GhError> {
+fn read(reads: &CiReads, before: &RepoCi, watched: bool) -> Result<(RepoCi, Vec<Job>), GhError> {
     let repo = before.repo.as_str();
-    let runners = actions.runners(repo)?;
+    let runners = reads.runners(repo)?;
     let now = clock::now().unix_millis();
     let since = before
         .seen
         .map_or(now - LOOKBACK_MS, |seen| seen - OVERLAP_MS);
-    let mut runs = actions.active_runs(repo)?;
-    runs.extend(actions.runs_since(repo, since)?);
+    let mut runs = reads.active_runs(repo)?;
+    runs.extend(reads.runs_since(repo, since)?);
     runs.extend(before.jobs.iter().map(|job| job.run_id));
     runs.sort_unstable();
     runs.dedup();
     let mut read = Vec::new();
     for run in runs {
-        read.extend(actions.jobs(repo, run)?);
+        read.extend(reads.jobs(repo, run)?);
     }
     let mut jobs: Vec<Job> = read
         .iter()
@@ -355,9 +351,9 @@ fn read(
     let main = if watched || !jobs.is_empty() {
         // A repo without main, or with no CI run on its head, shows no main, and keeps the rest
         // of its read.
-        match actions.branch_head(repo, MAIN)? {
+        match reads.branch_head(repo, MAIN)? {
             Some(sha) => {
-                let (state, workflows, ran) = head_state(actions, repo, &sha)?;
+                let (state, workflows, ran) = head_state(reads, repo, &sha)?;
                 let unfinished = workflows.iter().any(WorkflowRun::active);
                 ran.then_some(Main {
                     sha,

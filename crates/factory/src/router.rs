@@ -17,7 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use factory_core::exit::Exit;
-use factory_core::quota::{self, Candidate, Pick, Quota, WhenBusy};
+use factory_core::quota::{self, Candidate, Pick, Quota};
 use factory_core::status::{self, ClaudeState, QuotaState};
 use factory_core::timestamp::Timestamp;
 use factory_core::wait;
@@ -352,8 +352,7 @@ impl Router {
         if let Some((id, _)) = resumed {
             on_queued(id);
         }
-        // An agy pool that queues holds the review only for its step-over, from its first ask:
-        // then a later pool with room takes it.
+        // A resumed review waits since its first ask.
         let asked =
             resumed.map_or_else(clock::now, |(_, since)| Timestamp::from_unix_millis(since));
         let wanted: Vec<Wanted> = params
@@ -362,16 +361,6 @@ impl Router {
             .map(|backend| Wanted {
                 name: backend.name.as_str(),
                 concurrency: backend.concurrency,
-                when_busy: match (WhenBusy::from(backend.when_busy), backend.step_over_ms) {
-                    (WhenBusy::Queue, Some(ms)) => {
-                        WhenBusy::QueueUntil(Timestamp::from_unix_millis(
-                            asked
-                                .unix_millis()
-                                .saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)),
-                        ))
-                    }
-                    (when_busy, _) => when_busy,
-                },
                 codex: backend.cli.as_deref() == Some(CODEX),
             })
             .collect();
@@ -588,11 +577,6 @@ impl Router {
                         tiers
                     },
                     concurrency: backend.concurrency,
-                    when_busy: match WhenBusy::from(backend.when_busy) {
-                        WhenBusy::Queue | WhenBusy::QueueUntil(_) => "queue",
-                        WhenBusy::Next => "next",
-                    }
-                    .to_owned(),
                 }
             })
             .collect();
@@ -848,7 +832,6 @@ impl Router {
 struct Wanted<'a> {
     name: &'a str,
     concurrency: u32,
-    when_busy: WhenBusy,
     /// It runs on Codex, so a Codex hold is laid over its quota.
     codex: bool,
 }
@@ -876,7 +859,6 @@ fn candidates(
                 },
                 running: state.running(backend.name),
                 concurrency: backend.concurrency,
-                when_busy: backend.when_busy,
             }
         })
         .collect()
@@ -962,11 +944,11 @@ mod tests {
         (router, Arc::new(keeper))
     }
 
-    /// An ask for the one slot of a pool that queues, by review `label`, again at place
+    /// An ask for the one slot of a pool, by review `label`, again at place
     /// `resume` when it names one.
     fn ask(label: &str, resume: Option<i64>) -> Value {
         json!({
-            "backends": [{"name": "pool", "concurrency": 1, "when_busy": "queue"}],
+            "backends": [{"name": "pool", "concurrency": 1}],
             "review": {"repo": "repo", "label": label},
             "resume": resume,
         })

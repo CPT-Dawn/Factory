@@ -100,27 +100,6 @@ fn the_standins_prompt_holds_the_reviewer_rules_and_says_nothing_of_quotas() {
 }
 
 #[test]
-fn the_standins_rules_come_from_the_file_the_config_names() {
-    let (sandbox, repo) = standin();
-    fs::write(sandbox.path("home/rules.md"), "Bun, never npm.\n").unwrap();
-    configure(
-        &sandbox,
-        "[review]\nsteering = \"~/rules.md\"\n[[review.backend]]\ncli = \"claude\"\n",
-    );
-
-    let prompt = standin_prompt(&sandbox, &repo);
-
-    assert!(prompt.contains("Bun, never npm."), "{prompt}");
-    assert!(!prompt.contains("A printed secret"), "{prompt}");
-
-    fs::remove_file(sandbox.path("home/rules.md")).unwrap();
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2"]);
-    assert_eq!(out.code, 2, "{out:?}");
-    assert!(out.stderr.contains("reviewer rules"), "{out:?}");
-    assert_eq!(sandbox.calls("claude").len(), 1);
-}
-
-#[test]
 fn without_codexs_rules_the_standin_still_reviews() {
     let (sandbox, repo) = standin();
     fs::remove_file(sandbox.path("home/.codex/AGENTS.md")).unwrap();

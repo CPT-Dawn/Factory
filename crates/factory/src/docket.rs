@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use factory_adapters::gh::{GhActions, GhError};
+use factory_adapters::gh::{DocketReads, GhError};
 use factory_core::docket::{self, Found, Reading};
 use factory_core::fleet::OWNER;
 
@@ -21,7 +21,7 @@ const TICK: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
 pub struct DocketKeeper {
-    reads: GhActions,
+    reads: DocketReads,
     kept: Mutex<Kept>,
 }
 

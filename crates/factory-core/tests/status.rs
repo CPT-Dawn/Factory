@@ -70,7 +70,6 @@ fn backend(name: &str, quota: QuotaState, resets: Option<&str>, running: u32, of
         running,
         tiers: Vec::new(),
         concurrency: of,
-        when_busy: "queue".to_owned(),
     }
 }
 

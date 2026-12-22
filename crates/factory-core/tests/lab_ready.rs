@@ -2,17 +2,9 @@
 //! notification each change of that earns.
 
 use factory_core::lab::ready::{
-    EpochMs, Probe, Readiness, Urgency, after, auth_timeout_warning, check_line, for_grant, judge,
-    notice, probe_again, refresh_again, unplugged,
+    Probe, Readiness, Urgency, after, auth_timeout_warning, check_line, for_grant, judge, notice,
+    probe_again, refresh_again, unplugged,
 };
-
-/// An instant a probe could be made at: 2026-11-24, in ms since the epoch.
-const AT: EpochMs = EpochMs(1_764_000_000_000);
-
-/// `ms` after [AT].
-fn later(ms: i64) -> EpochMs {
-    EpochMs(AT.0 + ms)
-}
 
 /// A phone on USB power with stay-awake set, awake and unlocked.
 fn ready_phone() -> Probe {
@@ -332,12 +324,6 @@ fn a_grant_believes_a_usable_phone_s_probe_and_a_ready_one_for_10_s() {
     assert_eq!(for_grant("device", Some((Readiness::Ready, 10_001))), None);
     // Minutes old, as a probe of a phone locked since is.
     assert_eq!(for_grant("device", Some((Readiness::Ready, 300_000))), None);
-}
-
-#[test]
-fn an_instant_says_how_many_ms_after_an_earlier_one_it_is() {
-    assert_eq!(later(2_500).since(AT), 2_500);
-    assert_eq!(AT.since(later(2_500)), -2_500);
 }
 
 #[test]

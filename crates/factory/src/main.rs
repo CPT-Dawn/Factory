@@ -54,8 +54,8 @@ use output::{Done, Failure};
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    // The multicall: as `devlab` the lab speaks devlab's dialect; as `factory lab` it keeps
-    // the output contract.
+    // The multicall: every lab command is devlab's; `factory lab` keeps two under the output
+    // contract.
     let name = args.first().and_then(|arg| Path::new(arg).file_name());
     if name.is_some_and(|name| name == "devlab") {
         return lab::main(args.get(1..).unwrap_or_default());

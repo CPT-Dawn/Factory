@@ -569,25 +569,30 @@ pub struct OwnedRepo {
     pub open: u64,
 }
 
-/// What the CI watcher reads of a repo (`owner/name` on [`HOST`]), its runners, workflow runs, jobs
-/// and checks, and what the Docket reads (#265), the owner's repos and each one's issues and PRs.
-/// Each read is conditional: every page sends back the ETag of the
+/// What the CI watcher reads of a repo (`owner/name` on [`HOST`]): its runners, workflow runs, jobs
+/// and checks. Each read is conditional ([`Cache`]): every page sends back the ETag of the
 /// last answer to the same path, and GitHub answers an unchanged one with a `304 Not Modified`
 /// that costs no rate limit.
 ///
 /// Of each page only the fields read are kept: a page of 100 workflow runs is over a megabyte,
 /// and several times that once parsed.
 #[derive(Default)]
-pub struct GhActions {
+pub struct CiReads {
     runners: Cache<Page<Runner>>,
     runs: Cache<Page<RunTimes>>,
     head_runs: Cache<Page<WorkflowRun>>,
     jobs: Cache<Page<Job>>,
     checks: Cache<Page<CheckRun>>,
-    repos: Cache<Page<OwnedRepo>>,
-    issues: Cache<Page<Found>>,
     /// Each branch's head commit; none when the repo has no such branch.
     heads: Cache<Option<String>>,
+}
+
+/// What the Docket reads (#265): the owner's repos and each one's issues and PRs, conditionally as
+/// [`CiReads`] does.
+#[derive(Default)]
+pub struct DocketReads {
+    repos: Cache<Page<OwnedRepo>>,
+    issues: Cache<Page<Found>>,
 }
 
 /// One page of a list, as the reader keeps it.
@@ -678,7 +683,17 @@ impl<T: Clone> Cache<T> {
     }
 }
 
-impl GhActions {
+impl CiReads {
+    /// Called after each round of reads: forgets what that round didn't read again.
+    pub fn sweep(&self) {
+        self.runners.sweep();
+        self.runs.sweep();
+        self.head_runs.sweep();
+        self.jobs.sweep();
+        self.checks.sweep();
+        self.heads.sweep();
+    }
+
     pub fn runners(&self, repo: &str) -> Result<Vec<Runner>, GhError> {
         let path = format!("repos/{repo}/actions/runners?per_page={PAGE}");
         list(&self.runners, &path, "runners", runner)
@@ -781,6 +796,14 @@ impl GhActions {
         let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page={PAGE}");
         list(&self.head_runs, &path, "workflow_runs", workflow_run)
     }
+}
+
+impl DocketReads {
+    /// Called after each round of reads: forgets what that round didn't read again.
+    pub fn sweep(&self) {
+        self.repos.sweep();
+        self.issues.sweep();
+    }
 
     /// Every repo `owner` owns, private ones included, as gh's signed-in owner sees them.
     pub fn owned_repos(&self, owner: &str) -> Result<Vec<OwnedRepo>, GhError> {
@@ -843,20 +866,6 @@ fn found_issue(repo: &str, value: &Value) -> Option<Found> {
         created: moment("created_at")?,
         closed: moment("closed_at"),
     })
-}
-
-impl GhActions {
-    /// Called after each round of reads: forgets what that round didn't read again.
-    pub fn sweep(&self) {
-        self.runners.sweep();
-        self.runs.sweep();
-        self.head_runs.sweep();
-        self.jobs.sweep();
-        self.checks.sweep();
-        self.repos.sweep();
-        self.issues.sweep();
-        self.heads.sweep();
-    }
 }
 
 /// Every entry `keep` reads of the list `list` in the pages at `path` (`?` and a query, without

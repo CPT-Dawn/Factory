@@ -326,14 +326,16 @@ fn holds_a_socket(pid: u32) -> bool {
     })
 }
 
-const ONE_CODEX_THEN_CLAUDE: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\nwhen_busy = \"WHEN\"\n\n\
+const ONE_CODEX: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n";
+
+const ONE_CODEX_THEN_CLAUDE: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n\n\
      [[review.backend]]\ncli = \"claude\"\n";
 
 #[test]
-fn a_review_finding_its_backend_full_takes_the_next_one_when_configured_to() {
+fn a_review_finding_its_backend_full_takes_the_next_one() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+    configure(&sandbox, ONE_CODEX_THEN_CLAUDE);
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
@@ -359,15 +361,10 @@ fn a_review_finding_its_backend_full_takes_the_next_one_when_configured_to() {
 }
 
 #[test]
-fn a_review_finding_its_backend_full_queues_for_it_when_configured_to() {
+fn a_review_finding_its_only_backend_full_queues_for_it() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    // The step-over is agy's alone: Codex set to queue holds the review past it.
-    let config = ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue");
-    configure(
-        &sandbox,
-        &format!("[review]\nstep_over = \"0s\"\n\n{config}"),
-    );
+    configure(&sandbox, ONE_CODEX);
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
@@ -433,7 +430,7 @@ fn a_running_reviews_slot_outlives_a_daemon_restart_until_the_review_ends() {
     for signal in [Signal::TERM, Signal::KILL] {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo();
-        configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+        configure(&sandbox, ONE_CODEX_THEN_CLAUDE);
         let gate = gate(&sandbox);
         sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
         sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
@@ -469,7 +466,7 @@ fn a_running_reviews_slot_outlives_a_daemon_restart_until_the_review_ends() {
 fn a_review_that_died_while_no_daemon_ran_holds_no_slot() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+    configure(&sandbox, ONE_CODEX_THEN_CLAUDE);
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     let mut first = sandbox.factory_command(&["review", "--standalone", "main", "t1"]);
@@ -620,7 +617,7 @@ fn a_review_queued_when_the_daemon_stops_waits_on_under_the_next_from_its_first_
     for signal in [Signal::TERM, Signal::KILL] {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo();
-        configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
+        configure(&sandbox, ONE_CODEX);
         let gate = gate(&sandbox);
         sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
         let review = |label: &str| {
@@ -689,7 +686,7 @@ impl Ask {
             "id": 1,
             "method": "review.acquire",
             "params": {
-                "backends": [{"name": "codex", "concurrency": 1, "when_busy": "queue"}],
+                "backends": [{"name": "codex", "concurrency": 1}],
                 "review": {"repo": repo, "label": label},
                 "resume": resume,
             },
@@ -718,7 +715,7 @@ impl Ask {
 fn two_asks_for_one_review_back_from_a_restart_in_reverse_order_each_wait_at_their_own_place() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
+    configure(&sandbox, ONE_CODEX);
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     let mut cmd = sandbox.factory_command(&["review", "--standalone", "main", "t1", "--json"]);

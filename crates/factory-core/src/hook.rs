@@ -12,7 +12,7 @@ mod scope;
 pub(crate) mod shell;
 
 pub use harness::{Places, harness_write, unattended_op, worktree_ssh};
-pub use kill::{Process, Processes, SUB_UID_FLOOR, guarded_kill};
+pub use kill::{Process, Processes, guarded_kill};
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

@@ -31,7 +31,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use factory_adapters::reviewer::{AgyAuth, AgyUsageCli};
+use factory_adapters::reviewer::AgyUsageCli;
 use listenfd::ListenFd;
 
 use crate::clock;
@@ -104,7 +104,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         QuotaKeeper::open(
             Store::open(&paths.database())?,
             Arc::new(AppServer::new()),
-            Arc::new(AgyUsageCli(AgyAuth::Subscription)),
+            Arc::new(AgyUsageCli),
         )?
         .with_agy_guard(guard_problem)
         .with_agy_cache(paths.state.join("agy-usage.json")),
@@ -918,11 +918,9 @@ fn log(params: Value, ledger: &Ledger) -> Outcome {
     };
     match appended {
         Ok(landed) => {
-            let repeat = landed.is_err();
             let result = LogResult {
                 ledger: ledger.path.to_string_lossy().into_owned(),
                 event: landed.unwrap_or_else(|found| found),
-                repeat,
             };
             Outcome::Result(serde_json::to_value(result).unwrap_or(Value::Null))
         }

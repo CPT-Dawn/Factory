@@ -11,7 +11,7 @@ use std::path::Path;
 
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
-use factory_core::fleet::{Job, Main, PullState, RepoCi, Runner, RunnerState};
+use factory_core::fleet::{Job, Main, MainState, RepoCi, Runner, RunnerState};
 use factory_core::history::{self, HistoryRow};
 use factory_core::quota::Quota;
 use factory_core::status::QueuedReview;
@@ -225,6 +225,8 @@ impl Store {
                  began_ms INTEGER NOT NULL,
                  PRIMARY KEY (repo, label)
              );
+             -- The watch on factory pull requests, which is gone, kept them here.
+             DROP TABLE IF EXISTS ci_pull;
              CREATE TABLE IF NOT EXISTS prune_pass (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  began_ms INTEGER NOT NULL
@@ -853,7 +855,7 @@ impl Store {
                     let state: String = row.get(1)?;
                     Ok(Main {
                         sha: row.get(0)?,
-                        state: PullState::parse(&state),
+                        state: MainState::parse(&state),
                         unfinished: row.get(2)?,
                     })
                 },

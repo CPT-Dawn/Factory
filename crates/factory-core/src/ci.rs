@@ -173,15 +173,6 @@ pub enum Watched {
 }
 
 impl Watched {
-    /// The pull request or branch its [`url`] names; none for any other text.
-    ///
-    /// [`url`]: Watched::url
-    pub fn from_url(url: &str) -> Option<Watched> {
-        Branch::from_url(url)
-            .map(Watched::Branch)
-            .or_else(|| PullRequest::from_url(url).ok().map(Watched::Pull))
-    }
-
     pub fn host(&self) -> &str {
         match self {
             Watched::Pull(pr) => &pr.host,

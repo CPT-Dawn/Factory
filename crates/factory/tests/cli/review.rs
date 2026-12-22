@@ -1260,7 +1260,7 @@ fn an_escalation_no_backend_can_start_logs_no_escalation_event() {
     fs::create_dir_all(sandbox.path("config/factory")).unwrap();
     fs::write(
         sandbox.path("config/factory/config.toml"),
-        "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n",
+        "[[review.backend]]\ncli = \"agy\"\n",
     )
     .unwrap();
     fs::write(repo.join("t1-r3.txt"), "fix\n").unwrap();
@@ -1270,7 +1270,7 @@ fn an_escalation_no_backend_can_start_logs_no_escalation_event() {
     let out = sandbox.factory_in(&repo, &["review", "main", "t1-r3", "none", "--escalation"]);
 
     assert_eq!(out.code, 3, "{out:?}");
-    assert!(out.stderr.contains("GEMINI_API_KEY"), "{out:?}");
+    assert!(out.stderr.contains("no review backend can take"), "{out:?}");
     assert!(escalations(&sandbox, "t1").is_empty(), "{out:?}");
 }
 
