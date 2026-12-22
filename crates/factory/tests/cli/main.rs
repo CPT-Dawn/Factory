@@ -79,6 +79,9 @@ mod log;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod prune;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod recall;
 mod reserve;
 mod router;
 mod wait_review;

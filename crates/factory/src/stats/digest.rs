@@ -143,7 +143,7 @@ fn logs(dir: &Path, prefix: &str) -> Vec<PathBuf> {
 }
 
 /// The most recently changed of `files`; the first of those changed at the same moment.
-fn newest(files: Vec<PathBuf>) -> Option<PathBuf> {
+pub(crate) fn newest(files: Vec<PathBuf>) -> Option<PathBuf> {
     let changed = |f: &PathBuf| {
         fs::metadata(f)
             .and_then(|m| m.modified())

@@ -28,6 +28,7 @@ mod pollers;
 mod protocol;
 mod prune;
 mod quotas;
+mod recall;
 mod review;
 mod reviews;
 mod router;
@@ -107,6 +108,19 @@ fn run(command: Command, json: bool) -> ExitCode {
             command: QuotaCommand::Agy,
         } => agy::quota(json),
         Command::Cockpit => return cockpit::run(json),
+        Command::Recall {
+            pattern,
+            session,
+            limit,
+            around,
+            owner,
+        } => recall::run(&recall::Args {
+            pattern,
+            session,
+            limit,
+            around,
+            owner,
+        }),
         Command::Stats {
             command: StatsCommand::Collect { no_gh },
         } => stats::run(!no_gh),
