@@ -16,6 +16,10 @@ pub const COMMIT_FORMAT: &str = "--format=%x1e%H%x09%ct%x09%s";
 pub const HARNESS_FORMAT: &str = "--format=%h%x09%ct%x09%s";
 /// DotFiles paths whose commits count as a harness change.
 pub const HARNESS_PATHS: [&str; 5] = ["agent-skills", "claude", "codex", "devlab", "factory-stats"];
+/// The `git for-each-ref` format the harness releases are read from.
+pub const HARNESS_TAG_FORMAT: &str = "--format=%(creatordate:unix)%09%(refname:strip=2)";
+/// The DotFiles tags that name a harness release.
+pub const HARNESS_TAGS: &str = "refs/tags/harness-v*";
 /// How many pages of 100 workflow runs a pass reads at most: the bun tool's `--limit 300`.
 pub const RUN_PAGES: usize = 3;
 /// How many pages of 100 pull requests a pass reads at most: the bun tool's `--limit 200`.
@@ -98,6 +102,24 @@ pub fn harness_commits(log: &str) -> Vec<HarnessCommit> {
                 ts,
                 subject: fields.collect::<Vec<_>>().join("\t"),
             }
+        })
+        .collect()
+}
+
+/// A harness release: a DotFiles tag, and when it was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HarnessTag {
+    pub ts: i64,
+    pub name: String,
+}
+
+/// The harness releases of `git for-each-ref HARNESS_TAG_FORMAT HARNESS_TAGS`, in its order.
+pub fn harness_tags(refs: &str) -> Vec<HarnessTag> {
+    refs.lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(ts, name)| HarnessTag {
+            ts: timestamp(ts),
+            name: name.to_owned(),
         })
         .collect()
 }
