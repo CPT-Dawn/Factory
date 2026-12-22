@@ -33,11 +33,21 @@ const SUBSTITUTION: &str = "$(…)";
 #[derive(Default)]
 pub struct Line {
     pub parts: Vec<Part>,
-    /// The variable each word that starts at a variable's root goes by, by (part, word).
-    roots: BTreeMap<(usize, usize), String>,
-    /// The script of each command substitution inside double quotes, which [`parts`] leaves as
-    /// the text of its word.
-    pub quoted_scripts: Vec<String>,
+    /// The marks of each word that has any, by (part, word).
+    marks: BTreeMap<(usize, usize), Marks>,
+    /// The command substitutions the shell runs that [`parts`] leaves as text, by the part they
+    /// come with.
+    scripts: Vec<(usize, Line)>,
+}
+
+/// What the shell expands in a word.
+#[derive(Default)]
+struct Marks {
+    /// The variable it starts with, as [`Line::variable_root`] gives it.
+    root: Option<String>,
+    /// Where in its text, in bytes, each `$` stands that this shell expands: one in single quotes
+    /// or after a backslash is not among them.
+    expanded: Vec<usize>,
 }
 
 impl Line {
@@ -45,7 +55,52 @@ impl Line {
     /// in `"$D"/x`: such a path starts at `/` when the variable is empty. None when it cannot be
     /// empty there, as in `${D:?}/x` or `${D:-/tmp}/x`.
     pub fn variable_root(&self, part: usize, word: usize) -> Option<&str> {
-        self.roots.get(&(part, word)).map(String::as_str)
+        self.marks.get(&(part, word))?.root.as_deref()
+    }
+
+    /// The command substitutions that run with `part` and that [`parts`] leaves as text: those in
+    /// double quotes, and in the body of a here-document whose delimiter is not quoted.
+    pub fn scripts(&self, part: usize) -> impl Iterator<Item = &Line> {
+        self.scripts
+            .iter()
+            .filter(move |(at, _)| *at == part)
+            .map(|(_, script)| script)
+    }
+
+    /// The text word `word` of the command at `part` has once this shell expanded it, as far as
+    /// the line says: a variable that `has` a value stands as `…`, and one without stays as it
+    /// is written and is named beside the text.
+    pub fn expanded(
+        &self,
+        part: usize,
+        word: usize,
+        text: &str,
+        has: impl Fn(&str) -> bool,
+    ) -> (String, Vec<String>) {
+        let mut out = String::new();
+        let mut empty = Vec::new();
+        let mut from = 0;
+        let dollars = self.marks.get(&(part, word)).map(|m| &m.expanded[..]);
+        for &dollar in dollars.unwrap_or_default() {
+            // One nested in the braces of the last went with it.
+            if dollar < from {
+                continue;
+            }
+            let rest: Vec<char> = text[dollar + 1..].chars().collect();
+            let Some(found) = variable(&rest, 0) else {
+                continue;
+            };
+            if has(&found.name) {
+                let len: usize = rest[..found.end].iter().map(|c| c.len_utf8()).sum();
+                out.push_str(&text[from..dollar]);
+                out.push('…');
+                from = dollar + 1 + len;
+            } else if !found.stands_in {
+                empty.push(found.name);
+            }
+        }
+        out.push_str(&text[from..]);
+        (out, empty)
     }
 }
 
@@ -59,11 +114,102 @@ pub fn parts(text: &str) -> Vec<Part> {
 /// [`parts`], with what the quoting said.
 pub fn line(text: &str) -> Line {
     let chars: Vec<char> = text.chars().collect();
+    lex(&chars, 0, &mut Nesting::default()).0
+}
+
+/// How deep in quoted command substitutions the reader is.
+#[derive(Default)]
+struct Nesting {
+    depth: usize,
+    /// One had no end, so none that opens after it has one either.
+    unclosed: bool,
+}
+
+/// The deepest quoted command substitution read; one inside it stays text.
+const DEEPEST: usize = 16;
+
+/// Reads the script of the command substitution whose `$` or opening backquote, in text the shell
+/// expands, is the character before `at`, and where its closing mark is.
+fn quoted_script(chars: &[char], at: usize, nesting: &mut Nesting) -> Option<(Line, usize)> {
+    if nesting.unclosed || nesting.depth == DEEPEST {
+        return None;
+    }
+    nesting.depth += 1;
+    let script = match (chars[at - 1], chars.get(at)) {
+        ('$', Some('(')) => {
+            let (script, end) = lex(chars, at + 1, nesting);
+            nesting.unclosed |= end.is_none();
+            end.map(|end| (script, end))
+        }
+        ('`', _) => backquoted(chars, at).map(|(text, end)| {
+            (
+                lex(
+                    &text,
+                    0,
+                    &mut Nesting {
+                        depth: 0,
+                        ..*nesting
+                    },
+                )
+                .0,
+                end,
+            )
+        }),
+        _ => None,
+    };
+    nesting.depth -= 1;
+    script
+}
+
+/// The text from `at` up to the backquote that ends it, a backslash before a backquote, a `$` or
+/// another backslash taken away, and where that backquote is.
+fn backquoted(chars: &[char], at: usize) -> Option<(Vec<char>, usize)> {
+    let mut text = Vec::new();
+    let mut at = at;
+    while let Some(&c) = chars.get(at) {
+        match (c, chars.get(at + 1)) {
+            ('`', _) => return Some((text, at)),
+            ('\\', Some(&escaped @ ('`' | '$' | '\\'))) => {
+                text.push(escaped);
+                at += 1;
+            }
+            _ => text.push(c),
+        }
+        at += 1;
+    }
+    None
+}
+
+/// The command substitutions in a here-document's `body`: the rest of it is text.
+fn body_scripts(body: &[char], nesting: &mut Nesting) -> Vec<Line> {
+    let mut scripts = Vec::new();
+    let mut at = 0;
+    while at < body.len() {
+        at += 1;
+        match body[at - 1] {
+            '\\' => at += 1,
+            '$' | '`' => {
+                if let Some((script, end)) = quoted_script(body, at, nesting) {
+                    scripts.push(script);
+                    at = end + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    scripts
+}
+
+/// Reads `chars` from `from`: to their end, or, inside a quoted command substitution, to the `)`
+/// that ends it, whose place it gives.
+fn lex(chars: &[char], from: usize, nesting: &mut Nesting) -> (Line, Option<usize>) {
+    let mut end = None;
     let mut out = Lexer::default();
     let mut in_backticks = false;
-    // The `<<WORD` delimiters whose bodies start at the next line, with whether `<<-` strips tabs.
-    let mut heredocs: Vec<(String, bool)> = Vec::new();
-    let mut at = 0;
+    // The `<<WORD` delimiters whose bodies start at the next line, with whether `<<-` strips tabs
+    // and whether quotes keep the shell from expanding the body.
+    let mut heredocs: Vec<(String, bool, bool)> = Vec::new();
+    let mut at = from;
     while at < chars.len() {
         let c = chars[at];
         at += 1;
@@ -90,19 +236,20 @@ pub fn line(text: &str) -> Line {
             }
             '"' => {
                 out.open_word();
-                let mut in_quoted_backticks = false;
                 while at < chars.len() && chars[at] != '"' {
                     let c = chars[at];
                     at += 1;
                     if c != '\\' {
-                        if c == '$' {
-                            out.start_variable(&chars, at);
-                        }
-                        in_quoted_backticks ^= c == '`';
-                        if (c == '$' || in_quoted_backticks)
-                            && let Some(script) = quoted_script(&chars, at)
+                        if matches!(c, '$' | '`')
+                            && let Some((script, end)) = quoted_script(chars, at, nesting)
                         {
-                            out.quoted_scripts.push(script);
+                            out.scripts.push(script);
+                            out.word.extend(&chars[at - 1..=end]);
+                            at = end + 1;
+                            continue;
+                        }
+                        if c == '$' {
+                            out.expand(chars, at);
                         }
                         out.word.push(c);
                         continue;
@@ -126,7 +273,12 @@ pub fn line(text: &str) -> Line {
                     at += 1;
                 }
             }
-            '<' if chars.get(at) == Some(&'<') && chars.get(at + 1) != Some(&'<') => {
+            // `<<<` takes the next word, not the lines after it.
+            '<' if chars.get(at) == Some(&'<') && chars.get(at + 1) == Some(&'<') => {
+                at += 2;
+                out.push_str("<<<");
+            }
+            '<' if chars.get(at) == Some(&'<') => {
                 at += 1;
                 let strip_tabs = chars.get(at) == Some(&'-');
                 at += usize::from(strip_tabs);
@@ -134,16 +286,19 @@ pub fn line(text: &str) -> Line {
                     at += 1;
                 }
                 let mut delimiter = String::new();
+                let mut quoted = false;
                 while let Some(&c) = chars.get(at) {
                     if c.is_whitespace() || matches!(c, ';' | '&' | '|' | '(' | ')' | '<' | '>') {
                         break;
                     }
                     at += 1;
-                    if !matches!(c, '\'' | '"' | '\\') {
+                    if matches!(c, '\'' | '"' | '\\') {
+                        quoted = true;
+                    } else {
                         delimiter.push(c);
                     }
                 }
-                heredocs.push((delimiter, strip_tabs));
+                heredocs.push((delimiter, strip_tabs, quoted));
             }
             '\n' => {
                 // After `&&`, `||` or `|`, a new line carries on the list.
@@ -152,8 +307,15 @@ pub fn line(text: &str) -> Line {
                 } else {
                     out.mark(Part::Sequence);
                 }
-                for (delimiter, strip_tabs) in heredocs.drain(..) {
-                    at = skip_heredoc(&chars, at, &delimiter, strip_tabs);
+                for (delimiter, strip_tabs, quoted) in heredocs.drain(..) {
+                    let body = at;
+                    at = skip_heredoc(chars, at, &delimiter, strip_tabs);
+                    if !quoted {
+                        let part = out.parts.len().saturating_sub(1);
+                        let scripts = body_scripts(&chars[body..at], nesting);
+                        out.line_scripts
+                            .extend(scripts.into_iter().map(|script| (part, script)));
+                    }
                 }
             }
             ';' => out.mark(Part::Sequence),
@@ -177,6 +339,10 @@ pub fn line(text: &str) -> Line {
                 out.open.push(None);
                 out.mark(Part::Enter);
             }
+            ')' if nesting.depth > 0 && out.open.is_empty() => {
+                end = Some(at - 1);
+                break;
+            }
             ')' => out.close(),
             '`' => {
                 in_backticks = !in_backticks;
@@ -192,29 +358,19 @@ pub fn line(text: &str) -> Line {
             }
             c => {
                 if c == '$' {
-                    out.start_variable(&chars, at);
+                    out.expand(chars, at);
                 }
                 out.push(c);
             }
         }
     }
     out.end_command();
-    Line {
+    let line = Line {
         parts: out.parts,
-        roots: out.roots,
-        quoted_scripts: out.quoted_scripts,
-    }
-}
-
-/// The script of the command substitution whose `$` or opening backquote, inside double quotes,
-/// is the character before `at`.
-fn quoted_script(chars: &[char], at: usize) -> Option<String> {
-    let (start, end) = match (chars[at - 1], chars.get(at)) {
-        ('$', Some('(')) => (at + 1, closing(chars, at + 1, '(', ')')?),
-        ('`', _) => (at, at + chars[at..].iter().position(|c| *c == '`')?),
-        _ => return None,
+        marks: out.marks,
+        scripts: out.line_scripts,
     };
-    Some(chars[start..end].iter().collect())
+    (line, end)
 }
 
 /// Where the `close` that ends what an `open` before `from` started is, pairs and quoted text
@@ -244,34 +400,46 @@ fn closing(chars: &[char], from: usize, open: char, close: char) -> Option<usize
     None
 }
 
-/// The name of the variable whose `$` is before `at` when a slash follows it, past the quotes
-/// that close there. None for one with a stand-in for an empty value: `${D:?}`, `${D:-word}` or
-/// `${D:=word}`.
-fn root_variable(chars: &[char], at: usize) -> Option<String> {
+/// A variable's expansion.
+struct Variable {
+    name: String,
+    /// Something stands in for an empty value: `${D:?}`, `${D:-word}` or `${D:=word}`.
+    stands_in: bool,
+    /// Where what follows it starts.
+    end: usize,
+}
+
+/// The variable whose `$` is before `at`: `$name` or `${name…}`.
+fn variable(chars: &[char], at: usize) -> Option<Variable> {
     let braced = chars.get(at) == Some(&'{');
     let start = at + usize::from(braced);
-    let name: String = chars[start..]
+    let name: String = chars
+        .get(start..)?
         .iter()
         .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
         .collect();
-    if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+    if !is_name(&name) {
         return None;
     }
-    let mut end = start + name.len();
-    if braced {
-        let close = closing(chars, end, '{', '}')?;
-        let stands_in = match &chars[end..close] {
-            [':', '?', ..] => true,
-            [':', '-' | '=', word @ ..] => !word.is_empty(),
-            _ => false,
-        };
-        if stands_in {
-            return None;
-        }
-        end = close + 1;
+    let end = start + name.len();
+    if !braced {
+        return Some(Variable {
+            name,
+            stands_in: false,
+            end,
+        });
     }
-    let next = chars[end..].iter().find(|c| !matches!(c, '"' | '\''));
-    (next == Some(&'/')).then_some(name)
+    let close = closing(chars, end, '{', '}')?;
+    let stands_in = match &chars[end..close] {
+        [':', '?', ..] => true,
+        [':', '-' | '=', word @ ..] => !word.is_empty(),
+        _ => false,
+    };
+    Some(Variable {
+        name,
+        stands_in,
+        end: close + 1,
+    })
 }
 
 /// Where a here-document's body that starts at `from` ends: after its delimiter line.
@@ -308,27 +476,36 @@ struct Lexer {
     /// What each open `(`, `$(` or backquote interrupted: for a command substitution, the
     /// command it is part of, which goes on once it closes; none for a subshell.
     open: Vec<Option<Interrupted>>,
-    /// The variable the word being read starts with, as [`Line::variable_root`] gives it, and
-    /// those of the command's words so far, by word.
-    root: Option<String>,
-    word_roots: Vec<(usize, String)>,
-    roots: BTreeMap<(usize, usize), String>,
-    quoted_scripts: Vec<String>,
+    /// The marks of the word being read, of each word of the command so far, and of the line.
+    word_marks: Marks,
+    words_marks: Vec<Marks>,
+    marks: BTreeMap<(usize, usize), Marks>,
+    /// The quoted command substitutions of the command so far, and of the line by part.
+    scripts: Vec<Line>,
+    line_scripts: Vec<(usize, Line)>,
 }
 
 /// The command a command substitution interrupted, with the word it is part of.
 struct Interrupted {
     words: Words,
     word: String,
-    root: Option<String>,
-    word_roots: Vec<(usize, String)>,
+    word_marks: Marks,
+    words_marks: Vec<Marks>,
+    scripts: Vec<Line>,
 }
 
 impl Lexer {
-    /// Notes the variable whose `$` is before `at`, when the word being read starts with it.
-    fn start_variable(&mut self, chars: &[char], at: usize) {
+    /// Marks the `$` before `at`, not yet pushed, as one the shell expands.
+    fn expand(&mut self, chars: &[char], at: usize) {
+        self.word_marks.expanded.push(self.word.len());
         if self.word.is_empty() {
-            self.root = root_variable(chars, at);
+            // A slash follows it past the quotes that close there.
+            self.word_marks.root = variable(chars, at)
+                .filter(|found| {
+                    let mut after = chars[found.end..].iter();
+                    !found.stands_in && after.find(|c| !matches!(c, '"' | '\'')) == Some(&'/')
+                })
+                .map(|found| found.name);
         }
     }
 
@@ -348,9 +525,7 @@ impl Lexer {
 
     fn end_word(&mut self) {
         if self.in_word {
-            if let Some(root) = self.root.take() {
-                self.word_roots.push((self.words.len(), root));
-            }
+            self.words_marks.push(std::mem::take(&mut self.word_marks));
             self.words.push(std::mem::take(&mut self.word));
             self.in_word = false;
         }
@@ -359,9 +534,13 @@ impl Lexer {
     fn end_command(&mut self) {
         self.end_word();
         let part = self.parts.len();
-        let roots = self.word_roots.drain(..);
-        self.roots
-            .extend(roots.map(|(word, root)| ((part, word), root)));
+        for (word, marks) in self.words_marks.drain(..).enumerate() {
+            if !marks.expanded.is_empty() {
+                self.marks.insert((part, word), marks);
+            }
+        }
+        self.line_scripts
+            .extend(self.scripts.drain(..).map(|script| (part, script)));
         if !self.words.is_empty() {
             self.parts
                 .push(Part::Command(std::mem::take(&mut self.words)));
@@ -374,8 +553,9 @@ impl Lexer {
         let interrupted = Interrupted {
             words: std::mem::take(&mut self.words),
             word: std::mem::take(&mut self.word),
-            root: self.root.take(),
-            word_roots: std::mem::take(&mut self.word_roots),
+            word_marks: std::mem::take(&mut self.word_marks),
+            words_marks: std::mem::take(&mut self.words_marks),
+            scripts: std::mem::take(&mut self.scripts),
         };
         self.in_word = false;
         self.open.push(Some(interrupted));
@@ -389,8 +569,9 @@ impl Lexer {
         if let Some(Some(was)) = self.open.pop() {
             self.words = was.words;
             self.word = was.word;
-            self.root = was.root;
-            self.word_roots = was.word_roots;
+            self.word_marks = was.word_marks;
+            self.words_marks = was.words_marks;
+            self.scripts = was.scripts;
             self.push_str(SUBSTITUTION);
         }
     }
@@ -573,7 +754,7 @@ const OPTIONS_WITH_VALUE: &[(&str, &str)] = &[
     ("flock", "--conflict-exit-code"),
 ];
 
-fn is_assignment(word: &str) -> bool {
+pub fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| is_name(name))
 }
 
@@ -588,6 +769,14 @@ pub fn is_name(name: &str) -> bool {
 
 /// The script a shell invocation runs with `-c`, such as `bash -c 'npm test'`.
 pub fn shell_script<'a>(invocation: &Invocation<'a>) -> Option<&'a str> {
+    invocation
+        .args
+        .get(script_arg(invocation)?)
+        .map(String::as_str)
+}
+
+/// Which of a shell invocation's arguments is the script it runs with `-c`.
+pub fn script_arg(invocation: &Invocation<'_>) -> Option<usize> {
     if !SHELLS.contains(&invocation.program) {
         return None;
     }
@@ -595,5 +784,5 @@ pub fn shell_script<'a>(invocation: &Invocation<'a>) -> Option<&'a str> {
     let flag = args
         .iter()
         .position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))?;
-    args.get(flag + 1).map(String::as_str)
+    (flag + 1 < args.len()).then_some(flag + 1)
 }

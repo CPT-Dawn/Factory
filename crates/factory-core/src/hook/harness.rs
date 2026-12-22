@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use super::shell::{self, Part};
+use super::shell::{self, Line, Part};
 use super::{commands, js};
 
 /// The protected roots under the home directory, beside the harness checkout. The rest of
@@ -132,7 +132,9 @@ fn remote_shell(command: &str) -> Option<&'static str> {
 /// nobody can answer the approval prompt it raises: from a subagent, or from a session under the
 /// herdr worktrees root. `op --version`, `op --help` and a command's own `--help` raise none.
 pub fn unattended_op(input: &Value, places: &impl Places) -> Option<String> {
-    let (_, line) = in_shell_text(input, |command| raises_op_prompt(command).then_some(()))?;
+    let (_, line) = in_shell_text(input, |command| {
+        raises_op_prompt(&shell::line(command)).then_some(())
+    })?;
     if !is_subagent(input) {
         worktree_session(input, places)?;
     }
@@ -141,17 +143,13 @@ pub fn unattended_op(input: &Value, places: &impl Places) -> Option<String> {
 
 const OP: &str = "op raises an approval prompt that only the owner can answer, so it is refused here: read the files `dots secrets pull` wrote, or report the missing secret.";
 
-/// Whether a command line runs `op` for more than its version or its help, a `"$(op read …)"` in
-/// it included.
-fn raises_op_prompt(command: &str) -> bool {
-    let line = shell::line(command);
-    line.quoted_scripts
-        .iter()
-        .any(|script| raises_op_prompt(script))
-        || line.parts.iter().any(|part| match part {
-            Part::Command(words) => runs_op(words),
-            _ => false,
-        })
+/// Whether a command line runs `op` for more than its version or its help, in a `"$(op read …)"`
+/// or a here-document's `$(op read …)` too.
+fn raises_op_prompt(line: &Line) -> bool {
+    line.parts.iter().enumerate().any(|(at, part)| {
+        line.scripts(at).any(raises_op_prompt)
+            || matches!(part, Part::Command(words) if runs_op(words))
+    })
 }
 
 /// [`raises_op_prompt`] for one simple command.
@@ -160,7 +158,7 @@ fn runs_op(words: &[String]) -> bool {
         return false;
     };
     if let Some(script) = shell::shell_script(&call) {
-        return raises_op_prompt(script);
+        return raises_op_prompt(&shell::line(script));
     }
     let before = &words[..words.len() - call.args.len()];
     // `command -v op` only looks for it.

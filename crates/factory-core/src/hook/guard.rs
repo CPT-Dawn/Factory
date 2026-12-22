@@ -3,77 +3,78 @@
 //! `/`. Each looks at what the line says and lets through what it cannot read: a false positive
 //! stops every agent on the machine.
 
-use std::collections::BTreeSet;
-
 use super::GitAction;
 use super::js;
-use super::shell::{self, Invocation, Part};
+use super::scope::{Scope, Values};
+use super::shell::{self, Invocation, Line, Part};
 
 /// The capped scope a CPU-heavy command runs in on this host.
 const CAPPED: &str = "systemd-run --user --scope -p CPUQuota=200% -- <cmd>";
 
 /// The refusal for a command line one of the guards stops, with the fix in it.
 pub fn shell_trap(command: &str) -> Option<String> {
-    trap_in(command, BTreeSet::new())
+    trap_in(&shell::line(command), Values::default())
 }
 
-/// [`shell_trap`] over `command`, run where the variables `given` have a value.
-fn trap_in(command: &str, mut given: BTreeSet<String>) -> Option<String> {
-    let line = shell::line(command);
+/// [`shell_trap`] over `line`, read where the variables in `values` have one.
+fn trap_in(line: &Line, values: Values) -> Option<String> {
     let parts = &line.parts;
-    // What had a value where each open child shell started, which it goes back to.
-    let mut outer = Vec::new();
+    let mut scope = Scope::new(values);
     if endless_empty_loop(parts) {
         return Some(burns("an endless loop that never waits"));
     }
     for (at, part) in parts.iter().enumerate() {
-        let words = match part {
-            Part::Command(words) => words,
-            Part::Enter => {
-                outer.push(given.clone());
-                continue;
-            }
-            Part::Leave => {
-                given = outer.pop().unwrap_or(given);
-                continue;
-            }
-            Part::Pipe | Part::Background | Part::Sequence => continue,
-        };
-        if words[0].starts_with("[object") {
-            return Some(OBJECT.to_owned());
+        if let Part::Command(words) = part {
+            scope.enter(words);
         }
-        give(words, &mut given);
-        let Some(call) = shell::invocation(words) else {
-            continue;
-        };
-        if let Some(script) = shell::shell_script(&call) {
-            let mut given = given.clone();
-            assign(call.assignments.iter().copied(), &mut given);
-            if let Some(reason) = trap_in(script, given) {
-                return Some(reason);
-            }
-            continue;
-        }
-        if let Some(what) = burner(&call, backgrounded(parts, at)) {
-            return Some(burns(what));
-        }
-        let first = words.len() - call.args.len();
-        if let Some(name) = rm_under_variable(&call, |i| line.variable_root(at, first + i), &given)
+        if let Some(reason) = line
+            .scripts(at)
+            .find_map(|script| trap_in(script, scope.now.clone()))
         {
-            return Some(format!(
-                "A recursive rm on ${name}/ starts at / when {name} is empty: write ${{{name}:?}}/, which stops there instead, or give {name} its value earlier in the same command."
-            ));
+            return Some(reason);
         }
+        let Part::Command(words) = part else {
+            scope.part(part);
+            continue;
+        };
+        if let Some(reason) = command_trap(line, at, words, &scope.now) {
+            return Some(reason);
+        }
+        scope.leave(words);
     }
     None
 }
 
-/// The variable a recursive `rm` starts a path at, unless it is HOME or in `given`. `root` says
-/// it of an argument.
+/// [`trap_in`] for the simple command at `at`.
+fn command_trap(line: &Line, at: usize, words: &[String], values: &Values) -> Option<String> {
+    if words[0].starts_with("[object") {
+        return Some(OBJECT.to_owned());
+    }
+    let call = shell::invocation(words)?;
+    let first = words.len() - call.args.len();
+    if let Some(arg) = shell::script_arg(&call) {
+        // What this shell expands in the script has this shell's values; the rest, the child's.
+        let (script, empty) =
+            line.expanded(at, first + arg, &call.args[arg], |name| values.has(name));
+        let mut seen = values.seen_by(words, &call);
+        empty.iter().for_each(|name| seen.forget(name));
+        return trap_in(&shell::line(&script), seen);
+    }
+    if let Some(what) = burner(&call, backgrounded(&line.parts, at)) {
+        return Some(burns(what));
+    }
+    let name = rm_under_variable(&call, |i| line.variable_root(at, first + i), values)?;
+    Some(format!(
+        "A recursive rm on ${name}/ starts at / when {name} is empty: write ${{{name}:?}}/, which stops there instead, or give {name} its value earlier in the same command."
+    ))
+}
+
+/// The variable a recursive `rm` starts a path at that has no value in `values`. `root` says it of
+/// an argument.
 fn rm_under_variable<'a>(
     call: &Invocation<'_>,
     root: impl Fn(usize) -> Option<&'a str>,
-    given: &BTreeSet<String>,
+    values: &Values,
 ) -> Option<&'a str> {
     if call.program != "rm" || !recursive(call.args) {
         return None;
@@ -82,7 +83,7 @@ fn rm_under_variable<'a>(
         // The word after a redirection is a file the shell opens, not one rm removes.
         .filter(|i| *i == 0 || !call.args[i - 1].ends_with(['>', '<']))
         .filter_map(root)
-        .find(|name| *name != "HOME" && !given.contains(*name))
+        .find(|name| !values.has(name))
 }
 
 /// Whether an rm's options say `-r`, `-R` or `--recursive`, which GNU rm also takes cut short.
@@ -93,45 +94,6 @@ fn recursive(args: &[String]) -> bool {
             Some(long) => !long.is_empty() && "recursive".starts_with(long),
             None => arg.starts_with('-') && arg.contains(['r', 'R']),
         })
-}
-
-/// The builtins that set the variables their `NAME=value` arguments name.
-const DECLARE: &[&str] = &["export", "declare", "local", "readonly", "typeset"];
-
-/// Adds to `given` the variables a command gives a value for the commands after it, and drops
-/// those it empties. An assignment in front of a program sets its variable for that program alone.
-fn give(words: &[String], given: &mut BTreeSet<String>) {
-    match shell::invocation(words) {
-        None => assign(words.iter().map(String::as_str), given),
-        Some(call) if DECLARE.contains(&call.program) => {
-            assign(call.args.iter().map(String::as_str), given);
-        }
-        Some(call) if call.program == "for" => given.extend(call.args.first().cloned()),
-        Some(call) if call.program == "read" => {
-            given.extend(call.args.iter().filter(|arg| shell::is_name(arg)).cloned());
-        }
-        Some(_) => {}
-    }
-    // `${NAME:=value}`, wherever it stands.
-    for expansion in words.iter().flat_map(|word| word.split("${").skip(1)) {
-        if let Some((name, value)) = expansion.split_once(":=")
-            && shell::is_name(name)
-            && !value.starts_with('}')
-        {
-            given.insert(name.to_owned());
-        }
-    }
-}
-
-/// Takes in the `NAME=value` words among `words`.
-fn assign<'a>(words: impl Iterator<Item = &'a str>, given: &mut BTreeSet<String>) {
-    for (name, value) in words.filter_map(|word| word.split_once('=')) {
-        if value.is_empty() {
-            given.remove(name);
-        } else {
-            given.insert(name.to_owned());
-        }
-    }
 }
 
 /// The refusal for a REPL script whose wait loop, or the shell text of one of whose `$`…``

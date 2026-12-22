@@ -105,6 +105,27 @@ fn a_recursive_rm_under_a_variable_that_may_be_empty_is_denied() {
         "D=/tmp/x rm -rf \"$D\"/x",
         "D=/tmp/x true; rm -rf $D/x",
         "E=/tmp/x; rm -rf $D/x",
+        // Each side of a pipe and a list in the background run in a child.
+        "echo /tmp/x | read -r D; rm -rf \"$D\"/*",
+        "echo /tmp/x | read -r D && rm -rf \"$D\"/*",
+        "echo /tmp/x | { read -r D; }; rm -rf $D/x",
+        "ls | while read -r D; do :; done; rm -rf $D/x",
+        "ls | while read -r D; do :; done && rm -rf $D/x",
+        "D=/tmp/x | cat; rm -rf $D/x",
+        "D=/tmp/x & rm -rf $D/x",
+        "X=\"$(D=/tmp/x)\"; rm -rf $D/x",
+        // A bash -c sees what was exported to it, unless its script was expanded before.
+        "D=/tmp/x; bash -c 'rm -rf \"$D\"/*'",
+        "D=/tmp/x; bash -c \"rm -rf \\$D/x\"",
+        "D=/tmp/x bash -c \"rm -rf $D/x\"",
+        "export D=/tmp/x; sudo bash -c 'rm -rf $D/x'",
+        "export D=/tmp/x; env -i bash -c 'rm -rf $D/x'",
+        // A command substitution runs wherever the shell expands it.
+        "OUT=$(rm -rf $D/x)",
+        "OUT=\"$(rm -rf $D/x 2>&1)\"",
+        "echo \"a $(echo \"b $(rm -rf $D/x)\")\"",
+        "echo \"`rm -rf $D/x`\"",
+        "cat <<EOF\nit's $(rm -rf $D/x)\nEOF",
     ];
     let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
     assert_denied_with(&calls, "write ${D:?}/");
@@ -135,7 +156,22 @@ fn a_recursive_rm_under_a_variable_with_a_value_and_its_lookalikes_pass() {
         "for D in a b; do rm -rf $D/y; done",
         "ls | while read -r D; do rm -rf \"$D\"/y; done",
         ": \"${D:=/tmp/x}\"; rm -rf $D/y",
+        "ls | { read -r D; rm -rf $D/y; }",
+        "ls | (read -r D; rm -rf $D/y)",
+        "D=/tmp/x; ls | sort; rm -rf $D/y",
+        "D=/tmp/x; ls | xargs rm -rf $D/y",
+        "D=/tmp/x && true & wait; D=/tmp/x; rm -rf $D/y",
+        "D=/tmp/x; case $1 in a) rm -rf $D/y;; esac; rm -rf $D/z",
+        "D=/tmp/x; OUT=\"$(rm -rf $D/y 2>&1)\"",
         "D=/tmp/x bash -c 'rm -rf \"$D\"/y'",
+        "export D=/tmp/x; bash -c 'rm -rf $D/y'",
+        "D=/tmp/x; export D; bash -c 'rm -rf $D/y'",
+        "declare -x D=/tmp/x; bash -c 'rm -rf $D/y'",
+        "export D=/tmp/x; sudo -E bash -c 'rm -rf $D/y'",
+        "D=/tmp/x; bash -c \"rm -rf ${D%/}/y ${E:-$D}/z\"",
+        "cat <<'EOF'\n$(rm -rf $D/x)\nEOF",
+        "cat <<EOF\nrm -rf $D/x\n\\$(rm -rf $D/x)\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nfix: it's `rm -rf $D/x`\n\nSaid \"no\" to\nrm -rf $D/x\nEOF\n)\"",
         "D=/tmp/x; bash -c \"rm -rf $D/y\"",
         "rm -rf \"$D\"",
         "rm -rf /tmp/$D/x",
@@ -151,6 +187,25 @@ fn a_recursive_rm_under_a_variable_with_a_value_and_its_lookalikes_pass() {
     let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
     assert_passes(&calls);
     assert_passes(&[repl("await $`rm -rf ${dir}/x`")]);
+}
+
+proptest::proptest! {
+    /// Whatever a line is made of, closed or not, the guards answer rather than panic or hang.
+    #[test]
+    fn any_command_line_gets_an_answer(
+        pieces in proptest::collection::vec(
+            proptest::sample::select(vec![
+                "\"", "'", "`", "$(", ")", "(", "${", "}", "$", "D", ":-", "/x", "é", "\\", "\n", " ",
+                ";", "|", "&&", "&", "<<EOF", "<<<", "EOF", "bash -c ", "rm -rf ", "D=", "while ", "done",
+                "case ", "export ", "read ", "sudo ",
+            ]),
+            0..40,
+        )
+    ) {
+        let line = pieces.concat();
+        let _ = denied(&bash(&line));
+        let _ = denied(&bash(&format!("D=/é; bash -c \"{line}\"")));
+    }
 }
 
 #[test]

@@ -8,6 +8,7 @@ mod guard;
 mod harness;
 mod js;
 mod kill;
+mod scope;
 mod shell;
 
 pub use harness::{Places, harness_write, unattended_op, worktree_ssh};
