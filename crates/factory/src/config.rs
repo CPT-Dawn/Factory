@@ -87,12 +87,11 @@
 //! trivial = ["codex::low"]
 //! ```
 //!
-//! The hooks (`factory hook`, spec #1, "Hooks") read the `[hook]` table:
+//! The hooks (`factory hook`, spec #1, "Hooks") read the `[hook]` table. The addresses a commit
+//! or push must not add are no config, which is committed: they are in the data dir, in
+//! `private-addresses` (see [`paths::private_addresses`]).
 //!
 //! ```toml
-//! [hook]
-//! private_addresses = ["me@example.invalid"]  # a commit or push adding one is refused
-//!
 //! [hook.report]                # the template of a subagent's final report; no limit when absent
 //! max_lines = 40
 //! max_chars = 4000
@@ -161,9 +160,10 @@ use factory_core::hook::{Template, Templates};
 use factory_core::quota::WhenBusy;
 use factory_core::tier::Tier;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use crate::output::Failure;
-use crate::paths::Paths;
+use crate::paths::{self, Paths};
 use crate::protocol::CodexParams;
 
 const DEFAULT_TIMEOUT_S: u64 = 1800;
@@ -458,8 +458,8 @@ struct HookConfigFile {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct HookFile {
-    #[serde(default)]
-    private_addresses: Vec<String>,
+    /// The list's old place: a config that still has it is refused, whatever its value.
+    private_addresses: Option<IgnoredAny>,
     #[serde(default)]
     report: ReportFile,
 }
@@ -492,8 +492,6 @@ impl From<TemplateFile> for Template {
 /// What the hooks read from the config.
 #[derive(Debug, Default)]
 pub struct HookSettings {
-    /// Addresses a commit or push must not add.
-    pub private_addresses: Vec<String>,
     pub templates: Templates,
 }
 
@@ -513,8 +511,14 @@ pub fn hook_settings(config_dir: &Path) -> Result<HookSettings, Failure> {
             )
         })?
         .hook;
+    if hook.private_addresses.is_some() {
+        return Err(Failure::precondition(format!(
+            "{}: [hook] private_addresses is gone: list the addresses in {}, one a line, and delete the key.",
+            path.display(),
+            paths::private_addresses().display()
+        )));
+    }
     Ok(HookSettings {
-        private_addresses: hook.private_addresses,
         templates: Templates {
             default: Template {
                 max_lines: hook.report.max_lines,

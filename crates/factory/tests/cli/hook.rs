@@ -531,11 +531,19 @@ fn a_broken_config_fails_open_with_the_file_and_the_line() {
 
 const OWNER: &str = "owner@example.invalid";
 
+/// The owner's list, where the factory reads it: in its data directory, not in the config.
+fn address_list(sandbox: &Sandbox) -> std::path::PathBuf {
+    sandbox.path("home/.local/share/factory/private-addresses")
+}
+
 fn leak_config(sandbox: &Sandbox) {
-    config(
-        sandbox,
-        &format!("[hook]\nprivate_addresses = [\"{OWNER}\"]\n"),
-    );
+    private_addresses(sandbox, &format!("{OWNER}\n"));
+}
+
+fn private_addresses(sandbox: &Sandbox, text: &str) {
+    let list = address_list(sandbox);
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    std::fs::write(list, text).unwrap();
 }
 
 /// A Bash call in `dir`, run in the background, so a push the hook lets through gets no verify
@@ -887,9 +895,63 @@ fn pre_tool_checks_nothing_without_a_configured_address() {
 }
 
 #[test]
+fn the_list_takes_an_address_a_line_among_comments_and_blank_lines() {
+    let sandbox = Sandbox::new();
+    private_addresses(
+        &sandbox,
+        &format!("# mine\n\n  someone@example.invalid  # work\n\t{OWNER}\n"),
+    );
+    let repo = repo_staging_the_address(&sandbox);
+
+    let out = pre_tool(&sandbox, &bash_in(&repo, "git commit -m x"));
+
+    denied_for_the_address(&out);
+    private_addresses(&sandbox, &format!("# {OWNER}\n\n"));
+    allowed(&pre_tool(&sandbox, &bash_in(&repo, "git commit -m x")));
+}
+
+#[test]
+fn a_list_the_hook_cannot_read_refuses_the_commit_naming_the_file() {
+    let sandbox = Sandbox::new();
+    // A folder where the file belongs: not even root reads it as a list.
+    std::fs::create_dir_all(address_list(&sandbox)).unwrap();
+    let repo = repo_staging_the_address(&sandbox);
+
+    let reason = reason_of(&pre_tool(&sandbox, &bash_in(&repo, "git commit -m x")));
+
+    assert!(
+        reason.contains("private-addresses") && !reason.contains('\n'),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_config_that_still_names_the_old_key_is_refused_naming_the_list() {
+    let sandbox = Sandbox::new();
+    let repo = repo_staging_the_address(&sandbox);
+    for old in [
+        "[hook]\nprivate_addresses = []\n".to_owned(),
+        format!("[hook]\nprivate_addresses = [\"{OWNER}\"]\n"),
+    ] {
+        config(&sandbox, &old);
+
+        let reason = reason_of(&pre_tool(&sandbox, &bash_in(&repo, "git commit -m x")));
+
+        assert!(
+            reason.contains("config.toml") && reason.contains("private-addresses"),
+            "{reason}"
+        );
+        assert!(
+            !reason.contains(OWNER) && !reason.contains('\n'),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
 fn pre_tool_refuses_a_commit_it_cannot_check_because_the_config_is_broken() {
     let sandbox = Sandbox::new();
-    config(&sandbox, "[hook]\nprivate_addresses = 3\n");
+    config(&sandbox, "[hook]\nreport = 3\n");
     let repo = sandbox.repo();
 
     let out = pre_tool(&sandbox, &bash_in(&repo, "git commit -m x"));
@@ -1054,7 +1116,7 @@ fn a_commit_whose_repository_cannot_be_worked_out_is_refused_with_one_line() {
     }
 
     // With no address to look for, there is nothing to check.
-    config(&sandbox, "");
+    private_addresses(&sandbox, "# none\n");
     allowed(&pre_tool(
         &sandbox,
         &bash_in(&repo, "cd \"$REPO\" && git commit -m x"),
@@ -1081,11 +1143,8 @@ fn a_commit_whose_diff_cannot_be_read_is_denied_with_what_to_do() {
 #[test]
 fn a_broken_config_never_echoes_what_was_in_it() {
     let sandbox = Sandbox::new();
-    // A string where a list belongs: toml's own message would quote it.
-    config(
-        &sandbox,
-        &format!("[hook]\nprivate_addresses = \"{OWNER}\"\n"),
-    );
+    // A string where a table belongs: toml's own message would quote it.
+    config(&sandbox, &format!("[hook]\nreport = \"{OWNER}\"\n"));
     let repo = sandbox.repo();
 
     let reason = reason_of(&pre_tool(&sandbox, &bash_in(&repo, "git commit -m x")));
@@ -1097,7 +1156,7 @@ fn a_broken_config_never_echoes_what_was_in_it() {
 #[test]
 fn review_does_not_read_the_hooks_settings() {
     let sandbox = Sandbox::new();
-    config(&sandbox, "[hook]\nprivate_addresses = 3\n");
+    config(&sandbox, "[hook]\nreport = 3\n");
     let repo = sandbox.repo();
 
     let out = sandbox.factory_in(&repo, &["review", "main", "t-1"]);

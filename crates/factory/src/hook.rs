@@ -307,11 +307,13 @@ fn deny(reason: &str) -> Value {
 }
 
 /// The refusal for a commit, in any of its repositories, whose staged diff adds a private
-/// address from the config, or a push whose commits do. A diff that cannot be read is refused
+/// address from the owner's list, or a push whose commits do. A diff that cannot be read is refused
 /// too: the hook cannot say it is clean, and the line says how to look. A call in a repository
 /// the hook cannot work out fails with exit 2, which blocks it.
 fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure> {
-    let addresses = config::hook_settings(&paths::config_dir())?.private_addresses;
+    // Read for its refusal of a config that still holds the list.
+    config::hook_settings(&paths::config_dir())?;
+    let addresses = private_addresses()?;
     if addresses.is_empty() {
         return Ok(None);
     }
@@ -372,6 +374,21 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
         }
     }
     Ok(None)
+}
+
+/// The owner's private addresses; none without the list, which turns the guard off. A list that
+/// is there and cannot be read refuses the call, as a clean commit cannot be told from a leak.
+fn private_addresses() -> Result<Vec<String>, Failure> {
+    let path = paths::private_addresses();
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(hook::address_list(&text).addresses),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(Failure::precondition(format!(
+            "The hook could not read the private-address list {} ({}): make it a file that you alone can read (chmod 600), then try again.",
+            path.display(),
+            e.kind()
+        ))),
+    }
 }
 
 /// `text`, or nothing in its place when it carries one of the private `addresses`.

@@ -164,10 +164,10 @@ mod timing {
     #[test]
     fn a_hook_call_completes_in_under_5_ms() {
         let sandbox = Sandbox::new();
-        config(
-            &sandbox,
-            &format!("[hook]\nprivate_addresses = [\"{OWNER}\"]\n[hook.report]\nmax_lines = 5\n"),
-        );
+        config(&sandbox, "[hook.report]\nmax_lines = 5\n");
+        let data = sandbox.path("home/.local/share/factory");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("private-addresses"), format!("{OWNER}\n")).unwrap();
         let repo = sandbox.repo();
         std::fs::write(repo.join("a.txt"), "edited\n").unwrap();
         std::fs::write(repo.join("new.txt"), "new\n").unwrap();
