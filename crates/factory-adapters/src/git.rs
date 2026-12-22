@@ -603,11 +603,17 @@ impl Repo for GitRepo {
             }
         }
 
-        let mut staged = Staged::default();
+        let mut staged = Staged {
+            changes: changes(&jobs, &outputs)?,
+            ..Staged::default()
+        };
         let mut listing = String::new();
         let mut top = PathBuf::new();
         let mut merging = false;
         for ((kind, args), out) in jobs.iter().zip(&outputs) {
+            if matches!(*kind, "index" | "tree") {
+                continue;
+            }
             if !out.status.success() {
                 // A commit git can name nobody for fails on its own.
                 if *kind == "who" {
@@ -617,8 +623,6 @@ impl Repo for GitRepo {
             }
             let stdout = text_of(&out.stdout);
             match *kind {
-                "index" => staged.changes.index = stdout,
-                "tree" => staged.changes.tree = stdout,
                 "untracked" => listing.push_str(&stdout),
                 "places" => {
                     let mut lines = stdout.lines();
@@ -659,20 +663,8 @@ impl Repo for GitRepo {
         staged.changes.tree.push_str(&untracked);
         if merging {
             let jobs = diffs("MERGE_HEAD");
-            let mut theirs = Changes {
-                stale: staged.changes.stale.clone(),
-                ..Changes::default()
-            };
-            for ((kind, args), out) in jobs.iter().zip(self.all(&jobs, &[])?) {
-                if !out.status.success() {
-                    return Err(failed(&as_strs(args), &out));
-                }
-                let stdout = text_of(&out.stdout);
-                match *kind {
-                    "index" => theirs.index = stdout,
-                    _ => theirs.tree = stdout,
-                }
-            }
+            let mut theirs = changes(&jobs, &self.all(&jobs, &[])?)?;
+            theirs.stale.clone_from(&staged.changes.stale);
             theirs.tree.push_str(&untracked);
             staged.merged = Some(theirs);
         }
@@ -682,6 +674,23 @@ impl Repo for GitRepo {
 
 /// What the staged diff compares with; before the first commit, the empty tree takes its place.
 const HEAD: &str = "HEAD";
+
+/// What the diffs among `jobs` printed: the index's and the working tree's.
+fn changes(jobs: &[(&str, Vec<String>)], outputs: &[Output]) -> Result<Changes, GitError> {
+    let mut changes = Changes::default();
+    for ((kind, args), out) in jobs.iter().zip(outputs) {
+        let diff = match *kind {
+            "index" => &mut changes.index,
+            "tree" => &mut changes.tree,
+            _ => continue,
+        };
+        if !out.status.success() {
+            return Err(failed(&as_strs(args), out));
+        }
+        *diff = text_of(&out.stdout);
+    }
+    Ok(changes)
+}
 
 fn as_strs(strings: &[String]) -> Vec<&str> {
     strings.iter().map(String::as_str).collect()
