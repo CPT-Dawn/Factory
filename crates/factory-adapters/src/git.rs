@@ -888,6 +888,7 @@ impl GitRepo {
             "--cc",
             "--root",
             "--no-show-signature",
+            "--encoding=UTF-8",
             LOG_FORMAT,
         ]);
         args.extend(&tips);

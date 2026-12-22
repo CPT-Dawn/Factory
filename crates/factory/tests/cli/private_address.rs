@@ -736,3 +736,13 @@ fn a_replaced_commit_is_checked_as_it_is_sent() {
 
     assert!(reason.contains(&leak), "{reason}");
 }
+
+#[test]
+fn a_log_encoding_the_config_sets_hides_no_message() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    sandbox.git(&repo, &["config", "i18n.logOutputEncoding", "UTF-7"]);
+    let message = format!("ask {OWNER}");
+    sandbox.git(&repo, &["commit", "-q", "--allow-empty", "-m", &message]);
+
+    assert!(refused(&sandbox, &repo, "git push origin work").contains("message"));
+}
