@@ -39,6 +39,7 @@ What changes for whoever runs Factory, newest first. Versions follow [Semantic V
 - SIGTERM, SIGINT or SIGHUP to `factory review` ends its reviewer too.
 - A stats pass and the CI watcher read each checkout's own repository when they inherited a git hook's `GIT_DIR`.
 - `factory wait` refuses a `--timeout` over ten years. A huge one used to crash it.
+- A bare `~` as a `[stats]` path in the config means the home directory, as `~/` does.
 
 ## 1.1.0, 2026-12-22
 

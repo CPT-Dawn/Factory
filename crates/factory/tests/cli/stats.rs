@@ -667,6 +667,27 @@ fn a_pass_reads_each_checkouts_own_history_whatever_git_dir_it_inherited() {
 }
 
 #[test]
+fn a_bare_tilde_in_the_config_is_the_home_directory() {
+    let sandbox = Sandbox::new();
+    let shop = sandbox.path("home/shop");
+    fs::create_dir_all(&shop).unwrap();
+    sandbox.git(&shop, &["init", "-q", "-b", "main"]);
+    sandbox.git(
+        &shop,
+        &["commit", "-q", "--allow-empty", "-m", "chore: one"],
+    );
+    let config = sandbox.path("config/factory");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "[stats]\nkode_dir = \"~\"\n").unwrap();
+
+    let out = sandbox.factory(&["stats", "collect", "--no-gh", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let got: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(got["repos"][0]["name"], "shop", "{got}");
+}
+
+#[test]
 fn a_session_keeps_its_repo_once_its_worktree_is_gone() {
     let sandbox = Sandbox::new();
     let root = root(&sandbox);

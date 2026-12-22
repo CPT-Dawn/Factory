@@ -1473,7 +1473,8 @@ fn previous_report(args: &Args, files: &Files) -> Result<Option<PathBuf>, Failur
 /// Where a fix round's diff starts: the head the previous round reviewed, when that is on
 /// this branch, and the open findings it carries. Its findings ledger (`.findings.json`) names it with the open findings;
 /// review.sh's ledger (`.ledger.json`, which only reviews of an earlier factory left) or the
-/// last ok `review` event of that report name it alone. Otherwise the round reviews the whole diff, and says why in `notes`.
+/// last ok `review` event of that report name it alone. Otherwise the round reviews the whole
+/// diff, and says why in `notes`.
 fn fix_start(
     repo: &impl Repo,
     args: &Args,
