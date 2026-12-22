@@ -725,3 +725,14 @@ fn a_fix_to_a_file_whose_name_git_quotes_passes() {
 
     passes(&sandbox, &repo, "git add -A && git commit -m x");
 }
+
+#[test]
+fn a_replaced_commit_is_checked_as_it_is_sent() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let leak = commit_file(&sandbox, &repo, "x.txt", &format!("{OWNER}\n"));
+    sandbox.git(&repo, &["replace", "HEAD", "HEAD~1"]);
+
+    let reason = refused(&sandbox, &repo, "git push origin work");
+
+    assert!(reason.contains(&leak), "{reason}");
+}

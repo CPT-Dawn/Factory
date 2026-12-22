@@ -36,6 +36,8 @@ const GUARD_DIFF: [&str; 10] = [
 ];
 /// Has git write a path such as `docs/café.md` as it is, not quoted with its bytes escaped.
 const PLAIN_PATHS: [&str; 2] = ["-c", "core.quotePath=false"];
+/// Has git read each commit as a push sends it, whatever `git replace` puts in its place here.
+const AS_SENT: &str = "--no-replace-objects";
 
 /// The most links followed from one file of a commit to another.
 const LINKS: usize = 5;
@@ -879,7 +881,7 @@ impl GitRepo {
         } else {
             format!("--remotes={remote}")
         };
-        let mut args = [&PLAIN_PATHS[..], &["log"], &GUARD_DIFF].concat();
+        let mut args = [&[AS_SENT], &PLAIN_PATHS[..], &["log"], &GUARD_DIFF].concat();
         args.extend([
             "--reverse",
             "--patch",
