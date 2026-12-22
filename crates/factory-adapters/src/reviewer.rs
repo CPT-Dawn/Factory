@@ -258,6 +258,21 @@ fn agy_usage_query() -> Result<String, String> {
     )))
 }
 
+/// Writes agy's usage `answer`, its Gemini groups only (ADR 0007), to `cache` whole: a review
+/// reading it alongside never sees half an answer. One that can't be read is not written, and a
+/// write that fails costs the next review only a query of its own.
+pub fn keep_agy_usage(cache: &Path, answer: &str) {
+    if quota::agy_groups(answer).is_err() {
+        return;
+    }
+    let mut fresh = cache.as_os_str().to_owned();
+    fresh.push(format!(".{}", std::process::id()));
+    let written = fs::write(&fresh, quota::agy_gemini_only(answer));
+    if written.and_then(|()| fs::rename(&fresh, cache)).is_err() {
+        let _ = fs::remove_file(&fresh);
+    }
+}
+
 /// agy's model listing, `agy models`: its answer as it printed it, or why there is none.
 pub trait AgyModels {
     fn list(&self) -> Result<String, String>;
@@ -421,13 +436,7 @@ impl Agy {
         }
         let usage = agy_usage_query()
             .map_err(|why| ReviewerError::NoUsage(format!("its usage query {why}")))?;
-        // A cache that can't be written only costs the next review another query. It is
-        // replaced whole, so a review reading it alongside never sees half an answer.
-        let mut fresh = self.usage_cache.clone().into_os_string();
-        fresh.push(format!(".{}", std::process::id()));
-        if fs::write(&fresh, &usage).is_ok() && fs::rename(&fresh, &self.usage_cache).is_err() {
-            let _ = fs::remove_file(&fresh);
-        }
+        keep_agy_usage(&self.usage_cache, &usage);
         Ok((usage, false))
     }
 

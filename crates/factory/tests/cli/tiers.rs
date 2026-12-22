@@ -1441,3 +1441,90 @@ fn a_bad_label_an_unknown_tier_or_a_missing_previous_report_exits_2() {
     assert_eq!(previous.code, 2, "{previous:?}");
     assert!(lab.runs().is_empty());
 }
+
+#[test]
+fn a_pool_granted_again_with_every_step_spent_cools_down_again() {
+    let sandbox = Sandbox::new();
+    let clock = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &clock);
+    let lab = Lab::in_sandbox(sandbox, "code", 0.9, 1.0, &["quota"; 8]);
+    lab.configure("[review.chains]\nhard = [\"agy-gemini:gemini-4-neon-high:high\", \"agy-gemini:gemini-4-neon-medium:high\", \"codex:gpt-6.2-sol:high\"]\n");
+    // agy's quota resets in 2 h, and Codex runs for 3 before it hits a limit of its own.
+    let (reset, _) = crate::router::reset_in_two_hours();
+    lab.sandbox.fake(
+        "codex",
+        &format!(
+            "echo codex >> '{}'\necho 10800 > '{}'\n{}",
+            lab.file("runs").display(),
+            clock.display(),
+            crate::router::codex_out_of_quota(&reset)
+        ),
+    );
+
+    let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+
+    assert_eq!(
+        lab.who(),
+        [
+            "agy gemini-4-neon-high",
+            "agy gemini-4-neon-medium",
+            "codex",
+            "agy gemini-4-neon-high"
+        ],
+        "{out:?}"
+    );
+    assert_eq!(out.code, 75, "{out:?}");
+}
+
+#[test]
+fn a_failed_reviews_event_names_the_harness_that_failed_not_one_passed_over_after_it() {
+    let lab = Lab::new("code", 0.9, 1.0, &["fail"]);
+    lab.configure("[review.chains]\nhard = [\"codex:gpt-6.2-sol:high\", \"agy-gemini:gemini-4-neon-high:high\"]\n");
+    lab.usage_is(&json!({}));
+
+    let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["codex"]);
+    let event = lab.last_event();
+    for (key, expected) in [
+        ("outcome", "error"),
+        ("reviewer", "codex"),
+        ("pool", "codex"),
+        ("model", "gpt-6.2-sol"),
+        ("failed", "codex"),
+        ("skipped", "agy-gemini"),
+    ] {
+        assert_eq!(event[key], expected, "{key} in {event}");
+    }
+}
+
+#[test]
+fn a_failed_reviews_event_names_its_own_stream_when_a_later_harness_ran_out_of_quota() {
+    let lab = Lab::new("code", 0.9, 1.0, &["fail", "quota"]);
+    lab.configure("[review.chains]\nhard = [\"codex:gpt-6.2-sol:high\", \"agy-gemini:gemini-4-neon-high:high\"]\n");
+
+    let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["codex", "agy gemini-4-neon-high"]);
+    let event = lab.last_event();
+    assert_eq!(event["reviewer"], "codex", "{event}");
+    let stream = event["stream"].as_str().unwrap_or_default();
+    assert!(stream.ends_with("t1-r1.jsonl"), "{event}");
+}
+
+#[test]
+fn a_usage_answer_that_cannot_be_read_is_asked_again_by_the_next_review() {
+    let lab = Lab::new("code", 0.9, 1.0, &["ok", "ok"]);
+    lab.configure(AGY_FIRST_HARD);
+    lab.usage_is(&json!({}));
+    let first = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    lab.usage(0.9, 1.0);
+
+    let second = lab.review(&["--tier", "hard", "base", "t2-r1"]);
+
+    assert_eq!(second.code, 0, "{second:?}");
+    assert_eq!(lab.who(), ["codex", "agy gemini-4-neon-high"], "{second:?}");
+}

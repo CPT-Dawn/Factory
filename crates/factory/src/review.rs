@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use factory_adapters::gh::Gh;
 use factory_adapters::git::{GitError, GitRepo, Repo};
+use factory_adapters::process;
 use factory_adapters::reviewer::{
     Agy, AgyModelsCli, Claude, Codex, Job, Reviewer, ReviewerError, home_of,
 };
@@ -81,7 +82,7 @@ const EVIDENCE: &str = "factory-evidence.md";
 /// The longest a review may run, in seconds: a week.
 const MAX_TIMEOUT_S: u64 = 7 * 24 * 60 * 60;
 /// A touched doc larger than this is named in the bundle, not carried.
-const DOC_BYTES: u64 = 12 * 1024;
+const DOC_BYTES: usize = 12 * 1024;
 /// The reviewer skill a prompt carries when the caller names none.
 const DEFAULT_SKILL: &str = ".agents/skills/code-review/SKILL.md";
 /// The reviewer rules the Claude stand-in's prompt carries: the file Codex reads its own from.
@@ -135,6 +136,9 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         })
         .transpose()?;
     let paths = Paths::from_env()?;
+    // The daemon frees the slot of a review that is gone, so its reviewer must be gone too.
+    process::end_with_this_process()
+        .map_err(|e| Failure::precondition(format!("cannot watch for signals: {e}; retry")))?;
     let started = Instant::now();
     let mut run = Run::default();
     let result = begin(args, &paths, &mut run).and_then(|(checkout, daemon)| {
@@ -252,6 +256,7 @@ fn reviewer(
 }
 
 /// The step that runs (or last ran) the review, as its event names it.
+#[derive(Clone)]
 struct Chosen {
     pool: String,
     cli: Cli,
@@ -266,6 +271,11 @@ struct LastFailure {
     failure: Failure,
     /// The model refused the review.
     refused: bool,
+    /// The step that failed, and what its run left, which a harness tried after it replaces.
+    chosen: Option<Chosen>,
+    tokens: Option<u64>,
+    report: String,
+    stream: String,
 }
 
 /// What a run learned on its way, for its event. The report, stream and findings ledger are
@@ -414,6 +424,10 @@ fn review(
                 run.notes.remove(at);
             }
             run.refused = last.refused;
+            run.chosen = last.chosen;
+            run.tokens = last.tokens;
+            run.report = last.report;
+            run.stream = last.stream;
             return Err(last.failure);
         }
         if pools.is_empty() && !run.skipped.is_empty() {
@@ -510,7 +524,7 @@ fn review(
             Ok(()) => {}
             // A preflight reads the quota from the harness's usage.
             Err(ReviewerError::OutOfQuota(reset)) => {
-                cool(&mut daemon, run, &backend.name, reset, true)?;
+                cool(paths, run, &backend.name, reset, true)?;
                 continue;
             }
             Err(ReviewerError::NoSandbox(why)) => {
@@ -533,7 +547,7 @@ fn review(
                     },
                 };
                 // The review goes on whether or not this lands.
-                let _: Result<QuotaParams, _> = daemon.call(REVIEW_QUOTA, &unknown);
+                let _: Result<QuotaParams, _> = client::call(paths, REVIEW_QUOTA, &unknown);
                 run.skipped.push((backend.name.clone(), why));
                 continue;
             }
@@ -587,18 +601,12 @@ fn review(
                 spent[at] = true;
                 // agy's quota can be one model's: the chain's next model in this pool gets its
                 // try before the pool cools.
-                if chain.get(at + 1).is_some_and(|next| next.backend == index) {
+                if chain.get(at + 1).is_some_and(|next| next.backend == index) && !spent[at + 1] {
                     continue;
                 }
                 // Codex's and Claude's limits are their plans' windows; agy's errors name limits
                 // its usage query does not show.
-                cool(
-                    &mut daemon,
-                    run,
-                    &backend.name,
-                    reset,
-                    backend.cli != Cli::Agy,
-                )?;
+                cool(paths, run, &backend.name, reset, backend.cli != Cli::Agy)?;
                 continue;
             }
             // Its review ran without the sandbox, so it is not kept: the next backend reviews.
@@ -649,7 +657,7 @@ fn review(
         };
         // The review is done whether or not this lands; the next run that cools it down
         // records its quota again. The daemon keeps a cooldown another review hit meanwhile.
-        let _: Result<QuotaParams, _> = daemon.call(REVIEW_QUOTA, &available);
+        let _: Result<QuotaParams, _> = client::call(paths, REVIEW_QUOTA, &available);
         break (text, reading);
     };
     let Some(chosen) = run.chosen.as_ref() else {
@@ -845,13 +853,18 @@ fn failed(run: &mut Run, backend: &str, failure: Failure) {
         note,
         failure,
         refused: false,
+        chosen: run.chosen.clone(),
+        tokens: run.tokens,
+        report: run.report.clone(),
+        stream: run.stream.clone(),
     });
 }
 
 /// Cools `backend` down until its `reset`, in the daemon and in the run's record: a limit
-/// `shown_in_usage` lifts once the harness's usage reads room again.
+/// `shown_in_usage` lifts once the harness's usage reads room again. It asks on a connection of
+/// its own, as the daemon that granted the slot may have stopped while the reviewer ran.
 fn cool(
-    daemon: &mut client::Session,
+    paths: &Paths,
     run: &mut Run,
     backend: &str,
     reset: Reset,
@@ -866,7 +879,7 @@ fn cool(
             shown_in_usage,
         },
     };
-    let _: QuotaParams = daemon.call(REVIEW_QUOTA, &cooling)?;
+    let _: QuotaParams = client::call(paths, REVIEW_QUOTA, &cooling)?;
     run.cooled.push((backend.to_owned(), until));
     Ok(())
 }
@@ -909,6 +922,8 @@ impl Inputs {
         let base_commit = repo.commit(base).map_err(git_failed)?.ok_or_else(|| {
             Failure::usage(format!("unknown ref: {base}; name a branch, tag or commit"))
         })?;
+        // Named once: a commit made while the review is prepared is the next round's.
+        let head = repo.commit("HEAD").map_err(git_failed)?.unwrap_or_default();
         let mut notes = Vec::new();
         let report = previous;
         let previous = report
@@ -924,8 +939,8 @@ impl Inputs {
             None => Continued::default(),
         };
         let since = from.as_deref().unwrap_or(base.as_str());
-        let diff = repo.diff(since, DIFF_CONTEXT).map_err(git_failed)?;
-        let touched = tier::numstat(&repo.numstat(since).map_err(git_failed)?);
+        let diff = repo.diff(since, &head, DIFF_CONTEXT).map_err(git_failed)?;
+        let touched = tier::numstat(&repo.numstat(since, &head).map_err(git_failed)?);
         if diff.is_empty() && touched.is_empty() {
             return Err(Failure::usage(match &from {
                 Some(from) => format!(
@@ -936,27 +951,22 @@ impl Inputs {
             }));
         }
         let whole = match from {
-            Some(_) => tier::numstat(&repo.numstat(base).map_err(git_failed)?),
+            Some(_) => tier::numstat(&repo.numstat(base, &head).map_err(git_failed)?),
             None => touched.clone(),
         };
         let spec = match args.spec.as_deref().filter(|spec| *spec != "none") {
             Some(spec) => fetch_spec(spec, &files.spec, &mut notes)?,
             None => None,
         };
-        let top = repo.toplevel().map_err(git_failed)?;
-        let docs = touched
-            .iter()
-            .filter(|change| change.path.ends_with(".md"))
-            .filter_map(|change| {
-                let path = top.join(&change.path);
-                let meta = fs::metadata(&path).ok().filter(|meta| meta.is_file())?;
-                let text = (meta.len() < DOC_BYTES)
-                    .then(|| fs::read_to_string(&path).ok())
-                    .flatten();
-                Some((change.path.clone(), text))
-            })
-            .collect();
-        let standards = standards(repo, &base_commit)?;
+        let mut docs = Vec::new();
+        for change in touched.iter().filter(|c| c.path.ends_with(".md")) {
+            // None is a doc the change deletes.
+            if let Some(text) = repo.text(&head, &change.path).map_err(git_failed)? {
+                let short = text.len() < DOC_BYTES;
+                docs.push((change.path.clone(), short.then_some(text)));
+            }
+        }
+        let standards = standards(repo, &base_commit, &head)?;
         let evidence = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
         let evidence = fs::read_to_string(&evidence)
             .ok()
@@ -967,9 +977,9 @@ impl Inputs {
         }
         Ok(Inputs {
             base_commit,
-            head: repo.commit("HEAD").map_err(git_failed)?.unwrap_or_default(),
-            commits: repo.commits(since).map_err(git_failed)?,
-            diff_stat: repo.diff_stat(since).map_err(git_failed)?,
+            commits: repo.commits(since, &head).map_err(git_failed)?,
+            diff_stat: repo.diff_stat(since, &head).map_err(git_failed)?,
+            head,
             diff,
             whole,
             from,
@@ -1017,19 +1027,20 @@ impl Inputs {
     }
 }
 
-/// The standards that judge the change: the first of [`STANDARDS`] the base commit has, or,
-/// where it has none, the first the change adds. A file the working tree alone holds is
+/// The standards that judge the change up to `head`: the first of [`STANDARDS`] the base commit
+/// has, or, where it has none, the first the change adds. A file the working tree alone holds is
 /// neither.
 fn standards(
     repo: &impl Repo,
     base_commit: &str,
+    head: &str,
 ) -> Result<Option<(String, String, Standing)>, Failure> {
     let text = |rev: &str, name: &str| {
         let text = repo.text(rev, name).map_err(git_failed)?;
         Ok::<_, Failure>(text.filter(|text| !text.is_empty()))
     };
     let fork = repo.fork(base_commit).map_err(git_failed)?;
-    let edited = |name: &str| Ok::<_, Failure>(text(&fork, name)? != text("HEAD", name)?);
+    let edited = |name: &str| Ok::<_, Failure>(text(&fork, name)? != text(head, name)?);
     for name in STANDARDS {
         if let Some(base) = text(base_commit, name)? {
             let standing = if edited(name)? {
@@ -1041,7 +1052,7 @@ fn standards(
         }
     }
     for name in STANDARDS {
-        if let Some(added) = text("HEAD", name)?
+        if let Some(added) = text(head, name)?
             && edited(name)?
         {
             return Ok(Some((name.to_owned(), added, Standing::Proposed)));

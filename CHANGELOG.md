@@ -16,6 +16,17 @@ What changes for whoever runs Factory, newest first. Versions follow [Semantic V
 - The review settings `[review] skill`, `steering` and `step_over`, and `when_busy`, `auth` and `reserve` of a `[[review.backend]]`, are gone, and so are the old pool names `agy-claude` and `agy-argon`. A config that still has one is refused by name. A review passes a busy backend for the next with room, as it did by default, and agy always runs on its subscription login.
 - `factory status --json` no longer gives a backend's `when_busy`.
 
+### Fixed
+
+- A review records the commit its diff holds. A commit made while the review is prepared waits for the next round, and a touched doc is carried as committed, not as the working tree has it.
+- A review goes on to the next vendor when one hits its limit after a daemon restart.
+- A fix round keeps findings on files with non-ASCII names, and on every file when git's `diff.noprefix` or `diff.mnemonicPrefix` is set.
+- A pool whose models are all spent cools down again instead of running its first model without end.
+- A finding that quotes a Markdown fence no longer cuts the findings ledger short, and an old finding returned without a status counts once.
+- The event of a failed review names the reviewer that failed, not one passed over after it.
+- An agy usage answer that can't be read is asked again by the next review.
+- SIGTERM, SIGINT or SIGHUP to `factory review` ends its reviewer too.
+
 ## 1.1.0, 2026-12-22
 
 Run `factory install`, then add `Monitor` to the `PreToolUse` matcher in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit`. `factory doctor` says so when a tool is missing from it.
