@@ -710,8 +710,8 @@ impl Watcher {
     /// What `devlab check` says of phone `serial`, found as `row` says (none: no answer).
     fn checked(&self, serial: String, row: Option<ReadyRow>) -> PhoneCheck {
         let shown = self.shown.iter().find(|p| p.serial == serial);
-        match (shown, row) {
-            (_, Some(row)) => PhoneCheck {
+        match row {
+            Some(row) => PhoneCheck {
                 serial,
                 model: row.model,
                 readiness: Some(row.known.readiness),
@@ -719,18 +719,10 @@ impl Watcher {
                 probed_ms: Some(row.probed_ms.0),
                 secure_lock: None,
             },
-            (Some(phone), None) => PhoneCheck {
+            None => PhoneCheck {
                 serial,
-                model: phone.model.clone(),
-                readiness: Some(Readiness::Offline),
-                warning: None,
-                probed_ms: None,
-                secure_lock: None,
-            },
-            (None, None) => PhoneCheck {
-                serial,
-                model: String::new(),
-                readiness: None,
+                model: shown.map(|p| p.model.clone()).unwrap_or_default(),
+                readiness: shown.map(|_| Readiness::Offline),
                 warning: None,
                 probed_ms: None,
                 secure_lock: None,

@@ -87,7 +87,7 @@ pub fn run(
     };
     let (params, listen) = lease::ask(ctx, opts, Some(ask))?;
     let paths = lease::paths()?;
-    let watch = Watch::install(program, None, true)?;
+    let watch = Watch::install(program, true)?;
     if let Some(link) = &link {
         watch.heed(link, program);
     }
@@ -233,7 +233,7 @@ pub fn exec_in(ctx: &Ctx, lease: &Lease, argv: &[String]) -> Result<u8, Failure>
     };
     wake(lease);
     apply_reverses(lease, ctx.project.as_ref(), &mut |why| note(why))?;
-    let watch = Watch::install(program, None, false)?;
+    let watch = Watch::install(program, false)?;
     let child = {
         let mut state = watch.lock();
         if let Some(signal) = state.stopped {
@@ -344,12 +344,12 @@ struct Watch {
 impl Watch {
     /// Takes SIGTERM, SIGINT and SIGHUP from their default (dying) and answers them on a
     /// thread of their own.
-    fn install(program: &str, link: Option<UnixStream>, queued: bool) -> Result<Watch, Failure> {
+    fn install(program: &str, queued: bool) -> Result<Watch, Failure> {
         let state = Arc::new((
             Mutex::new(State {
                 queued,
                 reason: "no answer from the daemon yet".to_owned(),
-                link,
+                link: None,
                 child: None,
                 stopped: None,
                 started: false,

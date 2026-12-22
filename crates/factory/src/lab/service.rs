@@ -437,13 +437,10 @@ impl Lab {
                 if let Some(now) = &list.shown {
                     shown.clone_from(now);
                 }
-                let missing: Vec<&String> = serials
+                // One gone for longer, or since before this daemon looked, is lost already.
+                let ends: Option<Vec<Instant>> = serials
                     .iter()
                     .filter(|s| state_of(&shown, s) != Some("device"))
-                    .collect();
-                // One gone for longer, or since before this daemon looked, is lost already.
-                let ends: Option<Vec<Instant>> = missing
-                    .into_iter()
                     .map(|s| list.gone.get(s).map(|at| *at + drop_grace()))
                     .collect();
                 ends.and_then(|ends| ends.into_iter().min())
@@ -638,10 +635,7 @@ impl Lab {
         tell: bool,
         work: impl FnOnce(&Connection, i64) -> rusqlite::Result<T>,
     ) -> Answer<(T, Vec<String>)> {
-        let mut store = self
-            .store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut store = lock(&self.store);
         let now = now();
         let (freed, unreserved, unstopped, ended, out) = store
             .write(|c| {
@@ -729,9 +723,7 @@ impl Lab {
     }
 
     fn callers(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
-        self.callers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.callers)
     }
 
     /// Something in the lab changed that a slot or a lease may have felt: waiters look again
@@ -1660,15 +1652,7 @@ fn plan(
         promised_phones,
     };
     let plan = match (plan_devices(&input), choice.named) {
-        (Err(_), Some(named)) => {
-            let sight = Sight {
-                seen,
-                since,
-                probes,
-                now,
-            };
-            Err(named::why_waits(c, named, choice.promised, &sight)?)
-        }
+        (Err(_), Some(named)) => Err(named::why_waits(c, named, choice.promised, &sight)?),
         (plan, _) => plan,
     };
     Ok(plan.map(|plan| {
@@ -3134,8 +3118,7 @@ pub async fn acquire<W, R, S>(
                         code: Exit::Precondition.code(),
                         message: "the run was stopped while queued".to_owned(),
                     };
-                    send(writer, id, Outcome::Error(body))
-                    .await;
+                    send(writer, id, Outcome::Error(body)).await;
                     return;
                 }
             }

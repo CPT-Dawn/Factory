@@ -161,17 +161,11 @@ pub struct AcquireParams {
     #[serde(default)]
     pub reservation: Option<i64>,
     /// `--own`: a new lease of its own, whatever this worktree and owner hold.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
     /// [`FindParams::within`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub within: Vec<Process>,
-}
-
-/// Whether a flag can be left out of what is sent.
-#[allow(clippy::trivially_copy_pass_by_ref)]
-fn is_false(flag: &bool) -> bool {
-    !flag
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -446,7 +440,7 @@ pub struct Lease {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reclaimed: Vec<ReclaimedDevice>,
     /// Made with `--own`: no call finds it by worktree and owner.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
 }
 
@@ -604,7 +598,7 @@ pub struct Waiter {
     #[serde(default)]
     pub reserve_slots: Option<u32>,
     /// It asks for a lease of its own (`--own`).
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own: bool,
 }
 
