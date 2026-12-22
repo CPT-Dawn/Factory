@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use factory_core::admission::Peaks;
 
 use crate::ledger::Ledger;
+use crate::lock;
 
 /// The ledger event a stopped stack's peak lands with: `project`, `slot`, `peak_mb`.
 pub const STACK_END: &str = "stack-end";
@@ -54,10 +55,7 @@ impl Needs {
             return Arc::default();
         };
         let stamp = (meta.ino(), meta.len(), meta.modified().ok());
-        let mut read = self
-            .read
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut read = lock(&self.read);
         let (from, before) = match read.as_ref() {
             Some(last) if last.stamp == stamp => return Arc::clone(&last.peaks),
             Some(last) if last.stamp.0 == stamp.0 && last.end <= stamp.1 => {

@@ -22,6 +22,7 @@ use tokio::sync::Notify;
 use crate::client;
 use crate::clock;
 use crate::ledger::Ledger;
+use crate::lock;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
 use crate::protocol::{ReviewRef, WAIT_REVIEW, WaitReviewParams};
@@ -70,9 +71,7 @@ impl Reviews {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Store> {
-        self.store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.store)
     }
 
     /// Notes that `review` is under way now, and returns the moment, after every start of its

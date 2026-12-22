@@ -11,6 +11,7 @@ use factory_core::event::{Event, Fields};
 use serde_json::Value;
 
 use crate::clock;
+use crate::lock;
 use crate::needs::{CI_JOB_END, STACK_END};
 
 /// Whether an event's field names `want`. A repo or slug of digits is stored as a number, so
@@ -185,10 +186,7 @@ impl Ledger {
     }
 
     pub fn append(&self, event: &Event) -> io::Result<Fields> {
-        let mut file = self
-            .file
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file = lock(&self.file);
         write_line(&mut file, &self.path, event)
     }
 
@@ -200,10 +198,7 @@ impl Ledger {
         event: &Event,
         keys: &[String],
     ) -> io::Result<Result<Fields, Fields>> {
-        let mut file = self
-            .file
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file = lock(&self.file);
         let fields = event.fields();
         for line in self.lines()? {
             let line = line?;

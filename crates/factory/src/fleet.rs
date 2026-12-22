@@ -30,6 +30,7 @@ use tokio::sync::broadcast::{
 
 use crate::clock;
 use crate::config::CiWatch;
+use crate::lock;
 use crate::output::Failure;
 use crate::store::Store;
 
@@ -109,10 +110,7 @@ impl Fleet {
 
     /// `repo`'s CI as the database kept it.
     fn kept(&self, repo: &str) -> RepoCi {
-        let store = self
-            .store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let store = lock(&self.store);
         // The next good read replaces what couldn't be read.
         store.ci(repo).unwrap_or_else(|e| RepoCi {
             repo: repo.to_owned(),
@@ -137,9 +135,7 @@ impl Fleet {
     }
 
     fn ci(&self) -> MutexGuard<'_, Ci> {
-        self.ci
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.ci)
     }
 
     /// Whether `pr` is in one of the watched repos.
@@ -267,10 +263,7 @@ impl Fleet {
             let after = match read {
                 Ok((mut after, jobs)) => {
                     after.seen = Some(clock::now().unix_millis());
-                    let mut store = self
-                        .store
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut store = lock(&self.store);
                     let kept = store
                         .record_ci(&after, &jobs)
                         .and_then(|()| store.ci(&after.repo));
@@ -440,10 +433,7 @@ impl Checkouts {
             .filter(|dir| dir.join(".git").exists())
             .collect();
         checkouts.sort();
-        let mut kept = self
-            .kept
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut kept = lock(&self.kept);
         if kept.since.is_none_or(|at| at.elapsed() >= REMOTES_KEPT) {
             *kept = Remotes {
                 since: Some(Instant::now()),

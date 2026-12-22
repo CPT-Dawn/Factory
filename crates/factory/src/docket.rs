@@ -8,7 +8,7 @@
 //! The counts are worked out from those lists as each cockpit run asks.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use factory_adapters::gh::{DocketReads, GhError};
@@ -16,6 +16,7 @@ use factory_core::docket::{self, Found, Reading};
 use factory_core::fleet::OWNER;
 
 use crate::clock;
+use crate::lock;
 
 /// How often the keeper looks at the clock.
 const TICK: Duration = Duration::from_secs(1);
@@ -110,10 +111,4 @@ impl DocketKeeper {
             of_counted(self.reads.issues_since(midnight)?),
         ))
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

@@ -47,9 +47,15 @@ mod worktree_setup;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use cli::{Cli, Command, QuotaCommand, StatsCommand, WaitCommand, WorktreeCommand};
 use output::{Done, Failure};
+
+/// Locks `mutex`, whether or not a thread that held it panicked.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();

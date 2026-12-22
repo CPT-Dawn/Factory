@@ -32,6 +32,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::lock;
 use crate::output::Failure;
 use crate::paths::Paths;
 use crate::protocol::WaitCiResult;
@@ -117,10 +118,7 @@ impl Pollers {
         };
         // None hears it while no repo is watched.
         let _ = self.watched.send(pr.clone());
-        let mut running = self
-            .running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut running = lock(&self.running);
         running.retain(|_, poller| poller.strong_count() > 0);
         if let Some(poller) = running.get(&pr).and_then(Weak::upgrade) {
             return Ok(Watch { pr, poller });

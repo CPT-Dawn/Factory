@@ -28,6 +28,7 @@ use tokio::task::block_in_place;
 use tokio::time::Instant;
 
 use crate::clock;
+use crate::lock;
 use crate::output::Failure;
 use crate::paths::codex_patience;
 use crate::protocol::{
@@ -580,10 +581,4 @@ impl QuotaKeeper {
 fn millis_until(until: Timestamp, now: Timestamp) -> Duration {
     let millis = until.unix_millis().saturating_sub(now.unix_millis());
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

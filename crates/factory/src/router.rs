@@ -27,6 +27,7 @@ use tokio::sync::Notify;
 use crate::clock;
 use crate::lab::host;
 use crate::lab::wire::Process;
+use crate::lock;
 use crate::output::Failure;
 use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, CodexParams, MISMATCH, Outcome, QuotaParam,
@@ -902,12 +903,6 @@ fn out_of_quota(
 fn until(reset: Timestamp, now: Timestamp) -> Duration {
     let millis = reset.unix_millis().saturating_sub(now.unix_millis());
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 // Two asks of one process at once is a race no command can make: the review CLI makes one at a
