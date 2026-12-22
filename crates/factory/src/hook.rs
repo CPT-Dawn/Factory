@@ -1,6 +1,7 @@
 //! `factory hook pre-tool|post-tool|subagent-stop|stop-failure`: Claude Code's hook JSON on stdin,
 //! answered in its hook protocol on stdout. `factory hook statusline` is the status line's
-//! hand-off, not a hook call: see [`crate::claude::statusline_hook`].
+//! hand-off, not a hook call: see [`crate::claude::statusline_hook`]. `factory hook
+//! after-compact` answers in plain text: see [`crate::recall::hook`].
 //!
 //! A hook runs on every tool call, so it never talks to the daemon and reads no more than it
 //! must; only stop-failure, which runs when a turn ends on an API error, tells the daemon. It
@@ -32,6 +33,10 @@ pub fn run(command: &HookCommand, json: bool) -> ExitCode {
     // Its input is the status line's, not a hook call's, and it fails in silence.
     if matches!(command, HookCommand::Statusline) {
         return crate::claude::statusline_hook();
+    }
+    // Plain text for the session, and silence when the log can't be read.
+    if matches!(command, HookCommand::AfterCompact) {
+        return crate::recall::hook();
     }
     match answer(command) {
         Ok(Some(line)) => {
@@ -93,7 +98,7 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
             crate::claude::stop_failure(&input)?;
             None
         }
-        HookCommand::Statusline => None,
+        HookCommand::AfterCompact | HookCommand::Statusline => None,
         HookCommand::SubagentStop => {
             let settings = config::hook_settings(&paths::config_dir())?;
             subagent_stop(&input, &settings.templates)

@@ -21,6 +21,8 @@ pub struct Done {
     pub json: Value,
     /// Lines after the first, only where the spec names them (a review's blocking findings).
     pub more: Vec<String>,
+    /// Lines after the first that are shown as they are, neither cut nor joined (`recall`'s hits).
+    pub body: Vec<String>,
     /// Notices on stderr, only where the spec names them (a backend skipped because its
     /// sandbox is not active); `--json` carries them in its object instead.
     pub notes: Vec<String>,
@@ -40,6 +42,7 @@ impl Done {
             line: line.into(),
             json,
             more: Vec::new(),
+            body: Vec::new(),
             notes: Vec::new(),
             exit: Exit::Ok,
             whole: false,
@@ -94,6 +97,9 @@ pub fn print(done: &Done, json: bool) {
     let _ = writeln!(out, "{first}");
     for line in &done.more {
         let _ = writeln!(out, "{}", bounded(&one_line(line)));
+    }
+    for line in &done.body {
+        let _ = writeln!(out, "{line}");
     }
     let mut err = io::stderr().lock();
     for note in &done.notes {
