@@ -2,7 +2,8 @@
 $ a@plain-a devlab
 1> devlab: lease this PC's phones, emulators and local stack slots, one holder at a time.
 1>
-1> Agents: lease before touching adb, an emulator or a local stack; never pick a serial or port yourself.
+1> Agents: lease before touching adb, an emulator or a local stack; never pick a port yourself, and
+1> take a phone by its serial with --serial, not by leasing until the right one comes.
 1>   devlab run [opts] -- <cmd...>   lease (or reuse this worktree's lease), then run cmd with its env:
 1>                                   ANDROID_SERIAL, DEVLAB_SERIALS, slot ports, SUPABASE_URL, ...
 1>                                   A lease the run made ends when cmd does, whatever its exit or
@@ -19,13 +20,21 @@ $ a@plain-a devlab
 1>                                   a lead at the end of its run: give back every lease of yours
 1>                                   (leases also end when the agent exits)
 1>   devlab status [--json]          devices, holders, stack slots, queue, memory
-1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10)
+1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10);
+1>                                   names a secure lock, which only a person can open again
 1>
 1> Options for run/acquire:
 1>   --devices N    devices to hold (default 1); --pair is 2; --no-device holds only a stack slot
 1>   --phone        real phones only (wait for one); --emulator emulators only. Default: phones first,
 1>                  then an emulator when none is free and the cap and memory allow
-1>   --stack        start the slot's local stack too (quiet; log path on failure)
+1>   --serial S     that phone and no other, by its serial; --model TEXT a phone whose model contains
+1>                  TEXT, whatever its case. An unknown one fails at once and lists the phones there
+1>                  are; one that is held or not ready is waited for, saying why
+1>   --api LEVEL    an emulator of that Android API level, such as 34, from an installed system image.
+1>                  Its first boot makes an AVD of several GB, kept for the next. A level with no image
+1>                  fails at once (exit 3), listing the installed levels and the sdkmanager command
+1>   --stack        start the slot's local stack too (quiet; log path on failure); it still leases a
+1>                  device: add --no-device when cmd needs only the stack
 1>   --wait SEC     how long to queue for a free device or slot (default 480); 0 = do not wait;
 1>                  seconds, or 90s, 9m or 1h
 1>   --keep         run only: keep the lease the run made once cmd ends (devlab release ends it)
@@ -37,7 +46,8 @@ $ a@plain-a devlab
 1> leases ends. Phones: at most maxDevicesPerOwner (default: every ready or leased phone, but all but
 1> one while another owner waits for one); a request for more is refused (exit 75). Emulators count against no
 1> owner's cap, so a request for any device past it takes emulators. A request waiting for a phone lets requests
-1> that need none go first. Leased devices: ANDROID_SERIAL is set, so plain adb,
+1> that need none go first. One waiting for the phone it names lets those that another phone can serve
+1> go first, and its own phone goes to no later request. Leased devices: ANDROID_SERIAL is set, so plain adb,
 1> maestro and expo commands reach only them. Phone builds' fixed ports reach your slot through adb reverse.
 1>
 1> Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,
@@ -52,7 +62,8 @@ $ a@plain-a devlab
 $ a@plain-a devlab help
 1> devlab: lease this PC's phones, emulators and local stack slots, one holder at a time.
 1>
-1> Agents: lease before touching adb, an emulator or a local stack; never pick a serial or port yourself.
+1> Agents: lease before touching adb, an emulator or a local stack; never pick a port yourself, and
+1> take a phone by its serial with --serial, not by leasing until the right one comes.
 1>   devlab run [opts] -- <cmd...>   lease (or reuse this worktree's lease), then run cmd with its env:
 1>                                   ANDROID_SERIAL, DEVLAB_SERIALS, slot ports, SUPABASE_URL, ...
 1>                                   A lease the run made ends when cmd does, whatever its exit or
@@ -69,13 +80,21 @@ $ a@plain-a devlab help
 1>                                   a lead at the end of its run: give back every lease of yours
 1>                                   (leases also end when the agent exits)
 1>   devlab status [--json]          devices, holders, stack slots, queue, memory
-1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10)
+1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10);
+1>                                   names a secure lock, which only a person can open again
 1>
 1> Options for run/acquire:
 1>   --devices N    devices to hold (default 1); --pair is 2; --no-device holds only a stack slot
 1>   --phone        real phones only (wait for one); --emulator emulators only. Default: phones first,
 1>                  then an emulator when none is free and the cap and memory allow
-1>   --stack        start the slot's local stack too (quiet; log path on failure)
+1>   --serial S     that phone and no other, by its serial; --model TEXT a phone whose model contains
+1>                  TEXT, whatever its case. An unknown one fails at once and lists the phones there
+1>                  are; one that is held or not ready is waited for, saying why
+1>   --api LEVEL    an emulator of that Android API level, such as 34, from an installed system image.
+1>                  Its first boot makes an AVD of several GB, kept for the next. A level with no image
+1>                  fails at once (exit 3), listing the installed levels and the sdkmanager command
+1>   --stack        start the slot's local stack too (quiet; log path on failure); it still leases a
+1>                  device: add --no-device when cmd needs only the stack
 1>   --wait SEC     how long to queue for a free device or slot (default 480); 0 = do not wait;
 1>                  seconds, or 90s, 9m or 1h
 1>   --keep         run only: keep the lease the run made once cmd ends (devlab release ends it)
@@ -87,7 +106,8 @@ $ a@plain-a devlab help
 1> leases ends. Phones: at most maxDevicesPerOwner (default: every ready or leased phone, but all but
 1> one while another owner waits for one); a request for more is refused (exit 75). Emulators count against no
 1> owner's cap, so a request for any device past it takes emulators. A request waiting for a phone lets requests
-1> that need none go first. Leased devices: ANDROID_SERIAL is set, so plain adb,
+1> that need none go first. One waiting for the phone it names lets those that another phone can serve
+1> go first, and its own phone goes to no later request. Leased devices: ANDROID_SERIAL is set, so plain adb,
 1> maestro and expo commands reach only them. Phone builds' fixed ports reach your slot through adb reverse.
 1>
 1> Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,

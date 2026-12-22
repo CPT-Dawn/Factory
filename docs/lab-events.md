@@ -34,7 +34,8 @@ and counts, never its text.
 
 The last reason a request waited for is kept in `lab.db` until the request is gone, so a wait
 that runs out across a daemon restart, or a grant handed over after one, still says what it
-waited for. A lease granted before its clock was kept counts
+waited for. A wait for a phone named by `--serial` or `--model` is of kind `phones` and has no counts.
+A lease granted before its clock was kept counts
 from when it was made, and the commands run on it from the first one this daemon saw.
 
 A reclaim takes a device from a lease and leaves the lease held, so `lab-reclaim` is the record

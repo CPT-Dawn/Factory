@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use factory_adapters::adb::{AdbCli, AdbTrack};
 use factory_adapters::docker::Docker;
-use factory_adapters::emulator::EmulatorSpec;
+use factory_adapters::emulator::{EmulatorSpec, avd_for, level_image};
 use factory_core::admission::Peaks;
 use factory_core::admission::admits;
 use factory_core::event::Fields;
@@ -31,17 +31,18 @@ use factory_core::lab::devices::{
     rotate_phones, shown_since,
 };
 use factory_core::lab::emulator::{
-    Boot, Settle, State, after_restart, avd_name, boot_step, booting_note, free_indexes, index_of,
-    serial_of, unit_name,
+    Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
+    unit_name,
 };
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
-    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_contested, phones_held_by, takes,
+    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_contested, phones_held_by, promised,
+    takes,
 };
-use factory_core::lab::ready::{Readiness, for_grant};
+use factory_core::lab::ready::{Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock};
 use factory_core::lab::room::Room;
 use factory_core::lab::run::{End, Phase};
 use factory_core::lab::slots::{SlotView, slot_host_ports, slot_project_id};
@@ -54,15 +55,15 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, Lines};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::check::{CHECK, CheckParams};
+use super::check::{CHECK, CheckParams, PhoneCheck};
 use super::store::{self, RunRow, Store};
 use super::wire::{
     ADB, ADB_PORT, AcquireParams, AdbParams, AdbPortParams, Board, CI_BOOKED, DeviceAsk,
     DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease,
     LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
-    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT,
-    STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams, Stopping, UNRESERVE,
-    UNRESERVE_IDS, Waiter,
+    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunEnded,
+    RunResume, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams,
+    Stopping, UNRESERVE, UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
@@ -92,6 +93,7 @@ const AWAY_GRACE_MS: i64 = 30_000;
 /// How long a caller may take to say it has its grant before the grant is given back.
 const RECEIVED_TIMEOUT: Duration = Duration::from_secs(10);
 
+mod named;
 mod phones;
 mod proxy;
 mod reserve;
@@ -365,7 +367,7 @@ impl Lab {
             .name("lab-recover".to_owned())
             .spawn(move || {
                 for row in orphans {
-                    lab.discard(row.idx);
+                    lab.discard(row.idx, row.avd);
                 }
             });
     }
@@ -795,7 +797,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         SLOT => |lab, p, _| reply(slot(lab, parse(p)?)),
         UNRESERVE => |lab, p, _| reply(reserve::unreserve(lab, parse(p)?)),
         UNRESERVE_IDS => |lab, p, _| reply(reserve::unreserve_ids(lab, parse(p)?)),
-        CHECK => |lab, p, _| reply(lab.check_phones(parse::<CheckParams>(p)?.serials)),
+        CHECK => |lab, p, _| reply(check(lab, parse::<CheckParams>(p)?.serials)),
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         STACK_ROOM => |lab, p, _| reply(lab.stack_room(&parse(p)?)),
         _ => return None,
@@ -820,6 +822,23 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         Ok(value) => Outcome::Result(value),
         Err(body) => Outcome::Error(body),
     })
+}
+
+/// `devlab check`: each phone's readiness, and whether each adb can use has a secure lock. Only a
+/// check asks for the lock: it changes no grant, so no probe of the watcher's pays for it.
+fn check(lab: &Lab, serials: Vec<String>) -> Answer<Vec<PhoneCheck>> {
+    let mut phones = lab.check_phones(serials)?;
+    for phone in &mut phones {
+        let reachable = !matches!(
+            phone.readiness,
+            None | Some(Readiness::Offline | Readiness::Unauthorized | Readiness::UsbDebuggingOff)
+        );
+        if reachable {
+            phone.secure_lock =
+                secure_lock(AdbCli.shell(&phone.serial, SECURE_LOCK_PROBE).as_deref());
+        }
+    }
+    Ok(phones)
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Answer<T> {
@@ -1309,13 +1328,23 @@ fn drop_lost(c: &Connection, lease: Option<&Lease>, seen: &[Attached]) -> rusqli
     Ok(have)
 }
 
+/// Which phones a request may take: those in `named`, when it names one, and none in `promised`
+/// ([`promised`]).
+#[derive(Clone, Copy)]
+struct Choice<'a> {
+    named: Option<&'a BTreeSet<String>>,
+    promised: &'a BTreeSet<String>,
+}
+
 /// What the request's device ask plans for the `want` devices its lease lacks (a top-up), or
 /// why it waits. `phone_room`: the phones its owner may still take under its cap.
+#[allow(clippy::too_many_arguments)]
 fn plan(
     c: &Connection,
     ask: &DeviceAsk,
     want: u32,
     phone_room: u32,
+    choice: Choice<'_>,
     sight: Sight<'_>,
     free: Free,
     stopping: &keeper::Stopping,
@@ -1326,6 +1355,7 @@ fn plan(
         probes,
         now,
     } = sight;
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     if want == 0 {
         return Ok(Ok(None));
     }
@@ -1342,8 +1372,11 @@ fn plan(
         .filter(|a| !is_taken(&a.serial) && ready_of(a) == Some(Readiness::Ready))
         .map(|a| a.serial.clone())
         .collect();
+    let ready = free_phones.len();
+    free_phones.retain(|serial| !choice.promised.contains(serial));
+    let promised_phones = count(ready - free_phones.len());
+    free_phones.retain(|serial| choice.named.is_none_or(|named| named.contains(serial)));
     rotate_phones(&mut free_phones, &store::phone_grants(c)?);
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     // The free phones that can't be granted, by what is wrong with each; a held one is busy.
     // A request for emulators alone takes no phone, and its wait counts none of them.
     let mut unready = Unready::default();
@@ -1363,16 +1396,19 @@ fn plan(
             None | Some(Readiness::Offline | Readiness::UsbDebuggingOff) => unready.offline += 1,
         }
     }
-    // An idle emulator whose row names another GPU than the ask's, or none, is booted again on
-    // the ask's rather than handed over as it runs.
-    let idle = |on_asked_gpu: bool| -> Vec<String> {
+    // An idle emulator that runs another AVD than the ask's level needs, or whose row names another
+    // GPU than the ask's, or none, is booted again as the ask wants rather than handed over as it
+    // runs.
+    let idle = |as_asked: bool| -> Vec<String> {
         emus.iter()
             .filter(|e| {
                 State::from_word(&e.state) == State::Ready
                     && !is_taken(&e.serial)
                     && !stopping.emulators.contains(&e.idx)
                     && state_of(seen, &e.serial) == Some("device")
-                    && (e.gpu.as_deref() == Some(ask.gpu.as_str())) == on_asked_gpu
+                    && (e.gpu.as_deref() == Some(ask.gpu.as_str())
+                        && e.avd == avd_for(e.idx, ask.api, &ask.image))
+                        == as_asked
             })
             .map(|e| e.serial.clone())
             .collect()
@@ -1383,7 +1419,7 @@ fn plan(
         free_phones,
         phone_room,
         idle_emulators: idle(true),
-        other_gpu_emulators: idle(false),
+        other_emulators: idle(false),
         emulators_running: count(emus.len()),
         max_emulators: ask.max_emulators,
         mem_available_mb: free.room_mb,
@@ -1396,8 +1432,21 @@ fn plan(
                 .filter(|a| a.kind == "phone" && is_taken(&a.serial))
                 .count(),
         ),
+        promised_phones,
     };
-    Ok(plan_devices(&input).map(|plan| {
+    let plan = match (plan_devices(&input), choice.named) {
+        (Err(_), Some(named)) => {
+            let sight = Sight {
+                seen,
+                since,
+                probes,
+                now,
+            };
+            Err(named::why_waits(c, named, choice.promised, &sight)?)
+        }
+        (plan, _) => plan,
+    };
+    Ok(plan.map(|plan| {
         Some(Planned {
             plan,
             used: emus.iter().map(|e| e.idx).collect(),
@@ -1493,8 +1542,8 @@ enum Refused {
     /// A free phone's ready probe is more than 10 s old: have it probed again, and look again.
     /// Nothing the look did is kept.
     Reprobe,
-    /// It is never served, for this: it gives up at once (exit 75).
-    Never(String),
+    /// It is never served, for this: it gives up at once, with this exit.
+    Never(Exit, String),
     /// Its wait was over by the time its look would have granted: the deadline wins over a
     /// probe that ended after it (#63). Nothing the look did is kept.
     Late,
@@ -1504,7 +1553,7 @@ impl Refused {
     /// What the wait says; a look that asks for no [`Refused::Reprobe`] gets none.
     fn why(self) -> String {
         match self {
-            Refused::Wait(why) | Refused::Never(why) => why,
+            Refused::Wait(why) | Refused::Never(_, why) => why,
             Refused::Reprobe => "a phone is being probed again".to_owned(),
             Refused::Late => "the wait ended before the phones' probes did".to_owned(),
         }
@@ -1665,6 +1714,20 @@ fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
     Ok(leases)
 }
 
+/// The queue, each waiter with what it asks of devices and the phones it names.
+fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
+    let asks = activity::asks(c)?;
+    let mut named = activity::named(c)?;
+    Ok(store::waiters(c)?
+        .iter()
+        .map(|w| QueueEntry {
+            devices: asks.get(&w.id).copied(),
+            named: named.remove(&w.id),
+            ..w.entry()
+        })
+        .collect())
+}
+
 /// The board a request is decided on: the leases and the reservations ([`holdings`]), the
 /// queue, and the asker's project's slots.
 fn grant_board(
@@ -1678,7 +1741,7 @@ fn grant_board(
     let rows = store::slots(c)?;
     Ok(grant::Board {
         leases: holdings(c)?,
-        queue: queued(c)?,
+        queue: queue_entries(c)?,
         slots: project.map_or_else(Vec::new, |project| {
             (0..project.max_slots)
                 .map(|slot| {
@@ -1710,18 +1773,6 @@ fn grant_board(
         floor_mb: facts.cfg.host_floor_mb,
         ci_headroom_mb: free.ci_headroom_mb,
     })
-}
-
-/// Every waiter, oldest first, each with the devices its last look said it asks for.
-fn queued(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
-    let asks = activity::asks(c)?;
-    Ok(store::waiters(c)?
-        .iter()
-        .map(|w| QueueEntry {
-            devices: asks.get(&w.id).copied(),
-            ..w.entry()
-        })
-        .collect())
 }
 
 /// A run's request (its run kept under the waiter's id) gets lease `lease`, new to it: the lease
@@ -1765,6 +1816,15 @@ fn try_grant(
     reprobe: bool,
     by: Option<std::time::Instant>,
 ) -> Answer<Result<Taken, Refused>> {
+    if let Some(ask) = &p.devices
+        && let Some(api) = ask.api
+        && let Err(why) = level_image(api, &ask.image)
+    {
+        return Err(ErrorBody {
+            code: Exit::Precondition.code(),
+            message: why,
+        });
+    }
     // Held from a device grant's last check until its transaction has committed: a stream that
     // ends meanwhile waits for the commit to mark its list stale.
     let mut gate = None;
@@ -1787,6 +1847,29 @@ fn try_grant(
             None => (Some(Vec::new()), BTreeMap::new(), 0),
         };
         let probes = lab.probes(c)?;
+        // A request that names a phone nobody has is told so at once.
+        let named = match p.devices.as_ref().and_then(|ask| ask.phone.as_ref()) {
+            Some(pick) => {
+                let lease = store::find_lease(c, &p.worktree, &p.owner, p.lease)?;
+                let (lease, seen) = (lease.as_ref(), attached.as_deref());
+                match named::fitting(c, pick, waiter, lease, seen, &probes.rows)? {
+                    Ok(named) => Some(named),
+                    Err(refused) => return Ok(Err(refused)),
+                }
+            }
+            None => None,
+        };
+        if let Some(ask) = &p.devices
+            && let (Some(api), Some(seen)) = (ask.api, &attached)
+            && let Some(lease) = store::find_lease(c, &p.worktree, &p.owner, p.lease)?
+            && let Some(refused) = named::other_level(c, api, ask, &lease, seen)?
+        {
+            return Ok(Err(refused));
+        }
+        let renamed = match &named {
+            Some(named) => activity::set_named(c, waiter, named)?,
+            None => false,
+        };
         // Before anything is written: a look that has a phone probed again keeps nothing.
         if reprobe
             && let (Some(ask), Some(seen)) = (&p.devices, &attached)
@@ -1912,9 +1995,14 @@ fn try_grant(
             u32::try_from(n).unwrap_or(u32::MAX)
         });
         let phones_held = phones_held_by(&holdings(c)?)(&p.owner.key());
-        let contested = phones_contested(&queued(c)?, &p.owner.key());
+        let queue = queue_entries(c)?;
+        let contested = phones_contested(&queue, &p.owner.key());
         let configured = p.devices.as_ref().and_then(|ask| ask.max_per_owner);
         let cap = phone_cap(sharable, configured, contested);
+        let promised = match &p.devices {
+            Some(_) => promised(&queue, waiter, &holdings(c)?),
+            None => BTreeSet::new(),
+        };
         let planned = match (&p.devices, &attached) {
             (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
             (Some(ask), Some(attached)) => plan(
@@ -1922,6 +2010,10 @@ fn try_grant(
                 ask,
                 ask.want.saturating_sub(have),
                 cap.saturating_sub(phones_held),
+                Choice {
+                    named: named.as_ref(),
+                    promised: &promised,
+                },
                 Sight {
                     seen: attached,
                     since: &since,
@@ -1991,7 +2083,7 @@ fn try_grant(
                 // What it asks of devices tells the waiters behind it whether it is in their way
                 // (#58): when that changes, they look again.
                 let reclaims = activity::set_need(c, waiter, reclaim)?;
-                if activity::set_ask(c, waiter, devices)? || reclaims {
+                if activity::set_ask(c, waiter, devices)? || reclaims || renamed {
                     lab.notify();
                 }
                 return Ok(Err(Refused::Wait(why)));
@@ -2001,7 +2093,7 @@ fn try_grant(
                     c.execute_batch("ROLLBACK TO claim")?;
                 }
                 c.execute_batch("RELEASE claim")?;
-                return Ok(Err(Refused::Never(why)));
+                return Ok(Err(Refused::Never(Exit::Busy, why)));
             }
             Decision::Grant { slot, new } => (slot, new),
         };
@@ -2074,7 +2166,8 @@ fn try_grant(
                 .filter_map(|serial| index_of(serial, ask.port_base));
             for idx in rebooted.chain(free_indexes(&skipped, plan.boot)) {
                 let serial = serial_of(idx, ask.port_base);
-                store::insert_emulator(c, idx, &serial, &ask.gpu, lease.id)?;
+                let avd = avd_for(idx, ask.api, &ask.image);
+                store::insert_emulator(c, idx, &serial, &ask.gpu, &avd, lease.id)?;
                 boots.push(idx);
             }
         }
@@ -2131,8 +2224,8 @@ fn try_grant(
     });
     drop(gate);
     match looked? {
-        Err(Refused::Never(message)) => Err(ErrorBody {
-            code: Exit::Busy.code(),
+        Err(Refused::Never(exit, message)) => Err(ErrorBody {
+            code: exit.code(),
             message,
         }),
         looked => Ok(looked),
@@ -2436,7 +2529,7 @@ impl Lab {
         let lab = Arc::clone(self);
         let _ = blocking(move || {
             for spec in &booting {
-                lab.discard(spec.idx);
+                lab.discard(spec.idx, spec.avd.clone());
             }
             for spec in &unstarted {
                 lab.write(|c, _| store::delete_emulator(c, spec.idx, "booting"))?;
@@ -2447,12 +2540,12 @@ impl Lab {
         .await;
     }
 
-    /// Stops the emulator at `idx`, whose boot began and won't finish, without saving a snapshot,
+    /// Stops the emulator at `idx`, which runs AVD `avd` and whose boot began and won't finish, without saving a snapshot,
     /// then forgets it ([`SystemdEmulators::discard`]). While its unit runs on after a discard that
     /// failed, its row stays booting, so no grant starts that unit again, and a thread tries the
     /// discard again every [`DISCARD_RETRY`] until the unit has ended (#309). Blocks.
-    fn discard(self: &Arc<Self>, idx: u32) {
-        let (unit, avd) = (unit_name(idx), avd_name(idx));
+    fn discard(self: &Arc<Self>, idx: u32, avd: String) {
+        let unit = unit_name(idx);
         // Done with the unit: the discard finished, or the unit ended though the snapshot stays,
         // which the AVD's mark keeps its next start from loading.
         let ended = |unit: &str, avd: &str| match android::emulators().discard(unit, avd) {
@@ -2977,6 +3070,24 @@ fn run_end(line: &str) -> Option<RunEnd> {
         .flatten()
 }
 
+/// The devices lease `lease` holds, as `<kind> <serial>`, when it used none of them through adb: no
+/// call is on record and no connection of its adb proxy uses one now.
+fn never_used(lab: &Lab, c: &Connection, lease: i64) -> rusqlite::Result<Vec<String>> {
+    let Some(held) = store::lease(c, lease)? else {
+        return Ok(Vec::new());
+    };
+    let used = activity::adb_uses(c)?.keys().any(|(id, _)| *id == lease)
+        || !lab.proxied(std::slice::from_ref(&held)).is_empty();
+    if used {
+        return Ok(Vec::new());
+    }
+    Ok(held
+        .devices
+        .iter()
+        .map(|d| format!("{} {}", d.kind, d.serial))
+        .collect())
+}
+
 /// A `devlab run` the daemon follows, from its acquire to its end, across daemon restarts:
 /// the store keeps it (`kept`) until its end is recorded.
 struct Run {
@@ -3050,9 +3161,10 @@ impl Run {
                 continue;
             };
             if let Some(end) = run_end(&line) {
-                self.record(end.outcome, &end.phase).await;
+                let unused = self.record(end.outcome, &end.phase).await;
                 if request.id == RUN_END_ID {
-                    let done = Outcome::Result(Value::Bool(true));
+                    let ended = RunEnded { unused };
+                    let done = Outcome::Result(serde_json::to_value(ended).unwrap_or_default());
                     send(
                         writer,
                         Response {
@@ -3079,8 +3191,10 @@ impl Run {
         }
     }
 
-    /// Writes the run's `lab-run` event, unless another took the run out of the store first.
-    async fn record(&self, outcome: String, phase: &str) {
+    /// Writes the run's `lab-run` event, unless another took the run out of the store first. The
+    /// devices of the lease that ended with it, when the run used none of them through adb.
+    async fn record(&self, outcome: String, phase: &str) -> Vec<String> {
+        let mut unused = Vec::new();
         if self.kept {
             let (lab, id) = (Arc::clone(&self.lab), self.row.id);
             let taken = blocking(move || {
@@ -3088,20 +3202,23 @@ impl Run {
                     let Some(run) = store::take_run(c, id)? else {
                         return Ok(None);
                     };
+                    let mut unused = Vec::new();
                     if let Some(lease) = run.lease {
                         store::touch(c, lease, now)?;
+                        unused = never_used(&lab, c, lease)?;
                     }
-                    Ok(Some((run, store::end_run_lease(c, id, now)?)))
+                    Ok(Some((unused, store::end_run_lease(c, id, now)?)))
                 })
             })
             .await;
             match taken {
-                Ok(None) => return,
+                Ok(None) => return unused,
                 // A run's end frees its lease's devices for the keeper's next look, or ends the
                 // lease it made.
-                Ok(Some((_, ended))) => {
+                Ok(Some((left, ended))) => {
                     self.lab.notify();
                     if let Some(ended) = ended {
+                        unused = left;
                         keeper::take_back_reverses_on_thread(
                             self.lab.attached.borrow().shown.clone(),
                             vec![ended],
@@ -3114,6 +3231,7 @@ impl Run {
         }
         let (lab, fields) = (Arc::clone(&self.lab), run_fields(&self.row, outcome, phase));
         let _ = tokio::task::spawn_blocking(move || lab.log("lab-run", fields)).await;
+        unused
     }
 }
 

@@ -11,6 +11,7 @@ use super::wire::{
     AcquireParams, Granted, Lease, LeaseDevice, Owner, Process, Reservation, SlotRow, SlotSchema,
     Waiter,
 };
+use factory_core::lab::emulator::avd_name;
 use factory_core::lab::events::LeaseEnd;
 
 use super::{activity, events, readiness, reservations, stack};
@@ -107,6 +108,10 @@ CREATE TABLE IF NOT EXISTS emulator_boots (
   idx INTEGER PRIMARY KEY,
   lease INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS emulator_avds (
+  idx INTEGER PRIMARY KEY,
+  avd TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS phone_grants (
   serial TEXT PRIMARY KEY,
   granted_ms INTEGER NOT NULL
@@ -164,6 +169,8 @@ pub struct EmulatorRow {
     pub idle_since: Option<i64>,
     /// The `-gpu` it was booted with; none for one a daemon before Factory#306 booted.
     pub gpu: Option<String>,
+    /// The AVD it runs.
+    pub avd: String,
 }
 
 /// The schema's version, in `PRAGMA user_version`. A new table needs no new version: `SCHEMA` makes
@@ -370,32 +377,43 @@ pub fn set_abi(c: &Connection, serial: &str, abi: Option<&str>) -> rusqlite::Res
 }
 
 pub fn emulators(c: &Connection) -> rusqlite::Result<Vec<EmulatorRow>> {
-    let mut q =
-        c.prepare("SELECT idx, serial, state, idle_since, gpu FROM emulators ORDER BY idx")?;
+    let mut q = c.prepare(
+        "SELECT e.idx, serial, state, idle_since, gpu, avd
+         FROM emulators e LEFT JOIN emulator_avds a ON a.idx = e.idx ORDER BY e.idx",
+    )?;
     q.query_map([], |row| {
+        let idx = row.get(0)?;
+        // One a daemon that kept no AVD booted runs its index's own.
+        let avd: Option<String> = row.get(5)?;
         Ok(EmulatorRow {
-            idx: row.get(0)?,
+            idx,
             serial: row.get(1)?,
             state: row.get(2)?,
             idle_since: row.get(3)?,
             gpu: row.get(4)?,
+            avd: avd.unwrap_or_else(|| avd_name(idx)),
         })
     })?
     .collect()
 }
 
-/// Records emulator `idx` booting on `gpu` for lease `lease`, which counts it as held until it
+/// Records emulator `idx` booting AVD `avd` on `gpu` for lease `lease`, which counts it as held until it
 /// has booted (or is forgotten). An idle one at `idx` boots again.
 pub fn insert_emulator(
     c: &Connection,
     idx: u32,
     serial: &str,
     gpu: &str,
+    avd: &str,
     lease: i64,
 ) -> rusqlite::Result<()> {
     c.execute(
         "INSERT OR REPLACE INTO emulators (idx, serial, state, gpu) VALUES (?1, ?2, 'booting', ?3)",
         params![idx, serial, gpu],
+    )?;
+    c.execute(
+        "INSERT OR REPLACE INTO emulator_avds (idx, avd) VALUES (?1, ?2)",
+        params![idx, avd],
     )?;
     c.execute(
         "INSERT OR REPLACE INTO emulator_boots (idx, lease) VALUES (?1, ?2)",
@@ -444,11 +462,15 @@ pub fn delete_emulator(c: &Connection, idx: u32, state: &str) -> rusqlite::Resul
         "DELETE FROM emulators WHERE idx = ?1 AND state = ?2",
         params![idx, state],
     )?;
-    c.execute(
-        "DELETE FROM emulator_boots WHERE idx = ?1
-         AND NOT EXISTS (SELECT 1 FROM emulators WHERE idx = ?1)",
-        params![idx],
-    )?;
+    for table in ["emulator_boots", "emulator_avds"] {
+        c.execute(
+            &format!(
+                "DELETE FROM {table} WHERE idx = ?1
+                 AND NOT EXISTS (SELECT 1 FROM emulators WHERE idx = ?1)"
+            ),
+            params![idx],
+        )?;
+    }
     Ok(())
 }
 

@@ -82,6 +82,9 @@ track-devices)
       case "$cmd" in
       *ro.product.cpu.abi*) case "$serial" in emulator-*) echo x86_64 ;; *) echo arm64-v8a ;; esac ;;
       *sys.boot_completed*) grep -qxF "$serial" "$w/stalled" || echo 1 ;;
+      *dumpsys\ window\ policy*)
+        # A phone has a secure lock while world/secure names it.
+        if grep -qxF "$serial" "$w/secure"; then echo "      secure=true"; else echo "      secure=false"; fi ;;
       *dumpsys\ window*)
         if grep -qxF "$serial" "$w/slow"; then sleep 6; fi
         grep -qxF "$serial" "$w/locked" && echo "  mDreamingLockscreen=true" ;;

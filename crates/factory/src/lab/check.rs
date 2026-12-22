@@ -3,7 +3,7 @@
 //! from its last probe, probing again one older than 10 s.
 
 use factory_core::exit::Exit;
-use factory_core::lab::ready::{Readiness, check_line};
+use factory_core::lab::ready::{Readiness, SECURE_LOCK_NOTE, check_line};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -32,6 +32,9 @@ pub struct PhoneCheck {
     pub warning: Option<String>,
     /// When it was probed, in ms since the epoch.
     pub probed_ms: Option<i64>,
+    /// Whether it has a PIN, pattern or password; none when it was not asked or didn't say.
+    #[serde(default)]
+    pub secure_lock: Option<bool>,
 }
 
 impl PhoneCheck {
@@ -40,12 +43,17 @@ impl PhoneCheck {
     }
 
     pub fn line(&self) -> String {
-        check_line(
+        let line = check_line(
             &self.serial,
             &self.model,
             self.readiness,
             self.warning.as_deref(),
-        )
+        );
+        if self.secure_lock == Some(true) {
+            format!("{line}; {SECURE_LOCK_NOTE}")
+        } else {
+            line
+        }
     }
 }
 

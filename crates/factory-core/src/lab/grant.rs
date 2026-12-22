@@ -247,6 +247,7 @@ mod tests {
             cap: Some(cap),
             max_slots,
             devices: None,
+            named: None,
         }
     }
 

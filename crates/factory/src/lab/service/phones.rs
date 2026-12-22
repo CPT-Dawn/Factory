@@ -677,6 +677,7 @@ impl Watcher {
                         readiness: None,
                         warning: None,
                         probed_ms: None,
+                        secure_lock: None,
                     };
                 };
                 let stale: fn(Readiness, i64) -> bool = if fresh {
@@ -691,6 +692,7 @@ impl Watcher {
                         readiness: Some(row.known.readiness),
                         warning: row.warning,
                         probed_ms: Some(row.probed_ms.0),
+                        secure_lock: None,
                     },
                     None => PhoneCheck {
                         serial,
@@ -698,6 +700,7 @@ impl Watcher {
                         readiness: Some(Readiness::Offline),
                         warning: None,
                         probed_ms: None,
+                        secure_lock: None,
                     },
                 }
             })
