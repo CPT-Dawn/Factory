@@ -13,6 +13,7 @@ The first tagged release, and the first one made for Opus 5.6 and Sonnet 5.6. Ru
 - `factory hook permission-request` answers the approval dialogs Claude Code opens even with permission prompts off. It refuses the command and says how to write it, so no session waits for someone to click.
 - `factory review --eval` runs a review that no number counts, to test the reviewer on work whose outcome is known.
 - `factory prune --dry-run` lists what the daily prune would remove.
+- `factory doctor` checks the setup agents run on, from hooks and skills to a red main and a full disk, and says how to fix what it finds. The daemon runs it each day after 09:00 and notifies you when a check starts to fail.
 
 ### Changed
 

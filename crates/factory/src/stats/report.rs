@@ -205,7 +205,7 @@ fn iso_week(name: &str) -> Result<(i64, i64), Failure> {
 
 /// The ISO week of the local date a week before the moment `ts`: "2026-W47". Counted in days
 /// of the calendar, so a week with a daylight-saving change is still seven of them.
-fn last_week(ts: i64) -> String {
+pub(crate) fn last_week(ts: i64) -> String {
     let date = jiff::Timestamp::from_second(ts)
         .map(|t| TimeZone::system().to_datetime(t).date())
         .unwrap_or_default();

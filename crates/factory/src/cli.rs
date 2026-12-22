@@ -116,6 +116,8 @@ pub enum Command {
         #[command(subcommand)]
         command: StatsCommand,
     },
+    /// Check the setup agents run on: hooks, skills, docs, daemon, repos, disk; exit 10 when a check fails
+    Doctor,
     /// Run the daemon's prune of working state now
     Prune {
         /// Remove nothing: say what a pass would remove, and list it in a file
@@ -338,6 +340,30 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, clap::Error> {
         .after_help(exit_codes())
         .try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
+}
+
+/// The commands of `factory` and of `devlab`, as `factory doctor` looks them up.
+pub fn trees() -> Vec<factory_core::doctor::Cli> {
+    fn tree(command: &clap::Command) -> factory_core::doctor::Cli {
+        factory_core::doctor::Cli {
+            name: command.get_name().to_owned(),
+            commands: command.get_subcommands().map(tree).collect(),
+        }
+    }
+    let lab = |name: &str| factory_core::doctor::Cli {
+        name: name.to_owned(),
+        commands: crate::lab::COMMANDS
+            .iter()
+            .map(|command| factory_core::doctor::Cli {
+                name: (*command).to_owned(),
+                commands: Vec::new(),
+            })
+            .collect(),
+    };
+    let mut factory = tree(&Cli::command());
+    factory.commands.retain(|command| command.name != "lab");
+    factory.commands.push(lab("lab"));
+    vec![factory, lab("devlab")]
 }
 
 /// Prints help or the version when asked, and otherwise refuses in one line with exit 2.

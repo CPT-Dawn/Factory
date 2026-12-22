@@ -141,6 +141,13 @@
 //! keep_days = 30   # days nothing in a folder may change before it goes; default and least: 30
 //! big_file_days = 7   # days a big log or build in notes or scratch may go unchanged; default: 7, least: 2
 //! ```
+//!
+//! Its `[doctor]` table says what `factory doctor` holds the machine to:
+//!
+//! ```toml
+//! [doctor]
+//! state_gb = 15   # the state folder's size, in GB, from which it fails; default: 15
+//! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -251,6 +258,15 @@ struct ConfigFile {
     stats: StatsSection,
     #[serde(default)]
     prune: PruneSection,
+    #[serde(default)]
+    doctor: DoctorSection,
+}
+
+/// `[doctor]`: what `factory doctor` holds the machine to.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DoctorSection {
+    state_gb: Option<f64>,
 }
 
 /// `[prune]`: how long the daemon's prune leaves working state alone.
@@ -392,28 +408,47 @@ pub struct CiWatch {
     pub expected: u32,
 }
 
-/// The repos to watch: those of `~/Kode`'s checkouts ([`crate::fleet::kode_repos`]) that `[ci]
-/// repos` doesn't name, in any case.
+/// The repos to watch: those of [`watched_checkouts`].
 pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
-    let (path, file) = load_config(paths)?;
-    let mut excluded: Vec<String> = Vec::new();
-    for repo in file.ci.repos {
-        if !factory_core::fleet::is_repo(&repo) {
-            return Err(Failure::precondition(format!(
-                "{}: ci.repos: {repo:?} is not owner/name; fix the config",
-                path.display()
-            )));
-        }
-        excluded.push(repo);
-    }
-    let repos = crate::fleet::kode_repos(&factory_adapters::git::Git, &paths.kode)
-        .into_iter()
-        .filter(|repo| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)))
-        .collect();
+    let (_, file) = load_config(paths)?;
+    let repos = watched_checkouts(paths)?;
     Ok(CiWatch {
-        repos,
+        repos: repos.into_iter().map(|(repo, _)| repo).collect(),
         expected: file.ci.expected.unwrap_or(0),
     })
+}
+
+/// The watched repos, each with its folder: `~/Kode`'s checkouts
+/// ([`crate::fleet::kode_checkouts`]) that `[ci] repos` doesn't name, in any case.
+pub fn watched_checkouts(paths: &Paths) -> Result<Vec<(String, PathBuf)>, Failure> {
+    let (path, file) = load_config(paths)?;
+    let excluded = file.ci.repos;
+    if let Some(repo) = excluded.iter().find(|r| !factory_core::fleet::is_repo(r)) {
+        return Err(Failure::precondition(format!(
+            "{}: ci.repos: {repo:?} is not owner/name; fix the config",
+            path.display()
+        )));
+    }
+    let mut repos = crate::fleet::kode_checkouts(&factory_adapters::git::Git, &paths.kode);
+    repos.retain(|(repo, _)| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)));
+    Ok(repos)
+}
+
+/// The most the state folder may hold, in GB, when `[doctor] state_gb` doesn't say.
+const DEFAULT_STATE_GB: f64 = 15.0;
+
+/// `[doctor] state_gb`: the size from which `factory doctor` fails the state folder.
+pub fn doctor_state_gb(paths: &Paths) -> Result<f64, Failure> {
+    let (path, file) = load_config(paths)?;
+    let gb = file.doctor.state_gb.unwrap_or(DEFAULT_STATE_GB);
+    if gb > 0.0 && gb.is_finite() {
+        Ok(gb)
+    } else {
+        Err(Failure::precondition(format!(
+            "{}: doctor.state_gb: {gb} is no size; give the GB it may hold, such as 15",
+            path.display()
+        )))
+    }
 }
 
 /// The file as the hooks read it: `[hook]` alone, so a mistake in `[review]` cannot stop a

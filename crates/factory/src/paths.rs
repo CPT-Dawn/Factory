@@ -121,6 +121,19 @@ pub fn docket_searches() -> bool {
     test_path("FACTORY_DOCKET_SEARCHES").is_none_or(|value| value != Path::new("off"))
 }
 
+/// Whether the daemon runs the doctor each day (#333): always, but in the test build whose
+/// `$FACTORY_DOCTOR_RUNS` is `off`, as the test sandbox sets it unless a test asks for them: a
+/// daemon that starts after 09:00 would log its event into any test that counts the ledger's.
+pub fn doctor_runs() -> bool {
+    test_path("FACTORY_DOCTOR_RUNS").is_none_or(|value| value != Path::new("off"))
+}
+
+/// How full the disk is, in percent, for `factory doctor`: none, so it asks the disk; the test
+/// build is told by `$FACTORY_DISK_PERCENT`, as a test can't fill the disk it runs on.
+pub fn disk_percent() -> Option<f64> {
+    test_path("FACTORY_DISK_PERCENT")?.to_str()?.parse().ok()
+}
+
 /// The CPU load `factory status` shows: /proc/loadavg; the test build reads `$FACTORY_LOADAVG`
 /// instead, as with [`meminfo`].
 pub fn loadavg() -> PathBuf {
@@ -244,6 +257,16 @@ impl Paths {
     /// The daemon's database: reviewer quotas, and later leases and waits.
     pub fn database(&self) -> PathBuf {
         self.state.join("factory.db")
+    }
+
+    /// The last `factory doctor` report, the daemon's daily one included.
+    pub fn doctor_report(&self) -> PathBuf {
+        self.state.join("doctor.md")
+    }
+
+    /// The same run as `factory doctor --json` printed it, which `factory status` reads.
+    pub fn doctor_json(&self) -> PathBuf {
+        self.state.join("doctor.json")
     }
 
     /// `factory quota agy`'s listing of every quota group, when it is too long for the line.

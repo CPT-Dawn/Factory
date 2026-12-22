@@ -1,6 +1,7 @@
 //! The status screen's layout: what each section shows, what it cuts, and that the lab the
 //! ticket names (three slots, three backends, three waits) fits one terminal screen.
 
+use factory_core::doctor::Tally;
 use factory_core::fleet::Ci;
 use factory_core::lab::memory::Memory;
 use factory_core::lab::room::Room;
@@ -28,6 +29,7 @@ fn idle() -> Status {
         agy: Agy::default(),
         waits: Vec::new(),
         ci: Ci::default(),
+        doctor: None,
     }
 }
 
@@ -460,8 +462,18 @@ fn three_slots_three_backends_and_three_waits_fit_one_terminal_screen() {
         seen: Some(now() * 1000),
         guard: None,
     };
+    status.doctor = Some(Tally {
+        at: (now() - 3 * 3600) * 1000,
+        ok: 10,
+        warnings: 2,
+        failures: 2,
+    });
     let shown = rows(&status);
 
+    assert_eq!(
+        shown.last().map(String::as_str),
+        Some("doctor: 10 ok, 2 warnings, 2 failures, 3h ago")
+    );
     assert!(
         shown.len() <= ROWS,
         "{} rows:\n{}",

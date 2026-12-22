@@ -24,4 +24,5 @@ pub mod setup;
 pub mod stats;
 pub mod supabase;
 pub mod systemd;
+pub mod upkeep;
 pub mod usb;
