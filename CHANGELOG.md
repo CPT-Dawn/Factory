@@ -19,7 +19,7 @@ The first tagged release, and the first one made for Opus 5.6 and Sonnet 5.6. Ru
 - A review judges a change by the standards of its base commit, so a change can't soften the rules it is judged by.
 - The Claude stand-in reviewer can only read. It loads no settings, hooks, CLAUDE.md or MCP servers, and it reads the same steering file as Codex. One small review took 79,082 tokens this way and 123,132 the old way, one run each.
 - A reviewer that refuses is passed over like one that fails, and a review's event names the model that answered.
-- `factory stats` prices tokens per model, leaves probe sessions out, and tells a command that answers no (`grep -q`, `git diff --quiet`) from one that failed. The same 7 days read 1,116 failures where they read 2,662.
+- `factory stats` prices each request as the model that answered it, and tells a command that answers no (`grep -q`, `git diff --quiet`) or a script's check for a missing file from a failure. The same 7 days read 1,116 failures where they read 2,662.
 - The daily prune also removes logs, builds and screenshots larger than 1 MB from `notes` and `scratch` once they are a week old.
 - `factory hook pre-tool` refuses a recursive `rm` under a variable that may be empty, and 1Password's `op` from a subagent or a worktree, where nobody sees its approval prompt.
 
