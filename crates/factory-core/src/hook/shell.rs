@@ -120,6 +120,18 @@ impl Line {
         Some(read(&script, self.children + 1))
     }
 
+    /// The script of the shell the command at `part` starts, as the line writes it: its `-c`
+    /// argument, or the here-document it reads its script from.
+    pub fn script_text(&self, part: usize) -> Option<&str> {
+        if let Some(body) = self.bodies.get(&part) {
+            return Some(&body.text);
+        }
+        let Part::Command(words) = &self.parts[part] else {
+            return None;
+        };
+        shell_script(&invocation(words)?)
+    }
+
     /// Adds the words of every simple command the line runs to `all`, those of its quoted command
     /// substitutions and child shells included.
     pub fn commands(mut self, all: &mut Vec<Words>) {

@@ -2,8 +2,8 @@
 
 use factory_core::hook::{
     Changes, Commit, DEFAULT_PUSH_TIMEOUT_MS, GitAction, Patch, PreTool, Process, Processes, Push,
-    PushRef, RESULT_LIMIT, Sent, Staged, Template, Templates, address_list, guarded_kill,
-    mentions_private, post_tool, pre_tool, subagent_stop,
+    PushRef, RESULT_LIMIT, Sent, Staged, Template, Templates, address_list, given, guarded_kill,
+    mentions_private, post_tool, pre_tool, script_actions, subagent_stop,
 };
 use serde_json::{Value, json};
 
@@ -677,6 +677,10 @@ fn a_push_names_what_it_sends() {
         refs,
     };
     let current = |remote: Option<&str>| push(remote, vec![PushRef::Current]);
+    let every_ref = || {
+        let all = PushRef::Matching("refs/*".to_owned());
+        vec![PushRef::Branches, PushRef::Tags, all]
+    };
     let sends = |src: &str, dst: Option<&str>| PushRef::Ref {
         src: src.to_owned(),
         dst: dst.map(str::to_owned),
@@ -729,7 +733,7 @@ fn a_push_names_what_it_sends() {
         ),
         (
             "git push --mirror backup",
-            vec![push(Some("backup"), vec![PushRef::Branches, PushRef::Tags])],
+            vec![push(Some("backup"), every_ref())],
         ),
         (
             "git push origin --tags",
@@ -745,7 +749,12 @@ fn a_push_names_what_it_sends() {
         ),
         (
             "git push origin 'refs/*:refs/*'",
-            vec![push(origin, vec![PushRef::Branches, PushRef::Tags])],
+            vec![push(origin, every_ref())],
+        ),
+        // The branches both sides have.
+        (
+            "git push origin :",
+            vec![push(origin, vec![PushRef::Branches])],
         ),
         // What the line cannot name could be any branch or tag.
         (
@@ -1871,4 +1880,82 @@ fn the_kill_guards_refusal_names_the_slice_and_no_project() {
         "{reason}"
     );
     assert!(!reason.contains("PeekaBus"), "{reason}");
+}
+
+#[test]
+fn a_commit_or_push_in_quotes_or_a_here_document_is_found() {
+    for (command, dir) in [
+        ("echo \"$(git push)\"", None),
+        ("out=\"$(cd /a && git commit -m x)\"; echo $out", Some("/a")),
+        ("cd /a && echo \"`git push`\"", Some("/a")),
+        ("bash <<'EOF'\ncd /a\ngit commit -m x\nEOF", Some("/a")),
+        ("cd /a && bash -s <<EOF\ngit push\nEOF", Some("/a")),
+        ("bash <<EOF\ncd $REPO\ngit push\nEOF", Some("$REPO")),
+        ("bash -c 'echo \"$(git push)\"'", None),
+        ("cat <<EOF\n$(git push)\nEOF", None),
+    ] {
+        let found = actions(command);
+        assert_eq!(found.len(), 1, "{command:?}: {found:?}");
+        assert_eq!(found[0].dir.as_deref(), dir, "{command:?}");
+    }
+    // A `cd` in there stays in there, and text is no command.
+    for (command, dir) in [
+        ("echo \"$(cd /a)\" && git push", None),
+        ("bash <<'EOF'\ncd /a\nEOF\ngit push", None),
+        ("git commit -m \"$(cat <<'EOF'\ngit push\nEOF\n)\"", None),
+    ] {
+        let found = actions(command);
+        assert_eq!(found.len(), 1, "{command:?}: {found:?}");
+        assert_eq!(found[0].dir.as_deref(), dir, "{command:?}");
+    }
+    assert!(actions("echo '$(git push)'").is_empty());
+}
+
+#[test]
+fn a_folder_in_a_variable_is_read_where_a_literal_gives_it() {
+    let earlier = |name: &str| (name == "OLD").then(|| "/old".to_owned());
+    let dir = |code: &str| {
+        let found = script_actions(code, &earlier);
+        assert_eq!(found.len(), 1, "{code:?}: {found:?}");
+        found[0].dir.clone().unwrap_or_default()
+    };
+    for (before, folder) in [
+        ("const W = '/a';", "/a"),
+        ("let W = \"/a\"; W = '/b';", "/b"),
+        ("globalThis.W = '/a';", "/a"),
+        ("let W = '/a'; W = W; W = `${W}/b`;", "/a/b"),
+        ("const R = '/a', W = `${R}/b`;", "/a/b"),
+        ("const V = '/a'; const W = V;", "/a"),
+        ("const W = OLD;", "/old"),
+        ("const W = '/a'; if (W == '/b') {} f(W, 1);", "/a"),
+        ("const W = '/a'; x.W = '/b'; o = {W: '/c'};", "/a"),
+        // What no literal gives is not known, whatever the name held before.
+        ("", "${W}"),
+        ("const W = '/a' + b;", "${W}"),
+        ("let W = '/a'; W = await f();", "${W}"),
+        ("const W = '/a'; const {W, x} = f();", "${W}"),
+        ("const W = '/a'; const [x, W] = f();", "${W}"),
+        ("const W = '/a'; for (const W of all)", "${W}"),
+        ("const W = '/a'; all.map((W, i) =>", "${W}"),
+        ("const W = `${x}/b`;", "${x}/b"),
+    ] {
+        assert_eq!(dir(&format!("{before} $`cd ${{W}} && git push`")), folder);
+        assert_eq!(dir(&format!("{before} $(`git -C ${{W}} push`)")), folder);
+    }
+    assert_eq!(dir("const W = '/a b'; $`cd ${W} && git push`"), "/a b");
+    assert_eq!(dir("$`cd ${OLD}/x && git push`"), "/old/x");
+    assert_eq!(dir("$`git push`.nothrow().cwd('/a')"), "/a");
+    assert_eq!(dir("$`git push`.cwd(`${OLD}/x`)"), "/old/x");
+    assert_eq!(dir("$`git push`.cwd(a.b)"), "${…}");
+    assert_eq!(dir("$`cd ${a.b} && git push`"), "${…}");
+}
+
+#[test]
+fn a_variable_holds_what_the_last_script_to_set_it_gave() {
+    let scripts = ["R = '/a'; W = '/b'", "const W = `${R}/c`", "R = '/d'"].map(str::to_owned);
+    assert_eq!(given(&scripts, "W").as_deref(), Some("/a/c"));
+    assert_eq!(given(&scripts, "R").as_deref(), Some("/d"));
+    assert_eq!(given(&scripts, "X"), None);
+    let lost = ["W = '/b'", "W = f()"].map(str::to_owned);
+    assert_eq!(given(&lost, "W"), None);
 }

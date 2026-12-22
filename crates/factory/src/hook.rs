@@ -12,6 +12,7 @@
 //! exit 2 would block the call. A commit or push in a repository the hook cannot work out exits
 //! 2: it cannot be checked, so it must not run.
 
+use std::cell::LazyCell;
 use std::env;
 use std::fs::{self, DirBuilder};
 use std::io::{self, Read, Write};
@@ -23,7 +24,7 @@ use std::time::Duration;
 use factory_adapters::git::{GitDir, GitRepo, Repo, TOO_MUCH};
 use factory_adapters::procfs::ProcFs;
 use factory_core::exit::Exit;
-use factory_core::hook::{self, Commit, GitAction, PreTool};
+use factory_core::hook::{self, Commit, GitAction, PreTool, Staged};
 use serde_json::{Value, json};
 
 use crate::cli::HookCommand;
@@ -83,7 +84,6 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
             PreTool::Allow => (hook::run_jobs_loop(&input) && first_time(&input, "run-jobs"))
                 .then(|| hint(hook::RUN_JOBS)),
             PreTool::Block(reason) => Some(deny(&reason)),
-            PreTool::Hint(line) => Some(hint(&line)),
             PreTool::Check(actions, line) => {
                 // A config that can't be read refuses the call: a leak must not slip by on a typo.
                 match leak(&input, &actions) {
@@ -322,14 +322,39 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
     if addresses.is_empty() {
         return Ok(None);
     }
+    // A script's folders can be in variables that this script or an earlier one of its session set.
+    let script = input["tool_name"] == "REPL";
+    let filled;
+    let actions = if script {
+        let earlier = LazyCell::new(|| earlier_scripts(input));
+        let code = input["tool_input"]["code"].as_str().unwrap_or_default();
+        filled = hook::script_actions(code, &|name| hook::given(&earlier, name));
+        &filled
+    } else {
+        actions
+    };
     let cwd = call_dir(input);
     for action in actions {
+        // What a script commits where the hook cannot look is left to the push, but for its words.
+        let leaves = script && action.push.is_none();
+        if leaves {
+            let words = &action.commit.words;
+            let said = hook::private_address("this script", &Staged::default(), words, &addresses);
+            if said.is_some() {
+                return Ok(said);
+            }
+        }
         let verb = if action.push.is_some() {
             "push"
         } else {
             "commit"
         };
         if let Some(path) = action.unresolved() {
+            if leaves {
+                continue;
+            }
+            let path = redacted(path, &addresses);
+            let path = if path.is_empty() { "its path" } else { &path };
             return Err(Failure::usage(format!(
                 "the hook cannot tell which repository this git {verb} is in, as {path} is only known when it runs: name it as it is, as in git -C <path> {verb}, then run it again."
             )));
@@ -360,6 +385,9 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
                 hook::private_address(&name, &staged, &words, &addresses)
             }),
         };
+        if leaves && reason.is_err() && repo.git_dir().is_err() {
+            continue;
+        }
         let reason = reason.map_err(|e| {
             // Only once git has failed: the check costs a call that a clean commit need not make.
             if repo.git_dir().is_err() {
@@ -394,6 +422,39 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
     Ok(None)
 }
 
+/// The REPL scripts the agent behind a call ran before it, oldest first, from its transcript; none
+/// when that cannot be read.
+fn earlier_scripts(input: &Value) -> Vec<String> {
+    let Some(log) = input["transcript_path"].as_str() else {
+        return Vec::new();
+    };
+    let mut log = PathBuf::from(log);
+    if let Some(agent) = input["agent_id"].as_str().filter(|id| !id.is_empty()) {
+        log.set_extension("");
+        log.push(format!("subagents/agent-{agent}.jsonl"));
+    }
+    if !log.is_file() {
+        return Vec::new();
+    }
+    let text = fs::read(log).unwrap_or_default();
+    let mut scripts = Vec::new();
+    for line in String::from_utf8_lossy(&text).lines() {
+        // A session's log can be 100 MB, and few of its lines hold a script.
+        if !line.contains(r#""name":"REPL""#) {
+            continue;
+        }
+        let entry: Value = serde_json::from_str(line).unwrap_or_default();
+        for used in entry["message"]["content"].as_array().into_iter().flatten() {
+            if used["name"] == "REPL"
+                && let Some(code) = used["input"]["code"].as_str()
+            {
+                scripts.push(code.to_owned());
+            }
+        }
+    }
+    scripts
+}
+
 /// What the commit's message and named author are made of: the words on the line, and the files it
 /// reads them from. A file the command itself writes is not there yet: the push checks the commit.
 fn commit_words(dir: &Path, commit: &Commit) -> Vec<String> {
@@ -412,14 +473,31 @@ fn commit_words(dir: &Path, commit: &Commit) -> Vec<String> {
 /// is there and cannot be read refuses the call, as a clean commit cannot be told from a leak.
 fn private_addresses() -> Result<Vec<String>, Failure> {
     let path = paths::private_addresses();
-    match fs::read_to_string(&path) {
-        Ok(text) => Ok(hook::address_list(&text).addresses),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(Failure::precondition(format!(
-            "The hook could not read the private-address list {} ({}): make it a file that you alone can read (chmod 600), then try again.",
-            path.display(),
-            e.kind()
-        ))),
+    let text = private_list(&path).map_err(|e| {
+        Failure::precondition(format!(
+            "The hook could not read the private-address list {} ({e}): make it a file that you alone can read (chmod 600), then try again.",
+            path.display()
+        ))
+    })?;
+    Ok(text.map_or_else(Vec::new, |text| hook::address_list(&text).addresses))
+}
+
+/// The text of the private-address list at `path`; none when nothing is there. A link to nothing,
+/// at `path` or at a folder it is in, is a list that cannot be read.
+pub(crate) fn private_list(path: &Path) -> io::Result<Option<String>> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => fs::read_to_string(path).map(Some),
+        // A pipe would block the hook.
+        Ok(_) => Err(io::Error::other("not a plain file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let dangling = path.ancestors().any(|at| at.is_symlink() && !at.exists());
+            if dangling {
+                Err(io::Error::other("a link to nothing"))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(e) => Err(e),
     }
 }
 
