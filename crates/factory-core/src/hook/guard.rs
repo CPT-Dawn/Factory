@@ -165,6 +165,61 @@ pub fn repl_hint(code: &str, push_timeout: impl FnOnce() -> u64) -> Option<Strin
     ))
 }
 
+/// Whether a command line, or a REPL script with `repl`, asks GitHub for the jobs of one workflow
+/// run after another: `gh api …/actions/runs/<id>/jobs`, with an id the line does not say, under
+/// `xargs`, in a shell loop or in a script's loop or callback.
+pub fn run_jobs_loop(text: &str, repl: bool) -> bool {
+    // Said by every such call, and by next to no other: the text is read closely only then.
+    if !(text.contains("actions/runs/") && text.contains("/jobs")) {
+        return false;
+    }
+    if !repl {
+        return loops_run_jobs(text, false);
+    }
+    js::shell_calls(text)
+        .iter()
+        .any(|call| loops_run_jobs(&call.text, call.repeated))
+}
+
+fn loops_run_jobs(command: &str, repeated: bool) -> bool {
+    let commands = super::commands(command);
+    let calls = || commands.iter().filter_map(|words| shell::invocation(words));
+    let asks = calls().any(|call| {
+        call.program == "gh"
+            && call.args.first().is_some_and(|arg| arg == "api")
+            && call.args.iter().any(|arg| jobs_of_some_run(arg))
+    });
+    if !asks {
+        return false;
+    }
+    // `commands` gives the script of an `xargs … sh -c '…'` in place of the xargs.
+    let parts = shell::parts(command);
+    let outer = parts.iter().filter_map(|part| match part {
+        Part::Command(words) => Some(words),
+        _ => None,
+    });
+    let firsts: Vec<&str> = commands
+        .iter()
+        .chain(outer)
+        .map(|words| words[0].as_str())
+        .collect();
+    let starts = |with: &[&str]| firsts.iter().any(|first| with.contains(first));
+    // `… | head -1 | xargs` asks for one run.
+    let one = || {
+        calls().any(|call| {
+            call.program == "head" && matches!(call.args.join(" ").as_str(), "-1" | "-n1" | "-n 1")
+        })
+    };
+    repeated || starts(&["for", "while", "until"]) || (starts(&["xargs"]) && !one())
+}
+
+/// Whether `path` is the jobs of a workflow run whose id is not written out.
+fn jobs_of_some_run(path: &str) -> bool {
+    path.split_once("actions/runs/")
+        .and_then(|(_, rest)| rest.split_once("/jobs"))
+        .is_some_and(|(id, _)| !id.contains('/') && !id.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// The refusal for a script that runs `factory wait` more than once: from a loop, a callback or a
 /// timer, or twice in its text. A wait outlives the REPL call's own time, and the script's
 /// result reaches nobody while it waits.

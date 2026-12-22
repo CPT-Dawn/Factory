@@ -80,7 +80,8 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
         HookCommand::PreTool => match hook::pre_tool(&input, escape_set(), || {
             config::push_timeout_ms(&paths::config_dir())
         }) {
-            PreTool::Allow => None,
+            PreTool::Allow => (hook::run_jobs_loop(&input) && first_time(&input, "run-jobs"))
+                .then(|| hint(hook::RUN_JOBS)),
             PreTool::Block(reason) => Some(deny(&reason)),
             PreTool::Hint(line) => Some(hint(&line)),
             PreTool::Check(actions, line) => {
@@ -186,28 +187,44 @@ fn subagent_stop(input: &Value, templates: &hook::Templates) -> Option<String> {
         return None;
     }
     // A send-back this hook cannot remember could send the agent back forever.
-    let remembered = mark.parent().is_some_and(|dir| {
+    said.filter(|_| make_mark(&mark))
+}
+
+/// Where the mark for the subagent the input names goes; none for a main session.
+fn sent_back_mark(input: &Value) -> Option<PathBuf> {
+    input["agent_id"].as_str().filter(|id| !id.is_empty())?;
+    mark(input, "sent-back")
+}
+
+/// Whether the agent the input names was not told of `what` yet; it counts as told from now on.
+/// An agent this hook cannot mark is told nothing, or it would be told each time.
+fn first_time(input: &Value, what: &str) -> bool {
+    mark(input, what).is_some_and(|mark| !mark.exists() && make_mark(&mark))
+}
+
+/// The mark of the agent the input names, a session or a subagent of one:
+/// `$XDG_RUNTIME_DIR/factory/<what>/`, under the session and agent ids in hex. None without an
+/// id or a runtime dir.
+fn mark(input: &Value, what: &str) -> Option<PathBuf> {
+    let id = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
+    let key = format!("{}\0{}", id("session_id"), id("agent_id"));
+    // A file name holds 255 bytes, two hex digits a byte.
+    if key.len() == 1 || key.len() > 120 {
+        return None;
+    }
+    let name: String = key.bytes().map(|b| format!("{b:02x}")).collect();
+    Some(paths::runtime_dir()?.join(what).join(name))
+}
+
+/// Whether `mark` is there now.
+fn make_mark(mark: &Path) -> bool {
+    mark.parent().is_some_and(|dir| {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir)
             .is_ok()
-    }) && fs::write(&mark, "").is_ok();
-    said.filter(|_| remembered)
-}
-
-/// Where the mark for the agent the input names goes: `$XDG_RUNTIME_DIR/factory/sent-back/`, under
-/// the session and agent ids in hex. None without an agent id or a runtime dir.
-fn sent_back_mark(input: &Value) -> Option<PathBuf> {
-    let id = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
-    let agent = id("agent_id");
-    let key = format!("{}\0{agent}", id("session_id"));
-    // A file name holds 255 bytes, two hex digits a byte.
-    if agent.is_empty() || key.len() > 120 {
-        return None;
-    }
-    let name: String = key.bytes().map(|b| format!("{b:02x}")).collect();
-    Some(paths::runtime_dir()?.join("sent-back").join(name))
+    }) && fs::write(mark, "").is_ok()
 }
 
 /// Where the harness and the sessions are on this machine, for the harness guards: the home

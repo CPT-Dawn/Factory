@@ -2,7 +2,7 @@
 //! objects run as commands. Each row is a tool call; every deny has near-misses beside it that
 //! must pass, since a false positive stops every agent on the machine.
 
-use factory_core::hook::{DEFAULT_PUSH_TIMEOUT_MS, PreTool, pre_tool};
+use factory_core::hook::{DEFAULT_PUSH_TIMEOUT_MS, PreTool, pre_tool, run_jobs_loop};
 
 fn default_budget() -> u64 {
     DEFAULT_PUSH_TIMEOUT_MS
@@ -746,4 +746,48 @@ fn a_push_timeout_the_bash_tool_can_give_is_named_as_its_timeout() {
         matches!(pre_tool(&given, false, budget), PreTool::Check(_, None)),
         "{given}"
     );
+}
+
+#[test]
+fn only_a_call_that_asks_for_the_jobs_of_run_after_run_is_told_of_the_kept_jobs() {
+    let repl = |code: &str| json!({"tool_name": "REPL", "tool_input": {"code": code}});
+    for call in [
+        bash(
+            "cat ids | xargs -P 12 -I{} sh -c 'gh api \"repos/o/r/actions/runs/{}/jobs?per_page=100\" --jq .jobs'",
+        ),
+        bash(
+            "gh api --paginate repos/o/r/actions/runs --jq '.workflow_runs[].id' | xargs -I% gh api repos/o/r/actions/runs/%/jobs",
+        ),
+        bash("for id in $(cat ids); do gh api repos/o/r/actions/runs/$id/jobs >> out; done"),
+        bash("gh run list | while read id; do gh api \"repos/o/r/actions/runs/${id}/jobs\"; done"),
+        monitor("for id in 1 2; do gh api repos/o/r/actions/runs/$id/jobs; done"),
+        repl("await $`cat ids | xargs -I{} gh api repos/o/r/actions/runs/{}/jobs`"),
+        repl("for (const id of ids) await $`gh api repos/o/r/actions/runs/${id}/jobs`"),
+        repl(
+            "await Promise.all(ids.map(id => $`gh api repos/o/r/actions/runs/${id}/jobs`.json()))",
+        ),
+    ] {
+        assert!(run_jobs_loop(&call), "{call}");
+        assert_eq!(
+            pre_tool(&call, false, default_budget),
+            PreTool::Allow,
+            "never refused: {call}"
+        );
+    }
+    for call in [
+        bash("gh api repos/o/r/actions/runs/51161418405/jobs"),
+        bash("gh api --paginate repos/o/r/actions/runs/51161418405/jobs"),
+        bash("gh api repos/o/r/actions/runs/$id/jobs"),
+        bash(
+            "gh api repos/o/r/actions/runs --jq .id | head -1 | xargs -I{} gh api repos/o/r/actions/runs/{}/jobs",
+        ),
+        bash("for i in 1 2 3; do gh api repos/o/r/actions/runs/51161418405/jobs; sleep 20; done"),
+        bash("for id in $ids; do gh api repos/o/r/actions/jobs/$id/logs; done"),
+        bash("for f in *; do grep 'gh api repos/o/r/actions/runs/$id/jobs' $f; done"),
+        bash("git commit -m 'stop: for id in x; do gh api actions/runs/$id/jobs; done'"),
+        repl("await $`gh api repos/o/r/actions/runs/${id}/jobs`"),
+        json!({"tool_name": "Edit", "tool_input": {"new_string": "for id in x; do gh api actions/runs/$id/jobs; done"}}),
+    ] {
+        assert!(!run_jobs_loop(&call), "{call}");
+    }
 }

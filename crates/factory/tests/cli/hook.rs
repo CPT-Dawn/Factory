@@ -281,6 +281,30 @@ fn pre_tool_adds_the_verify_hint_to_a_push_with_a_short_timeout() {
     );
 }
 
+#[test]
+fn pre_tool_tells_an_agent_once_that_the_ci_jobs_need_no_call_per_run() {
+    let sandbox = Sandbox::new();
+    let call = |agent: &str| {
+        let mut call = json!({
+            "hook_event_name": "PreToolUse",
+            "session_id": "session-1",
+            "tool_name": "Bash",
+            "tool_input": {"command": "for id in $(cat ids); do gh api repos/o/r/actions/runs/$id/jobs; done"},
+        });
+        if !agent.is_empty() {
+            call["agent_id"] = json!(agent);
+        }
+        pre_tool(&sandbox, &call)
+    };
+
+    // A subagent reads none of what its session was told.
+    for agent in ["", "agent-1"] {
+        assert!(context_of(&call(agent)).contains("factory stats jobs --repo"));
+        let again = call(agent);
+        assert_eq!((again.code, again.stdout.as_str()), (0, ""), "{again:?}");
+    }
+}
+
 /// The context beside a call the hook lets through.
 fn context_of(out: &Run) -> String {
     let said = answer(out);
