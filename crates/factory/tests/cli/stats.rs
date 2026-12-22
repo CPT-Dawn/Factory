@@ -716,14 +716,22 @@ fn a_session_keeps_its_repo_once_its_worktree_is_gone() {
     let pass = || {
         let out = sandbox.factory(&["stats", "collect", "--no-gh"]);
         assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-        let db = Connection::open(metrics(&sandbox)).unwrap();
-        let mut stmt = db
-            .prepare("SELECT id, repo FROM sessions ORDER BY id")
-            .unwrap();
-        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        let day = ["--since", "2026-11-20", "--until", "2026-11-21"];
+        let out = sandbox.factory(&[&["stats", "sessions"][..], &day].concat());
+        assert_eq!(out.code, 0, "{out:?}");
+        let table = out.stdout.trim_end().rsplit(" → ").next().unwrap();
+        let mut sessions: Vec<(String, String)> = fs::read_to_string(table)
             .unwrap()
-            .map(Result::unwrap)
-            .collect::<Vec<(String, String)>>()
+            .lines()
+            .skip(1)
+            .map(|row| {
+                // When it started, its id, its kind and its repo come first.
+                let columns: Vec<&str> = row.split_whitespace().collect();
+                (columns[1].to_owned(), columns[3].to_owned())
+            })
+            .collect();
+        sessions.sort();
+        sessions
     };
     let want = [
         ("away", "App"),
