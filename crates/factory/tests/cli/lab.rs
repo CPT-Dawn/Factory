@@ -342,7 +342,7 @@ fn a_shell_with_no_agent_above_it_gets_a_lease_and_a_warning() {
 /// Fakes `tool` as the world does, after it records whether the lab could write meanwhile: a
 /// `devlab gc`, which writes to the store, that answers within its deadline finds no write
 /// transaction open around `tool`.
-fn probe_lock(sandbox: &Sandbox, tool: &str, probes: &Path) {
+pub(super) fn probe_lock(sandbox: &Sandbox, tool: &str, probes: &Path) {
     let body = fs::read_to_string(fixtures().join(format!("fakes/{tool}.sh")))
         .expect("read a fake")
         .replace("@WORLD@", &sandbox.path("world").display().to_string());
@@ -688,22 +688,28 @@ impl Drop for Agent {
     }
 }
 
-/// The world's fake of `tool`, except that its first `holds` calls of `verb` each mark that they
+/// [`hold_call`] of the calls whose first argument is `verb`.
+pub(super) fn hold(sandbox: &Sandbox, tool: &str, verb: &str, holds: u32) -> Holds {
+    hold_call(sandbox, tool, &format!("{verb}|{verb}\\ *"), holds)
+}
+
+/// The world's fake of `tool`, except that its first `holds` calls that match `pattern`, a shell
+/// pattern for all their arguments, each mark that they
 /// began, then hold until the test opens their gate (or the test deadline passes). A call that
 /// outlives its sandbox exits rather than counting up forever for a holds dir that is gone.
-fn hold(sandbox: &Sandbox, tool: &str, verb: &str, holds: u32) -> Holds {
+pub(super) fn hold_call(sandbox: &Sandbox, tool: &str, pattern: &str, holds: u32) -> Holds {
     let dir = sandbox.path(format!("holds-{tool}"));
     fs::create_dir_all(&dir).expect("create the holds dir");
     let body = fs::read_to_string(fixtures().join(format!("fakes/{tool}.sh")))
         .expect("read a fake")
         .replace("@WORLD@", &sandbox.path("world").display().to_string());
     let hold = format!(
-        "if [ \"$1\" = {verb} ]; then\n\
+        "case \"$*\" in {pattern})\n\
          \x20 n=1; while ! mkdir '{dir}/began-'$n 2>/dev/null; do [ -d '{dir}' ] || exit 1; n=$((n+1)); done\n\
          \x20 if [ $n -le {holds} ]; then i=0\n\
          \x20   while [ ! -e '{dir}/gate-'$n ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n\
-         \x20 fi\n\
-         fi\n",
+         \x20 fi ;;\n\
+         esac\n",
         dir = dir.display()
     );
     sandbox.fake(tool, &(hold + &body));
@@ -711,14 +717,14 @@ fn hold(sandbox: &Sandbox, tool: &str, verb: &str, holds: u32) -> Holds {
 }
 
 /// The calls [`hold`] holds, by number from 1.
-struct Holds(PathBuf);
+pub(super) struct Holds(PathBuf);
 
 impl Holds {
-    fn began(&self, n: u32) -> bool {
+    pub(super) fn began(&self, n: u32) -> bool {
         self.0.join(format!("began-{n}")).exists()
     }
 
-    fn open(&self, n: u32) {
+    pub(super) fn open(&self, n: u32) {
         fs::write(self.0.join(format!("gate-{n}")), "").expect("open a gate");
     }
 }
@@ -923,7 +929,7 @@ fn a_queued_request_whose_caller_died_while_the_daemon_was_down_is_pruned() {
 fn a_lease_granted_after_its_caller_left_is_given_back() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-gone");
-    let holds = hold(&sandbox, "docker", "inspect", 1);
+    let holds = hold(&sandbox, "docker", "ps", 1);
     let agent = Agent::start();
     let asking = spawn(for_owner(
         &sandbox,
@@ -932,7 +938,7 @@ fn a_lease_granted_after_its_caller_left_is_given_back() {
         &["acquire", "--no-device"],
     ));
     // The daemon looks at the stacks before it grants: the caller leaves meanwhile.
-    assert!(poll_until(|| holds.began(1)), "docker inspect never ran");
+    assert!(poll_until(|| holds.began(1)), "docker ps never ran");
     kill_group(asking.id(), Signal::KILL);
     let _ = finish(asking);
     holds.open(1);
@@ -2716,7 +2722,7 @@ fn with_no_ci_slice_configured_a_stack_starts_and_status_sets_nothing_aside_for_
 }
 
 /// The reverses `serial` keeps, as `adb reverse --list` shows them.
-fn reverses(sandbox: &Sandbox, serial: &str) -> String {
+pub(super) fn reverses(sandbox: &Sandbox, serial: &str) -> String {
     let out = run(sandbox.command("adb", &["-s", serial, "reverse", "--list"]));
     assert_eq!(out.code, 0, "{out:?}");
     out.stdout

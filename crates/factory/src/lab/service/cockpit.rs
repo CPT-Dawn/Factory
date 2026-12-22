@@ -136,19 +136,26 @@ impl Lab {
                     // Every change asked for by now is in the store this look reads.
                     let seen = lock_ignoring_poison(&lab.sweeps).begin();
                     let looked = lab.read(every_slot).is_ok_and(|slots| {
+                        let containers = stack::Containers::now();
                         let looks: Vec<((String, u32), String, bool)> = slots
                             .into_iter()
                             .map(|row| {
                                 let id = stack::slot_stack_id(&row);
-                                let up = stack::running(&id);
+                                let up = containers.as_ref().is_some_and(|c| c.runs(&id));
                                 ((row.project, row.slot), id, up)
                             })
                             .collect();
-                        lab.measure_stacks(&looks);
+                        let up: Vec<&str> = looks
+                            .iter()
+                            .filter(|(_, _, up)| *up)
+                            .map(|(_, id, _)| id.as_str())
+                            .collect();
+                        let held = containers.as_ref().map(|c| c.memory(&up));
+                        lab.measure_stacks(&looks, &held.unwrap_or_default());
                         *lock_ignoring_poison(&lab.stacks) =
                             looks.into_iter().map(|(slot, _, up)| (slot, up)).collect();
                         // Asked on every look, slot or none: docker is a system the cockpit shows.
-                        *lock_ignoring_poison(&lab.docker) = Some(stack::docker_answers());
+                        *lock_ignoring_poison(&lab.docker) = Some(containers.is_some());
                         true
                     });
                     let every =
@@ -175,19 +182,23 @@ impl Lab {
 
 impl Lab {
     /// Keeps the most memory each running stack of `looks` (each slot, its stack's project id,
-    /// and whether it runs) has held, and what they all hold now, and writes a `stack-end` with
+    /// and whether it runs) has held, and what they all hold now (`held`, by project id), and writes a `stack-end` with
     /// its peak for each stack seen to stop since: a measured stack its project's learned need is
     /// read from (#226). A stack any look could not read whole is not measured until it stops:
     /// a peak read before a container came, or while one could not be read, would pass a part
     /// of the stack for all of it.
-    fn measure_stacks(&self, looks: &[((String, u32), String, bool)]) {
+    fn measure_stacks(
+        &self,
+        looks: &[((String, u32), String, bool)],
+        held: &BTreeMap<String, stack::StackMemory>,
+    ) {
         let ended: Vec<((String, u32), u64)> = {
             let mut peaks = lock_ignoring_poison(&self.stack_peaks);
             // What the running stacks hold now: none unless every one of them could be read, so a
             // stack that can't be is never shown as holding nothing.
             let mut now_mb = Some(0u64);
             for (slot, id, _) in looks.iter().filter(|(_, _, up)| *up) {
-                let memory = stack::memory(id);
+                let memory = held.get(id).copied();
                 let most = peaks.entry(slot.clone()).or_insert(Some(0));
                 *most = most.zip(memory).map(|(most, m)| most.max(m.peak_mb));
                 now_mb = now_mb

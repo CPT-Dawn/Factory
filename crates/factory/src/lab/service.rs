@@ -18,7 +18,6 @@ use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
 use factory_adapters::adb::{AdbCli, AdbTrack};
-use factory_adapters::docker::Docker;
 use factory_adapters::emulator::EmulatorSpec;
 use factory_core::admission::Peaks;
 use factory_core::admission::admits;
@@ -65,7 +64,7 @@ use super::wire::{
     UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
-use super::{android, context, host};
+use super::{android, context, host, stack};
 use crate::ledger::Ledger;
 use crate::needs::Needs;
 use crate::output::Failure;
@@ -630,7 +629,7 @@ impl Lab {
             store::delete_waiter(c, waiter)
         });
         if let Ok(true) = gone {
-            self.notify();
+            self.notify_waiters();
         }
     }
 
@@ -657,7 +656,7 @@ impl Lab {
     }
 
     /// Something changed that no slot did (a list from adb, a probe, a stream that ended, a
-    /// request queued): waiters look again, and no stack sweep runs, since no stack is one
+    /// request queued or gone, an emulator, an adb call's end): waiters look again, and no stack sweep runs, since no stack is one
     /// phone's or one queued request's (#67 story 47: the cockpit's stack numbers don't move, nor
     /// docker get asked, on their account).
     fn notify_waiters(&self) {
@@ -707,7 +706,7 @@ impl Lab {
 
     fn remove_waiter(&self, id: i64) {
         if let Ok(true) = self.write(|c, _| store::delete_waiter(c, id)) {
-            self.notify();
+            self.notify_waiters();
         }
     }
 }
@@ -1153,7 +1152,8 @@ struct Facts {
     cfg: MachineConfig,
     /// The measured peaks the learned needs come from.
     peaks: Arc<Peaks>,
-    /// Whether each slot's stack ran at the stack sweep's last look, by project and slot.
+    /// Whether each slot's stack ran when docker was last asked, by project and slot: just now for
+    /// the request's project, at the stack sweep's last look for the others.
     seen: BTreeMap<(String, u32), bool>,
 }
 
@@ -1171,13 +1171,17 @@ fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Inst
     } else {
         (Memory::default(), None)
     };
+    let own = gather_stack(p.project.as_ref());
+    // This look at the project's own stacks is newer than the sweep's.
+    let mut seen = lock_ignoring_poison(&lab.stacks).clone();
+    seen.extend(own.seen);
     let facts = Facts {
         memory,
         ci_booked_mb,
         cfg,
         peaks: lab.needs.peaks(),
-        seen: lock_ignoring_poison(&lab.stacks).clone(),
-        ..gather_stack(p.project.as_ref())
+        seen,
+        ..own
     };
     // Last, so the probes are as young as can be when the grant reads them.
     refresh_phones(lab, p, probes_by);
@@ -1193,18 +1197,21 @@ fn starts_stack(p: &AcquireParams) -> bool {
 
 /// The facts about a project's stacks and the host's ports, for a request that asks for no device.
 fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
-    let running = match project {
-        Some(project) => match &project.stack {
-            Some(stack) => (0..project.max_slots)
+    let mut seen = BTreeMap::new();
+    let running = match project.and_then(|p| Some((p, p.stack.as_ref()?))) {
+        Some((project, stack)) => {
+            let containers = stack::Containers::now();
+            (0..project.max_slots)
                 .map(|slot| {
-                    Docker.running(&format!(
-                        "supabase_db_{}",
-                        slot_project_id(&stack.project_id, slot)
-                    ))
+                    let id = slot_project_id(&stack.project_id, slot);
+                    let up = containers.as_ref().map(|c| c.runs(&id));
+                    if let Some(up) = up {
+                        seen.insert((project.name.clone(), slot), up);
+                    }
+                    up.unwrap_or(false)
                 })
-                .collect(),
-            None => Vec::new(),
-        },
+                .collect()
+        }
         None => Vec::new(),
     };
     Facts {
@@ -1214,7 +1221,7 @@ fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
         ci_booked_mb: None,
         cfg: MachineConfig::default(),
         peaks: Arc::default(),
-        seen: BTreeMap::new(),
+        seen,
     }
 }
 
@@ -1983,7 +1990,7 @@ fn try_grant(
                 // (#58): when that changes, they look again.
                 let reclaims = activity::set_need(c, waiter, reclaim)?;
                 if activity::set_ask(c, waiter, devices)? || reclaims {
-                    lab.notify();
+                    lab.notify_waiters();
                 }
                 return Ok(Err(Refused::Wait(why)));
             }
@@ -2222,7 +2229,7 @@ async fn settle<W: AsyncWrite + Unpin>(
                     }
                     Ok(())
                 })?;
-                lab.notify();
+                lab.notify_waiters();
                 Ok(())
             })
             .await?;
@@ -2408,7 +2415,7 @@ impl Lab {
                     let _ = AdbCli.shell(&spec.serial, "input keyevent 82");
                 }
             }
-            lab.notify();
+            lab.notify_waiters();
             Ok(handed)
         })
         .await;
@@ -2432,7 +2439,7 @@ impl Lab {
             for spec in &unstarted {
                 lab.write(|c, _| store::delete_emulator(c, spec.idx, "booting"))?;
             }
-            lab.notify();
+            lab.notify_waiters();
             Ok(())
         })
         .await;
@@ -2455,7 +2462,7 @@ impl Lab {
         };
         let forget = move |lab: &Lab| {
             let _ = lab.write(|c, _| store::delete_emulator(c, idx, "booting"));
-            lab.notify();
+            lab.notify_waiters();
         };
         if ended(&unit, &avd) {
             forget(self);

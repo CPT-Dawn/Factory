@@ -69,11 +69,16 @@ impl Lab {
             return;
         };
         // Docker is asked outside the store's transaction.
+        if unheld.is_empty() {
+            return;
+        }
+        let containers = stack::Containers::now();
         let running: Vec<(SlotRow, String)> = unheld
             .into_iter()
             .filter_map(|s| {
                 let id = stack::slot_stack_id(&s);
-                stack::running(&id).then_some((s, id))
+                let up = containers.as_ref().is_some_and(|c| c.runs(&id));
+                up.then_some((s, id))
             })
             .collect();
         if running.is_empty() {
@@ -118,7 +123,7 @@ impl Lab {
         on_thread("lab-adb", move || {
             if host::wait_exit(client.pid, &client.start) {
                 let _ = lab.write(|c, now| activity::end_adb_session(c, &client, now));
-                lab.notify();
+                lab.notify_waiters();
             }
         });
     }
@@ -290,7 +295,7 @@ impl Lab {
         lock_ignoring_poison(&self.stopping)
             .emulators
             .remove(&row.idx);
-        self.notify();
+        self.notify_waiters();
         eprintln!(
             "factory: lab: stopped emulator {}, idle for {minutes} min",
             row.serial
