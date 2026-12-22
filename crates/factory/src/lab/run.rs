@@ -35,12 +35,12 @@ use super::context::Ctx;
 use super::lease::{self, apply_reverses, lease_env, me, wake};
 use super::wire::{
     ACQUIRE, AcquireParams, Granted, Lease, RECEIVED, RUN_END, RUN_END_ID, RUN_RESUME, RUN_START,
-    RUN_STOPPING, RunAsk, RunEnd, RunResume,
+    RUN_STOPPING, RunAsk, RunEnd, RunEnded, RunResume,
 };
 use crate::client::{self, Session};
 use crate::output::Failure;
 use crate::paths::{Paths, answer_timeout};
-use crate::protocol::{Request, Response};
+use crate::protocol::{Outcome, Request, Response};
 
 /// Exit code when the command can't be run or waited for, as a shell says it.
 const CANNOT_RUN: u8 = 127;
@@ -177,6 +177,15 @@ pub fn run(
     };
     // The end is in the ledger before devlab exits, whichever daemon follows the run by then.
     watch.end(end, Phase::Running);
+    if !quiet && opts.only_names_a_stack() {
+        let unused = std::mem::take(&mut watch.lock().unused);
+        if !unused.is_empty() {
+            note(&format!(
+                "{} was held for the whole run and never used through adb: a run that needs only the stack takes --no-device",
+                unused.join(", ")
+            ));
+        }
+    }
     Ok(code)
 }
 
@@ -278,6 +287,8 @@ struct State {
     followed: bool,
     /// The daemon recorded the end, or none will.
     settled: bool,
+    /// The devices the run held and never used, as the daemon's answer to its end names them.
+    unused: Vec<String>,
 }
 
 /// The run as the signal thread sees it.
@@ -300,6 +311,7 @@ impl Watch {
                 end: None,
                 followed: false,
                 settled: false,
+                unused: Vec::new(),
             }),
             Condvar::new(),
         ));
@@ -359,7 +371,13 @@ fn keep(state: &(Mutex<State>, Condvar), session: Session, paths: &Paths) {
         let mut line = String::new();
         if reader.read_line(&mut line).is_ok_and(|n| n > 0) {
             let answer = serde_json::from_str::<Response>(&line);
-            if answer.is_ok_and(|a| a.id == Some(RUN_END_ID)) {
+            if let Ok(answer) = answer
+                && answer.id == Some(RUN_END_ID)
+            {
+                if let Outcome::Result(value) = answer.outcome {
+                    let ended: RunEnded = serde_json::from_value(value).unwrap_or_default();
+                    lock(mutex).unused = ended.unused;
+                }
                 break;
             }
             continue;

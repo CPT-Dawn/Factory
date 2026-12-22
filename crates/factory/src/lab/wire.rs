@@ -1,7 +1,7 @@
 //! The lab's daemon methods and what they carry. The CLI reads configs, finds the owner and runs
 //! stacks; the daemon keeps the lease store and decides grants.
 
-use factory_core::lab::devices::{Held, Reclaimed, lost, reclaimed_lost};
+use factory_core::lab::devices::{Held, PhonePick, Reclaimed, lost, reclaimed_lost};
 use factory_core::lab::queue::{Holding, QueueEntry};
 use serde::{Deserialize, Serialize};
 
@@ -252,6 +252,12 @@ pub struct DeviceAsk {
     /// `maxDevicesPerOwner` as the configs set it; none: all phones but one.
     #[serde(default)]
     pub max_per_owner: Option<u32>,
+    /// The real phone it names, with `--serial` or `--model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<PhonePick>,
+    /// The API level of the emulator it asks for, with `--api`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<u32>,
 }
 
 /// A device a lease holds.
@@ -285,6 +291,15 @@ pub struct RunAsk {
 pub struct RunEnd {
     pub outcome: String,
     pub phase: String,
+}
+
+/// The answer to a run's end, once it is recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnded {
+    /// The devices of the lease that ended with the run, as `<kind> <serial>`, when the run used
+    /// none of them through adb.
+    #[serde(default)]
+    pub unused: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -576,6 +591,7 @@ impl Waiter {
             max_slots: self.max_slots,
             // What it asks of devices is kept apart, in `activity`.
             devices: None,
+            named: None,
         }
     }
 }

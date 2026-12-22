@@ -91,6 +91,42 @@ fn a_phone_plugged_locked_asks_once_to_be_unlocked_and_says_ready_once_it_is() {
 }
 
 #[test]
+fn check_says_which_phones_have_a_secure_lock_and_a_ready_one_still_exits_0() {
+    let (sandbox, world, wt) = watching();
+    world.apply("secure FAKEPHONE01").unwrap();
+    world.apply(PIXEL).unwrap();
+    world
+        .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_9")
+        .unwrap();
+    let told = poll_until(|| {
+        let out = check(&sandbox, &wt, &[]).stdout;
+        out.contains("FAKEPHONE01") && out.contains("FAKEPHONE02")
+    });
+    assert!(told, "adb's list never reached the daemon");
+
+    let out = check(&sandbox, &wt, &[]);
+    let line = |serial: &str| {
+        out.stdout
+            .lines()
+            .find(|l| l.starts_with(serial))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(
+        line("FAKEPHONE01").ends_with(
+            "; secure lock: once it reboots or locks, the lab loses it until a person unlocks it"
+        ),
+        "{out:?}"
+    );
+    assert!(!line("FAKEPHONE02").contains("secure lock"), "{out:?}");
+
+    let json = check(&sandbox, &wt, &["FAKEPHONE01", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json.stdout).expect("one JSON object");
+    assert_eq!(json["phones"][0]["secureLock"], true);
+}
+
+#[test]
 fn check_exits_10_naming_a_locked_phone_and_what_to_do_and_0_once_it_is_unlocked() {
     let (sandbox, world, wt) = watching();
     world.apply("lock FAKEPHONE01").unwrap();

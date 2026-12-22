@@ -42,9 +42,13 @@ mod lab;
 #[cfg(test)]
 mod lab_adb_proxy;
 #[cfg(test)]
+mod lab_api;
+#[cfg(test)]
 mod lab_events;
 #[cfg(test)]
 mod lab_guards;
+#[cfg(test)]
+mod lab_named;
 #[cfg(test)]
 mod lab_phones;
 mod lab_ready;

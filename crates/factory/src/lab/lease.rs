@@ -182,6 +182,8 @@ fn device_ask(cfg: &MachineConfig, project: Option<&ProjectConfig>, opts: &Opts)
         stay_awake: cfg.prep_stay_awake,
         animations_off: cfg.prep_animations_off,
         max_per_owner: devices_per_owner(cfg, project),
+        phone: opts.phone.clone(),
+        api: opts.api,
     }
 }
 

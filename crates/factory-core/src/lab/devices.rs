@@ -32,6 +32,94 @@ impl Mode {
     }
 }
 
+/// The real phone a request names: `--serial` or `--model`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PhonePick {
+    Serial(String),
+    /// Text the phone's model contains.
+    Model(String),
+}
+
+impl PhonePick {
+    /// Whether phone `serial` of `model` is one it names. A model's case doesn't count, nor
+    /// whether its words are joined by a space, `-` or `_`: adb says `SM M346B` for an SM-M346B.
+    pub fn fits(&self, serial: &str, model: &str) -> bool {
+        let plain = |text: &str| text.to_lowercase().replace(['-', '_'], " ");
+        match self {
+            PhonePick::Serial(named) => named == serial,
+            PhonePick::Model(text) => plain(model).contains(&plain(text)),
+        }
+    }
+}
+
+impl std::fmt::Display for PhonePick {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PhonePick::Serial(serial) => write!(f, "phone {serial}"),
+            PhonePick::Model(text) => write!(f, "phone whose model contains \"{text}\""),
+        }
+    }
+}
+
+/// Why a request that names a phone can never be served: none of `phones`, by serial and
+/// model, is the one.
+pub fn unknown_phone(pick: &PhonePick, phones: &[(String, String)]) -> String {
+    if phones.is_empty() {
+        return format!("no {pick} is attached, nor any other: plug it in and allow USB debugging");
+    }
+    let there: Vec<String> = phones
+        .iter()
+        .map(|(serial, model)| format!("{serial}{}", in_parens(model)))
+        .collect();
+    format!("no {pick} is attached; the phones are {}", there.join(", "))
+}
+
+/// Where a phone a request names stands, to explain its wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// Its holder: `lease N <worktree> (<owner>)`.
+    Leased(String),
+    Unplugged,
+    /// Free and ready, but an earlier request waits for this phone.
+    Promised,
+    /// Free, but adb can use it and no probe that a grant believes says how it is.
+    Unprobed,
+    /// Free, and what its probe says of it.
+    Free(super::ready::Readiness),
+}
+
+/// Why a request that names a phone waits: each phone that would do, with its model and where it
+/// stands.
+pub fn named_phone_wait(phones: &[(String, String, Standing)]) -> String {
+    use super::ready::Readiness;
+    let each: Vec<String> = phones
+        .iter()
+        .map(|(serial, model, standing)| {
+            let what = match standing {
+                Standing::Leased(holder) => format!("is held by {holder}"),
+                Standing::Unplugged => "is unplugged: plug it in".to_owned(),
+                Standing::Unprobed => {
+                    "has no fresh probe that says it is ready: run devlab check".to_owned()
+                }
+                Standing::Promised => "goes to an earlier request first".to_owned(),
+                Standing::Free(readiness) => match readiness {
+                    Readiness::Ready => "is ready",
+                    Readiness::Locked => "is locked: unlock it once",
+                    Readiness::Asleep => "is asleep: wake it",
+                    Readiness::StayAwakeOff => "has stay-awake off: replug it",
+                    Readiness::BatteryFaked => "has a faked battery: run devlab prep",
+                    Readiness::Unauthorized => "is unauthorized: tap Allow on the phone",
+                    Readiness::Offline | Readiness::UsbDebuggingOff => "is offline: replug it",
+                }
+                .to_owned(),
+            };
+            format!("{serial}{} {what}", in_parens(model))
+        })
+        .collect();
+    format!("no free phone: {}", each.join("; "))
+}
+
 /// `phone` or `emulator`, by its serial: adb names an emulator `emulator-<port>`.
 pub fn kind_of(serial: &str) -> &'static str {
     match serial.strip_prefix("emulator-") {
@@ -221,10 +309,12 @@ pub struct PlanInput {
     pub free_phones: Vec<String>,
     /// Phones the request's owner may still take under its cap (`maxDevicesPerOwner`).
     pub phone_room: u32,
-    /// Emulators devlab booted, attached and held by nobody, on the GPU the request asks for.
+    /// Emulators devlab booted, attached and held by nobody, on the GPU and of the API level the
+    /// request asks for.
     pub idle_emulators: Vec<String>,
-    /// Such emulators on another GPU: one is booted again, on the asked GPU, before a new one.
-    pub other_gpu_emulators: Vec<String>,
+    /// Such emulators on another GPU or of another level: one is booted again, as asked, before a
+    /// new one.
+    pub other_emulators: Vec<String>,
     /// Every devlab emulator: booting, idle or held.
     pub emulators_running: u32,
     pub max_emulators: u32,
@@ -238,6 +328,8 @@ pub struct PlanInput {
     /// The free phones that are not ready, to explain a wait.
     pub unready: Unready,
     pub busy_phones: u32,
+    /// The free ready phones left out of `free_phones` for earlier requests that name them.
+    pub promised_phones: u32,
 }
 
 /// How many free phones are attached but not ready, by what is wrong with each.
@@ -274,7 +366,7 @@ impl Unready {
 pub struct Plan {
     pub phones: Vec<String>,
     pub reuse: Vec<String>,
-    /// Idle emulators to stop and boot again on the asked GPU.
+    /// Idle emulators to stop and boot again as asked.
     pub reboot: Vec<String>,
     /// New emulators to boot.
     pub boot: u32,
@@ -293,7 +385,7 @@ pub fn rotate_phones(phones: &mut [String], last_granted: &BTreeMap<String, i64>
 }
 
 /// All or nothing: free ready phones first, as many as the owner's phone cap leaves it, then
-/// idle emulators, then idle emulators on another GPU booted again, then new emulators while the
+/// idle emulators, then idle ones of another GPU or level booted again, then new ones while the
 /// emulator cap and the memory floor allow; else why the request waits.
 pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
     let take = |from: &[String], n: u32| -> Vec<String> {
@@ -314,8 +406,16 @@ pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
         } else {
             String::new()
         };
+        let promised = if p.promised_phones > 0 {
+            format!(
+                ", {} free but promised to an earlier request",
+                p.promised_phones
+            )
+        } else {
+            String::new()
+        };
         format!(
-            "{} phone(s) busy{}{past_cap}",
+            "{} phone(s) busy{}{past_cap}{promised}",
             p.busy_phones,
             p.unready.wait_details()
         )
@@ -325,7 +425,7 @@ pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
     }
     let reuse = take(&p.idle_emulators, need);
     need -= u32::try_from(reuse.len()).unwrap_or(need);
-    let reboot = take(&p.other_gpu_emulators, need);
+    let reboot = take(&p.other_emulators, need);
     need -= u32::try_from(reboot.len()).unwrap_or(need);
     if need > 0 {
         if p.emulators_running + need > p.max_emulators {
@@ -573,6 +673,49 @@ pub fn device_line(r: &DeviceRow) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lab::ready::Readiness;
+
+    #[test]
+    fn a_model_fits_by_part_whatever_its_case_and_joiners_and_a_serial_only_whole() {
+        let model = |text: &str| PhonePick::Model(text.to_owned());
+        for text in ["SM-M346B", "sm m346b", "m346", "SM_M346B"] {
+            assert!(model(text).fits("R1", "SM M346B"), "{text}");
+        }
+        assert!(model("VIVO").fits("V1", "vivo 1907"));
+        assert!(!model("vivo").fits("vivo", "SM M346B"));
+        let serial = PhonePick::Serial("R1".to_owned());
+        assert!(serial.fits("R1", ""));
+        assert!(!serial.fits("R12", "R1"));
+    }
+
+    #[test]
+    fn a_named_phone_nobody_has_lists_the_phones_there_are() {
+        let pick = PhonePick::Serial("R9".to_owned());
+        let phones = [
+            ("R1".to_owned(), "SM M346B".to_owned()),
+            ("V1".to_owned(), String::new()),
+        ];
+        assert_eq!(
+            unknown_phone(&pick, &phones),
+            "no phone R9 is attached; the phones are R1 (SM M346B), V1"
+        );
+        assert_eq!(
+            unknown_phone(&PhonePick::Model("pixel".to_owned()), &[]),
+            "no phone whose model contains \"pixel\" is attached, nor any other: plug it in and allow USB debugging"
+        );
+    }
+
+    #[test]
+    fn a_wait_for_a_named_phone_says_who_holds_it_or_what_is_wrong_with_it() {
+        let phone = |serial: &str, standing| (serial.to_owned(), "SM M346B".to_owned(), standing);
+        assert_eq!(
+            named_phone_wait(&[
+                phone("R1", Standing::Leased("lease 3 demo (claude:1)".to_owned())),
+                phone("R2", Standing::Free(Readiness::Locked)),
+            ]),
+            "no free phone: R1 (SM M346B) is held by lease 3 demo (claude:1); R2 (SM M346B) is locked: unlock it once"
+        );
+    }
 
     fn base() -> PlanInput {
         PlanInput {
@@ -702,7 +845,7 @@ mod tests {
             plan(PlanInput {
                 want: 2,
                 idle_emulators: s(&["emulator-5580"]),
-                other_gpu_emulators: s(&["emulator-5582"]),
+                other_emulators: s(&["emulator-5582"]),
                 emulators_running: 2,
                 ..base()
             }),
@@ -715,7 +858,7 @@ mod tests {
         assert_eq!(
             plan(PlanInput {
                 want: 2,
-                other_gpu_emulators: s(&["emulator-5580"]),
+                other_emulators: s(&["emulator-5580"]),
                 emulators_running: 1,
                 ..base()
             }),
