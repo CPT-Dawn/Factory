@@ -27,10 +27,9 @@
 //! factory-stats reads none), named by its label: the
 //! bundle (`.bundle.md`), the prompt (`.prompt`), the report (`.md`), the reviewer's run record
 //! (Codex `.jsonl`, agy `.agy.json`, Claude `.claude.json`, which factory-stats reads), the spec an
-//! issue ref names (`.spec.md`), the builder's evidence (`.evidence.md`), review.sh's ledger of the
-//! run (`.ledger.json`) and the findings ledger read from the report (`.findings.json`, not
-//! `.jsonl`, which factory-stats would read as a stream). Each run lands one `review` event in the
-//! ledger, with review.sh's fields.
+//! issue ref names (`.spec.md`), the builder's evidence (`.evidence.md`) and the findings ledger
+//! read from the report (`.findings.json`, not `.jsonl`, which factory-stats would read as a
+//! stream). Each run lands one `review` event in the ledger, with review.sh's fields.
 
 use std::cell::{Cell, RefCell};
 use std::env;
@@ -668,22 +667,6 @@ fn review(
         None => reading,
     };
     let round = review::round(&args.label, args.previous.is_some());
-    // review.sh's ledger of the run, which a fix round reads its head from.
-    let run_ledger = json!({
-        "label": args.label,
-        "round": round,
-        "base": args.base,
-        "from": run.from,
-        "head": inputs.head,
-        "tier": tier.as_str(),
-        "pool": pool,
-        "model": chosen.model.clone().unwrap_or_default(),
-        "effort": chosen.effort.clone().unwrap_or_default(),
-        "verdict": reading.verdict.to_string(),
-        "report": run.report,
-        "findings": reading.tallies.join(" "),
-    });
-    write(&files.ledger, &format!("{run_ledger:#}\n"))?;
     let mut ledger = json!({
         "label": args.label,
         "round": round,
@@ -1489,8 +1472,8 @@ fn previous_report(args: &Args, files: &Files) -> Result<Option<PathBuf>, Failur
 
 /// Where a fix round's diff starts: the head the previous round reviewed, when that is on
 /// this branch, and the open findings it carries. Its findings ledger (`.findings.json`) names it with the open findings;
-/// review.sh's ledger (`.ledger.json`) or the last ok `review` event of that report name
-/// it alone. Otherwise the round reviews the whole diff, and says why in `notes`.
+/// review.sh's ledger (`.ledger.json`, which only reviews of an earlier factory left) or the
+/// last ok `review` event of that report name it alone. Otherwise the round reviews the whole diff, and says why in `notes`.
 fn fix_start(
     repo: &impl Repo,
     args: &Args,
@@ -1565,8 +1548,6 @@ struct Files {
     report: PathBuf,
     /// The findings ledger read from the report.
     findings: PathBuf,
-    /// review.sh's ledger of the run: label, heads, tier, pool, verdict and FINDINGS words.
-    ledger: PathBuf,
     /// The builder's evidence, as the bundle carried it.
     evidence: PathBuf,
     /// The event ledger, where a fix round may find the head its previous round reviewed.
@@ -1596,7 +1577,6 @@ impl Files {
             prompt: file("prompt"),
             report: file("md"),
             findings: file("findings.json"),
-            ledger: file("ledger.json"),
             evidence: file("evidence.md"),
             events: paths.state.join("events.jsonl"),
             dir: dir.clone(),
@@ -1613,7 +1593,9 @@ impl Files {
     /// Removes what an earlier run under the same label left in the report, the findings
     /// ledger and this backend's `stream`, so nothing stale is read.
     fn clear_outputs(&self, stream: &Path) -> Result<(), Failure> {
-        for path in [&self.report, stream, &self.findings, &self.ledger] {
+        // review.sh's ledger of an earlier run would name its head to the next fix round.
+        let old = self.report.with_extension("ledger.json");
+        for path in [&self.report, stream, &self.findings, &old] {
             match fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
                     return Err(Failure::precondition(format!(

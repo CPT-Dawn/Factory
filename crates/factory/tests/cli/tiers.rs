@@ -483,9 +483,9 @@ fn the_ledger_keeps_the_reviewed_head() {
 
     assert_eq!(out.code, 0, "{out:?}");
     let ledger: Value =
-        serde_json::from_str(&read(&lab.reviews().join("t1-r1.ledger.json"))).unwrap();
+        serde_json::from_str(&read(&lab.reviews().join("t1-r1.findings.json"))).unwrap();
     assert_eq!(ledger["head"], lab.git(&["rev-parse", "HEAD"]).trim());
-    assert_eq!(ledger["pool"], "agy-gemini");
+    assert_eq!(ledger["backend"], "agy-gemini");
     assert_eq!(ledger["verdict"], "clean");
 }
 
