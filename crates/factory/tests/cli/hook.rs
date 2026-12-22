@@ -9,7 +9,7 @@ use crate::support::proc::{
 };
 use crate::support::{Run, Sandbox};
 
-fn pre_tool(sandbox: &Sandbox, call: &Value) -> Run {
+pub(crate) fn pre_tool(sandbox: &Sandbox, call: &Value) -> Run {
     sandbox.factory_stdin(&["hook", "pre-tool"], &call.to_string())
 }
 
@@ -421,7 +421,7 @@ fn post_tool_says_nothing_to_a_short_result() {
     );
 }
 
-fn config(sandbox: &Sandbox, text: &str) {
+pub(crate) fn config(sandbox: &Sandbox, text: &str) {
     let dir = sandbox.path("config/factory");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("config.toml"), text).unwrap();
@@ -529,18 +529,26 @@ fn a_broken_config_fails_open_with_the_file_and_the_line() {
     );
 }
 
-const OWNER: &str = "owner@example.invalid";
+pub(crate) const OWNER: &str = "owner@example.invalid";
 
-fn leak_config(sandbox: &Sandbox) {
-    config(
-        sandbox,
-        &format!("[hook]\nprivate_addresses = [\"{OWNER}\"]\n"),
-    );
+/// The owner's list, where the factory reads it: in its data directory, not in the config.
+pub(crate) fn address_list(sandbox: &Sandbox) -> std::path::PathBuf {
+    sandbox.path("home/.local/share/factory/private-addresses")
+}
+
+pub(crate) fn leak_config(sandbox: &Sandbox) {
+    private_addresses(sandbox, &format!("{OWNER}\n"));
+}
+
+pub(crate) fn private_addresses(sandbox: &Sandbox, text: &str) {
+    let list = address_list(sandbox);
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    std::fs::write(list, text).unwrap();
 }
 
 /// A Bash call in `dir`, run in the background, so a push the hook lets through gets no verify
 /// hint beside it.
-fn bash_in(dir: &std::path::Path, command: &str) -> Value {
+pub(crate) fn bash_in(dir: &std::path::Path, command: &str) -> Value {
     json!({
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
@@ -582,7 +590,7 @@ fn pre_tool_denies_a_commit_whose_staged_diff_has_the_private_address() {
 }
 
 /// A repo whose branches are on a bare remote, `origin`, as they are now.
-fn repo_with_a_remote(sandbox: &Sandbox) -> std::path::PathBuf {
+pub(crate) fn repo_with_a_remote(sandbox: &Sandbox) -> std::path::PathBuf {
     let repo = sandbox.repo();
     let remote = sandbox.path("remote.git");
     let remote = remote.to_str().unwrap();
@@ -593,7 +601,12 @@ fn repo_with_a_remote(sandbox: &Sandbox) -> std::path::PathBuf {
 }
 
 /// Commits `file` with `content` on the branch checked out; the commit's short sha.
-fn commit_file(sandbox: &Sandbox, repo: &std::path::Path, file: &str, content: &str) -> String {
+pub(crate) fn commit_file(
+    sandbox: &Sandbox,
+    repo: &std::path::Path,
+    file: &str,
+    content: &str,
+) -> String {
     std::fs::write(repo.join(file), content).unwrap();
     sandbox.git(repo, &["add", file]);
     sandbox.git(repo, &["commit", "-q", "-m", &format!("feat: {file}")]);
@@ -695,17 +708,31 @@ fn a_bare_push_goes_where_the_branch_pushes_to() {
     let sandbox = Sandbox::new();
     leak_config(&sandbox);
     let repo = repo_with_a_remote(&sandbox);
+    let fork = sandbox.path("fork.git");
+    let fork = fork.to_str().unwrap();
+    sandbox.git(&repo, &["init", "-q", "--bare", fork]);
+    sandbox.git(&repo, &["remote", "add", "fork", fork]);
+    sandbox.git(&repo, &["push", "-q", "fork", "main"]);
     commit_file(&sandbox, &repo, "notes.txt", &format!("mail {OWNER}\n"));
-    // work pushes to elsewhere, which has the leak already; origin/work does not.
-    sandbox.git(&repo, &["push", "-q", "origin", "work:elsewhere"]);
-    sandbox.git(&repo, &["branch", "-q", "-u", "origin/elsewhere"]);
-    sandbox.git(&repo, &["config", "push.default", "upstream"]);
-    commit_file(&sandbox, &repo, "clean.txt", "fine\n");
+    // origin has the leak already; the fork does not.
+    sandbox.git(&repo, &["push", "-q", "origin", "work"]);
 
+    for pushes_to in [
+        "branch.work.pushRemote",
+        "branch.work.remote",
+        "remote.pushDefault",
+    ] {
+        sandbox.git(&repo, &["config", pushes_to, "fork"]);
+
+        let out = pre_tool(&sandbox, &bash_in(&repo, "git push"));
+
+        assert!(
+            reason_of(&out).contains("notes.txt"),
+            "{pushes_to}: {out:?}"
+        );
+        sandbox.git(&repo, &["config", "--unset", pushes_to]);
+    }
     allowed(&pre_tool(&sandbox, &bash_in(&repo, "git push")));
-    // Named, the remote branch is work's own name.
-    let out = pre_tool(&sandbox, &bash_in(&repo, "git push origin"));
-    assert!(reason_of(&out).contains("notes.txt"), "{out:?}");
 }
 
 #[test]
@@ -887,9 +914,63 @@ fn pre_tool_checks_nothing_without_a_configured_address() {
 }
 
 #[test]
+fn the_list_takes_an_address_a_line_among_comments_and_blank_lines() {
+    let sandbox = Sandbox::new();
+    private_addresses(
+        &sandbox,
+        &format!("# mine\n\n  someone@example.invalid  # work\n\t{OWNER}\n"),
+    );
+    let repo = repo_staging_the_address(&sandbox);
+
+    let out = pre_tool(&sandbox, &bash_in(&repo, "git commit -m x"));
+
+    denied_for_the_address(&out);
+    private_addresses(&sandbox, &format!("# {OWNER}\n\n"));
+    allowed(&pre_tool(&sandbox, &bash_in(&repo, "git commit -m x")));
+}
+
+#[test]
+fn a_list_the_hook_cannot_read_refuses_the_commit_naming_the_file() {
+    let sandbox = Sandbox::new();
+    // A folder where the file belongs: not even root reads it as a list.
+    std::fs::create_dir_all(address_list(&sandbox)).unwrap();
+    let repo = repo_staging_the_address(&sandbox);
+
+    let reason = reason_of(&pre_tool(&sandbox, &bash_in(&repo, "git commit -m x")));
+
+    assert!(
+        reason.contains("private-addresses") && !reason.contains('\n'),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_config_that_still_names_the_old_key_is_refused_naming_the_list() {
+    let sandbox = Sandbox::new();
+    let repo = repo_staging_the_address(&sandbox);
+    for old in [
+        "[hook]\nprivate_addresses = []\n".to_owned(),
+        format!("[hook]\nprivate_addresses = [\"{OWNER}\"]\n"),
+    ] {
+        config(&sandbox, &old);
+
+        let reason = reason_of(&pre_tool(&sandbox, &bash_in(&repo, "git commit -m x")));
+
+        assert!(
+            reason.contains("config.toml") && reason.contains("private-addresses"),
+            "{reason}"
+        );
+        assert!(
+            !reason.contains(OWNER) && !reason.contains('\n'),
+            "{reason}"
+        );
+    }
+}
+
+#[test]
 fn pre_tool_refuses_a_commit_it_cannot_check_because_the_config_is_broken() {
     let sandbox = Sandbox::new();
-    config(&sandbox, "[hook]\nprivate_addresses = 3\n");
+    config(&sandbox, "[hook]\nreport = 3\n");
     let repo = sandbox.repo();
 
     let out = pre_tool(&sandbox, &bash_in(&repo, "git commit -m x"));
@@ -909,7 +990,7 @@ fn pre_tool_refuses_a_commit_it_cannot_check_because_the_config_is_broken() {
     assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{out:?}");
 }
 
-fn reason_of(out: &Run) -> String {
+pub(crate) fn reason_of(out: &Run) -> String {
     let said = answer(out);
     assert_eq!(
         said["hookSpecificOutput"]["permissionDecision"], "deny",
@@ -921,7 +1002,7 @@ fn reason_of(out: &Run) -> String {
         .to_owned()
 }
 
-fn allowed(out: &Run) {
+pub(crate) fn allowed(out: &Run) {
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (0, "", ""),
@@ -1054,7 +1135,7 @@ fn a_commit_whose_repository_cannot_be_worked_out_is_refused_with_one_line() {
     }
 
     // With no address to look for, there is nothing to check.
-    config(&sandbox, "");
+    private_addresses(&sandbox, "# none\n");
     allowed(&pre_tool(
         &sandbox,
         &bash_in(&repo, "cd \"$REPO\" && git commit -m x"),
@@ -1081,11 +1162,8 @@ fn a_commit_whose_diff_cannot_be_read_is_denied_with_what_to_do() {
 #[test]
 fn a_broken_config_never_echoes_what_was_in_it() {
     let sandbox = Sandbox::new();
-    // A string where a list belongs: toml's own message would quote it.
-    config(
-        &sandbox,
-        &format!("[hook]\nprivate_addresses = \"{OWNER}\"\n"),
-    );
+    // A string where a table belongs: toml's own message would quote it.
+    config(&sandbox, &format!("[hook]\nreport = \"{OWNER}\"\n"));
     let repo = sandbox.repo();
 
     let reason = reason_of(&pre_tool(&sandbox, &bash_in(&repo, "git commit -m x")));
@@ -1097,7 +1175,7 @@ fn a_broken_config_never_echoes_what_was_in_it() {
 #[test]
 fn review_does_not_read_the_hooks_settings() {
     let sandbox = Sandbox::new();
-    config(&sandbox, "[hook]\nprivate_addresses = 3\n");
+    config(&sandbox, "[hook]\nreport = 3\n");
     let repo = sandbox.repo();
 
     let out = sandbox.factory_in(&repo, &["review", "main", "t-1"]);
@@ -1199,7 +1277,7 @@ fn a_check_that_cannot_finish_says_why_when_no_address_is_in_the_why() {
     let sandbox = Sandbox::new();
     leak_config(&sandbox);
     let repo = sandbox.repo();
-    for n in 0..201 {
+    for n in 0..2001 {
         std::fs::write(repo.join(format!("new-{n}.txt")), "x\n").unwrap();
     }
 
@@ -1208,7 +1286,10 @@ fn a_check_that_cannot_finish_says_why_when_no_address_is_in_the_why() {
         &bash_in(&repo, "git add . && git commit -m x"),
     ));
 
-    assert!(reason.contains("201 untracked files"), "{reason}");
+    assert!(
+        reason.contains("2001 untracked files") && reason.contains("git add"),
+        "{reason}"
+    );
     assert!(!reason.contains('\n'), "{reason}");
 }
 

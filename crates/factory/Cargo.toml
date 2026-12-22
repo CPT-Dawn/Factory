@@ -14,7 +14,7 @@ factory-adapters.workspace = true
 clap.workspace = true
 listenfd.workspace = true
 rusqlite.workspace = true
-rustix = { workspace = true, features = ["event", "param"] }
+rustix = { workspace = true, features = ["event", "param", "stdio"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -22,9 +22,6 @@ signal-hook.workspace = true
 tokio.workspace = true
 toml.workspace = true
 jiff.workspace = true
-
-[build-dependencies]
-factory-adapters.workspace = true
 
 [features]
 # Test builds only: the hook's kill guard reads $FACTORY_PROC_DIR in place of /proc, room reads

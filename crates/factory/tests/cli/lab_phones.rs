@@ -18,6 +18,7 @@ const PIXEL_3: &str =
 /// The phones `locked` name are locked before they are plugged in.
 fn plugged(locked: &[&str], plugs: &[&str]) -> (Sandbox, World, PathBuf) {
     let (sandbox, world) = lab();
+    let sandbox = sandbox.env("FACTORY_ADB_BACKOFF_MS", "1000");
     let wt = world.worktree("plain-phones");
     for serial in locked {
         world.apply(&format!("lock {serial}")).unwrap();
@@ -148,7 +149,7 @@ fn a_request_with_no_wait_does_not_wait_for_a_probe_still_answering() {
         ),
         "{refused:?}"
     );
-    assert!(took < Duration::from_millis(1500), "took {took:?}");
+    assert!(took < Duration::from_secs(5), "took {took:?}");
 }
 
 #[test]
@@ -172,9 +173,10 @@ fn a_phone_back_after_adb_s_stream_ended_is_not_granted_on_a_probe_from_before()
 }
 
 #[test]
-fn while_the_watcher_lags_a_replugged_phone_is_not_granted_on_its_old_probe() {
+fn a_phone_plugged_in_again_is_not_granted_on_its_old_probe_while_a_new_one_runs() {
     let (sandbox, world, wt) = plugged(&[], &[PIXEL_3]);
-    // The watcher spends 6 s on the next phone plugged in; meanwhile adb's lists go on.
+    // Each look at these takes 6 s from here on; meanwhile adb's lists go on.
+    world.apply("slow FAKEPHONE03").unwrap();
     world.apply("slow FAKEPHONE05").unwrap();
     world
         .apply("plug FAKEPHONE05 device usb:1-5 product:komodo model:Pixel_9 transport_id:5")

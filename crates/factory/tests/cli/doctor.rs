@@ -2,6 +2,7 @@
 //! one check looks at. The shapes a check must tell apart are the core's tests.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -11,8 +12,9 @@ use jiff::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::claude;
+use crate::hook::{address_list, private_addresses};
 use crate::support::world::poll_until;
-use crate::support::{Run, Sandbox, seed, stop_daemon};
+use crate::support::{Run, Sandbox, seed, stop_daemon, zone_at_ten};
 
 const DAY: u64 = 86_400;
 
@@ -284,7 +286,7 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
     let out = home.doctor();
     let report = home.path("state/factory/doctor.md");
     let line = format!(
-        "doctor: 14 ok, 0 warnings, 0 failures → {}\n",
+        "doctor: 16 ok, 0 warnings, 0 failures, private-address guard off → {}\n",
         report.display()
     );
     let text = fs::read_to_string(&report).unwrap();
@@ -293,16 +295,83 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
         (0, line.as_str()),
         "{out:?}\n{text}"
     );
-    assert_eq!(text.matches(": ok\n").count(), 14, "{text}");
+    assert_eq!(text.matches(": ok\n").count(), 16, "{text}");
 
     let status = home.sandbox.factory(&["status"]);
     assert_eq!(
         status.stdout_lines().last(),
-        Some(&"doctor: 14 ok, 0 warnings, 0 failures, 0m ago"),
+        Some(&"doctor: 16 ok, 0 warnings, 0 failures, 0m ago"),
         "{status:?}"
     );
     // A run by hand is no daily run.
     assert_eq!(home.sandbox.events("doctor"), Vec::<Value>::new());
+}
+
+/// Writes the owner's list of private addresses, with the given mode.
+fn private_list(home: &Home, text: &str, mode: u32) {
+    private_addresses(&home.sandbox, text);
+    fs::set_permissions(
+        address_list(&home.sandbox),
+        fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
+}
+
+#[test]
+fn the_doctor_counts_the_addresses_the_guard_holds_and_never_names_one() {
+    let home = Home::new();
+    private_list(
+        &home,
+        "# mine\nsomeone@example.invalid\nother@example.invalid\n",
+        0o600,
+    );
+    let out = home.doctor();
+    let report = fs::read_to_string(home.path("state/factory/doctor.md")).unwrap();
+    assert!(
+        out.stdout.contains("16 ok") && out.stdout.contains("guard holds 2 addresses"),
+        "{out:?}"
+    );
+    assert!(report.contains("guard holds 2 addresses"), "{report}");
+    let json = home.sandbox.factory(&["doctor", "--json"]).stdout;
+    assert!(json.contains("guard holds 2 addresses"), "{json}");
+    for said in [&out.stdout, &report, &json] {
+        assert!(!said.contains("example.invalid"), "{said}");
+    }
+
+    private_list(&home, "someone@example.invalid\n", 0o600);
+    assert!(home.doctor().stdout.contains("guard holds 1 address →"));
+}
+
+#[test]
+fn a_list_of_private_addresses_others_can_read_or_nobody_can_warns() {
+    let home = Home::new();
+    for mode in [0o640, 0o604, 0o644] {
+        private_list(&home, "someone@example.invalid\n", mode);
+        home.only("private-addresses", "warning", "group or others");
+    }
+    private_list(
+        &home,
+        "someone@example.invalid\nSome One <other@example.invalid>\n",
+        0o600,
+    );
+    home.only("private-addresses", "warning", "line 2");
+    // A folder where the file belongs: not even root reads it as a list.
+    let list = address_list(&home.sandbox);
+    fs::remove_file(&list).unwrap();
+    fs::create_dir(&list).unwrap();
+    home.only("private-addresses", "warning", "can't tell");
+    let said = home.sandbox.factory(&["doctor", "--json"]).stdout;
+    assert!(!said.contains("example.invalid"), "{said}");
+}
+
+#[test]
+fn a_config_that_still_lists_the_addresses_fails_the_doctor() {
+    let home = Home::new();
+    let config = home.path("config/factory/config.toml");
+    let text = fs::read_to_string(&config).unwrap_or_default();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, format!("{text}\n[hook]\nprivate_addresses = []\n")).unwrap();
+    home.only("private-addresses", "failure", "private_addresses");
 }
 
 #[test]
@@ -354,7 +423,7 @@ fn a_dead_skill_link_and_a_missing_preload_fail() {
 #[test]
 fn a_quoted_command_the_binary_lacks_fails() {
     let home = Home::new();
-    // Every command of both names, as their help lists them, is one.
+    // Every command of devlab, as its help lists them, is one.
     let lab = home.sandbox.factory(&["lab", "help", "--json"]);
     let help = serde_json::from_str::<Value>(&lab.stdout).unwrap()["help"]
         .as_str()
@@ -364,12 +433,14 @@ fn a_quoted_command_the_binary_lacks_fails() {
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("devlab "))
         .filter_map(|line| line.split_whitespace().next())
-        .map(|command| format!("`devlab {command}` and `factory lab {command}`\n"))
+        .map(|command| format!("`devlab {command}`\n"))
         .collect();
     assert!(commands.contains("devlab acquire"), "{commands}");
     home.put(
         "home/.claude/CLAUDE.md",
-        &format!("{commands}`factory quota claude`, `factory doctor --json`"),
+        &format!(
+            "{commands}`factory lab reserve`, `factory quota claude`, `factory doctor --json`"
+        ),
     );
     assert_eq!(home.found(), []);
     // In a skill, reached through its link.
@@ -688,6 +759,32 @@ fn a_full_disk_a_big_state_folder_and_a_spent_week_fail() {
 }
 
 #[test]
+fn an_avd_past_the_emulator_cap_warns_and_an_old_one_of_a_level_does_too() {
+    let home = Home::new();
+    let avd = |name: &str| format!("home/.android/avd/{name}.avd");
+    for name in ["devlab-0", "devlab-0-api34", "Pixel_6"] {
+        home.put(&format!("{}/config.ini", avd(name)), "");
+        age(&home.path(&avd(name)), 29);
+    }
+    assert_eq!(home.found(), []);
+    home.put(&format!("{}/config.ini", avd("devlab-2")), "");
+    home.only(
+        "emulators",
+        "warning",
+        "no slot boots AVD devlab-2 (0.0 GB): maxEmulators is 2",
+    );
+    home.put("config/devlab/config.json", r#"{"maxEmulators": 3}"#);
+    age(&home.path(&avd("devlab-0-api34")), 31);
+    home.only("emulators", "warning", "was last used 31 days ago");
+    let report = fs::read_to_string(home.path("state/factory/doctor.md")).unwrap();
+    assert!(
+        report.contains("avdmanager delete avd -n devlab-0-api34"),
+        "{report}"
+    );
+    assert!(home.path(&avd("devlab-0-api34")).exists());
+}
+
+#[test]
 fn a_main_red_for_over_12_hours_fails() {
     let home = Home::new();
     home.runs(&[("failure", 2), ("success", 30)]);
@@ -833,20 +930,14 @@ fn daily(home: &Home, n: usize) -> Vec<Value> {
 
 #[test]
 fn the_daemon_runs_it_once_a_day_after_9_and_notifies_of_a_check_that_newly_fails() {
-    // The zone puts the machine at 10:00 now, so the first run is due as the daemon starts.
-    let hour = i64::from(TimeZone::UTC.to_datetime(Timestamp::now()).hour());
-    let west = (hour - 10).rem_euclid(24);
-    let zone = if west <= 12 {
-        format!("<TST>{west}")
-    } else {
-        format!("<TST>-{}", 24 - west)
-    };
     let sandbox = Sandbox::new();
     let skew = sandbox.path("clock-skew");
     let sandbox = sandbox
         .env("FACTORY_CLOCK_SKEW_FILE", &skew)
-        .env("TZ", zone)
-        .env("FACTORY_DOCTOR_RUNS", "on");
+        // At 10:00, so the first run is due as the daemon starts.
+        .env("TZ", zone_at_ten())
+        .env("FACTORY_DOCTOR_RUNS", "on")
+        .env("FACTORY_LOOK_MS", "200");
     sandbox.fake("notify-send", "exit 0");
     let home = Home::of(sandbox);
     // The home was still being laid out as the daemon started: what this run found is not told.

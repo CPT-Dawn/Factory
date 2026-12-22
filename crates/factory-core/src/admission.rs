@@ -35,14 +35,28 @@ pub fn admits(room_mb: i64, need_mb: i64, floor_mb: i64) -> bool {
 
 /// The peaks, in MB, the measured claims left, oldest first, by kind and repo: what a learned
 /// need is read from. A stack's are kept by the project its `devlab.json` names, a CI job's by
-/// its GitHub `owner/name` and class.
+/// its GitHub `owner/name` and the name GitHub shows it under.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Peaks {
     pub stacks: BTreeMap<String, Vec<u64>>,
-    pub ci: BTreeMap<(String, JobClass), Vec<u64>>,
+    ci: BTreeMap<(String, String), Vec<u64>>,
 }
 
 impl Peaks {
+    /// The key `repo`'s CI job `name` was measured under: GitHub takes a repo's name in any case,
+    /// and the runner that logs it and the checkout's remote may each write it their own way.
+    fn ci_key(&self, repo: &str, name: &str) -> Option<&(String, String)> {
+        self.ci
+            .keys()
+            .find(|(of, job)| job == name && of.eq_ignore_ascii_case(repo))
+    }
+
+    /// Adds the `held_mb` that `repo`'s CI job `name` was measured at.
+    pub fn add_ci(&mut self, repo: String, name: String, held_mb: u64) {
+        let key = self.ci_key(&repo, &name).cloned().unwrap_or((repo, name));
+        self.ci.entry(key).or_default().push(held_mb);
+    }
+
     /// The learned need of a stack of `project`, in MB: `stack_ram_mb` (the machine config's
     /// `stackRamMB`) until one is measured.
     pub fn stack_need_mb(&self, project: &str, stack_ram_mb: i64) -> i64 {
@@ -52,12 +66,12 @@ impl Peaks {
         )
     }
 
-    /// The learned need of a CI job of `repo` and `class`, in MB: the class's booking until one
-    /// is measured.
-    pub fn ci_need_mb(&self, repo: &str, class: JobClass) -> i64 {
+    /// The learned need of `repo`'s CI job `name`, in MB: the booking of its `class` until one of
+    /// that name is measured.
+    pub fn ci_need_mb(&self, repo: &str, name: &str, class: JobClass) -> i64 {
         learned_need_mb(
-            self.ci
-                .get(&(repo.to_owned(), class))
+            self.ci_key(repo, name)
+                .and_then(|key| self.ci.get(key))
                 .map_or(&[][..], Vec::as_slice),
             class.booking_mb(),
         )
@@ -66,21 +80,22 @@ impl Peaks {
     /// Every learned need these peaks give, with the defaults the rest take and the host floor
     /// `floor_mb`: what `factory status --json` shows.
     pub fn learned(&self, floor_mb: i64, stack_ram_mb: i64) -> LearnedNeeds {
-        let need =
-            |kind: &str, of: &str, class: Option<JobClass>, peaks: &[u64], default: i64| Need {
-                kind: kind.to_owned(),
-                of: of.to_owned(),
-                class: class.map(|c| c.word().to_owned()),
-                need_mb: learned_need_mb(peaks, default),
-                measured: peaks.len().min(NEED_WINDOW),
-            };
+        // Only a measured kind is listed, so no default is needed.
+        let need = |kind: &str, of: &str, job: Option<&String>, peaks: &[u64]| Need {
+            kind: kind.to_owned(),
+            of: of.to_owned(),
+            job: job.cloned(),
+            need_mb: learned_need_mb(peaks, 0),
+            measured: peaks.len().min(NEED_WINDOW),
+        };
         let stacks = self
             .stacks
             .iter()
-            .map(|(project, peaks)| need("stack", project, None, peaks, stack_ram_mb));
-        let ci = self.ci.iter().map(|((repo, class), peaks)| {
-            need("ci", repo, Some(*class), peaks, class.booking_mb())
-        });
+            .map(|(project, peaks)| need("stack", project, None, peaks));
+        let ci = self
+            .ci
+            .iter()
+            .map(|((repo, name), peaks)| need("ci", repo, Some(name), peaks));
         LearnedNeeds {
             floor_mb,
             defaults: NeedDefaults {
@@ -91,7 +106,6 @@ impl Peaks {
                     .collect(),
             },
             needs: stacks.chain(ci).collect(),
-            measuring: None,
         }
     }
 }
@@ -102,11 +116,8 @@ pub struct LearnedNeeds {
     pub floor_mb: i64,
     /// What a claim of each kind needs while none like it was measured.
     pub defaults: NeedDefaults,
-    /// One per kind and repo (and class, for CI) with a measured claim.
+    /// One per kind and repo (and job name, for CI) with a measured claim.
     pub needs: Vec<Need>,
-    /// The CI job being measured now: one running alone on the owner's runners since it began.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub measuring: Option<crate::ci_meter::Running>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -123,9 +134,9 @@ pub struct Need {
     pub kind: String,
     /// The repo, or for a stack its project.
     pub of: String,
-    /// A CI job's class.
+    /// A CI job's name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub class: Option<String>,
+    pub job: Option<String>,
     pub need_mb: i64,
     /// How many measured claims it was learned from, at most [`NEED_WINDOW`].
     pub measured: usize,

@@ -1,0 +1,567 @@
+//! The private-address guard once it is on: what a commit or a push adds is checked, and what
+//! it does not add is let through. Every address here is made up.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use crate::hook::{
+    OWNER, allowed, bash_in, commit_file, leak_config, pre_tool, reason_of, repo_with_a_remote,
+};
+use crate::support::Sandbox;
+
+/// A sandbox with the guard on, and its repo.
+fn guarded() -> (Sandbox, PathBuf) {
+    let sandbox = Sandbox::new();
+    leak_config(&sandbox);
+    let repo = sandbox.repo();
+    (sandbox, repo)
+}
+
+/// A guarded sandbox whose repo has a remote, `origin`, with its branches.
+fn guarded_with_a_remote() -> (Sandbox, PathBuf) {
+    let sandbox = Sandbox::new();
+    leak_config(&sandbox);
+    let repo = repo_with_a_remote(&sandbox);
+    (sandbox, repo)
+}
+
+fn put(repo: &Path, file: &str, content: impl AsRef<[u8]>) {
+    fs::write(repo.join(file), content).unwrap();
+}
+
+fn stage(sandbox: &Sandbox, repo: &Path, file: &str, content: impl AsRef<[u8]>) {
+    put(repo, file, content);
+    sandbox.git(repo, &["add", file]);
+}
+
+/// What the hook says of `command` run in `repo`: a refusal, which never names the address.
+#[track_caller]
+fn refused(sandbox: &Sandbox, repo: &Path, command: &str) -> String {
+    let reason = reason_of(&pre_tool(sandbox, &bash_in(repo, command)));
+    assert!(!reason.to_lowercase().contains(OWNER), "{reason}");
+    assert!(!reason.contains('\n'), "{reason}");
+    reason
+}
+
+#[track_caller]
+fn passes(sandbox: &Sandbox, repo: &Path, command: &str) {
+    allowed(&pre_tool(sandbox, &bash_in(repo, command)));
+}
+
+const COMMIT: &str = "git commit -m 'feat: x'";
+
+#[test]
+fn a_longer_address_that_holds_a_listed_one_passes() {
+    let (sandbox, repo) = guarded();
+    for other in [
+        format!("awesome{OWNER}"),
+        format!("first.{OWNER}"),
+        format!("mail-{OWNER}"),
+        format!("{OWNER}.au"),
+        format!("{OWNER}ated"),
+        format!("{OWNER}-old.test"),
+    ] {
+        stage(&sandbox, &repo, "notes.txt", format!("{other}\n"));
+
+        passes(&sandbox, &repo, COMMIT);
+    }
+}
+
+#[test]
+fn a_listed_address_is_found_whatever_surrounds_it_and_whatever_its_case() {
+    let (sandbox, repo) = guarded();
+    for text in [
+        OWNER.to_owned(),
+        OWNER.to_uppercase(),
+        format!("<{OWNER}>."),
+        format!("mailto:{OWNER}?subject=hi"),
+        format!("email={OWNER}"),
+        format!(r#"{{"body":"hi\n{OWNER}"}}"#),
+        format!("-- {OWNER}"),
+        format!("+{OWNER}"),
+    ] {
+        stage(&sandbox, &repo, "notes.txt", format!("{text}\n"));
+
+        let reason = refused(&sandbox, &repo, COMMIT);
+
+        assert!(reason.contains("notes.txt:1"), "{text}: {reason}");
+    }
+}
+
+#[test]
+fn a_refusal_names_the_repo_the_file_and_the_line() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "a.txt", format!("a\nb\n{OWNER}\n"));
+
+    let reason = refused(&sandbox, &repo, COMMIT);
+
+    assert!(reason.starts_with("repo: "), "{reason}");
+    assert!(reason.contains("a.txt:3"), "{reason}");
+}
+
+#[test]
+fn an_address_in_a_binary_file_is_found() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let blob = [b"\0\x01\x02".as_slice(), OWNER.as_bytes(), b"\0\xff"].concat();
+    stage(&sandbox, &repo, "data.bin", &blob);
+
+    assert!(refused(&sandbox, &repo, COMMIT).contains("data.bin"));
+
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: data"]);
+    assert!(refused(&sandbox, &repo, "git push origin work").contains("data.bin"));
+}
+
+#[test]
+fn a_diff_the_config_reshapes_hides_nothing() {
+    let (sandbox, repo) = guarded();
+    for (key, value) in [
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.relative", "true"),
+        ("color.ui", "always"),
+        // A converter that shows nothing of the file.
+        ("diff.hide.textconv", "true"),
+    ] {
+        sandbox.git(&repo, &["config", key, value]);
+    }
+    put(&repo, ".gitattributes", "*.txt diff=hide\n");
+    fs::create_dir(repo.join("sub")).unwrap();
+    stage(&sandbox, &repo, "a.txt", format!("{OWNER}\n"));
+
+    let from_below = refused(&sandbox, &repo.join("sub"), COMMIT);
+
+    assert!(from_below.contains("a.txt:1"), "{from_below}");
+}
+
+#[test]
+fn moving_or_editing_what_already_holds_the_address_passes() {
+    let (sandbox, repo) = guarded();
+    let named = format!("{OWNER}.vcf");
+    commit_file(&sandbox, &repo, "old.txt", &format!("one\ntwo\n{OWNER}\n"));
+    commit_file(&sandbox, &repo, &named, "card\n");
+    sandbox.git(&repo, &["config", "diff.renames", "false"]);
+
+    sandbox.git(&repo, &["mv", "old.txt", "new.txt"]);
+    stage(&sandbox, &repo, &named, "card\nmore\n");
+
+    passes(&sandbox, &repo, COMMIT);
+}
+
+#[test]
+fn a_fix_the_command_stages_itself_is_judged_by_what_it_stages() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "a.txt", format!("{OWNER}\n"));
+    put(&repo, "a.txt", "fixed\n");
+
+    passes(&sandbox, &repo, "git add a.txt && git commit -m x");
+    passes(&sandbox, &repo, "git add -A && git commit -m x");
+    // Without the add, the commit takes what is staged.
+    refused(&sandbox, &repo, COMMIT);
+}
+
+#[test]
+fn a_commit_of_named_paths_takes_nothing_else_that_is_staged() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "staged.txt", format!("{OWNER}\n"));
+    put(&repo, "a.txt", "changed\n");
+
+    passes(&sandbox, &repo, "git commit -m x a.txt");
+    passes(&sandbox, &repo, "git commit -m x -- a.txt");
+    refused(&sandbox, &repo, "git commit -m x -i a.txt");
+    refused(&sandbox, &repo, "git commit -m x --include a.txt");
+}
+
+#[test]
+fn a_forced_add_of_an_ignored_file_is_checked() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, ".gitignore", "secret.env\n");
+    put(&repo, "secret.env", format!("MAIL={OWNER}\n"));
+
+    passes(&sandbox, &repo, "git add . && git commit -m x");
+    for command in [
+        "git add -f secret.env && git commit -m x",
+        "git add --force . && git commit -m x",
+    ] {
+        assert!(refused(&sandbox, &repo, command).contains("secret.env"));
+    }
+}
+
+/// Leaves the repo in the middle of merging `side` into `work`, both with a new commit and
+/// `side`'s holding the address.
+fn merging(sandbox: &Sandbox, repo: &Path) {
+    sandbox.git(repo, &["checkout", "-q", "-b", "side"]);
+    commit_file(sandbox, repo, "theirs.txt", &format!("{OWNER}\n"));
+    sandbox.git(repo, &["checkout", "-q", "work"]);
+    commit_file(sandbox, repo, "ours.txt", "ours\n");
+    sandbox.git(repo, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+}
+
+#[test]
+fn a_merge_commit_is_judged_by_what_neither_side_has() {
+    let (sandbox, repo) = guarded();
+    merging(&sandbox, &repo);
+
+    passes(&sandbox, &repo, "git commit -m 'merge: side'");
+
+    stage(&sandbox, &repo, "ours.txt", format!("ours\n{OWNER}\n"));
+    assert!(refused(&sandbox, &repo, "git commit -m x").contains("ours.txt:2"));
+}
+
+#[test]
+fn a_merge_beside_a_large_binary_file_is_judged_the_same() {
+    let (sandbox, repo) = guarded();
+    sandbox.git(&repo, &["checkout", "-q", "-b", "side"]);
+    let picture = b"\x89PNG\xff\0\n".repeat(300_000);
+    stage(&sandbox, &repo, "hero.png", &picture);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: hero"]);
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    commit_file(&sandbox, &repo, "ours.txt", "ours\n");
+    sandbox.git(&repo, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+
+    passes(&sandbox, &repo, "git commit -m 'merge: side'");
+
+    // Only the diff against this side holds the picture, whose bytes are no UTF-8.
+    stage(&sandbox, &repo, "café.txt", format!("Owner — {OWNER}\n"));
+    assert!(refused(&sandbox, &repo, "git commit -m x").contains("café.txt:1"));
+}
+
+#[test]
+fn a_message_file_that_is_not_all_utf_8_is_read() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "a.txt", "clean\n");
+    let message = [b"feat: caf\xe9\n\nfrom ".as_slice(), OWNER.as_bytes()].concat();
+    put(&repo, "message.txt", message);
+
+    let reason = refused(&sandbox, &repo, "git commit -F message.txt");
+
+    assert!(reason.contains("message"), "{reason}");
+}
+
+#[test]
+fn an_add_that_reads_its_paths_from_a_file_is_checked() {
+    let (sandbox, repo) = guarded();
+    put(&repo, "notes.txt", format!("{OWNER}\n"));
+    put(&repo, "paths.txt", "notes.txt\n");
+    for command in [
+        "git add --pathspec-from-file paths.txt && git commit -m x",
+        "git add --pathspec-from-file=paths.txt && git commit -m x",
+    ] {
+        let reason = refused(&sandbox, &repo, command);
+
+        assert!(reason.contains("notes.txt:1"), "{command}: {reason}");
+    }
+}
+
+#[test]
+fn an_address_in_the_commit_message_or_a_named_author_is_refused() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "a.txt", "clean\n");
+    put(&repo, "message.txt", format!("feat: x\n\nfrom {OWNER}\n"));
+    for command in [
+        format!("git commit -m 'feat: mail {OWNER}'"),
+        format!("git commit -am'mail {OWNER}'"),
+        format!("git commit --message='mail {OWNER}'"),
+        format!("git commit -m x --trailer 'Co-authored-by: Me <{OWNER}>'"),
+        format!("git commit -m x --author='Me <{OWNER}>'"),
+        format!("git commit -m \"$(cat <<'EOF'\nfeat: x\n\nfrom {OWNER}\nEOF\n)\""),
+        format!("git commit -F - <<'EOF'\nfrom {OWNER}\nEOF"),
+        "git commit -F message.txt".to_owned(),
+        "git commit --file=message.txt".to_owned(),
+    ] {
+        refused(&sandbox, &repo, &command);
+    }
+    // The address elsewhere in the line is not in the commit.
+    passes(
+        &sandbox,
+        &repo,
+        &format!("rg -n {OWNER} . ; git commit -m x"),
+    );
+}
+
+#[test]
+fn a_private_committer_or_author_identity_is_refused() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "a.txt", "clean\n");
+    sandbox.git(&repo, &["config", "user.name", "Test"]);
+    sandbox.git(&repo, &["config", "user.email", OWNER]);
+
+    let reason = refused(&sandbox, &repo, COMMIT);
+    assert!(reason.contains("author"), "{reason}");
+    refused(
+        &sandbox,
+        &repo,
+        "git commit -m x --author='A <a@example.invalid>'",
+    );
+    passes(
+        &sandbox,
+        &repo,
+        "git -c user.email=public@example.invalid commit -m x",
+    );
+
+    sandbox.git(&repo, &["config", "user.email", "public@example.invalid"]);
+    passes(&sandbox, &repo, COMMIT);
+    for command in [
+        format!("GIT_AUTHOR_EMAIL={OWNER} git commit -m x"),
+        format!("GIT_COMMITTER_EMAIL={OWNER} git commit -m x"),
+        format!("git -c user.email={OWNER} commit -m x"),
+    ] {
+        refused(&sandbox, &repo, &command);
+    }
+}
+
+#[test]
+fn an_identity_the_command_exports_is_the_one_checked() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "a.txt", "clean\n");
+    sandbox.git(&repo, &["config", "user.name", "Test"]);
+    sandbox.git(&repo, &["config", "user.email", "public@example.invalid"]);
+    let config =
+        format!("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.email GIT_CONFIG_VALUE_0={OWNER}");
+    for command in [
+        format!("export GIT_AUTHOR_EMAIL={OWNER} && git commit -m x"),
+        format!("export GIT_COMMITTER_EMAIL='{OWNER}'; git commit -m x"),
+        format!("GIT_AUTHOR_EMAIL={OWNER}; export GIT_AUTHOR_EMAIL; git commit -m x"),
+        format!("declare -x GIT_AUTHOR_EMAIL={OWNER}\ngit commit -m x"),
+        format!("export GIT_AUTHOR_EMAIL={OWNER}; bash -c 'git commit -m x'"),
+        format!("{config} git commit -m x"),
+        format!("export {config}; git commit -m x"),
+        format!("GIT_CONFIG_PARAMETERS=\"'user.email={OWNER}'\" git commit -m x"),
+    ] {
+        let reason = refused(&sandbox, &repo, &command);
+
+        assert!(reason.contains("this commit's "), "{command}: {reason}");
+    }
+    for command in [
+        // What a child shell exports, and what this one drops or keeps to itself, git never sees.
+        format!("(export GIT_AUTHOR_EMAIL={OWNER}); git commit -m x"),
+        format!("export GIT_AUTHOR_EMAIL={OWNER}; unset GIT_AUTHOR_EMAIL; git commit -m x"),
+        format!("GIT_AUTHOR_EMAIL={OWNER}; git commit -m x"),
+        format!(
+            "export GIT_AUTHOR_EMAIL={OWNER}; GIT_AUTHOR_EMAIL=a@example.invalid git commit -m x"
+        ),
+    ] {
+        passes(&sandbox, &repo, &command);
+    }
+}
+
+#[test]
+fn a_repository_the_command_exports_is_the_one_checked() {
+    let (sandbox, repo) = guarded();
+    let other = sandbox.path("other");
+    fs::create_dir(&other).unwrap();
+    sandbox.git(&other, &["init", "-q", "-b", "main"]);
+    stage(&sandbox, &other, "notes.txt", format!("{OWNER}\n"));
+    let git_dir = other.join(".git");
+
+    let reason = refused(
+        &sandbox,
+        &repo,
+        &format!("export GIT_DIR={}; git commit -m x", git_dir.display()),
+    );
+
+    assert!(reason.contains("notes.txt:1"), "{reason}");
+}
+
+#[test]
+fn what_the_remote_already_has_on_another_branch_is_not_sent_again() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    // main has the address on origin; work merges it and pushes.
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&sandbox, &repo, "main.txt", &format!("{OWNER}\n"));
+    sandbox.git(&repo, &["push", "-q", "origin", "main"]);
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    commit_file(&sandbox, &repo, "mine.txt", "mine\n");
+    sandbox.git(
+        &repo,
+        &["merge", "-q", "--no-ff", "-m", "merge: main", "main"],
+    );
+
+    passes(&sandbox, &repo, "git push origin work");
+    passes(&sandbox, &repo, "git push");
+}
+
+#[test]
+fn a_push_to_another_remote_checks_what_that_remote_lacks() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let public = sandbox.path("public.git");
+    let public = public.to_str().unwrap();
+    sandbox.git(&repo, &["init", "-q", "--bare", public]);
+    sandbox.git(&repo, &["remote", "add", "public", public]);
+    sandbox.git(&repo, &["push", "-q", "public", "main"]);
+    let leak = commit_file(&sandbox, &repo, "notes.txt", &format!("{OWNER}\n"));
+    sandbox.git(&repo, &["push", "-q", "origin", "work"]);
+
+    passes(&sandbox, &repo, "git push origin work");
+    assert!(refused(&sandbox, &repo, "git push public work").contains(&leak));
+}
+
+#[test]
+fn a_pushed_commit_is_checked_for_its_author_committer_and_message() {
+    for (part, args) in [
+        (
+            "author",
+            vec!["--author", "Me <owner@example.invalid>", "-m", "feat: x"],
+        ),
+        (
+            "message",
+            vec!["-m", "feat: x", "-m", "from owner@example.invalid"],
+        ),
+    ] {
+        let (sandbox, repo) = guarded_with_a_remote();
+        stage(&sandbox, &repo, "x.txt", "x\n");
+        sandbox.git(&repo, &[&["commit", "-q"][..], &args].concat());
+        let sha = sandbox.git(&repo, &["rev-parse", "--short", "HEAD"]);
+
+        let reason = refused(&sandbox, &repo, "git push origin work");
+
+        assert!(
+            reason.contains(sha.trim()) && reason.contains(part),
+            "{part}: {reason}"
+        );
+    }
+    let (sandbox, repo) = guarded_with_a_remote();
+    stage(&sandbox, &repo, "x.txt", "x\n");
+    // The sandbox's own identity, then the listed address as the committer's.
+    let email = format!("user.email={OWNER}");
+    sandbox.git(
+        &repo,
+        &[
+            "-c",
+            &email,
+            "commit",
+            "-q",
+            "--author",
+            "A <a@example.invalid>",
+            "-m",
+            "x",
+        ],
+    );
+    let reason = refused(&sandbox, &repo, "git push origin work");
+    assert!(reason.contains("committer"), "{reason}");
+}
+
+#[test]
+fn an_annotated_tag_is_checked_for_its_message_and_tagger() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let message = format!("release, ask {OWNER}");
+    sandbox.git(&repo, &["tag", "-a", "-m", &message, "v1"]);
+    let email = format!("user.email={OWNER}");
+    sandbox.git(&repo, &["-c", &email, "tag", "-a", "-m", "release", "v2"]);
+    sandbox.git(&repo, &["tag", "-a", "-m", "release", "v3"]);
+
+    assert!(refused(&sandbox, &repo, "git push origin v1").contains("v1"));
+    assert!(refused(&sandbox, &repo, "git push origin refs/tags/v2").contains("v2"));
+    refused(&sandbox, &repo, "git push --tags origin");
+    passes(&sandbox, &repo, "git push origin v3");
+    passes(&sandbox, &repo, "git push origin work");
+
+    // `--follow-tags` sends the annotated tags its commits reach.
+    sandbox.git(&repo, &["tag", "-d", "v1", "v2"]);
+    commit_file(&sandbox, &repo, "x.txt", "x\n");
+    sandbox.git(&repo, &["tag", "-a", "-m", &message, "v4"]);
+    let reason = refused(&sandbox, &repo, "git push --follow-tags origin work");
+    assert!(reason.contains("v4"), "{reason}");
+}
+
+#[test]
+fn an_annotated_tag_of_a_commit_the_remote_has_is_checked_when_it_goes() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let message = format!("release, ask {OWNER}");
+    sandbox.git(&repo, &["push", "-q", "origin", "work"]);
+    sandbox.git(&repo, &["tag", "-a", "-m", &message, "v1"]);
+    let checked = |command: &str| {
+        let reason = refused(&sandbox, &repo, command);
+        assert!(reason.contains("tag v1 "), "{command}: {reason}");
+    };
+
+    checked("git push --follow-tags");
+    commit_file(&sandbox, &repo, "x.txt", "x\n");
+    checked("git push --follow-tags origin work");
+    // A tag the line names through a variable, by a pattern, or by a part of its name.
+    checked("TAG=v1; git push origin $TAG");
+    checked("git push origin 'refs/*:refs/*'");
+    checked("git push origin tags/v1");
+
+    passes(&sandbox, &repo, "git push origin work");
+    sandbox.git(&repo, &["config", "push.followTags", "true"]);
+    checked("git push origin work");
+    passes(&sandbox, &repo, "git push --no-follow-tags origin work");
+    // A tag that the pushed branch does not reach stays here.
+    passes(&sandbox, &repo, "git push origin main");
+}
+
+#[test]
+fn a_branch_the_command_makes_before_pushing_it_is_checked_as_head() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let leak = commit_file(&sandbox, &repo, "notes.txt", &format!("{OWNER}\n"));
+
+    let reason = refused(
+        &sandbox,
+        &repo,
+        "git checkout -b topic && git push -u origin topic",
+    );
+
+    assert!(reason.contains(&leak), "{reason}");
+}
+
+#[test]
+fn a_first_commit_is_checked_whatever_log_show_root_says() {
+    let sandbox = Sandbox::new();
+    leak_config(&sandbox);
+    let repo = sandbox.path("fresh");
+    fs::create_dir(&repo).unwrap();
+    sandbox.git(&repo, &["init", "-q", "-b", "main"]);
+    sandbox.git(&repo, &["config", "log.showRoot", "false"]);
+    let leak = commit_file(&sandbox, &repo, "notes.txt", &format!("{OWNER}\n"));
+
+    let reason = refused(
+        &sandbox,
+        &repo,
+        "git push https://example.invalid/r.git main",
+    );
+
+    assert!(
+        reason.contains(&leak) && reason.contains("notes.txt:1"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_repo_named_from_the_home_directory_is_found() {
+    let (sandbox, repo) = guarded();
+    let home = sandbox.path("home");
+    std::os::unix::fs::symlink(&repo, home.join("linked")).unwrap();
+    stage(&sandbox, &repo, "a.txt", format!("{OWNER}\n"));
+    for command in [
+        "cd $HOME/linked && git commit -m x",
+        "cd \"${HOME}/linked\" && git commit -m x",
+        "git -C \"$HOME/linked\" commit -m x",
+        "cd /tmp && cd ~/linked && git commit -m x",
+        "cd / && git -C ~/linked commit -m x",
+    ] {
+        assert!(
+            refused(&sandbox, &repo, command).contains("a.txt:1"),
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn a_worktree_named_with_dash_c_is_checked_for_commit_and_push() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let tree = sandbox.path("tree");
+    let at = tree.to_str().unwrap();
+    sandbox.git(&repo, &["worktree", "add", "-q", "-b", "topic", at]);
+    stage(&sandbox, &tree, "notes.txt", format!("{OWNER}\n"));
+
+    let reason = refused(&sandbox, &repo, &format!("git -C {at} commit -m x"));
+    assert!(reason.starts_with("repo: "), "{reason}");
+
+    sandbox.git(&tree, &["commit", "-q", "-m", "x"]);
+    refused(
+        &sandbox,
+        &repo,
+        &format!("git -C {at} push -u origin topic"),
+    );
+    passes(&sandbox, &repo, "git push origin work");
+}

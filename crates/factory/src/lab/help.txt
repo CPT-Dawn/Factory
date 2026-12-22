@@ -1,11 +1,18 @@
 devlab: lease this PC's phones, emulators and local stack slots, one holder at a time.
 
-Agents: lease before touching adb, an emulator or a local stack; never pick a serial or port yourself.
+Agents: lease before touching adb, an emulator or a local stack; never pick a port yourself, and
+take a phone by its serial with --serial, not by leasing until the right one comes.
   devlab run [opts] -- <cmd...>   lease (or reuse this worktree's lease), then run cmd with its env:
                                   ANDROID_SERIAL, DEVLAB_SERIALS, slot ports, SUPABASE_URL, ...
                                   A lease the run made ends when cmd does, whatever its exit or
                                   signal (a reserved slot goes back to its reservation); a lease
                                   it found (from acquire or run --keep) stays.
+  devlab each [opts] [--jobs N] [--json] -- <cmd...> ::: <item>...
+                                  run cmd once per item, each on a device and slot of its own
+                                  (run --own), one for each ready phone at once: use it to spread
+                                  tests over the phones. {} in cmd is the item; without one the item
+                                  comes last. A line per item as it ends (ok or its exit, seconds,
+                                  model, item, log), then the totals. Exit 0 when all passed, else 1
   devlab acquire [opts]           lease and print the env as export lines: eval "$(devlab acquire)"
   devlab env                      print the current lease's export lines
   devlab exec -- <cmd...>         run cmd in the current lease (fails fast if a device was unplugged)
@@ -17,26 +24,45 @@ Agents: lease before touching adb, an emulator or a local stack; never pick a se
                                   a lead at the end of its run: give back every lease of yours
                                   (leases also end when the agent exits)
   devlab status [--json]          devices, holders, stack slots, queue, memory
-  devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10)
+  devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10);
+                                  names a secure lock, which only a person can open again
 
 Options for run/acquire:
   --devices N    devices to hold (default 1); --pair is 2; --no-device holds only a stack slot
   --phone        real phones only (wait for one); --emulator emulators only. Default: phones first,
                  then an emulator when none is free and the cap and memory allow
-  --stack        start the slot's local stack too (quiet; log path on failure)
+  --serial S     that phone and no other, by its serial; --model TEXT a phone whose model contains
+                 TEXT, whatever its case. An unknown one fails at once and lists the phones there
+                 are; one that is held or not ready is waited for, saying why
+  --api LEVEL    an emulator of that Android API level, such as 34, from an installed system image.
+                 Its first boot makes an AVD of several GB, kept for the next. A level with no image
+                 fails at once (exit 3), listing the installed levels and the sdkmanager command
+  --stack        start the slot's local stack too (quiet; log path on failure); it still leases a
+                 device: add --no-device when cmd needs only the stack
   --wait SEC     how long to queue for a free device or slot (default 480); 0 = do not wait;
                  seconds, or 90s, 9m or 1h
   --keep         run only: keep the lease the run made once cmd ends (devlab release ends it)
+  --own          a new lease with a device and slot of its own, beside any this worktree holds. A
+                 run's command finds it as usual; after acquire --own, only DEVLAB_LEASE names it
+
+Options for each: those of run but --keep, and
+  --jobs N       items at once (default: the ready phones, or maxEmulators with --emulator)
+  --wait SEC     how long items wait while none of them holds a lease
+  An item whose device goes away runs once more, last. cmd has DEVLAB_ITEM, DEVLAB_ITEMS (how many)
+  and DEVLAB_JOB (from 0). With --phone no item takes an emulator when the phones are held.
 
 A lease belongs to the calling agent (or your terminal) and this worktree; every command from the
-same agent in the same worktree finds it again. Subagents count as their lead: one owner may hold at
-most maxSlotsPerOwner stack slots of a project (default: all but one), even when no one else waits.
-Over the cap it queues, naming the cap, and steps aside for other owners until one of its own
-leases ends. Phones count alike: at most maxDevicesPerOwner phones (default: all ready or leased
-phones but one); a request for more phones is refused (exit 75). Emulators count against no
-owner's cap, so a request for any device past it takes emulators. A request waiting for a phone lets requests
-that need none go first. Leased devices: ANDROID_SERIAL is set, so plain adb,
-maestro and expo commands reach only them. Phone builds' fixed ports reach your slot through adb reverse.
+same agent in the same worktree finds it again, but for one made with --own. Subagents count as
+their lead: one owner may hold at most maxSlotsPerOwner stack slots of a project (default: all but
+one), even when no one else waits. Over the cap it queues, naming the cap, and steps aside for other
+owners until one of its own leases ends; a request with --own that phones serve passes it. Phones:
+at most maxDevicesPerOwner (default: every ready or leased phone, but all but one while another
+owner waits for one); a request for more is refused (exit 75). Emulators count against no owner's
+cap, so a request for any device past it takes emulators. A request waiting for a phone lets
+requests that need none go first. One waiting for the phone it names lets those that another phone
+can serve go first, and its own phone goes to no later request. Leased devices: ANDROID_SERIAL is
+set, so plain adb, maestro and expo commands reach only them. Phone builds' fixed ports reach your
+slot through adb reverse.
 
 Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,
 77 emulator failed to boot, 78 stack failed. Anything else from run/exec is the command's own.

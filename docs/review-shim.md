@@ -57,8 +57,8 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   an issue with `gh` into `<label>.spec.md`, since the reviewers' sandboxes have no network. A path with no file
   there is no spec: the review runs without one and says so on stderr.
 - `--skill` is the reviewer skill every backend's prompt carries, so a worktree's review.sh runs that worktree's
-  skill and no backend spends a turn loading it. Without it, factory takes `[review] skill` from its config,
-  else `~/.agents/skills/code-review/SKILL.md`.
+  skill and no backend spends a turn loading it. Without it, factory takes
+  `~/.agents/skills/code-review/SKILL.md` when it is there.
 - The bundle's coding standards are the base commit's, so a change can't edit the rules that judge it: the first
   of `CODING_STANDARDS.md`, `CONTRIBUTING.md`, `CLAUDE.md` and `AGENTS.md` the base has, a link followed to its
   file. When the change under review edits that file, a line above it says so. Where the base has none and the
@@ -84,11 +84,11 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   model agy lists (Flash while `agy models` lists it, else Hydrogen, else the first Gemini family with a level it
   lists, whichever that is, Argon too; at high, else medium, else low), then Neon low, Codex low,
   Claude Sonnet low. A default step on a model `agy models` doesn't list is left out, and a model the config names
-  for agy that it doesn't list is refused when a review loads the config, before any review runs (#174), as is a Claude or GPT model named for agy, or an `agy-claude` pool, listed or not (exit 3, one line naming the fix); a Claude or GPT model chosen in agy's own settings skips the agy pool; agy is asked
-  once per review for each way a pool signs in, and nothing is kept. Where agy gives no listing, nothing is checked
+  for agy that it doesn't list is refused when a review loads the config, before any review runs (#174), as is a Claude or GPT model named for agy, listed or not (exit 3, one line naming the fix); a Claude or GPT model chosen in agy's own settings skips the agy pool; agy is asked
+  once per review, and nothing is kept. Where agy gives no listing, nothing is checked
   and trivial starts at Neon low. Argon is in none of their fixed steps, but a chain may name it
-  (`agy-gemini:gemini-4-argon-high:high`), and an old config's `agy-argon` still works: a configured pool of that
-  name reads the shared group, and a chain step naming it over the default pools runs on `agy-gemini`.
+  (`agy-gemini:gemini-4-argon-high:high`). A review passes a busy pool for the next in its chain with room, and
+  waits for a slot when every one is busy.
 - A run that fails or times out (the CLI exits non-zero, is killed at its timeout, writes no report, or
   a report with no verdict) moves the review to the chain's next harness, with one stderr line,
   `factory: <pool> failed: <why>`, and the pool in the event's `failed`; a run that fails on the last
@@ -98,9 +98,7 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   `> Same-vendor review: Claude reviewed this, not a second vendor.`, and its event and `--json` carry
   `same_vendor` (`true`).
 - The Claude stand-in runs on its reviewer instructions alone. Its system prompt says what it is and carries the
-  reviewer rules of the file `[review] steering` names in factory's config, else of `~/.codex/AGENTS.md` while
-  that is there, so Codex and the stand-in read one text; a named file that can't be read refuses the review with
-  exit 2. It loads no settings, hooks, CLAUDE.md, memory, plugins or MCP servers of the user's or the repo's
+  reviewer rules of `~/.codex/AGENTS.md` while that is there, so Codex and the stand-in read one text. It loads no settings, hooks, CLAUDE.md, memory, plugins or MCP servers of the user's or the repo's
   (`--setting-sources ""`), and has the tools Read, Grep, Glob and Bash in the permission mode `dontAsk`, which
   refuses whatever would ask. No rule allows a Bash command: Claude Code runs the ones it can tell only read
   (`git diff`, `git log`, `git show`, `git status`, `sed -n`, `rg`) without one, and refuses the rest, down to
@@ -137,10 +135,9 @@ factory-stats' classifier matches; it stays.
 In `<state>/reviews/<repo>/`, by label, as review.sh kept them: the bundle (`.bundle.md`: commits, diff stat,
 diff, spec, previous review, touched docs, coding standards, evidence), the prompt (`.prompt`), the report
 (`.md`), the reviewer's run record (Codex `.jsonl`, agy `.agy.json`, Claude `.claude.json`, which factory-stats
-reads), `.ledger.json` (review.sh's: `label round base from head tier pool model effort verdict report
-findings`, the head a fix round diffs from) and factory's `.findings.json`. A fix round finds the previous
-head in `.findings.json`, else `.ledger.json`, else the last ok `review` event naming that report. A previous
-head that is not on the branch (an escalation on a new branch) makes the round review the whole diff, with a line
+reads) and factory's `.findings.json`. A fix round finds the previous head in `.findings.json`, else in the
+`.ledger.json` that review.sh or an earlier factory left, else in the last ok `review` event naming that report. A
+previous head that is not on the branch (an escalation on a new branch) makes the round review the whole diff, with a line
 on stderr, but the previous round's open findings still go to the reviewer and its ledger marks them.
 
 Every run, failed ones too, logs one `review` event with review.sh's fields: `repo label round base from head
@@ -181,6 +178,8 @@ timeout is 9 minutes.
 
 ## Limits
 
+- SIGTERM, SIGINT and SIGHUP to `factory review` kill its reviewer with it. SIGKILL can't be caught: the reviewer
+  then runs on to its end, its slot freed.
 - A review whose CLI died before it logged the event leaves a `wait review` blocked until its timeout.
 - A wait that begins while a rerun is still starting, before the run has told the daemon it began, answers from
   the label's earlier run. The window is review.sh's shell, the process start, the repo lookup and the socket's

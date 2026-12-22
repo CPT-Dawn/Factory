@@ -2,16 +2,16 @@
 //! only by the daemon.
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
 use factory_core::admission::Peaks;
 use factory_core::event::{Event, Fields};
-use factory_core::fleet::JobClass;
 use serde_json::Value;
 
 use crate::clock;
+use crate::lock;
 use crate::needs::{CI_JOB_END, STACK_END};
 
 /// Whether an event's field names `want`. A repo or slug of digits is stored as a number, so
@@ -66,6 +66,29 @@ fn object(line: &str) -> Option<Fields> {
     }
 }
 
+/// Adds what the claim that ended on `line` was measured at to `peaks`, if one did.
+fn measured(line: &str, peaks: &mut Peaks) {
+    let Some(event) = object(line) else {
+        return;
+    };
+    let text = |key: &str| field_text(&event, key);
+    let mb = |key: &str| event.get(key).and_then(Value::as_u64);
+    match event.get("type").and_then(Value::as_str) {
+        Some(STACK_END) => {
+            if let (Some(project), Some(peak)) = (text("project"), mb("peak_mb")) {
+                peaks.stacks.entry(project).or_default().push(peak);
+            }
+        }
+        Some(CI_JOB_END) => {
+            if let (Some(repo), Some(job), Some(held)) = (text("repo"), text("job"), mb("held_mb"))
+            {
+                peaks.add_ci(repo, job, held);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The ledger's file. Each event is stamped and written as one line under one lock, so lines
 /// never interleave. A ledger that can't be opened fails each write, not the daemon: the lab
 /// goes on without its events (#62), and `factory log` says why it can't log.
@@ -75,42 +98,32 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// The peaks, in MB, every measured claim left, oldest first (#226): each `stack-end`'s by its
-    /// project, each `ci-job-end`'s by its repo and class. An event with no peak, or a class the
-    /// factory doesn't know, is left out, and so is a `lead-end`'s, which only the retired lead
-    /// layer wrote (ADR 0008).
-    pub fn peaks(&self) -> io::Result<Peaks> {
-        let mut peaks = Peaks::default();
-        for line in self.lines()? {
-            let line = line?;
+    /// Adds to `peaks` what each measured claim past byte `from` left, in MB, oldest first (#226):
+    /// each `stack-end`'s peak by its project, and what each `ci-job-end`'s job held by its repo
+    /// and name. Gives where the last whole line ends, to read on from. An event with no such
+    /// number is left out, and so are a `lead-end`'s, which only the retired lead layer wrote (ADR
+    /// 0008), and the `peak_mb` of an earlier `ci-job-end`, which counted the job's page cache.
+    pub fn peaks_past(&self, from: u64, peaks: &mut Peaks) -> io::Result<u64> {
+        let mut file = File::open(&self.path)?;
+        file.seek(SeekFrom::Start(from))?;
+        let mut reader = BufReader::new(file);
+        let (mut at, mut bytes) = (from, Vec::new());
+        loop {
+            bytes.clear();
+            let read = reader.read_until(b'\n', &mut bytes)?;
+            // A line still being written is read once it is whole.
+            if !bytes.ends_with(b"\n") {
+                return Ok(at);
+            }
+            at += u64::try_from(read).unwrap_or(u64::MAX);
+            let Ok(line) = std::str::from_utf8(&bytes) else {
+                continue;
+            };
             // Most lines measure nothing: only those that may are parsed.
-            let Some(event) = line
-                .contains("\"peak_mb\"")
-                .then(|| object(&line))
-                .flatten()
-            else {
-                continue;
-            };
-            let text = |key: &str| field_text(&event, key);
-            let Some(peak) = event.get("peak_mb").and_then(Value::as_u64) else {
-                continue;
-            };
-            match event.get("type").and_then(Value::as_str) {
-                Some(STACK_END) => {
-                    if let Some(project) = text("project") {
-                        peaks.stacks.entry(project).or_default().push(peak);
-                    }
-                }
-                Some(CI_JOB_END) => {
-                    let class = text("class").and_then(|word| JobClass::from_word(&word));
-                    if let (Some(repo), Some(class)) = (text("repo"), class) {
-                        peaks.ci.entry((repo, class)).or_default().push(peak);
-                    }
-                }
-                _ => {}
+            if line.contains("\"peak_mb\"") || line.contains("\"held_mb\"") {
+                measured(line, peaks);
             }
         }
-        Ok(peaks)
     }
 
     /// The latest `review` event of `label` (in `repo`, when one is named) that `ends` takes,
@@ -172,10 +185,7 @@ impl Ledger {
     }
 
     pub fn append(&self, event: &Event) -> io::Result<Fields> {
-        let mut file = self
-            .file
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file = lock(&self.file);
         write_line(&mut file, &self.path, event)
     }
 
@@ -187,13 +197,12 @@ impl Ledger {
         event: &Event,
         keys: &[String],
     ) -> io::Result<Result<Fields, Fields>> {
-        let mut file = self
-            .file
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut file = lock(&self.file);
         let fields = event.fields();
         for line in self.lines()? {
-            let Some(found) = object(&line?) else {
+            let line = line?;
+            // Only the lines that may be of its type are parsed: every writer waits meanwhile.
+            let Some(found) = line.contains(event.kind()).then(|| object(&line)).flatten() else {
                 continue;
             };
             let same = found.get("type").and_then(Value::as_str) == Some(event.kind())

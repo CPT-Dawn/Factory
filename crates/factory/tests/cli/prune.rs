@@ -19,7 +19,12 @@ const DAY: u64 = 86_400;
 fn skewed() -> (Sandbox, PathBuf) {
     let sandbox = Sandbox::new();
     let skew = sandbox.path("clock-skew");
-    (sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew), skew)
+    (
+        sandbox
+            .env("FACTORY_CLOCK_SKEW_FILE", &skew)
+            .env("FACTORY_LOOK_MS", "200"),
+        skew,
+    )
 }
 
 /// Writes `body` at `rel` in the sandbox, making its folders.
@@ -316,6 +321,7 @@ fn a_pass_runs_once_a_day_and_a_restart_does_not_run_it_again() {
 #[test]
 fn no_pass_runs_until_its_start_can_be_recorded() {
     let (sandbox, skew) = skewed();
+    let sandbox = sandbox.env("FACTORY_BUSY_MS", "500");
     put(&sandbox, &state("notes/App/first/a.log"), "1");
     age(&sandbox.path(state("notes/App/first")), 31);
     start(&sandbox);

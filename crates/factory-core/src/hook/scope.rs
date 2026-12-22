@@ -4,21 +4,30 @@
 //! substitution and a list in the background run in a child, and a `bash -c` sees only what was
 //! exported to it.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::shell::{self, Invocation, Part};
 
 /// The variables a shell has a value for, and those it exports to the programs it runs.
 #[derive(Clone, Default)]
 pub struct Values {
-    given: BTreeSet<String>,
+    /// By name; empty for a value the line doesn't say, such as one `read` gives.
+    given: BTreeMap<String, String>,
     exported: BTreeSet<String>,
 }
 
 impl Values {
     /// Whether the variable has a value: one the line gave it, or HOME, which every session has.
     pub fn has(&self, name: &str) -> bool {
-        name == "HOME" || self.given.contains(name)
+        name == "HOME" || self.given.contains_key(name)
+    }
+
+    /// The variables whose values the line says, with those values.
+    pub fn said(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.given
+            .iter()
+            .filter(|(_, value)| !value.is_empty())
+            .map(|(name, value)| (name.as_str(), value.as_str()))
     }
 
     /// Takes in the `NAME=value` words among `words`; an empty value is none.
@@ -30,9 +39,15 @@ impl Values {
             if value.is_empty() {
                 self.given.remove(name);
             } else {
-                self.given.insert(name.to_owned());
+                self.given.insert(name.to_owned(), value.to_owned());
             }
         }
+    }
+
+    /// Takes in variables that get a value the line doesn't say.
+    fn gives<'a>(&mut self, names: impl IntoIterator<Item = &'a String>) {
+        let given = names.into_iter().map(|name| (name.clone(), String::new()));
+        self.given.extend(given);
     }
 
     /// What the program `call` runs sees when these values' shell runs it: what is exported and the
@@ -40,11 +55,12 @@ impl Values {
     pub fn seen_by(&self, call: &Invocation<'_>) -> Values {
         let mut seen = Values::default();
         if call.cleared.is_none() {
-            seen.given = self.given.intersection(&self.exported).cloned().collect();
+            seen.given = self.given.clone();
+            seen.given.retain(|name, _| self.exported.contains(name));
         }
         let kept = call.assignments.iter().skip(call.cleared.unwrap_or(0));
         seen.assign(kept.copied());
-        seen.exported = seen.given.clone();
+        seen.exported = seen.given.keys().cloned().collect();
         seen
     }
 }
@@ -166,12 +182,17 @@ impl Scope {
                         .extend(names.filter(|n| shell::is_name(n)).map(str::to_owned));
                 }
             }
+            Some(call) if call.program == "unset" => {
+                for name in call.args {
+                    now.given.remove(name);
+                    now.exported.remove(name);
+                }
+            }
             Some(call) if matches!(call.program, "for" | "select") => {
-                now.given.extend(call.args.first().cloned());
+                now.gives(call.args.first());
             }
             Some(call) if call.program == "read" => {
-                let names = call.args.iter().filter(|arg| shell::is_name(arg));
-                now.given.extend(names.cloned());
+                now.gives(call.args.iter().filter(|arg| shell::is_name(arg)));
             }
             Some(_) => {}
         }
@@ -181,7 +202,7 @@ impl Scope {
                 && shell::is_name(name)
                 && !value.starts_with('}')
             {
-                now.given.insert(name.to_owned());
+                now.given.entry(name.to_owned()).or_default();
             }
         }
     }

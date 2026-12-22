@@ -606,7 +606,7 @@ fn a_restarted_wait_on_a_rerun_still_waits_for_the_rerun_not_the_last_run() {
         poll_until(|| sandbox.calls("codex").len() == 2),
         "codex never started"
     );
-    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1", "--timeout", "5"]);
+    let mut waiter = sandbox.factory_command(&["wait", "review", "t1-r1", "--timeout", "3"]);
     waiter.current_dir(&repo);
     let waiter = spawn(waiter);
     assert!(
@@ -625,7 +625,7 @@ fn a_restarted_wait_on_a_rerun_still_waits_for_the_rerun_not_the_last_run() {
     assert_eq!(out.code, 124, "answered from the first run: {out:?}");
     assert_eq!(
         out.stderr,
-        "factory: no review t1-r1 ended within 5s; wait again\n"
+        "factory: no review t1-r1 ended within 3s; wait again\n"
     );
 }
 

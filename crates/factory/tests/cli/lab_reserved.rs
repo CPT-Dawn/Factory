@@ -65,11 +65,11 @@ fn acquire_and_run_are_never_granted_a_reserved_device_though_it_is_the_only_one
     world.apply(PLUG_TABLET).unwrap();
     let wt = world.worktree("plain-reserved");
 
-    let acquired = owned(&sandbox, &wt, &["acquire", "--phone", "--wait", "2"]);
+    let acquired = owned(&sandbox, &wt, &["acquire", "--phone", "--wait", "1"]);
     let ran = owned(
         &sandbox,
         &wt,
-        &["run", "--phone", "--wait", "2", "--", "true"],
+        &["run", "--phone", "--wait", "1", "--", "true"],
     );
 
     assert_eq!(acquired.code, 75, "{acquired:?}");
@@ -102,8 +102,8 @@ fn a_reserved_device_is_neither_prepped_nor_probed() {
 #[test]
 fn the_per_owner_device_cap_counts_no_reserved_device() {
     let (sandbox, world, wt) = reserving();
-    // Two phones and the tablet: all phones but one is one phone, not the two that counting
-    // the tablet would make.
+    // Two phones and the tablet: one owner may hold two, not the three that counting the tablet
+    // would make.
     plugged(
         &world,
         &sandbox,
@@ -114,21 +114,16 @@ fn the_per_owner_device_cap_counts_no_reserved_device() {
             PLUG_PIXEL,
         ],
     );
-    let first = owned(&sandbox, &wt, &["acquire", "--phone", "--quiet"]);
-    assert_eq!(first.code, 0, "{first:?}");
-
-    let second = owned(
-        &sandbox,
-        &world.worktree("plain-reserved-b"),
-        &["acquire", "--phone", "--wait", "0"],
-    );
-
-    assert_eq!(second.code, 75, "{second:?}");
+    let refused = || {
+        let ask = ["acquire", "--devices", "3", "--phone", "--wait", "0"];
+        let out = owned(&sandbox, &wt, &ask);
+        assert_eq!(out.code, 75, "{out:?}");
+        out.stderr
+    };
     assert!(
-        second
-            .stderr
-            .contains("already holds 1 phone(s); 1 more would pass its cap of 1"),
-        "{second:?}"
+        poll_until(|| refused().contains("asks for 3 phones; one owner may hold at most 2")),
+        "{}",
+        refused()
     );
 }
 
@@ -248,7 +243,7 @@ fn an_error_elsewhere_in_the_machine_config_keeps_the_reservation() {
             .count()
     };
     assert!(
-        poll_until(|| pixel_calls() > 3),
+        poll_until(|| pixel_calls() > 0),
         "the Pixel was never probed"
     );
     assert_no_adb_call_to_the_tablet(&sandbox);

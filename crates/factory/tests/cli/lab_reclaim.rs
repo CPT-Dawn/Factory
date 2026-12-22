@@ -9,7 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
-use super::lab::{devlab, lab, write_machine_config};
+use super::lab::{devlab, lab, waiting, write_machine_config};
 use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, finish, run, spawn};
 
@@ -21,6 +21,10 @@ impl Owner {
         let mut cmd = Command::new("sleep");
         cmd.arg("120").stdin(Stdio::null());
         Owner(spawn(cmd))
+    }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.0.id()
     }
 }
 
@@ -59,6 +63,11 @@ fn until_running(sandbox: &Sandbox, dir: &Path, owner: &Owner, command: &str) {
 fn until_connected(sandbox: &Sandbox) {
     let connected = poll_until(|| sandbox.path("adb-session.connected").exists());
     assert!(connected, "adb-session never connected to the adb server");
+}
+
+/// Ends the `adb-session` that runs in the sandbox.
+fn end_session(sandbox: &Sandbox) {
+    fs::write(sandbox.path("adb-session.over"), "").expect("end the adb session");
 }
 
 /// The lab with one phone and a device timer of 0: a lease that uses no adb is idle at once,
@@ -127,9 +136,9 @@ fn a_reclaimed_phone_keeps_its_battery_for_the_lease_it_goes_to_and_a_release_re
 }
 
 /// `one_phone` with an adb server the sandbox's commands find on `ANDROID_ADB_SERVER_PORT`, as
-/// adb does: it takes connections and answers nothing. The fake `adb-session <sec>` holds a
-/// connection to it for `sec` seconds, as an adb shell or a test runner holds the real one, and
-/// marks the sandbox once it is connected ([`until_connected`]).
+/// adb does: it takes connections and answers nothing. The fake `adb-session` holds a connection
+/// to it until [`end_session`], as an adb shell or a test runner holds the real one, and marks
+/// the sandbox once it is connected ([`until_connected`]).
 fn one_phone_on_an_adb_server() -> (Sandbox, World, TcpListener) {
     let (sandbox, world) = one_phone();
     let server = TcpListener::bind("127.0.0.1:0").expect("bind the adb server");
@@ -139,8 +148,9 @@ fn one_phone_on_an_adb_server() -> (Sandbox, World, TcpListener) {
     fs::write(
         &script,
         format!(
-            "#!/bin/bash\nexec 3<>\"/dev/tcp/127.0.0.1/$ANDROID_ADB_SERVER_PORT\" || exit 9\ntouch '{}'\nsleep \"$1\"\n",
-            sandbox.path("adb-session.connected").display()
+            "#!/bin/bash\nexec 3<>\"/dev/tcp/127.0.0.1/$ANDROID_ADB_SERVER_PORT\" || exit 9\ntouch '{}'\nuntil [ -e '{}' ]; do sleep 0.05; done\n",
+            sandbox.path("adb-session.connected").display(),
+            sandbox.path("adb-session.over").display()
         ),
     )
     .expect("write adb-session");
@@ -158,12 +168,13 @@ fn a_phone_whose_lease_runs_an_exec_on_adb_is_not_taken_however_long_it_runs() {
     let exec = spawned_by(
         &wt_a,
         &a,
-        devlab(&sandbox, &wt_a, &["exec", "--", "adb-session", "6"]),
+        devlab(&sandbox, &wt_a, &["exec", "--", "adb-session"]),
     );
-    until_running(&sandbox, &wt_a, &a, "adb-session 6");
+    until_running(&sandbox, &wt_a, &a, "adb-session");
     until_connected(&sandbox);
 
     let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
+    end_session(&sandbox);
     let ran = finish(exec);
 
     assert_eq!(refused.code, 75, "{refused:?}");
@@ -180,36 +191,13 @@ fn a_phone_whose_lease_runs_a_devlab_run_on_adb_is_not_taken_and_status_shows_th
     let run = spawned_by(
         &wt_a,
         &a,
-        devlab(
-            &sandbox,
-            &wt_a,
-            &["run", "--phone", "--", "adb-session", "6"],
-        ),
+        devlab(&sandbox, &wt_a, &["run", "--phone", "--", "adb-session"]),
     );
-    until_running(&sandbox, &wt_a, &a, "adb-session 6");
+    until_running(&sandbox, &wt_a, &a, "adb-session");
     until_connected(&sandbox);
 
     let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
-    let ran = finish(run);
-
-    assert_eq!(refused.code, 75, "{refused:?}");
-    assert_eq!(ran.code, 0, "{ran:?}");
-}
-
-#[test]
-fn a_phone_whose_lease_runs_a_factory_lab_run_on_adb_is_not_taken() {
-    let (sandbox, world, _server) = one_phone_on_an_adb_server();
-    let (a, b) = (Owner::new(), Owner::new());
-    let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
-    let run = spawned_by(
-        &wt_a,
-        &a,
-        sandbox.factory_command(&["lab", "run", "--phone", "--", "adb-session", "6"]),
-    );
-    until_running(&sandbox, &wt_a, &a, "adb-session 6");
-    until_connected(&sandbox);
-
-    let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
+    end_session(&sandbox);
     let ran = finish(run);
 
     assert_eq!(refused.code, 75, "{refused:?}");
@@ -390,6 +378,9 @@ fn adb_in_a_run_runs_as_a_child_of_devlabs_adb_which_hands_it_signals_and_its_ex
 /// while a lease holds it is known locked at once; FAKEPHONE01 plugged in.
 fn watched_phones() -> (Sandbox, World) {
     let (sandbox, world) = lab();
+    // `devlab check` answers from a probe up to 10 s old: from one up to 3 s old here. A grant
+    // probes a phone again at 8 s, so an age added past that would have it probe for ever.
+    let sandbox = sandbox.env("FACTORY_PROBE_AGED_MS", "7000");
     write_machine_config(&sandbox, r#""deviceIdleMin": 0, "readinessCheckSec": 0.1"#);
     world
         .apply("plug FAKEPHONE01 device usb:1-1 model:Pixel_8")
@@ -457,28 +448,6 @@ fn an_idle_leases_locked_phone_stays_with_it_while_another_idle_lease_has_a_read
 }
 
 #[test]
-fn factory_lab_exec_on_adb_counts_as_using_the_phone_too() {
-    let (sandbox, world, _server) = one_phone_on_an_adb_server();
-    let (a, b) = (Owner::new(), Owner::new());
-    let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
-    let held = owned_by(&sandbox, &wt_a, &a, &["acquire", "--phone", "--quiet"]);
-    assert_eq!(held.code, 0, "{held:?}");
-    let exec = spawned_by(
-        &wt_a,
-        &a,
-        sandbox.factory_command(&["lab", "exec", "--", "adb-session", "6"]),
-    );
-    until_running(&sandbox, &wt_a, &a, "adb-session 6");
-    until_connected(&sandbox);
-
-    let refused = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "2"]);
-    let ran = finish(exec);
-
-    assert_eq!(refused.code, 75, "{refused:?}");
-    assert_eq!(ran.code, 0, "{ran:?}");
-}
-
-#[test]
 fn the_agent_waiting_gets_the_phone_as_soon_as_the_exec_holding_it_ends() {
     let (sandbox, world, _server) = one_phone_on_an_adb_server();
     let (a, b) = (Owner::new(), Owner::new());
@@ -488,13 +457,20 @@ fn the_agent_waiting_gets_the_phone_as_soon_as_the_exec_holding_it_ends() {
     let exec = spawned_by(
         &wt_a,
         &a,
-        devlab(&sandbox, &wt_a, &["exec", "--", "adb-session", "2"]),
+        devlab(&sandbox, &wt_a, &["exec", "--", "adb-session"]),
     );
-    until_running(&sandbox, &wt_a, &a, "adb-session 2");
+    until_running(&sandbox, &wt_a, &a, "adb-session");
     until_connected(&sandbox);
 
     // Well within the keeper's minute between unprompted looks: the exec's end prompts one.
-    let taken = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "30"]);
+    let waiter = spawned_by(
+        &wt_b,
+        &b,
+        devlab(&sandbox, &wt_b, &["acquire", "--phone", "--wait", "30"]),
+    );
+    assert!(poll_until(|| waiting(&sandbox, &wt_a) == ["plain-b"]));
+    end_session(&sandbox);
+    let taken = finish(waiter);
     let ran = finish(exec);
 
     assert_eq!(taken.code, 0, "{taken:?}");
@@ -545,7 +521,7 @@ fn an_offline_phone_is_not_reclaimed_and_its_lease_is_told_it_is_offline() {
 #[test]
 fn a_lease_that_lost_one_of_two_phones_is_whole_again_once_it_asks_for_one() {
     let (sandbox, world) = one_phone();
-    // Both phones to one owner: over the default cap of all phones but one.
+    // Both phones to one owner, also while another waits for one.
     write_machine_config(&sandbox, r#""deviceIdleMin": 0, "maxDevicesPerOwner": 2"#);
     world
         .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_7")
@@ -580,8 +556,11 @@ fn a_lease_that_lost_one_of_two_phones_is_whole_again_once_it_asks_for_one() {
 #[test]
 fn an_owner_at_its_phone_cap_takes_no_idle_phone_from_another_lease() {
     let (sandbox, world) = one_phone();
-    // Two phones: a cap of one phone per owner; no emulator for a request for any device.
-    write_machine_config(&sandbox, r#""deviceIdleMin": 0, "maxEmulators": 0"#);
+    // A cap of one phone per owner; no emulator for a request for any device.
+    write_machine_config(
+        &sandbox,
+        r#""deviceIdleMin": 0, "maxEmulators": 0, "maxDevicesPerOwner": 1"#,
+    );
     world
         .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_7")
         .unwrap();
@@ -592,7 +571,7 @@ fn an_owner_at_its_phone_cap_takes_no_idle_phone_from_another_lease() {
     let idle = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--quiet"]);
     assert_eq!(idle.code, 0, "{idle:?}");
 
-    let more = owned_by(&sandbox, &wt_a2, &a, &["acquire", "--wait", "5"]);
+    let more = owned_by(&sandbox, &wt_a2, &a, &["acquire", "--wait", "2"]);
     let exec = owned_by(&sandbox, &wt_b, &b, &["exec", "--", "true"]);
 
     assert_eq!(more.code, 75, "{more:?}");

@@ -134,7 +134,7 @@ fn parse_pairs<S: AsRef<str>>(pairs: &[S]) -> Result<Fields, EventError> {
 /// (`round`, `duration_s`, `tokens` and the finding counts) and the other counts its lines
 /// have always held as numbers. Every other field keeps the text it was given, so a sha of
 /// digits like `0475004` stays a sha.
-pub const NUMERIC_FIELDS: [&str; 41] = [
+pub const NUMERIC_FIELDS: [&str; 42] = [
     "round",
     "duration_s",
     "tokens",
@@ -152,8 +152,10 @@ pub const NUMERIC_FIELDS: [&str; 41] = [
     "advisory",
     "question",
     "dropped",
-    // A measured claim's peak: a stack-end's, a ci-job-end's, or an earlier lead-end's (#224).
+    // A measured claim's peak: a stack-end's, or an earlier lead-end's or ci-job-end's (#224).
     "peak_mb",
+    // The most memory a ci-job-end's job held that it could not give back.
+    "held_mb",
     // The room an earlier lead-start forced over it overrode (#298).
     "room_mb",
     "need_mb",

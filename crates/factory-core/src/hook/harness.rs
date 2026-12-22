@@ -21,7 +21,8 @@ use super::shell;
 use super::{commands, js};
 
 /// The protected roots under the home directory, beside the harness checkout. The rest of
-/// `~/.claude` stays writable: agents keep memory files under `~/.claude/projects`.
+/// `~/.claude` stays writable: agents keep memory files under `~/.claude/projects`. So does the
+/// rest of the factory's data dir, which holds the wiki.
 pub const HOME_ROOTS: &[&str] = &[
     ".claude/settings.json",
     ".claude/settings.local.json",
@@ -40,6 +41,7 @@ pub const HOME_ROOTS: &[&str] = &[
     ".config/systemd/user",
     ".config/environment.d",
     ".local/bin",
+    ".local/share/factory/private-addresses",
 ];
 
 /// Where the harness and the sessions are, as the machine says.
@@ -223,7 +225,7 @@ fn roots(checkout: &Path, home: Option<&Path>) -> Vec<Root> {
 }
 
 /// `~` and `~/x` against the home directory; any other path as it is.
-fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
+pub fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
     match (path, path.strip_prefix("~/"), home) {
         ("~", _, Some(home)) => home.to_path_buf(),
         (_, Some(rest), Some(home)) => home.join(rest),

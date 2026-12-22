@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use crate::clock;
 use crate::config::{self, StatsSources};
 use crate::output::{Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, file_name, look_every};
 
 pub mod digest;
 pub mod report;
@@ -436,7 +436,7 @@ pub async fn keep(paths: Arc<Paths>) {
             }
             failing = passed.is_err();
         }
-        tokio::time::sleep(LOOK).await;
+        tokio::time::sleep(look_every(LOOK)).await;
     }
 }
 
@@ -444,7 +444,8 @@ pub async fn keep(paths: Arc<Paths>) {
 /// that can't be read is due, so the pass says why.
 fn due(paths: &Paths) -> bool {
     let now = clock::now().unix_millis().div_euclid(1000);
-    let Ok(metrics) = Metrics::open(&paths.metrics()) else {
+    // Asked every few seconds, so nothing is made or brought up to date: the pass does that.
+    let Ok(metrics) = Metrics::read_only(&paths.metrics()) else {
         return true;
     };
     metrics
@@ -456,12 +457,12 @@ fn due(paths: &Paths) -> bool {
 
 /// `[stats] repos`, else every git repo directly under `kode_dir`.
 fn repos(sources: &StatsSources) -> Vec<(String, PathBuf)> {
-    let name = |p: &Path| {
-        p.file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-    };
     if !sources.repos.is_empty() {
-        return sources.repos.iter().map(|p| (name(p), p.clone())).collect();
+        return sources
+            .repos
+            .iter()
+            .map(|p| (file_name(p), p.clone()))
+            .collect();
     }
     let Ok(entries) = fs::read_dir(&sources.kode_dir) else {
         return Vec::new();
@@ -470,7 +471,7 @@ fn repos(sources: &StatsSources) -> Vec<(String, PathBuf)> {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.join(".git").exists())
-        .map(|p| (name(&p), p))
+        .map(|p| (file_name(&p), p))
         .collect()
 }
 
@@ -544,22 +545,46 @@ fn agent_type(file: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The repo a directory belongs to (a worktree names its main repo); the folder's name when
-/// git can't say.
-fn repo_of(cwd: &str, cache: &mut HashMap<String, String>) -> String {
-    if let Some(repo) = cache.get(cwd) {
-        return repo.clone();
+/// The repo a directory belongs to (a worktree names its main repo); None when git can't say,
+/// as once the directory is gone.
+fn repo_of(cwd: &str, cache: &mut HashMap<String, Option<String>>) -> Option<String> {
+    cache
+        .entry(cwd.to_owned())
+        .or_insert_with(|| {
+            let common = GitHistory.common_dir(Path::new(cwd))?;
+            Some(common.parent().map_or_else(String::new, file_name))
+        })
+        .clone()
+}
+
+/// The repo a worktree's path names: `<repo>` in `.herdr/worktrees/<repo>/<branch>` and in
+/// `<repo>/.claude/worktrees/<name>`.
+fn worktree_of(cwd: &str) -> Option<&str> {
+    let herdr = cwd
+        .split_once("/.herdr/worktrees/")
+        .and_then(|(_, after)| after.split('/').next());
+    let claude = || {
+        let (before, _) = cwd.split_once("/.claude/worktrees/")?;
+        before.rsplit('/').next()
+    };
+    herdr.or_else(claude).filter(|name| !name.is_empty())
+}
+
+/// The repo of a session whose directory git can't read: what a worktree's path names, else what
+/// an earlier pass stored (so a path wins over a name an earlier pass got wrong), else the
+/// directory's name.
+fn gone_repo(db: &Connection, id: &str, cwd: &str) -> rusqlite::Result<String> {
+    if let Some(repo) = worktree_of(cwd) {
+        return Ok(repo.to_owned());
     }
-    let base = |p: &Path| {
-        p.file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-    };
-    let repo = match GitHistory.common_dir(Path::new(cwd)) {
-        Some(common) => common.parent().map_or_else(String::new, base),
-        None => base(Path::new(cwd)),
-    };
-    cache.insert(cwd.to_owned(), repo.clone());
-    repo
+    let stored: Option<Option<String>> = db
+        .query_row("SELECT repo FROM sessions WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(stored
+        .flatten()
+        .unwrap_or_else(|| file_name(Path::new(cwd))))
 }
 
 /// Reads every session log whose size or mtime changed since the pass that read it.
@@ -597,7 +622,13 @@ fn ingest_sessions(
         if meta.parent.is_some() {
             parsed.row.agent = agent_type(&file);
         }
-        parsed.row.repo = parsed.row.cwd.clone().map(|cwd| repo_of(&cwd, &mut repos));
+        parsed.row.repo = match parsed.row.cwd.as_deref() {
+            None => None,
+            Some(cwd) => Some(match repo_of(cwd, &mut repos) {
+                Some(repo) => repo,
+                None => gone_repo(&metrics.db, &parsed.row.id, cwd)?,
+            }),
+        };
         parsed.row.harness = parsed
             .row
             .started

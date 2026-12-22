@@ -1,15 +1,15 @@
 //! Who is asking and from where: the machine config, the worktree, its project and the owner.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use factory_adapters::git::{GitRepo, Repo};
 use factory_core::exit::Exit;
 use factory_core::lab::config::{self, MachineConfig, ProjectConfig};
 
-use super::owner::find_owner;
-use super::wire::{FindParams, Owner};
+use super::owner::{self, find_owner};
+use super::wire::{FindParams, Owner, Process};
 use crate::output::Failure;
+use crate::paths::xdg;
 
 pub struct Ctx {
     pub cfg: MachineConfig,
@@ -21,11 +21,18 @@ pub struct Ctx {
 impl Ctx {
     /// What finds this caller's lease.
     pub fn find(&self) -> FindParams {
+        let lease = forced_lease();
         FindParams {
             worktree: self.worktree.clone(),
             owner: self.owner.clone(),
-            lease: forced_lease(),
+            within: self.within(lease),
+            lease,
         }
+    }
+
+    /// The processes a call that names no lease may run in one of.
+    pub fn within(&self, lease: Option<i64>) -> Vec<Process> {
+        lease.map_or_else(|| owner::within(&self.owner), |_| Vec::new())
     }
 }
 
@@ -67,19 +74,9 @@ fn toplevel(cwd: &Path) -> Option<String> {
         .map(|top| top.to_string_lossy().into_owned())
 }
 
-fn var(key: &str) -> Option<OsString> {
-    std::env::var_os(key).filter(|v| !v.is_empty())
-}
-
-fn home() -> PathBuf {
-    PathBuf::from(var("HOME").unwrap_or_else(|| OsString::from("/")))
-}
-
 /// devlab's own state: stack workdirs and logs, `${XDG_STATE_HOME:-~/.local/state}/devlab`.
 pub fn devlab_state() -> PathBuf {
-    var("XDG_STATE_HOME")
-        .map_or_else(|| home().join(".local/state"), PathBuf::from)
-        .join("devlab")
+    xdg("XDG_STATE_HOME", ".local/state").join("devlab")
 }
 
 /// `DEVLAB_LEASE`, when it names a lease.
@@ -98,10 +95,13 @@ pub fn reserved() -> Option<i64> {
         .filter(|id| *id > 0)
 }
 
+/// devlab's machine config, `${XDG_CONFIG_HOME:-~/.config}/devlab/config.json`.
+fn machine_file() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config").join("devlab/config.json")
+}
+
 pub fn machine_config() -> Result<MachineConfig, Failure> {
-    let file = var("XDG_CONFIG_HOME")
-        .map_or_else(|| home().join(".config"), PathBuf::from)
-        .join("devlab/config.json");
+    let file = machine_file();
     match std::fs::read_to_string(&file) {
         Ok(text) => config::machine_config(&file.to_string_lossy(), &text)
             .map_err(|e| Failure::new(Exit::Precondition, e.0)),
@@ -113,9 +113,7 @@ pub fn machine_config() -> Result<MachineConfig, Failure> {
 /// The serials the machine config reserves (#212), read alone so that a config devlab can't
 /// otherwise use still keeps them: none when there is no config or it can't be read.
 pub fn reserved_devices() -> Vec<String> {
-    let file = var("XDG_CONFIG_HOME")
-        .map_or_else(|| home().join(".config"), PathBuf::from)
-        .join("devlab/config.json");
+    let file = machine_file();
     std::fs::read_to_string(file)
         .map(|text| config::reserved_devices(&text))
         .unwrap_or_default()
@@ -124,9 +122,7 @@ pub fn reserved_devices() -> Vec<String> {
 /// The CI slice the machine config names (`ciSlice`), read alone for the kill guard: empty when
 /// there is no config, it names none or it can't be read, and then nothing is guarded.
 pub fn ci_slice() -> String {
-    let file = var("XDG_CONFIG_HOME")
-        .map_or_else(|| home().join(".config"), PathBuf::from)
-        .join("devlab/config.json");
+    let file = machine_file();
     std::fs::read_to_string(file)
         .map(|text| config::ci_slice(&text))
         .unwrap_or_default()

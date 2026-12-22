@@ -86,12 +86,18 @@ impl SocketUnit {
                                 .unwrap(),
                         )
                         .process_group(0);
-                    let mut daemon = cmd.spawn().unwrap();
-                    {
+                    // Held over the start, so no one who saw the daemon answer reads a count
+                    // without it, and a drop meanwhile kills it or keeps it from starting.
+                    let mut daemon = {
                         let mut seen = seen.lock().unwrap();
+                        if stopping.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let daemon = cmd.spawn().unwrap();
                         seen.activations += 1;
                         seen.daemon = Some(daemon.id());
-                    }
+                        daemon
+                    };
                     let _ = daemon.wait();
                     seen.lock().unwrap().daemon = None;
                 }

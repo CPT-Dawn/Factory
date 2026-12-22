@@ -189,12 +189,6 @@ impl CodexQuota {
         self.five_hour.into_iter().chain(self.weekly).collect()
     }
 
-    /// What the windows say of dispatching at `now`, holding once `hold_at` percent of either
-    /// window that still stands is spent.
-    pub fn verdict(&self, now: Timestamp, hold_at: f64) -> usage::Verdict {
-        usage::verdict(&self.windows(), now, hold_at)
-    }
-
     /// When the last reading says Codex's quota is back at `now` ([`usage::back`]): none
     /// while the last ask could not be read.
     pub fn back(&self, now: Timestamp, hold_at: f64) -> Option<Timestamp> {

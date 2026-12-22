@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use factory_core::lab::memory::{Memory, ci_headroom_mb, slice_path};
+use factory_core::lab::memory::{Memory, ci_headroom_mb, held_mb, slice_path};
 use factory_core::process::{self, Read, Stat};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
@@ -109,12 +109,14 @@ pub fn mem_available_mb() -> i64 {
         .map_or(0, |kb| kb / 1024)
 }
 
-/// The host's memory for a grant: `MemAvailable`, and the headroom of the CI slice `ci_slice`
-/// (a systemd user slice under this user's manager; none for an empty name).
+/// The host's memory for a grant: `MemAvailable`, and what the CI slice `ci_slice` (a systemd
+/// user slice under this user's manager; none for an empty name) holds and may still grow by.
 pub fn memory(ci_slice: &str) -> Memory {
+    let held_mb = ci_file(ci_slice, "memory.stat").and_then(|stat| held_mb(&stat));
     Memory {
         available_mb: mem_available_mb(),
-        ci_headroom_mb: ci_headroom(ci_slice),
+        ci_headroom_mb: ci_headroom_mb(ci_file(ci_slice, "memory.max").as_deref(), held_mb),
+        ci_held_mb: held_mb.unwrap_or(0),
     }
 }
 
@@ -130,48 +132,44 @@ pub fn ci_booked_mb() -> Option<i64> {
         .flatten()
 }
 
-/// The CI slice's headroom in MB, from its cgroup v2 `memory.max` and `memory.current`; none
-/// when it doesn't exist. systemd nests a slice under the slices its dashes name
-/// (`runners.slice/runners-ci.slice`); a slice found directly under the manager counts too.
-fn ci_headroom(ci_slice: &str) -> Option<i64> {
+/// The cgroup v2 file `name` of the CI slice `ci_slice`; none when it doesn't exist. systemd
+/// nests a slice under the slices its dashes name (`runners.slice/runners-ci.slice`); a slice
+/// found directly under the manager counts too.
+fn ci_file(ci_slice: &str, name: &str) -> Option<String> {
     if ci_slice.is_empty() {
         return None;
     }
     let manager = factory_adapters::cgroup::manager_cgroup();
     [slice_path(ci_slice), ci_slice.to_owned()]
         .iter()
-        .find_map(|path| {
-            let dir = manager.join(path);
-            let read = |name: &str| fs::read_to_string(dir.join(name)).ok();
-            ci_headroom_mb(
-                read("memory.max").as_deref(),
-                read("memory.current").as_deref(),
-            )
-        })
+        .find_map(|path| fs::read_to_string(manager.join(path).join(name)).ok())
+}
+
+/// What `pick` finds in the columns of each TCP socket the kernel lists, IPv4 and IPv6.
+fn tcp_sockets<T: Ord>(pick: impl Fn(&[&str]) -> Option<T>) -> BTreeSet<T> {
+    let mut found = BTreeSet::new();
+    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        let text = fs::read_to_string(file).unwrap_or_default();
+        found.extend(text.lines().skip(1).filter_map(|line| {
+            let cols: Vec<&str> = line.split_whitespace().collect();
+            pick(&cols)
+        }));
+    }
+    found
+}
+
+/// The port of the address in column `col`, `<hex address>:<hex port>`.
+fn port_in(cols: &[&str], col: usize) -> Option<u16> {
+    let hex = cols.get(col)?.rsplit(':').next()?;
+    u16::from_str_radix(hex, 16).ok()
 }
 
 /// TCP ports something listens on, IPv4 and IPv6.
 pub fn listening_ports() -> BTreeSet<u32> {
-    let mut ports = BTreeSet::new();
-    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(text) = fs::read_to_string(file) else {
-            continue;
-        };
-        for line in text.lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            if cols.get(3) != Some(&"0A") {
-                continue;
-            }
-            if let Some(port) = cols
-                .get(1)
-                .and_then(|local| local.rsplit(':').next())
-                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
-            {
-                ports.insert(port);
-            }
-        }
-    }
-    ports
+    tcp_sockets(|cols| {
+        let listens = cols.get(3) == Some(&"0A");
+        listens.then(|| port_in(cols, 1)).flatten().map(u32::from)
+    })
 }
 
 /// The adb server's port, as adb itself finds it: `ANDROID_ADB_SERVER_PORT`, else 5037.
@@ -208,26 +206,12 @@ pub fn adb_session(roots: &[i64], port: u16) -> bool {
 
 /// The inodes of the established TCP connections to `port`, IPv4 and IPv6.
 fn adb_sockets(port: u16) -> BTreeSet<u64> {
-    let mut inodes = BTreeSet::new();
-    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        let Ok(text) = fs::read_to_string(file) else {
-            continue;
-        };
-        for line in text.lines().skip(1) {
-            let cols: Vec<&str> = line.split_whitespace().collect();
-            let to_port = cols
-                .get(2)
-                .and_then(|remote| remote.rsplit(':').next())
-                .and_then(|hex| u16::from_str_radix(hex, 16).ok());
-            if cols.get(3) != Some(&"01") || to_port != Some(port) {
-                continue;
-            }
-            if let Some(inode) = cols.get(9).and_then(|i| i.parse().ok()) {
-                inodes.insert(inode);
-            }
-        }
-    }
-    inodes
+    tcp_sockets(|cols| {
+        let connected = cols.get(3) == Some(&"01") && port_in(cols, 2) == Some(port);
+        connected
+            .then(|| cols.get(9).and_then(|inode| inode.parse().ok()))
+            .flatten()
+    })
 }
 
 /// `roots` and every process that descends from one of them, but this process and its own.

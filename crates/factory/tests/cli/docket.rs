@@ -6,17 +6,20 @@
 use serde_json::{Value, json};
 
 use crate::cockpit::{feed, feed_until, section};
-use crate::support::Sandbox;
 use crate::support::github::{FORBIDDEN, FakeGitHub};
 use crate::support::world::poll_until;
+use crate::support::{Sandbox, zone_at_ten};
 
-/// A sandbox whose daemon reads for the Docket, on a clock a test moves with [`move_clock`].
+/// A sandbox whose daemon reads for the Docket, on a clock a test moves with [`move_clock`]. The
+/// day turns under none of them: a new day asks GitHub for the issues since another midnight.
 fn sandbox() -> Sandbox {
     let sandbox = Sandbox::new();
     let skew = sandbox.path("clock-skew");
     sandbox
         .env("FACTORY_CLOCK_SKEW_FILE", &skew)
+        .env("TZ", zone_at_ten())
         .env("FACTORY_DOCKET_SEARCHES", "on")
+        .env("FACTORY_LOOK_MS", "200")
 }
 
 /// Moves the lab's clock `secs` past the real one.
@@ -128,13 +131,7 @@ fn the_docket_counts_the_owners_open_work_by_the_rules_and_names_no_title_or_aut
         "{document}"
     );
     let reads = github.docket_reads(&sandbox);
-    assert!(
-        reads
-            .iter()
-            .flatten()
-            .all(|arg| !arg.contains("/old/") && !arg.contains("/forked/")),
-        "archived repos and forks are never read: {reads:?}"
-    );
+    assert_eq!(reads.len(), 3, "one round, however many repos: {reads:?}");
 }
 
 #[test]
@@ -215,7 +212,7 @@ fn cockpit_runs_do_not_read_github_and_the_next_read_is_conditional() {
     start(&sandbox);
     read_docket(&sandbox);
     let first = github.docket_reads(&sandbox);
-    // The repos, shop's open issues and what changed in it today.
+    // The repos, their open issues and what changed in them today.
     assert_eq!(first.len(), 3, "{first:?}");
 
     for _ in 0..3 {

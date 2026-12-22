@@ -17,21 +17,24 @@ use serde_json::{Value, json};
 use crate::clock;
 use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, look_every};
 use crate::store::Store;
 use crate::whole;
 
 mod facts;
 
-pub use facts::{each, file_name};
+pub use facts::each;
 
 /// `factory doctor`.
 pub fn run() -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let (diagnosis, tally) = examine(&paths)?;
     let report = paths.doctor_report();
+    let guard = diagnosis
+        .guard()
+        .map_or_else(String::new, |guard| format!(", {guard}"));
     let mut done = Done::new(
-        format!("{} → {}", tally.counts(), report.display()),
+        format!("{}{guard} → {}", tally.counts(), report.display()),
         diagnosis.json(&tally, &report.to_string_lossy()),
     );
     done.whole = true;
@@ -94,7 +97,7 @@ pub fn keep(paths: Paths, ledger: Arc<Ledger>, store: Store) {
                     said = true;
                 }
             }
-            std::thread::sleep(LOOK);
+            std::thread::sleep(look_every(LOOK));
         }
     });
 }

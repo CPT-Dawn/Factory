@@ -15,7 +15,7 @@ use factory_core::stats::js;
 use factory_core::stats::report::{
     CiRun, Commit, Event, Pr, Report, Session, Store, ToolError, Window,
 };
-use jiff::civil::{Date, DateTime};
+use jiff::civil::{Date, DateTime, ISOWeekDate, Weekday};
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
@@ -117,6 +117,11 @@ impl Context {
             Some(s) => self.parse_time(s)?,
             None => to.saturating_sub(7 * DAY),
         };
+        if from >= to {
+            return Err(Failure::usage(
+                "empty window: --since must name a moment before --until (now, if not given)",
+            ));
+        }
         let repo = args.repo.clone().filter(|r| !r.is_empty());
         if let Some(r) = repo.as_ref().filter(|r| r.chars().any(char::is_control)) {
             return Err(Failure::usage(format!(
@@ -185,15 +190,13 @@ fn iso_week(name: &str) -> Result<(i64, i64), Failure> {
     {
         return Err(bad());
     }
-    let (year, week): (i16, i64) = (
+    let (year, week): (i16, i8) = (
         year.parse().map_err(|_| bad())?,
         week.parse().map_err(|_| bad())?,
     );
-    let jan4 = Date::new(year, 1, 4).map_err(|_| bad())?;
-    let back = i64::from(jan4.weekday().to_monday_zero_offset());
-    let monday = jan4
-        .checked_add(jiff::Span::new().days(-back + (week - 1) * 7))
-        .map_err(|_| bad())?;
+    let monday = ISOWeekDate::new(year, week, Weekday::Monday)
+        .map_err(|_| Failure::usage(format!("no such ISO week: {name}")))?
+        .date();
     let next = monday
         .checked_add(jiff::Span::new().days(7))
         .map_err(|_| bad())?;
@@ -234,12 +237,8 @@ fn rows<T>(
     Ok(found)
 }
 
-/// Every row a report reads, in the store's own order, and the harness commits and tags.
-fn load(
-    metrics: &Metrics,
-    harness: Vec<stats_git::HarnessCommit>,
-    harness_tags: Vec<stats_git::HarnessTag>,
-) -> rusqlite::Result<Store> {
+/// The sessions and their tool errors, in the store's own order: all a listing reads.
+fn load_listed(metrics: &Metrics) -> rusqlite::Result<Store> {
     let db = &metrics.db;
     let zero = |row: &rusqlite::Row, c: &str| number(row, c).map(|n| n.unwrap_or(0.0));
     Ok(Store {
@@ -285,6 +284,18 @@ fn load(
                 })
             },
         )?,
+        ..Store::default()
+    })
+}
+
+/// Every row a report reads, in the store's own order, and the harness commits and tags.
+fn load(
+    metrics: &Metrics,
+    harness: Vec<stats_git::HarnessCommit>,
+    harness_tags: Vec<stats_git::HarnessTag>,
+) -> rusqlite::Result<Store> {
+    let db = &metrics.db;
+    Ok(Store {
         events: rows(
             db,
             "SELECT ts, type, repo, data FROM events ORDER BY ts, rowid",
@@ -337,6 +348,7 @@ fn load(
         )?,
         harness,
         harness_tags,
+        ..load_listed(metrics)?
     })
 }
 
@@ -352,6 +364,12 @@ fn open(paths: &Paths, ctx: &Context) -> Result<Store, Failure> {
         .map(|refs| stats_git::harness_tags(&refs))
         .unwrap_or_default();
     load(&metrics, harness, tags).map_err(cannot(paths))
+}
+
+/// The store as a listing reads it.
+fn open_listed(paths: &Paths) -> Result<Store, Failure> {
+    let metrics = Metrics::open(&paths.metrics()).map_err(cannot(paths))?;
+    load_listed(&metrics).map_err(cannot(paths))
 }
 
 pub(crate) fn context(paths: &Paths) -> Result<Context, Failure> {
@@ -644,7 +662,7 @@ pub fn errors(args: &ErrorsArgs) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let ctx = context(&paths)?;
     let w = ctx.window(&args.window)?;
-    let store = open(&paths, &ctx)?;
+    let store = open_listed(&paths)?;
     let report = Report {
         store: &store,
         now_ms: ctx.now_ms,
@@ -673,7 +691,7 @@ pub fn sessions(args: &WindowArgs) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let ctx = context(&paths)?;
     let w = ctx.window(args)?;
-    let store = open(&paths, &ctx)?;
+    let store = open_listed(&paths)?;
     let report = Report {
         store: &store,
         now_ms: ctx.now_ms,

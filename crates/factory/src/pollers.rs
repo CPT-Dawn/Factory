@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use factory_adapters::gh::{Fetched, Gh, Heard, Listener};
+use factory_adapters::gh::{CiReads, Gh, Heard, Listener};
 use factory_core::ci::{self, Branch, CheckRun, PullRequest, Tally, Verdict, Watched, WorkflowRun};
 use factory_core::duration;
 use factory_core::exit::Exit;
@@ -32,6 +32,7 @@ use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::lock;
 use crate::output::Failure;
 use crate::paths::Paths;
 use crate::protocol::WaitCiResult;
@@ -117,10 +118,7 @@ impl Pollers {
         };
         // None hears it while no repo is watched.
         let _ = self.watched.send(pr.clone());
-        let mut running = self
-            .running
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut running = lock(&self.running);
         running.retain(|_, poller| poller.strong_count() > 0);
         if let Some(poller) = running.get(&pr).and_then(Weak::upgrade) {
             return Ok(Watch { pr, poller });
@@ -314,7 +312,7 @@ async fn run(mut reader: Reader, interval: Duration, seen: watch::Sender<Seen>) 
                 next_poll = Some(now + interval);
                 if failures >= READ_FAILURES {
                     // The next read that works is published, unchanged or not.
-                    reader.cache = Cache::default();
+                    reader.last = None;
                     seen.send_replace(Seen::Broken(format!(
                         "cannot read {pr}'s checks: {e}; check gh auth status, then wait again"
                     )));
@@ -343,157 +341,81 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// A response and the ETag it came with, to send back on the next read.
-#[derive(Clone)]
-struct Cached<T> {
-    value: T,
-    etag: Option<String>,
+/// What a read last saw of a head: the commit, its check runs and commit statuses, and its
+/// workflow runs.
+#[derive(PartialEq)]
+struct Head {
+    sha: String,
+    checks: Vec<CheckRun>,
+    workflows: Vec<WorkflowRun>,
 }
 
-/// What a read last saw of one pull request: its head, and that head's check runs, commit
-/// statuses and workflow runs.
-#[derive(Default)]
-struct Cache {
-    head: Option<Cached<String>>,
-    runs: Option<Cached<Vec<CheckRun>>>,
-    statuses: Option<Cached<Vec<CheckRun>>>,
-    workflows: Option<Cached<Vec<WorkflowRun>>>,
-}
-
-/// The ETag a cached response came with.
-fn etag<T>(cached: Option<&Cached<T>>) -> Option<&str> {
-    cached.and_then(|cached| cached.etag.as_deref())
-}
-
-/// What a conditional GET leaves cached, and whether it changed: the fresh response, or the
-/// one before it.
-fn refreshed<T: Clone>(
-    fetched: Fetched<T>,
-    before: Option<&Cached<T>>,
-) -> (Option<Cached<T>>, bool) {
-    match fetched {
-        Fetched::Fresh { etag, value } => (Some(Cached { value, etag }), true),
-        Fetched::NotModified => (before.cloned(), false),
-    }
-}
-
-/// Reads one pull request's or branch's head and checks, remembering each answer's ETag.
+/// Reads one pull request's or branch's head and checks, each read on the ETag of the last.
 struct Reader {
     paths: Paths,
     pr: Watched,
-    cache: Cache,
+    reads: CiReads,
+    /// What the last read that worked in full saw; none before it, and none to have the next
+    /// read published whatever it sees.
+    last: Option<Head>,
 }
 
 impl Reader {
     fn new(paths: Paths, pr: Watched) -> Reader {
         Reader {
             paths,
+            reads: CiReads::on(pr.host()),
             pr,
-            cache: Cache::default(),
+            last: None,
         }
     }
 
-    /// Reads the head and its checks: what they show now, or none when nothing changed. The
-    /// cache only moves on once the whole read, failures' file and all, has worked, so a read
-    /// that fails is tried again in full.
+    /// Reads the head and its checks: what they show now, or none when nothing changed since the
+    /// last read that worked in full, failures' file and all, so what a failed read saw is
+    /// still news to the next.
     fn read(&mut self) -> Result<Option<Seen>, String> {
-        let (cache, seen) = self.read_on()?;
-        self.cache = cache;
-        Ok(seen)
-    }
-
-    /// A read on from the cache: the cache it leaves, and what it saw when anything changed.
-    fn read_on(&self) -> Result<(Cache, Option<Seen>), String> {
-        let before = &self.cache;
-        let fetched = Gh
-            .head(&self.pr, etag(before.head.as_ref()))
-            .map_err(|e| e.0)?;
-        let (head, mut changed) = refreshed(fetched, before.head.as_ref());
-        let Some(sha) = head.as_ref().map(|head| head.value.clone()) else {
-            return Err(format!(
-                "GitHub said {} is unchanged before it was read",
-                self.pr
-            ));
-        };
-        // A new head has checks of its own.
-        let same_head = before.head.as_ref().is_some_and(|head| head.value == sha);
-        let (runs, statuses, workflows) = if same_head {
-            (
-                before.runs.as_ref(),
-                before.statuses.as_ref(),
-                before.workflows.as_ref(),
-            )
-        } else {
-            (None, None, None)
-        };
+        let sha = self.reads.head(&self.pr).map_err(|e| e.0)?;
+        let repo = format!("{}/{}", self.pr.owner(), self.pr.repo());
         // The workflow runs are read first: a run seen completed has already created all its
         // check runs, so the reads after it see them final. A run queued behind its concurrency
         // group has no check runs yet: only the run itself says the head is not done.
-        let fetched = Gh
-            .workflow_runs(&self.pr, &sha, etag(workflows))
-            .map_err(|e| e.0)?;
-        let (workflows, fresh) = refreshed(fetched, workflows);
-        changed |= fresh;
-        let fetched = Gh.check_runs(&self.pr, &sha, etag(runs)).map_err(|e| e.0)?;
-        let (runs, fresh) = refreshed(fetched, runs);
-        changed |= fresh;
-        let fetched = Gh
-            .statuses(&self.pr, &sha, etag(statuses))
-            .map_err(|e| e.0)?;
-        let (statuses, fresh) = refreshed(fetched, statuses);
-        changed |= fresh;
-        let cache = Cache {
-            head,
-            runs,
-            statuses,
+        let workflows = self.reads.head_runs(&repo, &sha).map_err(|e| e.0)?;
+        let checks = self.reads.checks(&repo, &sha).map_err(|e| e.0)?;
+        let head = Head {
+            sha,
+            checks,
             workflows,
         };
-        if !changed {
-            return Ok((cache, None));
+        let mut seen = None;
+        if self.last.as_ref() != Some(&head) {
+            seen = self.show(&head)?;
+            // A head that moved on is read whole at the next poll.
+            self.last = seen.is_some().then_some(head);
         }
-        let all: Vec<CheckRun> = [&cache.runs, &cache.statuses]
-            .into_iter()
-            .flatten()
-            .flat_map(|cached| cached.value.iter().cloned())
-            .collect();
-        let workflows = cache
-            .workflows
-            .as_ref()
-            .map_or(&[][..], |cached| cached.value.as_slice());
-        let seen = match ci::head_verdict(&all, workflows) {
-            Verdict::Pending { pending } => Seen::Pending { pending },
-            Verdict::Between => Seen::Between,
-            Verdict::Finished(tally) => {
-                let report = (tally.exit() != Exit::Ok).then(|| self.failures(&sha, &tally));
-                // A branch can move on while its checks and logs are read: a verdict is the
-                // latest head's, so the head is read again last, just before the verdict and
-                // its failures' file are published, and a head that moved is polled again
-                // instead, leaving no file behind.
-                if let Some(moved) = self.moved(cache.head.as_ref())? {
-                    let cache = Cache {
-                        head: Some(moved),
-                        runs: None,
-                        statuses: None,
-                        workflows: None,
-                    };
-                    return Ok((cache, None));
-                }
-                Seen::Finished(Arc::new(self.finished(&sha, &tally, report)?))
-            }
-        };
-        Ok((cache, Some(seen)))
+        self.reads.sweep();
+        Ok(seen)
     }
 
-    /// A branch's head read again, when it is no longer `read`; never for a pull request,
-    /// whose head the checks were read for stays its head until it is read again. Costs no
-    /// rate limit while the head stays put, as GitHub answers 304.
-    fn moved(&self, read: Option<&Cached<String>>) -> Result<Option<Cached<String>>, String> {
-        if !matches!(self.pr, Watched::Branch(_)) {
+    /// What `head` shows; none when a branch moved on from it before its verdict.
+    fn show(&self, head: &Head) -> Result<Option<Seen>, String> {
+        let tally = match ci::head_verdict(&head.checks, &head.workflows) {
+            Verdict::Pending { pending } => return Ok(Some(Seen::Pending { pending })),
+            Verdict::Between => return Ok(Some(Seen::Between)),
+            Verdict::Finished(tally) => tally,
+        };
+        let report = (tally.exit() != Exit::Ok).then(|| self.failures(&head.sha, &tally));
+        // A branch can move on while its checks and logs are read: a verdict is the latest
+        // head's, so the head is read again last, just before the verdict and its failures' file
+        // are published, and a head that moved is polled again instead, leaving no file behind.
+        // A pull request's head, which the checks were read for, stays its head until the next
+        // read. The read costs no rate limit while the head stays put.
+        if matches!(self.pr, Watched::Branch(_))
+            && self.reads.head(&self.pr).map_err(|e| e.0)? != head.sha
+        {
             return Ok(None);
         }
-        let fetched = Gh.head(&self.pr, etag(read)).map_err(|e| e.0)?;
-        let (head, _) = refreshed(fetched, read);
-        Ok(head.filter(|head| read.is_none_or(|read| read.value != head.value)))
+        let answer = self.finished(&head.sha, &tally, report)?;
+        Ok(Some(Seen::Finished(Arc::new(answer))))
     }
 
     /// The answer for a head whose checks all finished, writing `report`, its failures, to

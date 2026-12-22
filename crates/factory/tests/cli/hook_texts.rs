@@ -107,12 +107,8 @@ fn missing(sandbox: &Sandbox, command: &[&str]) -> Option<String> {
         out.stdout
     };
     if command[0] == "devlab" {
-        // One line: `factory lab: acquire, run, …, watch; usage in <file>`.
-        let help = help_of(&["lab", "help"]);
-        let has = help
-            .split([':', ';'])
-            .nth(1)
-            .is_some_and(|verbs| verbs.split(',').any(|verb| verb.trim() == command[1]));
+        let help = help_of(&["lab", "help", "--json"]);
+        let has = help.contains(&format!("devlab {} ", command[1]));
         return if has { None } else { upto(1) };
     }
     let mut path = Vec::new();

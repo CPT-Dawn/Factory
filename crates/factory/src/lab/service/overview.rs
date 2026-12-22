@@ -2,26 +2,24 @@
 //! room for one more claim from the host's memory, the stack sweep's last look and each project's
 //! `devlab.json`. Unlike the lab's own status table it never asks adb, so a call runs no command.
 
-use factory_core::admission::LearnedNeeds;
 use factory_core::status::{self, Queued};
 
 use super::{Answer, Lab, store};
 use crate::lab::reservations;
+use crate::lock;
 
 impl Lab {
     /// The leases, slots and queue now, after the same housekeeping every lab call does (a
     /// dead owner's lease is dropped first).
     pub async fn overview(self: &std::sync::Arc<Self>) -> Answer<status::Lab> {
         let lab = std::sync::Arc::clone(self);
-        tokio::task::spawn_blocking(move || lab.overview_now())
-            .await
-            .unwrap_or_else(|e| Err(super::failed(&e)))
+        super::blocking(move || lab.overview_now()).await
     }
 
     fn overview_now(&self) -> Answer<status::Lab> {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
         let memory = self.memory(&cfg.ci_slice);
-        let seen = super::lock_ignoring_poison(&self.stacks).clone();
+        let seen = lock(&self.stacks).clone();
         let peaks = self.needs.peaks();
         self.write(|c, _| {
             let leases = store::leases(c)?;
@@ -91,10 +89,7 @@ impl Lab {
                 queue,
                 mem_after_ci_mb: Some(memory.free_mb()),
                 room: Some(room),
-                needs: Some(LearnedNeeds {
-                    measuring: self.needs.measuring(),
-                    ..peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)
-                }),
+                needs: Some(peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)),
                 stacks_checking: self.stacks_checking(),
             };
             Ok(lab)

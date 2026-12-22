@@ -2,20 +2,36 @@
 //! the **CI headroom**, what the CI runners' systemd slice may still grow by before it reaches
 //! its `memory.max`. A grant made on memory the runners take back moments later froze the PC.
 //! While the watched CI is known, the headroom is cut to its **CI booking**, what its jobs queued
-//! or running book (#176): idle CI holds nothing against stacks and leads.
+//! or running book (#176): idle CI holds nothing against stacks.
 
-/// How far, in MB, a cgroup v2 slice may still grow: its `memory.max` less its
-/// `memory.current`, as those files read (bytes; `max` for no limit). None when either is
-/// unread: the slice doesn't exist, which counts as no headroom. A slice with no limit gives no
-/// number to set aside, and one past its limit has none left: both are 0.
-pub fn ci_headroom_mb(max: Option<&str>, current: Option<&str>) -> Option<i64> {
-    let (max, current) = (max?.trim(), current?.trim());
-    let current: i64 = current.parse().ok()?;
+/// What a cgroup holds and can't give back, in whole MB, from its `memory.stat`: its anonymous and
+/// shared memory. Its page cache is left out, as the kernel drops that when memory runs short and
+/// `MemAvailable` counts it free: `memory.current` and `memory.peak` count it, and showed three
+/// times what a CI job needs. None when the text has no `anon` line.
+pub fn held_mb(memory_stat: &str) -> Option<i64> {
+    let bytes = |name: &str| -> Option<i64> {
+        memory_stat
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(' '))?
+            .trim()
+            .parse()
+            .ok()
+    };
+    let held = bytes("anon")?.saturating_add(bytes("shmem").unwrap_or(0));
+    Some(held / (1024 * 1024))
+}
+
+/// How far, in MB, a cgroup v2 slice that holds `held_mb` ([`held_mb`]) may still grow: its
+/// `memory.max` (bytes; `max` for no limit) less that. None when either is unread: the slice
+/// doesn't exist, which counts as no headroom. A slice with no limit gives no number to set
+/// aside, and one past its limit has none left: both are 0.
+pub fn ci_headroom_mb(max: Option<&str>, held_mb: Option<i64>) -> Option<i64> {
+    let (max, held_mb) = (max?.trim(), held_mb?);
     if max == "max" {
         return Some(0);
     }
     let max: i64 = max.parse().ok()?;
-    Some((max - current).max(0) / (1024 * 1024))
+    Some((max / (1024 * 1024) - held_mb).max(0))
 }
 
 /// A cgroup's `memory.peak` (bytes) in whole MB, rounded up; none when it doesn't read as a
@@ -58,6 +74,9 @@ pub struct Memory {
     /// The CI slice's headroom, in MB, cut to the CI booking once [`Memory::with_ci_booked`]
     /// has it; none when the slice doesn't exist.
     pub ci_headroom_mb: Option<i64>,
+    /// What the CI slice holds already ([`held_mb`]), in MB: gone from `available_mb`, so the
+    /// booking counts only what comes on top of it.
+    pub ci_held_mb: i64,
 }
 
 impl Memory {
@@ -83,14 +102,16 @@ impl Memory {
     }
 
     /// The memory with CI's part cut to what the watched CI books (`ci_booked_mb`, from
-    /// [`crate::fleet::Ci::ci_booked_mb`]): never more than the slice may still grow by, and
-    /// the slice's whole headroom while what CI runs isn't known (none). Without a slice it is
-    /// still none (#176).
+    /// [`crate::fleet::Ci::ci_booked_mb`]) past what its slice holds already: never more than the
+    /// slice may still grow by, and the slice's whole headroom while what CI runs isn't known
+    /// (none). Without a slice it is still none (#176).
     #[must_use]
     pub fn with_ci_booked(self, ci_booked_mb: Option<i64>) -> Memory {
         Memory {
             ci_headroom_mb: self.ci_headroom_mb.map(|headroom| {
-                ci_booked_mb.map_or(headroom, |booked| headroom.min(booked.max(0)))
+                ci_booked_mb.map_or(headroom, |booked| {
+                    headroom.min(booked.saturating_sub(self.ci_held_mb).max(0))
+                })
             }),
             ..self
         }
@@ -170,20 +191,48 @@ mod tests {
 
     #[test]
     fn headroom_is_the_slice_limit_less_what_it_uses() {
-        let max = (8 * GIB).to_string();
-        let current = (3 * GIB).to_string();
-        assert_eq!(
-            ci_headroom_mb(Some(&format!("{max}\n")), Some(&format!("{current}\n"))),
-            Some(5 * 1024)
+        let max = format!("{}\n", 8 * GIB);
+        assert_eq!(ci_headroom_mb(Some(&max), Some(3 * 1024)), Some(5 * 1024));
+    }
+
+    #[test]
+    fn a_cgroup_holds_its_anonymous_and_shared_memory_but_not_its_page_cache() {
+        let stat = format!(
+            "anon {}\nfile {}\nkernel 4096\nshmem {}\nanon_thp 0\ninactive_file {}\n",
+            2 * GIB,
+            7 * GIB,
+            GIB,
+            6 * GIB
         );
+        assert_eq!(held_mb(&stat), Some(3 * 1024));
+        assert_eq!(held_mb("anon 1048576\n"), Some(1));
+        assert_eq!(held_mb("file 1048576\nanon_thp 0\n"), None);
+        assert_eq!(held_mb(""), None);
+    }
+
+    #[test]
+    fn the_booking_counts_only_what_comes_on_top_of_what_ci_holds() {
+        let host = Memory {
+            available_mb: 20 * 1024,
+            ci_headroom_mb: Some(15 * 1024),
+            ci_held_mb: 6 * 1024,
+        };
+        // An 8 GB job that holds 6 GB already takes 2 GB more: the 6 are gone from what is available.
+        assert_eq!(host.with_ci_booked(Some(8 * 1024)).headroom_mb(), 2 * 1024);
+        assert_eq!(host.with_ci_booked(Some(4 * 1024)).headroom_mb(), 0);
+        assert_eq!(
+            host.with_ci_booked(Some(40 * 1024)).headroom_mb(),
+            15 * 1024
+        );
+        assert_eq!(host.with_ci_booked(None).headroom_mb(), 15 * 1024);
     }
 
     #[test]
     fn a_missing_slice_has_none_and_an_unlimited_or_full_one_has_zero() {
         assert_eq!(ci_headroom_mb(None, None), None);
         assert_eq!(ci_headroom_mb(Some("max\n"), None), None);
-        assert_eq!(ci_headroom_mb(Some("max\n"), Some("4096\n")), Some(0));
-        assert_eq!(ci_headroom_mb(Some("1048576"), Some("9999999")), Some(0));
+        assert_eq!(ci_headroom_mb(Some("max\n"), Some(1)), Some(0));
+        assert_eq!(ci_headroom_mb(Some("1048576"), Some(9)), Some(0));
     }
 
     #[test]
@@ -212,7 +261,7 @@ mod tests {
     fn with_no_slice_cis_part_is_the_booking_itself() {
         let host = Memory {
             available_mb: 20 * 1024,
-            ci_headroom_mb: None,
+            ..Memory::default()
         };
         assert_eq!(host.with_ci("", Some(8192)).headroom_mb(), 8192);
         assert_eq!(host.with_ci("", Some(0)).ci_headroom_mb, None);
@@ -230,11 +279,12 @@ mod tests {
         let m = Memory {
             available_mb: 12 * 1024,
             ci_headroom_mb: Some(2048),
+            ..Memory::default()
         };
         assert_eq!(m.free_mb(), 10 * 1024);
         let none = Memory {
             available_mb: 12 * 1024,
-            ci_headroom_mb: None,
+            ..Memory::default()
         };
         assert_eq!(none.free_mb(), 12 * 1024);
     }

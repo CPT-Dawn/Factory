@@ -9,29 +9,15 @@ use serde_json::Value;
 
 use crate::timestamp::Timestamp;
 
-/// A label that would not make a safe file name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BadLabel(pub String);
-
-impl fmt::Display for BadLabel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "label may only use letters, digits, _ and -, got: {:?}",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for BadLabel {}
-
 /// Checks that a review label names its files safely: `^[A-Za-z0-9_-]+$`.
-pub fn check_label(label: &str) -> Result<(), BadLabel> {
+pub fn check_label(label: &str) -> Result<(), String> {
     let safe = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if !label.is_empty() && label.chars().all(safe) {
         Ok(())
     } else {
-        Err(BadLabel(label.to_owned()))
+        Err(format!(
+            "label may only use letters, digits, _ and -, got: {label:?}"
+        ))
     }
 }
 
@@ -197,6 +183,9 @@ pub struct Past<'a> {
     pub head: &'a str,
     /// The branch it ran on, empty when detached or in an event older than the field.
     pub branch: &'a str,
+    /// The files its diff from the base changed, joined by commas, as the event lists them;
+    /// empty in an event that lists none.
+    pub files: &'a str,
 }
 
 /// What the event ledger says about one repo's reviews: those that ran, and the prefixes a
@@ -445,7 +434,8 @@ impl Fix {
                     }
                 }
             } else if let Some(file) = text.strip_prefix("+++ ") {
-                path = file.strip_prefix("b/");
+                // Git ends a path that holds a space with a tab.
+                path = file.trim_end_matches('\t').strip_prefix("b/");
             } else if let Some(hunk) = text.strip_prefix("@@ -")
                 && let Some((old, new)) = hunk.split_once(" +")
             {
@@ -606,7 +596,6 @@ impl Bundle<'_> {
     /// The bundle as one Markdown file, review.sh's sections in its order, each text fenced so
     /// nothing inside it reads as structure.
     pub fn render(&self) -> String {
-        let short = |sha: &str| sha[..sha.len().min(8)].to_owned();
         let mut out = format!(
             "# Review bundle: {}\n\nRepo {}, round {}, tier {}. Reviewed head {}.\n",
             self.label, self.repo, self.round, self.tier, self.head
@@ -918,12 +907,15 @@ pub enum Status {
     Fixed,
     /// An earlier finding the fix left open.
     StillPresent,
+    /// The reviewer gave none: a new finding, unless a fix round finds its id among the earlier
+    /// ones.
+    Unsaid,
 }
 
 impl Status {
     fn as_str(self) -> &'static str {
         match self {
-            Status::New => "new",
+            Status::New | Status::Unsaid => "new",
             Status::Fixed => "fixed",
             Status::StillPresent => "still_present",
         }
@@ -966,7 +958,7 @@ impl Finding {
         if !self.id.is_empty() {
             value["id"] = self.id.clone().into();
         }
-        if self.status != Status::New {
+        if !matches!(self.status, Status::New | Status::Unsaid) {
             value["status"] = self.status.as_str().into();
         }
         value
@@ -1013,33 +1005,16 @@ pub struct Reading {
     pub tallies: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReportError {
-    /// Neither a findings ledger nor a VERDICT line.
-    NoVerdict,
-}
-
-impl fmt::Display for ReportError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ReportError::NoVerdict => {
-                f.write_str("the report has no findings ledger and no VERDICT line")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ReportError {}
-
 impl Reading {
     /// Reads a report. Its findings ledger, the last fenced `json` block, decides the verdict
-    /// and the counts; without one, its VERDICT and FINDINGS lines do.
-    pub fn of(report: &str) -> Result<Reading, ReportError> {
+    /// and the counts; without one, its VERDICT and FINDINGS lines do. None when it has
+    /// neither.
+    pub fn of(report: &str) -> Option<Reading> {
         let tallies = findings_line(report);
         if let Some(findings) = ledger(report) {
-            return Ok(Reading::counted(findings, Vec::new(), tallies));
+            return Some(Reading::counted(findings, Vec::new(), tallies));
         }
-        let verdict = verdict_line(report).ok_or(ReportError::NoVerdict)?;
+        let verdict = verdict_line(report)?;
         let tally = |keys: &[&str]| {
             keys.iter()
                 .filter_map(|key| {
@@ -1055,7 +1030,7 @@ impl Reading {
             advisory: tally(&["standards_judgement", "spec_advisory"]),
             question: tally(&["questions"]),
         };
-        Ok(Reading {
+        Some(Reading {
             verdict,
             counts,
             findings: None,
@@ -1077,7 +1052,7 @@ impl Reading {
                     continue;
                 }
                 Status::StillPresent => still_present += 1,
-                Status::New => {}
+                Status::New | Status::Unsaid => {}
             }
             match finding.severity {
                 Severity::Blocking => counts.blocking += 1,
@@ -1101,13 +1076,23 @@ impl Reading {
     }
 
     /// Holds a fix round's reading to the round's rules. Each of the `previous` round's open
-    /// findings the reviewer did not mark by its id stays open, as still present: nothing
-    /// shows it fixed. A new finding off the lines `fix` touched is dropped, unless it is hard
-    /// or a security problem. A reading with no findings ledger is returned as it is.
+    /// findings the reviewer did not mark by its id stays open, as still present: nothing shows it
+    /// fixed. One it returned by its id with no status is still present too. A new finding off the
+    /// lines `fix` touched is dropped, unless it is hard or a security problem. A reading with no
+    /// findings ledger is returned as it is.
     pub fn within(self, previous: &[Finding], fix: &Fix) -> Reading {
         let Some(mut findings) = self.findings else {
             return self;
         };
+        for finding in &mut findings {
+            if finding.status == Status::Unsaid {
+                finding.status = if previous.iter().any(|p| p.id == finding.id) {
+                    Status::StillPresent
+                } else {
+                    Status::New
+                };
+            }
+        }
         let marked = |id: &str| {
             findings
                 .iter()
@@ -1328,16 +1313,18 @@ impl Record<'_> {
 }
 
 /// A commit as the ledger names it: its first 8 characters, as review.sh logged them.
-fn short(sha: &str) -> &str {
+pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(8)]
 }
 
 /// The findings in the report's last fenced `json` block, when it reads as a ledger.
 fn ledger(report: &str) -> Option<Vec<Finding>> {
     let start = report.rfind("```json\n")? + "```json\n".len();
-    let body = &report[start..];
-    let body = &body[..body.find("```")?];
-    let value: Value = serde_json::from_str(body).ok()?;
+    // Read to the end of the JSON value, not to the next fence: a finding may quote one.
+    let value: Value = serde_json::Deserializer::from_str(&report[start..])
+        .into_iter()
+        .next()?
+        .ok()?;
     value
         .get("findings")?
         .as_array()?
@@ -1363,7 +1350,7 @@ fn finding(value: &Value) -> Option<Finding> {
         id: text("id"),
         status: match value.get("status").and_then(Value::as_str) {
             Some(word) => Status::parse(word)?,
-            None => Status::New,
+            None => Status::Unsaid,
         },
     })
 }
@@ -1466,6 +1453,7 @@ mod tests {
             base_commit: "",
             head,
             branch: "",
+            files: "",
         }
     }
 
@@ -1831,7 +1819,8 @@ mod tests {
             assert_eq!(check_label(good), Ok(()), "{good}");
         }
         for bad in ["", "t1/r1", "../x", "t 1", "t1.r1", "é"] {
-            assert_eq!(check_label(bad), Err(BadLabel(bad.to_owned())), "{bad}");
+            let refused = check_label(bad).unwrap_err();
+            assert!(refused.ends_with(&format!("got: {bad:?}")), "{refused}");
         }
     }
 
@@ -1978,7 +1967,7 @@ mod tests {
             assert_eq!(reading.findings, None, "{report}");
         }
         for report in ["", "prose\n", "VERDICT: maybe\n"] {
-            assert_eq!(Reading::of(report), Err(ReportError::NoVerdict), "{report}");
+            assert_eq!(Reading::of(report), None, "{report}");
         }
     }
 
@@ -2089,6 +2078,12 @@ diff --git a/README.md b/README.md
         ] {
             assert_eq!(fix.touches(location), touched, "{location}");
         }
+    }
+
+    #[test]
+    fn a_path_with_a_space_is_read_without_the_tab_git_ends_it_with() {
+        let fix = Fix::of_diff("--- a/my notes.md\t\n+++ b/my notes.md\t\n@@ -1 +1 @@\n-x\n+y\n");
+        assert!(fix.touches("my notes.md:1"));
     }
 
     #[test]
@@ -2285,5 +2280,58 @@ diff --git a/README.md b/README.md
             !pairs.iter().any(|p| p.starts_with("blocking=")),
             "{pairs:?}"
         );
+    }
+
+    #[test]
+    fn a_finding_that_quotes_a_fence_does_not_end_the_ledger() {
+        for quoted in ["```", "use ```json\\n{}\\n``` here"] {
+            let entry = entry("advisory", "spec", "t", "a.md:1", "")
+                .replace(r#""summary": "s""#, &format!(r#""summary": "{quoted}""#));
+            for report in [
+                report_of(std::slice::from_ref(&entry)),
+                format!("```json\n{{\"findings\": [{entry}]}}```\nVERDICT: findings\n"),
+            ] {
+                let reading = Reading::of(&report).unwrap();
+                assert_eq!(reading.counts.advisory, 1, "{report}");
+                assert_eq!(reading.verdict, Verdict::Clean, "{report}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_old_finding_returned_with_no_status_is_still_present_and_counts_once() {
+        let previous = Previous::of_ledger(&format!(
+            r#"{{"head": "h", "findings": [{}, {}]}}"#,
+            entry("blocking", "spec", "t", "src/lib.rs:11", ""),
+            entry("blocking", "spec", "t", "b:2", "")
+        ))
+        .unwrap();
+        let report = report_of(&[
+            entry("blocking", "spec", "t", "src/lib.rs:11", r#", "id": "f1""#),
+            entry("blocking", "spec", "t", "b:2", r#", "id": "f2""#),
+            // An id no old finding has, and a finding said to be new, are new findings.
+            entry("advisory", "spec", "u", "src/lib.rs:12", r#", "id": "f3""#),
+            entry(
+                "question",
+                "spec",
+                "u",
+                "README.md:1",
+                r#", "id": "f1", "status": "new""#,
+            ),
+        ]);
+
+        let reading = Reading::of(&report)
+            .unwrap()
+            .within(&previous.open.unwrap(), &Fix::of_diff(FIX));
+
+        assert_eq!(
+            reading.counts,
+            Counts {
+                blocking: 2,
+                advisory: 1,
+                question: 1
+            }
+        );
+        assert_eq!((reading.still_present, reading.dropped.len()), (2, 0));
     }
 }

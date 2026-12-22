@@ -1,7 +1,9 @@
 //! The lab's daemon methods and what they carry. The CLI reads configs, finds the owner and runs
 //! stacks; the daemon keeps the lease store and decides grants.
 
-use factory_core::lab::devices::{Held, Reclaimed, lost, reclaimed_lost};
+use factory_core::lab::base_name;
+use factory_core::lab::config::EMULATOR_GUEST_MB;
+use factory_core::lab::devices::{Held, PhonePick, Reclaimed, lost, reclaimed_lost};
 use factory_core::lab::queue::{Holding, QueueEntry};
 use serde::{Deserialize, Serialize};
 
@@ -159,6 +161,12 @@ pub struct AcquireParams {
     /// `DEVLAB_RESERVATION`: a reservation of the caller's project to turn into this lease.
     #[serde(default)]
     pub reservation: Option<i64>,
+    /// `--own`: a new lease of its own, whatever this worktree and owner hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
+    /// [`FindParams::within`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<Process>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -220,6 +228,7 @@ impl Reservation {
             worktree: String::new(),
             owner: self.owner_key(),
             owner_label: self.owner_label.clone(),
+            own: false,
         }
     }
 }
@@ -234,6 +243,11 @@ pub struct Reserved {
     pub reservations: Vec<Reservation>,
 }
 
+/// The guest's memory a `devlab` from before `emulatorGuestMB` asks for.
+fn default_guest_mb() -> i64 {
+    EMULATOR_GUEST_MB
+}
+
 /// The devices a request asks for, and the machine settings their grant and boot follow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceAsk {
@@ -242,6 +256,9 @@ pub struct DeviceAsk {
     pub mode: String,
     pub max_emulators: u32,
     pub emulator_ram_mb: i64,
+    /// The memory of an emulator's guest.
+    #[serde(default = "default_guest_mb")]
+    pub emulator_guest_mb: i64,
     pub host_floor_mb: i64,
     pub port_base: u32,
     pub image: String,
@@ -249,9 +266,16 @@ pub struct DeviceAsk {
     pub gpu: String,
     pub stay_awake: bool,
     pub animations_off: bool,
-    /// `maxDevicesPerOwner` as the configs set it; none: all phones but one.
+    /// `maxDevicesPerOwner` as the configs set it; none: every phone, but all but one
+    /// while another owner waits for one.
     #[serde(default)]
     pub max_per_owner: Option<u32>,
+    /// The real phone it names, with `--serial` or `--model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<PhonePick>,
+    /// The API level of the emulator it asks for, with `--api`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<u32>,
 }
 
 /// A device a lease holds.
@@ -277,7 +301,14 @@ pub struct RunAsk {
     /// `--keep`: a lease the run makes outlives it. Without it, that lease ends with the run.
     #[serde(default)]
     pub keep: bool,
+    /// The run is an item of `devlab each`: it is told [`SETTLING`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub each: bool,
 }
+
+/// The note an item's run gets the moment its lease is granted, before its devices are readied. No
+/// one reads it: the run passes it on to its `devlab each`.
+pub const SETTLING: &str = "granted: its devices are being readied";
 
 /// How a run ended, in the ledger's words: [`factory_core::lab::run::End::outcome`] and
 /// [`factory_core::lab::run::Phase::word`].
@@ -287,11 +318,24 @@ pub struct RunEnd {
     pub phase: String,
 }
 
+/// The answer to a run's end, once it is recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnded {
+    /// The devices of the lease that ended with the run, as `<kind> <serial>`, when the run used
+    /// none of them through adb.
+    #[serde(default)]
+    pub unused: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindParams {
     pub worktree: String,
     pub owner: Owner,
     pub lease: Option<i64>,
+    /// The processes above the call, nearest first, up to its owner: without `lease`, a call
+    /// under the `devlab run --own` of a lease finds that lease.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<Process>,
 }
 
 /// `devlab exec`'s lease, and the command it runs on it.
@@ -404,6 +448,9 @@ pub struct Lease {
     /// The devices a waiter took from it while it ran nothing (#57).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reclaimed: Vec<ReclaimedDevice>,
+    /// Made with `--own`: no call finds it by worktree and owner.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 /// A device taken from a lease for a waiter, after the lease ran nothing for `idle_min` minutes.
@@ -416,6 +463,16 @@ pub struct ReclaimedDevice {
 }
 
 impl Lease {
+    /// The lease as a request or a check that wants its device names it.
+    pub fn as_holder(&self) -> String {
+        format!(
+            "lease {} {} ({})",
+            self.id,
+            base_name(&self.worktree),
+            self.owner_label
+        )
+    }
+
     /// Why the lease can't be used because a waiter took one of its devices, or a device it
     /// holds is gone or not usable, by the states its devices were filled with; none when
     /// nothing was taken and each is attached as `device`.
@@ -461,6 +518,7 @@ impl Lease {
             worktree: self.worktree.clone(),
             owner: self.owner_key(),
             owner_label: self.owner_label.clone(),
+            own: self.own,
         }
     }
 }
@@ -558,6 +616,9 @@ pub struct Waiter {
     /// The slots a reserve asks for, up to its owner's cap (#166); none for an acquire.
     #[serde(default)]
     pub reserve_slots: Option<u32>,
+    /// It asks for a lease of its own (`--own`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own: bool,
 }
 
 impl Waiter {
@@ -576,6 +637,8 @@ impl Waiter {
             max_slots: self.max_slots,
             // What it asks of devices is kept apart, in `activity`.
             devices: None,
+            named: None,
+            own: self.own,
         }
     }
 }

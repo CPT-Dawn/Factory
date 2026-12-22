@@ -14,12 +14,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, Once, OnceLock, mpsc};
 use std::time::Duration;
 
 use factory_adapters::adb::{AdbCli, AdbTrack};
-use factory_adapters::docker::Docker;
-use factory_adapters::emulator::EmulatorSpec;
+use factory_adapters::emulator::{EmulatorSpec, avd_for, level_image, serves};
 use factory_core::admission::Peaks;
 use factory_core::admission::admits;
 use factory_core::event::Fields;
@@ -31,17 +30,20 @@ use factory_core::lab::devices::{
     rotate_phones, shown_since,
 };
 use factory_core::lab::emulator::{
-    Boot, Settle, State, after_restart, avd_name, boot_step, booting_note, free_indexes, index_of,
-    serial_of, unit_name,
+    Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
+    unit_name,
 };
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
-    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_held_by, takes,
+    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_contested, phones_held_by, promised,
+    takes,
 };
-use factory_core::lab::ready::{Readiness, for_grant};
+use factory_core::lab::ready::{
+    Look, PREPPED_FRESH_MS, Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock,
+};
 use factory_core::lab::room::Room;
 use factory_core::lab::run::{End, Phase};
 use factory_core::lab::slots::{SlotView, slot_host_ports, slot_project_id};
@@ -50,26 +52,28 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, Lines};
+use tokio::io::{AsyncBufRead, AsyncWrite, Lines};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::check::{CHECK, CheckParams};
+use super::check::{CHECK, CheckParams, PhoneCheck};
 use super::store::{self, RunRow, Store};
 use super::wire::{
     ADB, ADB_PORT, AcquireParams, AdbParams, AdbPortParams, Board, CI_BOOKED, DeviceAsk,
     DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease,
     LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
-    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT,
-    STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams, Stopping, UNRESERVE,
-    UNRESERVE_IDS, Waiter,
+    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunEnded,
+    RunResume, SETTLING, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams,
+    StopParams, Stopping, UNRESERVE, UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
-use super::{android, context, host};
+use super::{android, at_once, context, host, stack};
 use crate::ledger::Ledger;
+use crate::lock;
 use crate::needs::Needs;
 use crate::output::Failure;
-use crate::protocol::{ErrorBody, Outcome, Request, Response, WaitLeaseParams, WaitLeaseResult};
+use crate::paths::{drop_grace, first_probes, head_start, look_every, probe_aged};
+use crate::protocol::{ErrorBody, Outcome, Request, WaitLeaseParams, WaitLeaseResult, send};
 use factory_core::lab::base_name;
 
 /// How often a waiting acquire looks again without a change to the board: a port that freed
@@ -92,10 +96,13 @@ const AWAY_GRACE_MS: i64 = 30_000;
 /// How long a caller may take to say it has its grant before the grant is given back.
 const RECEIVED_TIMEOUT: Duration = Duration::from_secs(10);
 
+mod cleanup;
+mod named;
 mod phones;
 mod proxy;
 mod reserve;
 mod strays;
+use phones::Freshen;
 pub use reserve::reserve;
 
 pub struct Lab {
@@ -116,6 +123,10 @@ pub struct Lab {
     /// clock that steps can't make an old ready probe count (#63). Written with the phone's
     /// readiness row and read beside it, under the store's lock.
     marks: Mutex<HashMap<String, Mark>>,
+    /// Each phone's ABI, by serial, once a grant has read it: a phone's never changes.
+    abis: Mutex<HashMap<String, String>>,
+    /// The devices an ended lease is being cleaned off.
+    cleanups: Arc<cleanup::Cleanups>,
     /// The lines of the reservations writes dropped since the last `gc` was told them.
     untold: Mutex<Vec<String>>,
     /// Taken to mark adb's list stale, and by a device grant from its last look at the list
@@ -159,11 +170,11 @@ pub struct Lab {
     /// What the running stacks' containers held at the stack sweep's last look, in MB; none
     /// before its first.
     stacks_mb: Mutex<Option<u64>>,
-    /// Whether docker answered the stack sweep's last look; none while it had no slot to look
-    /// at.
     /// The stray adb servers, by pid and port, that the last look could not stop: said once,
     /// not again on every look while they run on (#272).
     unstopped: Mutex<HashSet<(u32, u16)>>,
+    /// Whether docker answered the stack sweep's last look; none while it had no slot to look
+    /// at.
     docker: Mutex<Option<bool>>,
 }
 
@@ -183,6 +194,8 @@ struct DeviceList {
     /// first showed it as it shows it now. A probe of another is of an earlier attachment, or
     /// state, of it.
     since: BTreeMap<String, i64>,
+    /// When each device that adb no longer shows as `device` stopped being one, by serial.
+    gone: BTreeMap<String, Instant>,
     /// How many lists the streams have shown.
     lists: i64,
     /// How many streams have ended: a grant that read the list checks, as it commits, that
@@ -192,16 +205,35 @@ struct DeviceList {
 
 /// Of a phone's last probe: when it began, on the daemon's monotonic clock, and of which
 /// attachment of the phone ([`DeviceList::since`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Mark {
     pub attachment: i64,
     pub at: std::time::Instant,
+    /// When a lease last had the phone, if since this probe: it did not see what the lease's
+    /// command did to it, and no grant goes by it.
+    pub used: Option<std::time::Instant>,
+    /// A later look at the phone hangs.
+    pub overdue: bool,
+    /// What it found; none for a phone adb can't use.
+    pub look: Option<Look>,
 }
 
 impl Mark {
+    /// Of a probe that begins now.
+    pub fn new(attachment: i64) -> Mark {
+        Mark {
+            attachment,
+            at: std::time::Instant::now(),
+            used: None,
+            overdue: false,
+            look: None,
+        }
+    }
+
     /// How many ms before `now` the probe began.
-    pub fn age_ms(self, now: std::time::Instant) -> i64 {
-        i64::try_from(now.saturating_duration_since(self.at).as_millis()).unwrap_or(i64::MAX)
+    pub fn age_ms(&self, now: std::time::Instant) -> i64 {
+        let age = now.saturating_duration_since(self.at) + probe_aged();
+        i64::try_from(age.as_millis()).unwrap_or(i64::MAX)
     }
 }
 
@@ -212,6 +244,18 @@ pub(super) struct Probes {
 }
 
 impl DeviceList {
+    /// [`DeviceList::gone`] once adb shows `list`.
+    fn gone_by(&self, list: &[Attached]) -> BTreeMap<String, Instant> {
+        let mut gone = self.gone.clone();
+        gone.retain(|serial, _| state_of(list, serial) != Some("device"));
+        for was in self.shown.iter().flatten() {
+            if was.state == "device" && state_of(list, &was.serial) != Some("device") {
+                gone.insert(was.serial.clone(), Instant::now());
+            }
+        }
+        gone
+    }
+
     /// The list, while a stream still follows it.
     fn live(&self) -> Option<Vec<Attached>> {
         if self.stale {
@@ -220,11 +264,6 @@ impl DeviceList {
             Some(self.shown.clone().unwrap_or_default())
         }
     }
-}
-
-/// The lock, whether or not a thread panicked while it held it.
-fn lock_ignoring_poison<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 mod cockpit;
@@ -272,6 +311,8 @@ impl Lab {
             tracking: Once::new(),
             phones: OnceLock::new(),
             marks: Mutex::new(HashMap::new()),
+            abis: Mutex::new(HashMap::new()),
+            cleanups: Arc::default(),
             untold: Mutex::new(Vec::new()),
             list_gate: Mutex::new(()),
             watched: Mutex::new(HashSet::new()),
@@ -299,11 +340,12 @@ impl Lab {
     /// admitted.
     fn stack_room(&self, p: &StackRoomParams) -> Answer<Option<String>> {
         let cfg = context::machine_config().unwrap_or_default();
-        let memory = self.memory(&cfg.ci_slice);
         let peaks = self.needs.peaks();
-        let mut seen = lock_ignoring_poison(&self.stacks).clone();
+        let mut seen = lock(&self.stacks).clone();
         // Its own stack is the claim, not a part of room.
         seen.insert((p.project.clone(), p.slot), true);
+        // After the look at the stacks, as in [`gather`].
+        let memory = self.memory(&cfg.ci_slice);
         let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &peaks))?;
         let need = peaks.stack_need_mb(&p.project, cfg.stack_ram_mb);
         let fits = room.free_mb >= 0 && admits(room.free_mb, need, cfg.host_floor_mb);
@@ -323,7 +365,7 @@ impl Lab {
     }
 
     /// Has the lab count CI's part of the host's memory as `booked` says (#176): the watched
-    /// CI's jobs queued or running, so idle CI holds nothing against stacks and leads. Until
+    /// CI's jobs queued or running, so idle CI holds nothing against stacks. Until
     /// then, and while `booked` can't say, the CI slice keeps its whole headroom.
     pub fn book_ci_from(&self, booked: CiBooked) {
         let _ = self.ci.set(booked);
@@ -365,7 +407,7 @@ impl Lab {
             .name("lab-recover".to_owned())
             .spawn(move || {
                 for row in orphans {
-                    lab.discard(row.idx);
+                    lab.discard(row.idx, row.avd);
                 }
             });
     }
@@ -376,6 +418,52 @@ impl Lab {
         let mut seen = self.attached.subscribe();
         let _ = tokio::time::timeout(FIRST_LIST, seen.wait_for(|d| d.shown.is_some())).await;
         self.attached.borrow().shown.clone().unwrap_or_default()
+    }
+
+    /// adb's list ([`Lab::attached`]), once each of `serials` that it stopped showing as `device`
+    /// less than [`drop_grace`] ago is back or has had that long, or at `by`: a loose cable drops
+    /// a phone for a few seconds, and its lease is not lost for that.
+    async fn attached_again(
+        self: &Arc<Self>,
+        serials: &[String],
+        by: Option<Instant>,
+    ) -> Vec<Attached> {
+        let mut seen = self.attached.subscribe();
+        let mut shown = self.attached().await;
+        loop {
+            let until = {
+                let list = seen.borrow_and_update();
+                if let Some(now) = &list.shown {
+                    shown.clone_from(now);
+                }
+                // One gone for longer, or since before this daemon looked, is lost already.
+                let ends: Option<Vec<Instant>> = serials
+                    .iter()
+                    .filter(|s| state_of(&shown, s) != Some("device"))
+                    .map(|s| list.gone.get(s).map(|at| *at + drop_grace()))
+                    .collect();
+                ends.and_then(|ends| ends.into_iter().min())
+                    .map(|end| by.map_or(end, |by| end.min(by)))
+            };
+            match until {
+                Some(until) if Instant::now() < until => {
+                    let _ = tokio::time::timeout_at(until, seen.changed()).await;
+                }
+                _ => return shown,
+            }
+        }
+    }
+
+    /// The serials of the devices the lease `find` finds holds.
+    async fn devices_of<F>(self: &Arc<Self>, find: F) -> Vec<String>
+    where
+        F: FnOnce(&Connection) -> rusqlite::Result<Option<Lease>> + Send + 'static,
+    {
+        let lab = Arc::clone(self);
+        let lease = blocking(move || lab.read(find)).await.ok().flatten();
+        lease.map_or_else(Vec::new, |l| {
+            l.devices.into_iter().map(|d| d.serial).collect()
+        })
     }
 
     /// Lets go of each device the machine config reserves now (#212), though adb shows no new
@@ -451,7 +539,7 @@ impl Lab {
                                 .filter(|a| !reserved.contains(&a.serial))
                                 .collect();
                             lab.let_go_of_leased(&reserved);
-                            let (since, lists, ends) = {
+                            let (since, gone, lists, ends) = {
                                 let last = lab.attached.borrow();
                                 // After a gap in the stream, each device may have been
                                 // plugged in again: all are new.
@@ -462,6 +550,7 @@ impl Lab {
                                 let lists = last.lists + 1;
                                 (
                                     shown_since(before, &last.since, &list, lists),
+                                    last.gone_by(&list),
                                     lists,
                                     last.ends,
                                 )
@@ -471,6 +560,7 @@ impl Lab {
                                 shown: Some(list),
                                 stale: false,
                                 since,
+                                gone,
                                 lists,
                                 ends,
                             });
@@ -482,13 +572,13 @@ impl Lab {
                             // and one past that check has committed by the time the gate is ours.
                             // Once the store's lock is ours too, none that read it still decides.
                             {
-                                let _gate = lock_ignoring_poison(&lab.list_gate);
+                                let _gate = lock(&lab.list_gate);
                                 lab.attached.send_modify(|d| {
                                     d.stale = true;
                                     d.ends += 1;
                                 });
                             }
-                            drop(lock_ignoring_poison(&lab.store));
+                            drop(lock(&lab.store));
                             lab.phone_stream_ended();
                             lab.notify_waiters();
                         },
@@ -521,12 +611,10 @@ impl Lab {
     /// One read transaction, on a connection of its own: it waits for no write and drops
     /// nothing, so what only looks at the lab (the cockpit, the sweeps) changes none of it.
     fn read<T>(&self, work: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Answer<T> {
-        lock_ignoring_poison(&self.reader)
-            .read(work)
-            .map_err(|e| ErrorBody {
-                code: Exit::Precondition.code(),
-                message: format!("lab store {}: {e}; retry", self.path.display()),
-            })
+        lock(&self.reader).read(work).map_err(|e| ErrorBody {
+            code: Exit::Precondition.code(),
+            message: format!("lab store {}: {e}; retry", self.path.display()),
+        })
     }
 
     /// [`Lab::write`], and a line for each lease this very write dropped because its owner
@@ -546,10 +634,7 @@ impl Lab {
         tell: bool,
         work: impl FnOnce(&Connection, i64) -> rusqlite::Result<T>,
     ) -> Answer<(T, Vec<String>)> {
-        let mut store = self
-            .store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut store = lock(&self.store);
         let now = now();
         let (freed, unreserved, unstopped, ended, out) = store
             .write(|c| {
@@ -585,7 +670,7 @@ impl Lab {
         let notify = !freed.is_empty() || !unreserved.is_empty();
         // Under the store's lock, so no gc misses a reservation another write just dropped.
         let unreserved = {
-            let mut untold = lock_ignoring_poison(&self.untold);
+            let mut untold = lock(&self.untold);
             untold.extend(unreserved.iter().cloned());
             if tell {
                 std::mem::take(&mut *untold)
@@ -593,6 +678,7 @@ impl Lab {
                 Vec::new()
             }
         };
+        let cleanup = self.cleanups.begin(freed.iter().chain(&ended));
         drop(store);
         let _ = self.wake.send(());
         let lines: Vec<String> = freed
@@ -609,6 +695,7 @@ impl Lab {
                 self.attached.borrow().shown.clone(),
                 freed,
                 keeper::Power::Restore,
+                cleanup,
             );
         }
         Ok((out, lines))
@@ -630,21 +717,19 @@ impl Lab {
             store::delete_waiter(c, waiter)
         });
         if let Ok(true) = gone {
-            self.notify();
+            self.notify_waiters();
         }
     }
 
     fn callers(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
-        self.callers
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.callers)
     }
 
     /// Something in the lab changed that a slot or a lease may have felt: waiters look again
     /// and the stack sweep looks at the stacks again.
     fn notify(&self) {
         self.notify_waiters();
-        lock_ignoring_poison(&self.sweeps).ask();
+        lock(&self.sweeps).ask();
         if let Some(sweep) = self.sweep.get() {
             let _ = sweep.send(());
         }
@@ -653,13 +738,13 @@ impl Lab {
     /// Whether the stack sweep has a change to the lab still to look at: what the cockpit says of
     /// the stacks may be about to change, and docker is about to be asked.
     pub fn stacks_checking(&self) -> bool {
-        lock_ignoring_poison(&self.sweeps).checking()
+        lock(&self.sweeps).checking()
     }
 
     /// Something changed that no slot did (a list from adb, a probe, a stream that ended, a
-    /// request queued): waiters look again, and no stack sweep runs, since no stack is one
-    /// phone's or one queued request's (#67 story 47: the cockpit's stack numbers don't move, nor
-    /// docker get asked, on their account).
+    /// request queued or gone, an emulator, an adb call's end): waiters look again, and no stack
+    /// sweep runs, since no stack is one phone's or one queued request's (#67 story 47: the
+    /// cockpit's stack numbers don't move, nor docker get asked, on their account).
     fn notify_waiters(&self) {
         self.changed.send_modify(|n| *n = n.wrapping_add(1));
     }
@@ -677,14 +762,15 @@ impl Lab {
                 }
             }
             store::delete_waiter(c, waiter)?;
-            Ok(held)
+            Ok(held.map(|held| (self.cleanups.begin([&held]), held)))
         })?;
-        if let Some(held) = dropped {
+        if let Some((cleanup, held)) = dropped {
             self.notify();
             keeper::take_back_reverses_on_thread(
                 self.attached.borrow().shown.clone(),
                 vec![held],
                 keeper::Power::Restore,
+                cleanup,
             );
         }
         Ok(())
@@ -707,7 +793,7 @@ impl Lab {
 
     fn remove_waiter(&self, id: i64) {
         if let Ok(true) = self.write(|c, _| store::delete_waiter(c, id)) {
-            self.notify();
+            self.notify_waiters();
         }
     }
 }
@@ -741,7 +827,7 @@ pub async fn wait_lease(
             (false, last) if id > last => {
                 return Err(Failure::new(
                     Exit::NoLease,
-                    format!("no lease {id} was ever granted; see factory lab status"),
+                    format!("no lease {id} was ever granted; see devlab status"),
                 ));
             }
             (false, _) => {
@@ -795,7 +881,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         SLOT => |lab, p, _| reply(slot(lab, parse(p)?)),
         UNRESERVE => |lab, p, _| reply(reserve::unreserve(lab, parse(p)?)),
         UNRESERVE_IDS => |lab, p, _| reply(reserve::unreserve_ids(lab, parse(p)?)),
-        CHECK => |lab, p, _| reply(lab.check_phones(parse::<CheckParams>(p)?.serials)),
+        CHECK => |lab, p, _| reply(check(lab, parse::<CheckParams>(p)?.serials)),
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         STACK_ROOM => |lab, p, _| reply(lab.stack_room(&parse(p)?)),
         _ => return None,
@@ -805,12 +891,25 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         let lab = Arc::clone(lab);
         let _ = tokio::task::spawn_blocking(move || lab.let_go_of_reserved()).await;
     }
-    // A lease's devices and the status table are told as adb lists them now; a check waits
-    // for adb's first list, which reaches the phone watcher before it.
-    let seen = if [LEASE, EXEC, STATUS, CHECK].contains(&method) {
-        lab.attached().await
-    } else {
-        Vec::new()
+    // A lease's devices and the status table are told as adb lists them now, a lease whose phone
+    // just dropped off adb once it had time to come back; a check waits for adb's first list,
+    // which reaches the phone watcher before it.
+    let seen = match method {
+        LEASE | EXEC => {
+            let find = if method == LEASE {
+                serde_json::from_value(params.clone()).ok()
+            } else {
+                let exec = serde_json::from_value::<ExecParams>(params.clone());
+                exec.ok().map(|p| p.find)
+            };
+            let held = match find {
+                Some(find) => lab.devices_of(move |c| found(c, &find)).await,
+                None => Vec::new(),
+            };
+            lab.attached_again(&held, None).await
+        }
+        STATUS | CHECK => lab.attached().await,
+        _ => Vec::new(),
     };
     let lab = Arc::clone(lab);
     let answer = tokio::task::spawn_blocking(move || work(&lab, params, &seen))
@@ -820,6 +919,24 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         Ok(value) => Outcome::Result(value),
         Err(body) => Outcome::Error(body),
     })
+}
+
+/// `devlab check`: each phone's readiness, and whether each adb can use has a secure lock. Only a
+/// check asks for the lock: it changes no grant, so no probe of the watcher's pays for it.
+fn check(lab: &Lab, serials: Vec<String>) -> Answer<Vec<PhoneCheck>> {
+    let mut phones = lab.check_phones(serials)?;
+    let locks = at_once(&phones, |phone| {
+        let reachable = !matches!(
+            phone.readiness,
+            None | Some(Readiness::Offline | Readiness::Unauthorized | Readiness::UsbDebuggingOff)
+        );
+        let probe = || AdbCli.shell(&phone.serial, SECURE_LOCK_PROBE);
+        reachable.then(|| secure_lock(probe().as_deref())).flatten()
+    });
+    for (phone, lock) in phones.iter_mut().zip(locks) {
+        phone.secure_lock = lock;
+    }
+    Ok(phones)
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Answer<T> {
@@ -842,9 +959,19 @@ fn failed(e: &dyn std::fmt::Display) -> ErrorBody {
     }
 }
 
+/// The lease a call finds: the one it names, else the lease of its own it runs in, else its
+/// worktree and owner's.
+fn found(c: &Connection, f: &FindParams) -> rusqlite::Result<Option<Lease>> {
+    let lease = match f.lease {
+        Some(id) => Some(id),
+        None => store::own_lease_above(c, &f.within)?,
+    };
+    store::find_lease(c, &f.worktree, &f.owner, lease)
+}
+
 fn lab_lease(lab: &Lab, p: FindParams, seen: &[Attached]) -> Answer<Option<Lease>> {
     let lease = lab.write(|c, now| {
-        let lease = store::find_lease(c, &p.worktree, &p.owner, p.lease)?;
+        let lease = found(c, &p)?;
         if let Some(lease) = &lease {
             store::touch(c, lease.id, now)?;
         }
@@ -856,8 +983,7 @@ fn lab_lease(lab: &Lab, p: FindParams, seen: &[Attached]) -> Answer<Option<Lease
 /// The caller's lease for `devlab exec`, touched; a usable one counts the exec as running on it.
 fn lab_exec(lab: &Lab, p: ExecParams, seen: &[Attached]) -> Answer<Option<Lease>> {
     lab.write(|c, now| {
-        let Some(lease) = store::find_lease(c, &p.find.worktree, &p.find.owner, p.find.lease)?
-        else {
+        let Some(lease) = found(c, &p.find)? else {
             return Ok(None);
         };
         store::touch(c, lease.id, now)?;
@@ -949,7 +1075,7 @@ fn state_of<'a>(seen: &'a [Attached], serial: &str) -> Option<&'a str> {
 fn release(lab: &Lab, p: ReleaseParams) -> Answer<Released> {
     let released = lab.write(|c, now| {
         let f = &p.find;
-        let mine = |l: &Lease| held_by(l, &f.owner);
+        let mine = |l: &Lease| owned_by(l, &f.owner);
         let dropped = if p.all {
             store::leases(c)?
                 .into_iter()
@@ -969,36 +1095,38 @@ fn release(lab: &Lab, p: ReleaseParams) -> Answer<Released> {
             None => 0,
         };
         let still_held = store::leases(c)?.into_iter().filter(mine).collect();
+        let cleanup = lab.cleanups.begin(&dropped);
         Ok(Ok((
             Released {
                 dropped,
                 still_held,
             },
             unstopped,
+            cleanup,
         )))
     })?;
-    let (released, unstopped) = released?;
+    let (released, unstopped, cleanup) = released?;
     if !released.dropped.is_empty() || unstopped > 0 {
         lab.notify();
     }
-    keeper::take_back_reverses(
-        lab.attached.borrow().shown.clone().as_deref(),
-        &released.dropped,
-        keeper::Power::Restore,
-    );
+    // Read before adb runs: the list's lock, held meanwhile, would stop the device tracker, and
+    // with it every grant.
+    let shown = lab.attached.borrow().shown.clone();
+    keeper::take_back_reverses(shown.as_deref(), &released.dropped, keeper::Power::Restore);
+    drop(cleanup);
     Ok(released)
 }
 
-fn held_by(lease: &Lease, owner: &Owner) -> bool {
+fn owned_by(lease: &Lease, owner: &Owner) -> bool {
     lease.owner_pid == owner.pid && lease.owner_start == owner.start
 }
 
-/// The caller's lease, found as `find_lease` does; a lease named by id that another owner holds
+/// The caller's lease, as [`found`] finds it; a lease named by id that another owner holds
 /// is refused instead.
 fn own_lease(c: &Connection, f: &FindParams) -> rusqlite::Result<Result<Option<Lease>, ErrorBody>> {
-    let lease = store::find_lease(c, &f.worktree, &f.owner, f.lease)?;
+    let lease = found(c, f)?;
     Ok(match lease {
-        Some(lease) if f.lease.is_some() && !held_by(&lease, &f.owner) => Err(not_yours(&lease)),
+        Some(lease) if f.lease.is_some() && !owned_by(&lease, &f.owner) => Err(not_yours(&lease)),
         found => Ok(found),
     })
 }
@@ -1058,12 +1186,7 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
                     serial: d.serial.clone(),
                     kind: d.kind.clone(),
                     model: d.model.clone(),
-                    holder: format!(
-                        "lease {} {} ({})",
-                        l.id,
-                        base_name(&l.worktree),
-                        l.owner_label
-                    ),
+                    holder: l.as_holder(),
                 })
             })
             .collect();
@@ -1153,15 +1276,30 @@ struct Facts {
     cfg: MachineConfig,
     /// The measured peaks the learned needs come from.
     peaks: Arc<Peaks>,
-    /// Whether each slot's stack ran at the stack sweep's last look, by project and slot.
+    /// Whether each slot's stack ran when docker was last asked, by project and slot: just now for
+    /// the request's project, at the stack sweep's last look for the others.
     seen: BTreeMap<(String, u32), bool>,
 }
 
-fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Instant) -> Facts {
+fn gather(
+    lab: &Lab,
+    p: &AcquireParams,
+    waiter: i64,
+    attached: Vec<Attached>,
+    probes_by: Instant,
+) -> Facts {
     if p.devices.is_some() {
         forget_dead_emulators(lab, &attached);
     }
     let cfg = context::machine_config().unwrap_or_default();
+    let own = gather_stack(p.project.as_ref());
+    // This look at the project's own stacks is newer than the sweep's.
+    let mut seen = lock(&lab.stacks).clone();
+    seen.extend(own.seen);
+    // Late, so the probes are young when the grant reads them.
+    refresh_phones(lab, p, waiter, probes_by);
+    // After the look at the stacks: room books no memory for one seen running, so the memory must
+    // be read with that stack already on it.
     let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack(p) {
         let booked = lab.watched().booking(&cfg.ci_slice);
         (
@@ -1171,17 +1309,14 @@ fn gather(lab: &Lab, p: &AcquireParams, attached: Vec<Attached>, probes_by: Inst
     } else {
         (Memory::default(), None)
     };
-    let facts = Facts {
+    Facts {
         memory,
         ci_booked_mb,
         cfg,
         peaks: lab.needs.peaks(),
-        seen: lock_ignoring_poison(&lab.stacks).clone(),
-        ..gather_stack(p.project.as_ref())
-    };
-    // Last, so the probes are as young as can be when the grant reads them.
-    refresh_phones(lab, p, probes_by);
-    facts
+        seen,
+        ..own
+    }
 }
 
 /// Whether request `p` starts its project's stack: it then claims memory (#226).
@@ -1193,18 +1328,21 @@ fn starts_stack(p: &AcquireParams) -> bool {
 
 /// The facts about a project's stacks and the host's ports, for a request that asks for no device.
 fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
-    let running = match project {
-        Some(project) => match &project.stack {
-            Some(stack) => (0..project.max_slots)
+    let mut seen = BTreeMap::new();
+    let running = match project.and_then(|p| Some((p, p.stack.as_ref()?))) {
+        Some((project, stack)) => {
+            let containers = stack::Containers::now();
+            (0..project.max_slots)
                 .map(|slot| {
-                    Docker.running(&format!(
-                        "supabase_db_{}",
-                        slot_project_id(&stack.project_id, slot)
-                    ))
+                    let id = slot_project_id(&stack.project_id, slot);
+                    let up = containers.as_ref().map(|c| c.runs(&id));
+                    if let Some(up) = up {
+                        seen.insert((project.name.clone(), slot), up);
+                    }
+                    up.unwrap_or(false)
                 })
-                .collect(),
-            None => Vec::new(),
-        },
+                .collect()
+        }
         None => Vec::new(),
     };
     Facts {
@@ -1214,34 +1352,148 @@ fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
         ci_booked_mb: None,
         cfg: MachineConfig::default(),
         peaks: Arc::default(),
-        seen: BTreeMap::new(),
+        seen,
     }
 }
 
-/// For a request that may take a phone, has the phone watcher bring up to date the readiness
-/// of each phone adb shows now and no lease holds, waiting for it until `by`: it probes again
-/// one it has not looked at lately. The grant reads the store's rows. Not in a transaction: the
-/// watcher writes the store.
-fn refresh_phones(lab: &Lab, p: &AcquireParams, by: Instant) {
-    if p.devices
-        .as_ref()
-        .is_none_or(|ask| Mode::from_word(&ask.mode) == Mode::Emulator)
-    {
-        return;
+/// For a request that takes a phone, has the phone watcher bring up to date the readiness of the
+/// free phones it may take ([`Lookable`]), waiting for it until `by`: it looks again at one it has
+/// not looked at lately. The grant reads the store's rows. A request for one phone has the one it
+/// would take looked at alone first, for [`head_start`]: past that another ready phone will do soon,
+/// so one that hangs holds up no other. Not in a transaction: the watcher writes the store.
+fn refresh_phones(lab: &Lab, p: &AcquireParams, waiter: i64, by: Instant) {
+    let lookable = || {
+        let (Some(seen), since) = ({
+            let list = lab.attached.borrow();
+            (list.shown.clone(), list.since.clone())
+        }) else {
+            return Lookable::default();
+        };
+        lab.write(|c, _| {
+            let sight = Sight {
+                seen: &seen,
+                since: &since,
+                probes: &lab.probes(c)?,
+                now: std::time::Instant::now(),
+            };
+            lookable(c, p, waiter, &sight)
+        })
+        .unwrap_or_default()
+    };
+    let before = lookable();
+    if let Some((next, _)) = &before.next {
+        let wanted = Freshen {
+            serials: vec![next.clone()],
+            any: true,
+        };
+        lab.refresh_phones(wanted, by.min(Instant::now() + head_start()).into_std());
+        if lookable()
+            .next
+            .is_some_and(|(serial, ready)| ready && serial == *next)
+        {
+            return;
+        }
     }
-    let held = lab.write(|c, _| store::taken(c)).unwrap_or_default();
-    let free: Vec<String> = lab
-        .attached
-        .borrow()
-        .shown
+    if !before.free.is_empty() {
+        let wanted = Freshen {
+            serials: before.free,
+            any: before.one,
+        };
+        lab.refresh_phones(wanted, by.into_std());
+    }
+}
+
+/// The phones a grant to a request may need looked at.
+#[derive(Default)]
+struct Lookable {
+    /// Every free phone adb shows that the request may take: one it names, when it names any, and
+    /// none promised to a waiter before it, in the order of their turns. None when it takes no
+    /// phone.
+    free: Vec<String>,
+    /// Those whose ready probe is too old to grant on.
+    lapsed: Vec<String>,
+    /// The request takes its owner's only phone. The others' readiness changes nothing for it once
+    /// one is ready, since an owner may always have one.
+    one: bool,
+    /// For such a request: the phone whose turn it is, and whether that one's ready probe is fresh.
+    /// One plugged in a moment ago has its turn too, though its first look has not ended.
+    next: Option<(String, bool)>,
+    /// Such a request has a phone whose ready probe is fresh.
+    served: bool,
+}
+
+/// The phones a grant to waiter `waiter`'s request `p` may need looked at, as `sight` has them.
+fn lookable(
+    c: &Connection,
+    p: &AcquireParams,
+    waiter: i64,
+    sight: &Sight<'_>,
+) -> rusqlite::Result<Lookable> {
+    let Some(ask) = &p.devices else {
+        return Ok(Lookable::default());
+    };
+    if Mode::from_word(&ask.mode) == Mode::Emulator {
+        return Ok(Lookable::default());
+    }
+    let lease = serving(c, p)?;
+    let held = lease.iter().flat_map(|l| &l.devices);
+    let have = held
+        .filter(|d| state_of(sight.seen, &d.serial) == Some("device"))
+        .count();
+    let lacks = ask
+        .want
+        .saturating_sub(u32::try_from(have).unwrap_or(u32::MAX));
+    if lacks == 0 {
+        return Ok(Lookable::default());
+    }
+    let named = match &ask.phone {
+        Some(pick) => {
+            let probed = &sight.probes.rows;
+            match named::fitting(c, pick, waiter, lease.as_ref(), Some(sight.seen), probed)? {
+                Ok(named) => Some(named),
+                // The grant refuses it, whatever its phones are.
+                Err(_) => return Ok(Lookable::default()),
+            }
+        }
+        None => None,
+    };
+    let taken = store::taken(c)?;
+    let holdings = holdings(c)?;
+    let promised = promised(&queue_entries(c)?, waiter, &holdings);
+    let mut turns: Vec<String> = sight
+        .seen
         .iter()
-        .flatten()
-        .filter(|a| a.kind == "phone" && !held.contains(&a.serial))
+        .filter(|a| a.kind == "phone" && !taken.contains(&a.serial))
+        .filter(|a| !promised.contains(&a.serial))
+        .filter(|a| named.as_ref().is_none_or(|named| named.contains(&a.serial)))
         .map(|a| a.serial.clone())
         .collect();
-    if !free.is_empty() {
-        lab.refresh_phones(free, by.into_std());
-    }
+    rotate_phones(&mut turns, &store::phone_grants(c)?);
+    let free: Vec<&Attached> = turns
+        .iter()
+        .filter_map(|serial| sight.seen.iter().find(|a| a.serial == *serial))
+        .collect();
+    let readiness = |a: &Attached| grant_readiness(sight.probes, sight.since, a, sight.now);
+    let serials = |of: &dyn Fn(Option<Readiness>) -> bool| -> Vec<String> {
+        free.iter()
+            .filter(|a| of(readiness(a)))
+            .map(|a| a.serial.clone())
+            .collect()
+    };
+    let lapsed = serials(&|r| r.is_none());
+    let fresh = |a: &Attached| readiness(a) == Some(Readiness::Ready);
+    let one = lacks == 1 && phones_held_by(&holdings)(&p.owner.key()) == 0;
+    Ok(Lookable {
+        one,
+        served: one && free.iter().any(|a| fresh(a)),
+        next: free
+            .iter()
+            .find(|a| fresh(a) || readiness(a).is_none() || unlooked(sight.probes, sight.since, a))
+            .filter(|_| one)
+            .map(|a| (a.serial.clone(), fresh(a))),
+        free: serials(&|_| true),
+        lapsed,
+    })
 }
 
 /// Forgets the ready emulators whose unit ended: adb no longer lists them, and they hold a
@@ -1267,6 +1519,8 @@ struct Taken {
     fresh: bool,
     /// The emulators to boot, by index; each is in the store as booting.
     boots: Vec<u32>,
+    /// The idle emulators that run on until their place boots again, as the store had them.
+    replaced: Vec<store::EmulatorRow>,
     /// The phones just granted, whose ABI is still to be read.
     phones: Vec<String>,
     /// The idle emulators just granted.
@@ -1309,13 +1563,23 @@ fn drop_lost(c: &Connection, lease: Option<&Lease>, seen: &[Attached]) -> rusqli
     Ok(have)
 }
 
+/// Which phones a request may take: those in `named`, when it names one, and none in `promised`
+/// ([`promised`]).
+#[derive(Clone, Copy)]
+struct Choice<'a> {
+    named: Option<&'a BTreeSet<String>>,
+    promised: &'a BTreeSet<String>,
+}
+
 /// What the request's device ask plans for the `want` devices its lease lacks (a top-up), or
 /// why it waits. `phone_room`: the phones its owner may still take under its cap.
+#[allow(clippy::too_many_arguments)]
 fn plan(
     c: &Connection,
     ask: &DeviceAsk,
     want: u32,
     phone_room: u32,
+    choice: Choice<'_>,
     sight: Sight<'_>,
     free: Free,
     stopping: &keeper::Stopping,
@@ -1326,6 +1590,7 @@ fn plan(
         probes,
         now,
     } = sight;
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     if want == 0 {
         return Ok(Ok(None));
     }
@@ -1342,8 +1607,11 @@ fn plan(
         .filter(|a| !is_taken(&a.serial) && ready_of(a) == Some(Readiness::Ready))
         .map(|a| a.serial.clone())
         .collect();
+    let ready = free_phones.len();
+    free_phones.retain(|serial| !choice.promised.contains(serial));
+    let promised_phones = count(ready - free_phones.len());
+    free_phones.retain(|serial| choice.named.is_none_or(|named| named.contains(serial)));
     rotate_phones(&mut free_phones, &store::phone_grants(c)?);
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     // The free phones that can't be granted, by what is wrong with each; a held one is busy.
     // A request for emulators alone takes no phone, and its wait counts none of them.
     let mut unready = Unready::default();
@@ -1363,16 +1631,19 @@ fn plan(
             None | Some(Readiness::Offline | Readiness::UsbDebuggingOff) => unready.offline += 1,
         }
     }
-    // An idle emulator whose row names another GPU than the ask's, or none, is booted again on
-    // the ask's rather than handed over as it runs.
-    let idle = |on_asked_gpu: bool| -> Vec<String> {
+    // An idle emulator that runs another AVD than the ask's level needs, or whose row names another
+    // GPU than the ask's, or none, is booted again as the ask wants rather than handed over as it
+    // runs.
+    let idle = |as_asked: bool| -> Vec<String> {
         emus.iter()
             .filter(|e| {
                 State::from_word(&e.state) == State::Ready
                     && !is_taken(&e.serial)
                     && !stopping.emulators.contains(&e.idx)
                     && state_of(seen, &e.serial) == Some("device")
-                    && (e.gpu.as_deref() == Some(ask.gpu.as_str())) == on_asked_gpu
+                    && (e.gpu.as_deref() == Some(ask.gpu.as_str())
+                        && serves(e.idx, &e.avd, ask.api))
+                        == as_asked
             })
             .map(|e| e.serial.clone())
             .collect()
@@ -1383,7 +1654,7 @@ fn plan(
         free_phones,
         phone_room,
         idle_emulators: idle(true),
-        other_gpu_emulators: idle(false),
+        other_emulators: idle(false),
         emulators_running: count(emus.len()),
         max_emulators: ask.max_emulators,
         mem_available_mb: free.room_mb,
@@ -1396,8 +1667,13 @@ fn plan(
                 .filter(|a| a.kind == "phone" && is_taken(&a.serial))
                 .count(),
         ),
+        promised_phones,
     };
-    Ok(plan_devices(&input).map(|plan| {
+    let plan = match (plan_devices(&input), choice.named) {
+        (Err(_), Some(named)) => Err(named::why_waits(c, named, choice.promised, &sight)?),
+        (plan, _) => plan,
+    };
+    Ok(plan.map(|plan| {
         Some(Planned {
             plan,
             used: emus.iter().map(|e| e.idx).collect(),
@@ -1425,9 +1701,24 @@ pub(super) fn grant_readiness(
                 .marks
                 .get(&a.serial)
                 .filter(|m| Some(&m.attachment) == attachment)?;
-            Some((r.known.readiness, mark.age_ms(now)))
+            Some((r.known.readiness, mark))
         });
-    for_grant(&a.state, probed)
+    let hangs = probed.is_some_and(|(_, mark)| mark.overdue);
+    let aged = probed.map(|(was, mark)| {
+        let age = mark.used.map_or_else(|| mark.age_ms(now), |_| i64::MAX);
+        (was, age)
+    });
+    match for_grant(&a.state, aged) {
+        // One that was ready, and hangs now that it is looked at again, is out of reach.
+        None | Some(Readiness::Ready) if hangs => Some(Readiness::Offline),
+        found => found,
+    }
+}
+
+/// Whether phone `a` is there for adb, and no look at it since it was plugged has ended yet.
+fn unlooked(probes: &Probes, since: &BTreeMap<String, i64>, a: &Attached) -> bool {
+    let mark = probes.marks.get(&a.serial);
+    a.state == "device" && mark.map(|m| &m.attachment) != since.get(&a.serial)
 }
 
 /// Whether phone `a` is one a grant could take ([`grant_readiness`]): ready, or ready when last
@@ -1446,27 +1737,12 @@ pub(super) fn grantable(
         )
 }
 
-/// Whether a phone the request may take has a ready probe too old to grant on, which the
-/// grant has made again first.
-fn ready_lapsed(c: &Connection, ask: &DeviceAsk, sight: &Sight<'_>) -> rusqlite::Result<bool> {
-    if Mode::from_word(&ask.mode) == Mode::Emulator {
-        return Ok(false);
-    }
-    let taken = store::taken(c)?;
-    Ok(sight.seen.iter().any(|a| {
-        a.kind == "phone"
-            && a.state == "device"
-            && !taken.contains(&a.serial)
-            && grant_readiness(sight.probes, sight.since, a, sight.now).is_none()
-    }))
-}
-
 impl Lab {
     /// The watcher's probes as the store has them now; called in a transaction.
     pub(super) fn probes(&self, c: &Connection) -> rusqlite::Result<Probes> {
         Ok(Probes {
             rows: readiness::all(c)?,
-            marks: lock_ignoring_poison(&self.marks).clone(),
+            marks: lock(&self.marks).clone(),
         })
     }
 }
@@ -1490,11 +1766,12 @@ struct Planned {
 enum Refused {
     /// It waits, for this.
     Wait(String),
-    /// A free phone's ready probe is more than 10 s old: have it probed again, and look again.
-    /// Nothing the look did is kept.
-    Reprobe,
-    /// It is never served, for this: it gives up at once (exit 75).
-    Never(String),
+    /// These free phones' ready probes are more than 10 s old, or from before a lease held them,
+    /// or the one whose turn it is among them has none yet: have them probed again, and look
+    /// again. Nothing is granted.
+    Reprobe(Freshen),
+    /// It is never served, for this: it gives up at once, with this exit.
+    Never(Exit, String),
     /// Its wait was over by the time its look would have granted: the deadline wins over a
     /// probe that ended after it (#63). Nothing the look did is kept.
     Late,
@@ -1504,8 +1781,8 @@ impl Refused {
     /// What the wait says; a look that asks for no [`Refused::Reprobe`] gets none.
     fn why(self) -> String {
         match self {
-            Refused::Wait(why) | Refused::Never(why) => why,
-            Refused::Reprobe => "a phone is being probed again".to_owned(),
+            Refused::Wait(why) | Refused::Never(_, why) => why,
+            Refused::Reprobe(_) => "a phone is being probed again".to_owned(),
             Refused::Late => "the wait ended before the phones' probes did".to_owned(),
         }
     }
@@ -1536,6 +1813,7 @@ enum Queued {
 /// else the one its devlab call holds, so a caller that never heard of its place keeps it too.
 /// The caller counts as attached from here.
 fn enqueue(lab: &Lab, p: &AcquireParams) -> Answer<(Queued, Option<RunRow>)> {
+    let seen = lab.attached.borrow().shown.clone();
     lab.write(|c, now| {
         let kept = store::place(c, p)?;
         let queued = match kept {
@@ -1553,6 +1831,12 @@ fn enqueue(lab: &Lab, p: &AcquireParams) -> Answer<(Queued, Option<RunRow>)> {
             },
             None => {
                 let (id, deadline_ms) = insert(c, p, now)?;
+                // Another owner leaves it a phone from now on, however long its first look takes.
+                if let Some(ask) = &p.devices {
+                    let lease = serving(c, p)?;
+                    let need = device_need(ask, lease.as_ref(), seen.as_deref(), u32::MAX, false);
+                    activity::set_ask(c, id, Some(need))?;
+                }
                 Queued::Waiting {
                     id,
                     deadline_ms,
@@ -1578,6 +1862,7 @@ fn fresh_run(p: &AcquireParams, id: i64) -> RunRow {
         command: String::new(),
         session: None,
         keep: false,
+        each: false,
     });
     RunRow {
         id,
@@ -1612,17 +1897,37 @@ fn insert(c: &Connection, p: &AcquireParams, now: i64) -> rusqlite::Result<(i64,
             worktree: p.worktree.clone(),
             lease: p.lease,
             project: p.project.as_ref().map(|project| project.name.clone()),
-            slot_cap: p.project.as_ref().map(|project| project.cap),
+            slot_cap: p
+                .project
+                .as_ref()
+                .filter(|_| !(p.own && asks_phones(p)))
+                .map(|project| project.cap),
             max_slots: p.project.as_ref().map_or(0, |project| project.max_slots),
             deadline_ms,
             client_pid: p.client.as_ref().map(|client| client.pid),
             client_start: p.client.as_ref().map(|client| client.start.clone()),
             reservation: p.reservation,
             reserve_slots: None,
+            own: p.own,
         },
     )?;
     activity::forget_waiter(c, id)?;
     Ok((id, deadline_ms))
+}
+
+/// Whether `p` asks for phones alone.
+fn asks_phones(p: &AcquireParams) -> bool {
+    p.devices
+        .as_ref()
+        .is_some_and(|ask| Mode::from_word(&ask.mode) == Mode::Phone)
+}
+
+/// The lease that serves request `p` already: none when it asks for one of its own.
+fn serving(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Lease>> {
+    if p.own {
+        return Ok(None);
+    }
+    store::find_lease(c, &p.worktree, &p.owner, p.lease)
 }
 
 /// What request `p` asks for, as its `lab-wait` says it.
@@ -1665,6 +1970,20 @@ fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
     Ok(leases)
 }
 
+/// The queue, each waiter with what it asks of devices and the phones it names.
+fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
+    let asks = activity::asks(c)?;
+    let mut named = activity::named(c)?;
+    Ok(store::waiters(c)?
+        .iter()
+        .map(|w| QueueEntry {
+            devices: asks.get(&w.id).copied(),
+            named: named.remove(&w.id),
+            ..w.entry()
+        })
+        .collect())
+}
+
 /// The board a request is decided on: the leases and the reservations ([`holdings`]), the
 /// queue, and the asker's project's slots.
 fn grant_board(
@@ -1676,16 +1995,9 @@ fn grant_board(
     free: Free,
 ) -> rusqlite::Result<grant::Board> {
     let rows = store::slots(c)?;
-    let asks = activity::asks(c)?;
     Ok(grant::Board {
         leases: holdings(c)?,
-        queue: store::waiters(c)?
-            .iter()
-            .map(|w| QueueEntry {
-                devices: asks.get(&w.id).copied(),
-                ..w.entry()
-            })
-            .collect(),
+        queue: queue_entries(c)?,
         slots: project.map_or_else(Vec::new, |project| {
             (0..project.max_slots)
                 .map(|slot| {
@@ -1749,8 +2061,8 @@ fn granted_stack(c: &Connection, p: &AcquireParams, lease: &Lease) -> rusqlite::
 }
 
 /// The lease granted, or why the request waits.
-/// `reprobe`: whether a phone's ready probe found too old asks for a [`Refused::Reprobe`];
-/// else the phone is taken for offline. `by`: when the request's wait ends, if it had not when
+/// `reprobe`: whether a phone's ready probe found too old, or missing for the phone whose turn it
+/// is, asks for a [`Refused::Reprobe`]; else the phone is taken for offline. `by`: when the request's wait ends, if it had not when
 /// the look began; a device grant decided after it is [`Refused::Late`].
 fn try_grant(
     lab: &Lab,
@@ -1760,6 +2072,15 @@ fn try_grant(
     reprobe: bool,
     by: Option<std::time::Instant>,
 ) -> Answer<Result<Taken, Refused>> {
+    if let Some(ask) = &p.devices
+        && let Some(api) = ask.api
+        && let Err(why) = level_image(api, &ask.image)
+    {
+        return Err(ErrorBody {
+            code: Exit::Precondition.code(),
+            message: why,
+        });
+    }
     // Held from a device grant's last check until its transaction has committed: a stream that
     // ends meanwhile waits for the commit to mark its list stale.
     let mut gate = None;
@@ -1782,26 +2103,58 @@ fn try_grant(
             None => (Some(Vec::new()), BTreeMap::new(), 0),
         };
         let probes = lab.probes(c)?;
-        // Before anything is written: a look that has a phone probed again keeps nothing.
-        if reprobe
-            && let (Some(ask), Some(seen)) = (&p.devices, &attached)
-            && ready_lapsed(
-                c,
-                ask,
-                &Sight {
-                    seen,
-                    since: &since,
-                    probes: &probes,
-                    now: probed_by,
-                },
-            )?
+        // A request that names a phone nobody has is told so at once.
+        let named = match p.devices.as_ref().and_then(|ask| ask.phone.as_ref()) {
+            Some(pick) => {
+                let lease = serving(c, p)?;
+                let (lease, seen) = (lease.as_ref(), attached.as_deref());
+                match named::fitting(c, pick, waiter, lease, seen, &probes.rows)? {
+                    Ok(named) => Some(named),
+                    Err(refused) => return Ok(Err(refused)),
+                }
+            }
+            None => None,
+        };
+        if let Some(ask) = &p.devices
+            && let (Some(api), Some(seen)) = (ask.api, &attached)
+            && let Some(lease) = serving(c, p)?
+            && let Some(refused) = named::other_level(c, api, &lease, seen)?
         {
-            return Ok(Err(Refused::Reprobe));
+            return Ok(Err(refused));
+        }
+        let renamed = match &named {
+            Some(named) => activity::set_named(c, waiter, named)?,
+            None => false,
+        };
+        // Before the grant writes anything: a look that has a phone probed again keeps only the
+        // phones its request names.
+        if reprobe && let Some(seen) = &attached {
+            let sight = Sight {
+                seen,
+                since: &since,
+                probes: &probes,
+                now: probed_by,
+            };
+            let look = lookable(c, p, waiter, &sight)?;
+            // A phone became ready, or the look at the one before it too old, since the watcher
+            // answered: it says whether that one's turn is over.
+            let early = look.served && look.next.as_ref().is_some_and(|(_, fresh)| !fresh);
+            let again = if early { look.free } else { look.lapsed };
+            if early || (!look.served && !again.is_empty()) {
+                // The look that follows finds the names as they are, so it wakes nobody.
+                if renamed {
+                    lab.notify_waiters();
+                }
+                return Ok(Err(Refused::Reprobe(Freshen {
+                    serials: again,
+                    any: look.one,
+                })));
+            }
         }
         // What a device grant writes from here is undone when it turns out to come too late, or
         // from a list whose stream ended meanwhile.
         c.execute_batch("SAVEPOINT look")?;
-        let mut lease = store::find_lease(c, &p.worktree, &p.owner, p.lease)?;
+        let mut lease = serving(c, p)?;
         // A reservation of the caller's project is used once: it becomes the caller's lease,
         // without a turn in the queue. One that is gone (used, released or its lead exited)
         // asks for a slot the normal way. The claim is undone when the request then waits: its
@@ -1811,72 +2164,21 @@ fn try_grant(
         let mut claimed = None;
         if lease.is_none()
             && let (Some(id), Some(project)) = (p.reservation, &p.project)
-            && let Some((made, from)) =
+            && let Some((mut made, from)) =
                 reservations::claim(c, id, &project.name, &p.worktree, &p.owner, now)?
         {
+            if p.own {
+                store::make_own(c, &mut made, p.client.as_ref())?;
+            }
             lease = Some(made);
             claimed = Some(from);
         }
-        let stopping = lock_ignoring_poison(&lab.stopping).clone();
+        let stopping = lock(&lab.stopping).clone();
         let room = if claims_memory {
             room::granted(c, facts.memory, &facts.cfg, &facts.seen, &facts.peaks)?
         } else {
             Room::default()
         };
-        if claimed.is_some()
-            && p.devices.is_none()
-            && let (Some(lease), Some(project)) = (&lease, &p.project)
-        {
-            // Its stack starts on room as any held slot's does (#226).
-            let running = lease
-                .slot
-                .and_then(|slot| facts.running.get(slot as usize).copied())
-                .unwrap_or(false);
-            let free = Free::of(room, 0);
-            if starts_stack(p)
-                && let Some(why) = grant::held_stack_wait(
-                    running,
-                    free.room_mb,
-                    facts.cfg.host_floor_mb,
-                    free.ci_headroom_mb,
-                )
-            {
-                c.execute_batch("ROLLBACK TO claim")?;
-                c.execute_batch("RELEASE claim")?;
-                events::waiting(c, waiter, &why)?;
-                return Ok(Err(Refused::Wait(why)));
-            }
-            c.execute_batch("RELEASE claim")?;
-            let previous = match lease.slot {
-                Some(slot) => store::claim_slot(c, &project.name, slot, &p.worktree)?,
-                None => None,
-            };
-            let schema = match lease.slot {
-                Some(slot) => store::slot_schema(c, &project.name, slot)?,
-                None => None,
-            };
-            store::touch(c, lease.id, now)?;
-            granted_stack(c, p, lease)?;
-            let reservation = claimed.as_ref().map(|r| r.id);
-            events::lease_began(c, lease.id, reservation, 0)?;
-            let waited = events::wait_event(c, waiter, &asked(p), true, None, now)?;
-            store::delete_waiter(c, waiter)?;
-            ends_with_run(c, p, waiter, lease, claimed.as_ref())?;
-            return Ok(Ok(Taken {
-                granted: Granted {
-                    lease: lease.clone(),
-                    previous,
-                    schema,
-                    ci_booked_mb: facts.ci_booked_mb,
-                },
-                fresh: true,
-                boots: Vec::new(),
-                phones: Vec::new(),
-                reused: Vec::new(),
-                from: claimed,
-                waited,
-            }));
-        }
         // A request that starts a stack and boots emulators claims both from one room: its
         // emulators are planned on room less the stack's need (none when a slot's stack already
         // runs, which it would take), and its stack on room less the emulators' RAM.
@@ -1890,7 +2192,7 @@ fn try_grant(
             (Some(_), Some(seen)) => drop_lost(c, lease.as_ref(), seen)?,
             _ => 0,
         };
-        // All phones but one may go to one owner, of those ready or leased: an offline,
+        // The phones one owner may hold are counted of those ready or leased: an offline,
         // unauthorized or locked one is no phone to share, nor one whose ready probe is too old
         // to grant on (#63).
         let taken = store::taken(c)?;
@@ -1906,14 +2208,41 @@ fn try_grant(
                 .count();
             u32::try_from(n).unwrap_or(u32::MAX)
         });
-        let phones_held = phones_held_by(&holdings(c)?)(&p.owner.key());
+        let held = holdings(c)?;
+        let phones_held = phones_held_by(&held)(&p.owner.key());
+        let queue = queue_entries(c)?;
+        let contested = phones_contested(&queue, &p.owner.key());
+        let configured = p.devices.as_ref().and_then(|ask| ask.max_per_owner);
+        let cap = phone_cap(sharable, configured, contested);
+        // Never served is said on what is known: a phone plugged a moment ago, or not looked at
+        // for a while, may turn out ready.
+        let unknown = attached.iter().flatten().filter(|a| {
+            a.kind == "phone"
+                && !taken.contains(&a.serial)
+                && (unlooked(&probes, &since, a)
+                    || grant_readiness(&probes, &since, a, probed_by).is_none())
+        });
+        let unknown = u32::try_from(unknown.count()).unwrap_or(u32::MAX);
+        let most_phones = phone_cap(
+            sharable.map(|n| n.saturating_add(unknown)),
+            configured,
+            false,
+        );
+        let promised = match &p.devices {
+            Some(_) => promised(&queue, waiter, &held),
+            None => BTreeSet::new(),
+        };
         let planned = match (&p.devices, &attached) {
             (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
             (Some(ask), Some(attached)) => plan(
                 c,
                 ask,
                 ask.want.saturating_sub(have),
-                phone_cap(sharable, ask.max_per_owner).saturating_sub(phones_held),
+                cap.saturating_sub(phones_held),
+                Choice {
+                    named: named.as_ref(),
+                    promised: &promised,
+                },
                 Sight {
                     seen: attached,
                     since: &since,
@@ -1929,12 +2258,19 @@ fn try_grant(
             Ok(planned) => (planned, None),
             Err(why) => (None, Some(why)),
         };
+        let on_phones = planned.as_ref().is_some_and(|planned| {
+            let plan = &planned.plan;
+            !plan.phones.is_empty()
+                && plan.boot == 0
+                && plan.reuse.is_empty()
+                && plan.reboot.is_empty()
+        });
         let devices = p.devices.as_ref().map(|ask| {
             device_need(
                 ask,
                 lease.as_ref(),
                 attached.as_deref(),
-                sharable,
+                cap,
                 devices_wait.is_some(),
             )
         });
@@ -1969,7 +2305,10 @@ fn try_grant(
             project: project_ask(p, facts),
             existing: lease.as_ref().map(|l| l.slot),
             devices,
+            most_phones,
             devices_wait,
+            redeems: claimed.is_some() && p.devices.is_none(),
+            on_phones,
         };
         let (slot, new) = match grant::decide(&ask, &board, now) {
             Decision::Wait(why) => {
@@ -1982,8 +2321,8 @@ fn try_grant(
                 // What it asks of devices tells the waiters behind it whether it is in their way
                 // (#58): when that changes, they look again.
                 let reclaims = activity::set_need(c, waiter, reclaim)?;
-                if activity::set_ask(c, waiter, devices)? || reclaims {
-                    lab.notify();
+                if activity::set_ask(c, waiter, devices)? || reclaims || renamed {
+                    lab.notify_waiters();
                 }
                 return Ok(Err(Refused::Wait(why)));
             }
@@ -1992,7 +2331,7 @@ fn try_grant(
                     c.execute_batch("ROLLBACK TO claim")?;
                 }
                 c.execute_batch("RELEASE claim")?;
-                return Ok(Err(Refused::Never(why)));
+                return Ok(Err(Refused::Never(Exit::Busy, why)));
             }
             Decision::Grant { slot, new } => (slot, new),
         };
@@ -2003,14 +2342,20 @@ fn try_grant(
         let from = claimed.filter(|_| !new);
         let lease = match lease {
             Some(lease) if !new => lease,
-            _ => store::insert_lease(
-                c,
-                p.project.as_ref().map(|project| project.name.as_str()),
-                &p.worktree,
-                &p.owner,
-                slot,
-                now,
-            )?,
+            _ => {
+                let mut made = store::insert_lease(
+                    c,
+                    p.project.as_ref().map(|project| project.name.as_str()),
+                    &p.worktree,
+                    &p.owner,
+                    slot,
+                    now,
+                )?;
+                if p.own {
+                    store::make_own(c, &mut made, p.client.as_ref())?;
+                }
+                made
+            }
         };
         let (previous, schema) = match (&p.project, lease.slot) {
             (Some(project), Some(slot)) => (
@@ -2024,6 +2369,7 @@ fn try_grant(
         }
         granted_stack(c, p, &lease)?;
         let (mut boots, mut phones, mut reused) = (Vec::new(), Vec::new(), Vec::new());
+        let mut replaced = Vec::new();
         // A grant is the answer to a reclaim: the lease holds what this request asked for.
         activity::clear_reclaimed(c, lease.id)?;
         if let (Some(Planned { plan, used }), Some(ask)) = (planned, &p.devices) {
@@ -2059,13 +2405,16 @@ fn try_grant(
                     .iter()
                     .filter_map(|serial| index_of(serial, ask.port_base)),
             );
+            replaced = store::emulators(c)?;
+            replaced.retain(|row| plan.reboot.contains(&row.serial));
             let rebooted = plan
                 .reboot
                 .iter()
                 .filter_map(|serial| index_of(serial, ask.port_base));
             for idx in rebooted.chain(free_indexes(&skipped, plan.boot)) {
                 let serial = serial_of(idx, ask.port_base);
-                store::insert_emulator(c, idx, &serial, &ask.gpu, lease.id)?;
+                let avd = avd_for(idx, ask.api, &ask.image);
+                store::insert_emulator(c, idx, &serial, &ask.gpu, &avd, lease.id)?;
                 boots.push(idx);
             }
         }
@@ -2088,7 +2437,7 @@ fn try_grant(
             // The deadline wins over a probe that ended after it, and a stream that ended as
             // this look decided leaves nothing granted from its list: the request waits for the
             // next one (#63).
-            let held = lock_ignoring_poison(&lab.list_gate);
+            let held = lock(&lab.list_gate);
             let late = by.is_some_and(|by| std::time::Instant::now() >= by);
             let lost = {
                 let list = lab.attached.borrow();
@@ -2114,6 +2463,7 @@ fn try_grant(
             },
             fresh,
             boots,
+            replaced,
             phones,
             reused,
             from,
@@ -2122,8 +2472,8 @@ fn try_grant(
     });
     drop(gate);
     match looked? {
-        Err(Refused::Never(message)) => Err(ErrorBody {
-            code: Exit::Busy.code(),
+        Err(Refused::Never(exit, message)) => Err(ErrorBody {
+            code: exit.code(),
             message,
         }),
         looked => Ok(looked),
@@ -2137,7 +2487,7 @@ fn device_need(
     ask: &DeviceAsk,
     lease: Option<&Lease>,
     seen: Option<&[Attached]>,
-    sharable: Option<u32>,
+    cap: u32,
     short: bool,
 ) -> DeviceNeed {
     let usable = |serial: &str| {
@@ -2155,16 +2505,16 @@ fn device_need(
         mode: Mode::from_word(&ask.mode),
         want: ask.want,
         lacks: ask.want.saturating_sub(have),
-        cap: phone_cap(sharable, ask.max_per_owner),
+        cap,
         short,
     }
 }
 
-/// The phones one owner may hold: all phones but one, of the `sharable` ready or leased, and at
-/// least one; while adb's list is stale (none), only a cap the configs set holds.
-fn phone_cap(sharable: Option<u32>, configured: Option<u32>) -> u32 {
+/// The phones one owner may hold ([`device_cap`]), of the `sharable` ready or leased; while adb's
+/// list is stale (none), only a cap the configs set holds.
+fn phone_cap(sharable: Option<u32>, configured: Option<u32>, contested: bool) -> u32 {
     match sharable {
-        Some(phones) => device_cap(phones, configured),
+        Some(phones) => device_cap(phones, configured, contested),
         None => configured.map_or(u32::MAX, |cap| cap.max(1)),
     }
 }
@@ -2195,21 +2545,10 @@ async fn settle<W: AsyncWrite + Unpin>(
     let Some(ask) = p.devices.clone() else {
         return Ok(taken.granted.lease);
     };
-    if !taken.phones.is_empty() {
-        let (lab, phones) = (Arc::clone(lab), taken.phones.clone());
-        blocking(move || {
-            for serial in &phones {
-                let abi = android::abi(&AdbCli, serial);
-                lab.write(|c, _| store::set_abi(c, serial, abi.as_deref()))?;
-            }
-            Ok(())
-        })
-        .await?;
-    }
     if !taken.boots.is_empty() {
         let note = Outcome::Note(booting_note(taken.boots.len()));
-        send(writer, Response { id, outcome: note }).await;
-        if let Err(why) = boot(lab, &ask, lease_id, &taken.boots).await {
+        send(writer, id, note).await;
+        if let Err(why) = boot(lab, &ask, lease_id, &taken.boots, &taken.replaced).await {
             let lab = Arc::clone(lab);
             let (phones, reused) = (taken.phones.clone(), taken.reused.clone());
             blocking(move || {
@@ -2222,7 +2561,7 @@ async fn settle<W: AsyncWrite + Unpin>(
                     }
                     Ok(())
                 })?;
-                lab.notify();
+                lab.notify_waiters();
                 Ok(())
             })
             .await?;
@@ -2233,31 +2572,33 @@ async fn settle<W: AsyncWrite + Unpin>(
         }
     }
     let warnings = {
-        let lab = Arc::clone(lab);
+        let (lab, phones) = (Arc::clone(lab), taken.phones.clone());
         blocking(move || {
             let held = lab.write(|c, _| store::lease_devices(c, lease_id))?;
+            let readied = at_once(&held, |d| lab.ready(d, &ask));
+            lab.write(|c, _| {
+                for (d, (_, abi)) in held.iter().zip(&readied) {
+                    if phones.contains(&d.serial) {
+                        store::set_abi(c, &d.serial, abi.as_deref())?;
+                    }
+                }
+                Ok(())
+            })?;
             Ok(held
                 .iter()
-                .filter_map(|d| {
-                    android::prep(&AdbCli, &d.serial, ask.stay_awake, ask.animations_off)
-                        .map(|warn| format!("{}: {warn}", d.serial))
-                })
+                .zip(readied)
+                .filter_map(|(d, (warning, _))| Some(format!("{}: {}", d.serial, warning?)))
                 .collect::<Vec<String>>())
         })
         .await?
     };
     for warning in warnings {
-        send(
-            writer,
-            Response {
-                id,
-                outcome: Outcome::Note(warning),
-            },
-        )
-        .await;
+        send(writer, id, Outcome::Note(warning)).await;
     }
-    let seen = lab.attached().await;
     let lease = lab.write(|c, _| store::lease(c, lease_id))?;
+    let held = lease.iter().flat_map(|l| &l.devices);
+    let held: Vec<String> = held.map(|d| d.serial.clone()).collect();
+    let seen = lab.attached_again(&held, None).await;
     let lease = with_states(lease.unwrap_or(taken.granted.lease), &seen);
     match lease.lost() {
         Some(why) => Err(ErrorBody {
@@ -2268,11 +2609,49 @@ async fn settle<W: AsyncWrite + Unpin>(
     }
 }
 
+impl Lab {
+    /// Readies device `d`, just granted to a request that asks `ask`: a warning when it is not
+    /// ready after all, and its ABI. A phone the watcher's look of the last seconds, made for this
+    /// grant, found ready with every setting as a prep puts it is not touched, once its ABI is
+    /// known. From here on that look says nothing to the next grant.
+    fn ready(&self, d: &LeaseDevice, ask: &DeviceAsk) -> (Option<&'static str>, Option<String>) {
+        let attachment = self.attached.borrow().since.get(&d.serial).copied();
+        let now = std::time::Instant::now();
+        let prepped = lock(&self.marks).get_mut(&d.serial).is_some_and(|mark| {
+            let fresh = Some(mark.attachment) == attachment
+                && mark.used.is_none()
+                && !mark.overdue
+                && mark.age_ms(now) <= PREPPED_FRESH_MS;
+            mark.used = Some(now);
+            let look = mark.look.as_ref().filter(|_| fresh);
+            look.is_some_and(|look| look.prepped(ask.stay_awake, ask.animations_off))
+        });
+        let known = lock(&self.abis).get(&d.serial).cloned();
+        if prepped && known.is_some() {
+            return (None, known);
+        }
+        let (warning, abi) = android::prep(&AdbCli, &d.serial, ask.stay_awake, ask.animations_off);
+        // An emulator's place may be booted from another image: its ABI is not kept.
+        if d.kind == "phone"
+            && let Some(abi) = &abi
+        {
+            lock(&self.abis).insert(d.serial.clone(), abi.clone());
+        }
+        (warning, abi.or(known))
+    }
+}
+
 /// Boots the emulators at `idxs` for lease `lease`. They stay booting until every one has
 /// finished, then join the lease together. One whose unit won't start or ends, or that doesn't
 /// boot in time, fails them all: those still booting are stopped and forgotten, never marked
-/// ready, and those that finished idle.
-async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Result<(), String> {
+/// ready, and those that finished idle. One of `replaced` that still runs idles on.
+async fn boot(
+    lab: &Arc<Lab>,
+    ask: &DeviceAsk,
+    lease: i64,
+    idxs: &[u32],
+    replaced: &[store::EmulatorRow],
+) -> Result<(), String> {
     let specs: Vec<EmulatorSpec> = idxs.iter().map(|idx| android::spec(*idx, ask)).collect();
     // How many units started, and why the next one could not; a start that panicked may have
     // started any of them.
@@ -2296,7 +2675,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
     if let Err(why) = started {
         let mut booting = specs;
         let unstarted = booting.split_off(began);
-        lab.forget(booting, unstarted).await;
+        lab.forget(booting, unstarted, replaced.to_vec()).await;
         return Err(why);
     }
     let begun = Instant::now();
@@ -2323,7 +2702,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
         let steps = match steps {
             Ok(steps) => steps,
             Err(why) => {
-                lab.forget(pending, Vec::new()).await;
+                lab.forget(pending, Vec::new(), Vec::new()).await;
                 let _ = lab.hand_over(finished, None).await;
                 return Err(why);
             }
@@ -2341,7 +2720,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
             }
         }
         if let Some(why) = failed {
-            lab.forget(waiting, Vec::new()).await;
+            lab.forget(waiting, Vec::new(), Vec::new()).await;
             let _ = lab.hand_over(finished, None).await;
             return Err(why);
         }
@@ -2351,7 +2730,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
         pending = waiting;
         tokio::select! {
             _ = changed.changed() => {}
-            () = tokio::time::sleep(BOOT_LOOK) => {}
+            () = tokio::time::sleep(look_every(BOOT_LOOK)) => {}
         }
     }
 }
@@ -2408,7 +2787,7 @@ impl Lab {
                     let _ = AdbCli.shell(&spec.serial, "input keyevent 82");
                 }
             }
-            lab.notify();
+            lab.notify_waiters();
             Ok(handed)
         })
         .await;
@@ -2419,31 +2798,45 @@ impl Lab {
     }
 
     /// Discards the emulators in `booting`, whose boots began and won't finish ([`Lab::discard`]),
-    /// and forgets those in `unstarted`, whose units never started and whose snapshots stay.
-    async fn forget(self: &Arc<Self>, booting: Vec<EmulatorSpec>, unstarted: Vec<EmulatorSpec>) {
+    /// and forgets those in `unstarted`, whose units never started and whose snapshots stay. Where
+    /// the one of `replaced` that was to make way may still run, it is in the store again as it was.
+    async fn forget(
+        self: &Arc<Self>,
+        booting: Vec<EmulatorSpec>,
+        unstarted: Vec<EmulatorSpec>,
+        replaced: Vec<store::EmulatorRow>,
+    ) {
         if booting.is_empty() && unstarted.is_empty() {
             return;
         }
         let lab = Arc::clone(self);
         let _ = blocking(move || {
             for spec in &booting {
-                lab.discard(spec.idx);
+                lab.discard(spec.idx, spec.avd.clone());
             }
             for spec in &unstarted {
-                lab.write(|c, _| store::delete_emulator(c, spec.idx, "booting"))?;
+                let was = replaced
+                    .iter()
+                    .find(|row| row.idx == spec.idx)
+                    .filter(|_| android::emulators().unit_active(&spec.unit) != Some(false));
+                lab.write(|c, _| match was {
+                    Some(row) => store::put_back_emulator(c, row),
+                    None => store::delete_emulator(c, spec.idx, "booting"),
+                })?;
             }
-            lab.notify();
+            lab.notify_waiters();
             Ok(())
         })
         .await;
     }
 
-    /// Stops the emulator at `idx`, whose boot began and won't finish, without saving a snapshot,
-    /// then forgets it ([`SystemdEmulators::discard`]). While its unit runs on after a discard that
-    /// failed, its row stays booting, so no grant starts that unit again, and a thread tries the
-    /// discard again every [`DISCARD_RETRY`] until the unit has ended (#309). Blocks.
-    fn discard(self: &Arc<Self>, idx: u32) {
-        let (unit, avd) = (unit_name(idx), avd_name(idx));
+    /// Stops the emulator at `idx`, which runs AVD `avd` and whose boot began and won't finish,
+    /// without saving a snapshot, then forgets it ([`SystemdEmulators::discard`]). While its unit
+    /// runs on after a discard that failed, its row stays booting, so no grant starts that unit
+    /// again, and a thread tries the discard again every [`DISCARD_RETRY`] until the unit has ended
+    /// (#309). Blocks.
+    fn discard(self: &Arc<Self>, idx: u32, avd: String) {
+        let unit = unit_name(idx);
         // Done with the unit: the discard finished, or the unit ended though the snapshot stays,
         // which the AVD's mark keeps its next start from loading.
         let ended = |unit: &str, avd: &str| match android::emulators().discard(unit, avd) {
@@ -2455,7 +2848,7 @@ impl Lab {
         };
         let forget = move |lab: &Lab| {
             let _ = lab.write(|c, _| store::delete_emulator(c, idx, "booting"));
-            lab.notify();
+            lab.notify_waiters();
         };
         if ended(&unit, &avd) {
             forget(self);
@@ -2466,7 +2859,7 @@ impl Lab {
             .name("lab-discard".to_owned())
             .spawn(move || {
                 loop {
-                    std::thread::sleep(DISCARD_RETRY);
+                    std::thread::sleep(look_every(DISCARD_RETRY));
                     if ended(&unit, &avd) {
                         break;
                     }
@@ -2491,17 +2884,10 @@ pub async fn acquire<W, R, S>(
     S: Future<Output = ()>,
 {
     let id = Some(request.id);
-    let p: AcquireParams = match parse(request.params) {
+    let mut p: AcquireParams = match parse(request.params) {
         Ok(p) => p,
         Err(body) => {
-            send(
-                writer,
-                Response {
-                    id,
-                    outcome: Outcome::Error(body),
-                },
-            )
-            .await;
+            send(writer, id, Outcome::Error(body)).await;
             return;
         }
     };
@@ -2512,6 +2898,15 @@ pub async fn acquire<W, R, S>(
             p.worktree,
             p.owner.label
         );
+    }
+    if p.own {
+        p.lease = None;
+    } else if p.lease.is_none() && !p.within.is_empty() {
+        let (lab, within) = (Arc::clone(&lab), std::mem::take(&mut p.within));
+        // A store that can't be read refuses the request as it queues.
+        p.lease = blocking(move || lab.read(|c| store::own_lease_above(c, &within)))
+            .await
+            .unwrap_or_default();
     }
     let p = Arc::new(p);
     tokio::pin!(stopping);
@@ -2566,33 +2961,17 @@ pub async fn acquire<W, R, S>(
             return;
         }
         Err(body) => {
-            if let Some(run) = &run {
-                run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
-                    .await;
-            }
-            send(
-                writer,
-                Response {
-                    id,
-                    outcome: Outcome::Error(body),
-                },
-            )
-            .await;
+            fail(run.as_ref(), writer, id, body).await;
             return;
         }
     };
     let _attached = Present(Arc::clone(&lab), waiter);
     // A request queued makes no slot, so the stacks have nothing new to show: waiters look again.
     lab.notify_waiters();
-    let place = Response {
-        id,
-        outcome: Outcome::Queued(waiter),
-    };
-    if !send(writer, place).await {
+    let place = Outcome::Queued(waiter);
+    if !send(writer, id, place).await {
         lab.remove_waiter(waiter);
-        if let Some(run) = &run {
-            run.record(End::Lost.outcome(), Phase::Queued.word()).await;
-        }
+        lose(run.as_ref()).await;
         return;
     }
     // A wait that ran out while the daemon was away takes nothing that came free meanwhile.
@@ -2605,18 +2984,7 @@ pub async fn acquire<W, R, S>(
                 js_number(p.wait_sec)
             ),
         };
-        if let Some(run) = &run {
-            run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
-                .await;
-        }
-        send(
-            writer,
-            Response {
-                id,
-                outcome: Outcome::Error(body),
-            },
-        )
-        .await;
+        fail(run.as_ref(), writer, id, body).await;
         return;
     }
     let now = Instant::now();
@@ -2640,13 +3008,20 @@ pub async fn acquire<W, R, S>(
             // its probes took (#63); one begun after it (a wait of 0) has its one look.
             let by = (Instant::now() < deadline).then(|| deadline.into_std());
             let seen = if p.devices.is_some() {
-                lab.attached().await
+                // A phone its lease holds that just dropped off adb may be back in a moment:
+                // the look would give it up for another.
+                let asks = Arc::clone(&p);
+                let held = lab.devices_of(move |c| serving(c, &asks)).await;
+                lab.attached_again(&held, Some(deadline)).await
             } else {
                 Vec::new()
             };
             let (lab, p) = (Arc::clone(&lab), Arc::clone(&p));
             blocking(move || {
-                let facts = gather(&lab, &p, seen, deadline);
+                // The one look of a request that does not wait has time for a look at a phone.
+                let probes_by = deadline.max(Instant::now() + first_probes());
+                let probes_by = if first { probes_by } else { deadline };
+                let facts = gather(&lab, &p, waiter, seen, probes_by);
                 let mut reprobes = 0;
                 loop {
                     if !first && Instant::now() >= deadline {
@@ -2656,9 +3031,9 @@ pub async fn acquire<W, R, S>(
                     // times at most; past that, the phone is not known to be ready.
                     let reprobe = reprobes < REPROBES && Instant::now() < deadline;
                     match try_grant(&lab, &p, waiter, &facts, reprobe, by)? {
-                        Err(Refused::Reprobe) => {
+                        Err(Refused::Reprobe(wanted)) => {
                             reprobes += 1;
-                            refresh_phones(&lab, &p, deadline);
+                            lab.refresh_phones(wanted, deadline.into_std());
                         }
                         tried => return Ok(Some(tried)),
                     }
@@ -2671,6 +3046,10 @@ pub async fn acquire<W, R, S>(
             // The wait ran out before this look: what the last one found.
             Ok(None) => said.clone(),
             Ok(Some(Ok(taken))) => {
+                // Before anyone else hears of the grant, and before the devices are readied.
+                if p.run.as_ref().is_some_and(|run| run.each) {
+                    send(writer, id, Outcome::Note(SETTLING.to_owned())).await;
+                }
                 lab.notify();
                 lab.watch_owner(&taken.granted.lease);
                 let (fresh, previous, schema, ci_booked_mb) = (
@@ -2727,7 +3106,7 @@ pub async fn acquire<W, R, S>(
                             }
                         }
                         let outcome = Outcome::Error(body);
-                        let answered = send(writer, Response { id, outcome }).await;
+                        let answered = send(writer, id, outcome).await;
                         if !given_back {
                             let _ = lab.settle(waiter, (!answered && fresh).then_some(&lease));
                         }
@@ -2749,18 +3128,7 @@ pub async fn acquire<W, R, S>(
             Ok(Some(Err(refused))) => refused.why(),
             Err(body) => {
                 lab.remove_waiter(waiter);
-                if let Some(run) = &run {
-                    run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
-                        .await;
-                }
-                send(
-                    writer,
-                    Response {
-                        id,
-                        outcome: Outcome::Error(body),
-                    },
-                )
-                .await;
+                fail(run.as_ref(), writer, id, body).await;
                 return;
             }
         };
@@ -2770,30 +3138,14 @@ pub async fn acquire<W, R, S>(
                 code: Exit::Busy.code(),
                 message: format!("gave up after {} s: {why}", js_number(p.wait_sec)),
             };
-            if let Some(run) = &run {
-                run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
-                    .await;
-            }
-            send(
-                writer,
-                Response {
-                    id,
-                    outcome: Outcome::Error(body),
-                },
-            )
-            .await;
+            fail(run.as_ref(), writer, id, body).await;
             return;
         }
         if why != said {
-            let note = Response {
-                id,
-                outcome: Outcome::Note(format!("waiting: {why}")),
-            };
-            if !send(writer, note).await {
+            let note = Outcome::Note(format!("waiting: {why}"));
+            if !send(writer, id, note).await {
                 lab.remove_waiter(waiter);
-                if let Some(run) = &run {
-                    run.record(End::Lost.outcome(), Phase::Queued.word()).await;
-                }
+                lose(run.as_ref()).await;
                 return;
             }
             said = why;
@@ -2808,9 +3160,7 @@ pub async fn acquire<W, R, S>(
             line = lines.next_line() => {
                 let Ok(Some(line)) = line else {
                     lab.remove_waiter(waiter);
-                    if let Some(run) = &run {
-                        run.record(End::Lost.outcome(), Phase::Queued.word()).await;
-                    }
+                    lose(run.as_ref()).await;
                     return;
                 };
                 if let Some(run) = &mut run
@@ -2822,14 +3172,7 @@ pub async fn acquire<W, R, S>(
                         code: Exit::Precondition.code(),
                         message: "the run was stopped while queued".to_owned(),
                     };
-                    send(
-                        writer,
-                        Response {
-                            id,
-                            outcome: Outcome::Error(body),
-                        },
-                    )
-                    .await;
+                    send(writer, id, Outcome::Error(body)).await;
                     return;
                 }
             }
@@ -2916,14 +3259,7 @@ where
         Receipt::Gone { end }
     };
     let value = serde_json::to_value(granted).unwrap_or(Value::Null);
-    let sent = send(
-        writer,
-        Response {
-            id,
-            outcome: Outcome::Result(value),
-        },
-    )
-    .await;
+    let sent = send(writer, id, Outcome::Result(value)).await;
     if !sent {
         return give_back(None);
     }
@@ -2940,14 +3276,7 @@ where
                 Ok(()) => Outcome::Result(Value::Bool(true)),
                 Err(body) => Outcome::Error(body),
             };
-            send(
-                writer,
-                Response {
-                    id: Some(said.id),
-                    outcome,
-                },
-            )
-            .await;
+            send(writer, Some(said.id), outcome).await;
             Receipt::Received { then: None }
         }
         _ => match run_end(&line) {
@@ -2966,6 +3295,24 @@ fn run_end(line: &str) -> Option<RunEnd> {
     (request.method == RUN_END)
         .then(|| serde_json::from_value(request.params).ok())
         .flatten()
+}
+
+/// The devices lease `lease` holds, as `<kind> <serial>`, when it used none of them through adb: no
+/// call is on record and no connection of its adb proxy uses one now.
+fn never_used(lab: &Lab, c: &Connection, lease: i64) -> rusqlite::Result<Vec<String>> {
+    let Some(held) = store::lease(c, lease)? else {
+        return Ok(Vec::new());
+    };
+    let used = activity::adb_uses(c)?.keys().any(|(id, _)| *id == lease)
+        || !lab.proxied(std::slice::from_ref(&held)).is_empty();
+    if used {
+        return Ok(Vec::new());
+    }
+    Ok(held
+        .devices
+        .iter()
+        .map(|d| format!("{} {}", d.kind, d.serial))
+        .collect())
 }
 
 /// A `devlab run` the daemon follows, from its acquire to its end, across daemon restarts:
@@ -3041,17 +3388,11 @@ impl Run {
                 continue;
             };
             if let Some(end) = run_end(&line) {
-                self.record(end.outcome, &end.phase).await;
+                let unused = self.record(end.outcome, &end.phase).await;
                 if request.id == RUN_END_ID {
-                    let done = Outcome::Result(Value::Bool(true));
-                    send(
-                        writer,
-                        Response {
-                            id: Some(request.id),
-                            outcome: done,
-                        },
-                    )
-                    .await;
+                    let ended = RunEnded { unused };
+                    let done = Outcome::Result(serde_json::to_value(ended).unwrap_or_default());
+                    send(writer, Some(request.id), done).await;
                 }
                 return;
             }
@@ -3070,8 +3411,10 @@ impl Run {
         }
     }
 
-    /// Writes the run's `lab-run` event, unless another took the run out of the store first.
-    async fn record(&self, outcome: String, phase: &str) {
+    /// Writes the run's `lab-run` event, unless another took the run out of the store first. The
+    /// devices of the lease that ended with it, when the run used none of them through adb.
+    async fn record(&self, outcome: String, phase: &str) -> Vec<String> {
+        let mut unused = Vec::new();
         if self.kept {
             let (lab, id) = (Arc::clone(&self.lab), self.row.id);
             let taken = blocking(move || {
@@ -3079,24 +3422,30 @@ impl Run {
                     let Some(run) = store::take_run(c, id)? else {
                         return Ok(None);
                     };
+                    let mut unused = Vec::new();
                     if let Some(lease) = run.lease {
                         store::touch(c, lease, now)?;
+                        unused = never_used(&lab, c, lease)?;
                     }
-                    Ok(Some((run, store::end_run_lease(c, id, now)?)))
+                    let ended = store::end_run_lease(c, id, now)?;
+                    let cleanup = lab.cleanups.begin(&ended);
+                    Ok(Some((unused, ended, cleanup)))
                 })
             })
             .await;
             match taken {
-                Ok(None) => return,
+                Ok(None) => return unused,
                 // A run's end frees its lease's devices for the keeper's next look, or ends the
                 // lease it made.
-                Ok(Some((_, ended))) => {
+                Ok(Some((left, ended, cleanup))) => {
                     self.lab.notify();
                     if let Some(ended) = ended {
+                        unused = left;
                         keeper::take_back_reverses_on_thread(
                             self.lab.attached.borrow().shown.clone(),
                             vec![ended],
                             keeper::Power::Restore,
+                            cleanup,
                         );
                     }
                 }
@@ -3105,6 +3454,7 @@ impl Run {
         }
         let (lab, fields) = (Arc::clone(&self.lab), run_fields(&self.row, outcome, phase));
         let _ = tokio::task::spawn_blocking(move || lab.log("lab-run", fields)).await;
+        unused
     }
 }
 
@@ -3144,21 +3494,13 @@ pub async fn resume_run<W, R, S>(
         Ok(row) => row,
         Err(body) => {
             let outcome = Outcome::Error(body);
-            send(writer, Response { id, outcome }).await;
+            send(writer, id, outcome).await;
             return;
         }
     };
     let _attached = Present(Arc::clone(&lab), row.id);
     let followed = Outcome::Result(Value::Bool(true));
-    if !send(
-        writer,
-        Response {
-            id,
-            outcome: followed,
-        },
-    )
-    .await
-    {
+    if !send(writer, id, followed).await {
         return;
     }
     let mut run = Run {
@@ -3206,13 +3548,25 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| Err(failed(&e)))
 }
 
-/// Writes one response line; false when the client is gone.
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, response: Response) -> bool {
-    let Ok(mut line) = serde_json::to_string(&response) else {
-        return false;
-    };
-    line.push('\n');
-    writer.write_all(line.as_bytes()).await.is_ok()
+/// Refuses request `id` with `body`, once its run, if it has one, is on record as ended by it.
+async fn fail<W: AsyncWrite + Unpin>(
+    run: Option<&Run>,
+    writer: &mut W,
+    id: Option<u64>,
+    body: ErrorBody,
+) {
+    if let Some(run) = run {
+        run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
+            .await;
+    }
+    send(writer, id, Outcome::Error(body)).await;
+}
+
+/// Records the run of a caller that went away while it queued, if it has one.
+async fn lose(run: Option<&Run>) {
+    if let Some(run) = run {
+        run.record(End::Lost.outcome(), Phase::Queued.word()).await;
+    }
 }
 
 /// Milliseconds since the epoch, on the lab's wall clock ([`crate::clock::lab_now_ms`]).

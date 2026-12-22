@@ -20,7 +20,7 @@ mod record;
 mod repos;
 
 pub use harness::{Cli, Doc, Files, Skill};
-pub use machine::Daemon;
+pub use machine::{Avd, Avds, Daemon, PrivateList};
 pub use models::Replies;
 pub use paths::quoted as quoted_paths;
 pub use record::Used;
@@ -66,6 +66,8 @@ pub struct Facts<'a> {
     pub state_bytes: Read<u64>,
     /// `[doctor] state_gb`: the most it may take.
     pub state_gb: Read<f64>,
+    /// The AVDs devlab made.
+    pub avds: Read<Avds>,
     /// The Claude plan's weekly window as last read.
     pub weekly: Read<Option<UsageWindow>>,
     /// The text of `harness/EXPERIMENTS.md`.
@@ -80,6 +82,10 @@ pub struct Facts<'a> {
     pub dialogs: Read<usize>,
     /// The older model each session of the last 24 hours fell back to, one entry per session.
     pub fallbacks: Read<Vec<String>>,
+    /// The owner's list of private addresses; none without the file, which turns the guard off.
+    pub private_list: Read<Option<PrivateList>>,
+    /// Whether the hooks can read their part of the config.
+    pub hook_config: Read<()>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -147,7 +153,7 @@ struct Check {
     run: fn(&Facts) -> Vec<Finding>,
 }
 
-const CHECKS: [Check; 14] = [
+const CHECKS: [Check; 16] = [
     Check {
         name: "hooks",
         run: harness::hooks,
@@ -181,6 +187,10 @@ const CHECKS: [Check; 14] = [
         run: machine::room,
     },
     Check {
+        name: "emulators",
+        run: machine::emulators,
+    },
+    Check {
         name: "main",
         run: repos::main,
     },
@@ -204,13 +214,23 @@ const CHECKS: [Check; 14] = [
         name: "fallbacks",
         run: record::fallbacks,
     },
+    Check {
+        name: PRIVATE_CHECK,
+        run: machine::private_addresses,
+    },
 ];
+
+/// The check of the private-address guard, whose outcome also says how much the guard holds.
+const PRIVATE_CHECK: &str = "private-addresses";
 
 /// What one check found; nothing is ok.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Outcome {
     pub check: &'static str,
     pub findings: Vec<Finding>,
+    /// A fact the check reports whether or not it found anything wrong.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl Outcome {
@@ -229,6 +249,9 @@ pub fn diagnose(facts: &Facts) -> Diagnosis {
     let outcome = |check: &Check| Outcome {
         check: check.name,
         findings: (check.run)(facts),
+        note: (check.name == PRIVATE_CHECK)
+            .then(|| machine::guard(facts))
+            .flatten(),
     };
     Diagnosis(CHECKS.iter().map(outcome).collect())
 }
@@ -247,6 +270,11 @@ impl Diagnosis {
             .collect()
     }
 
+    /// How much the private-address guard holds, or that it is off; none when that can't be read.
+    pub fn guard(&self) -> Option<&str> {
+        self.0.iter().find_map(|outcome| outcome.note.as_deref())
+    }
+
     /// The run's tally, as `factory status` keeps it.
     pub fn tally(&self, at: i64) -> Tally {
         Tally {
@@ -263,6 +291,9 @@ impl Diagnosis {
         for outcome in &self.0 {
             let level = outcome.level().map_or("ok", Level::as_str);
             let _ = write!(text, "\n## {}: {level}\n", outcome.check);
+            if let Some(note) = &outcome.note {
+                let _ = write!(text, "\nThe {note}.\n");
+            }
             for finding in &outcome.findings {
                 let _ = write!(
                     text,
@@ -283,7 +314,11 @@ impl Diagnosis {
             .iter()
             .map(|o| {
                 let level = o.level().map_or("ok", Level::as_str);
-                json!({"check": o.check, "level": level, "findings": o.findings})
+                let mut check = json!({"check": o.check, "level": level, "findings": o.findings});
+                if let Some(note) = &o.note {
+                    check["note"] = json!(note);
+                }
+                check
             })
             .collect();
         json!({

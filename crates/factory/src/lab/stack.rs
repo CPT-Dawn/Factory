@@ -3,11 +3,12 @@
 //! `config.toml` with the slot's own project id and ports. No stack command runs inside a
 //! store transaction: these all run in the CLI.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use factory_adapters::docker::{Docker, container_cgroups};
+use factory_adapters::docker::{Container, Docker, container_cgroups};
 use factory_adapters::supabase::SupabaseCli;
 use factory_core::exit::Exit;
 use factory_core::lab::config::ProjectConfig;
@@ -157,7 +158,46 @@ pub fn slot_stack_id(row: &SlotRow) -> String {
 }
 
 pub fn running(project_id: &str) -> bool {
-    Docker.running(&format!("supabase_db_{project_id}"))
+    Docker.running(&db_container(project_id))
+}
+
+/// The container of a stack that says whether the stack runs.
+fn db_container(project_id: &str) -> String {
+    format!("supabase_db_{project_id}")
+}
+
+/// The containers docker runs now, asked once for every stack a look is about.
+pub struct Containers(Vec<Container>);
+
+impl Containers {
+    /// None when docker doesn't answer.
+    pub fn now() -> Option<Containers> {
+        Docker.containers().map(Containers)
+    }
+
+    /// Whether the stack `project_id` runs.
+    pub fn runs(&self, project_id: &str) -> bool {
+        let db = db_container(project_id);
+        self.0.iter().any(|c| c.name == db)
+    }
+
+    /// What the running containers of each of the stacks `project_ids` hold, by project id; see
+    /// [`memory`] for the ones left out.
+    pub fn memory(&self, project_ids: &[&str]) -> BTreeMap<String, StackMemory> {
+        let ids_of = |project_id: &str| -> Vec<String> {
+            self.0
+                .iter()
+                .filter(|c| c.supabase_project == project_id)
+                .map(|c| c.id.clone())
+                .collect()
+        };
+        let all: Vec<String> = project_ids.iter().flat_map(|id| ids_of(id)).collect();
+        let pids = Docker.main_pids(&all);
+        project_ids
+            .iter()
+            .filter_map(|id| Some(((*id).to_owned(), memory(&ids_of(id), &pids)?)))
+            .collect()
+    }
 }
 
 /// What the running containers of a stack hold, in MB, each the sum over its containers.
@@ -171,20 +211,18 @@ pub struct StackMemory {
     pub current_mb: Option<u64>,
 }
 
-/// What the running containers of the stack `project_id` hold. None unless every container's
-/// cgroup can be read: docker lists none, or puts a cgroup where none is looked for, and a part
-/// of the stack would pass for all of it.
+/// What the running containers `ids` of a stack hold, their main PIDs `pids`. None unless every
+/// container's cgroup can be read: docker lists none, or puts a cgroup where none is looked for,
+/// and a part of the stack would pass for all of it.
 ///
 /// A container's cgroup is its main PID's, as the kernel's process table says, wherever its
 /// daemon put it: the system one, or a rootless one under the user manager. Where that can't
 /// be read, the system daemon's places are looked in.
-pub fn memory(project_id: &str) -> Option<StackMemory> {
+fn memory(ids: &[String], pids: &BTreeMap<String, u32>) -> Option<StackMemory> {
     let root = factory_adapters::cgroup::cgroup_root();
-    let ids = Docker.running_ids(project_id);
     if ids.is_empty() {
         return None;
     }
-    let pids = Docker.main_pids(&ids);
     let proc = crate::paths::proc_dir();
     let dirs: Vec<Vec<PathBuf>> = ids
         .iter()
@@ -215,11 +253,6 @@ pub fn memory(project_id: &str) -> Option<StackMemory> {
         peak_mb: sum("memory.peak")?,
         current_mb: sum("memory.current"),
     })
-}
-
-/// Whether docker answers at all: its daemon, not a container.
-pub fn docker_answers() -> bool {
-    Docker.answers()
 }
 
 /// Sets the stack's containers to restart never: docker's `unless-stopped` would bring a stack

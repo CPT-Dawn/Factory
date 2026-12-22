@@ -45,8 +45,6 @@ pub enum LeaseEnd {
     Release,
     /// Its owner exited.
     OwnerExit,
-    /// The keeper took it back for a waiter.
-    Reclaim,
     /// Its grant never reached its caller, or failed as it was handed over.
     SettleFailed,
 }
@@ -57,7 +55,6 @@ impl LeaseEnd {
             LeaseEnd::RunEnd => "run-end",
             LeaseEnd::Release => "release",
             LeaseEnd::OwnerExit => "owner-exit",
-            LeaseEnd::Reclaim => "reclaim",
             LeaseEnd::SettleFailed => "settle-failed",
         }
     }

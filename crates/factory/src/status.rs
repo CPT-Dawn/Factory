@@ -20,18 +20,15 @@ use crate::protocol::{BackendSlots, STATUS, StatusParams};
 use crate::quotas::{AGY_GLANCE, QuotaKeeper};
 use crate::router::Router;
 use crate::waits::Registry;
-use factory_core::quota::WhenBusy;
 
 pub fn run() -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let backends = config::review_backends(&paths)?
         .into_iter()
         .map(|backend| BackendSlots {
-            step_over_ms: None,
             cli: Some(config::cli_name(backend.cli).to_owned()),
             name: backend.name,
             concurrency: backend.concurrency,
-            when_busy: backend.when_busy.unwrap_or(WhenBusy::Queue).into(),
         })
         .collect();
     let claude_hold_at = config::claude_hold_at(&paths)?;

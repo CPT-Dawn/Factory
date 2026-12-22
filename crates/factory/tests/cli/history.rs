@@ -138,6 +138,7 @@ fn rows_past_90_days_are_pruned_when_the_daemon_starts() {
 #[test]
 fn rows_past_90_days_are_pruned_in_a_daemon_that_sits_idle() {
     let (sandbox, skew) = skewed();
+    let sandbox = sandbox.env("FACTORY_LOOK_MS", "200");
     two_readings(&sandbox, &skew);
     assert_eq!(rows(&sandbox, &[]).len(), 4);
 

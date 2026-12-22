@@ -31,12 +31,11 @@ fi
   echo "$unit $gpu" >> "$w/unit-gpus"
   echo "$unit $avd_home/$avd.avd" >> "$w/unit-avds"
 ) 9> "$w/units.lock"
-if [ -d "$avd_home/$avd.avd/snapshots/default_boot" ]; then
-  echo "$unit quick" >> "$w/boots"
-else
-  echo "$unit cold" >> "$w/boots"
-fi
+boot=cold
+[ -d "$avd_home/$avd.avd/snapshots/default_boot" ] && boot=quick
 (
   flock 9
   echo "emulator-$port device product:sdk_gphone64_x86_64 model:sdk_gphone64_x86_64 device:emu64xa" >> "$w/devices"
 ) 9> "$w/devices.lock"
+# Last, so that a test that sees the start finds the emulator there.
+echo "$unit $boot" >> "$w/boots"

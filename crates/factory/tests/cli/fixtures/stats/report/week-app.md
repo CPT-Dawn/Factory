@@ -59,7 +59,7 @@ Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/
 | Phone wait, median seconds (granted waits that asked for a phone) | 637.0 *low n* | 232.5 | +404.5, worse | 1 | factory lab (E60), devlab.json caps |
 | Idle device-hours held while someone waited (a lease's idle time spread evenly over its hold) | 0.3 *low n* | 0.0 | +0.3, worse | 8 | factory lab (E60): leases that end with their work, the idle reclaim |
 | Reclaims (devices taken from idle leases; n is leases ended) | 1 | 0 | +1 | 12 | factory lab (E60): the idle reclaim minutes; fewer idle leases, fewer reclaims |
-| Phone time not ready, hours (n is the stretches) | 220.6 *low n* | 126.3 | +94.3, worse | 3 | factory lab (E60): phone readiness (stay-awake, unlock), notifications |
+| Phone time not ready, hours (n is the stretches) | 280.5 *low n* | 242.0 | +38.5, worse | 4 | factory lab (E60): phone readiness (stay-awake, unlock), notifications |
 
 ## Harness failures by class
 

@@ -15,9 +15,9 @@ use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use serde_json::{Map, Value, json};
 
-use crate::support::Sandbox;
 use crate::support::seed;
 use crate::support::world::poll_until;
+use crate::support::{Sandbox, finish, spawn};
 
 /// The moment every input file was last changed; a review's prompt, 100 s before.
 const T: u64 = 1_795_400_000;
@@ -519,7 +519,9 @@ fn the_daemon_collects_once_it_starts_and_again_an_hour_on() {
     let skew = PathBuf::from("clock-skew");
     let sandbox = Sandbox::new().env("FACTORY_STATS_PASSES", "on");
     let skew = sandbox.path(&skew);
-    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let sandbox = sandbox
+        .env("FACTORY_CLOCK_SKEW_FILE", &skew)
+        .env("FACTORY_LOOK_MS", "200");
     machine(&sandbox);
 
     let out = sandbox.factory(&["status"]);
@@ -630,6 +632,131 @@ fn a_store_an_older_parser_wrote_has_its_claude_sessions_read_again_once() {
         })
         .unwrap();
     assert_eq!(parser, "7");
+}
+
+/// A session log `id` under the sandbox's projects, started in `cwd`, with one prompt for each
+/// time it is written to.
+fn log_in(sandbox: &Sandbox, id: &str, cwd: &str) {
+    let dir = sandbox.path("home/.claude/projects/p");
+    fs::create_dir_all(&dir).unwrap();
+    let line = json!({"type": "user", "cwd": cwd, "timestamp": "2026-11-20T10:00:00Z",
+                      "message": {"role": "user", "content": "go"}});
+    let file = dir.join(format!("{id}.jsonl"));
+    let before = fs::read_to_string(&file).unwrap_or_default();
+    fs::write(file, format!("{before}{line}\n")).unwrap();
+}
+
+#[test]
+fn a_pass_reads_each_checkouts_own_history_whatever_git_dir_it_inherited() {
+    let sandbox = Sandbox::new();
+    let shop = sandbox.kode_repo("shop", "https://github.com/CPT-Dawn/shop.git");
+    sandbox.git(
+        &shop,
+        &["commit", "-q", "--allow-empty", "-m", "chore: one"],
+    );
+    // Two commits on main, in a repo no pass watches, as a git hook's GIT_DIR would name it.
+    let elsewhere = sandbox.repo();
+    sandbox.git(&elsewhere, &["branch", "-q", "-f", "main", "work"]);
+    let mut cmd = sandbox.factory_command(&["stats", "collect", "--no-gh", "--json"]);
+    cmd.env("GIT_DIR", elsewhere.join(".git"));
+
+    let out = finish(spawn(cmd));
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let got: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(got["repos"][0]["name"], "shop", "{got}");
+    assert_eq!(got["repos"][0]["commits"], 1, "{got}");
+}
+
+#[test]
+fn a_bare_tilde_in_the_config_is_the_home_directory() {
+    let sandbox = Sandbox::new();
+    let shop = sandbox.path("home/shop");
+    fs::create_dir_all(&shop).unwrap();
+    sandbox.git(&shop, &["init", "-q", "-b", "main"]);
+    sandbox.git(
+        &shop,
+        &["commit", "-q", "--allow-empty", "-m", "chore: one"],
+    );
+    let config = sandbox.path("config/factory");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config.toml"), "[stats]\nkode_dir = \"~\"\n").unwrap();
+
+    let out = sandbox.factory(&["stats", "collect", "--no-gh", "--json"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let got: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(got["repos"][0]["name"], "shop", "{got}");
+}
+
+#[test]
+fn a_session_keeps_its_repo_once_its_worktree_is_gone() {
+    let sandbox = Sandbox::new();
+    let root = root(&sandbox);
+    let bundle = fixtures().join("App.bundle");
+    sandbox.git(
+        &sandbox.path(""),
+        &["clone", "-q", bundle.to_str().unwrap(), "App"],
+    );
+    // A worktree whose path names no repo, and two whose path does, gone before any pass.
+    let away = format!("{root}/away/scratch");
+    sandbox.git(
+        &sandbox.path("App"),
+        &["worktree", "add", "-q", "-b", "away", &away],
+    );
+    let claude = format!("{root}/Demo/.claude/worktrees/agent-1");
+    let herdr = format!("{root}/.herdr/worktrees/Demo/t9/src");
+    let plain = format!("{root}/gone/plain");
+    let logs = [
+        ("away", &away),
+        ("claude", &claude),
+        ("herdr", &herdr),
+        ("plain", &plain),
+    ];
+    let pass = || {
+        let out = sandbox.factory(&["stats", "collect", "--no-gh"]);
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
+        let day = ["--since", "2026-11-20", "--until", "2026-11-21"];
+        let out = sandbox.factory(&[&["stats", "sessions"][..], &day].concat());
+        assert_eq!(out.code, 0, "{out:?}");
+        let table = out.stdout.trim_end().rsplit(" → ").next().unwrap();
+        let mut sessions: Vec<(String, String)> = fs::read_to_string(table)
+            .unwrap()
+            .lines()
+            .skip(1)
+            .map(|row| {
+                // When it started, its id, its kind and its repo come first.
+                let columns: Vec<&str> = row.split_whitespace().collect();
+                (columns[1].to_owned(), columns[3].to_owned())
+            })
+            .collect();
+        sessions.sort();
+        sessions
+    };
+    let want = [
+        ("away", "App"),
+        ("claude", "Demo"),
+        ("herdr", "Demo"),
+        ("plain", "plain"),
+    ]
+    .map(|(id, repo)| (id.to_owned(), repo.to_owned()));
+
+    for (id, cwd) in logs {
+        log_in(&sandbox, id, cwd);
+    }
+    assert_eq!(pass(), want);
+
+    sandbox.git(&sandbox.path("App"), &["worktree", "remove", &away]);
+    // Stands in for a pass of an earlier factory, which stored the gone folder's name.
+    seed::write_with(
+        &metrics(&sandbox),
+        "UPDATE sessions SET repo = 'agent-1' WHERE id = 'claude'",
+        [],
+    );
+    for (id, cwd) in logs {
+        log_in(&sandbox, id, cwd);
+    }
+    assert_eq!(pass(), want);
 }
 
 #[test]

@@ -9,14 +9,13 @@
 //! itself, at most once in [`AGY_DISPLAY_FRESH_MS`]: what status, the cockpit and `factory quota
 //! agy` show is one reading, however often they look.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use factory_adapters::codex::CodexUsage;
-use factory_adapters::reviewer::AgyUsage;
+use factory_adapters::reviewer::{AgyUsage, keep_agy_usage};
 use factory_core::claude::{ClaudeQuota, Verdict};
 use factory_core::codex::{self, CodexQuota};
 use factory_core::exit::Exit;
@@ -25,15 +24,18 @@ use factory_core::status::Agy;
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{self, UsageWindow, WindowKind};
 use tokio::sync::Notify;
+use tokio::task::block_in_place;
 use tokio::time::Instant;
 
 use crate::clock;
+use crate::lock;
 use crate::output::Failure;
-use crate::paths::codex_patience;
+use crate::paths::{codex_patience, look_every};
 use crate::protocol::{
     ClaudeLimitParams, ClaudeVerdict, ClaudeWindowParams, CodexParams, CodexVerdict, HistoryParams,
     HistoryRows, WaitClaudeParams,
 };
+use crate::router;
 use crate::store::Store;
 
 /// How often the keeper looks whether the history is due a prune.
@@ -279,7 +281,7 @@ impl QuotaKeeper {
             return;
         };
         let mut quota = lock(&self.codex);
-        if self.store_codex(&quota, &reading.read).is_ok() {
+        if block_in_place(|| self.store_codex(&quota, &reading.read)).is_ok() {
             quota.unreadable = reading.unreadable;
         } else {
             *unsaved = Some(reading);
@@ -317,7 +319,7 @@ impl QuotaKeeper {
             // A reading that could not be kept still holds this run, and says so beside it: the
             // next look writes it again.
             *unsaved = None;
-            if let Err(e) = self.store_codex(&next, &read) {
+            if let Err(e) = block_in_place(|| self.store_codex(&next, &read)) {
                 *unsaved = Some(Unsaved {
                     unreadable: next.unreadable.take(),
                     read,
@@ -376,7 +378,7 @@ impl QuotaKeeper {
             .await
             .unwrap_or_else(|e| Err(format!("failed: {e}")));
         if let (Ok(answer), Some(cache)) = (&answer, &self.agy_cache) {
-            write_agy_cache(cache, answer);
+            keep_agy_usage(cache, answer);
         }
         let reading = Agy::read(answer, clock::lab_now_ms());
         {
@@ -387,8 +389,10 @@ impl QuotaKeeper {
             let seen = Timestamp::from_unix_millis(reading.seen.unwrap_or_default());
             for group in &reading.groups {
                 let readings = group.readings(seen);
-                if let Err(e) = self.store_readings("agy", Some(&group.name), &readings, |_| Ok(()))
-                {
+                let stored = block_in_place(|| {
+                    self.store_readings("agy", Some(&group.name), &readings, |_| Ok(()))
+                });
+                if let Err(e) = stored {
                     eprintln!(
                         "factory: agy's {} reading could not join the usage history: {e}; check the disk and FACTORY_STATE",
                         group.name
@@ -501,8 +505,7 @@ impl QuotaKeeper {
         if !due {
             return Ok(());
         }
-        lock(&self.store)
-            .prune_history(history::cutoff(now).unix_millis())
+        block_in_place(|| lock(&self.store).prune_history(history::cutoff(now).unix_millis()))
             .map_err(|e| {
                 Failure::precondition(format!(
                     "cannot prune the usage history: {e}; check the disk and FACTORY_STATE"
@@ -517,7 +520,7 @@ impl QuotaKeeper {
     pub async fn keep(self: Arc<Self>) {
         let mut failing = false;
         loop {
-            tokio::time::sleep(PRUNE_LOOK).await;
+            tokio::time::sleep(look_every(PRUNE_LOOK)).await;
             // The daemon's log hears of a failure once, not at every look until it is mended.
             let pruned = self.prune_if_due(clock::now());
             if let (Err(failure), false) = (&pruned, failing) {
@@ -570,35 +573,8 @@ impl QuotaKeeper {
                     ),
                 ));
             }
-            let reset = Instant::now() + millis_until(until, now);
+            let reset = Instant::now() + router::until(until, now);
             let _ = tokio::time::timeout_at(reset.min(deadline), changed).await;
         }
     }
-}
-
-fn millis_until(until: Timestamp, now: Timestamp) -> Duration {
-    let millis = until.unix_millis().saturating_sub(now.unix_millis());
-    Duration::from_millis(u64::try_from(millis).unwrap_or(0))
-}
-
-/// Writes agy's usage `answer`, its Gemini groups only (ADR 0007), to `cache` whole: a review
-/// reading it alongside never sees half an answer. One that can't be read is not written, and a
-/// write that fails costs a review only a query of its own.
-fn write_agy_cache(cache: &Path, answer: &str) {
-    if factory_core::quota::agy_groups(answer).is_err() {
-        return;
-    }
-    let mut fresh = cache.as_os_str().to_owned();
-    fresh.push(format!(".{}", std::process::id()));
-    if fs::write(&fresh, factory_core::quota::agy_gemini_only(answer)).is_ok()
-        && fs::rename(&fresh, cache).is_err()
-    {
-        let _ = fs::remove_file(&fresh);
-    }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }

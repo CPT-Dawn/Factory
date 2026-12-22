@@ -33,7 +33,8 @@ pub struct MachineConfig {
     pub host_floor_mb: i64,
     /// Emulators devlab runs at once.
     pub max_emulators: u32,
-    /// The system image a new AVD is made from; empty picks the newest installed.
+    /// The system image the slots' own AVDs are made from, and made anew from once it changes; empty
+    /// makes new ones from the newest installed and leaves those that exist.
     pub emulator_image: String,
     pub emulator_device: String,
     /// The emulator's `-gpu` (`emulatorGpu`); none, the default, picks `host` on a host whose
@@ -41,7 +42,10 @@ pub struct MachineConfig {
     pub emulator_gpu: Option<String>,
     /// Console port of emulator 0; emulator i uses base + 2i.
     pub emulator_port_base: u32,
-    /// RAM an emulator is expected to take.
+    /// The memory an emulator's guest has (`emulatorGuestMB`), at least [`EMULATOR_GUEST_MB`].
+    pub emulator_guest_mb: i64,
+    /// What room books for an emulator (`emulatorRamMB`): by default its guest and
+    /// [`EMULATOR_OVERHEAD_MB`].
     pub emulator_ram_mb: i64,
     /// Keep the screen on while plugged in.
     pub prep_stay_awake: bool,
@@ -68,6 +72,14 @@ pub struct MachineConfig {
     pub reserved_devices: Vec<String>,
 }
 
+/// The memory of an emulator's guest by default, and the least the config may give it: the emulator
+/// raises a smaller `hw.ramSize` to this itself, so room would book less than it takes.
+pub const EMULATOR_GUEST_MB: i64 = 2560;
+
+/// What an emulator takes on the host beside its guest's memory: two at once held 8.2 to 9.0 GB
+/// resident on 2026-12-22, 1.5 to 2.0 GB each above guests of 2560 MB (PeekaBus#2415).
+pub const EMULATOR_OVERHEAD_MB: i64 = 2048;
+
 impl Default for MachineConfig {
     fn default() -> MachineConfig {
         MachineConfig {
@@ -82,7 +94,8 @@ impl Default for MachineConfig {
             emulator_device: "pixel_6".to_owned(),
             emulator_gpu: None,
             emulator_port_base: 5580,
-            emulator_ram_mb: 3072,
+            emulator_guest_mb: EMULATOR_GUEST_MB,
+            emulator_ram_mb: EMULATOR_GUEST_MB + EMULATOR_OVERHEAD_MB,
             prep_stay_awake: true,
             prep_animations_off: true,
             emulator_idle_min: 10.0,
@@ -182,6 +195,17 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
                 ConfigError(format!("{file}: \"{key}\" must be a number of minutes"))
             })?;
         }
+    }
+    if let Some(v) = raw.get("emulatorGuestMB") {
+        cfg.emulator_guest_mb = v
+            .as_i64()
+            .filter(|mb| *mb >= EMULATOR_GUEST_MB)
+            .ok_or_else(|| {
+                ConfigError(format!(
+                    "{file}: \"emulatorGuestMB\" must be a whole number of at least {EMULATOR_GUEST_MB}"
+                ))
+            })?;
+        cfg.emulator_ram_mb = cfg.emulator_guest_mb.saturating_add(EMULATOR_OVERHEAD_MB);
     }
     for (key, at) in [
         ("stackRamMB", &mut cfg.stack_ram_mb),
@@ -433,10 +457,11 @@ pub fn owner_cap(machine: &MachineConfig, project: &ProjectConfig) -> u32 {
 }
 
 /// How many phones one owner may hold at once, on a machine with `phones` phones attached:
-/// `configured` when set, else all phones but one; at least 1. No emulator counts against it.
-pub fn device_cap(phones: u32, configured: Option<u32>) -> u32 {
+/// `configured` when set, else every phone, but all but one while another owner waits for a phone
+/// (`contested`); at least 1. No emulator counts against it.
+pub fn device_cap(phones: u32, configured: Option<u32>, contested: bool) -> u32 {
     configured
-        .unwrap_or_else(|| phones.saturating_sub(1))
+        .unwrap_or_else(|| phones.saturating_sub(u32::from(contested)))
         .max(1)
 }
 
@@ -527,18 +552,19 @@ mod tests {
     }
 
     #[test]
-    fn the_default_device_cap_is_every_phone_but_one_and_at_least_one() {
-        assert_eq!(device_cap(3, None), 2);
-        assert_eq!(device_cap(2, None), 1);
-        assert_eq!(device_cap(1, None), 1);
-        assert_eq!(device_cap(0, None), 1);
+    fn the_default_device_cap_leaves_one_phone_only_while_another_owner_waits_for_one() {
+        assert_eq!(device_cap(3, None, false), 3);
+        assert_eq!(device_cap(3, None, true), 2);
+        assert_eq!(device_cap(2, None, true), 1);
+        assert_eq!(device_cap(1, None, true), 1);
+        assert_eq!(device_cap(0, None, false), 1);
     }
 
     #[test]
     fn a_set_device_cap_holds_however_many_phones_there_are() {
-        assert_eq!(device_cap(3, Some(3)), 3);
-        assert_eq!(device_cap(0, Some(2)), 2);
-        assert_eq!(device_cap(5, Some(0)), 1);
+        assert_eq!(device_cap(3, Some(3), false), 3);
+        assert_eq!(device_cap(0, Some(2), false), 2);
+        assert_eq!(device_cap(5, Some(0), false), 1);
     }
 
     #[test]
@@ -720,6 +746,30 @@ mod tests {
                 "m: \"maxEmulators\" must be a whole number".to_owned()
             ))
         );
+    }
+
+    #[test]
+    fn room_books_an_emulators_guest_and_its_overhead_unless_the_config_says_otherwise() {
+        let read = |text: &str| {
+            machine_config("m", text).map(|cfg| (cfg.emulator_guest_mb, cfg.emulator_ram_mb))
+        };
+        assert_eq!(read("{}"), Ok((2560, 4608)));
+        assert_eq!(read(r#"{"emulatorGuestMB":4096}"#), Ok((4096, 6144)));
+        // A booking the config names wins, 0 for none.
+        assert_eq!(read(r#"{"emulatorRamMB":0}"#), Ok((2560, 0)));
+        assert_eq!(
+            read(r#"{"emulatorGuestMB":4096,"emulatorRamMB":5000}"#),
+            Ok((4096, 5000))
+        );
+        for bad in ["2048", "\"4096\"", "4096.5"] {
+            assert_eq!(
+                read(&format!(r#"{{"emulatorGuestMB":{bad}}}"#)),
+                Err(ConfigError(
+                    "m: \"emulatorGuestMB\" must be a whole number of at least 2560".to_owned()
+                )),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

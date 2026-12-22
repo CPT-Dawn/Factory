@@ -19,9 +19,12 @@ use factory_core::lab::events as event;
 use factory_core::lab::idle::{self, IdleDevice, IdleEmulator, IdleSlot, Need, Timers};
 use factory_core::lab::js_number;
 
+use super::super::at_once;
 use super::super::{activity, android, context, events, host, lease, stack};
-use super::{Lab, Lease, grantable, lock_ignoring_poison, now_ms, reservations, store};
+use super::cleanup::Cleanup;
+use super::{Lab, Lease, grantable, holdings, now_ms, store};
 use crate::lab::wire::{Process, SlotRow};
+use crate::lock;
 
 /// The longest the keeper goes without a look: a changed config is read by then.
 const LOOK: Duration = Duration::from_secs(60);
@@ -53,9 +56,7 @@ impl Lab {
     /// stops it like any other (#84).
     fn adopt_stacks(self: &Arc<Self>) {
         let Ok(unheld) = self.write(|c, _| {
-            let leases = store::leases(c)?;
-            let mut holdings: Vec<_> = leases.iter().map(Lease::holding).collect();
-            holdings.extend(reservations::all(c)?.iter().map(|r| r.holding()));
+            let holdings = holdings(c)?;
             Ok(store::slots(c)?
                 .into_iter()
                 .filter(|s| !s.stack_ours && !s.stopping)
@@ -68,12 +69,17 @@ impl Lab {
         }) else {
             return;
         };
+        if unheld.is_empty() {
+            return;
+        }
         // Docker is asked outside the store's transaction.
+        let containers = stack::Containers::now();
         let running: Vec<(SlotRow, String)> = unheld
             .into_iter()
             .filter_map(|s| {
                 let id = stack::slot_stack_id(&s);
-                stack::running(&id).then_some((s, id))
+                let up = containers.as_ref().is_some_and(|c| c.runs(&id));
+                up.then_some((s, id))
             })
             .collect();
         if running.is_empty() {
@@ -96,7 +102,7 @@ impl Lab {
     /// Watches the owner of `lease`, once per owner: when it exits, its leases are dropped.
     pub(super) fn watch_owner(self: &Arc<Self>, lease: &Lease) {
         let key = lease.owner_key();
-        if !lock_ignoring_poison(&self.watched).insert(key.clone()) {
+        if !lock(&self.watched).insert(key.clone()) {
             return;
         }
         let lab = Arc::clone(self);
@@ -104,7 +110,7 @@ impl Lab {
         on_thread("lab-owner", move || {
             // One that can't be watched is left to the gc of every write.
             let exited = host::wait_exit(pid, &start);
-            lock_ignoring_poison(&lab.watched).remove(&key);
+            lock(&lab.watched).remove(&key);
             if exited {
                 let _ = lab.write(|_, _| Ok(()));
             }
@@ -118,7 +124,7 @@ impl Lab {
         on_thread("lab-adb", move || {
             if host::wait_exit(client.pid, &client.start) {
                 let _ = lab.write(|c, now| activity::end_adb_session(c, &client, now));
-                lab.notify();
+                lab.notify_waiters();
             }
         });
     }
@@ -149,9 +155,8 @@ impl Lab {
                 let taken = store::taken(c)?;
                 // A slot a lease or a reservation holds, or a release is stopping, isn't idle.
                 let leases = store::leases(c)?;
-                let mut holdings: Vec<_> = leases.iter().map(Lease::holding).collect();
-                holdings.extend(reservations::all(c)?.iter().map(|r| r.holding()));
-                let mut stopping = lock_ignoring_poison(&self.stopping);
+                let holdings = holdings(c)?;
+                let mut stopping = lock(&self.stopping);
                 let emulators: Vec<store::EmulatorRow> = store::emulators(c)?
                     .into_iter()
                     .filter(|e| !stopping.emulators.contains(&e.idx))
@@ -190,22 +195,31 @@ impl Lab {
                 // server keeps join them as the sweeps below find them.
                 let mut in_use = activity::adb_sessions(c, &host::alive, at)?;
                 in_use.extend(self.proxied(&leases));
-                let needs: Vec<Need> = activity::needs(c)?
-                    .into_iter()
-                    .map(|(mode, want)| Need {
-                        mode: Mode::from_word(&mode),
-                        want,
-                    })
-                    .collect();
+                let mut named = activity::named(c)?;
+                let mut named_needs: Vec<(BTreeSet<String>, u32)> = Vec::new();
+                let mut needs: Vec<Need> = Vec::new();
+                for (waiter, mode, want) in activity::needs(c)? {
+                    match named.remove(&waiter) {
+                        Some(serials) => named_needs.push((serials, want)),
+                        None => needs.push(Need {
+                            mode: Mode::from_word(&mode),
+                            want,
+                        }),
+                    }
+                }
                 // What nobody holds goes to the waiters before anything is taken from a lease.
                 let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-                let free_phones = count(
-                    attached
-                        .iter()
-                        .flatten()
-                        .filter(|a| grantable(a) && !taken.contains(&a.serial))
-                        .count(),
-                );
+                let free: Vec<&str> = attached
+                    .iter()
+                    .flatten()
+                    .filter(|a| grantable(a) && !taken.contains(&a.serial))
+                    .map(|a| a.serial.as_str())
+                    .collect();
+                let free_phones = count(free.len());
+                for (serials, want) in &mut named_needs {
+                    let met = free.iter().filter(|s| serials.contains(**s)).count();
+                    *want = want.saturating_sub(count(met));
+                }
                 let online = |serial: &str| {
                     attached
                         .iter()
@@ -232,6 +246,7 @@ impl Lab {
                         device_views(c, &leases, attached.as_deref(), &grantable, &uses, &in_use)?;
                     let mut due =
                         idle::sweep(&emulator_views, &slot_views, &views, &needs, timers, now);
+                    sweep_named(&mut due, &views, &named_needs, timers, now);
                     let kept = keep_adb_sessions(c, &mut due, at)?;
                     if kept.is_empty() {
                         break (views, due);
@@ -256,16 +271,18 @@ impl Lab {
                 stopping
                     .slots
                     .extend(slots.iter().map(|s| (s.project.clone(), s.slot)));
-                Ok((emulators, slots, reclaimed, due.next))
+                let cleanup = self.cleanups.begin(&reclaimed);
+                Ok((emulators, slots, (reclaimed, cleanup), due.next))
             })
             .map_err(|e| e.message)?;
-        let (emulators, slots, reclaimed, next) = claimed;
+        let (emulators, slots, (reclaimed, cleanup), next) = claimed;
         if !reclaimed.is_empty() {
             self.notify();
             take_back_reverses_on_thread(
                 self.attached.borrow().shown.clone(),
                 reclaimed,
                 Power::Leave,
+                cleanup,
             );
         }
         for row in emulators {
@@ -287,10 +304,8 @@ impl Lab {
     fn stop_emulator(&self, row: &store::EmulatorRow, minutes: &str) {
         android::emulators().stop(&unit_name(row.idx), &row.serial, &AdbCli);
         let _ = self.write(|c, _| store::delete_emulator(c, row.idx, "ready"));
-        lock_ignoring_poison(&self.stopping)
-            .emulators
-            .remove(&row.idx);
-        self.notify();
+        lock(&self.stopping).emulators.remove(&row.idx);
+        self.notify_waiters();
         eprintln!(
             "factory: lab: stopped emulator {}, idle for {minutes} min",
             row.serial
@@ -310,7 +325,7 @@ impl Lab {
                 store::idle_again(c, &row.project, row.slot, now_ms() / 1000)
             }
         });
-        lock_ignoring_poison(&self.stopping)
+        lock(&self.stopping)
             .slots
             .remove(&(row.project.clone(), row.slot));
         self.notify();
@@ -352,7 +367,7 @@ fn device_views(
         .iter()
         .flat_map(|l| {
             let busy = waiters.iter().any(|w| {
-                w.lease == Some(l.id) || (w.owner == l.owner_key() && w.worktree == l.worktree)
+                w.lease == Some(l.id) || (!w.own && store::finds(l, &w.worktree, &w.owner, None))
             });
             l.devices
                 .iter()
@@ -368,6 +383,35 @@ fn device_views(
                 })
         })
         .collect())
+}
+
+/// Adds to `due` the idle phones that waiters name (`needs`: the serials that fit, and how many of
+/// them the waiter still lacks): no other idle phone would serve one.
+fn sweep_named(
+    due: &mut idle::Sweep,
+    devices: &[IdleDevice],
+    needs: &[(BTreeSet<String>, u32)],
+    timers: Timers,
+    now: f64,
+) {
+    for (serials, want) in needs {
+        let is_due = |serial: &str| due.devices.iter().any(|(_, s)| s == serial);
+        let (coming, mine): (Vec<_>, Vec<_>) = devices
+            .iter()
+            .filter(|d| serials.contains(&d.serial))
+            .cloned()
+            .partition(|d| is_due(&d.serial));
+        let need = Need {
+            mode: Mode::Phone,
+            want: want.saturating_sub(u32::try_from(coming.len()).unwrap_or(u32::MAX)),
+        };
+        let more = idle::sweep(&[], &[], &mine, &[need], timers, now);
+        due.devices.extend(more.devices);
+        due.next = match (due.next, more.next) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
 }
 
 /// How soon the keeper looks again at a device it kept for a command's connection to adb: about
@@ -514,12 +558,14 @@ pub fn take_back_reverses_on_thread(
     attached: Option<Vec<Attached>>,
     leases: Vec<Lease>,
     power: Power,
+    cleanup: Cleanup,
 ) {
     if leases.iter().all(|l| l.devices.is_empty()) {
         return;
     }
     on_thread("lab-unreverse", move || {
         take_back_reverses(attached.as_deref(), &leases, power);
+        drop(cleanup);
     });
 }
 
@@ -528,18 +574,12 @@ pub fn take_back_reverses_on_thread(
 /// undoes what a battery-measuring run faked on them (#84).
 pub fn take_back_reverses(attached: Option<&[Attached]>, leases: &[Lease], power: Power) {
     for lease in leases.iter().filter(|l| !l.devices.is_empty()) {
-        let ports: Vec<u32> = match context::project_config(&lease.worktree) {
-            Ok(Some(p)) => {
-                let env = lease::lease_env(lease, Some(&p)).unwrap_or_default();
-                lease::reverse_ports(&p, &env)
-                    .into_iter()
-                    .map(|(on_device, _)| on_device)
-                    .filter(|port| *port > 0)
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
-        for d in &lease.devices {
+        let ports: Vec<u32> = reverses(lease)
+            .into_iter()
+            .map(|(on_device, _)| on_device)
+            .filter(|port| *port > 0)
+            .collect();
+        at_once(&lease.devices, |d| {
             let usable = attached.is_none_or(|list| {
                 list.iter()
                     .any(|a| a.serial == d.serial && a.state == "device")
@@ -552,7 +592,42 @@ pub fn take_back_reverses(attached: Option<&[Attached]>, leases: &[Lease], power
                     restore_power(&d.serial);
                 }
             }
+        });
+    }
+}
+
+/// The reverses of `lease`'s project, as (device port, host port); 0 for a port that names nothing.
+fn reverses(lease: &Lease) -> Vec<(u32, u32)> {
+    match context::project_config(&lease.worktree) {
+        Ok(Some(p)) => {
+            let env = lease::lease_env(lease, Some(&p)).unwrap_or_default();
+            lease::reverse_ports(&p, &env)
         }
+        _ => Vec::new(),
+    }
+}
+
+impl Lab {
+    /// Maps the project's reverses again, beside the caller, on leased phone `serial`, which came
+    /// back to adb: they went as its connection did, and the lease's command goes on.
+    pub(super) fn restore_reverses(&self, serial: &str) {
+        let held = self.write(|c, _| {
+            let leases = store::leases(c)?;
+            let lease = leases
+                .into_iter()
+                .find(|l| l.devices.iter().any(|d| d.serial == serial));
+            // Begun under the store's lock: the lease can't end, and the phone go to another,
+            // before the look the next grant needs would wait for this.
+            Ok(lease.map(|lease| (lease, self.cleanups.begin_for(vec![serial.to_owned()]))))
+        });
+        let Ok(Some((lease, mapping))) = held else {
+            return;
+        };
+        let serial = serial.to_owned();
+        on_thread("lab-reverse", move || {
+            lease::map_ports(&serial, &reverses(&lease));
+            drop(mapping);
+        });
     }
 }
 

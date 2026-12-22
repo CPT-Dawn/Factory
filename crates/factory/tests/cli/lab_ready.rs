@@ -5,16 +5,21 @@
 
 use std::path::{Path, PathBuf};
 
-use super::lab::{devlab, lab, write_machine_config};
+use super::lab::{devlab, lab, lab_in, reverses, write_machine_config};
 use crate::support::world::{World, poll_until};
-use crate::support::{Run, Sandbox, run};
+use crate::support::{Run, Sandbox, finish, run, spawn};
 
 const PIXEL: &str = "plug FAKEPHONE01 device usb:1-1 model:Pixel_8";
 
 /// The golden world with notifications on and phones probed ten times a second, its daemon
 /// running and following adb before any phone is plugged in.
 fn watching() -> (Sandbox, World, PathBuf) {
-    let (sandbox, world) = lab();
+    watching_in(Sandbox::new())
+}
+
+/// [`watching`] in `sandbox`.
+fn watching_in(sandbox: Sandbox) -> (Sandbox, World, PathBuf) {
+    let (sandbox, world) = lab_in(sandbox.env("FACTORY_FOLD_MS", "2000"));
     write_machine_config(&sandbox, r#""notify": true, "readinessCheckSec": 0.1"#);
     let wt = world.worktree("plain-ready");
     let status = run(devlab(&sandbox, &wt, &["status"]));
@@ -88,6 +93,42 @@ fn a_phone_plugged_locked_asks_once_to_be_unlocked_and_says_ready_once_it_is() {
             .any(|c| c.contains("KEYCODE_POWER") || c.contains("KEYCODE_SLEEP")),
         "{sent:?}"
     );
+}
+
+#[test]
+fn check_says_which_phones_have_a_secure_lock_and_a_ready_one_still_exits_0() {
+    let (sandbox, world, wt) = watching();
+    world.apply("secure FAKEPHONE01").unwrap();
+    world.apply(PIXEL).unwrap();
+    world
+        .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_9")
+        .unwrap();
+    let told = poll_until(|| {
+        let out = check(&sandbox, &wt, &[]).stdout;
+        out.contains("FAKEPHONE01") && out.contains("FAKEPHONE02")
+    });
+    assert!(told, "adb's list never reached the daemon");
+
+    let out = check(&sandbox, &wt, &[]);
+    let line = |serial: &str| {
+        out.stdout
+            .lines()
+            .find(|l| l.starts_with(serial))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(
+        line("FAKEPHONE01").ends_with(
+            "; secure lock: once it reboots or locks, the lab loses it until a person unlocks it"
+        ),
+        "{out:?}"
+    );
+    assert!(!line("FAKEPHONE02").contains("secure lock"), "{out:?}");
+
+    let json = check(&sandbox, &wt, &["FAKEPHONE01", "--json"]);
+    let json: serde_json::Value = serde_json::from_str(&json.stdout).expect("one JSON object");
+    assert_eq!(json["phones"][0]["secureLock"], true);
 }
 
 #[test]
@@ -302,7 +343,7 @@ fn probed_more(sandbox: &Sandbox, n: usize) {
 }
 
 #[test]
-fn an_adb_reconnect_says_one_unplugged_by_model_and_no_offline() {
+fn an_unplug_adb_shows_offline_first_is_said_once_by_model_with_no_offline() {
     let (sandbox, world, _wt) = watching();
     world.apply(PIXEL).unwrap();
     assert!(
@@ -310,9 +351,14 @@ fn an_adb_reconnect_says_one_unplugged_by_model_and_no_offline() {
         "{:?}",
         summaries(&sandbox)
     );
-    // adb shows it offline, with no model on its line, then gone, then back.
+    // adb shows it offline, with no model on its line, then gone, and later back.
     world.apply("plug FAKEPHONE01 offline usb:1-1").unwrap();
     world.apply("unplug FAKEPHONE01").unwrap();
+    assert!(
+        poll_until(|| summaries(&sandbox).len() == 2),
+        "{:?}",
+        summaries(&sandbox)
+    );
     world.apply(PIXEL).unwrap();
     assert!(
         poll_until(|| summaries(&sandbox).len() == 3),
@@ -320,11 +366,42 @@ fn an_adb_reconnect_says_one_unplugged_by_model_and_no_offline() {
         summaries(&sandbox)
     );
     // Past the time an offline is held back: nothing more is said.
-    probed_more(&sandbox, 40);
+    probed_more(&sandbox, 25);
     assert_eq!(
         summaries(&sandbox),
         ["Pixel 8 ready", "Pixel 8 unplugged", "Pixel 8 ready"]
     );
+}
+
+/// A loose cable drops a phone off adb for a few seconds (88 times in two weeks on one PC).
+#[test]
+fn a_leased_phone_soon_back_keeps_its_lease_and_reverses_and_nothing_is_said() {
+    let (sandbox, world, _wt) = watching_in(Sandbox::new().env("FACTORY_DROP_MS", "20000"));
+    world.apply(PIXEL).unwrap();
+    assert!(poll_until(|| summaries(&sandbox).len() == 1));
+    let wt = world.worktree("demo-loose");
+    let held = run(devlab(&sandbox, &wt, &["acquire", "--phone", "--quiet"]));
+    assert_eq!(held.code, 0, "{held:?}");
+
+    for drop in ["unplug FAKEPHONE01", "plug FAKEPHONE01 offline usb:1-1"] {
+        world.apply(drop).unwrap();
+        // The phone's reverses go with its connection.
+        std::fs::write(sandbox.path("world/reverses"), "").unwrap();
+        let exec = spawn(devlab(&sandbox, &wt, &["exec", "--", "true"]));
+        world.apply(PIXEL).unwrap();
+        assert!(
+            poll_until(|| reverses(&sandbox, "FAKEPHONE01").contains("tcp:8787 tcp:27787")),
+            "after {drop}: {}",
+            reverses(&sandbox, "FAKEPHONE01")
+        );
+        let ran = finish(exec);
+        assert_eq!(ran.code, 0, "after {drop}: {ran:?}");
+    }
+
+    let released = run(devlab(&sandbox, &wt, &["release"]));
+    assert_eq!(released.code, 0, "{released:?}");
+    probed_more(&sandbox, 5);
+    assert_eq!(summaries(&sandbox), ["Pixel 8 ready"]);
 }
 
 #[test]
@@ -345,24 +422,6 @@ fn a_phone_that_stays_offline_is_said_offline_once_by_its_model() {
         summaries(&sandbox)
     );
     probed_more(&sandbox, 10);
-    assert_eq!(
-        summaries(&sandbox),
-        ["Pixel 8 ready", "Pixel 8 offline", "Pixel 8 ready again"]
-    );
-}
-
-#[test]
-fn a_phone_offline_for_a_moment_is_said_offline_and_ready_again() {
-    let (sandbox, world, _wt) = watching();
-    world.apply(PIXEL).unwrap();
-    assert!(poll_until(|| summaries(&sandbox).len() == 1));
-    world.apply("plug FAKEPHONE01 offline usb:1-1").unwrap();
-    world.apply(PIXEL).unwrap();
-    assert!(
-        poll_until(|| summaries(&sandbox).len() == 3),
-        "{:?}",
-        summaries(&sandbox)
-    );
     assert_eq!(
         summaries(&sandbox),
         ["Pixel 8 ready", "Pixel 8 offline", "Pixel 8 ready again"]
@@ -424,7 +483,10 @@ fn two_phones_of_one_model_are_told_apart_by_the_end_of_their_serials() {
 fn a_wall_clock_stepped_back_does_not_make_an_old_ready_probe_count() {
     let (sandbox, world) = lab();
     let skew = sandbox.path("clock-skew");
-    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let sandbox = sandbox
+        .env("FACTORY_CLOCK_SKEW_FILE", &skew)
+        // Young for 1.5 s more: a grant believes a ready probe for 10 s.
+        .env("FACTORY_PROBE_AGED_MS", "8500");
     // Probed as it is plugged in, and not again on its own for a minute.
     write_machine_config(&sandbox, r#""notify": true, "readinessCheckSec": 60"#);
     let wt = world.worktree("plain-ready");
@@ -505,49 +567,6 @@ fn a_daemon_with_no_notify_send_says_so_in_its_log_once_and_goes_on_watching() {
     assert_eq!(log.lines().filter(|l| *l == said).count(), 1, "{log}");
     assert!(posts(&sandbox).is_empty(), "{:?}", posts(&sandbox));
     assert_eq!(check(&sandbox, &wt, &[]).code, 0, "{log}");
-}
-
-#[test]
-fn factory_lab_check_keeps_the_output_contract() {
-    let (sandbox, world, wt) = watching();
-    world.apply("lock FAKEPHONE01").unwrap();
-    world.apply(PIXEL).unwrap();
-    let native = |args: &[&str]| {
-        let mut cmd = sandbox.factory_command(&[&["lab", "check"], args].concat());
-        cmd.current_dir(&wt);
-        run(cmd)
-    };
-    assert!(
-        poll_until(|| native(&[]).stdout.contains("locked")),
-        "{:?}",
-        native(&[])
-    );
-    let one = native(&[]);
-    assert_eq!(
-        (one.code, one.stdout.as_str()),
-        (
-            10,
-            "FAKEPHONE01 (Pixel 8): locked: unlock it once; it then stays awake and unlocked while plugged in\n"
-        ),
-        "{one:?}"
-    );
-    let two = native(&["FAKEPHONE01", "FAKEPHONE09", "--json"]);
-    assert_eq!(two.code, 10, "{two:?}");
-    let json: serde_json::Value =
-        serde_json::from_str(&two.stdout).unwrap_or_else(|e| panic!("{e}: {two:?}"));
-    assert_eq!(json["ready"], false, "{json}");
-    assert_eq!(
-        json["phones"][1]["readiness"],
-        serde_json::Value::Null,
-        "{json}"
-    );
-    let listed = std::fs::read_to_string(json["checkFile"].as_str().unwrap()).unwrap();
-    assert!(listed.contains("FAKEPHONE09: not attached"), "{listed}");
-    let summary = native(&["FAKEPHONE01", "FAKEPHONE09"]);
-    assert!(
-        summary.stdout.starts_with("0 of 2 phones ready; each in "),
-        "{summary:?}"
-    );
 }
 
 #[test]

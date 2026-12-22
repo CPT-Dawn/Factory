@@ -12,7 +12,8 @@ use factory_core::lab::ready::Readiness;
 
 use super::super::wire::{SlotRow, slot_inventory};
 use super::super::{context, readiness, stack};
-use super::{Answer, Lab, lock_ignoring_poison, now_ms, reservations, store};
+use super::{Answer, Lab, now_ms, reservations, store};
+use crate::lock;
 use crate::needs::STACK_END;
 use factory_core::event::Fields;
 
@@ -20,9 +21,7 @@ impl Lab {
     /// The lab for the cockpit feed: its error when the store can't be read.
     pub async fn cockpit(self: &Arc<Self>) -> CockpitLab {
         let lab = Arc::clone(self);
-        let read = tokio::task::spawn_blocking(move || lab.cockpit_now())
-            .await
-            .unwrap_or_else(|e| Err(super::failed(&e)));
+        let read = super::blocking(move || lab.cockpit_now()).await;
         read.unwrap_or_else(|failure| CockpitLab {
             now: now_ms(),
             error: Some(failure.message),
@@ -44,7 +43,7 @@ impl Lab {
         } else {
             (lists > 0).then_some(true)
         };
-        let stacks_seen = lock_ignoring_poison(&self.stacks).clone();
+        let stacks_seen = lock(&self.stacks).clone();
         let hidden = self.hidden_phones(shown.as_deref().unwrap_or_default());
         let peaks = self.needs.peaks();
         self.read(|c| {
@@ -107,9 +106,8 @@ impl Lab {
                 oldest_wait: waiters.iter().map(|w| w.created).min().map(|s| s * 1000),
                 mem_available_mb: memory.available_mb,
                 room: Some(room),
-                stacks_mb: lock_ignoring_poison(&self.stacks_mb)
-                    .map(|mb| i64::try_from(mb).unwrap_or(i64::MAX)),
-                docker: *lock_ignoring_poison(&self.docker),
+                stacks_mb: lock(&self.stacks_mb).map(|mb| i64::try_from(mb).unwrap_or(i64::MAX)),
+                docker: *lock(&self.docker),
                 adb,
                 usb_unread_since: self.usb_unread_since(),
                 error: None,
@@ -134,25 +132,31 @@ impl Lab {
                 loop {
                     let cfg = context::machine_config().unwrap_or_default();
                     // Every change asked for by now is in the store this look reads.
-                    let seen = lock_ignoring_poison(&lab.sweeps).begin();
+                    let seen = lock(&lab.sweeps).begin();
                     let looked = lab.read(every_slot).is_ok_and(|slots| {
+                        let containers = stack::Containers::now();
                         let looks: Vec<((String, u32), String, bool)> = slots
                             .into_iter()
                             .map(|row| {
                                 let id = stack::slot_stack_id(&row);
-                                let up = stack::running(&id);
+                                let up = containers.as_ref().is_some_and(|c| c.runs(&id));
                                 ((row.project, row.slot), id, up)
                             })
                             .collect();
-                        lab.measure_stacks(&looks);
-                        *lock_ignoring_poison(&lab.stacks) =
+                        let up: Vec<&str> = looks
+                            .iter()
+                            .filter(|(_, _, up)| *up)
+                            .map(|(_, id, _)| id.as_str())
+                            .collect();
+                        let held = containers.as_ref().map(|c| c.memory(&up));
+                        lab.measure_stacks(&looks, &held.unwrap_or_default());
+                        *lock(&lab.stacks) =
                             looks.into_iter().map(|(slot, _, up)| (slot, up)).collect();
                         // Asked on every look, slot or none: docker is a system the cockpit shows.
-                        *lock_ignoring_poison(&lab.docker) = Some(stack::docker_answers());
+                        *lock(&lab.docker) = Some(containers.is_some());
                         true
                     });
-                    let every =
-                        lock_ignoring_poison(&lab.sweeps).over(seen, looked, cfg.readiness_every());
+                    let every = lock(&lab.sweeps).over(seen, looked, cfg.readiness_every());
                     let next = Instant::now() + every;
                     loop {
                         match woken.recv_timeout(next.saturating_duration_since(Instant::now())) {
@@ -160,7 +164,7 @@ impl Lab {
                             // change the last look saw asks for none.
                             Ok(()) => {
                                 while woken.try_recv().is_ok() {}
-                                if lock_ignoring_poison(&lab.sweeps).checking() {
+                                if lock(&lab.sweeps).checking() {
                                     break;
                                 }
                             }
@@ -175,26 +179,30 @@ impl Lab {
 
 impl Lab {
     /// Keeps the most memory each running stack of `looks` (each slot, its stack's project id,
-    /// and whether it runs) has held, and what they all hold now, and writes a `stack-end` with
-    /// its peak for each stack seen to stop since: a measured stack its project's learned need is
-    /// read from (#226). A stack any look could not read whole is not measured until it stops:
-    /// a peak read before a container came, or while one could not be read, would pass a part
-    /// of the stack for all of it.
-    fn measure_stacks(&self, looks: &[((String, u32), String, bool)]) {
+    /// and whether it runs) has held, and what they all hold now (`held`, by project id), and
+    /// writes a `stack-end` with its peak for each stack seen to stop since: a measured stack its
+    /// project's learned need is read from (#226). A stack any look could not read whole is not
+    /// measured until it stops: a peak read before a container came, or while one could not be
+    /// read, would pass a part of the stack for all of it.
+    fn measure_stacks(
+        &self,
+        looks: &[((String, u32), String, bool)],
+        held: &BTreeMap<String, stack::StackMemory>,
+    ) {
         let ended: Vec<((String, u32), u64)> = {
-            let mut peaks = lock_ignoring_poison(&self.stack_peaks);
+            let mut peaks = lock(&self.stack_peaks);
             // What the running stacks hold now: none unless every one of them could be read, so a
             // stack that can't be is never shown as holding nothing.
             let mut now_mb = Some(0u64);
             for (slot, id, _) in looks.iter().filter(|(_, _, up)| *up) {
-                let memory = stack::memory(id);
+                let memory = held.get(id).copied();
                 let most = peaks.entry(slot.clone()).or_insert(Some(0));
                 *most = most.zip(memory).map(|(most, m)| most.max(m.peak_mb));
                 now_mb = now_mb
                     .zip(memory.and_then(|m| m.current_mb))
                     .map(|(sum, mb)| sum.saturating_add(mb));
             }
-            *lock_ignoring_poison(&self.stacks_mb) = now_mb;
+            *lock(&self.stacks_mb) = now_mb;
             let stopped: Vec<(String, u32)> = peaks
                 .keys()
                 .filter(|slot| !looks.iter().any(|(s, _, up)| s == *slot && *up))

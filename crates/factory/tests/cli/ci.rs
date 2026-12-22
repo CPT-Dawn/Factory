@@ -23,9 +23,14 @@ fn polling_every(seconds: u64) -> Sandbox {
     sandbox
 }
 
+/// [`polling_every`] second, sped up to five times a second.
+fn polling() -> Sandbox {
+    polling_every(1).env("FACTORY_LOOK_MS", "200")
+}
+
 #[test]
 fn wait_is_silent_while_checks_run_then_exits_0_when_all_pass() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[
         (1, "lint", "completed", Some("success")),
@@ -49,7 +54,7 @@ fn wait_is_silent_while_checks_run_then_exits_0_when_all_pass() {
 
 #[test]
 fn failed_checks_exit_10_naming_them_and_a_file_with_each_url_and_log_tail() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     let log: String = (1..=60).map(|n| format!("step {n}\n")).collect();
     github.log(2, &format!("{log}error: 3 tests failed\n\n"));
@@ -99,7 +104,7 @@ fn failed_checks_exit_10_naming_them_and_a_file_with_each_url_and_log_tail() {
 
 #[test]
 fn cancelled_checks_count_apart_and_their_logs_are_not_fetched() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.log(2, "error: 1 test failed\n");
     github.checks(&[
@@ -146,7 +151,7 @@ fn cancelled_checks_count_apart_and_their_logs_are_not_fetched() {
 
 #[test]
 fn a_head_whose_newest_runs_passed_passes_whatever_they_superseded() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[
         (1, "lint", "completed", Some("cancelled")),
@@ -166,7 +171,7 @@ fn a_head_whose_newest_runs_passed_passes_whatever_they_superseded() {
 
 #[test]
 fn a_head_whose_newest_run_was_cancelled_needs_attention() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[
         (1, "lint", "completed", Some("success")),
@@ -183,7 +188,7 @@ fn a_head_whose_newest_run_was_cancelled_needs_attention() {
 
 #[test]
 fn a_job_log_full_of_escape_sequences_lands_plain() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.log(
         2,
@@ -205,7 +210,7 @@ fn a_job_log_full_of_escape_sequences_lands_plain() {
 
 #[test]
 fn skipped_and_neutral_checks_are_not_failures() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[
         (1, "lint", "completed", Some("success")),
@@ -224,7 +229,7 @@ fn skipped_and_neutral_checks_are_not_failures() {
 
 #[test]
 fn a_pending_check_beside_a_failed_one_is_waited_for_not_reported() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[
         (1, "lint", "completed", Some("failure")),
@@ -253,7 +258,7 @@ fn a_pending_check_beside_a_failed_one_is_waited_for_not_reported() {
 
 #[test]
 fn a_head_without_checks_yet_is_pending() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     let child = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
     assert!(poll_until(|| !github.polls().is_empty()), "never polled");
@@ -270,7 +275,7 @@ fn a_head_without_checks_yet_is_pending() {
 
 #[test]
 fn a_wait_carries_on_across_a_daemon_restart_and_hears_what_happened_meanwhile() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "in_progress", None)]);
     let child = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
@@ -292,18 +297,18 @@ fn a_wait_carries_on_across_a_daemon_restart_and_hears_what_happened_meanwhile()
 
 #[test]
 fn checks_still_running_at_the_timeout_exit_124_with_nothing_on_stdout() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "in_progress", None)]);
 
-    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "1s"]);
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             124,
             "",
-            "factory: CPT-Dawn/shop#12 still has 1 check running after 2s; wait again\n"
+            "factory: CPT-Dawn/shop#12 still has 1 check running after 1s; wait again\n"
         ),
         "{out:?}"
     );
@@ -311,18 +316,18 @@ fn checks_still_running_at_the_timeout_exit_124_with_nothing_on_stdout() {
 
 #[test]
 fn a_branch_wait_whose_checks_still_run_at_the_timeout_exits_124_with_nothing_on_stdout() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.main_checks(&[(801, "ci", "in_progress", None)]);
 
-    let out = sandbox.factory(&["wait", "ci", "main", "--timeout", "2s"]);
+    let out = sandbox.factory(&["wait", "ci", "main", "--timeout", "1s"]);
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             124,
             "",
-            "factory: CPT-Dawn/shop@main still has 1 check running after 2s; wait again\n"
+            "factory: CPT-Dawn/shop@main still has 1 check running after 1s; wait again\n"
         ),
         "{out:?}"
     );
@@ -330,7 +335,7 @@ fn a_branch_wait_whose_checks_still_run_at_the_timeout_exits_124_with_nothing_on
 
 #[test]
 fn a_pr_gh_cannot_find_is_refused_with_its_reason() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.forget_pr();
 
@@ -350,7 +355,7 @@ fn a_pr_gh_cannot_find_is_refused_with_its_reason() {
 
 #[test]
 fn repeated_polls_of_unchanged_checks_send_the_previous_etag() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "in_progress", None)]);
     let child = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
@@ -523,7 +528,7 @@ exec tail -f /dev/null"#,
 
 #[test]
 fn a_listener_that_ends_falls_back_to_polling() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "in_progress", None)]);
     github.listen(
@@ -550,7 +555,7 @@ exit 1"#,
 
 #[test]
 fn a_push_during_the_wait_moves_it_to_the_new_heads_checks() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "in_progress", None)]);
     let child = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
@@ -581,7 +586,7 @@ fn a_push_during_the_wait_moves_it_to_the_new_heads_checks() {
 
 #[test]
 fn json_carries_the_whole_answer() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[
         (1, "lint", "completed", Some("success")),
@@ -608,7 +613,7 @@ fn json_carries_the_whole_answer() {
 
 #[test]
 fn commit_statuses_count_as_checks() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "lint", "completed", Some("success"))]);
     github.statuses(&[("ci/circleci", "pending")]);
@@ -635,7 +640,7 @@ fn commit_statuses_count_as_checks() {
 
 #[test]
 fn every_page_of_check_runs_is_read() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     let names: Vec<String> = (1..=150).map(|n| format!("shard-{n}")).collect();
     let runs: Vec<_> = names
@@ -667,7 +672,7 @@ fn every_page_of_check_runs_is_read() {
 
 #[test]
 fn a_check_from_another_app_points_at_its_url_for_the_log() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.runs(&[
         (1, "lint", "completed", Some("success"), "github-actions"),
@@ -698,7 +703,7 @@ fn a_check_from_another_app_points_at_its_url_for_the_log() {
 
 #[test]
 fn many_failures_name_as_many_as_fit_and_count_the_rest() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     let names: Vec<String> = (1..=30)
         .map(|n| format!("integration-shard-{n:02}"))
@@ -738,7 +743,7 @@ fn many_failures_name_as_many_as_fit_and_count_the_rest() {
 
 #[test]
 fn the_timeout_counts_finding_the_pr() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "lint", "completed", Some("success"))]);
     github.hold_pr_view();
@@ -759,7 +764,7 @@ fn the_timeout_counts_finding_the_pr() {
 
 #[test]
 fn a_failures_file_that_cannot_be_written_is_retried_on_the_next_read() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("failure"))]);
     // A file where the dir should be makes the first write fail.
@@ -794,7 +799,7 @@ fn read_main(sandbox: &Sandbox) -> bool {
 
 #[test]
 fn wait_ci_main_waits_for_mains_latest_head_and_exits_0_when_all_pass() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.main_checks(&[(801, "ci", "in_progress", None)]);
     let child = spawn(sandbox.factory_command(&["wait", "ci", "main"]));
@@ -820,7 +825,7 @@ fn wait_ci_main_waits_for_mains_latest_head_and_exits_0_when_all_pass() {
 
 #[test]
 fn wait_ci_branch_main_exits_10_on_a_red_main_with_its_logs_and_the_json_names_its_head() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.log(802, "error: migrations out of order\n");
     github.main_checks(&[
@@ -863,8 +868,56 @@ fn wait_ci_branch_main_exits_10_on_a_red_main_with_its_logs_and_the_json_names_i
 }
 
 #[test]
-fn wait_ci_takes_a_pull_request_or_a_branch_but_not_both_or_neither() {
+fn wait_ci_reads_a_branch_whose_name_a_url_would_cut_short() {
     let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.main_checks(&[(1, "test", "completed", Some("success"))]);
+
+    let out = sandbox.factory(&["--json", "wait", "ci", "--branch", "fix#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let answer: serde_json::Value = serde_json::from_str(&out.stdout).expect("one JSON line");
+    assert_eq!(
+        answer["url"],
+        "https://github.com/CPT-Dawn/shop/tree/fix%2312"
+    );
+}
+
+#[test]
+fn a_poll_of_more_than_a_hundred_checks_sends_each_pages_etag() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    let mut runs: Vec<_> = (1..=101)
+        .map(|id| (id, "test", "completed", Some("success")))
+        .collect();
+    runs[100] = (101, "last", "in_progress", None);
+    github.checks(&runs);
+    let child = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
+    assert!(
+        poll_until(|| github.polls().len() >= 4),
+        "never polled twice"
+    );
+
+    runs[100] = (101, "last", "completed", Some("success"));
+    github.checks(&runs);
+    let out = finish(child);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let reads: Vec<String> = sandbox
+        .calls("gh")
+        .into_iter()
+        .map(|call| call.join(" "))
+        .filter(|call| call.contains("/check-runs"))
+        .collect();
+    assert!(
+        reads[2..].iter().all(|read| read.contains("If-None-Match")),
+        "{reads:?}"
+    );
+}
+
+#[test]
+fn wait_ci_takes_a_pull_request_or_a_branch_but_not_both_or_neither() {
+    let sandbox = polling();
     FakeGitHub::install(&sandbox);
     for args in [
         &["wait", "ci"][..],
@@ -879,7 +932,7 @@ fn wait_ci_takes_a_pull_request_or_a_branch_but_not_both_or_neither() {
 #[test]
 fn wait_ci_main_waits_for_the_head_main_moved_to_while_it_read_the_last_ones_checks() {
     const PUSHED: &str = "bbdac5fb00112233445566778899aabbccddeeff";
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.main_checks(&[(801, "ci", "completed", Some("success"))]);
     github.checks(&[(901, "ci", "in_progress", None)]);
@@ -911,7 +964,7 @@ fn wait_ci_main_waits_for_the_head_main_moved_to_while_it_read_the_last_ones_che
 #[test]
 fn wait_ci_main_does_not_answer_for_a_red_head_main_left_while_its_logs_were_read() {
     const PUSHED: &str = "bbdac5fb00112233445566778899aabbccddeeff";
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.log(802, "error: migrations out of order\n");
     github.main_checks(&[(802, "ci", "completed", Some("failure"))]);
@@ -946,18 +999,18 @@ fn wait_ci_main_does_not_answer_for_a_red_head_main_left_while_its_logs_were_rea
 
 #[test]
 fn a_queued_workflow_run_without_check_runs_keeps_the_wait_going() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.head_workflow_runs(HEAD, &[(46190337023, "queued")]);
 
-    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "1s"]);
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             124,
             "",
-            "factory: CPT-Dawn/shop#12 still has 1 check running after 2s; wait again\n"
+            "factory: CPT-Dawn/shop#12 still has 1 check running after 1s; wait again\n"
         ),
         "{out:?}"
     );
@@ -965,19 +1018,19 @@ fn a_queued_workflow_run_without_check_runs_keeps_the_wait_going() {
 
 #[test]
 fn an_in_progress_workflow_run_with_one_pending_job_is_one_check_running() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "in_progress", None)]);
     github.head_workflow_runs(HEAD, &[(7, "in_progress")]);
 
-    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "1s"]);
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             124,
             "",
-            "factory: CPT-Dawn/shop#12 still has 1 check running after 2s; wait again\n"
+            "factory: CPT-Dawn/shop#12 still has 1 check running after 1s; wait again\n"
         ),
         "{out:?}"
     );
@@ -987,19 +1040,19 @@ fn an_in_progress_workflow_run_with_one_pending_job_is_one_check_running() {
 /// the run is between jobs, not that the head has none (#98).
 #[test]
 fn a_workflow_run_between_jobs_at_the_timeout_is_said_to_be_between_jobs() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "lint", "completed", Some("success"))]);
     github.head_workflow_runs(HEAD, &[(7, "in_progress")]);
 
-    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "1s"]);
 
     assert_eq!(
         (out.code, out.stdout.as_str(), out.stderr.as_str()),
         (
             124,
             "",
-            "factory: CPT-Dawn/shop#12 has 0 checks running after 2s, a workflow run between jobs; wait again\n"
+            "factory: CPT-Dawn/shop#12 has 0 checks running after 1s, a workflow run between jobs; wait again\n"
         ),
         "{out:?}"
     );
@@ -1007,7 +1060,7 @@ fn a_workflow_run_between_jobs_at_the_timeout_is_said_to_be_between_jobs() {
 
 #[test]
 fn a_pr_head_whose_checks_passed_waits_for_its_queued_workflow_run() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "lint", "completed", Some("success"))]);
     github.head_workflow_runs(HEAD, &[(6, "completed"), (7, "queued")]);
@@ -1039,7 +1092,7 @@ fn a_pr_head_whose_checks_passed_waits_for_its_queued_workflow_run() {
 
 #[test]
 fn wait_ci_main_counts_a_green_head_unfinished_while_a_workflow_run_waits_its_turn() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.main_checks(&[
         (801, "ci", "completed", Some("success")),
@@ -1048,7 +1101,7 @@ fn wait_ci_main_counts_a_green_head_unfinished_while_a_workflow_run_waits_its_tu
     ]);
     github.head_workflow_runs(MAIN_HEAD, &[(46190337023, "waiting")]);
 
-    let out = sandbox.factory(&["wait", "ci", "main", "--timeout", "2s"]);
+    let out = sandbox.factory(&["wait", "ci", "main", "--timeout", "1s"]);
 
     assert_eq!(
         (out.code, out.stdout.as_str()),
@@ -1059,7 +1112,7 @@ fn wait_ci_main_counts_a_green_head_unfinished_while_a_workflow_run_waits_its_tu
 
 #[test]
 fn a_workflow_finishing_and_failing_between_the_reads_is_not_reported_green() {
-    let sandbox = polling_every(1);
+    let sandbox = polling();
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "lint", "completed", Some("success"))]);
     github.head_workflow_runs(HEAD, &[(7, "completed")]);

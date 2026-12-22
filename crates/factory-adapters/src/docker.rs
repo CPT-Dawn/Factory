@@ -16,6 +16,15 @@ pub const SUPABASE_PROJECT_LABEL: &str = "com.supabase.cli.project";
 /// The `docker` on PATH.
 pub struct Docker;
 
+/// A running container.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Container {
+    pub id: String,
+    pub name: String,
+    /// The Supabase stack it is part of ([`SUPABASE_PROJECT_LABEL`]); empty when none.
+    pub supabase_project: String,
+}
+
 fn docker(args: &[&str]) -> Option<String> {
     let mut cmd = Command::new("docker");
     cmd.args(args)
@@ -51,13 +60,25 @@ impl Docker {
         docker(&args).is_some()
     }
 
-    /// The full ids of the running containers of the Supabase stack `project_id`; none when
-    /// docker can't say.
-    pub fn running_ids(&self, project_id: &str) -> Vec<String> {
-        let label = format!("label={SUPABASE_PROJECT_LABEL}={project_id}");
-        docker(&["ps", "-q", "--no-trunc", "--filter", &label])
-            .map(|listed| listed.split_whitespace().map(str::to_owned).collect())
-            .unwrap_or_default()
+    /// The running containers, asked in one call however many there are; none when docker can't
+    /// say.
+    pub fn containers(&self) -> Option<Vec<Container>> {
+        let format =
+            format!("{{{{.ID}}}}\t{{{{.Names}}}}\t{{{{.Label \"{SUPABASE_PROJECT_LABEL}\"}}}}");
+        let listed = docker(&["ps", "--no-trunc", "--format", &format])?;
+        Some(
+            listed
+                .lines()
+                .filter_map(|line| {
+                    let mut columns = line.split('\t').map(str::to_owned);
+                    Some(Container {
+                        id: columns.next()?,
+                        name: columns.next()?,
+                        supabase_project: columns.next().unwrap_or_default(),
+                    })
+                })
+                .collect(),
+        )
     }
 
     /// The main PID of each of the containers `ids` that runs, by id; those docker can't say
@@ -85,11 +106,6 @@ impl Docker {
                 Some((id.to_owned(), pid))
             })
             .collect()
-    }
-
-    /// Whether the docker daemon answers.
-    pub fn answers(&self) -> bool {
-        docker(&["version", "--format", "{{.Server.Version}}"]).is_some()
     }
 }
 

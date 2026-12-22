@@ -23,7 +23,9 @@ if [ "$1" = --user ]; then
     # shows it; nothing for one that is not.
     if grep -qxF "$5" "$w/units"; then
       gpu=$(awk -v u="$5" '$1 == u { print $2 }' "$w/unit-gpus" | tail -1)
-      echo "{ path=emulator ; argv[]=emulator -avd devlab -no-window -gpu $gpu ; ignore_errors=no ; pid=1 ; code=(null) ; status=0/0 }"
+      avd=$(awk -v u="$5" '$1 == u { sub(/^[^ ]* /, ""); print }' "$w/unit-avds" | tail -1)
+      avd=${avd##*/}
+      echo "{ path=emulator ; argv[]=emulator -avd ${avd%.avd} -no-window -gpu $gpu ; ignore_errors=no ; pid=1 ; code=(null) ; status=0/0 }"
     fi
     exit 0 ;;
   stop|kill)
@@ -44,7 +46,7 @@ if [ "$1" = --user ]; then
         awk -v s="emulator-$port" '$1 != s' "$w/devices" > "$w/devices.new"
         mv "$w/devices.new" "$w/devices"
       ) 9> "$w/devices.lock"
-      streamed "emulator-$port" || { echo "fake systemctl: an adb track stream never showed emulator-$port gone within 10 s" >&2; exit 1; }
+      streamed "emulator-$port" || { echo "fake systemctl: an adb track stream never showed emulator-$port gone in time" >&2; exit 1; }
     fi
     (
       flock 9

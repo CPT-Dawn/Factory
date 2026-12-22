@@ -23,9 +23,6 @@ impl Tier {
     /// The tiers a caller may name; `Spec` is read from the label.
     pub const NAMED: [Tier; 3] = [Tier::Hard, Tier::Standard, Tier::Trivial];
 
-    /// Every tier, each with a chain of its own.
-    pub const ALL: [Tier; 4] = [Tier::Hard, Tier::Standard, Tier::Trivial, Tier::Spec];
-
     pub fn as_str(self) -> &'static str {
         match self {
             Tier::Hard => "hard",

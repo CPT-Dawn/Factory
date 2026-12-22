@@ -48,6 +48,7 @@ const STATE_FILES: &[&str] = &[
     "boots",
     "broken",
     "locked",
+    "secure",
     "stalled",
     "yanked",
     "asleep",
@@ -99,6 +100,7 @@ impl World {
     /// - `plug <serial> <state> [<prop>...]`: adb lists the device (replacing its old line),
     /// - `unplug <serial>`: adb no longer lists it,
     /// - `lock <serial>`: its lock screen stays up; `unlock <serial>`: it is unlocked,
+    /// - `secure <serial>`: it has a PIN, so `dumpsys window policy` says its lock is secure,
     /// - `asleep <serial>`: its screen is off until something wakes it,
     /// - `slow <serial>`: it takes 6 s to answer whether its lock screen shows,
     /// - `setting <serial> <key> <value>`: a global setting of the phone, such as
@@ -138,6 +140,7 @@ impl World {
             }
             ["lock", serial] => self.append("locked", serial),
             ["unlock", serial] => self.remove("locked", |line| line == *serial),
+            ["secure", serial] => self.append("secure", serial),
             ["asleep", serial] => self.append("asleep", serial),
             ["slow", serial] => self.append("slow", serial),
             ["setting", serial, key, value] => self.rewrite("settings", |text| {
@@ -274,7 +277,8 @@ impl World {
             .filter_map(|entry| {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let pid = name.strip_prefix("polled.")?.to_owned();
-                let polls = fs::read_to_string(entry.path()).ok()?.trim().parse().ok()?;
+                let counted = fs::read_to_string(entry.path()).ok()?;
+                let polls = counted.lines().last()?.parse().ok()?;
                 Some((pid, polls))
             })
             .collect()

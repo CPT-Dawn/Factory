@@ -2,6 +2,64 @@
 
 What changes for whoever runs Factory, newest first. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+Delete `[hook] private_addresses` from `config.toml`: commits and pushes are refused while it is there. To turn the guard on, list your private addresses in `~/.local/share/factory/private-addresses`, one a line, and `chmod 600` it.
+
+### New
+
+- `devlab run` and `acquire` take `--serial` and `--model` to lease the phone they name, and `--api LEVEL` to lease an emulator of that Android API level.
+- `devlab check` says which phones have a secure lock, a boot that times out names the journal that says why, and a stack run that never used its phone is told about `--no-device`.
+- `devlab each [options] [--jobs N] -- <cmd> ::: <item>...` runs a command once per item on every ready phone at once, each item on a device and slot of its own. It prints a line as each item ends and keeps each one's output in a log.
+- `devlab run --own` and `devlab acquire --own` take a new lease even when the worktree holds one.
+- `devlab run` and `devlab exec` give the command `DEVLAB_COMMAND_START`, the epoch second it started, so a deadline need not count the wait in the queue. A value the caller set is kept.
+- The machine config's `emulatorGuestMB` sets the memory an emulator's guest has: 2560 by default, which is what every guest had, and 4096 for a 4 GB one.
+- `factory doctor` names each emulator AVD that no slot boots any more: one past `maxEmulators`, or one kept for an API level that went unused for 30 days. It gives the size and the command that deletes it, and deletes none itself.
+
+### Changed
+
+- An emulator's AVD follows the machine config when it next starts. Another `emulatorGuestMB` keeps its data and costs one cold boot. **Another `emulatorImage` makes the AVD anew, and every app, login and file on it is gone.** An AVD kept for an API level is made anew the same way when a better image of its level is installed. Every AVD from before this version boots cold once.
+- Room books 4608 MB for an emulator that boots, its guest and 2048 MB on the host. It booked 3072 MB, and two emulators at once held 8.2 to 9.0 GB. An emulator now waits for 1536 MB more to be free. Set `emulatorRamMB` to book another amount, and remove it, or raise it, if you give the guest more memory.
+- The private-address guard reads its list from `~/.local/share/factory/private-addresses`, outside git, and `factory doctor` says how many addresses it holds. A session in a worktree can't edit that file.
+- The guard checks what a commit or push really adds, binary files, messages, authors, committers and annotated tags included, and matches an address only as a whole. Its refusal names the repo and the file and line or the commit.
+- Room counts CI's memory once, in what jobs can't give back. A CI job's need no longer includes its page cache, a job on the VPS (`[ci] vps_runners`) books nothing on this PC, and what running jobs hold already is not set aside again. A need is learned by job name, not by class, from the `ci-job-end` events the CI runner logs: `factory log ci-job-end repo=<owner/name> job=<name> held_mb=<MB>`. The daemon no longer measures jobs itself, `factory status --json` drops `lab.needs.measuring`, and a CI need names its `job`, not its `class`.
+- One owner may lease every phone while no other owner waits for one. Set `maxDevicesPerOwner` to keep a fixed cap.
+- A phone lease adds far less to a command. The lab reads a phone in one adb call instead of five, looks only at the phones a request can take and at all of those at once, and asks docker once for all the slots. A waiter gets a phone as soon as the last lease is cleaned off it.
+- The phone prep turns off Play Protect's scan of apps installed over adb (`verifier_verify_adb_installs 0`), which took about 15 s an install on some phones. It stays off after the lease.
+- `devlab` no longer queues for memory when the stack it asks for runs already.
+- A review no longer writes `<label>.ledger.json`, review.sh's ledger of the run. A fix round reads the previous head from `.findings.json`, and still reads an old `.ledger.json`.
+- The Docket is read in three GitHub calls a round, however many repos you have. It took one for each repo before, and another for each with open issues.
+
+### Removed
+
+- `factory lab` keeps only `reserve` and `help`. Every other lab command is `devlab`'s, and `factory lab status` now exits 2 and says so.
+- The review settings `[review] skill`, `steering` and `step_over`, and `when_busy`, `auth` and `reserve` of a `[[review.backend]]`, are gone, and so are the old pool names `agy-claude` and `agy-argon`. A config that still has one is refused by name. A review passes a busy backend for the next with room, as it did by default, and agy always runs on its subscription login.
+- `factory status --json` no longer gives a backend's `when_busy`.
+
+### Fixed
+
+- A leased phone that a loose cable drops off adb keeps its lease when it is back within 10 s. Its reverses are put back, the run does not end in exit 76, and no notification is sent.
+- A phone whose shell hangs no longer holds up the lease of another phone.
+- A stack that comes up while another request is looked at counts in room. Two stacks could start where memory had room for one.
+- A request for several phones right after one was plugged in waits for the first look at it. It was refused at once with exit 75.
+- A waiting `devlab reserve` outlives a daemon restart and queues again. It used to hold the restart up for 10 s and then fail.
+- With no `emulatorImage`, a new emulator is made from the highest released Android level. A level such as `android-37.0` counted as 0. Among the images of one level, `google_apis` now comes first and those with 16 KB memory pages come after the Play Store ones. `--api` picks its image in the same order.
+- `factory wait ci --branch` waits on the right branch when its name has a `#`. It answered for the branch named by the part before the `#`.
+- A session keeps its repo in the metrics store after its worktree is deleted.
+- The scorecard no longer counts light and spec reviews as extra tickets, puts each review in the row of the harness it ran on, and counts a phone that was not ready since before the window. Those rows can't be compared with older scorecards.
+- `factory stats report` refuses an empty window and a week that does not exist.
+- A review records the commit its diff holds. A commit made while the review is prepared waits for the next round, and a touched doc is carried as committed, not as the working tree has it.
+- A review goes on to the next vendor when one hits its limit after a daemon restart.
+- A fix round keeps findings on files with non-ASCII names, and on every file when git's `diff.noprefix` or `diff.mnemonicPrefix` is set.
+- A pool whose models are all spent cools down again instead of running its first model without end.
+- A finding that quotes a Markdown fence no longer cuts the findings ledger short, and an old finding returned without a status counts once.
+- The event of a failed review names the reviewer that failed, not one passed over after it.
+- An agy usage answer that can't be read is asked again by the next review.
+- SIGTERM, SIGINT or SIGHUP to `factory review` ends its reviewer too.
+- A stats pass and the CI watcher read each checkout's own repository when they inherited a git hook's `GIT_DIR`.
+- `factory wait` refuses a `--timeout` over ten years. A huge one used to crash it.
+- A bare `~` as a `[stats]` path in the config means the home directory, as `~/` does.
+
 ## 1.1.0, 2026-12-22
 
 Run `factory install`, then add `Monitor` to the `PreToolUse` matcher in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit`. `factory doctor` says so when a tool is missing from it.

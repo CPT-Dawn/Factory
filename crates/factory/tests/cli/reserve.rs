@@ -1,8 +1,10 @@
 //! `factory lab reserve` (#17): a lead sets slots aside for its implementers, and each
 //! implementer's acquire uses the reservation its environment carries.
 
-use std::path::Path;
-use std::process::{Child, Command};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::lab::{await_waiter, devlab, lab, stop_daemon, write_machine_config};
 use crate::support::world::{World, poll_until};
@@ -325,6 +327,22 @@ fn status_shows_a_reserved_slot_as_the_leads() {
     );
 }
 
+/// A reserve by `lead` on a full board that has said it waits, and the file its stderr goes to. It
+/// is queued before it says so, and a slot freed in between is granted without a word.
+fn waiting_reserve(sandbox: &Sandbox, wt: &Path, lead: &Agent) -> (Child, PathBuf) {
+    let said = sandbox.path("reserve.stderr");
+    let child = call(sandbox, wt, lead, &[], &["reserve", "--wait", "60"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&said).unwrap())
+        .spawn()
+        .unwrap();
+    assert!(
+        poll_until(|| fs::read_to_string(&said).is_ok_and(|text| text.ends_with('\n'))),
+        "the reserve never said it waits"
+    );
+    (child, said)
+}
+
 #[test]
 fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends() {
     let (sandbox, world) = lab();
@@ -338,14 +356,7 @@ fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends
     );
     assert_eq!(slot_of(&held), "1");
 
-    let waiting = spawn(call(
-        &sandbox,
-        &wt,
-        &lead,
-        &[],
-        &["reserve", "--wait", "30"],
-    ));
-    await_waiter(&sandbox, &wt);
+    let (waiting, said) = waiting_reserve(&sandbox, &wt, &lead);
     assert_eq!(
         as_agent(
             &sandbox,
@@ -360,7 +371,7 @@ fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends
 
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
-        out.stderr,
+        fs::read_to_string(said).unwrap(),
         "devlab: waiting: all 2 stack slots of demo are held\n"
     );
     assert_eq!(out.stdout.lines().count(), 1, "{out:?}");
@@ -369,6 +380,36 @@ fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends
         "{out:?}"
     );
     drop(other);
+}
+
+#[test]
+fn a_waiting_reserve_lets_the_daemon_stop_and_waits_on_with_the_next() {
+    let (sandbox, world) = lab();
+    let (lead, _other, wt) = lead_and_a_full_board(&sandbox, &world);
+    let third = Agent::new();
+    let dir = world.worktree("demo-third");
+    let held = as_agent(
+        &sandbox,
+        &dir,
+        &third,
+        &["acquire", "--no-device", "--quiet"],
+    );
+    assert_eq!(slot_of(&held), "1");
+    let (waiting, said) = waiting_reserve(&sandbox, &wt, &lead);
+
+    let stopping = Instant::now();
+    stop_daemon(&sandbox);
+    let took = stopping.elapsed();
+    await_waiter(&sandbox, &wt);
+    assert_eq!(as_agent(&sandbox, &dir, &third, &["release"]).code, 0);
+    let out = finish(waiting);
+
+    assert!(took < Duration::from_secs(5), "the stop took {took:?}");
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        fs::read_to_string(said).unwrap(),
+        "devlab: waiting: all 2 stack slots of demo are held\n"
+    );
 }
 
 #[test]
@@ -696,16 +737,16 @@ fn a_reservation_backed_lease_whose_phone_goes_before_its_prep_is_given_back_to_
 #[test]
 fn a_run_that_gives_its_slot_back_to_a_reservation_is_its_last_use() {
     let (sandbox, world) = lab();
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
     write_machine_config(&sandbox, r#""maxSlotsPerOwner": 2"#);
     let (lead, wt) = (Agent::new(), world.worktree("demo-lead"));
     let reserved = as_agent(&sandbox, &wt, &lead, &["reserve", "--slots", "2"]);
     assert_eq!(reserved.code, 0, "{reserved:?}");
     let (child, dir) = (Agent::new(), world.worktree("demo-child"));
     let suite = ["run", "--no-device", "--stack", "--quiet", "--", "true"];
-    let before = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
 
+    std::fs::write(&skew, "600").expect("move the clock on");
     let ran = run(call(
         &sandbox,
         &dir,
@@ -715,26 +756,20 @@ fn a_run_that_gives_its_slot_back_to_a_reservation_is_its_last_use() {
     ));
     assert_eq!(ran.code, 0, "{ran:?}");
 
-    let mut cmd = sandbox.factory_command(&["lab", "status", "--json"]);
-    cmd.current_dir(&wt).env("DEVLAB_OWNER_PID", lead.pid());
-    let board = run(cmd);
-    let board: serde_json::Value =
-        serde_json::from_str(&board.stdout).unwrap_or_else(|e| panic!("{e}: {board:?}"));
-    let reservations = &board["reservations"];
-    // Reservation 1 was never used; 2 was used when the run ended, so its two hours start again.
-    assert_eq!(reservations[0]["id"], 1, "{board}");
-    assert!(reservations[0].get("used").is_none(), "{board}");
-    assert_eq!(reservations[1]["id"], 2, "{board}");
-    assert!(
-        reservations[1]["used"]
-            .as_u64()
-            .is_some_and(|used| used >= before),
-        "{board}"
+    // Reservation 1 was never used; 2 was used when the run ended, so its time starts again.
+    let (unused, used) = (
+        reserved_line(&sandbox, &wt, &lead, "1"),
+        reserved_line(&sandbox, &wt, &lead, "2"),
     );
+    assert!(
+        unused.ends_with(", lapses in 10 min unless used"),
+        "{unused}"
+    );
+    assert!(used.ends_with(", lapses in 20 min unless used"), "{used}");
 }
 
 #[test]
-fn a_reservation_redeemed_for_a_stack_waits_while_room_is_below_zero_even_with_its_stack_up() {
+fn a_reservation_redeemed_for_a_stack_that_runs_takes_no_room_and_never_waits_for_any() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);
     // Slot 0 is held with its stack not up: its 1 GB is promised. Slot 1's stack runs, and the
@@ -754,23 +789,6 @@ fn a_reservation_redeemed_for_a_stack_waits_while_room_is_below_zero_even_with_i
 
     // 1023 MB available less the 1 GB promised is room a MB below zero.
     sandbox.mem_available_mb(1023);
-    let short = run(call(
-        &sandbox,
-        &dir,
-        &child,
-        &[("DEVLAB_RESERVATION", &id)],
-        &ask,
-    ));
-
-    assert_eq!(short.code, 75, "{short:?}");
-    assert!(
-        short
-            .stderr
-            .contains("too little memory to start a stack (-1 MB free"),
-        "{short:?}"
-    );
-    // The reservation is kept for when room is back.
-    sandbox.mem_available_mb(1024);
     let with = run(call(
         &sandbox,
         &dir,

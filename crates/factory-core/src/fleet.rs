@@ -68,17 +68,13 @@ impl JobClass {
         }
     }
 
-    /// The class as the ledger and `factory status` name it.
+    /// The class as `factory status` names it.
     pub fn word(self) -> &'static str {
         match self {
             JobClass::Kvm => "kvm",
             JobClass::Web => "web",
             JobClass::Small => "small",
         }
-    }
-
-    pub fn from_word(word: &str) -> Option<JobClass> {
-        JobClass::ALL.into_iter().find(|class| class.word() == word)
     }
 }
 
@@ -87,6 +83,9 @@ impl JobClass {
 pub struct Ci {
     /// How many runners the owner runs across these repos; 0 when unset.
     pub expected: u32,
+    /// The name prefixes of the runners on the VPS (`[ci] vps_runners`), for the daemon alone.
+    #[serde(skip)]
+    pub vps_runners: Vec<String>,
     /// Why the watcher watches nothing: the config can't be read.
     #[serde(default)]
     pub error: Option<String>,
@@ -133,7 +132,7 @@ pub const MAIN: &str = "main";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Main {
     pub sha: String,
-    pub state: PullState,
+    pub state: MainState,
     /// Whether a workflow run on that head is still to run or running, whatever `state` says:
     /// one queued behind its concurrency group has no job yet, so only this keeps the repo
     /// watched until it ends.
@@ -145,20 +144,15 @@ impl Main {
     /// `red`, `green` or `pending`.
     pub fn word(&self) -> &'static str {
         match self.state {
-            PullState::Failing => "red",
-            PullState::Passing => "green",
-            PullState::Pending => "pending",
+            MainState::Failing => "red",
+            MainState::Passing => "green",
+            MainState::Pending => "pending",
         }
     }
 
     /// The head's first 7 characters, as git abbreviates it.
     pub fn short(&self) -> &str {
         self.sha.get(..7).unwrap_or(&self.sha)
-    }
-
-    /// Where a person reads the head of `repo` (`owner/name`).
-    pub fn url(&self, repo: &str) -> String {
-        format!("https://github.com/{repo}/commit/{}", self.sha)
     }
 }
 
@@ -259,22 +253,16 @@ impl Job {
         }
     }
 
-    /// The memory, in MB, the job's class books by default while it waits or runs: its class's
-    /// [`JobClass::booking_mb`], nothing for a job on GitHub's own runners.
-    pub fn booking_mb(&self) -> i64 {
-        self.class().map_or(0, JobClass::booking_mb)
-    }
-
     /// Waiting for a runner: neither running nor completed.
     pub fn waiting(&self) -> bool {
         !self.completed() && self.status != "in_progress"
     }
 }
 
-/// Where a head's checks stand.
+/// Where the checks of main's head stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PullState {
+pub enum MainState {
     /// Every check finished and none failed.
     Passing,
     /// Some check finished and failed.
@@ -283,44 +271,39 @@ pub enum PullState {
     Pending,
 }
 
-impl PullState {
+impl MainState {
     /// Where a head's runs stand, by the newest run of each check: failing as soon as one
-    /// failed, even while others run, and once all finished with one cancelled.
-    pub fn of(runs: &[CheckRun]) -> PullState {
-        PullState::of_head(runs, &[])
-    }
-
-    /// [`PullState::of`] for a head whose workflow runs were read too: it is not passing,
-    /// nor failing on a cancelled run alone, while one is still to run or running
-    /// ([`ci::head_verdict`]).
-    pub fn of_head(runs: &[CheckRun], workflows: &[WorkflowRun]) -> PullState {
+    /// failed, even while others run, and once all finished with one cancelled. It is not
+    /// passing, nor failing on a cancelled run alone, while one of its `workflows` is still to
+    /// run or running ([`ci::head_verdict`]).
+    pub fn of(runs: &[CheckRun], workflows: &[WorkflowRun]) -> MainState {
         if ci::latest(runs)
             .iter()
             .any(|run| run.bucket() == ci::Bucket::Failed)
         {
-            return PullState::Failing;
+            return MainState::Failing;
         }
         match ci::head_verdict(runs, workflows) {
-            Verdict::Pending { .. } | Verdict::Between => PullState::Pending,
-            Verdict::Finished(tally) if tally.exit() == Exit::Ok => PullState::Passing,
-            Verdict::Finished(_) => PullState::Failing,
+            Verdict::Pending { .. } | Verdict::Between => MainState::Pending,
+            Verdict::Finished(tally) if tally.exit() == Exit::Ok => MainState::Passing,
+            Verdict::Finished(_) => MainState::Failing,
         }
     }
 
     pub fn word(self) -> &'static str {
         match self {
-            PullState::Passing => "passing",
-            PullState::Failing => "failing",
-            PullState::Pending => "pending",
+            MainState::Passing => "passing",
+            MainState::Failing => "failing",
+            MainState::Pending => "pending",
         }
     }
 
-    /// The state [`PullState::word`] names; pending for a word it never gives.
-    pub fn parse(word: &str) -> PullState {
-        [PullState::Passing, PullState::Failing]
+    /// The state [`MainState::word`] names; pending for a word it never gives.
+    pub fn parse(word: &str) -> MainState {
+        [MainState::Passing, MainState::Failing]
             .into_iter()
             .find(|state| state.word() == word)
-            .unwrap_or(PullState::Pending)
+            .unwrap_or(MainState::Pending)
     }
 }
 
@@ -421,17 +404,17 @@ impl Tally {
 
 impl Ci {
     /// What CI books, in MB (#176): the class booking of each job waiting or running across
-    /// the repos, so idle CI books nothing and holds no memory against stacks and leads.
+    /// the repos, so idle CI books nothing and holds no memory against stacks.
     /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
     /// has never answered or its latest read failed. Then the CI slice keeps its whole headroom.
     pub fn ci_booked_mb(&self) -> Option<i64> {
-        self.ci_booked_mb_by(|_, class| class.booking_mb())
+        self.ci_booked_mb_by(|_, _, class| class.booking_mb())
     }
 
-    /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running
-    /// at `need` of its repo and class: its learned need (ADR 0006). A kvm job is counted here
-    /// once, at its need, with no floor beside it.
-    pub fn ci_booked_mb_by(&self, need: impl Fn(&str, JobClass) -> i64) -> Option<i64> {
+    /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running at
+    /// `need` of its repo, name and class: its learned need (ADR 0006). A kvm job is counted here
+    /// once, at its need, with no floor beside it. A job running on the VPS takes nothing here.
+    pub fn ci_booked_mb_by(&self, need: impl Fn(&str, &str, JobClass) -> i64) -> Option<i64> {
         let unknown = self.error.is_some()
             || self.repos.is_empty()
             || self
@@ -445,10 +428,19 @@ impl Ci {
             self.repos
                 .iter()
                 .flat_map(|repo| repo.jobs.iter().map(move |job| (repo, job)))
-                .filter(|(_, job)| !job.completed())
-                .filter_map(|(repo, job)| Some(need(&repo.repo, job.class()?).max(0)))
+                .filter(|(_, job)| !job.completed() && !self.on_vps(job))
+                .filter_map(|(repo, job)| Some(need(&repo.repo, &job.name, job.class()?).max(0)))
                 .fold(0, i64::saturating_add),
         )
+    }
+
+    /// Whether `job` runs or ran on the VPS. One still queued has no runner yet, and may land here.
+    pub fn on_vps(&self, job: &Job) -> bool {
+        job.runner.as_ref().is_some_and(|runner| {
+            self.vps_runners
+                .iter()
+                .any(|prefix| !prefix.is_empty() && runner.starts_with(prefix.as_str()))
+        })
     }
 
     /// Whether self-hosted runners are watched: the config expects some (`[ci] expected`), or a
@@ -523,7 +515,7 @@ impl Ci {
             self.repos.iter().filter_map(move |repo| {
                 let main = repo.main.as_ref()?;
                 let name = repo.repo.rsplit('/').next().unwrap_or(&repo.repo);
-                ((main.state == PullState::Failing) == red)
+                ((main.state == MainState::Failing) == red)
                     .then(|| format!("main {} {name}@{}", main.word(), main.short()))
             })
         };

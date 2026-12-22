@@ -78,15 +78,12 @@ pub(crate) fn rows(feed: &Value, id: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Whether the stack sweep has asked docker about the stack of the lab's slot 0 (project
-/// `demo`). The sweep asks docker on its own thread, as the lease is granted; a test that counts
-/// docker calls waits for this, and for [`sweep_over`]: a look the daemon's start began may have
-/// asked while the grant's is still to come.
+/// Whether the stack sweep has asked docker what runs. The sweep asks docker on its own thread, as
+/// the lease is granted; a test that counts docker calls waits for this, and for [`sweep_over`]: a
+/// look the daemon's start began may have asked while the grant's is still to come.
 pub(crate) fn slot_checked(sandbox: &Sandbox) -> bool {
-    sandbox.calls("docker").iter().any(|call| {
-        call.first().is_some_and(|a| a == "inspect")
-            && call.last().is_some_and(|name| name == "supabase_db_demo")
-    })
+    let asked = |call: &Vec<String>| call.starts_with(&["ps".to_owned(), "--no-trunc".to_owned()]);
+    sandbox.calls("docker").iter().any(asked)
 }
 
 /// Whether the stack sweep has no change to the lab left to look at, as `status --json` says:

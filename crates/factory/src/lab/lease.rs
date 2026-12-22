@@ -14,12 +14,13 @@ use factory_core::lab::slots::{Env, slot_env};
 
 use super::context::Ctx;
 use super::host::proc;
-use super::stack;
 use super::wire::{
-    ACQUIRE, AcquireParams, DeviceAsk, EXEC, EXEC_END, ExecEnd, ExecParams, GC, Granted, LEASE,
-    Lease, Process, ProjectAsk, RECEIVED, RELEASE, ReleaseParams, Released, RunAsk, SLOT,
-    STACK_ROOM, STOPPING, SlotParams, SlotSchema, StackAsk, StackRoomParams, StopParams, Stopping,
+    ACQUIRE, AcquireParams, DeviceAsk, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC,
+    Granted, LEASE, Lease, Process, ProjectAsk, RECEIVED, RELEASE, ReleaseParams, Released, RunAsk,
+    SLOT, STACK_ROOM, STOPPING, SlotParams, SlotSchema, StackAsk, StackRoomParams, StopParams,
+    Stopping,
 };
+use super::{at_once, stack};
 use crate::client;
 use crate::output::Failure;
 use crate::paths::Paths;
@@ -59,7 +60,7 @@ pub fn acquire(
                 said = why.to_owned();
             }
         })?;
-    take(ctx, opts, granted, warn)
+    Ok(take(ctx, opts, granted, warn)?.0)
 }
 
 /// The acquire to send for `opts` (for `run`, if any) and how long to listen for its answer;
@@ -80,10 +81,17 @@ pub fn ask(
         None => None,
     };
     let wait_sec = opts.wait_sec.unwrap_or(ctx.cfg.wait_sec);
+    let lease = super::context::forced_lease().filter(|_| !opts.own);
     let params = AcquireParams {
         worktree: ctx.worktree.clone(),
         owner: ctx.owner.clone(),
-        lease: super::context::forced_lease(),
+        lease,
+        own: opts.own,
+        within: if opts.own {
+            Vec::new()
+        } else {
+            ctx.within(lease)
+        },
         project: project.clone(),
         wait_sec,
         devices: (opts.want > 0).then(|| device_ask(&ctx.cfg, ctx.project.as_ref(), opts)),
@@ -105,14 +113,22 @@ pub fn ask(
 }
 
 /// Takes a granted lease: prepares the slot's workdir, with `--stack` starts its stack, and
-/// reverses the project's ports onto each device. A warning about the slot goes to `warn`.
+/// reverses the project's ports onto each device. A warning about the slot goes to `warn`. With
+/// the lease comes whether its stack runs; none when that was not looked at.
 pub fn take(
     ctx: &Ctx,
     opts: &Opts,
     granted: Granted,
     warn: &mut dyn FnMut(&str),
-) -> Result<Lease, Failure> {
+) -> Result<(Lease, Option<bool>), Failure> {
     let lease = granted.lease;
+    let mut up = None;
+    if opts.own && !lease.own {
+        return Err(Failure::precondition(format!(
+            "the running daemon is older than --own and granted lease {} as a shared one: run factory install, then retry",
+            lease.id
+        )));
+    }
     if let (Some(p), Some(slot)) = (&ctx.project, lease.slot) {
         stack::prepare_workdir(p, &ctx.worktree, slot)?;
         let info = stack::info(p, &ctx.worktree, slot)?;
@@ -158,6 +174,7 @@ pub fn take(
             } else {
                 None
             };
+            up = Some(how.is_some());
             if let Some(how) = how {
                 own_stack(&p.name, slot, &info.project_id, how)?;
             }
@@ -165,7 +182,7 @@ pub fn take(
     }
     clear_reverses(&lease, warn);
     apply_reverses(&lease, ctx.project.as_ref(), warn)?;
-    Ok(lease)
+    Ok((lease, up))
 }
 
 fn device_ask(cfg: &MachineConfig, project: Option<&ProjectConfig>, opts: &Opts) -> DeviceAsk {
@@ -174,6 +191,7 @@ fn device_ask(cfg: &MachineConfig, project: Option<&ProjectConfig>, opts: &Opts)
         mode: opts.mode.as_str().to_owned(),
         max_emulators: cfg.max_emulators,
         emulator_ram_mb: cfg.emulator_ram_mb,
+        emulator_guest_mb: cfg.emulator_guest_mb,
         host_floor_mb: cfg.host_floor_mb,
         port_base: cfg.emulator_port_base,
         image: cfg.emulator_image.clone(),
@@ -182,6 +200,8 @@ fn device_ask(cfg: &MachineConfig, project: Option<&ProjectConfig>, opts: &Opts)
         stay_awake: cfg.prep_stay_awake,
         animations_off: cfg.prep_animations_off,
         max_per_owner: devices_per_owner(cfg, project),
+        phone: opts.phone.clone(),
+        api: opts.api,
     }
 }
 
@@ -199,8 +219,9 @@ fn back_online(kind: &str) -> &'static str {
 /// lease left behind (a `tcp:8081` to another Metro) would send a debug build to the wrong host
 /// port. The project's own map is applied after this.
 pub fn clear_reverses(lease: &Lease, warn: &mut dyn FnMut(&str)) {
-    for d in &lease.devices {
-        if !AdbCli.unreverse_all(&d.serial) {
+    let cleared = at_once(&lease.devices, |d| AdbCli.unreverse_all(&d.serial));
+    for (d, cleared) in lease.devices.iter().zip(cleared) {
+        if !cleared {
             warn(&format!(
                 "adb reverse --remove-all failed on {}: an old reverse may still point at another host port; {}, then devlab release and acquire again",
                 d.serial,
@@ -221,25 +242,34 @@ pub fn apply_reverses(
         return Ok(());
     };
     let ports = reverse_ports(p, &lease_env(lease, Some(p))?);
-    for d in &lease.devices {
-        for &(on_device, on_host) in &ports {
-            if on_device > 0 && on_host > 0 && !AdbCli.reverse(&d.serial, on_device, on_host) {
-                warn(&format!(
-                    "adb reverse tcp:{on_device} -> {on_host} failed on {}: the app can't reach that host port; {}, then run devlab acquire again to map it (devlab run maps it too)",
-                    d.serial,
-                    back_online(&d.kind)
-                ));
-            }
+    let failed = at_once(&lease.devices, |d| map_ports(&d.serial, &ports));
+    for (d, failed) in lease.devices.iter().zip(failed) {
+        for (on_device, on_host) in failed {
+            warn(&format!(
+                "adb reverse tcp:{on_device} -> {on_host} failed on {}: the app can't reach that host port; {}, then run devlab acquire again to map it (devlab run maps it too)",
+                d.serial,
+                back_online(&d.kind)
+            ));
         }
     }
     Ok(())
 }
 
+/// Maps `ports` ([`reverse_ports`]) onto device `serial`, and gives those adb failed to map.
+pub fn map_ports(serial: &str, ports: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    ports
+        .iter()
+        .filter(|(on_device, on_host)| *on_device > 0 && *on_host > 0)
+        .filter(|(on_device, on_host)| !AdbCli.reverse(serial, *on_device, *on_host))
+        .copied()
+        .collect()
+}
+
 /// Wakes each device the lease holds and lifts a non-secure keyguard.
 pub fn wake(lease: &Lease) {
-    for d in &lease.devices {
-        let _ = AdbCli.shell(&d.serial, factory_core::lab::devices::WAKE);
-    }
+    at_once(&lease.devices, |d| {
+        AdbCli.shell(&d.serial, factory_core::lab::devices::WAKE)
+    });
 }
 
 /// The project as a grant needs it: its cap here, its ports and its stack's. `start_stack`:
@@ -271,6 +301,16 @@ pub fn find(ctx: &Ctx) -> Result<Option<Lease>, Failure> {
 /// devices that are gone.
 pub fn live(ctx: &Ctx) -> Result<Lease, Failure> {
     usable(ctx, find(ctx)?)
+}
+
+/// Why held lease `lease` can't be used any more, when a device it was granted went away.
+pub fn lost(ctx: &Ctx, lease: &Lease) -> Option<String> {
+    let find = FindParams {
+        lease: Some(lease.id),
+        ..ctx.find()
+    };
+    let now: Option<Lease> = client::call(&paths().ok()?, LEASE, &find).ok()?;
+    now?.lost()
 }
 
 /// The caller's lease for `devlab exec` of `argv`, as [`live`] finds it. The daemon counts
@@ -371,8 +411,6 @@ pub fn gc() -> Result<Vec<String>, Failure> {
     client::call(&paths()?, GC, &())
 }
 
-/// Makes the slot's stack, Supabase project `stack_id`, devlab's to stop once idle: one this
-/// lease started (`Up::Started`), or one it found running, which keeps the schema it ran.
 /// Asks the daemon whether the stack of `project`'s slot `slot` may start now (#226): exit 7
 /// naming room and need when it may not.
 pub fn stack_room(project: &str, slot: u32) -> Result<(), Failure> {
@@ -387,6 +425,8 @@ pub fn stack_room(project: &str, slot: u32) -> Result<(), Failure> {
     why.map_or(Ok(()), |why| Err(Failure::new(Exit::Stack, why)))
 }
 
+/// Makes the slot's stack, Supabase project `stack_id`, devlab's to stop once idle: one this
+/// lease started (`Up::Started`), or one it found running, which keeps the schema it ran.
 pub fn own_stack(project: &str, slot: u32, stack_id: &str, how: stack::Up) -> Result<(), Failure> {
     client::call(
         &paths()?,
@@ -463,14 +503,20 @@ pub fn lease_env(lease: &Lease, project: Option<&ProjectConfig>) -> Result<Env, 
 }
 
 /// `lease 3, slot 0 (stack http://127.0.0.1:27321, down)`.
-pub fn summary(lease: &Lease, project: Option<&ProjectConfig>) -> Result<String, Failure> {
+/// `up`: whether its stack runs, when the caller just looked; none asks docker.
+pub fn summary(
+    lease: &Lease,
+    project: Option<&ProjectConfig>,
+    up: Option<bool>,
+) -> Result<String, Failure> {
     let env = lease_env(lease, project)?;
     let get = |key: &str| env.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
     let mut parts = vec![format!("lease {}", lease.id)];
     if let Some(slot) = lease.slot {
         let stack = get("SUPABASE_URL").map_or_else(String::new, |url| {
-            let up =
-                get("SUPABASE_PROJECT_ID").is_some_and(|id| !id.is_empty() && stack::running(id));
+            let up = up.unwrap_or_else(|| {
+                get("SUPABASE_PROJECT_ID").is_some_and(|id| !id.is_empty() && stack::running(id))
+            });
             format!(" (stack {url}, {})", if up { "up" } else { "down" })
         });
         parts.push(format!("slot {slot}{stack}"));

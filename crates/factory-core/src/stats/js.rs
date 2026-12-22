@@ -1,8 +1,12 @@
 //! The few JavaScript behaviours the bun tool's rows depend on: `Date.parse` of an ISO moment,
-//! `String.prototype.slice` (which counts UTF-16 units), `Number()` of a JSON value and
-//! JavaScript's truthiness.
+//! `String.prototype.slice` and its padding (which count UTF-16 units), `Number()` of a JSON
+//! value, a `Map`'s order of keys and JavaScript's truthiness.
+
+use std::borrow::Borrow;
 
 use serde_json::Value;
+
+use crate::timestamp::{days_from_civil, days_in_month};
 
 /// `Date.parse(text)` for the ISO forms the logs, the ledger and gh write: a date, or a date and
 /// a time with `Z` or a `±HH:MM` offset, the seconds and their fraction optional. None where
@@ -82,27 +86,6 @@ fn fixed_digits(text: &str, width: usize) -> Option<i64> {
     (text.len() == width && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok())?
 }
 
-fn days_in_month(year: i64, month: i64) -> i64 {
-    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
-    match month {
-        2 if leap => 29,
-        2 => 28,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    }
-}
-
-/// Days since 1970-01-01 of a proleptic Gregorian date (Howard Hinnant's algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let yoe = year - era * 400;
-    let mp = (month + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
 /// `text.slice(0, units)`: the longest start of `text` that is at most `units` UTF-16 units long.
 pub fn slice16(text: &str, units: usize) -> &str {
     let mut used = 0;
@@ -113,6 +96,37 @@ pub fn slice16(text: &str, units: usize) -> &str {
         }
     }
     text
+}
+
+/// `text.length`: the UTF-16 units of `text`.
+pub fn units(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// `s.padEnd(width)`.
+pub fn pad_end(s: &str, width: usize) -> String {
+    format!("{s}{}", " ".repeat(width.saturating_sub(units(s))))
+}
+
+/// `s.padStart(width)`.
+pub fn pad_start(s: &str, width: usize) -> String {
+    format!("{}{s}", " ".repeat(width.saturating_sub(units(s))))
+}
+
+/// The value kept under `key`, an empty one added for a key not seen before: keys stay in the
+/// order they were first seen, as a JavaScript `Map` keeps them.
+pub fn slot<'a, K, Q, V>(kept: &'a mut Vec<(K, V)>, key: &Q) -> &'a mut V
+where
+    K: Borrow<Q>,
+    Q: PartialEq + ToOwned<Owned = K> + ?Sized,
+    V: Default,
+{
+    let found = kept.iter().position(|(k, _)| k.borrow() == key);
+    let at = found.unwrap_or_else(|| {
+        kept.push((key.to_owned(), V::default()));
+        kept.len() - 1
+    });
+    &mut kept[at].1
 }
 
 /// `Number(value)`: NaN for what JavaScript can't read as a number.

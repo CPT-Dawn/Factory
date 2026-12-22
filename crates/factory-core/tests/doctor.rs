@@ -5,8 +5,8 @@
 #[cfg(test)]
 mod doctor {
     use factory_core::doctor::{
-        Branch, Cli, Daemon, Doc, Facts, Files, Level, Replies, Repo, Run, Skill, Used, Worktree,
-        diagnose, is_due, newly_failed, quoted_paths,
+        Avd, Avds, Branch, Cli, Daemon, Doc, Facts, Files, Level, PrivateList, Replies, Repo, Run,
+        Skill, Used, Worktree, diagnose, is_due, newly_failed, quoted_paths,
     };
     use factory_core::timestamp::Timestamp;
     use factory_core::usage::{UsageWindow, WindowKind};
@@ -130,6 +130,14 @@ mod doctor {
             disk_percent: Ok(84.9),
             state_bytes: Ok(14_900_000_000),
             state_gb: Ok(15.0),
+            avds: Ok(Avds {
+                max_emulators: 2,
+                slots: vec![0, 1],
+                made: vec![
+                    avd("devlab-1", 1, false, 90),
+                    avd("devlab-0-api34", 0, true, 30),
+                ],
+            }),
             weekly: Ok(Some(weekly(89.0, now() + DAY))),
             experiments: Ok(
                 "# Experiments\n\n## E9: a try  (open)\n- Change: abc, 2026-12-02.\n".to_owned(),
@@ -144,6 +152,26 @@ mod doctor {
             ]),
             dialogs: Ok(5),
             fallbacks: Ok(Vec::new()),
+            private_list: Ok(Some(PrivateList {
+                path: "/data/private-addresses".to_owned(),
+                addresses: 2,
+                odd_lines: Vec::new(),
+                open_mode: None,
+            })),
+            hook_config: Ok(()),
+        }
+    }
+
+    /// AVD `name` of `slot`, last used `days` ago.
+    fn avd(name: &str, slot: u32, of_level: bool, days: i64) -> Avd {
+        Avd {
+            name: name.to_owned(),
+            slot,
+            of_level,
+            used: now() - days * DAY,
+            bytes: 8_800_000_000,
+            running: false,
+            delete: format!("avdmanager delete avd -n {name}"),
         }
     }
 
@@ -239,13 +267,13 @@ mod doctor {
     fn a_healthy_machine_is_ok_on_every_check() {
         assert_eq!(found(|_| {}), []);
         let tally = diagnose(&healthy()).tally(now());
-        assert_eq!(tally.counts(), "doctor: 14 ok, 0 warnings, 0 failures");
+        assert_eq!(tally.counts(), "doctor: 16 ok, 0 warnings, 0 failures");
     }
 
     #[test]
     fn a_fact_that_cannot_be_read_warns_and_is_never_ok() {
         let gone = || "no such file".to_owned();
-        let breaks: [(&str, Break); 27] = [
+        let breaks: [(&str, Break); 29] = [
             ("hooks", |f, e| f.settings = Err(e)),
             ("models", |f, e| f.catalog = Err(e)),
             ("models", |f, e| f.review_models = Err(e)),
@@ -271,6 +299,7 @@ mod doctor {
             ("room", |f, e| f.state_bytes = Err(e)),
             ("room", |f, e| f.state_gb = Err(e)),
             ("room", |f, e| f.weekly = Err(e)),
+            ("emulators", |f, e| f.avds = Err(e)),
             ("experiments", |f, e| f.experiments = Err(e)),
             ("retro", |f, e| f.settled = Err(e)),
             ("retro", |f, e| f.retro_folders = Err(e)),
@@ -278,6 +307,7 @@ mod doctor {
             ("dialogs", |f, e| f.dialogs = Err(e)),
             ("dialogs", |f, e| f.settings = Err(e)),
             ("fallbacks", |f, e| f.fallbacks = Err(e)),
+            ("private-addresses", |f, e| f.private_list = Err(e)),
         ];
         for (check, break_it) in breaks {
             let found = found(|f| break_it(f, gone()));
@@ -289,6 +319,44 @@ mod doctor {
             );
             assert!(found.iter().all(|f| f.1 == Level::Warning), "{found:?}");
         }
+    }
+
+    #[test]
+    fn an_avd_no_slot_boots_any_more_is_named_with_its_size_and_delete_command() {
+        let add = |avd: Avd| move |f: &mut Facts| f.avds.as_mut().unwrap().made.push(avd);
+        one(
+            "emulators",
+            Level::Warning,
+            "no slot boots AVD devlab-2 (8.8 GB): maxEmulators is 2",
+            add(avd("devlab-2", 2, false, 1)),
+        );
+        one(
+            "emulators",
+            Level::Warning,
+            "no slot boots AVD devlab-2-api34 (8.8 GB): maxEmulators is 2",
+            add(avd("devlab-2-api34", 2, true, 1)),
+        );
+        one(
+            "emulators",
+            Level::Warning,
+            "AVD devlab-1-api29 (8.8 GB) was last used 31 days ago",
+            add(avd("devlab-1-api29", 1, true, 31)),
+        );
+        // One that runs is not to be deleted under its emulator.
+        let running = Avd {
+            running: true,
+            ..avd("devlab-2", 2, false, 1)
+        };
+        assert_eq!(found(add(running)), []);
+
+        let mut facts = healthy();
+        add(avd("devlab-2", 2, false, 1))(&mut facts);
+        let diagnosis = diagnose(&facts);
+        let report = diagnosis.report(&diagnosis.tally(now()), "2026-12-22 11:30");
+        assert!(
+            report.contains("Fix: delete it with `avdmanager delete avd -n devlab-2`"),
+            "{report}"
+        );
     }
 
     #[test]
@@ -956,7 +1024,7 @@ mod doctor {
         facts.weekly = Ok(None);
         let diagnosis = diagnose(&facts);
         let tally = diagnosis.tally(now());
-        assert_eq!(tally.counts(), "doctor: 12 ok, 1 warning, 1 failure");
+        assert_eq!(tally.counts(), "doctor: 14 ok, 1 warning, 1 failure");
         assert_eq!(diagnosis.failed(), ["dialogs"]);
         let report = diagnosis.report(&tally, "2026-12-22 11:30");
         assert!(

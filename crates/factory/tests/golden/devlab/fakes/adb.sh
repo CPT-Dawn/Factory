@@ -13,7 +13,7 @@ yank() {
     flock 9
     awk -v s="$1" '$1 != s' "$w/devices" > "$w/devices.new"; mv "$w/devices.new" "$w/devices"
   ) 9> "$w/devices.lock"
-  streamed "$1" || { echo "fake adb: an adb track stream never showed $1 gone within 10 s" >&2; exit 1; }
+  streamed "$1" || { echo "fake adb: an adb track stream never showed $1 gone in time" >&2; exit 1; }
   echo "adb: device '$1' not found" >&2
 }
 case "$1" in
@@ -27,25 +27,37 @@ start-server)
 track-devices)
   # One frame now and one each time the device list changes: 4 hex digits of length, then the
   # list: "serial<TAB>state" lines, or with -l whole "serial state props..." lines. With -l it
-  # also writes how many times it has polled to world/polled.<pid>, 0 before its first frame, and
-  # the list it streamed last to world/tracked.<pid> once the frame is out, each renamed whole
-  # into place, and appends to world/shown.<pid> a line for each frame: the poll it went out on
-  # (counted from 0) and the serials it listed. So the harness and the fakes can wait until a
-  # stream has shown a change. It ends with the process that started it.
+  # also appends how many times it has polled to world/polled.<pid>, a line a poll and 0 before
+  # its first frame, writes the list it streamed last to world/tracked.<pid> once the frame is
+  # out, renamed whole into place, and appends to world/shown.<pid> a line for each frame: the
+  # poll it went out on (counted from 0) and the serials it listed. So the harness and the fakes
+  # can wait until a stream has shown a change. It ends with the process that started it.
+  # A poll that finds nothing new starts no process but its sleep: every lab test runs a stream.
   long=
   [ "$2" = -l ] && long=1
-  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$" "$w/polled.$$" "$w/.polled.$$" "$w/shown.$$"' EXIT
+  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$" "$w/polled.$$" "$w/shown.$$"' EXIT
   last=x polls=0
-  [ -n "$long" ] && printf 0 > "$w/.polled.$$" && mv -f "$w/.polled.$$" "$w/polled.$$"
+  [ -n "$long" ] && echo 0 > "$w/polled.$$"
+  # broken <operation>: whether world/broken names it.
+  broken() {
+    while IFS= read -r line; do [ "$line" = "$1" ] && return 0; done < "$w/broken"
+    return 1
+  }
   while kill -0 "$PPID" 2>/dev/null; do
-    if [ -n "$long" ]; then now=$(cat "$w/devices"); else now=$(frame); fi
+    if [ -n "$long" ]; then
+      now=
+      while IFS= read -r line; do now="$now${now:+
+}$line"; done < "$w/devices"
+    else
+      now=$(frame)
+    fi
     if [ "$now" != "$last" ]; then
       body=$(printf '%s' "$now" | awk 'NF { print }')
       [ -n "$body" ] && body="$body
 "
       printf '%04x%s' "$(printf '%s' "$body" | wc -c)" "$body"
       # While world/broken says so, a stream stops itself between its first frame and noting it.
-      if [ -n "$long" ] && [ "$last" = x ] && grep -sqxF "track-devices first-frame" "$w/broken"; then
+      if [ -n "$long" ] && [ "$last" = x ] && broken "track-devices first-frame"; then
         kill -STOP $$
       fi
       if [ -n "$long" ]; then
@@ -56,11 +68,11 @@ track-devices)
     fi
     if [ -n "$long" ]; then
       # While world/broken says so, a stream stops itself between a look and counting it.
-      grep -sqxF "track-devices poll" "$w/broken" && kill -STOP $$
+      broken "track-devices poll" && kill -STOP $$
       polls=$((polls + 1))
-      printf '%s' "$polls" > "$w/.polled.$$" && mv -f "$w/.polled.$$" "$w/polled.$$"
+      echo "$polls" >> "$w/polled.$$"
     fi
-    sleep 0.05
+    sleep 0.02
   done
   exit 0 ;;
 -s)
@@ -71,26 +83,40 @@ track-devices)
   if [ "$state" != device ]; then echo "adb: device $state" >&2; exit 1; fi
   case "$1" in
   shell)
-    # adb runs its arguments as one command line, whether they come as one or several; each
-    # command of a "a; b" line plays on its own. A phone's global settings are world/settings
-    # ("serial key value" lines), its screen sleeps while world/asleep names it and wakes on
+    # The device's shell runs the line, however its commands are joined ("a; b", "a & b", "$(a)");
+    # its tools are the functions below. A phone's global settings are world/settings ("serial
+    # key value" lines), its screen sleeps while world/asleep names it and wakes on
     # KEYCODE_WAKEUP, and it is on the power world/power names (USB when none). A phone
     # world/slow names takes 6 s to answer whether its lock screen shows.
     shift
     case "$*" in *ro.product.cpu.abi*) yank "$serial" && exit 1 ;; esac
-    printf '%s\n' "$*" | tr ';' '\n' | while IFS= read -r cmd; do
-      case "$cmd" in
-      *ro.product.cpu.abi*) case "$serial" in emulator-*) echo x86_64 ;; *) echo arm64-v8a ;; esac ;;
-      *sys.boot_completed*) grep -qxF "$serial" "$w/stalled" || echo 1 ;;
-      *dumpsys\ window*)
+    # drop <file>: takes the phone out of a list, one call at a time, as parts run side by side.
+    drop() {
+      (
+        flock 9
+        grep -vxF "$serial" "$w/$1" > "$w/$1.new"
+        mv "$w/$1.new" "$w/$1"
+      ) 9> "$w/$1.lock"
+    }
+    getprop() {
+      case "$1" in
+      ro.product.cpu.abi) case "$serial" in emulator-*) echo x86_64 ;; *) echo arm64-v8a ;; esac ;;
+      sys.boot_completed) grep -qxF "$serial" "$w/stalled" || echo 1 ;;
+      esac
+    }
+    dumpsys() {
+      case "$*" in
+      # A phone has a secure lock while world/secure names it.
+      "window policy")
+        if grep -qxF "$serial" "$w/secure"; then echo "      secure=true"; else echo "      secure=false"; fi ;;
+      window)
         if grep -qxF "$serial" "$w/slow"; then sleep 6; fi
-        grep -qxF "$serial" "$w/locked" && echo "  mDreamingLockscreen=true" ;;
-      *dumpsys\ power*)
+        if grep -qxF "$serial" "$w/locked"; then echo "  mDreamingLockscreen=true"; fi ;;
+      power)
         if grep -qxF "$serial" "$w/asleep"; then echo "  mWakefulness=Asleep"; else echo "  mWakefulness=Awake"; fi ;;
-      *dumpsys\ battery\ reset*)
-        # A battery world/faked names reads as real again.
-        grep -vxF "$serial" "$w/faked" > "$w/faked.new.$$"; mv "$w/faked.new.$$" "$w/faked" ;;
-      *dumpsys\ battery*)
+      # A battery world/faked names reads as real again.
+      "battery reset") drop faked ;;
+      battery)
         if grep -qxF "$serial" "$w/faked"; then
           echo "  (UPDATES STOPPED -- use 'reset' to restart)"
           for p in AC USB Wireless; do echo "  $p powered: false"; done
@@ -100,24 +126,27 @@ track-devices)
             if [ "$p" = "$on" ]; then echo "  $p powered: true"; else echo "  $p powered: false"; fi
           done
         fi ;;
-      *settings\ put\ global\ *)
+      esac
+    }
+    settings() {
+      case "$1" in
+      put)
         # The daemon readies a phone as it is plugged in while a grant readies it too: one
         # put at a time, so neither loses the other's.
-        set -- $cmd
         (
           flock 9
-          awk -v s="$serial" -v k="$4" '!($1 == s && $2 == k)' "$w/settings" > "$w/settings.new"
-          echo "$serial $4 $5" >> "$w/settings.new"
+          awk -v s="$serial" -v k="$3" '!($1 == s && $2 == k)' "$w/settings" > "$w/settings.new"
+          echo "$serial $3 $4" >> "$w/settings.new"
           mv "$w/settings.new" "$w/settings"
         ) 9> "$w/settings.lock" ;;
-      *settings\ get\ global\ *)
-        set -- $cmd
-        awk -v s="$serial" -v k="$4" '$1 == s && $2 == k { v = $3 } END { print (v == "" ? "null" : v) }' "$w/settings" ;;
-      *KEYCODE_WAKEUP*)
-        grep -vxF "$serial" "$w/asleep" > "$w/asleep.new"
-        mv "$w/asleep.new" "$w/asleep" ;;
+      get)
+        awk -v s="$serial" -v k="$3" '$1 == s && $2 == k { v = $3 } END { print (v == "" ? "null" : v) }' "$w/settings" ;;
+      list) awk -v s="$serial" '$1 == s { print $2 "=" $3 }' "$w/settings" ;;
       esac
-    done
+    }
+    input() { if [ "$2" = KEYCODE_WAKEUP ]; then drop asleep; fi; }
+    wm() { :; }
+    eval "$*"
     exit 0 ;;
   emu)
     # emu kill: the emulator saves its quick-boot snapshot and exits, and its unit with it. Adb forgets
@@ -133,7 +162,7 @@ track-devices)
         awk -v s="$serial" '$1 != s' "$w/devices" > "$w/devices.new"
         mv "$w/devices.new" "$w/devices"
       ) 9> "$w/devices.lock"
-      streamed "$serial" || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
+      streamed "$serial" || { echo "fake adb: an adb track stream never showed $serial gone in time" >&2; exit 1; }
       if [ -n "$unit" ]; then
         avd=$(awk -v u="$unit" '$1 == u { sub(/^[^ ]* /, ""); print }' "$w/unit-avds" | tail -1)
         [ -n "$avd" ] && mkdir -p "$avd/snapshots/default_boot"

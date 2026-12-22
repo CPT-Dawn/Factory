@@ -2,6 +2,72 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-23: lab_each::items_that_start_stacks_take_turns_when_memory_has_room_for_one
+
+- **Symptom**: 1 of 6 runs under load, and 1 of 90 with 30 copies at once: two items started a stack where memory had room for one.
+- **Cause**: the code. A grant read the host's memory, then asked docker which stacks run. A stack that came up in between was seen running, so room booked nothing for it, while the memory read was still the one from before it.
+- **Fix**: the memory is read after docker has answered. `lab_room::a_stack_that_comes_up_during_a_look_is_counted_once_not_never` holds docker's answer, and failed before.
+
+## 2026-12-23: lab_share::a_request_for_more_devices_than_the_phone_cap_takes_emulators_for_the_rest
+
+- **Symptom**: 1 of 30 runs in a 200% CPU scope was refused with "no free phone (0 phone(s) busy, 1 offline)".
+- **Cause**: the test. It asked with `--wait 0` right after the phone was plugged in. Such a request gives the phone's first look 1.2 s, and that look took longer.
+- **Fix**: the test asks once `devlab check` finds the phone ready, and so do the three beside it that asked the same way.
+
+## 2026-12-23: lab::a_lease_granted_after_its_caller_left_is_given_back
+
+- **Symptom**: "the lease outlived its caller", once in a full run and in 3 of 12 runs under load. The lab had no lease and no slot then, so none was kept.
+- **Cause**: the test. It held the first `docker ps`, which could be the daemon's own as it starts. The caller was then killed before its request was looked at, and the slot the test waits for was never made.
+- **Fix**: the test waits for the daemon's own call before it holds the next. 96 of 96 runs passed with 24 copies at once.
+
+## 2026-12-23: lab::runs_queued_across_a_daemon_restart_keep_their_places_and_are_granted_in_turn
+
+- **Symptom**: 1 of 6 full runs at 48 test threads on a loaded PC failed with `the second run went before the first`.
+- **Cause**: the test. A `devlab run` gives its slot back as it ends, so the second run may start before the test sees the first one's process gone and looks whether the second has run. With 500 ms put before that look, main (82f7180) failed 8 of 8 runs.
+- **Fix**: each run appends its name to one file, and the test compares the order.
+
+## 2026-12-23: lab_api::a_failed_boot_of_a_level_loses_that_avds_snapshot_and_boots_cold_again
+
+- **Symptom**: failed once in a full run at 48 threads. Its output was not kept.
+- **Cause**: the likely one is the fake `systemd-run`. It noted a start in `world/boots` before it listed the emulator in `world/devices`. The test stops the unit on that note, so the emulator could be listed just after the stop took it away, and the fake `systemctl` then failed after 10 s. Pauses put in the two fakes to force that order failed the test every time; 64 runs under load without them never did.
+- **Fix**: the note comes last. With the same pauses the test passes.
+
+## 2026-12-23: lab_share::the_default_cap_counts_only_phones_that_are_ready_or_leased
+
+- **Symptom**: 2 of 14 full runs under load refused with "at most 1" for the whole poll.
+- **Cause**: not reproduced in 96 runs under load, before the fix or after. The refusal counted a phone whose look had not ended, or was over 10 s old, as no phone at all. A user met that too: `devlab run --devices 2` right after a plug was refused.
+- **Fix**: such a phone counts toward the cap until a look says what it is, and the request waits. `lab_speed::a_phone_plugged_a_moment_ago_is_waited_for_not_ruled_out` holds the look to see it.
+
+## 2026-12-23: lab_each::a_second_owner_who_waits_gets_the_next_phone_given_back
+
+- **Symptom**: "outlived 30s", once in three full runs on the merge of the lease speed work, then 2 of 96 runs under load. The branch it was merged from passed 96 of 96.
+- **Cause**: the code. A request counted as waiting for a phone only once its first look had ended, and that look waits for the look at a phone just given back. Meanwhile the owner that already held phones took that one too, as if nobody else waited.
+- **Fix**: what a request asks for is recorded as it queues. `lab_speed::a_request_still_at_its_first_look_already_has_a_phone_left_to_it` holds the look, and failed 3 of 3 times before.
+
+## 2026-12-22: docket::a_failed_read_forgets_no_etag_so_the_read_after_it_is_still_conditional
+
+- **Symptom**: a full run at 23:52 local time failed at `docket.rs:185`: one of the three reads sent no `If-None-Match`.
+- **Cause**: the test. It moves the clock on by 602 s, which crossed midnight. The Docket asks for the issues closed since midnight, so a new day is a new path, which has no ETag yet. It fails in the 10 minutes before every midnight.
+- **Fix**: the Docket's tests run in a zone whose clock reads 10 something, as the doctor's daily test did (`support::zone_at_ten`). They passed at 23:53.
+
+## 2026-12-22: install::install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next
+
+- **Symptom**: a full run at 48 test threads on a loaded PC never ended: the test hung until its daemon was killed by hand.
+- **Cause**: the harness. `SocketUnit` started its daemon first and recorded it second. A test that read the count in between saw one start too few, and its failure then dropped the unit, which found no daemon to stop and waited for it for good. With 300 ms put between the start and the record, four `install` tests hang.
+- **Fix**: `SocketUnit` holds its lock over the start and the record, and starts nothing once it is being dropped. All 18 `install` tests pass with the same 300 ms.
+
+## 2026-12-22: lab_snapshot::an_emulator_that_exits_while_booting_loses_its_snapshot_and_the_next_boot_is_cold
+
+- **Symptom**: a full run at 48 test threads on a loaded PC failed with `an adb track stream never showed emulator-5580 gone`.
+- **Cause**: the harness. `boot_in_background` returned once the fake systemd-run had noted the emulator's unit, which is before it lists the emulator in adb's devices. A stop in between removed an emulator not listed yet, and the listing then landed for good. With 50 ms put before the listing, this test and `a_snapshot_that_cannot_be_removed_is_logged_and_fails_the_next_start_until_it_is` failed 3 of 3 runs.
+- **Fix**: `boot_in_background` waits until adb's devices list the emulator. 0 of 9 runs of the module failed with 50, 100 and 150 ms there.
+
+## 2026-12-22: status::the_room_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued
+
+- **Symptom**: a full run at 48 test threads on a loaded PC failed at `status.rs:558`: the room set aside 1 stack, where the test wanted 2.
+- **Cause**: the test. Two stacks are granted and one of them starts, so 1 is right. The 2 dates from when a queued request was promised a stack as well, and the test passed only by reading the room before the daemon's next look at the stacks. With 500 ms before the read it failed every time.
+- **Fix**: the test wants 1 stack and its 1024 MB.
+
 ## 2026-12-22: install::install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next, install::with_the_units_installed_the_first_log_starts_the_daemon_through_the_socket, install::restarting_the_daemon_mid_run_loses_no_ledger_line
 
 - **Symptom**: a full run at 64 test threads, after 09:00 local time, failed at `install.rs:363` with 3 ledger lines for 2.

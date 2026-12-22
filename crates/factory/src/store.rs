@@ -11,7 +11,7 @@ use std::path::Path;
 
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
-use factory_core::fleet::{Job, Main, PullState, RepoCi, Runner, RunnerState};
+use factory_core::fleet::{Job, Main, MainState, RepoCi, Runner, RunnerState};
 use factory_core::history::{self, HistoryRow};
 use factory_core::quota::Quota;
 use factory_core::status::QueuedReview;
@@ -24,6 +24,7 @@ use rusqlite::{
 
 use crate::lab::wire::Process;
 use crate::output::Failure;
+use crate::paths::busy_timeout;
 
 /// A review waiting for a slot, at place `id`, and its process, which may ask again for the
 /// place under the next daemon.
@@ -43,6 +44,19 @@ pub struct ReviewSlot {
     pub tier: Option<String>,
     /// None when the daemon could not tell who asked: such a slot ends with its daemon.
     pub review: Option<Process>,
+}
+
+/// One window of a plan's quota as its row keeps it: percent used, reset and when read.
+type Reading = (Option<f64>, Option<i64>, Option<i64>);
+
+/// The window `reading` holds; none unless it has all three.
+fn window(kind: WindowKind, (used, resets, seen): Reading) -> Option<UsageWindow> {
+    Some(UsageWindow {
+        kind,
+        used_percent: used?,
+        resets: Timestamp::from_unix_millis(resets?),
+        seen: Timestamp::from_unix_millis(seen?),
+    })
 }
 
 /// The schema version this daemon writes, kept in `PRAGMA user_version`.
@@ -108,6 +122,7 @@ impl Store {
             )));
         }
         refuse_older(&db, path, version, VERSION)?;
+        db.busy_timeout(busy_timeout()).map_err(cannot)?;
         // Private to its owner, as the rest of the state is; SQLite gives its WAL files the
         // database's mode.
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
@@ -191,6 +206,8 @@ impl Store {
              );
              CREATE INDEX IF NOT EXISTS ci_job_finished
                  ON ci_job (repo, status, finished_ms DESC, id DESC);
+             CREATE INDEX IF NOT EXISTS ci_job_open
+                 ON ci_job (repo, id) WHERE status != 'completed';
              CREATE TABLE IF NOT EXISTS ci_main (
                  repo TEXT PRIMARY KEY,
                  sha TEXT NOT NULL,
@@ -225,6 +242,8 @@ impl Store {
                  began_ms INTEGER NOT NULL,
                  PRIMARY KEY (repo, label)
              );
+             -- The watch on factory pull requests, which is gone, kept them here.
+             DROP TABLE IF EXISTS ci_pull;
              CREATE TABLE IF NOT EXISTS prune_pass (
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  began_ms INTEGER NOT NULL
@@ -430,7 +449,6 @@ impl Store {
 impl Store {
     /// The Claude plan's quota as last recorded; nothing recorded is nothing known.
     pub fn claude_quota(&self) -> rusqlite::Result<ClaudeQuota> {
-        type Reading = (Option<f64>, Option<i64>, Option<i64>);
         let row = self
             .db
             .query_row(
@@ -450,15 +468,6 @@ impl Store {
             return Ok(ClaudeQuota::default());
         };
         let stamp = Timestamp::from_unix_millis;
-        let window = |kind, (used, resets, seen): Reading| match (used, resets, seen) {
-            (Some(used_percent), Some(resets), Some(seen)) => Some(UsageWindow {
-                kind,
-                used_percent,
-                resets: stamp(resets),
-                seen: stamp(seen),
-            }),
-            _ => None,
-        };
         Ok(ClaudeQuota {
             five_hour: window(WindowKind::FiveHour, five),
             weekly: window(WindowKind::Weekly, weekly),
@@ -498,7 +507,6 @@ impl Store {
     /// The Codex plan's windows, plan and reset credits as last read; nothing recorded is
     /// nothing known.
     pub fn codex_quota(&self) -> rusqlite::Result<CodexQuota> {
-        type Reading = (Option<f64>, Option<i64>, Option<i64>);
         let row = self
             .db
             .query_row(
@@ -525,15 +533,6 @@ impl Store {
             return Ok(CodexQuota::default());
         };
         let stamp = Timestamp::from_unix_millis;
-        let window = |kind, (used, resets, seen): Reading| match (used, resets, seen) {
-            (Some(used_percent), Some(resets), Some(seen)) => Some(UsageWindow {
-                kind,
-                used_percent,
-                resets: stamp(resets),
-                seen: stamp(seen),
-            }),
-            _ => None,
-        };
         let (five_hour, weekly) = (
             window(WindowKind::FiveHour, five),
             window(WindowKind::Weekly, weekly),
@@ -771,7 +770,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO ci_runner (repo, id, name, status, busy, seen_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![ci.repo, sql(runner.id), runner.name, status, busy, seen],
+                params![ci.repo, sql_int(runner.id), runner.name, status, busy, seen],
             )?;
         }
         for job in read {
@@ -785,8 +784,8 @@ impl Store {
                      finished_ms = COALESCE(?10, finished_ms), labels = ?11",
                 params![
                     ci.repo,
-                    sql(job.id),
-                    sql(job.run_id),
+                    sql_int(job.id),
+                    sql_int(job.run_id),
                     job.name,
                     job.status,
                     job.conclusion,
@@ -832,7 +831,7 @@ impl Store {
             .query_map(params![repo], |row| {
                 let status: String = row.get(2)?;
                 Ok(Runner {
-                    id: unsql(row.get(0)?),
+                    id: unsigned(row.get(0)?),
                     name: row.get(1)?,
                     state: RunnerState::of(&status, row.get(3)?),
                 })
@@ -853,7 +852,7 @@ impl Store {
                     let state: String = row.get(1)?;
                     Ok(Main {
                         sha: row.get(0)?,
-                        state: PullState::parse(&state),
+                        state: MainState::parse(&state),
                         unfinished: row.get(2)?,
                     })
                 },
@@ -879,8 +878,8 @@ impl Store {
         ))?;
         jobs.query_map(params![repo, limit], |row| {
             Ok(Job {
-                id: unsql(row.get(0)?),
-                run_id: unsql(row.get(1)?),
+                id: unsigned(row.get(0)?),
+                run_id: unsigned(row.get(1)?),
                 name: row.get(2)?,
                 status: row.get(3)?,
                 conclusion: row.get(4)?,
@@ -900,16 +899,6 @@ impl Store {
 
 /// How many of a repo's latest completed jobs `factory status --json` shows.
 const FINISHED_KEPT: u32 = 10;
-
-/// A GitHub id as SQLite keeps it.
-fn sql(id: u64) -> i64 {
-    i64::try_from(id).unwrap_or(i64::MAX)
-}
-
-/// A GitHub id SQLite kept.
-fn unsql(id: i64) -> u64 {
-    u64::try_from(id).unwrap_or_default()
-}
 
 /// A blocking `factory wait` the daemon holds, as the database keeps it, so a CLI that lost
 /// its daemon to a restart picks it up again from the next one.
@@ -996,10 +985,12 @@ impl Store {
     }
 }
 
+/// A count or a GitHub id as SQLite keeps it.
 fn sql_int(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
 
+/// A count or a GitHub id SQLite kept.
 fn unsigned(n: i64) -> u64 {
     u64::try_from(n).unwrap_or(0)
 }

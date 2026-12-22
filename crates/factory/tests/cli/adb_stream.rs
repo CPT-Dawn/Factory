@@ -26,11 +26,13 @@ pub(super) fn adb_playing(sandbox: &Sandbox, script: &str) -> PathBuf {
         r#"w='{dir}'
 frame() {{ printf '%s\n' "$1" > "$w/devices"; printf '%04x' "$(printf '%s\n' "$1" | wc -c)"; printf '%s\n' "$1"; }}
 if [ "$1" = -s ]; then
-  case "$4" in
-  *stay_on_while_plugged_in*) echo 7 ;;
-  *'dumpsys battery'*) echo '  USB powered: true' ;;
-  *'dumpsys power'*) echo '  mWakefulness=Awake' ;;
-  esac
+  [ "$3" = shell ] || exit 0
+  settings() {{ if [ "$1" = list ]; then echo stay_on_while_plugged_in=7; fi; }}
+  dumpsys() {{ echo '  USB powered: true'; echo '  mWakefulness=Awake'; }}
+  getprop() {{ :; }}
+  input() {{ :; }}
+  wm() {{ :; }}
+  eval "$4"
   exit 0
 fi
 case "$1" in
@@ -440,7 +442,7 @@ fn a_quiet_stream_whose_adb_answers_at_length_is_left_alone() {
         "no first list"
     );
     let asked =
-        poll_until(|| fs::read_to_string(adb.join("probes")).is_ok_and(|p| p.lines().count() >= 3));
+        poll_until(|| fs::read_to_string(adb.join("probes")).is_ok_and(|p| p.lines().count() >= 2));
     assert!(asked, "adb was never asked for its devices");
 
     assert!(runs(&pid_of(&adb, 1)), "{}", daemon_log(&sandbox));

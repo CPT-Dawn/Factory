@@ -18,7 +18,8 @@ use factory_core::hook::Processes;
 use factory_core::lab::adb_servers::{self, Stray};
 use serde_json::json;
 
-use super::{Lab, lock_ignoring_poison};
+use super::Lab;
+use crate::lock;
 use crate::paths;
 
 /// The ledger's event for a stray adb server.
@@ -59,7 +60,7 @@ impl Lab {
         let found = adb_servers::strays(&ProcFs::at(root).all(), me, ours);
         let mut stopped = Vec::new();
         let mut unstopped = HashSet::new();
-        let told = std::mem::take(&mut *lock_ignoring_poison(&self.unstopped));
+        let told = std::mem::take(&mut *lock(&self.unstopped));
         for stray in found {
             let said = match AdbAt(stray.port).kill() {
                 Ok(()) => {
@@ -84,7 +85,7 @@ impl Lab {
             eprintln!("{said}");
             self.log(STRAY, fields(&stray, stopped.contains(&stray.port)));
         }
-        *lock_ignoring_poison(&self.unstopped) = unstopped;
+        *lock(&self.unstopped) = unstopped;
         let by = Instant::now() + STOP_TIMEOUT;
         while Instant::now() < by && stopped.iter().any(|port| AdbAt(*port).listening()) {
             std::thread::sleep(Duration::from_millis(100));

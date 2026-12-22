@@ -30,11 +30,12 @@ and counts, never its text.
 | `lab-wait` | `action=granted|gave-up`, `waiter`, `asked=phone|emulator|any|none`, `count`, `stack=yes|no`, `seconds`, `wait` (the last reason's kind: `none`, `phones`, `emulator-cap`, `device-cap`, `slot-cap`, `memory`, `queue`, `slots`, `adb`, `reprobe`, `other`), and its numbers: `busy`, `locked`, `asleep`, `stay_awake_off`, `battery_faked`, `offline`, `unauthorized`, `cap` |
 | `lab-reclaim` | `lease`, `kind`, `model`, `idle_minutes` (since the lease last used the device: its grant, an exec ending, or adb, which a running command keeps it by, #180). No `waiter`: the device is free once taken, and the waiter that gets it writes its own `lab-wait action=granted` |
 | `lab-adb-stray` | `port`, `stopped=yes|no`: an adb server of the daemon's user on a port other than the lab's, which the daemon found as it started or in its look every minute and asked to stop (#214) |
-| `lab-readiness` | `model`, `phone` (short id), `from` (`none` when first seen), `to`, `notified=true|false` (the change earned a notification and notifications are on; whether notify-send then delivered it is in the daemon's log, and an offline held back 3 s that its unplug followed is said as the unplug alone) |
+| `lab-readiness` | `model`, `phone` (short id), `from` (`none` when first seen), `to`, `notified=true|false` (the change earned a notification and notifications are on; whether notify-send then delivered it is in the daemon's log, and an offline or an unplug is held back 10 s: what follows within that is said in its place, and a phone back as it was says nothing) |
 
 The last reason a request waited for is kept in `lab.db` until the request is gone, so a wait
 that runs out across a daemon restart, or a grant handed over after one, still says what it
-waited for. A lease granted before its clock was kept counts
+waited for. A wait for a phone named by `--serial` or `--model` is of kind `phones` and has no counts.
+A lease granted before its clock was kept counts
 from when it was made, and the commands run on it from the first one this daemon saw.
 
 A reclaim takes a device from a lease and leaves the lease held, so `lab-reclaim` is the record

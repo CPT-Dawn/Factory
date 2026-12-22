@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::lab::{lab, owned, write_machine_config};
-use crate::support::Sandbox;
+use crate::lab::{Agent, for_owner, hold, lab, owned, write_machine_config};
 use crate::support::proc::FakeProc;
 use crate::support::world::{World, poll_until};
+use crate::support::{Sandbox, finish, spawn};
 
 /// A worktree of the project `big`, a copy of the demo project under another name and stack
 /// id, whose stack this lab has measured at `peak_mb`.
@@ -64,6 +64,45 @@ fn measure_stack(sandbox: &Sandbox, world: &World, wt: &Path, project: &str, pea
         })),
         "{:?}",
         sandbox.ledger_lines()
+    );
+}
+
+/// A stack seen running books no memory, for its own is on the host by then: a grant that saw it
+/// come up must not count the memory there was before.
+#[test]
+fn a_stack_that_comes_up_during_a_look_is_counted_once_not_never() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""hostFloorMB": 2048, "stackRamMB": 1024"#);
+    // Room for one stack.
+    sandbox.mem_available_mb(3072);
+    let (first, second) = (Agent::start(), Agent::start());
+    let [a, b] = ["demo-a", "demo-b"].map(|name| world.worktree(name));
+    let ask = ["acquire", "--no-device", "--stack", "--wait", "0"];
+    let starts = hold(&sandbox, "supabase", "start", 1);
+    let starting = spawn(for_owner(&sandbox, &a, first.pid(), &ask));
+    assert!(poll_until(|| starts.began(1)), "no stack started");
+    assert!(poll_until(
+        || status(&sandbox)["lab"]["stacks_checking"] == false
+    ));
+
+    // The second request asks docker, and gets its answer once the first one's stack is up.
+    let looks = hold(&sandbox, "docker", "ps", 1);
+    let asking = spawn(for_owner(&sandbox, &b, second.pid(), &ask));
+    let looked = poll_until(|| looks.began(1));
+    sandbox.mem_available_mb(2048);
+    starts.open(1);
+    let up = finish(starting);
+    looks.open(1);
+    let refused = finish(asking);
+
+    assert!(looked, "docker was never asked");
+    assert_eq!(up.code, 0, "{up:?}");
+    assert_eq!(refused.code, 75, "{refused:?}");
+    assert!(
+        refused
+            .stderr
+            .contains("too little memory to start a stack"),
+        "{refused:?}"
     );
 }
 
@@ -264,13 +303,15 @@ fn needs_learned_under_a_name_written_as_a_number_show_under_that_name() {
     for args in [
         &["log", "lead-end", "repo=2048", "peak_mb=3000"][..],
         &["log", "stack-end", "project=7", "slot=0", "peak_mb=1500"],
+        &["log", "ci-job-end", "repo=9", "job=11", "held_mb=5000"],
+        // An earlier factory's measure counted page cache: it teaches nothing.
         &[
             "log",
             "ci-job-end",
             "repo=9",
             "class=web",
-            "job=1",
-            "peak_mb=5000",
+            "job=11",
+            "peak_mb=9000",
         ],
     ] {
         let out = sandbox.factory(args);
@@ -289,6 +330,12 @@ fn needs_learned_under_a_name_written_as_a_number_show_under_that_name() {
     assert_eq!(need("2048"), None, "{needs}");
     assert_eq!(need("7"), Some(json!(1500)), "{needs}");
     assert_eq!(need("9"), Some(json!(5000)), "{needs}");
+    assert!(
+        needs
+            .as_array()
+            .is_some_and(|all| all.iter().any(|n| n["job"] == "11")),
+        "{needs}"
+    );
 }
 
 #[test]

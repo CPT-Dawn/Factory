@@ -3,7 +3,7 @@
 
 use factory_core::cockpit::{self, Docket, DocketRepo, Feed, Row, Snapshot, Tone, age};
 use factory_core::docket::Reading;
-use factory_core::fleet::{Ci, Job, Main, PullState, RepoCi, Runner, RunnerState};
+use factory_core::fleet::{Ci, Job, Main, MainState, RepoCi, Runner, RunnerState};
 
 fn snapshot() -> Snapshot {
     Snapshot {
@@ -176,7 +176,7 @@ fn an_unreadable_github_keeps_the_last_counts_stale_since_the_last_good_read() {
 }
 
 /// A watched repo as the watcher last read it: answered, failing with `error`, and with `main`.
-fn repo(name: &str, error: Option<&str>, main: Option<PullState>) -> RepoCi {
+fn repo(name: &str, error: Option<&str>, main: Option<MainState>) -> RepoCi {
     RepoCi {
         repo: name.to_owned(),
         seen: Some(1_799_999_990_000),
@@ -202,7 +202,7 @@ fn a_repo_that_answered_with_no_ci_on_main_gets_no_row_and_leaves_the_chip_green
     let mut snapshot = snapshot();
     snapshot.ci = Ci {
         repos: vec![
-            repo("CPT-Dawn/shop", None, Some(PullState::Passing)),
+            repo("CPT-Dawn/shop", None, Some(MainState::Passing)),
             repo("CPT-Dawn/notes", None, None),
         ],
         ..Ci::default()
@@ -252,10 +252,10 @@ fn green_repos_are_only_a_count_and_red_and_unknown_ones_keep_their_rows() {
     let mut snapshot = snapshot();
     snapshot.ci = Ci {
         repos: vec![
-            repo("CPT-Dawn/shop", None, Some(PullState::Passing)),
-            repo("CPT-Dawn/blog", None, Some(PullState::Passing)),
-            repo("CPT-Dawn/cart", None, Some(PullState::Failing)),
-            repo("CPT-Dawn/pay", None, Some(PullState::Pending)),
+            repo("CPT-Dawn/shop", None, Some(MainState::Passing)),
+            repo("CPT-Dawn/blog", None, Some(MainState::Passing)),
+            repo("CPT-Dawn/cart", None, Some(MainState::Failing)),
+            repo("CPT-Dawn/pay", None, Some(MainState::Pending)),
             repo("CPT-Dawn/mail", Some("HTTP 502"), None),
         ],
         ..Ci::default()
@@ -297,13 +297,13 @@ fn github_unreachable_keeps_each_repos_last_main_and_the_green_count_stale_since
     let mut shop = repo(
         "CPT-Dawn/shop",
         Some("unreachable"),
-        Some(PullState::Passing),
+        Some(MainState::Passing),
     );
     shop.seen = Some(1_799_999_000_000);
     let mut cart = repo(
         "CPT-Dawn/cart",
         Some("unreachable"),
-        Some(PullState::Failing),
+        Some(MainState::Failing),
     );
     cart.seen = Some(1_799_999_000_000);
     snapshot.ci = Ci {
@@ -348,9 +348,9 @@ fn a_repo_whose_name_is_no_github_repos_is_left_out_of_ci() {
     let long = format!("CPT-Dawn/{}", "x".repeat(101));
     snapshot.ci = Ci {
         repos: vec![
-            repo("CPT-Dawn/shop", None, Some(PullState::Passing)),
+            repo("CPT-Dawn/shop", None, Some(MainState::Passing)),
             repo(&long, Some("HTTP 404"), None),
-            repo("CPT_Dawn/notes", None, Some(PullState::Failing)),
+            repo("CPT_Dawn/notes", None, Some(MainState::Failing)),
         ],
         ..Ci::default()
     };
@@ -413,7 +413,7 @@ fn shop_with(runners: Vec<Runner>, jobs: Vec<Job>) -> RepoCi {
     RepoCi {
         runners,
         jobs,
-        ..repo("CPT-Dawn/shop", None, Some(PullState::Passing))
+        ..repo("CPT-Dawn/shop", None, Some(MainState::Passing))
     }
 }
 

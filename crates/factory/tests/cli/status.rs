@@ -173,8 +173,7 @@ fn json_gives_every_field_of_every_section() {
             "reason",
             "resets",
             "running",
-            "tiers",
-            "when_busy"
+            "tiers"
         ]
     );
 }
@@ -383,8 +382,8 @@ fn the_room_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued(
 
     // A stack that runs is in the host's available memory already.
     world.apply("container supabase_db_demo").unwrap();
-    let room = room_when(&sandbox, |room| room["stacks"] == 2);
-    assert_eq!(room["stacks_mb"], 2 * 1024, "{room}");
+    let room = room_when(&sandbox, |room| room["stacks"] == 1);
+    assert_eq!(room["stacks_mb"], 1024, "{room}");
 
     let freed = run(for_owner(&sandbox, &wa, a.pid(), &["release"]));
     assert_eq!(freed.code, 0, "{freed:?}");
@@ -460,7 +459,7 @@ fn a_phone_acquire_queued_on_a_lease_with_no_slot_sets_no_stack_aside() {
             "2",
             "--quiet",
             "--wait",
-            "8",
+            "4",
         ],
     );
     ask.env("DEVLAB_LEASE", "1");

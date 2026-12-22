@@ -89,7 +89,6 @@ fn a_lease_end_adds_how_long_it_lasted_how_long_it_ran_nothing_and_why_it_ended(
         LeaseEnd::RunEnd,
         LeaseEnd::Release,
         LeaseEnd::OwnerExit,
-        LeaseEnd::Reclaim,
         LeaseEnd::SettleFailed,
     ]
     .iter()
@@ -97,13 +96,7 @@ fn a_lease_end_adds_how_long_it_lasted_how_long_it_ran_nothing_and_why_it_ended(
     .collect();
     assert_eq!(
         reasons,
-        [
-            "run-end",
-            "release",
-            "owner-exit",
-            "reclaim",
-            "settle-failed"
-        ]
+        ["run-end", "release", "owner-exit", "settle-failed"]
     );
 }
 

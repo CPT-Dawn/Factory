@@ -6,10 +6,16 @@
 //! The name must not go stale, in a worktree too (there `.git` is a file). The build reruns when
 //! a watched source path changes, the worktree's HEAD, index or reflog changes, or a branch ref
 //! is written (the common git dir keeps them, loose or packed).
+//!
+//! It runs git with std alone. A build dependency on another crate of the workspace would have
+//! cargo build that crate, and all it depends on, a second time: what a build script needs is
+//! built with features of its own.
 
 use std::path::Path;
+use std::process::Command;
 
-use factory_adapters::git::{GitRepo, Repo};
+#[path = "../factory-core/src/git_env.rs"]
+mod git_env;
 
 /// What the binary is built from, relative to this crate: the dirty flag reads these, and the
 /// build reruns when any of them changes.
@@ -35,33 +41,50 @@ fn main() {
 
 /// `ed05528`, `ed05528-dirty` or `unknown`.
 fn build() -> String {
-    let repo = checkout();
     // The repository must be this workspace's own, not one the tree happens to sit inside.
-    if repo.prefix().ok().as_deref() != Some("crates/factory/") {
+    if git(&["rev-parse", "--show-prefix"]).as_deref() != Some("crates/factory/") {
         return "unknown".to_owned();
     }
-    let Ok(sha) = repo.short_head() else {
+    let Some(sha) = git(&["rev-parse", "--short=7", "HEAD"]) else {
         return "unknown".to_owned();
     };
-    match repo.edited(&SOURCES) {
-        Ok(true) => format!("{sha}-dirty"),
+    let status = [&["status", "--porcelain", "--"][..], &SOURCES].concat();
+    match git(&status) {
+        Some(edits) if !edits.is_empty() => format!("{sha}-dirty"),
         _ => sha,
     }
 }
 
-/// This crate's checkout, through git: found from the crate's directory, since a build run from
-/// a git hook (the pre-push verify) inherits GIT_DIR and its kin.
-fn checkout() -> GitRepo {
-    GitRepo::at(Path::new(env!("CARGO_MANIFEST_DIR"))).found_from_dir()
+/// What git says to `args` in this crate's checkout, trimmed; none when it fails. The checkout
+/// is found from the crate's directory, since a build run from a git hook (the pre-push verify)
+/// inherits GIT_DIR and its kin.
+fn git(args: &[&str]) -> Option<String> {
+    let mut cmd = Command::new("git");
+    for name in git_env::REPO_LOCATION {
+        cmd.env_remove(name);
+    }
+    let out = cmd
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        // The status is only read: it must not take the index lock to refresh stat info.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 /// Tells cargo to rerun when the commit moves. A path that does not exist is left out: cargo
 /// reads a missing one as always changed.
 fn watch_git() {
-    let repo = checkout();
-    let (Ok(git_dir), Ok(common)) = (repo.git_dir(), repo.common_dir()) else {
+    let (Some(git_dir), Some(common)) = (
+        git(&["rev-parse", "--absolute-git-dir"]),
+        git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    ) else {
         return;
     };
+    let (git_dir, common) = (Path::new(&git_dir), Path::new(&common));
     for path in [
         git_dir.join("HEAD"),
         git_dir.join("index"),

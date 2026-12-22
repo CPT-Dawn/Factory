@@ -47,29 +47,55 @@ pub struct Paths {
     pub kode: PathBuf,
 }
 
+/// The last part of `path`; empty when it has none.
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// `path` with a leading `~` as the home directory, as a shell reads it: what a command line or
+/// the config names.
+pub fn expand_home(path: &str) -> PathBuf {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    factory_core::hook::expand_tilde(path, home.as_deref())
+}
+
+/// An environment variable; an empty one counts as unset, as in factory-stats.
+fn var(key: &str) -> Option<OsString> {
+    env::var_os(key).filter(|value| !value.is_empty())
+}
+
+fn home() -> OsString {
+    var("HOME").unwrap_or_else(|| OsString::from("/"))
+}
+
+/// The XDG base dir `key` names, else `fallback` under the home directory.
+pub fn xdg(key: &str, fallback: &str) -> PathBuf {
+    var(key).map_or_else(|| Path::new(&home()).join(fallback), PathBuf::from)
+}
+
 /// The config dir, `${XDG_CONFIG_HOME:-$HOME/.config}/factory`: all a hook needs of the paths, since
 /// it never talks to the daemon.
 pub fn config_dir() -> PathBuf {
-    let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
-    var("XDG_CONFIG_HOME")
-        .map_or_else(
-            || Path::new(&var("HOME").unwrap_or_else(|| OsString::from("/"))).join(".config"),
-            PathBuf::from,
-        )
-        .join("factory")
+    xdg("XDG_CONFIG_HOME", ".config").join("factory")
 }
 
-/// The wiki of the repo named `repo`: `${XDG_DATA_HOME:-$HOME/.local/share}/factory/wiki/<repo>`,
-/// where the chief of staff keeps its notes.
+/// The data dir, `${XDG_DATA_HOME:-$HOME/.local/share}/factory`: what outlives a reinstall and is
+/// no config, so no repo holds it.
+pub fn data_dir() -> PathBuf {
+    xdg("XDG_DATA_HOME", ".local/share").join("factory")
+}
+
+/// The wiki of the repo named `repo`, where the chief of staff keeps its notes.
 pub fn wiki_dir(repo: &str) -> PathBuf {
-    let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
-    var("XDG_DATA_HOME")
-        .map_or_else(
-            || Path::new(&var("HOME").unwrap_or_else(|| OsString::from("/"))).join(".local/share"),
-            PathBuf::from,
-        )
-        .join("factory/wiki")
-        .join(repo)
+    data_dir().join("wiki").join(repo)
+}
+
+/// The owner's private addresses, one a line: the list the hook's commit and push guard reads.
+pub fn private_addresses() -> PathBuf {
+    data_dir().join("private-addresses")
 }
 
 /// The process table the hook's kill guard reads: /proc. Only the test build (the `fake-proc`
@@ -126,6 +152,58 @@ pub fn codex_patience() -> Duration {
 /// test build as long as `$FACTORY_UNIT_LOOK_MS` says.
 pub fn unit_look_every() -> Duration {
     test_wait("FACTORY_UNIT_LOOK_MS", Duration::from_secs(1))
+}
+
+/// How long a leased device may be off adb and still count as its lease's: 10 seconds, since a
+/// loose cable drops a phone for under 5, but in the test build as long as `$FACTORY_DROP_MS` says.
+pub fn drop_grace() -> Duration {
+    test_wait("FACTORY_DROP_MS", Duration::from_secs(10))
+}
+
+/// How long a look at a phone runs before the phone counts as hanging: 2 seconds, about ten times
+/// what one takes, but in the test build as long as `$FACTORY_HANG_MS` says.
+pub fn hang_after() -> Duration {
+    test_wait("FACTORY_HANG_MS", Duration::from_secs(2))
+}
+
+/// How long a request for one phone has the one whose turn it is looked at alone: 400 ms, twice
+/// what a look takes, but in the test build as long as `$FACTORY_HEAD_START_MS` says.
+pub fn head_start() -> Duration {
+    test_wait("FACTORY_HEAD_START_MS", Duration::from_millis(400))
+}
+
+/// How long the one look of a request that does not wait gives its phones' probes: 1200 ms, the
+/// [`head_start`] of the phone whose turn it is and a few times what a probe takes for the others,
+/// but in the test build as long as `$FACTORY_FIRST_PROBES_MS` says.
+pub fn first_probes() -> Duration {
+    test_wait("FACTORY_FIRST_PROBES_MS", Duration::from_millis(1200))
+}
+
+/// How often the daemon looks at something that tells it of no change, such as whether a day has
+/// passed, an emulator has booted or a pull request's checks have finished: as often as `usual`,
+/// but in the test build every `$FACTORY_LOOK_MS` when that is sooner. A test sets it only where
+/// the look itself is what it waits for: set everywhere, it would hide a change that wakes nobody.
+pub fn look_every(usual: Duration) -> Duration {
+    test_wait("FACTORY_LOOK_MS", usual).min(usual)
+}
+
+/// The least a phone's offline is held back, however short [`drop_grace`] is: a phone being
+/// unplugged goes offline first, and its unplug within this is said alone. 3 seconds, but in the
+/// test build as long as `$FACTORY_FOLD_MS` says.
+pub fn offline_fold() -> Duration {
+    test_wait("FACTORY_FOLD_MS", Duration::from_secs(3))
+}
+
+/// How much older than it is a probe of a phone is taken to be: no older, but in the test build
+/// by `$FACTORY_PROBE_AGED_MS`, so a test need not wait out the 10 seconds one is believed.
+pub fn probe_aged() -> Duration {
+    test_wait("FACTORY_PROBE_AGED_MS", Duration::ZERO)
+}
+
+/// How long the daemon waits for another writer to let go of its database: 5 seconds, but in the
+/// test build as long as `$FACTORY_BUSY_MS` says.
+pub fn busy_timeout() -> Duration {
+    test_wait("FACTORY_BUSY_MS", Duration::from_secs(5))
 }
 
 /// The milliseconds the tests give in `var` in place of `usual`, read as [`test_path`] reads one.
@@ -234,16 +312,10 @@ pub fn runtime_dir() -> Option<PathBuf> {
 
 impl Paths {
     pub fn from_env() -> Result<Paths, Failure> {
-        // An empty variable counts as unset, as in factory-stats.
-        let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
-        let home = || var("HOME").unwrap_or_else(|| OsString::from("/"));
-        let state = match (var("FACTORY_STATE"), var("XDG_STATE_HOME")) {
-            (Some(dir), _) => PathBuf::from(dir),
-            (None, Some(dir)) => Path::new(&dir).join("factory"),
-            (None, None) => Path::new(&home()).join(".local/state/factory"),
-        };
-        let config_home = var("XDG_CONFIG_HOME")
-            .map_or_else(|| Path::new(&home()).join(".config"), PathBuf::from);
+        let state = var("FACTORY_STATE").map_or_else(
+            || xdg("XDG_STATE_HOME", ".local/state").join("factory"),
+            PathBuf::from,
+        );
         let config = config_dir();
         let claude = var("CLAUDE_CONFIG_DIR")
             .map_or_else(|| Path::new(&home()).join(".claude"), PathBuf::from);
@@ -256,7 +328,7 @@ impl Paths {
             config,
             claude,
             bin: Path::new(&home()).join(".local/bin"),
-            units: config_home.join("systemd/user"),
+            units: xdg("XDG_CONFIG_HOME", ".config").join("systemd/user"),
             worktrees: Path::new(&home()).join(WORKTREES),
             kode: Path::new(&home()).join("Kode"),
         })
