@@ -464,20 +464,7 @@ fn a_review_finding_its_backend_full_queues_for_it_when_configured_to() {
 
 /// Kills the daemon the way a crash would, and waits until its socket stops answering.
 pub(crate) fn kill_daemon(sandbox: &Sandbox) {
-    stop_daemon(sandbox, Signal::KILL);
-}
-
-/// Sends the daemon `signal`, and waits until it is gone: a client may start the next one at
-/// once.
-fn stop_daemon(sandbox: &Sandbox, signal: Signal) {
-    let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default();
-    let pid: u32 = pid.trim().parse().unwrap_or(0);
-    assert!(pid > 0, "no daemon pid");
-    support::kill_group(pid, signal);
-    assert!(
-        world::poll_until(|| support::daemon_gone(pid)),
-        "the daemon outlived {signal:?}"
-    );
+    support::end_daemon(sandbox, Signal::KILL);
 }
 
 /// How many reviews `factory status` says run on the pool `name`.
@@ -509,7 +496,7 @@ fn a_running_reviews_slot_outlives_a_daemon_restart_until_the_review_ends() {
             "codex never started"
         );
 
-        stop_daemon(&sandbox, signal);
+        support::end_daemon(&sandbox, signal);
         let second = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2", "--json"]);
 
         assert_eq!(second.code, 0, "{signal:?}: {second:?}");
@@ -708,7 +695,7 @@ fn a_review_queued_when_the_daemon_stops_waits_on_under_the_next_from_its_first_
             "t2 never queued"
         );
 
-        stop_daemon(&sandbox, signal);
+        support::end_daemon(&sandbox, signal);
 
         assert!(
             world::poll_until(|| review_queue(&sandbox) == queued),
