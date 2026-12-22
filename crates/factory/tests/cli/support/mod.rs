@@ -12,7 +12,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Write};
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -67,6 +67,9 @@ pub const PROXY_LISTENS: &str =
 pub const DEADLINE: Duration = Duration::from_secs(30);
 
 const FACTORY: &str = env!("CARGO_BIN_EXE_factory");
+/// The script every fake is a symlink to. It is never written while the tests run, so no exec of
+/// a fake can fail with "Text file busy", the failure [`write_executable`] is about.
+const FAKE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/cli/support/fake.sh");
 /// Separates the arguments of one recorded call, and one call from the next.
 const ARG_END: char = '\u{1f}';
 const CALL_END: char = '\u{1e}';
@@ -94,7 +97,7 @@ impl Sandbox {
             dir,
             env: Vec::new(),
         };
-        for sub in ["home", "state", "config", "bin", "calls"] {
+        for sub in ["home", "state", "config", "bin", "calls", "scripts"] {
             fs::create_dir(sandbox.path(sub)).expect("create a sandbox subdir");
         }
         // A host with 64 GB available, so a claim is admitted unless a test says otherwise: the
@@ -108,30 +111,10 @@ impl Sandbox {
             .mode(0o700)
             .create(sandbox.path("run"))
             .expect("create the runtime dir");
-        sandbox.fake_every_tool();
-        sandbox
-    }
-
-    /// Gives every tool a fake that no test has scripted yet, and that says so. One child copies
-    /// them all into the empty `bin`, for the reason [`write_executable`] gives: a child for each
-    /// took most of a small test's time.
-    fn fake_every_tool(&self) {
-        let texts = self.path("texts");
-        fs::create_dir(&texts).expect("create the fakes' texts dir");
         for tool in FAKED_TOOLS.iter().chain(&[APP_SERVER]) {
-            let body = format!("echo \"fake {tool}: no script for: $*\" >&2\nexit 127");
-            fs::write(texts.join(tool), self.script(tool, &body)).expect("write a fake's text");
+            symlink(FAKE, sandbox.path("bin").join(tool)).expect("link a fake");
         }
-        let mut cmd = Command::new("/bin/sh");
-        cmd.args([
-            "-c",
-            "cp \"$1\"/* \"$2\" && chmod 755 \"$2\"/* && rm -r \"$1\"",
-            "sh",
-        ])
-        .args([&texts, &self.path("bin")])
-        .stdin(Stdio::null());
-        let wrote = run(cmd);
-        assert_eq!(wrote.code, 0, "write the fakes: {wrote:?}");
+        sandbox
     }
 
     /// Gives the sandbox's host `mb` of `MemAvailable`, in the meminfo `FACTORY_MEMINFO` names.
@@ -196,28 +179,14 @@ impl Sandbox {
     /// The fake `codex` hands `codex app-server` (the daemon's reading of the plan's windows) on
     /// to the fake [`APP_SERVER`], so what a test scripts for reviews never sees it.
     pub fn fake(&self, tool: &str, body: &str) {
-        write_executable(&self.path("bin").join(tool), self.script(tool, body));
-    }
-
-    /// The fake `tool`'s text: it records the call, then runs `body`.
-    fn script(&self, tool: &str, body: &str) -> String {
-        let calls = self.path("calls").join(tool);
-        let hand_on = if tool == "codex" {
-            format!(
-                "if [ \"$1\" = app-server ]; then exec '{}' \"$@\"; fi\n",
-                self.path("bin").join(APP_SERVER).display()
-            )
-        } else {
-            String::new()
-        };
-        format!(
-            "#!/bin/sh\n# Fake {tool}, written by the factory test harness.\n\
-             {hand_on}\
-             us=$(printf '\\037'); call=''; for a in \"$@\"; do call=\"$call$a$us\"; done\n\
-             printf '%s\\036' \"$call\" >> '{calls}'\n\
-             {body}\n",
-            calls = calls.display()
-        )
+        // Renamed into place, so a call meanwhile runs one script or the other, whole.
+        let fresh = self.path(format!("scripts/{tool}.new"));
+        fs::write(&fresh, format!("{body}\n")).expect("write a fake's script");
+        fs::rename(&fresh, self.path("scripts").join(tool)).expect("put a fake's script in place");
+        match symlink(FAKE, self.path("bin").join(tool)) {
+            Err(e) if e.kind() != ErrorKind::AlreadyExists => panic!("link the fake {tool}: {e}"),
+            _ => {}
+        }
     }
 
     /// Every call the fake `tool` received, oldest first, as its arguments.
@@ -433,26 +402,26 @@ pub const COMMITTER: [&str; 4] = [
 ];
 
 /// Writes the executable `path`, whole, with `text` as its contents, so that it can be run at
-/// once. This process writes the text beside `path`, and a child `sh`, run as [`run`] runs any
-/// command, copies it to a new file there and renames that over `path`: a test thread that
+/// once. This process writes the text beside `path`, a child `cp` copies it to a new file there,
+/// and this process renames that over `path`: a test thread that
 /// forks while this process holds a file open for writing hands its child that descriptor until
 /// the child execs, and an exec of the file meanwhile fails with ETXTBSY, "Text file busy"
 /// (docs/flakes.md). No run sees half of it.
 pub fn write_executable(path: &Path, text: impl AsRef<[u8]>) {
-    let mut source = path.as_os_str().to_owned();
-    source.push(".text");
+    let beside = |suffix: &str| {
+        let mut beside = path.as_os_str().to_owned();
+        beside.push(suffix);
+        PathBuf::from(beside)
+    };
+    let (source, part) = (beside(".text"), beside(".part"));
     fs::write(&source, text).expect("write an executable's text");
-    let mut cmd = Command::new("/bin/sh");
-    cmd.args([
-        "-c",
-        "rm -f \"$1.part\" && cp \"$1.text\" \"$1.part\" && chmod 755 \"$1.part\" \
-         && mv -f \"$1.part\" \"$1\" && rm -f \"$1.text\"",
-        "sh",
-    ])
-    .arg(path)
-    .stdin(Stdio::null());
+    let mut cmd = Command::new("cp");
+    cmd.arg(&source).arg(&part).stdin(Stdio::null());
     let wrote = run(cmd);
     assert_eq!(wrote.code, 0, "write {}: {wrote:?}", path.display());
+    fs::set_permissions(&part, fs::Permissions::from_mode(0o755)).expect("make it executable");
+    fs::rename(&part, path).expect("put an executable in place");
+    fs::remove_file(&source).expect("remove an executable's text");
 }
 
 /// Runs `cmd` to completion, failing the test when it outlives [`DEADLINE`].
