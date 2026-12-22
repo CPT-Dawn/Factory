@@ -597,13 +597,10 @@ impl Repo for GitRepo {
             if let Some(forced) = forced {
                 jobs.push(("untracked", listed(true, forced)));
             }
-            // The listing names files from the top of the working tree.
-            jobs.push(("top", owned(&["rev-parse", "--show-toplevel"])));
         }
-        jobs.push((
-            "merging",
-            owned(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]),
-        ));
+        // The top, which the listing names files from, and where a merge leaves its mark.
+        let places = ["rev-parse", "--show-toplevel", "--absolute-git-dir"];
+        jobs.push(("places", owned(&places)));
         let config: Vec<&str> = action
             .commit
             .config
@@ -634,12 +631,12 @@ impl Repo for GitRepo {
 
         let mut staged = Staged::default();
         let mut listing = String::new();
-        let mut top = None;
+        let mut top = PathBuf::new();
         let mut merging = false;
         for ((kind, args), out) in jobs.iter().zip(&outputs) {
-            // Only a merge in progress and an identity that git can name exit zero.
             if !out.status.success() {
-                if matches!(*kind, "merging" | "who") {
+                // A commit git can name nobody for fails on its own.
+                if *kind == "who" {
                     continue;
                 }
                 return Err(failed(&as_strs(args), out));
@@ -650,8 +647,12 @@ impl Repo for GitRepo {
                 "tree" => staged.changes.tree = stdout,
                 "stale" => staged.changes.stale = names(&stdout),
                 "untracked" => listing.push_str(&stdout),
-                "top" => top = Some(PathBuf::from(stdout.trim_end())),
-                "merging" => merging = true,
+                "places" => {
+                    let mut lines = stdout.lines();
+                    top = PathBuf::from(lines.next().unwrap_or_default());
+                    let git_dir = lines.next().unwrap_or_default();
+                    merging = Path::new(git_dir).join("MERGE_HEAD").exists();
+                }
                 _ => {
                     let ident = |name: &str| {
                         stdout
@@ -667,9 +668,7 @@ impl Repo for GitRepo {
             }
         }
         let mut untracked = String::new();
-        if let Some(top) = top {
-            untracked_diff(&top, &listing, &mut untracked)?;
-        }
+        untracked_diff(&top, &listing, &mut untracked)?;
         staged.changes.tree.push_str(&untracked);
         if merging {
             let jobs = diffs("MERGE_HEAD");

@@ -199,7 +199,7 @@ mod timing {
                 plain,
             ),
             // The costliest check: what is staged, and what the command stages before it commits.
-            // Its four git calls run side by side: 6 to 8 ms of CPU among them, which this
+            // Its six git calls run side by side: under 12 ms of CPU among them, which this
             // machine spreads over its cores to end the call in under 5 ms of wall time. It is
             // blocked while they run, about 1 ms idle, and their own waits for a CPU count: up
             // to 12 ms at twice as many busy threads as cores, 25 ms at four times.
