@@ -65,7 +65,7 @@ Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/
 
 permission 6 · gh-not-found 5 · exit-nonzero 4 · edit-mismatch 4 · timeout 4 · aborted 3
 
-Most repeated (drill in with `factory-stats errors --class <class>`):
+Most repeated (drill in with `factory stats errors --class <class>`):
 
 | class | times | sessions | tool | example |
 |---|---|---|---|---|

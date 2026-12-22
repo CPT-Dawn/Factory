@@ -84,7 +84,7 @@ pub enum Command {
         skill: Option<PathBuf>,
         /// An escalation's review, which may run rounds 3 and 4 (every ticket gets rounds 1 and 2,
         /// and one light review, <prefix>-r2-light, after the last); logs the prefix's
-        /// escalation event as the reviewer starts, unless the lead logged one
+        /// escalation event as the reviewer starts, unless one is logged already
         #[arg(long)]
         escalation: bool,
         /// A review outside a ticket's rounds, such as a retro's: its label names no -rN round
@@ -277,7 +277,7 @@ pub enum QuotaCommand {
         #[arg(long, value_name = "TIME")]
         since: Option<String>,
     },
-    /// agy's quota groups and their 5-hour and weekly windows, or why its usage can't be read
+    /// agy's Gemini quota: its 5-hour and weekly windows, or why its usage can't be read
     Agy,
 }
 
