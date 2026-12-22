@@ -142,26 +142,32 @@ fn a_slow_phone_keeps_its_turn_when_the_one_beside_it_was_slow_too() {
     }
     let holds = hold_call(&sandbox, "adb", "*'dumpsys power'*", 2);
 
+    // The lab asks docker each time it looks at a request of this project, which has a stack.
+    let demo = world.worktree("demo-slow");
     let ask = ["acquire", "--phone", "--quiet", "--wait", "40"];
-    let asking = spawn(for_owner(&sandbox, &wt, std::process::id(), &ask));
-    let both = poll_until(|| holds.began(1) && holds.began(2));
-    // Both looks take as long as this request waits for a phone that is leased.
-    let clock = world.worktree("plain-clock");
-    let wait = |secs| {
-        let ask = ["acquire", "--serial", "FAKEPHONE03", "--wait", secs];
-        owned(&sandbox, &clock, &ask).code
-    };
-    let slow = wait("3");
+    let asking = Caller::spawn(for_owner(&sandbox, &demo, std::process::id(), &ask));
+    // It says so once both looks have gone on for so long that each phone counts as hanging.
+    asking.await_said("2 offline");
+    let both = holds.began(1) && holds.began(2);
+    let looks = sandbox.calls("docker").len();
     holds.open(2);
-    // It answers once the look at that phone has ended.
+    let again = poll_until(|| sandbox.calls("docker").len() > looks);
     let second = run(devlab(&sandbox, &wt, &["check", "FAKEPHONE02"]));
-    // The first one's look goes on for longer than a phone gets on an idle machine.
-    let slower = wait("1");
+    // A request that came after that look is served from first to last: long enough for the lab to
+    // have given the other phone away, had it been going to.
+    let next = world.worktree("demo-next");
+    let next = run(for_owner(
+        &sandbox,
+        &next,
+        other.pid(),
+        &["acquire", "--no-device"],
+    ));
     holds.open(1);
 
-    let held = finish(asking);
+    let held = asking.finish();
     assert!(both, "the phones were not looked at side by side");
-    assert_eq!((slow, second.code, slower), (75, 0, 75), "{second:?}");
+    assert!(again, "the request was not looked at again");
+    assert_eq!((second.code, next.code), (0, 0), "{second:?} {next:?}");
     assert_eq!(phone_of(&held), "FAKEPHONE01", "{held:?}");
 }
 
