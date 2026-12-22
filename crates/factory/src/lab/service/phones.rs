@@ -28,6 +28,7 @@ use super::super::check::PhoneCheck;
 use super::super::readiness::{self, ReadyRow};
 use super::super::{context, events, store};
 use super::{Answer, Lab, Mark, failed, lock_ignoring_poison, now_ms};
+use crate::paths::drop_grace;
 
 /// How old a probe `devlab check` answers from may be.
 const FRESH_MS: i64 = 10_000;
@@ -41,8 +42,8 @@ const CHECK_LOOKS: Duration = Duration::from_secs(8);
 /// How long a look takes before the phone counts as hanging: about ten times what one takes. A
 /// grant waits for such a phone no longer, and does not take it before it answers again.
 const OVERDUE: Duration = Duration::from_secs(2);
-/// How long an offline is held back: a phone being unplugged goes offline first, and its unplug
-/// within this is said alone.
+/// How long an offline is held back at least: a phone being unplugged goes offline first, and its
+/// unplug within this is said alone.
 const FOLD: Duration = Duration::from_secs(3);
 
 /// The phones with USB debugging off at the watcher's last sweep of the USB bus that could read
@@ -255,8 +256,8 @@ struct Watcher {
     said: HashMap<String, Said>,
     /// Each phone's model, by serial, as adb last named it: an offline phone's line names none.
     models: HashMap<String, String>,
-    /// The offlines held back, by serial: each notice and when it is said.
-    held: HashMap<String, (Notice, Instant)>,
+    /// The offlines and unplugs held back, by serial: each, its notice and when it is said.
+    held: HashMap<String, (Said, Notice, Instant)>,
 }
 
 /// What a notification said of a phone.
@@ -287,7 +288,7 @@ impl Watcher {
             let until = self
                 .held
                 .values()
-                .map(|(_, at)| *at)
+                .map(|(_, _, at)| *at)
                 .chain(self.asks.iter().map(|ask| ask.by))
                 .chain(
                     self.looks
@@ -441,9 +442,13 @@ impl Watcher {
                 // stream ended. Anything else is adb's own transition (offline or unauthorized
                 // to device, or its stream coming back): a free phone is readied again, a
                 // leased one is left to its holder, unprepped and unprobed.
+                // Its reverses went with its connection either way: a lease's are mapped again.
                 let replugged = was.is_none() && !lost.iter().any(|l| l.serial == phone.serial);
-                if !replugged && !self.free(&phone.serial) {
-                    continue;
+                if !self.free(&phone.serial) {
+                    self.lab.restore_reverses(&phone.serial);
+                    if !replugged {
+                        continue;
+                    }
                 }
                 let cfg = config();
                 let prep = prep_command(cfg.prep_stay_awake, cfg.prep_animations_off);
@@ -477,43 +482,44 @@ impl Watcher {
     }
 
     /// Says `n`: phone `serial` is now `what`, unless that was the last thing said of it. An
-    /// offline is held back for [`FOLD`]: an unplug that follows is said in its place, and any
-    /// other change has the offline said first.
+    /// offline or an unplug is held back for [`drop_grace`], an offline for [`FOLD`] at least:
+    /// what follows within it is said in its place, so a loose cable that drops the phone for a
+    /// few seconds says nothing.
     fn say(&mut self, serial: &str, what: Said, n: Notice) {
-        if what == Said::Is(Readiness::Offline) {
-            if self.said.get(serial) != Some(&what) && !self.held.contains_key(serial) {
-                self.held
-                    .insert(serial.to_owned(), (n, Instant::now() + FOLD));
+        let hold = match what {
+            Said::Is(Readiness::Offline) => drop_grace().max(FOLD),
+            Said::Unplugged => drop_grace(),
+            Said::Is(_) => {
+                self.held.remove(serial);
+                self.post_new(serial, what, &n);
+                return;
             }
-            return;
+        };
+        if self.held.get(serial).is_none_or(|(held, ..)| *held != what) {
+            self.held
+                .insert(serial.to_owned(), (what, n, Instant::now() + hold));
         }
-        if let Some((offline, _)) = self.held.remove(serial)
-            && what != Said::Unplugged
-        {
-            self.said
-                .insert(serial.to_owned(), Said::Is(Readiness::Offline));
-            self.post(&offline);
-        }
-        if self.said.get(serial) == Some(&what) {
-            return;
-        }
-        self.said.insert(serial.to_owned(), what);
-        self.post(&n);
     }
 
-    /// Says each offline held back for [`FOLD`] that nothing followed.
+    /// Posts `n`, that phone `serial` is now `what`, unless that was the last thing said of it.
+    fn post_new(&mut self, serial: &str, what: Said, n: &Notice) {
+        if self.said.insert(serial.to_owned(), what) != Some(what) {
+            self.post(n);
+        }
+    }
+
+    /// Says each offline and unplug whose time held back is up.
     fn say_held(&mut self) {
         let now = Instant::now();
         let due: Vec<String> = self
             .held
             .iter()
-            .filter(|(_, (_, at))| *at <= now)
+            .filter(|(_, (_, _, at))| *at <= now)
             .map(|(serial, _)| serial.clone())
             .collect();
         for serial in due {
-            if let Some((n, _)) = self.held.remove(&serial) {
-                self.said.insert(serial, Said::Is(Readiness::Offline));
-                self.post(&n);
+            if let Some((what, n, _)) = self.held.remove(&serial) {
+                self.post_new(&serial, what, &n);
             }
         }
     }

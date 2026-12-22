@@ -252,6 +252,8 @@ impl Sandbox {
             // No daemon stats pass, which reads GitHub as the daemon starts, unless a test asks
             // for it (`FACTORY_STATS_PASSES=on`).
             .env("FACTORY_STATS_PASSES", "off")
+            // A lease's phone that drops off adb is given up soon, unless a test plugs it in again.
+            .env("FACTORY_DROP_MS", "300")
             // No Docket search, which reads GitHub as the daemon starts, unless a test asks for
             // it (`FACTORY_DOCKET_SEARCHES=on`).
             .env("FACTORY_DOCKET_SEARCHES", "off")

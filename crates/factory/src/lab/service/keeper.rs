@@ -572,6 +572,34 @@ fn reverses(lease: &Lease) -> Vec<(u32, u32)> {
     }
 }
 
+impl Lab {
+    /// Maps the project's reverses again, beside the caller, on leased phone `serial`, which came
+    /// back to adb: they went as its connection did, and the lease's command goes on.
+    pub(super) fn restore_reverses(&self, serial: &str) {
+        let held = self.write(|c, _| {
+            let leases = store::leases(c)?;
+            let lease = leases
+                .into_iter()
+                .find(|l| l.devices.iter().any(|d| d.serial == serial));
+            // Begun under the store's lock: the lease can't end, and the phone go to another,
+            // before the look the next grant needs would wait for this.
+            Ok(lease.map(|lease| (lease, self.cleanups.begin_for(vec![serial.to_owned()]))))
+        });
+        let Ok(Some((lease, mapping))) = held else {
+            return;
+        };
+        let serial = serial.to_owned();
+        on_thread("lab-reverse", move || {
+            for (on_device, on_host) in reverses(&lease) {
+                if on_device > 0 && on_host > 0 {
+                    AdbCli.reverse(&serial, on_device, on_host);
+                }
+            }
+            drop(mapping);
+        });
+    }
+}
+
 /// Puts the device's real battery back and stops forcing doze, as a lease that may have faked
 /// them for a measurement ends: a phone left on a faked "unplugged" battery sleeps.
 fn restore_power(serial: &str) {

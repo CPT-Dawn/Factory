@@ -128,6 +128,12 @@ pub fn unit_look_every() -> Duration {
     test_wait("FACTORY_UNIT_LOOK_MS", Duration::from_secs(1))
 }
 
+/// How long a leased device may be off adb and still count as its lease's: 10 seconds, since a
+/// loose cable drops a phone for under 5, but in the test build as long as `$FACTORY_DROP_MS` says.
+pub fn drop_grace() -> Duration {
+    test_wait("FACTORY_DROP_MS", Duration::from_secs(10))
+}
+
 /// The milliseconds the tests give in `var` in place of `usual`, read as [`test_path`] reads one.
 fn test_wait(var: &str, usual: Duration) -> Duration {
     test_path(var)

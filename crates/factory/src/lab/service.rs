@@ -68,6 +68,7 @@ use super::{android, at_once, context, host, stack};
 use crate::ledger::Ledger;
 use crate::needs::Needs;
 use crate::output::Failure;
+use crate::paths::drop_grace;
 use crate::protocol::{ErrorBody, Outcome, Request, Response, WaitLeaseParams, WaitLeaseResult};
 use factory_core::lab::base_name;
 
@@ -190,6 +191,8 @@ struct DeviceList {
     /// first showed it as it shows it now. A probe of another is of an earlier attachment, or
     /// state, of it.
     since: BTreeMap<String, i64>,
+    /// When each device that adb no longer shows as `device` stopped being one, by serial.
+    gone: BTreeMap<String, Instant>,
     /// How many lists the streams have shown.
     lists: i64,
     /// How many streams have ended: a grant that read the list checks, as it commits, that
@@ -237,6 +240,18 @@ pub(super) struct Probes {
 }
 
 impl DeviceList {
+    /// [`DeviceList::gone`] once adb shows `list`.
+    fn gone_by(&self, list: &[Attached]) -> BTreeMap<String, Instant> {
+        let mut gone = self.gone.clone();
+        gone.retain(|serial, _| state_of(list, serial) != Some("device"));
+        for was in self.shown.iter().flatten() {
+            if was.state == "device" && state_of(list, &was.serial) != Some("device") {
+                gone.insert(was.serial.clone(), Instant::now());
+            }
+        }
+        gone
+    }
+
     /// The list, while a stream still follows it.
     fn live(&self) -> Option<Vec<Attached>> {
         if self.stale {
@@ -405,6 +420,55 @@ impl Lab {
         self.attached.borrow().shown.clone().unwrap_or_default()
     }
 
+    /// adb's list ([`Lab::attached`]), once each of `serials` that it stopped showing as `device`
+    /// less than [`drop_grace`] ago is back or has had that long, or at `by`: a loose cable drops
+    /// a phone for a few seconds, and its lease is not lost for that.
+    async fn attached_again(
+        self: &Arc<Self>,
+        serials: &[String],
+        by: Option<Instant>,
+    ) -> Vec<Attached> {
+        let mut seen = self.attached.subscribe();
+        let mut shown = self.attached().await;
+        loop {
+            let until = {
+                let list = seen.borrow_and_update();
+                if let Some(now) = &list.shown {
+                    shown.clone_from(now);
+                }
+                let missing: Vec<&String> = serials
+                    .iter()
+                    .filter(|s| state_of(&shown, s) != Some("device"))
+                    .collect();
+                // One gone for longer, or since before this daemon looked, is lost already.
+                let ends: Option<Vec<Instant>> = missing
+                    .into_iter()
+                    .map(|s| list.gone.get(s).map(|at| *at + drop_grace()))
+                    .collect();
+                ends.and_then(|ends| ends.into_iter().min())
+                    .map(|end| by.map_or(end, |by| end.min(by)))
+            };
+            match until {
+                Some(until) if Instant::now() < until => {
+                    let _ = tokio::time::timeout_at(until, seen.changed()).await;
+                }
+                _ => return shown,
+            }
+        }
+    }
+
+    /// The serials of the devices the lease `find` names holds.
+    async fn devices_of(self: &Arc<Self>, find: FindParams) -> Vec<String> {
+        let lab = Arc::clone(self);
+        let held = blocking(move || {
+            lab.read(|c| store::find_lease(c, &find.worktree, &find.owner, find.lease))
+        });
+        let lease = held.await.ok().flatten();
+        lease.map_or_else(Vec::new, |l| {
+            l.devices.into_iter().map(|d| d.serial).collect()
+        })
+    }
+
     /// Lets go of each device the machine config reserves now (#212), though adb shows no new
     /// list: it leaves the list adb showed last, and the watcher is told the list without it,
     /// and any lease that held it from before it was reserved lets it go.
@@ -478,7 +542,7 @@ impl Lab {
                                 .filter(|a| !reserved.contains(&a.serial))
                                 .collect();
                             lab.let_go_of_leased(&reserved);
-                            let (since, lists, ends) = {
+                            let (since, gone, lists, ends) = {
                                 let last = lab.attached.borrow();
                                 // After a gap in the stream, each device may have been
                                 // plugged in again: all are new.
@@ -489,6 +553,7 @@ impl Lab {
                                 let lists = last.lists + 1;
                                 (
                                     shown_since(before, &last.since, &list, lists),
+                                    last.gone_by(&list),
                                     lists,
                                     last.ends,
                                 )
@@ -498,6 +563,7 @@ impl Lab {
                                 shown: Some(list),
                                 stale: false,
                                 since,
+                                gone,
                                 lists,
                                 ends,
                             });
@@ -837,10 +903,23 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
     }
     // A lease's devices and the status table are told as adb lists them now; a check waits
     // for adb's first list, which reaches the phone watcher before it.
-    let seen = if [LEASE, EXEC, STATUS, CHECK].contains(&method) {
-        lab.attached().await
-    } else {
-        Vec::new()
+    // A lease whose phone just dropped off adb is told once it had time to come back.
+    let seen = match method {
+        LEASE | EXEC => {
+            let find = if method == LEASE {
+                serde_json::from_value(params.clone()).ok()
+            } else {
+                let exec = serde_json::from_value::<ExecParams>(params.clone());
+                exec.ok().map(|p| p.find)
+            };
+            let held = match find {
+                Some(find) => lab.devices_of(find).await,
+                None => Vec::new(),
+            };
+            lab.attached_again(&held, None).await
+        }
+        STATUS | CHECK => lab.attached().await,
+        _ => Vec::new(),
     };
     let lab = Arc::clone(lab);
     let answer = tokio::task::spawn_blocking(move || work(&lab, params, &seen))
@@ -2359,8 +2438,10 @@ async fn settle<W: AsyncWrite + Unpin>(
         )
         .await;
     }
-    let seen = lab.attached().await;
     let lease = lab.write(|c, _| store::lease(c, lease_id))?;
+    let held = lease.iter().flat_map(|l| &l.devices);
+    let held: Vec<String> = held.map(|d| d.serial.clone()).collect();
+    let seen = lab.attached_again(&held, None).await;
     let lease = with_states(lease.unwrap_or(taken.granted.lease), &seen);
     match lease.lost() {
         Some(why) => Err(ErrorBody {
@@ -2777,7 +2858,15 @@ pub async fn acquire<W, R, S>(
             // its probes took (#63); one begun after it (a wait of 0) has its one look.
             let by = (Instant::now() < deadline).then(|| deadline.into_std());
             let seen = if p.devices.is_some() {
-                lab.attached().await
+                // A phone its lease holds that just dropped off adb may be back in a moment:
+                // the look would give it up for another.
+                let find = FindParams {
+                    worktree: p.worktree.clone(),
+                    owner: p.owner.clone(),
+                    lease: p.lease,
+                };
+                let held = lab.devices_of(find).await;
+                lab.attached_again(&held, Some(deadline)).await
             } else {
                 Vec::new()
             };

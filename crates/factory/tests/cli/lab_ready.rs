@@ -5,16 +5,21 @@
 
 use std::path::{Path, PathBuf};
 
-use super::lab::{devlab, lab, write_machine_config};
+use super::lab::{devlab, lab, lab_in, reverses, write_machine_config};
 use crate::support::world::{World, poll_until};
-use crate::support::{Run, Sandbox, run};
+use crate::support::{Run, Sandbox, finish, run, spawn};
 
 const PIXEL: &str = "plug FAKEPHONE01 device usb:1-1 model:Pixel_8";
 
 /// The golden world with notifications on and phones probed ten times a second, its daemon
 /// running and following adb before any phone is plugged in.
 fn watching() -> (Sandbox, World, PathBuf) {
-    let (sandbox, world) = lab();
+    watching_in(Sandbox::new())
+}
+
+/// [`watching`] in `sandbox`.
+fn watching_in(sandbox: Sandbox) -> (Sandbox, World, PathBuf) {
+    let (sandbox, world) = lab_in(sandbox);
     write_machine_config(&sandbox, r#""notify": true, "readinessCheckSec": 0.1"#);
     let wt = world.worktree("plain-ready");
     let status = run(devlab(&sandbox, &wt, &["status"]));
@@ -302,7 +307,7 @@ fn probed_more(sandbox: &Sandbox, n: usize) {
 }
 
 #[test]
-fn an_adb_reconnect_says_one_unplugged_by_model_and_no_offline() {
+fn an_unplug_adb_shows_offline_first_is_said_once_by_model_with_no_offline() {
     let (sandbox, world, _wt) = watching();
     world.apply(PIXEL).unwrap();
     assert!(
@@ -310,9 +315,14 @@ fn an_adb_reconnect_says_one_unplugged_by_model_and_no_offline() {
         "{:?}",
         summaries(&sandbox)
     );
-    // adb shows it offline, with no model on its line, then gone, then back.
+    // adb shows it offline, with no model on its line, then gone, and later back.
     world.apply("plug FAKEPHONE01 offline usb:1-1").unwrap();
     world.apply("unplug FAKEPHONE01").unwrap();
+    assert!(
+        poll_until(|| summaries(&sandbox).len() == 2),
+        "{:?}",
+        summaries(&sandbox)
+    );
     world.apply(PIXEL).unwrap();
     assert!(
         poll_until(|| summaries(&sandbox).len() == 3),
@@ -325,6 +335,37 @@ fn an_adb_reconnect_says_one_unplugged_by_model_and_no_offline() {
         summaries(&sandbox),
         ["Pixel 8 ready", "Pixel 8 unplugged", "Pixel 8 ready"]
     );
+}
+
+/// A loose cable drops a phone off adb for a few seconds (88 times in two weeks on one PC).
+#[test]
+fn a_leased_phone_soon_back_keeps_its_lease_and_reverses_and_nothing_is_said() {
+    let (sandbox, world, _wt) = watching_in(Sandbox::new().env("FACTORY_DROP_MS", "20000"));
+    world.apply(PIXEL).unwrap();
+    assert!(poll_until(|| summaries(&sandbox).len() == 1));
+    let wt = world.worktree("demo-loose");
+    let held = run(devlab(&sandbox, &wt, &["acquire", "--phone", "--quiet"]));
+    assert_eq!(held.code, 0, "{held:?}");
+
+    for drop in ["unplug FAKEPHONE01", "plug FAKEPHONE01 offline usb:1-1"] {
+        world.apply(drop).unwrap();
+        // The phone's reverses go with its connection.
+        std::fs::write(sandbox.path("world/reverses"), "").unwrap();
+        let exec = spawn(devlab(&sandbox, &wt, &["exec", "--", "true"]));
+        world.apply(PIXEL).unwrap();
+        assert!(
+            poll_until(|| reverses(&sandbox, "FAKEPHONE01").contains("tcp:8787 tcp:27787")),
+            "after {drop}: {}",
+            reverses(&sandbox, "FAKEPHONE01")
+        );
+        let ran = finish(exec);
+        assert_eq!(ran.code, 0, "after {drop}: {ran:?}");
+    }
+
+    let released = run(devlab(&sandbox, &wt, &["release"]));
+    assert_eq!(released.code, 0, "{released:?}");
+    probed_more(&sandbox, 5);
+    assert_eq!(summaries(&sandbox), ["Pixel 8 ready"]);
 }
 
 #[test]
@@ -345,24 +386,6 @@ fn a_phone_that_stays_offline_is_said_offline_once_by_its_model() {
         summaries(&sandbox)
     );
     probed_more(&sandbox, 10);
-    assert_eq!(
-        summaries(&sandbox),
-        ["Pixel 8 ready", "Pixel 8 offline", "Pixel 8 ready again"]
-    );
-}
-
-#[test]
-fn a_phone_offline_for_a_moment_is_said_offline_and_ready_again() {
-    let (sandbox, world, _wt) = watching();
-    world.apply(PIXEL).unwrap();
-    assert!(poll_until(|| summaries(&sandbox).len() == 1));
-    world.apply("plug FAKEPHONE01 offline usb:1-1").unwrap();
-    world.apply(PIXEL).unwrap();
-    assert!(
-        poll_until(|| summaries(&sandbox).len() == 3),
-        "{:?}",
-        summaries(&sandbox)
-    );
     assert_eq!(
         summaries(&sandbox),
         ["Pixel 8 ready", "Pixel 8 offline", "Pixel 8 ready again"]
