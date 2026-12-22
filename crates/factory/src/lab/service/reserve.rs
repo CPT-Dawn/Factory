@@ -159,12 +159,20 @@ async fn answer<W: AsyncWrite + Unpin>(writer: &mut W, id: Option<u64>, outcome:
     send(writer, Response { id, outcome }).await
 }
 
-/// Serves one `lab.reserve`. A client that hangs up leaves the queue.
-pub async fn reserve<W, R>(lab: Arc<Lab>, request: Request, writer: &mut W, lines: &mut Lines<R>)
-where
+/// Serves one `lab.reserve`. A client that hangs up leaves the queue, and so does one whose daemon
+/// is `stopping`: it is not answered, and asks the next daemon.
+pub async fn reserve<W, R, S>(
+    lab: Arc<Lab>,
+    request: Request,
+    writer: &mut W,
+    lines: &mut Lines<R>,
+    stopping: S,
+) where
     W: AsyncWrite + Unpin,
     R: AsyncBufRead + Unpin,
+    S: Future<Output = ()>,
 {
+    tokio::pin!(stopping);
     let id = Some(request.id);
     let p: ReserveParams = match parse(request.params) {
         Ok(p) => p,
@@ -194,7 +202,7 @@ where
         }
     };
     let _attached = Present(Arc::clone(&lab), waiter);
-    lab.notify();
+    lab.notify_waiters();
     let now = Instant::now();
     let deadline = now.checked_add(wait_span(p.wait_sec)).unwrap_or(now);
     let mut said = false;
@@ -265,6 +273,10 @@ where
             _ = changed.changed() => {}
             () = tokio::time::sleep(RECHECK) => {}
             () = tokio::time::sleep_until(deadline) => {}
+            () = stopping.as_mut() => {
+                lab.remove_waiter(waiter);
+                return;
+            }
             line = lines.next_line() => {
                 if !matches!(line, Ok(Some(_))) {
                     lab.remove_waiter(waiter);

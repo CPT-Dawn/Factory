@@ -65,6 +65,7 @@ mod log;
 mod prune;
 #[cfg(test)]
 mod recall;
+#[cfg(test)]
 mod reserve;
 #[cfg(test)]
 mod review;

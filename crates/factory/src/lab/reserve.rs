@@ -5,6 +5,8 @@
 //! its cap is refused at once (exit 75, naming the cap and an ETA); one that waits for a free slot
 //! prints one line when it starts to wait and one when it is answered.
 
+use std::time::Duration;
+
 use factory_core::lab::args::wait_span;
 use factory_core::lab::reserve::{ReserveOpts, parse_reserve};
 use serde_json::json;
@@ -75,16 +77,27 @@ fn run(ctx: &Ctx, opts: &ReserveOpts) -> Result<(String, serde_json::Value), Fai
         ));
     }
     let wait_sec = opts.wait_sec.unwrap_or(ctx.cfg.wait_sec);
-    let params = ReserveParams {
+    let wait = wait_span(wait_sec);
+    let params = |left: Duration| ReserveParams {
         worktree: ctx.worktree.clone(),
         owner: ctx.owner.clone(),
-        project: ask,
+        project: ask.clone(),
         slots: opts.slots,
-        wait_sec,
+        wait_sec: if left == wait {
+            wait_sec
+        } else {
+            left.as_secs_f64()
+        },
     };
-    let listen = wait_span(wait_sec).checked_add(ANSWER_GRACE);
-    let reserved: Reserved =
-        client::call_streaming(&paths()?, RESERVE, &params, listen, &mut note)?;
+    // The next daemon says why it waits again: say it once.
+    let mut said = false;
+    let mut waiting = |why: &str| {
+        if !std::mem::replace(&mut said, true) {
+            note(why);
+        }
+    };
+    let span = (wait, ANSWER_GRACE);
+    let reserved: Reserved = client::call_afresh(&paths()?, RESERVE, params, span, &mut waiting)?;
     let value = json!({
         "project": reserved.project,
         "requested": reserved.requested,

@@ -123,6 +123,55 @@ pub fn hold<P: Serialize, R: DeserializeOwned>(
     }
 }
 
+/// [`call_streaming`] for a request that may wait `wait` and whose place the daemon doesn't keep
+/// (`lab.reserve`). When the daemon goes away once asked, the CLI connects again (starting a daemon
+/// if none runs), for up to [`RESUME_TIMEOUT`] each time, and asks afresh with `params(left)`,
+/// what is left of `wait`. Each line may take up to `wait` and `grace`.
+pub fn call_afresh<P: Serialize, R: DeserializeOwned>(
+    paths: &Paths,
+    method: &str,
+    params: impl Fn(Duration) -> P,
+    (wait, grace): (Duration, Duration),
+    on_note: &mut dyn FnMut(&str),
+) -> Result<R, Failure> {
+    let begun = Instant::now();
+    let mut give_up = None;
+    let mut asked = false;
+    loop {
+        let left = wait.saturating_sub(begun.elapsed());
+        let mut heard = false;
+        let lost = match Session::open(paths) {
+            Ok(mut session) => match session.exchange_raw(
+                method,
+                &params(if asked { left } else { wait }),
+                left.checked_add(grace),
+                Exit::Precondition,
+                &mut |note| {
+                    heard = true;
+                    on_note(note);
+                },
+                &mut |_| {},
+            ) {
+                Ok(answer) => return Ok(answer),
+                Err(Ended::Refused(failure) | Ended::Silent(failure)) => return Err(failure),
+                Err(Ended::Lost(failure)) => {
+                    asked = true;
+                    failure
+                }
+            },
+            Err(failure) if !asked => return Err(failure),
+            Err(failure) => failure,
+        };
+        if heard {
+            give_up = None;
+        }
+        if Instant::now() >= *give_up.get_or_insert_with(|| Instant::now() + RESUME_TIMEOUT) {
+            return Err(lost);
+        }
+        thread::sleep(RESUME_PAUSE);
+    }
+}
+
 /// [`call`] for a request that waits in a queue the daemon keeps (`lab.acquire`): each note
 /// before its answer goes to `on_note`, and each line may take up to `read_timeout` (none waits
 /// as long as it takes).

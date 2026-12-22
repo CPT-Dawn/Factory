@@ -1,8 +1,10 @@
 //! `factory lab reserve` (#17): a lead sets slots aside for its implementers, and each
 //! implementer's acquire uses the reservation its environment carries.
 
-use std::path::Path;
-use std::process::{Child, Command};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::lab::{await_waiter, devlab, lab, stop_daemon, write_machine_config};
 use crate::support::world::{World, poll_until};
@@ -325,6 +327,22 @@ fn status_shows_a_reserved_slot_as_the_leads() {
     );
 }
 
+/// A reserve by `lead` on a full board that has said it waits, and the file its stderr goes to. It
+/// is queued before it says so, and a slot freed in between is granted without a word.
+fn waiting_reserve(sandbox: &Sandbox, wt: &Path, lead: &Agent) -> (Child, PathBuf) {
+    let said = sandbox.path("reserve.stderr");
+    let child = call(sandbox, wt, lead, &[], &["reserve", "--wait", "60"])
+        .stdout(Stdio::piped())
+        .stderr(fs::File::create(&said).unwrap())
+        .spawn()
+        .unwrap();
+    assert!(
+        poll_until(|| fs::read_to_string(&said).is_ok_and(|text| text.ends_with('\n'))),
+        "the reserve never said it waits"
+    );
+    (child, said)
+}
+
 #[test]
 fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends() {
     let (sandbox, world) = lab();
@@ -338,14 +356,7 @@ fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends
     );
     assert_eq!(slot_of(&held), "1");
 
-    let waiting = spawn(call(
-        &sandbox,
-        &wt,
-        &lead,
-        &[],
-        &["reserve", "--wait", "30"],
-    ));
-    await_waiter(&sandbox, &wt);
+    let (waiting, said) = waiting_reserve(&sandbox, &wt, &lead);
     assert_eq!(
         as_agent(
             &sandbox,
@@ -360,7 +371,7 @@ fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends
 
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
-        out.stderr,
+        fs::read_to_string(said).unwrap(),
         "devlab: waiting: all 2 stack slots of demo are held\n"
     );
     assert_eq!(out.stdout.lines().count(), 1, "{out:?}");
@@ -369,6 +380,36 @@ fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends
         "{out:?}"
     );
     drop(other);
+}
+
+#[test]
+fn a_waiting_reserve_lets_the_daemon_stop_and_waits_on_with_the_next() {
+    let (sandbox, world) = lab();
+    let (lead, _other, wt) = lead_and_a_full_board(&sandbox, &world);
+    let third = Agent::new();
+    let dir = world.worktree("demo-third");
+    let held = as_agent(
+        &sandbox,
+        &dir,
+        &third,
+        &["acquire", "--no-device", "--quiet"],
+    );
+    assert_eq!(slot_of(&held), "1");
+    let (waiting, said) = waiting_reserve(&sandbox, &wt, &lead);
+
+    let stopping = Instant::now();
+    stop_daemon(&sandbox);
+    let took = stopping.elapsed();
+    await_waiter(&sandbox, &wt);
+    assert_eq!(as_agent(&sandbox, &dir, &third, &["release"]).code, 0);
+    let out = finish(waiting);
+
+    assert!(took < Duration::from_secs(5), "the stop took {took:?}");
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        fs::read_to_string(said).unwrap(),
+        "devlab: waiting: all 2 stack slots of demo are held\n"
+    );
 }
 
 #[test]

@@ -407,7 +407,9 @@ async fn converse(
         let request = serde_json::from_str::<Request>(&line);
         match request {
             Ok(request) if request.method == RESERVE => {
-                service::reserve(Arc::clone(&daemon.lab), request, &mut writer, &mut lines).await;
+                let stopping = stop.clone().stopping();
+                let lab = Arc::clone(&daemon.lab);
+                service::reserve(lab, request, &mut writer, &mut lines, stopping).await;
                 continue;
             }
             Ok(request) if WAITS.contains(&request.method.as_str()) => {
