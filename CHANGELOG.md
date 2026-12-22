@@ -40,6 +40,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 - A leased phone that a loose cable drops off adb keeps its lease when it is back within 10 s. Its reverses are put back, the run does not end in exit 76, and no notification is sent.
 - A phone whose shell hangs no longer holds up the lease of another phone.
+- A stack that comes up while another request is looked at counts in room. Two stacks could start where memory had room for one.
 - A request for several phones right after one was plugged in waits for the first look at it. It was refused at once with exit 75.
 - A waiting `devlab reserve` outlives a daemon restart and queues again. It used to hold the restart up for 10 s and then fail.
 - With no `emulatorImage`, a new emulator is made from the highest released Android level. A level such as `android-37.0` counted as 0. Among the images of one level, `google_apis` now comes first and those with 16 KB memory pages come after the Play Store ones. `--api` picks its image in the same order.

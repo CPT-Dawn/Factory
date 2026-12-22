@@ -340,11 +340,12 @@ impl Lab {
     /// admitted.
     fn stack_room(&self, p: &StackRoomParams) -> Answer<Option<String>> {
         let cfg = context::machine_config().unwrap_or_default();
-        let memory = self.memory(&cfg.ci_slice);
         let peaks = self.needs.peaks();
         let mut seen = lock(&self.stacks).clone();
         // Its own stack is the claim, not a part of room.
         seen.insert((p.project.clone(), p.slot), true);
+        // After the look at the stacks, as in [`gather`].
+        let memory = self.memory(&cfg.ci_slice);
         let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &peaks))?;
         let need = peaks.stack_need_mb(&p.project, cfg.stack_ram_mb);
         let fits = room.free_mb >= 0 && admits(room.free_mb, need, cfg.host_floor_mb);
@@ -1291,6 +1292,14 @@ fn gather(
         forget_dead_emulators(lab, &attached);
     }
     let cfg = context::machine_config().unwrap_or_default();
+    let own = gather_stack(p.project.as_ref());
+    // This look at the project's own stacks is newer than the sweep's.
+    let mut seen = lock(&lab.stacks).clone();
+    seen.extend(own.seen);
+    // Late, so the probes are young when the grant reads them.
+    refresh_phones(lab, p, waiter, probes_by);
+    // After the look at the stacks: room books no memory for one seen running, so the memory must
+    // be read with that stack already on it.
     let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack(p) {
         let booked = lab.watched().booking(&cfg.ci_slice);
         (
@@ -1300,21 +1309,14 @@ fn gather(
     } else {
         (Memory::default(), None)
     };
-    let own = gather_stack(p.project.as_ref());
-    // This look at the project's own stacks is newer than the sweep's.
-    let mut seen = lock(&lab.stacks).clone();
-    seen.extend(own.seen);
-    let facts = Facts {
+    Facts {
         memory,
         ci_booked_mb,
         cfg,
         peaks: lab.needs.peaks(),
         seen,
         ..own
-    };
-    // Last, so the probes are as young as can be when the grant reads them.
-    refresh_phones(lab, p, waiter, probes_by);
-    facts
+    }
 }
 
 /// Whether request `p` starts its project's stack: it then claims memory (#226).

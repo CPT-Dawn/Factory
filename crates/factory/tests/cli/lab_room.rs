@@ -8,10 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::lab::{lab, owned, write_machine_config};
-use crate::support::Sandbox;
+use crate::lab::{Agent, for_owner, hold, lab, owned, write_machine_config};
 use crate::support::proc::FakeProc;
 use crate::support::world::{World, poll_until};
+use crate::support::{Sandbox, finish, spawn};
 
 /// A worktree of the project `big`, a copy of the demo project under another name and stack
 /// id, whose stack this lab has measured at `peak_mb`.
@@ -64,6 +64,45 @@ fn measure_stack(sandbox: &Sandbox, world: &World, wt: &Path, project: &str, pea
         })),
         "{:?}",
         sandbox.ledger_lines()
+    );
+}
+
+/// A stack seen running books no memory, for its own is on the host by then: a grant that saw it
+/// come up must not count the memory there was before.
+#[test]
+fn a_stack_that_comes_up_during_a_look_is_counted_once_not_never() {
+    let (sandbox, world) = lab();
+    write_machine_config(&sandbox, r#""hostFloorMB": 2048, "stackRamMB": 1024"#);
+    // Room for one stack.
+    sandbox.mem_available_mb(3072);
+    let (first, second) = (Agent::start(), Agent::start());
+    let [a, b] = ["demo-a", "demo-b"].map(|name| world.worktree(name));
+    let ask = ["acquire", "--no-device", "--stack", "--wait", "0"];
+    let starts = hold(&sandbox, "supabase", "start", 1);
+    let starting = spawn(for_owner(&sandbox, &a, first.pid(), &ask));
+    assert!(poll_until(|| starts.began(1)), "no stack started");
+    assert!(poll_until(
+        || status(&sandbox)["lab"]["stacks_checking"] == false
+    ));
+
+    // The second request asks docker, and gets its answer once the first one's stack is up.
+    let looks = hold(&sandbox, "docker", "ps", 1);
+    let asking = spawn(for_owner(&sandbox, &b, second.pid(), &ask));
+    let looked = poll_until(|| looks.began(1));
+    sandbox.mem_available_mb(2048);
+    starts.open(1);
+    let up = finish(starting);
+    looks.open(1);
+    let refused = finish(asking);
+
+    assert!(looked, "docker was never asked");
+    assert_eq!(up.code, 0, "{up:?}");
+    assert_eq!(refused.code, 75, "{refused:?}");
+    assert!(
+        refused
+            .stderr
+            .contains("too little memory to start a stack"),
+        "{refused:?}"
     );
 }
 
