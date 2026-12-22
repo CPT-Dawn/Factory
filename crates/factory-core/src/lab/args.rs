@@ -38,6 +38,8 @@ pub struct Opts {
     pub mode: Mode,
     /// The real phone it names, with `--serial` or `--model`.
     pub phone: Option<PhonePick>,
+    /// The API level of the emulator it asks for, with `--api`.
+    pub api: Option<u32>,
     /// Start the slot's stack too.
     pub stack: bool,
     /// How long to queue; none takes the machine's default.
@@ -50,6 +52,7 @@ impl Default for Opts {
             want: 1,
             mode: Mode::Any,
             phone: None,
+            api: None,
             stack: false,
             wait_sec: None,
         }
@@ -100,6 +103,11 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
                     return Err("give one --serial or one --model".to_owned());
                 }
             }
+            "--api" => {
+                i += 1;
+                let level = args.get(i).and_then(|text| text.trim().parse().ok());
+                opts.api = Some(level.ok_or("--api takes an Android API level, such as 34")?);
+            }
             "--stack" => opts.stack = true,
             "--wait" => {
                 i += 1;
@@ -131,8 +139,19 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
     Ok((opts, args.get(i..).unwrap_or_default(), flags))
 }
 
-/// Refuses a named phone beside options that rule it out; one named alone asks for a phone.
+/// Refuses a named phone or an API level beside options that rule it out; one named alone asks for
+/// a phone, and a level alone for an emulator.
 fn check_picks(opts: &mut Opts) -> Result<(), String> {
+    if opts.api.is_some() {
+        if opts.mode == Mode::Phone || opts.phone.is_some() {
+            return Err("--api picks an emulator: leave out the phone options".to_owned());
+        }
+        if opts.want == 0 {
+            return Err("--api picks an emulator: leave out --no-device".to_owned());
+        }
+        opts.mode = Mode::Emulator;
+        return Ok(());
+    }
     let Some(pick) = &opts.phone else {
         return Ok(());
     };
@@ -271,6 +290,23 @@ mod tests {
             &["--serial", "R1", "--emulator"],
             &["--no-device", "--model", "x"],
             &["--serial", "R1", "--pair"],
+        ] {
+            assert!(opts(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_api_level_asks_for_an_emulator() {
+        for args in [&["--api", "34"][..], &["--emulator", "--api", "34"]] {
+            let (o, _, _) = opts(args).unwrap();
+            assert_eq!((o.mode, o.api), (Mode::Emulator, Some(34)), "{args:?}");
+        }
+        for bad in [
+            &["--api"][..],
+            &["--api", "android-34"],
+            &["--api", "34", "--phone"],
+            &["--api", "34", "--serial", "R1"],
+            &["--api", "34", "--no-device"],
         ] {
             assert!(opts(bad).is_err(), "{bad:?}");
         }

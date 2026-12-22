@@ -22,6 +22,56 @@ pub fn avd_name(idx: u32) -> String {
     format!("devlab-{idx}")
 }
 
+/// Emulator `idx`'s AVD for a request of API level `api`, where its own is of another level:
+/// `devlab-<idx>-api<level>`.
+pub fn level_avd_name(idx: u32, api: u32) -> String {
+    format!("{}-api{api}", avd_name(idx))
+}
+
+/// The API level an `android-<level>` folder name says, as system images and AVDs name theirs: 36
+/// for `android-36` and for its minor release `android-36.1`.
+pub fn api_level(name: &str) -> Option<u32> {
+    let level = name.strip_prefix("android-")?;
+    let end = level
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(level.len());
+    level.get(..end)?.parse().ok()
+}
+
+/// Which of the system images `installed` (`system-images;android-<level>;<tag>;x86_64`) a request
+/// for level `api` boots: one of the machine image's tag `tag` before a google_apis one before any
+/// other, and a whole release before a minor one. Else why there is none, and how to install one.
+pub fn image_of_level(installed: &[String], api: u32, tag: Option<&str>) -> Result<String, String> {
+    let part = |image: &str, n: usize| image.split(';').nth(n).unwrap_or_default().to_owned();
+    let level = |image: &String| api_level(&part(image, 1));
+    installed
+        .iter()
+        .filter(|image| level(image) == Some(api))
+        .min_by_key(|image| {
+            let of = part(image, 2);
+            (
+                Some(of.as_str()) != tag,
+                of != "google_apis",
+                part(image, 1) != format!("android-{api}"),
+                (*image).clone(),
+            )
+        })
+        .cloned()
+        .ok_or_else(|| {
+            let levels: std::collections::BTreeSet<u32> =
+                installed.iter().filter_map(level).collect();
+            let levels: Vec<String> = levels.iter().map(u32::to_string).collect();
+            let have = if levels.is_empty() {
+                "none is".to_owned()
+            } else {
+                format!("installed: {}", levels.join(", "))
+            };
+            format!(
+                "no x86_64 system image of API {api} is installed ({have}); install one with: sdkmanager \"system-images;android-{api};google_apis;x86_64\""
+            )
+        })
+}
+
 /// Emulator `idx`'s console port.
 pub fn port_of(idx: u32, base: u32) -> u32 {
     base + 2 * idx
@@ -132,14 +182,14 @@ pub fn pick_gpu(configured: Option<&str>, host_gpu_works: impl FnOnce() -> bool)
     }
 }
 
-/// The `-gpu` a unit's emulator runs with, read from its command line as
+/// What a unit's emulator was given for `flag` (`-gpu`, `-avd`), read from its command line as
 /// `systemctl show --property=ExecStart --value` shows it (`{ path=... ; argv[]=... ; ... }`);
 /// none when it names none.
-pub fn gpu_of_exec_start(shown: &str) -> Option<&str> {
+pub fn arg_of_exec_start<'a>(shown: &'a str, flag: &str) -> Option<&'a str> {
     let (_, argv) = shown.split_once("argv[]=")?;
     let argv = argv.split(" ; ").next()?;
     let mut args = argv.split_whitespace();
-    args.find(|a| *a == "-gpu")?;
+    args.find(|a| *a == flag)?;
     args.next()
 }
 
@@ -200,6 +250,34 @@ mod tests {
     }
 
     #[test]
+    fn a_level_takes_the_machine_images_tag_then_google_apis_then_any() {
+        let images: Vec<String> = [
+            "system-images;android-34;google_apis;x86_64",
+            "system-images;android-36.1;google_apis;x86_64",
+            "system-images;android-36;default;x86_64",
+            "system-images;android-36;google_apis_ps16k;x86_64",
+            "system-images;android-36;google_apis;x86_64",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let pick = |api, tag| image_of_level(&images, api, tag);
+        assert_eq!(pick(36, Some("google_apis_ps16k")).as_ref(), Ok(&images[3]));
+        assert_eq!(pick(36, None).as_ref(), Ok(&images[4]));
+        assert_eq!(pick(34, Some("google_apis_ps16k")).as_ref(), Ok(&images[0]));
+        assert_eq!(
+            pick(33, None).unwrap_err(),
+            "no x86_64 system image of API 33 is installed (installed: 34, 36); install one with: sdkmanager \"system-images;android-33;google_apis;x86_64\""
+        );
+        assert!(
+            image_of_level(&[], 34, None)
+                .unwrap_err()
+                .contains("(none is)")
+        );
+        assert_eq!(api_level("android-36.1"), Some(36));
+        assert_eq!(api_level("android-Baklava"), None);
+    }
+
+    #[test]
     fn a_boot_ends_ready_dead_or_late() {
         assert_eq!(
             boot_step(0, "emulator-5580", look(Some(true), true, true, 3)),
@@ -253,17 +331,18 @@ mod tests {
     }
 
     #[test]
-    fn a_units_gpu_is_read_from_the_command_line_systemd_shows() {
+    fn a_units_gpu_and_avd_are_read_from_the_command_line_systemd_shows() {
         let shown = "{ path=/sdk/emulator/emulator ; argv[]=/sdk/emulator/emulator -avd devlab-0 -port 5580 -no-window -gpu host ; ignore_errors=no ; start_time=[n/a] ; pid=4242 ; code=(null) ; status=0/0 }\n";
-        assert_eq!(gpu_of_exec_start(shown), Some("host"));
+        assert_eq!(arg_of_exec_start(shown, "-gpu"), Some("host"));
+        assert_eq!(arg_of_exec_start(shown, "-avd"), Some("devlab-0"));
         let none = "{ path=/sdk/emulator/emulator ; argv[]=/sdk/emulator/emulator -avd devlab-0 ; ignore_errors=no }";
-        assert_eq!(gpu_of_exec_start(none), None);
+        assert_eq!(arg_of_exec_start(none, "-gpu"), None);
         // A flag past argv[] is no flag of the emulator's.
         assert_eq!(
-            gpu_of_exec_start("{ argv[]=emulator -gpu ; path=-gpu host }"),
+            arg_of_exec_start("{ argv[]=emulator -gpu ; path=-gpu host }", "-gpu"),
             None
         );
-        assert_eq!(gpu_of_exec_start(""), None);
+        assert_eq!(arg_of_exec_start("", "-gpu"), None);
     }
 
     #[test]

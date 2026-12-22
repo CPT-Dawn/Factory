@@ -1,8 +1,9 @@
-//! A request that names a real phone, with `--serial` or `--model`: which phones fit, whether it can
-//! ever be served, and why it waits.
+//! A request that names its device: a real phone, with `--serial` or `--model`, or an emulator's API
+//! level, with `--api`. Which phones fit, whether it can ever be served, and why it waits.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use factory_adapters::emulator::avd_for;
 use factory_core::exit::Exit;
 use factory_core::lab::base_name;
 use factory_core::lab::devices::{
@@ -13,6 +14,7 @@ use rusqlite::Connection;
 
 use super::{Lease, Refused, Sight, activity, grant_readiness, state_of, store};
 use crate::lab::readiness::ReadyRow;
+use crate::lab::wire::{DeviceAsk, LeaseDevice};
 
 /// Each phone adb lists or a lease holds, by serial, with its model: an offline phone's line
 /// names none, so its lease or its last probe does.
@@ -62,13 +64,7 @@ pub(super) fn fitting(
             .map(|d| (l, d))
     });
     if let Some((lease, d)) = other {
-        return Ok(Err(Refused::Never(
-            Exit::Usage,
-            format!(
-                "lease {} of this worktree already holds {} {}, not the {pick}: run devlab release first",
-                lease.id, d.kind, d.serial
-            ),
-        )));
+        return Ok(Err(holds_another(lease, d, &format!("the {pick}"))));
     }
     let fit: BTreeSet<String> = all
         .iter()
@@ -86,6 +82,39 @@ pub(super) fn fitting(
         Exit::Usage,
         unknown_phone(pick, &there),
     )))
+}
+
+/// Why a request for an emulator of API level `api` is refused: its lease `lease` holds a device that
+/// is none, which its command would find first. None when it holds no such device.
+pub(super) fn other_level(
+    c: &Connection,
+    api: u32,
+    ask: &DeviceAsk,
+    lease: &Lease,
+    seen: &[Attached],
+) -> rusqlite::Result<Option<Refused>> {
+    let rows = store::emulators(c)?;
+    let of_level = |serial: &str| {
+        rows.iter()
+            .any(|e| e.serial == serial && e.avd == avd_for(e.idx, Some(api), &ask.image))
+    };
+    Ok(lease
+        .devices
+        .iter()
+        .filter(|d| state_of(seen, &d.serial) == Some("device"))
+        .find(|d| !of_level(&d.serial))
+        .map(|d| holds_another(lease, d, &format!("an API {api} emulator"))))
+}
+
+/// Refuses a request for `wanted` whose lease `lease` holds `d` instead.
+fn holds_another(lease: &Lease, d: &LeaseDevice, wanted: &str) -> Refused {
+    Refused::Never(
+        Exit::Usage,
+        format!(
+            "lease {} of this worktree already holds {} {}, not {wanted}: run devlab release first",
+            lease.id, d.kind, d.serial
+        ),
+    )
 }
 
 /// Why a request that names the phones `named` waits; those in `promised` go to earlier requests.

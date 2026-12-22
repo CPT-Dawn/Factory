@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use crate::adb::{AdbCli, android_home, tool};
 use crate::process;
-use factory_core::lab::emulator::gpu_of_exec_start;
+use factory_core::lab::emulator::{
+    api_level, arg_of_exec_start, avd_name, image_of_level, level_avd_name,
+};
 
 /// How long `systemctl` and `systemd-run` may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -26,8 +28,10 @@ const DISCARD_PENDING: &str = "devlab-discard-pending";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EmulatorSpec {
     pub idx: u32,
-    /// `devlab-<idx>`.
+    /// `devlab-<idx>`, or [`avd_for`]'s for an API level.
     pub avd: String,
+    /// The API level asked for; none takes the machine's image.
+    pub api: Option<u32>,
     /// `devlab-emu-<idx>`.
     pub unit: String,
     pub port: u32,
@@ -60,15 +64,19 @@ fn systemctl_exit(args: &[&str], timeout: Duration) -> Option<i32> {
     process::run(cmd, timeout).ok()?.status.code()
 }
 
-/// The `-gpu` the emulator of active unit `unit` runs with; none when systemd shows none.
-fn running_gpu(unit: &str) -> Option<String> {
+/// Whether the emulator of active unit `unit` runs `avd` with `-gpu` `gpu`; not when systemd doesn't
+/// show it.
+fn runs_as(unit: &str, avd: &str, gpu: &str) -> bool {
     let mut cmd = Command::new("systemctl");
     cmd.args(["--user", "show", "--property=ExecStart", "--value", unit])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    let out = process::run(cmd, TIMEOUT).ok()?;
-    gpu_of_exec_start(&String::from_utf8_lossy(&out.stdout)).map(str::to_owned)
+    let Ok(out) = process::run(cmd, TIMEOUT) else {
+        return false;
+    };
+    let shown = String::from_utf8_lossy(&out.stdout);
+    arg_of_exec_start(&shown, "-gpu") == Some(gpu) && arg_of_exec_start(&shown, "-avd") == Some(avd)
 }
 
 /// What `systemctl is-active`'s exit says of a unit: 0 that it runs, 3 (systemd's "program is
@@ -114,6 +122,74 @@ fn avd_ini(name: &str) -> Option<PathBuf> {
         .find(|f| f.is_file())
 }
 
+/// The x86_64 system images in the folders `apis` of `root`, as sdkmanager names them.
+fn images_in(root: &Path, apis: fs::ReadDir) -> Vec<String> {
+    let mut found = Vec::new();
+    for api in apis.flatten() {
+        let api = api.file_name().to_string_lossy().into_owned();
+        let Ok(tags) = fs::read_dir(root.join(&api)) else {
+            continue;
+        };
+        for tag in tags.flatten() {
+            let tag = tag.file_name().to_string_lossy().into_owned();
+            if root.join(&api).join(&tag).join("x86_64").exists() {
+                found.push(format!("system-images;{api};{tag};x86_64"));
+            }
+        }
+    }
+    found
+}
+
+/// The machine's image: the config's `configured`, else the newest installed.
+fn machine_image(configured: &str) -> Result<String, String> {
+    if configured.is_empty() {
+        auto_image()
+    } else {
+        Ok(configured.to_owned())
+    }
+}
+
+/// The installed system image an emulator of API level `api` boots, of the machine image's tag
+/// where there is one; `configured`: the config's image. Else why none, with the levels installed.
+pub fn level_image(api: u32, configured: &str) -> Result<String, String> {
+    let root = android_home().join("system-images");
+    let installed = fs::read_dir(&root).map_or_else(|_| Vec::new(), |apis| images_in(&root, apis));
+    let machine = machine_image(configured).unwrap_or_default();
+    image_of_level(&installed, api, machine.split(';').nth(2))
+}
+
+/// The AVD emulator `idx` boots for a request of API level `api` (none: any): its own,
+/// `devlab-<idx>`, when that is of the level, or would be once made from the config's image
+/// `configured`; else one kept for the level beside it.
+pub fn avd_for(idx: u32, api: Option<u32>, configured: &str) -> String {
+    let own = avd_name(idx);
+    let Some(api) = api else {
+        return own;
+    };
+    let level = match avd_ini(&own) {
+        Some(ini) => avd_level(&ini),
+        None => machine_image(configured)
+            .ok()
+            .and_then(|image| api_level(image.split(';').nth(1)?)),
+    };
+    if level == Some(api) {
+        own
+    } else {
+        level_avd_name(idx, api)
+    }
+}
+
+/// The API level of the AVD whose config.ini is `ini`: that of its system image,
+/// `image.sysdir.1=system-images/android-35/google_apis/x86_64/`.
+fn avd_level(ini: &Path) -> Option<u32> {
+    let text = fs::read_to_string(ini).ok()?;
+    let image = text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "image.sysdir.1").then(|| value.trim().to_owned())
+    })?;
+    image.split('/').find_map(api_level)
+}
+
 /// The newest x86_64 system image installed, google_apis first.
 fn auto_image() -> Result<String, String> {
     let root = android_home().join("system-images");
@@ -123,20 +199,14 @@ fn auto_image() -> Result<String, String> {
             root.display()
         ));
     };
-    let mut found: Vec<(u32, String)> = Vec::new();
-    for api in apis.flatten() {
-        let api = api.file_name().to_string_lossy().into_owned();
-        let n = api.trim_start_matches("android-").parse().unwrap_or(0);
-        let Ok(tags) = fs::read_dir(root.join(&api)) else {
-            continue;
-        };
-        for tag in tags.flatten() {
-            let tag = tag.file_name().to_string_lossy().into_owned();
-            if root.join(&api).join(&tag).join("x86_64").exists() {
-                found.push((n, format!("system-images;{api};{tag};x86_64")));
-            }
-        }
-    }
+    let mut found: Vec<(u32, String)> = images_in(&root, apis)
+        .into_iter()
+        .map(|image| {
+            let api = image.split(';').nth(1).unwrap_or_default();
+            let n = api.trim_start_matches("android-").parse().unwrap_or(0);
+            (n, image)
+        })
+        .collect();
     found.sort_by(|a, b| {
         b.0.cmp(&a.0).then_with(|| {
             b.1.contains("google_apis;")
@@ -179,10 +249,9 @@ impl SystemdEmulators {
         if avd_ini(&spec.avd).is_some() {
             return Ok(());
         }
-        let image = if spec.image.is_empty() {
-            auto_image()?
-        } else {
-            spec.image.clone()
+        let image = match spec.api {
+            Some(api) if spec.avd != avd_name(spec.idx) => level_image(api, &spec.image)?,
+            _ => machine_image(&spec.image)?,
         };
         let mut cmd = Command::new(tool("avdmanager"));
         cmd.args(["create", "avd", "-n", &spec.avd, "-k", &image, "-d"])
@@ -236,8 +305,8 @@ impl SystemdEmulators {
             })?;
         }
         if self.unit_active(&spec.unit) == Some(true) {
-            // One that runs on another GPU, or on one systemd doesn't show, boots again.
-            if running_gpu(&spec.unit).as_deref() == Some(spec.gpu.as_str()) {
+            // One that runs another AVD or GPU, or one systemd doesn't show, boots again.
+            if runs_as(&spec.unit, &spec.avd, &spec.gpu) {
                 return Ok(());
             }
             self.stop(&spec.unit, &spec.serial, &AdbCli);

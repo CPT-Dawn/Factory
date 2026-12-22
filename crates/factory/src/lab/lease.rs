@@ -183,6 +183,7 @@ fn device_ask(cfg: &MachineConfig, project: Option<&ProjectConfig>, opts: &Opts)
         animations_off: cfg.prep_animations_off,
         max_per_owner: devices_per_owner(cfg, project),
         phone: opts.phone.clone(),
+        api: opts.api,
     }
 }
 

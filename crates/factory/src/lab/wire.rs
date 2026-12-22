@@ -255,6 +255,9 @@ pub struct DeviceAsk {
     /// The real phone it names, with `--serial` or `--model`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub phone: Option<PhonePick>,
+    /// The API level of the emulator it asks for, with `--api`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<u32>,
 }
 
 /// A device a lease holds.

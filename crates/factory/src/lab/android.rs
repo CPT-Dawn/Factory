@@ -6,11 +6,11 @@ use std::io::Read;
 use std::time::{Duration, Instant};
 
 use factory_adapters::adb::{AdbCli, AdbTrack, Pace};
-use factory_adapters::emulator::{EmulatorSpec, SystemdEmulators};
+use factory_adapters::emulator::{EmulatorSpec, SystemdEmulators, avd_for};
 use factory_core::lab::devices::{
     Attached, LOCK_PROBE, parse_track, prep_command, prep_warning, restart_delay,
 };
-use factory_core::lab::emulator::{Look, avd_name, port_of, serial_of, unit_name};
+use factory_core::lab::emulator::{Look, port_of, serial_of, unit_name};
 
 use super::wire::DeviceAsk;
 use crate::paths::unit_look_every;
@@ -112,7 +112,8 @@ pub fn abi(adb: &AdbCli, serial: &str) -> Option<String> {
 pub fn spec(idx: u32, ask: &DeviceAsk) -> EmulatorSpec {
     EmulatorSpec {
         idx,
-        avd: avd_name(idx),
+        avd: avd_for(idx, ask.api, &ask.image),
+        api: ask.api,
         unit: unit_name(idx),
         port: port_of(idx, ask.port_base),
         serial: serial_of(idx, ask.port_base),

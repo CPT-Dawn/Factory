@@ -309,10 +309,12 @@ pub struct PlanInput {
     pub free_phones: Vec<String>,
     /// Phones the request's owner may still take under its cap (`maxDevicesPerOwner`).
     pub phone_room: u32,
-    /// Emulators devlab booted, attached and held by nobody, on the GPU the request asks for.
+    /// Emulators devlab booted, attached and held by nobody, on the GPU and of the API level the
+    /// request asks for.
     pub idle_emulators: Vec<String>,
-    /// Such emulators on another GPU: one is booted again, on the asked GPU, before a new one.
-    pub other_gpu_emulators: Vec<String>,
+    /// Such emulators on another GPU or of another level: one is booted again, as asked, before a
+    /// new one.
+    pub other_emulators: Vec<String>,
     /// Every devlab emulator: booting, idle or held.
     pub emulators_running: u32,
     pub max_emulators: u32,
@@ -364,7 +366,7 @@ impl Unready {
 pub struct Plan {
     pub phones: Vec<String>,
     pub reuse: Vec<String>,
-    /// Idle emulators to stop and boot again on the asked GPU.
+    /// Idle emulators to stop and boot again as asked.
     pub reboot: Vec<String>,
     /// New emulators to boot.
     pub boot: u32,
@@ -383,7 +385,7 @@ pub fn rotate_phones(phones: &mut [String], last_granted: &BTreeMap<String, i64>
 }
 
 /// All or nothing: free ready phones first, as many as the owner's phone cap leaves it, then
-/// idle emulators, then idle emulators on another GPU booted again, then new emulators while the
+/// idle emulators, then idle ones of another GPU or level booted again, then new ones while the
 /// emulator cap and the memory floor allow; else why the request waits.
 pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
     let take = |from: &[String], n: u32| -> Vec<String> {
@@ -423,7 +425,7 @@ pub fn plan_devices(p: &PlanInput) -> Result<Plan, String> {
     }
     let reuse = take(&p.idle_emulators, need);
     need -= u32::try_from(reuse.len()).unwrap_or(need);
-    let reboot = take(&p.other_gpu_emulators, need);
+    let reboot = take(&p.other_emulators, need);
     need -= u32::try_from(reboot.len()).unwrap_or(need);
     if need > 0 {
         if p.emulators_running + need > p.max_emulators {
@@ -843,7 +845,7 @@ mod tests {
             plan(PlanInput {
                 want: 2,
                 idle_emulators: s(&["emulator-5580"]),
-                other_gpu_emulators: s(&["emulator-5582"]),
+                other_emulators: s(&["emulator-5582"]),
                 emulators_running: 2,
                 ..base()
             }),
@@ -856,7 +858,7 @@ mod tests {
         assert_eq!(
             plan(PlanInput {
                 want: 2,
-                other_gpu_emulators: s(&["emulator-5580"]),
+                other_emulators: s(&["emulator-5580"]),
                 emulators_running: 1,
                 ..base()
             }),

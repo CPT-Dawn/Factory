@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use factory_adapters::adb::{AdbCli, AdbTrack};
 use factory_adapters::docker::Docker;
-use factory_adapters::emulator::EmulatorSpec;
+use factory_adapters::emulator::{EmulatorSpec, avd_for, level_image};
 use factory_core::admission::Peaks;
 use factory_core::admission::admits;
 use factory_core::event::Fields;
@@ -31,8 +31,8 @@ use factory_core::lab::devices::{
     rotate_phones, shown_since,
 };
 use factory_core::lab::emulator::{
-    Boot, Settle, State, after_restart, avd_name, boot_step, booting_note, free_indexes, index_of,
-    serial_of, unit_name,
+    Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
+    unit_name,
 };
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
@@ -366,7 +366,7 @@ impl Lab {
             .name("lab-recover".to_owned())
             .spawn(move || {
                 for row in orphans {
-                    lab.discard(row.idx);
+                    lab.discard(row.idx, row.avd);
                 }
             });
     }
@@ -1395,16 +1395,19 @@ fn plan(
             None | Some(Readiness::Offline | Readiness::UsbDebuggingOff) => unready.offline += 1,
         }
     }
-    // An idle emulator whose row names another GPU than the ask's, or none, is booted again on
-    // the ask's rather than handed over as it runs.
-    let idle = |on_asked_gpu: bool| -> Vec<String> {
+    // An idle emulator that runs another AVD than the ask's level needs, or whose row names another
+    // GPU than the ask's, or none, is booted again as the ask wants rather than handed over as it
+    // runs.
+    let idle = |as_asked: bool| -> Vec<String> {
         emus.iter()
             .filter(|e| {
                 State::from_word(&e.state) == State::Ready
                     && !is_taken(&e.serial)
                     && !stopping.emulators.contains(&e.idx)
                     && state_of(seen, &e.serial) == Some("device")
-                    && (e.gpu.as_deref() == Some(ask.gpu.as_str())) == on_asked_gpu
+                    && (e.gpu.as_deref() == Some(ask.gpu.as_str())
+                        && e.avd == avd_for(e.idx, ask.api, &ask.image))
+                        == as_asked
             })
             .map(|e| e.serial.clone())
             .collect()
@@ -1415,7 +1418,7 @@ fn plan(
         free_phones,
         phone_room,
         idle_emulators: idle(true),
-        other_gpu_emulators: idle(false),
+        other_emulators: idle(false),
         emulators_running: count(emus.len()),
         max_emulators: ask.max_emulators,
         mem_available_mb: free.room_mb,
@@ -1812,6 +1815,15 @@ fn try_grant(
     reprobe: bool,
     by: Option<std::time::Instant>,
 ) -> Answer<Result<Taken, Refused>> {
+    if let Some(ask) = &p.devices
+        && let Some(api) = ask.api
+        && let Err(why) = level_image(api, &ask.image)
+    {
+        return Err(ErrorBody {
+            code: Exit::Precondition.code(),
+            message: why,
+        });
+    }
     // Held from a device grant's last check until its transaction has committed: a stream that
     // ends meanwhile waits for the commit to mark its list stale.
     let mut gate = None;
@@ -1846,6 +1858,13 @@ fn try_grant(
             }
             None => None,
         };
+        if let Some(ask) = &p.devices
+            && let (Some(api), Some(seen)) = (ask.api, &attached)
+            && let Some(lease) = store::find_lease(c, &p.worktree, &p.owner, p.lease)?
+            && let Some(refused) = named::other_level(c, api, ask, &lease, seen)?
+        {
+            return Ok(Err(refused));
+        }
         let renamed = match &named {
             Some(named) => activity::set_named(c, waiter, named)?,
             None => false,
@@ -2141,7 +2160,8 @@ fn try_grant(
                 .filter_map(|serial| index_of(serial, ask.port_base));
             for idx in rebooted.chain(free_indexes(&skipped, plan.boot)) {
                 let serial = serial_of(idx, ask.port_base);
-                store::insert_emulator(c, idx, &serial, &ask.gpu, lease.id)?;
+                let avd = avd_for(idx, ask.api, &ask.image);
+                store::insert_emulator(c, idx, &serial, &ask.gpu, &avd, lease.id)?;
                 boots.push(idx);
             }
         }
@@ -2503,7 +2523,7 @@ impl Lab {
         let lab = Arc::clone(self);
         let _ = blocking(move || {
             for spec in &booting {
-                lab.discard(spec.idx);
+                lab.discard(spec.idx, spec.avd.clone());
             }
             for spec in &unstarted {
                 lab.write(|c, _| store::delete_emulator(c, spec.idx, "booting"))?;
@@ -2514,12 +2534,12 @@ impl Lab {
         .await;
     }
 
-    /// Stops the emulator at `idx`, whose boot began and won't finish, without saving a snapshot,
+    /// Stops the emulator at `idx`, which runs AVD `avd` and whose boot began and won't finish, without saving a snapshot,
     /// then forgets it ([`SystemdEmulators::discard`]). While its unit runs on after a discard that
     /// failed, its row stays booting, so no grant starts that unit again, and a thread tries the
     /// discard again every [`DISCARD_RETRY`] until the unit has ended (#309). Blocks.
-    fn discard(self: &Arc<Self>, idx: u32) {
-        let (unit, avd) = (unit_name(idx), avd_name(idx));
+    fn discard(self: &Arc<Self>, idx: u32, avd: String) {
+        let unit = unit_name(idx);
         // Done with the unit: the discard finished, or the unit ended though the snapshot stays,
         // which the AVD's mark keeps its next start from loading.
         let ended = |unit: &str, avd: &str| match android::emulators().discard(unit, avd) {

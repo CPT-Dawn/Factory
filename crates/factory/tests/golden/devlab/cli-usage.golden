@@ -30,6 +30,9 @@ $ a@plain-a devlab
 1>   --serial S     that phone and no other, by its serial; --model TEXT a phone whose model contains
 1>                  TEXT, whatever its case. An unknown one fails at once and lists the phones there
 1>                  are; one that is held or not ready is waited for, saying why
+1>   --api LEVEL    an emulator of that Android API level, such as 34, from an installed system image.
+1>                  Its first boot makes an AVD of several GB, kept for the next. A level with no image
+1>                  fails at once (exit 3), listing the installed levels and the sdkmanager command
 1>   --stack        start the slot's local stack too (quiet; log path on failure)
 1>   --wait SEC     how long to queue for a free device or slot (default 480); 0 = do not wait;
 1>                  seconds, or 90s, 9m or 1h
@@ -86,6 +89,9 @@ $ a@plain-a devlab help
 1>   --serial S     that phone and no other, by its serial; --model TEXT a phone whose model contains
 1>                  TEXT, whatever its case. An unknown one fails at once and lists the phones there
 1>                  are; one that is held or not ready is waited for, saying why
+1>   --api LEVEL    an emulator of that Android API level, such as 34, from an installed system image.
+1>                  Its first boot makes an AVD of several GB, kept for the next. A level with no image
+1>                  fails at once (exit 3), listing the installed levels and the sdkmanager command
 1>   --stack        start the slot's local stack too (quiet; log path on failure)
 1>   --wait SEC     how long to queue for a free device or slot (default 480); 0 = do not wait;
 1>                  seconds, or 90s, 9m or 1h
