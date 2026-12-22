@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-22: lab::sigterm_while_the_command_runs_reaches_the_command_and_the_ledger
+
+- **Symptom**: the push run of #341 (539639f, run 50943739408) failed at `support/mod.rs:434`: `process 170024 outlived 30s`. The pull_request run of the same commit passed.
+- **Cause**: the test's script. It ran `sleep 30 &` and its trap did `kill $!`. In dash, the `sh` of GitHub's runners, a TERM that reaches a child before the child has reset its signal handlers is lost: 85% of 12,000 such kills sent right after the fork, in a container on one CPU, and none of 13,500 in bash, the `sh` of the PC. The sleep then holds the run's output open for its 30 seconds, the test's deadline. The signal itself had reached the command.
+- **Fix**: this script and the one of `a_stopped_run_keeps_its_lease_until_its_command_is_gone_then_gives_it_back` start no background child. They loop over `sleep 0.05`, so their trap runs within 50 ms in any shell.
+
 ## 2026-12-22: claude::a_version_5_store_migrates_in_place_keeping_its_reading
 
 - **Symptom**: the pull_request run of #338 (b34d0e2, run 50937717278) failed at `claude.rs:535`: after `kill_daemon`, `factory quota claude` exited 3 with `lost the daemon … Broken pipe`, not 75. The push run of the same commit passed.
