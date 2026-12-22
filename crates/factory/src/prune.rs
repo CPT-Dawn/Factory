@@ -328,9 +328,12 @@ impl Pass {
         for (dir, fetch, finished) in fetched {
             let repo = doctor::file_name(&dir);
             if let Err(e) = fetch {
-                self.unfetched.push(format!("{repo}: {e}"));
+                self.unfetched
+                    .push(format!("{repo}: {e}; run `git fetch` in it to see why"));
             }
-            let taken = finished.and_then(|finished| self.branches_of(paths, &dir, &finished, now));
+            let taken = finished
+                .map_err(|e| format!("{e}; run `git branch -vv` in it to see why"))
+                .and_then(|finished| self.branches_of(paths, &dir, &finished, now));
             if let Err(e) = taken {
                 self.failed.push(format!("{repo}'s branches: {e}"));
             }
@@ -352,7 +355,12 @@ impl Pass {
         let metrics = Metrics::read_only(&paths.metrics());
         let pulls = metrics.and_then(|m| Ok((m.pulls_read(dir)?, m.branch_pulls()?)));
         let (read, pulls) =
-            pulls.map_err(|e| format!("the metrics store {}: {e}", paths.metrics().display()))?;
+            pulls.map_err(|e| {
+                format!(
+                    "the metrics store {}: {e}; run `factory stats collect`, and if that fails, check FACTORY_STATE and XDG_STATE_HOME",
+                    paths.metrics().display()
+                )
+            })?;
         if read.is_none() {
             return Err(
                 "which have an open pull request was never read; run `factory stats collect`"
@@ -379,7 +387,9 @@ impl Pass {
                     commit: branch.head.clone(),
                 }),
                 Ok(false) => {}
-                Err(e) => self.failed.push(format!("{repo}'s branch {name}: {e}")),
+                Err(e) => self.failed.push(format!(
+                    "{repo}'s branch {name}: {e}; run `git branch -vv` in it to see why"
+                )),
             }
         }
         Ok(())

@@ -652,7 +652,9 @@ fn a_prune_that_cannot_fetch_works_from_the_main_it_has_and_says_so() {
     let event = &prunes(&sandbox, 1)[0];
     let why = event["unfetched"][0].as_str().unwrap();
     assert!(
-        why.starts_with("App: ") && why.contains("no route to host"),
+        why.starts_with("App: ")
+            && why.contains("no route to host")
+            && why.ends_with("run `git fetch` in it to see why"),
         "{why}"
     );
 }
@@ -724,6 +726,9 @@ fn a_metrics_store_that_cannot_be_read_is_named_and_the_branches_stay() {
 
     let why = failed(&sandbox);
 
-    assert!(why.contains(store.to_str().unwrap()), "{why}");
+    assert!(
+        why.contains(store.to_str().unwrap()) && why.contains("run `factory stats collect`"),
+        "{why}"
+    );
     assert_eq!(branches(&sandbox, &app), ["done", "main"]);
 }
