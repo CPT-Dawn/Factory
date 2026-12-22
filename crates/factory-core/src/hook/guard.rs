@@ -53,8 +53,8 @@ fn command_trap(line: &Line, at: usize, words: &[String], values: &Values) -> Op
     let call = shell::invocation(words)?;
     let first = words.len() - call.args.len();
     // What this shell expands in the script has this shell's values; the rest, the child's.
-    if let Some(script) = line.child_script(at, words, |name| values.has(name)) {
-        return trap_in(&shell::line(&script), values.seen_by(&call));
+    if let Some(script) = line.child_script(at, |name| values.has(name)) {
+        return trap_in(&script, values.seen_by(&call));
     }
     if let Some(what) = burner(&call, backgrounded(&line.parts, at)) {
         return Some(burns(what));
@@ -190,7 +190,7 @@ fn repl_waits(calls: &[js::ShellCall]) -> Option<String> {
 
 /// How many `factory wait` commands a command line runs.
 fn waits_in(command: &str) -> usize {
-    super::commands(command, &["factory"])
+    super::commands(command)
         .iter()
         .filter(|words| {
             shell::invocation(words).is_some_and(|call| {

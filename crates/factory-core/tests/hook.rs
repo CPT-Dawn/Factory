@@ -1079,6 +1079,10 @@ fn a_heredoc_body_is_text_not_commands() {
     assert!(blocked(&bash("cat <<'EOF'\nnpm i\nEOF\nnpm i"), false).is_some());
     // Unless the command it feeds is a shell, which runs it.
     assert!(blocked(&bash("bash <<'EOF'\nnpm i\nEOF"), false).is_some());
+    // The line that ends it is no command of its script.
+    for command in ["bash <<npm\nls\nnpm", "bash <<-'npm'\n\tls\n\tnpm\nls"] {
+        assert_eq!(blocked(&bash(command), false), None, "{command:?}");
+    }
     assert!(git("cat <<EOF\ngit push\nEOF").is_empty());
 }
 

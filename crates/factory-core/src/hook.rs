@@ -14,12 +14,14 @@ pub(crate) mod shell;
 pub use harness::{Places, harness_write, unattended_op, worktree_ssh};
 pub use kill::{Process, Processes, SUB_UID_FLOOR, guarded_kill};
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 
 use serde_json::Value;
 
-use shell::{Line, Part};
+use shell::Part;
 
 /// The variable that lets one call use a JavaScript package manager: set in the environment the
 /// hook runs in, or in front of the command itself.
@@ -865,7 +867,7 @@ pub fn package_manager(command: &str, escape: bool) -> Option<String> {
     if escape {
         return None;
     }
-    let found = commands(command, PACKAGE_MANAGERS)
+    let found = commands(command)
         .iter()
         .find_map(|words| manager_in(words))?;
     let fix = if found == "npx" {
@@ -882,7 +884,7 @@ pub fn package_manager(command: &str, escape: bool) -> Option<String> {
 /// every agent's processes on the machine, and the pattern can match the caller's own shell. No
 /// escape: the damage lands on other agents, not on the one that asks.
 pub fn machine_wide_kill(command: &str) -> Option<String> {
-    commands(command, &["killall", "pkill"])
+    commands(command)
         .iter()
         .any(|words| {
             shell::invocation(words).is_some_and(|call| match call.program {
@@ -960,30 +962,24 @@ fn matches_full_command_line(args: &[String]) -> bool {
     false
 }
 
-/// The words of every simple command a command line runs, those inside `bash -c '…'`, a quoted
-/// `"$(…)"` and a here-document a shell runs included. None for a line that nowhere names one of
-/// `programs`, the only ones the caller looks for: most lines are not worth the reading.
-fn commands(command: &str, programs: &[&str]) -> Vec<shell::Words> {
-    let mut all = Vec::new();
-    let unquoted = command.replace(['"', '\'', '\\', '\n'], "");
-    if programs.iter().any(|program| unquoted.contains(program)) {
-        commands_in(&shell::line(command), &mut all);
-    }
-    all
+thread_local! {
+    /// The last line [`commands`] read, with its commands: the rules one hook call asks each read
+    /// the same line.
+    static LAST_READ: RefCell<(String, Rc<[shell::Words]>)> =
+        RefCell::new((String::new(), Rc::new([])));
 }
 
-fn commands_in(line: &Line, all: &mut Vec<shell::Words>) {
-    for (at, part) in line.parts.iter().enumerate() {
-        for script in line.scripts(at) {
-            commands_in(script, all);
+/// The words of every simple command a command line runs, those inside `bash -c '…'`, a quoted
+/// `"$(…)"` and a here-document a shell runs included.
+fn commands(command: &str) -> Rc<[shell::Words]> {
+    LAST_READ.with_borrow_mut(|(line, read)| {
+        if line != command {
+            let mut all = Vec::new();
+            shell::line(command).commands(&mut all);
+            (*line, *read) = (command.to_owned(), all.into());
         }
-        if let Part::Command(words) = part {
-            match line.child_script(at, words, |_| true) {
-                Some(script) => commands_in(&shell::line(&script), all),
-                None => all.push(words.clone()),
-            }
-        }
-    }
+        Rc::clone(read)
+    })
 }
 
 fn manager_in(words: &[String]) -> Option<&'static str> {

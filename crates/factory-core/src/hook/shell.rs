@@ -46,6 +46,8 @@ pub struct Line {
     scripts: BTreeMap<usize, Vec<Line>>,
     /// The here-document each shell reads its script from, by the part that starts the shell.
     bodies: BTreeMap<usize, Body>,
+    /// How many child shells deep it runs.
+    children: usize,
 }
 
 /// A here-document's body, with what the shell expands in it before it feeds a command.
@@ -97,22 +99,40 @@ impl Line {
         self.scripts.get(&part).into_iter().flatten()
     }
 
-    /// The script of the shell `words`, the command at `part`, starts, as that shell gets it: its
-    /// `-c` argument, or the here-document it reads its script from, once this shell expanded it.
+    /// The script of the shell the command at `part` starts, as that shell gets it: its `-c`
+    /// argument, or the here-document it reads its script from, once this shell expanded it.
     /// `has` says which variables have a value here.
-    pub fn child_script(
-        &self,
-        part: usize,
-        words: &[String],
-        has: impl Fn(&str) -> bool,
-    ) -> Option<String> {
-        if let Some(body) = self.bodies.get(&part) {
-            return Some(expand(&body.text, &body.expanded, has));
+    pub fn child_script(&self, part: usize, has: impl Fn(&str) -> bool) -> Option<Line> {
+        let Part::Command(words) = &self.parts[part] else {
+            return None;
+        };
+        if self.children == DEEPEST {
+            return None;
         }
-        let call = invocation(words)?;
-        let word = words.len() - call.args.len() + script_arg(&call)?;
-        let expansions = self.marks.get(&(part, word)).map(|m| &m.expanded[..]);
-        Some(expand(&words[word], expansions.unwrap_or_default(), has))
+        let script = if let Some(body) = self.bodies.get(&part) {
+            expand(&body.text, &body.expanded, has)
+        } else {
+            let call = invocation(words)?;
+            let word = words.len() - call.args.len() + script_arg(&call)?;
+            let expansions = self.marks.get(&(part, word)).map(|m| &m.expanded[..]);
+            expand(&words[word], expansions.unwrap_or_default(), has)
+        };
+        Some(read(&script, self.children + 1))
+    }
+
+    /// Adds the words of every simple command the line runs to `all`, those of its quoted command
+    /// substitutions and child shells included.
+    pub fn commands(mut self, all: &mut Vec<Words>) {
+        for part in 0..self.parts.len() {
+            for script in self.scripts.remove(&part).into_iter().flatten() {
+                script.commands(all);
+            }
+            if let Some(script) = self.child_script(part, |_| true) {
+                script.commands(all);
+            } else if let Part::Command(words) = &mut self.parts[part] {
+                all.push(std::mem::take(words));
+            }
+        }
     }
 }
 
@@ -165,19 +185,29 @@ pub fn parts(text: &str) -> Vec<Part> {
 
 /// [`parts`], with what the quoting said.
 pub fn line(text: &str) -> Line {
-    let chars: Vec<char> = text.chars().collect();
-    lex(&chars, 0, &mut Nesting::default()).0
+    read(text, 0)
 }
 
-/// How deep in quoted command substitutions the reader is.
+fn read(text: &str, children: usize) -> Line {
+    let chars: Vec<char> = text.chars().collect();
+    let mut nesting = Nesting {
+        children,
+        ..Nesting::default()
+    };
+    lex(&chars, 0, &mut nesting).0
+}
+
+/// How deep in child shells, and in this one's quoted command substitutions, the reader is.
 #[derive(Default)]
 struct Nesting {
+    children: usize,
     depth: usize,
     /// One had no end, so none that opens after it has one either.
     unclosed: bool,
 }
 
-/// The deepest quoted command substitution read; one inside it stays text.
+/// The deepest quoted command substitution read, and the deepest child shell; one inside it stays
+/// text.
 const DEEPEST: usize = 16;
 
 /// Reads the script of the command substitution whose `$` or opening backquote, in text the shell
@@ -327,13 +357,13 @@ fn lex(chars: &[char], from: usize, nesting: &mut Nesting) -> (Line, Option<usiz
                     out.mark(Part::Sequence);
                 }
                 for heredoc in pending.drain(..) {
-                    let start = at;
-                    at = skip_heredoc(chars, at, &heredoc.delimiter, heredoc.strip_tabs);
+                    let text;
+                    (text, at) = heredoc.body(chars, at);
                     let mut body = Lexer::default();
                     if heredoc.quoted {
-                        body.word.extend(&chars[start..at]);
+                        body.word.extend(text);
                     } else {
-                        body.expanded_text(&chars[start..at], 0, false, nesting);
+                        body.expanded_text(&text, 0, false, nesting);
                         let part = out.parts.len().saturating_sub(1);
                         out.line_scripts
                             .entry(part)
@@ -406,6 +436,7 @@ fn lex(chars: &[char], from: usize, nesting: &mut Nesting) -> (Line, Option<usiz
         marks: out.marks,
         scripts: out.line_scripts,
         bodies: out.bodies,
+        children: nesting.children,
     };
     (line, end)
 }
@@ -479,28 +510,6 @@ fn variable(chars: &[char], at: usize) -> Option<Variable> {
     })
 }
 
-/// Where a here-document's body that starts at `from` ends: after its delimiter line.
-fn skip_heredoc(chars: &[char], from: usize, delimiter: &str, strip_tabs: bool) -> usize {
-    let mut at = from;
-    while at < chars.len() {
-        let line_end = chars[at..]
-            .iter()
-            .position(|c| *c == '\n')
-            .map_or(chars.len(), |n| at + n);
-        let line: String = chars[at..line_end].iter().collect();
-        let line = if strip_tabs {
-            line.trim_start_matches('\t')
-        } else {
-            &line
-        };
-        at = (line_end + 1).min(chars.len());
-        if line == delimiter {
-            break;
-        }
-    }
-    at
-}
-
 /// A `<<WORD` whose body is still to come.
 struct Heredoc {
     delimiter: String,
@@ -510,6 +519,31 @@ struct Heredoc {
     quoted: bool,
     /// Its place in [`Lexer::fed`].
     id: usize,
+}
+
+impl Heredoc {
+    /// The body that starts at `from`, as the command it feeds gets it before any expansion, and
+    /// where what follows its delimiter line starts.
+    fn body(&self, chars: &[char], from: usize) -> (Vec<char>, usize) {
+        let delimiter: Vec<char> = self.delimiter.chars().collect();
+        let mut body = Vec::new();
+        let mut at = from;
+        while at < chars.len() {
+            let mut line = chars[at..]
+                .split_inclusive(|c| *c == '\n')
+                .next()
+                .unwrap_or_default();
+            at += line.len();
+            while let (true, ['\t', rest @ ..]) = (self.strip_tabs, line) {
+                line = rest;
+            }
+            if line.strip_suffix(&['\n']).unwrap_or(line) == delimiter {
+                break;
+            }
+            body.extend_from_slice(line);
+        }
+        (body, at)
+    }
 }
 
 #[derive(Default)]

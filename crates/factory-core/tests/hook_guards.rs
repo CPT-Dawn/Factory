@@ -204,6 +204,9 @@ fn an_rm_in_a_here_document_fed_to_a_shell_is_read_as_its_script() {
         "OUT=$(bash <<'EOF'\nrm -rf $D/x\nEOF\n)",
         "OUT=\"$(bash <<'EOF'\nrm -rf $D/x\nEOF\n)\"",
         "bash -c \"bash <<'EOF'\nrm -rf $D/x\nEOF\n\"",
+        // `<<-` strips the tabs before bash reads the script, so the inner document ends.
+        "bash <<-'EOF'\n\tcat <<'TEXT'\n\thello\n\tTEXT\n\trm -rf $D/x\n\tEOF",
+        "bash <<-EOF\n\tcat <<TEXT\n\thello\n\tTEXT\n\trm -rf $D/x\n\tEOF",
     ];
     let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
     assert_denied_with(&calls, "write ${D:?}/");

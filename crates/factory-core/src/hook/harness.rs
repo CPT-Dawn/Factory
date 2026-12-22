@@ -122,7 +122,7 @@ pub fn worktree_ssh(input: &Value, places: &impl Places) -> Option<String> {
 
 /// The first of [`REMOTE_SHELLS`] a command line runs as a program, not as an argument.
 fn remote_shell(command: &str) -> Option<&'static str> {
-    commands(command, REMOTE_SHELLS).iter().find_map(|words| {
+    commands(command).iter().find_map(|words| {
         let call = shell::invocation(words)?;
         REMOTE_SHELLS.iter().find(|p| **p == call.program).copied()
     })
@@ -133,7 +133,7 @@ fn remote_shell(command: &str) -> Option<&'static str> {
 /// herdr worktrees root. `op --version`, `op --help` and a command's own `--help` raise none.
 pub fn unattended_op(input: &Value, places: &impl Places) -> Option<String> {
     let (_, line) = in_shell_text(input, |command| {
-        commands(command, &["op"])
+        commands(command)
             .iter()
             .any(|words| raises_op_prompt(words))
             .then_some(())
