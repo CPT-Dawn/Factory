@@ -29,7 +29,7 @@ The same pass fetches each repo the doctor reads (every checkout of the owner's 
 
 `factory prune --dry-run` removes nothing: it fetches, prints one line, and lists each path and branch in `prune-dry-run.txt` in the state folder.
 
-`factory doctor` runs the 14 checks below and prints one line, `doctor: 12 ok, 1 warning, 1 failure → <report>`, which counts each check by its worst finding. The report, `doctor.md` in the state folder, gives each finding and its fix, and `doctor.json` beside it holds what `--json` prints. It exits 0 when no check failed, else 10. It reads files, git and the daemon's stores, changes nothing but those two files, starts no daemon and uses no network: what it says of main and of the Claude plan is what the daemon last read. A check that can't read what it needs warns, and says what.
+`factory doctor` runs the 15 checks below and prints one line, `doctor: 13 ok, 1 warning, 1 failure, private-address guard holds 2 addresses → <report>`, which counts each check by its worst finding and says what the private-address guard holds, or that it is off. The report, `doctor.md` in the state folder, gives each finding and its fix, and `doctor.json` beside it holds what `--json` prints. It exits 0 when no check failed, else 10. It reads files, git and the daemon's stores, changes nothing but those two files, starts no daemon and uses no network: what it says of main and of the Claude plan is what the daemon last read. A check that can't read what it needs warns, and says what.
 
 | Check | Fails when | Warns when |
 | --- | --- | --- |
@@ -47,6 +47,7 @@ The same pass fetches each repo the doctor reads (every checkout of the owner's 
 | `baselines` | | Sessions run on a newer Claude model than a week ago |
 | `dialogs` | More than 5 approval dialogs opened in the last 24 hours | No hook logs them |
 | `fallbacks` | | A session or subagent of the last 24 hours fell back to an older model |
+| `private-addresses` | The config still has `[hook] private_addresses`, or its `[hook]` table cannot be read | Group or others can read the list of private addresses, the list cannot be read, or a line of it is not one address |
 
 The daemon runs the checks once a day after 09:00 local time, appends a `doctor` event (`ok`, `warnings`, `failures`, and `failed`, the names) to the ledger, and sends one desktop notification that names the checks which failed and passed the day before. `factory status` ends with the last result, whoever ran it.
 
