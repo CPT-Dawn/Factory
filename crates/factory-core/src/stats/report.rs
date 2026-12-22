@@ -813,11 +813,18 @@ impl Report<'_> {
             .collect()
     }
 
-    fn events(&self, kind: &str, w: &Window) -> Vec<&Event> {
-        let mut found: Vec<&Event> = self
-            .store
+    /// The events the report counts: all but a review that tried a reviewer out
+    /// (`factory review --eval`).
+    fn measured_events(&self) -> impl Iterator<Item = &Event> {
+        self.store
             .events
             .iter()
+            .filter(|e| !is_str(e, "eval", "true"))
+    }
+
+    fn events(&self, kind: &str, w: &Window) -> Vec<&Event> {
+        let mut found: Vec<&Event> = self
+            .measured_events()
             .filter(|e| e.kind == kind && e.ts >= w.from && e.ts < w.to)
             .filter(|e| w.repo.is_none() || e.repo == w.repo)
             .collect();
@@ -857,9 +864,7 @@ impl Report<'_> {
     fn recorded(&self, w: &Window) -> bool {
         !self.sessions_in(w).is_empty()
             || self
-                .store
-                .events
-                .iter()
+                .measured_events()
                 .any(|e| e.ts >= w.from && e.ts < w.to)
     }
 
@@ -1151,7 +1156,12 @@ impl Report<'_> {
             (
                 "reviewErr".into(),
                 ratio(
-                    len(ran.iter().filter(|r| is_str(r, "outcome", "error")).count()),
+                    len(ran
+                        .iter()
+                        .filter(|r| {
+                            is_str(r, "outcome", "error") || is_str(r, "outcome", "refused")
+                        })
+                        .count()),
                     len(ran.len()),
                 ),
             ),

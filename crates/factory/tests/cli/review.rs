@@ -9,7 +9,7 @@ use crate::support::Sandbox;
 
 /// Codex the one backend, so a test about Codex's review meets no agy pool on the way: an agy
 /// whose usage can't be read is skipped with a line on stderr.
-fn codex_only(sandbox: &Sandbox) {
+pub(crate) fn codex_only(sandbox: &Sandbox) {
     configure(sandbox, "[[review.backend]]\ncli = \"codex\"\n");
 }
 
@@ -219,11 +219,16 @@ fn a_tier_outside_hard_standard_and_trivial_is_refused_with_exit_2() {
 fn the_bundle_holds_commits_diff_spec_previous_review_standards_and_evidence() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
     fs::write(
         repo.join("CODING_STANDARDS.md"),
         "# Standards\n\nName things well.\n",
     )
     .unwrap();
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "docs: standards"]);
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["rebase", "-q", "main"]);
     fs::write(repo.join(".git/factory-evidence.md"), "cargo test: pass\n").unwrap();
     let spec = sandbox.path("spec.md");
     fs::write(&spec, "# #5 Add a\n\nAdd a.txt.\n").unwrap();

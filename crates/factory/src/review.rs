@@ -4,7 +4,7 @@
 //!
 //! The label's round is held to the cap (docs/adr/0002): rounds 1 and 2, 3 and 4 for an
 //! escalation (which logs its `escalation` event unless the lead did), then one light review (`-rN-light`); a label with no round runs
-//! only `--standalone`, and work a prefix reviewed to its cap gets a new round 1 only for a
+//! only `--standalone` or `--eval` (a reviewer tried out, held to no cap), and work a prefix reviewed to its cap gets a new round 1 only for a
 //! `--follow-up` issue. A later round finds the round before it among this repo's reviews when
 //! the caller names no previous report.
 //!
@@ -20,7 +20,11 @@
 //! next pool too, without a cooldown; one with findings is the verdict and never moves on. A
 //! review Claude ran is same-vendor: its event and report say so (spec #215, ADR 0007).
 //!
-//! Every file of a review is kept in `<state>/reviews/<repo>/`, named by its label: the
+//! The standards the bundle carries are the base commit's, so a change can't edit the rules that
+//! judge it.
+//!
+//! Every file of a review is kept in `<state>/reviews/<repo>/` (an eval's in `eval/` under it, where
+//! factory-stats reads none), named by its label: the
 //! bundle (`.bundle.md`), the prompt (`.prompt`), the report (`.md`), the reviewer's run record
 //! (Codex `.jsonl`, agy `.agy.json`, Claude `.claude.json`, which factory-stats reads), the spec an
 //! issue ref names (`.spec.md`), the builder's evidence (`.evidence.md`), review.sh's ledger of the
@@ -44,7 +48,7 @@ use factory_core::exit::Exit;
 use factory_core::quota::{Reset, WhenBusy};
 use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
-    Tie, Verdict,
+    Standing, Tie, Verdict,
 };
 use factory_core::tier::{self, Tier};
 use factory_core::timestamp::Timestamp;
@@ -80,6 +84,9 @@ const MAX_TIMEOUT_S: u64 = 7 * 24 * 60 * 60;
 const DOC_BYTES: u64 = 12 * 1024;
 /// The reviewer skill a prompt carries when neither the caller nor the config names one.
 const DEFAULT_SKILL: &str = ".agents/skills/code-review/SKILL.md";
+/// The reviewer rules the Claude stand-in's prompt carries when the config names none: the file
+/// Codex reads its own from.
+const DEFAULT_STEERING: &str = ".codex/AGENTS.md";
 /// The line a report Claude reviewed opens with: Claude's agents write the work, so its
 /// review is no second vendor's (spec #215).
 const SAME_VENDOR: &str = "> Same-vendor review: Claude reviewed this, not a second vendor.";
@@ -99,6 +106,8 @@ pub struct Args {
     pub escalation: bool,
     /// The review is outside a ticket's rounds, its label naming none.
     pub standalone: bool,
+    /// The review tries a reviewer out: no round, no cap, and measured nowhere.
+    pub eval: bool,
     /// The follow-up issue a new round 1 reviews, past another prefix's cap.
     pub follow_up: Option<String>,
 }
@@ -108,6 +117,7 @@ impl Args {
         Asked {
             escalation: self.escalation,
             standalone: self.standalone,
+            eval: self.eval,
             follow_up: self.follow_up.as_deref(),
         }
     }
@@ -182,6 +192,8 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         build: buildinfo::BUILD,
         follow_up: &run.follow_up,
         began: run.began,
+        eval: args.eval,
+        refused: run.refused,
         result: match (&run.reading, &failed) {
             (Some(reading), None) => Ok(reading),
             _ => Err(failed
@@ -208,13 +220,15 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
 }
 
 /// The adapter that runs a chain's step on its backend, keeping the backend's reserve unless
-/// the review is hard or spec, and agy's hold at `agy_hold_at` percent of either bucket.
+/// the review is hard or spec, and agy's hold at `agy_hold_at` percent of either bucket. Codex
+/// and agy read the reviewer `rules` from their own steering; Claude is given them.
 fn reviewer(
     backend: &Backend,
     step: &Step,
     tier: Tier,
     paths: &Paths,
     agy_hold_at: f64,
+    rules: Option<&str>,
 ) -> Box<dyn Reviewer> {
     let model = step.model.clone().or_else(|| backend.model.clone());
     let effort = step.effort.clone().or_else(|| backend.effort.clone());
@@ -235,11 +249,7 @@ fn reviewer(
             .holding_at(agy_hold_at),
         ),
         Cli::Codex => Box::new(Codex::new(model, effort, &home_of("CODEX_HOME", ".codex"))),
-        Cli::Claude => Box::new(Claude::new(
-            model,
-            effort,
-            &home_of("CLAUDE_CONFIG_DIR", ".claude"),
-        )),
+        Cli::Claude => Box::new(Claude::new(model, effort, rules.map(str::to_owned))),
     }
 }
 
@@ -249,6 +259,15 @@ struct Chosen {
     cli: Cli,
     model: Option<String>,
     effort: Option<String>,
+}
+
+/// A harness's failed run, kept in case no other harness is left.
+struct LastFailure {
+    /// The note that told it.
+    note: String,
+    failure: Failure,
+    /// The model refused the review.
+    refused: bool,
 }
 
 /// What a run learned on its way, for its event. The report, stream and findings ledger are
@@ -273,9 +292,10 @@ struct Run {
     skipped: Vec<(String, String)>,
     /// The pools whose run failed or timed out, with why; the review went on to the next.
     failed: Vec<(String, String)>,
-    /// The last of those failures, with the note that told it: the run's own when no pool is
-    /// left to take the review.
-    failure: Option<(String, Failure)>,
+    /// The last of those failures: the run's own when no pool is left to take the review.
+    last_failure: Option<LastFailure>,
+    /// The run's own failure is the model refusing the review.
+    refused: bool,
     /// What the run reports besides its result: a backend whose sandbox is not active.
     notes: Vec<String>,
     report: String,
@@ -341,9 +361,13 @@ fn review(
 ) -> Result<Done, Failure> {
     bounded(args.timeout, &setup.backends)?;
     let Checkout { cwd, repo } = checkout;
-    let files = Files::new(paths, &run.repo, &args.label)?;
+    let files = Files::new(paths, &run.repo, args)?;
     let followed = follow_up(args)?;
-    let mut escalate = held(repo, args, &run.repo, &files.events, followed.as_ref())?;
+    let mut escalate = if args.eval {
+        None
+    } else {
+        held(repo, args, &run.repo, &files.events, followed.as_ref())?
+    };
     run.follow_up = followed.map(|(issue, _)| issue).unwrap_or_default();
     let previous = previous_report(args, &files)?;
     let inputs = Inputs::gather(repo, args, previous.as_deref(), &files)?;
@@ -371,6 +395,7 @@ fn review(
     write(&files.bundle, &bundle)?;
     run.bundle_bytes = u64::try_from(bundle.len()).ok();
     let skill = skill(args, setup)?;
+    let rules = given_or_home("reviewer rules", setup.steering.as_ref(), DEFAULT_STEERING)?;
     let chain = setup.chain(tier);
     // The steps tried and done with: one whose model ran out while its pool's next model
     // is next in the chain.
@@ -385,12 +410,13 @@ fn review(
                 .iter()
                 .any(|(name, _)| *name == setup.backends[index].name)
         });
-        if only_cooled && let Some((note, failure)) = run.failure.take() {
+        if only_cooled && let Some(last) = run.last_failure.take() {
             // The failure's line says it: its own note goes, every other stays.
-            if let Some(at) = run.notes.iter().rposition(|said| *said == note) {
+            if let Some(at) = run.notes.iter().rposition(|said| *said == last.note) {
                 run.notes.remove(at);
             }
-            return Err(failure);
+            run.refused = last.refused;
+            return Err(last.failure);
         }
         if pools.is_empty() && !run.skipped.is_empty() {
             let why: Vec<String> = run
@@ -481,7 +507,14 @@ fn review(
             model: None,
             effort: None,
         });
-        let reviewer = reviewer(backend, &step, tier, paths, setup.agy_hold_at);
+        let reviewer = reviewer(
+            backend,
+            &step,
+            tier,
+            paths,
+            setup.agy_hold_at,
+            rules.as_deref(),
+        );
         run.chosen = Some(Chosen {
             pool: backend.name.clone(),
             cli: backend.cli,
@@ -543,6 +576,7 @@ fn review(
             report: files.report.clone(),
             stream: stream.clone(),
             timeout: args.timeout.unwrap_or(backend.timeout),
+            unsaved: args.eval,
         };
         files.clear_outputs(&stream)?;
         // Every refusal, preflight and setup is behind it: the reviewer starts the round, which
@@ -553,9 +587,15 @@ fn review(
         run.report = files.report.display().to_string();
         run.stream = stream.display().to_string();
         let outcome = reviewer.review(&job);
-        run.tokens = fs::read_to_string(&stream)
-            .ok()
-            .and_then(|record| review::tokens(reviewer.name(), &record));
+        let record = fs::read_to_string(&stream).unwrap_or_default();
+        run.tokens = review::tokens(reviewer.name(), &record);
+        // The model asked for may be an alias, which names another model with each release.
+        if backend.cli == Cli::Claude
+            && let Some(chosen) = &mut run.chosen
+            && let Some(model) = review::answered_by(&record)
+        {
+            chosen.model = Some(model);
+        }
         match outcome {
             Ok(()) => {}
             Err(ReviewerError::OutOfQuota(reset)) => {
@@ -588,6 +628,9 @@ fn review(
                     &backend.name,
                     reviewer_failed(reviewer.as_ref(), &e, &stream),
                 );
+                if let Some(last) = &mut run.last_failure {
+                    last.refused = matches!(e, ReviewerError::Refused);
+                }
                 continue;
             }
         }
@@ -711,6 +754,7 @@ fn review(
             "skipped": skipped,
             "failed": failed,
             "same_vendor": same_vendor,
+            "eval": args.eval,
             "verdict": reading.verdict.to_string(),
             "blocking": reading.counts.blocking,
             "advisory": reading.counts.advisory,
@@ -746,10 +790,21 @@ fn review(
 /// The reviewer skill the prompt carries: the caller's, else the config's, else the default
 /// when it is there. A skill the caller or the config names must be readable.
 fn skill(args: &Args, setup: &ReviewSetup) -> Result<Option<String>, Failure> {
-    if let Some(named) = args.skill.as_ref().or(setup.skill.as_ref()) {
-        return read_given("reviewer skill", named).map(Some);
+    let named = args.skill.as_ref().or(setup.skill.as_ref());
+    given_or_home("reviewer skill", named, DEFAULT_SKILL)
+}
+
+/// The text of the file `named`, which must be readable, else of `default` in the home folder
+/// when it is there.
+fn given_or_home(
+    what: &str,
+    named: Option<&PathBuf>,
+    default: &str,
+) -> Result<Option<String>, Failure> {
+    if let Some(named) = named {
+        return read_given(what, named).map(Some);
     }
-    let default = env::var_os("HOME").map(|home| PathBuf::from(home).join(DEFAULT_SKILL));
+    let default = env::var_os("HOME").map(|home| PathBuf::from(home).join(default));
     Ok(default.and_then(|path| fs::read_to_string(path).ok()))
 }
 
@@ -807,7 +862,11 @@ fn failed(run: &mut Run, backend: &str, failure: Failure) {
     run.notes.push(note.clone());
     run.failed
         .push((backend.to_owned(), failure.message.clone()));
-    run.failure = Some((note, failure));
+    run.last_failure = Some(LastFailure {
+        note,
+        failure,
+        refused: false,
+    });
 }
 
 /// Cools `backend` down until its `reset`, in the daemon and in the run's record: a limit
@@ -855,7 +914,7 @@ struct Inputs {
     /// The Markdown files this round's diff touches: each one's path and its text, none when
     /// it is too long to carry.
     docs: Vec<(String, Option<String>)>,
-    standards: Option<(String, String)>,
+    standards: Option<(String, String, Standing)>,
     evidence: Option<(String, String)>,
 }
 
@@ -918,13 +977,7 @@ impl Inputs {
                 Some((change.path.clone(), text))
             })
             .collect();
-        let standards = STANDARDS.iter().find_map(|name| {
-            let path = top.join(name);
-            let text = fs::read_to_string(&path)
-                .ok()
-                .filter(|text| !text.is_empty())?;
-            Some((path.display().to_string(), text))
-        });
+        let standards = standards(repo, &base_commit)?;
         let evidence = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
         let evidence = fs::read_to_string(&evidence)
             .ok()
@@ -976,10 +1029,46 @@ impl Inputs {
                     None => Doc::TooLong(name),
                 })
                 .collect(),
-            standards: self.standards.as_ref().map(part),
+            standards: self
+                .standards
+                .as_ref()
+                .map(|(name, text, standing)| (Part { name, text }, *standing)),
             evidence: self.evidence.as_ref().map(part),
         }
     }
+}
+
+/// The standards that judge the change: the first of [`STANDARDS`] the base commit has, or,
+/// where it has none, the first the change adds. A file the working tree alone holds is
+/// neither.
+fn standards(
+    repo: &impl Repo,
+    base_commit: &str,
+) -> Result<Option<(String, String, Standing)>, Failure> {
+    let text = |rev: &str, name: &str| {
+        let text = repo.text(rev, name).map_err(git_failed)?;
+        Ok::<_, Failure>(text.filter(|text| !text.is_empty()))
+    };
+    let fork = repo.fork(base_commit).map_err(git_failed)?;
+    let edited = |name: &str| Ok::<_, Failure>(text(&fork, name)? != text("HEAD", name)?);
+    for name in STANDARDS {
+        if let Some(base) = text(base_commit, name)? {
+            let standing = if edited(name)? {
+                Standing::Edited
+            } else {
+                Standing::Base
+            };
+            return Ok(Some((name.to_owned(), base, standing)));
+        }
+    }
+    for name in STANDARDS {
+        if let Some(added) = text("HEAD", name)?
+            && edited(name)?
+        {
+            return Ok(Some((name.to_owned(), added, Standing::Proposed)));
+        }
+    }
+    Ok(None)
 }
 
 /// The follow-up issue the caller named, as gh is asked for it, and its URL: an issue ref
@@ -1459,7 +1548,7 @@ fn short(sha: &str) -> &str {
     &sha[..sha.len().min(8)]
 }
 
-/// The files of one review, in `<state>/reviews/<repo>/`.
+/// The files of one review, in `<state>/reviews/<repo>/`, an eval's in its `eval/`.
 struct Files {
     bundle: PathBuf,
     /// An issue ref's spec, as fetched.
@@ -1479,8 +1568,13 @@ struct Files {
 }
 
 impl Files {
-    fn new(paths: &Paths, repo: &str, label: &str) -> Result<Files, Failure> {
-        let dir = paths.state.join("reviews").join(repo);
+    fn new(paths: &Paths, repo: &str, args: &Args) -> Result<Files, Failure> {
+        let label = &args.label;
+        let mut dir = paths.state.join("reviews").join(repo);
+        if args.eval {
+            // A folder down, where factory-stats takes no run record for a session.
+            dir.push("eval");
+        }
         fs::create_dir_all(&dir).map_err(|e| {
             Failure::precondition(format!(
                 "cannot create {}: {e}; check FACTORY_STATE",
