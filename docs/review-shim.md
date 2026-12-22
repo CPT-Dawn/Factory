@@ -181,6 +181,8 @@ timeout is 9 minutes.
 
 ## Limits
 
+- SIGTERM, SIGINT and SIGHUP to `factory review` kill its reviewer with it. SIGKILL can't be caught: the reviewer
+  then runs on to its end, its slot freed.
 - A review whose CLI died before it logged the event leaves a `wait review` blocked until its timeout.
 - A wait that begins while a rerun is still starting, before the run has told the daemon it began, answers from
   the label's earlier run. The window is review.sh's shell, the process start, the repo lookup and the socket's
