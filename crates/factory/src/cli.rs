@@ -162,8 +162,10 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum HookCommand {
-    /// Before a tool runs: refuse npm, pkill -f and killall, a leaking commit or push, a REPL script that can't run
+    /// Before a tool runs: refuse npm, pkill -f and killall, a leaking commit or push, op where nobody can approve it, a REPL script that can't run
     PreTool,
+    /// When a command would open an approval dialog: refuse it saying how to write it, and log a dialog event
+    PermissionRequest,
     /// After a tool ran: a note to the model when its result is over 20k characters
     PostTool,
     /// When a subagent stops: send back a report longer than its template

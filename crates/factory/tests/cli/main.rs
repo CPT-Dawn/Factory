@@ -39,6 +39,9 @@ mod help;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod history;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod hook_texts;
 mod init;
 mod install;
 // cfg(test) for the same reason as support: its helpers unwrap.
