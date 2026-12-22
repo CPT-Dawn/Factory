@@ -199,14 +199,15 @@ mod timing {
                 plain,
             ),
             // The costliest check: what is staged, and what the command stages before it commits.
-            // Its five git calls run side by side: under 12 ms of CPU among them, which this
-            // machine spreads over its cores to end the call in under 5 ms of wall time. It is
+            // Its five git calls run side by side, the guard's identity and merge reads among
+            // them: about 9 ms of CPU, and past 12 ms beside a full test run, which this
+            // machine spreads over its cores to end the call in a few ms of wall time. It is
             // blocked while they run, about 1 ms idle, and their own waits for a CPU count: up
             // to 12 ms at twice as many busy threads as cores, 25 ms at four times.
             (
                 "pre-tool",
                 bash_in(&repo, "git add a.txt new.txt && git commit -m x"),
-                (Duration::from_millis(12), Duration::from_millis(40)),
+                (Duration::from_millis(20), Duration::from_millis(40)),
             ),
             // It waits for the daemon to log the event: about 1 ms idle, up to 6 ms at four times
             // as many busy threads as cores, as the daemon's own waits for a CPU count.
