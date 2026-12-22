@@ -18,7 +18,19 @@ same tables and the same rows (#231):
 
 The classifier that sorts each tool error into a class and a kind (noise, red, fail) matches the
 bun tool's text byte for byte: its patterns are `classify.ts`'s JavaScript sources, read with
-JavaScript's meaning of `\d`, `\w`, `\b`, `\s` and the `i` flag.
+JavaScript's meaning of `\d`, `\w`, `\b`, `\s` and the `i` flag. Two classes are the factory's own,
+both noise (#331):
+
+- `exists-probe`: the Read error of a REPL script's own `file(…).exists()` that found no file.
+- `answered-no`: exit 1 from a line whose last list ends in a command that answers yes or no:
+  `git merge-base --is-ancestor`, `git diff --quiet`, `pgrep`, `test`, `[`, `grep -q`, `rg -q`,
+  `diff -q` or `command -v`. It stays a failure when another command of that list may have exited
+  1 (`test -f x && bun test`).
+
+A session's tokens are kept as totals and, in `sessions.usage`, by model, with prompts over 100K
+tokens apart and 5-minute cache writes apart from 1-hour ones. When the parser or the classifier
+reads an unchanged log differently, `PARSER` in `crates/factory/src/stats.rs` goes up by one and the
+next pass reads every Claude log again.
 
 ## When a pass runs
 
@@ -43,7 +55,8 @@ dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; defa
 ## Reports and scorecards
 
 `factory stats report` measures a window against the window before it, as the bun tool's
-`factory-stats report` did, on the same store and byte for byte (#232). The window is
+`factory-stats report` did, on the same store and, but for what is named below, byte for byte
+(#232). The window is
 `--since` and `--until`: an age (`7d`, `36h`), a date (`2026-11-01`, local midnight), an ISO
 moment or a DotFiles commit (its commit time), 7 days up to now by default; `--repo` narrows it to
 one repo. The scorecard goes to `<state>/stats/<first day>_<last day>[_<repo>].md` and the line
@@ -56,7 +69,10 @@ stats report 2026-11-16 → 2026-11-22: 31 sessions, 34 reviews → ~/.local/sta
 `--json` prints the measures instead (`window`, `now`, `before`, `models`, `reviewers`, the
 bun tool's keys).
 
-Three measures part from the bun tool's:
+The header names the harness version the window ran on: the newest `harness-v*` tag in DotFiles
+made before the window ends.
+
+Four measures part from the bun tool's:
 
 - **Outcomes a week back.** A fix within 7 days can only be counted once the 7 days have passed, so
   rework (feat commits followed by a fix to the same files) and each reviewer row's "fixed within
@@ -64,6 +80,8 @@ Three measures part from the bun tool's:
   full week, where the window's own commits would show a dash.
 - **Dependabot apart.** CI runs passing and branches whose first CI run failed leave out
   `dependabot/` branches, whose bumps no pre-push hook sees; their first runs get a row of their own.
+- **Cost at list price.** "Cost per session, list price (median)" and "By model"'s cost per ticket
+  are dollars, in place of the bun tool's weighted tokens. See Prices.
 - **Friction agents reported.** `factory log friction repo=<repo> slug=<who> what="<what got in the
   way>"` is an agent's own report of a missing file, a silent tool failure, a wrong doc or a dead
   credential. A report lists the window's reports, newest first, the first 20 in full.
@@ -81,6 +99,25 @@ the window's sessions with their tokens, alone and with their subagents', calls,
 interrupts and skills. Each writes the bun tool's lines to `<state>/stats/errors_…` or
 `sessions_…` and names the file. The report's hint, "drill in with `factory-stats errors`", keeps
 the bun tool's words, so its scorecards read the same.
+
+## Prices
+
+Costs come from one table, `PRICES` in `crates/factory-core/src/stats/prices.rs`: Anthropic's list
+prices, read on 2026-12-22 from
+<https://platform.claude.com/docs/en/about-claude/pricing.md>. Each request is priced as its own
+model. A model the table lacks is priced as its family's newest entry, else as Opus, and the
+report names it once, under the Efficiency table. A session whose log was gone before the store
+kept usage by model is priced from its totals: its last model, short prompts, 5-minute cache writes.
+
+To update the table when a model comes out or a price changes:
+
+1. Read the page above. Add the model's row, or change its prices, in dollars per million tokens.
+   A family's newest model comes first.
+2. Set `READ_ON` to the day you read the page, and the date in this section.
+3. Work out a session on the new prices by hand in `crates/factory-core/tests/stats_prices.rs`.
+
+The store keeps tokens, not dollars, so new prices need no new `PARSER` and also reprice the weeks
+before them. Only a prompt length other than 100K that sets a price apart needs the logs read again.
 
 ## Session digests
 

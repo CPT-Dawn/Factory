@@ -26,7 +26,7 @@ pub enum Part {
 }
 
 /// What a word holds in place of a command substitution's output, which the line does not say.
-const SUBSTITUTION: &str = "$(…)";
+pub(crate) const SUBSTITUTION: &str = "$(…)";
 
 /// A command line read into its parts, with what the quoting of each word said.
 pub struct Line {
