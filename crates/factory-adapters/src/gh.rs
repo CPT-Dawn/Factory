@@ -13,6 +13,7 @@ use factory_core::fleet::{Job, Runner, RunnerState};
 use factory_core::timestamp::Timestamp;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
+use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc as mpsc_async;
 
@@ -52,10 +53,19 @@ impl Answer {
     /// The body of a 2xx as JSON with its ETag, or [`Fetched::NotModified`] on a 304; gh's
     /// error on any other status.
     fn fetched(self, path: &str) -> Result<Fetched<Value>, GhError> {
+        self.parsed(path, |body| serde_json::from_str(body))
+    }
+
+    /// [`Answer::fetched`] with the body read by `parse`.
+    fn parsed<T>(
+        self,
+        path: &str,
+        parse: impl FnOnce(&str) -> serde_json::Result<T>,
+    ) -> Result<Fetched<T>, GhError> {
         match self.status {
             304 => Ok(Fetched::NotModified),
             200..=299 => {
-                let value = serde_json::from_str(&self.body).map_err(|e| {
+                let value = parse(&self.body).map_err(|e| {
                     GhError(format!("GitHub answered {path} with unreadable JSON: {e}"))
                 })?;
                 Ok(Fetched::Fresh {
@@ -680,11 +690,37 @@ pub trait DocketReads: Send + Sync + 'static {
 /// The Actions API through gh, each read conditional: every page sends back the ETag of the
 /// last answer to the same path, and GitHub answers an unchanged one with a `304 Not Modified`
 /// that costs no rate limit.
+///
+/// Of each page only the fields read are kept: a page of 100 workflow runs is over a megabyte,
+/// and several times that once parsed.
 #[derive(Default)]
 pub struct GhActions {
-    pages: Cache<Value>,
+    runners: Cache<Page<Runner>>,
+    runs: Cache<Page<RunTimes>>,
+    head_runs: Cache<Page<WorkflowRun>>,
+    jobs: Cache<Page<Job>>,
+    pulls: Cache<Page<OpenPull>>,
+    checks: Cache<Page<CheckRun>>,
+    repos: Cache<Page<OwnedRepo>>,
+    issues: Cache<Page<Found>>,
     /// Each branch's head commit; none when the repo has no such branch.
     heads: Cache<Option<String>>,
+}
+
+/// One page of a list, as the reader keeps it.
+#[derive(Clone)]
+struct Page<T> {
+    entries: Vec<T>,
+    /// Whether GitHub filled it, so another page may follow.
+    full: bool,
+}
+
+/// When a workflow run was created and last updated, in milliseconds since the epoch.
+#[derive(Clone, Copy)]
+struct RunTimes {
+    id: u64,
+    created: Option<i64>,
+    updated: Option<i64>,
 }
 
 /// The last answer to each path, with its ETag.
@@ -762,22 +798,15 @@ impl<T: Clone> Cache<T> {
 impl Actions for GhActions {
     fn runners(&self, repo: &str) -> Result<Vec<Runner>, GhError> {
         let path = format!("repos/{repo}/actions/runners?per_page={PAGE}");
-        Ok(self
-            .list(&path, "runners")?
-            .iter()
-            .filter_map(runner)
-            .collect())
+        list(&self.runners, &path, "runners", runner)
     }
 
     fn active_runs(&self, repo: &str) -> Result<Vec<u64>, GhError> {
         let mut ids = Vec::new();
         for status in ["queued", "in_progress"] {
             let path = format!("repos/{repo}/actions/runs?status={status}&per_page={PAGE}");
-            ids.extend(
-                self.list(&path, "workflow_runs")?
-                    .iter()
-                    .filter_map(|run| run["id"].as_u64()),
-            );
+            let runs = list(&self.runs, &path, "workflow_runs", run_times)?;
+            ids.extend(runs.iter().map(|run| run.id));
         }
         ids.sort_unstable();
         ids.dedup();
@@ -785,33 +814,24 @@ impl Actions for GhActions {
     }
 
     fn runs_since(&self, repo: &str, since: i64) -> Result<Vec<u64>, GhError> {
-        let at = |run: &Value, key: &str| {
-            run[key]
-                .as_str()
-                .and_then(Timestamp::parse)
-                .map(Timestamp::unix_millis)
-        };
         let path = format!("repos/{repo}/actions/runs?per_page={PAGE}");
         let mut ids = Vec::new();
         for number in 1..=RUN_PAGES {
-            let page = if number == 1 {
-                self.page(&path)?
-            } else {
-                self.page(&format!("{path}&page={number}"))?
-            };
-            let runs = entries(&page, "workflow_runs");
+            let runs = page(&self.runs, &path, number, "workflow_runs", run_times)?;
             ids.extend(
-                runs.iter()
-                    .filter(|run| at(run, "updated_at").is_some_and(|updated| updated >= since))
-                    .filter_map(|run| run["id"].as_u64()),
+                runs.entries
+                    .iter()
+                    .filter(|run| run.updated.is_some_and(|updated| updated >= since))
+                    .map(|run| run.id),
             );
             // Newest created first: a page that reaches past `since` is the last that can
             // hold a run created after it.
             let older = runs
+                .entries
                 .last()
-                .and_then(|run| at(run, "created_at"))
+                .and_then(|run| run.created)
                 .is_none_or(|created| created < since);
-            if runs.len() < PAGE || older {
+            if !runs.full || older {
                 break;
             }
         }
@@ -820,16 +840,12 @@ impl Actions for GhActions {
 
     fn jobs(&self, repo: &str, run: u64) -> Result<Vec<Job>, GhError> {
         let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=all&per_page={PAGE}");
-        Ok(self
-            .list(&path, "jobs")?
-            .iter()
-            .filter_map(|value| job(value, run))
-            .collect())
+        list(&self.jobs, &path, "jobs", |value| job(value, run))
     }
 
     fn open_pulls(&self, repo: &str) -> Result<Vec<OpenPull>, GhError> {
         let path = format!("repos/{repo}/pulls?state=open&per_page={PAGE}");
-        Ok(self.list(&path, "")?.iter().filter_map(open_pull).collect())
+        list(&self.pulls, &path, "", open_pull)
     }
 
     fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
@@ -863,28 +879,19 @@ impl Actions for GhActions {
         named(repo)?;
         let runs = format!("repos/{repo}/commits/{head}/check-runs?per_page={PAGE}");
         let statuses = format!("repos/{repo}/commits/{head}/status?per_page={PAGE}");
-        let mut checks: Vec<CheckRun> = self
-            .list(&runs, "check_runs")?
-            .iter()
-            .filter_map(check_run)
-            .collect();
-        checks.extend(self.list(&statuses, "statuses")?.iter().filter_map(status));
+        let mut checks = list(&self.checks, &runs, "check_runs", check_run)?;
+        checks.extend(list(&self.checks, &statuses, "statuses", status)?);
         Ok(checks)
     }
 
     fn head_runs(&self, repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError> {
         named(repo)?;
         let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page={PAGE}");
-        Ok(self
-            .list(&path, "workflow_runs")?
-            .iter()
-            .filter_map(workflow_run)
-            .collect())
+        list(&self.head_runs, &path, "workflow_runs", workflow_run)
     }
 
     fn sweep(&self) {
-        self.pages.sweep();
-        self.heads.sweep();
+        self.sweep_all();
     }
 }
 
@@ -895,26 +902,19 @@ impl DocketReads for GhActions {
         // The signed-in owner's own repos, private ones too: `users/{owner}/repos` lists only
         // the public ones.
         let path = format!("user/repos?affiliation=owner&per_page={PAGE}");
-        Ok(self
-            .list(&path, "")?
-            .iter()
-            .filter_map(owned_repo)
-            .filter(|repo| {
-                repo.name
-                    .split_once('/')
-                    .is_some_and(|(of, _)| of.eq_ignore_ascii_case(owner))
-            })
-            .collect())
+        let mut repos = list(&self.repos, &path, "", owned_repo)?;
+        repos.retain(|repo| {
+            repo.name
+                .split_once('/')
+                .is_some_and(|(of, _)| of.eq_ignore_ascii_case(owner))
+        });
+        Ok(repos)
     }
 
     fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError> {
         named(repo)?;
         let path = format!("repos/{repo}/issues?state=open&per_page={PAGE}");
-        Ok(self
-            .list(&path, "")?
-            .iter()
-            .filter_map(|item| found_issue(repo, item))
-            .collect())
+        list(&self.issues, &path, "", |item| found_issue(repo, item))
     }
 
     fn issues_since(&self, repo: &str, since: i64) -> Result<Vec<Found>, GhError> {
@@ -922,16 +922,11 @@ impl DocketReads for GhActions {
         let since = Timestamp::from_unix_millis(since.div_euclid(1000) * 1000).to_string();
         let since = since.replace(".000Z", "Z");
         let path = format!("repos/{repo}/issues?state=all&since={since}&per_page={PAGE}");
-        Ok(self
-            .list(&path, "")?
-            .iter()
-            .filter_map(|item| found_issue(repo, item))
-            .collect())
+        list(&self.issues, &path, "", |item| found_issue(repo, item))
     }
 
     fn sweep(&self) {
-        self.pages.sweep();
-        self.heads.sweep();
+        self.sweep_all();
     }
 }
 
@@ -1012,35 +1007,82 @@ impl FakeDocketReads {
 }
 
 impl GhActions {
-    /// Every entry of the list `list` in the pages at `path` (`?` and a query, without
-    /// `page`), each page read on its own ETag; `""` for a page that is the list.
-    fn list(&self, path: &str, list: &str) -> Result<Vec<Value>, GhError> {
-        let mut all = Vec::new();
-        for number in 1.. {
-            let page = if number == 1 {
-                self.page(path)?
-            } else {
-                self.page(&format!("{path}&page={number}"))?
-            };
-            let page = if list.is_empty() {
-                page.as_array().cloned().unwrap_or_default()
-            } else {
-                entries(&page, list)
-            };
-            let more = page.len() >= PAGE;
-            all.extend(page);
-            if !more {
-                break;
-            }
-        }
-        Ok(all)
+    fn sweep_all(&self) {
+        self.runners.sweep();
+        self.runs.sweep();
+        self.head_runs.sweep();
+        self.jobs.sweep();
+        self.pulls.sweep();
+        self.checks.sweep();
+        self.repos.sweep();
+        self.issues.sweep();
+        self.heads.sweep();
     }
+}
 
-    /// The answer at `path`, or the last one while GitHub says it has not changed.
-    fn page(&self, path: &str) -> Result<Value, GhError> {
-        self.pages
-            .read(path, |etag| Gh.conditional(HOST, path, etag))
+/// Every entry `keep` reads of the list `list` in the pages at `path` (`?` and a query, without
+/// `page`), each page read on its own ETag; `""` for a page that is the list.
+fn list<T: Clone>(
+    cache: &Cache<Page<T>>,
+    path: &str,
+    list: &str,
+    keep: impl Fn(&Value) -> Option<T>,
+) -> Result<Vec<T>, GhError> {
+    let mut all = Vec::new();
+    for number in 1.. {
+        let page = page(cache, path, number, list, &keep)?;
+        all.extend(page.entries);
+        if !page.full {
+            break;
+        }
     }
+    Ok(all)
+}
+
+/// Page `number` of the list at `path`, or the last answer while GitHub says it has not changed.
+fn page<T: Clone>(
+    cache: &Cache<Page<T>>,
+    path: &str,
+    number: usize,
+    list: &str,
+    keep: impl Fn(&Value) -> Option<T>,
+) -> Result<Page<T>, GhError> {
+    let path = if number == 1 {
+        path.to_owned()
+    } else {
+        format!("{path}&page={number}")
+    };
+    cache.read(&path, |etag| {
+        Gh.answer(HOST, &path, etag)?
+            .parsed(&path, |body| kept(body, list, &keep))
+    })
+}
+
+/// The entries `keep` reads of the list `list` in the page `body`. Each entry is parsed and
+/// dropped before the next: a page parsed whole takes several times its megabyte, and the
+/// allocator holds on to that much in every arena a read ever ran in.
+fn kept<T>(
+    body: &str,
+    list: &str,
+    keep: impl Fn(&Value) -> Option<T>,
+) -> serde_json::Result<Page<T>> {
+    let raw: Vec<&RawValue> = if list.is_empty() {
+        serde_json::from_str(body)?
+    } else {
+        let page: HashMap<String, &RawValue> = serde_json::from_str(body)?;
+        match page.get(list) {
+            Some(entries) => serde_json::from_str(entries.get())?,
+            None => Vec::new(),
+        }
+    };
+    let mut entries = Vec::new();
+    for entry in &raw {
+        entries.extend(keep(&serde_json::from_str(entry.get())?));
+    }
+    Ok(Page {
+        entries,
+        full: raw.len() >= PAGE,
+    })
 }
 
 /// Refuses a `[ci] repos` entry that would build a path GitHub reads as another.
@@ -1060,6 +1102,16 @@ fn runner(value: &Value) -> Option<Runner> {
         id: value["id"].as_u64()?,
         name: value["name"].as_str()?.to_owned(),
         state: RunnerState::of(value["status"].as_str()?, value["busy"].as_bool()?),
+    })
+}
+
+/// One entry of an `actions/runs` response as its times; none when it has no id.
+fn run_times(value: &Value) -> Option<RunTimes> {
+    let at = |key: &str| Timestamp::parse(value[key].as_str()?).map(Timestamp::unix_millis);
+    Some(RunTimes {
+        id: value["id"].as_u64()?,
+        created: at("created_at"),
+        updated: at("updated_at"),
     })
 }
 
