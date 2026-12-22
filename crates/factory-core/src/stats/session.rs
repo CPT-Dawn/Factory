@@ -82,14 +82,7 @@ pub struct Parsed {
 
 impl Parsed {
     pub(crate) fn tool(&mut self, name: &str) -> &mut ToolCount {
-        let at = match self.tools.iter().position(|(n, _)| n == name) {
-            Some(at) => at,
-            None => {
-                self.tools.push((name.to_owned(), ToolCount::default()));
-                self.tools.len() - 1
-            }
-        };
-        &mut self.tools[at].1
+        js::slot(&mut self.tools, name)
     }
 
     pub(crate) fn error(&mut self, ts: Option<i64>, tool: &str, cls: &str, kind: Kind, text: &str) {

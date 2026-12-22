@@ -55,7 +55,7 @@ fn digits(text: &str) -> Option<i64> {
     text.parse().ok()
 }
 
-fn days_in_month(year: i64, month: i64) -> i64 {
+pub(crate) fn days_in_month(year: i64, month: i64) -> i64 {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     match month {
         2 if leap => 29,
@@ -67,7 +67,7 @@ fn days_in_month(year: i64, month: i64) -> i64 {
 
 /// The days from 1970-01-01 to this proleptic Gregorian date, by Howard Hinnant's
 /// `days_from_civil`.
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+pub(crate) fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year.div_euclid(400);
     let yoe = year.rem_euclid(400);
@@ -94,7 +94,7 @@ impl fmt::Display for Timestamp {
 
 /// The proleptic Gregorian date `days` after 1970-01-01, by Howard Hinnant's
 /// `civil_from_days`.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub(crate) fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);

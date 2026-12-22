@@ -15,7 +15,8 @@ use serde_json::{Map, Value, json};
 
 use super::classify::{js_regex, try_js_regex};
 use super::js;
-use super::report::{js_string, locale_compare, num, number_string, round, to_fixed1};
+use super::js::{pad_end, pad_start, slot, units};
+use super::report::{js_string, locale_compare, num, number_string, round, template, to_fixed1};
 use super::session::is_synthetic;
 
 /// Every section is cut to this many lines, with a line saying how many were left out.
@@ -213,10 +214,6 @@ fn squeeze(s: &str) -> String {
         .join(" ")
 }
 
-fn units(s: &str) -> usize {
-    s.encode_utf16().count()
-}
-
 /// Where a lone high surrogate stands in a digest's strings: [`MARK`], then U+F0000 plus the
 /// surrogate's offset from U+D800, in the Supplementary Private Use Area-A. The text prints the
 /// pair as U+FFFD and the JSON as the surrogate's \uXXXX escape, as the bun tool did; a character
@@ -248,14 +245,6 @@ fn lone(c: char) -> Option<u32> {
     (LONE..LONE + 0x400)
         .contains(&u32::from(c))
         .then(|| 0xD800 + u32::from(c) - LONE)
-}
-
-fn pad_end(s: &str, width: usize) -> String {
-    format!("{s}{}", " ".repeat(width.saturating_sub(units(s))))
-}
-
-fn pad_start(s: &str, width: usize) -> String {
-    format!("{}{s}", " ".repeat(width.saturating_sub(units(s))))
 }
 
 /// `JSON.stringify(v)`: keys that are array indices first, in order, numbers as JavaScript
@@ -345,11 +334,6 @@ fn truthy(v: &Value, key: &str) -> bool {
 fn string_or_empty(v: Option<&Value>) -> String {
     v.filter(|x| !x.is_null())
         .map_or_else(String::new, js_string)
-}
-
-/// `${x}`: "undefined" for a missing value.
-fn template(v: Option<&Value>) -> String {
-    v.map_or_else(|| "undefined".into(), js_string)
 }
 
 /// A value as a map key, as JavaScript's `Map` tells keys apart.
@@ -1148,10 +1132,7 @@ fn summary(s: &Session, main: &Log, subs: &[Log], only_subagents: bool) -> Diges
     }
     let mut counts: Vec<(String, usize)> = Vec::new();
     for c in &main.calls {
-        match counts.iter_mut().find(|(n, _)| *n == c.name) {
-            Some((_, k)) => *k += 1,
-            None => counts.push((c.name.clone(), 1)),
-        }
+        *slot(&mut counts, &c.name) += 1;
     }
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| locale_compare(&a.0, &b.0)));
     let tools = cap(&counts);

@@ -14,9 +14,10 @@ use std::collections::{HashMap, HashSet};
 use serde_json::{Map, Value, json};
 
 use crate::review::{Place, is_spec};
+use crate::timestamp::civil_from_days;
 
 use super::git::{self, HarnessCommit, HarnessTag};
-use super::js;
+use super::js::{self, pad_end, pad_start, slot};
 use super::prices::{self, Usage, family};
 
 /// One row of the `sessions` table. A count the store holds as NULL is 0, as JavaScript adds
@@ -440,8 +441,16 @@ fn is_str(e: &Event, key: &str, want: &str) -> bool {
 }
 
 /// `${x}` of a field: "undefined" for a missing one.
-fn template(v: Option<&Value>) -> String {
+pub(super) fn template(v: Option<&Value>) -> String {
     v.map_or_else(|| "undefined".to_owned(), js_string)
+}
+
+/// A measure with the count it rests on.
+fn with_n(m: M, f: Fmt) -> String {
+    match m.v {
+        None => "–".to_owned(),
+        Some(v) => format!("{} ({})", fmt(Some(v), f), number_string(m.n)),
+    }
 }
 
 /// `String(x)` of a JSON value, as JavaScript writes it.
@@ -943,10 +952,7 @@ impl Report<'_> {
             let k = present(e, "phone")
                 .or_else(|| present(e, "model"))
                 .map_or_else(|| "?".to_owned(), js_string);
-            match by_phone.iter_mut().find(|(p, _)| *p == k) {
-                Some((_, evs)) => evs.push(e),
-                None => by_phone.push((k, vec![e])),
-            }
+            slot(&mut by_phone, &k).push(e);
         }
         let mut stretches: Vec<f64> = Vec::new();
         let until = (w.to as f64).min(self.now_s());
@@ -1419,28 +1425,12 @@ impl Report<'_> {
                 s.model.clone().unwrap_or_else(|| "?".into()),
                 s.effort.clone().unwrap_or_else(|| "?".into()),
             );
-            match groups.iter_mut().find(|(g, _)| *g == k) {
-                Some((_, ss)) => ss.push(s),
-                None => groups.push((k, vec![s])),
-            }
+            slot(&mut groups, &k).push(s);
         }
         let mut started_on: Vec<(String, HashSet<String>)> = Vec::new();
-        fn started<'x>(
-            on: &'x mut Vec<(String, HashSet<String>)>,
-            tier: &str,
-        ) -> &'x mut HashSet<String> {
-            let at = match on.iter().position(|(t, _)| t == tier) {
-                Some(at) => at,
-                None => {
-                    on.push((tier.to_owned(), HashSet::new()));
-                    on.len() - 1
-                }
-            };
-            &mut on[at].1
-        }
         let mut rows: Vec<ModelRow> = Vec::new();
         for ((role, model, effort), ss) in &groups {
-            let mut per_ticket: Vec<(String, f64, f64)> = Vec::new();
+            let mut per_ticket: Vec<(String, (f64, f64))> = Vec::new();
             let mut revs: Vec<&Event> = Vec::new();
             for s in ss {
                 let mine = by_session.get(s.id.as_str()).cloned().unwrap_or_default();
@@ -1458,18 +1448,14 @@ impl Report<'_> {
                     }
                 }
                 for key in seen {
-                    match per_ticket.iter_mut().find(|(k, ..)| *k == key) {
-                        Some((_, tokens, dollars)) => {
-                            *tokens += total_tokens(s);
-                            *dollars += cost(s);
-                        }
-                        None => per_ticket.push((key, total_tokens(s), cost(s))),
-                    }
+                    let (tokens, dollars): &mut (f64, f64) = slot(&mut per_ticket, &key);
+                    *tokens += total_tokens(s);
+                    *dollars += cost(s);
                 }
             }
             if role == "implementer" {
                 let tier = tier_of(model, (effort != "?").then_some(effort.as_str()));
-                let set = started(&mut started_on, &tier);
+                let set = slot(&mut started_on, tier.as_str());
                 for (t, ..) in &per_ticket {
                     set.insert(t.clone());
                 }
@@ -1492,10 +1478,8 @@ impl Report<'_> {
                 sessions: ss.len(),
                 tokens: median(&ss.iter().map(|s| total_tokens(s)).collect::<Vec<_>>()),
                 tickets: per_ticket.len(),
-                tokens_per_ticket: median(
-                    &per_ticket.iter().map(|(_, v, _)| *v).collect::<Vec<_>>(),
-                ),
-                cost_per_ticket: median(&per_ticket.iter().map(|(.., v)| *v).collect::<Vec<_>>()),
+                tokens_per_ticket: median(&per_ticket.iter().map(|(_, v)| v.0).collect::<Vec<_>>()),
+                cost_per_ticket: median(&per_ticket.iter().map(|(_, v)| v.1).collect::<Vec<_>>()),
                 blocking: blocking_m(&with_counts),
                 r1_clean: ratio(
                     len(r1.iter().filter(|d| is_str(d, "verdict", "clean")).count()),
@@ -1537,7 +1521,7 @@ impl Report<'_> {
             })
             .collect();
         for (from, _, ticket) in &escs {
-            started(&mut started_on, from).insert(ticket.clone());
+            slot(&mut started_on, from.as_str()).insert(ticket.clone());
         }
         let mut esc: Vec<(String, Escalation)> = Vec::new();
         for e in unlabelled {
@@ -1563,7 +1547,7 @@ impl Report<'_> {
             let at = match esc.iter().position(|(k, _)| *k == key) {
                 Some(at) => at,
                 None => {
-                    let tickets = started(&mut started_on, from).len();
+                    let tickets = slot(&mut started_on, from.as_str()).len();
                     esc.push((
                         key,
                         Escalation {
@@ -1804,10 +1788,7 @@ impl Report<'_> {
             let mut g: Vec<(Vec<String>, Vec<&Event>)> = Vec::new();
             for r in ok.iter().copied() {
                 let k = key(r);
-                match g.iter_mut().find(|(gk, _)| *gk == k) {
-                    Some((_, rs)) => rs.push(r),
-                    None => g.push((k, vec![r])),
-                }
+                slot(&mut g, &k).push(r);
             }
             g.sort_by(|(a, _), (b, _)| locale_compare(&a.join("\0"), &b.join("\0")));
             g
@@ -2028,10 +2009,7 @@ impl Report<'_> {
         }
         let mut by_cls: Vec<(String, usize)> = Vec::new();
         for r in &rows {
-            match by_cls.iter_mut().find(|(c, _)| *c == r.cls) {
-                Some((_, n)) => *n += 1,
-                None => by_cls.push((r.cls.clone(), 1)),
-            }
+            *slot(&mut by_cls, &r.cls) += 1;
         }
         struct Group<'a> {
             key: String,
@@ -2090,10 +2068,7 @@ impl Report<'_> {
         for r in self.events("review", w) {
             let text = present(r, "tags").map_or_else(String::new, js_string);
             for t in text.split(',').map(js::trim).filter(|t| !t.is_empty()) {
-                match tags.iter_mut().find(|(k, _)| k == t) {
-                    Some((_, n)) => *n += 1,
-                    None => tags.push((t.to_owned(), 1)),
-                }
+                *slot(&mut tags, t) += 1;
             }
         }
         if tags.is_empty() {
@@ -2154,10 +2129,6 @@ impl Report<'_> {
         if rows.is_empty() {
             return Vec::new();
         }
-        let with_n = |m: M, f: Fmt| match m.v {
-            None => "–".to_owned(),
-            Some(v) => format!("{} ({})", fmt(Some(v), f), number_string(m.n)),
-        };
         let mut out = vec![
             "## By model".to_owned(),
             String::new(),
@@ -2212,10 +2183,6 @@ impl Report<'_> {
         if rows.is_empty() {
             return Vec::new();
         }
-        let with_n = |m: M, f: Fmt| match m.v {
-            None => "–".to_owned(),
-            Some(v) => format!("{} ({})", fmt(Some(v), f), number_string(m.n)),
-        };
         let line = |r: &ReviewerRow| {
             format!(
                 "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
@@ -2356,33 +2323,12 @@ impl Report<'_> {
 pub fn iso_minute(ts: i64) -> String {
     let days = ts.div_euclid(86_400);
     let secs = ts.rem_euclid(86_400);
-    // Days since 1970-01-01 to a civil date (Howard Hinnant's days_from_civil, inverted).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
+    let (year, month, day) = civil_from_days(days);
     format!(
         "{year:04}-{month:02}-{day:02}T{:02}:{:02}",
         secs / 3600,
         secs % 3600 / 60
     )
-}
-
-/// `s.padEnd(n)`, counting UTF-16 units as JavaScript does.
-fn pad_end(s: &str, n: usize) -> String {
-    let have = s.encode_utf16().count();
-    format!("{s}{}", " ".repeat(n.saturating_sub(have)))
-}
-
-/// `s.padStart(n)`.
-fn pad_start(s: &str, n: usize) -> String {
-    let have = s.encode_utf16().count();
-    format!("{}{s}", " ".repeat(n.saturating_sub(have)))
 }
 
 impl Report<'_> {
