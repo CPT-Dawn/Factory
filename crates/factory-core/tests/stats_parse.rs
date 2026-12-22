@@ -41,7 +41,10 @@ fn each_session_log_reads_as_the_bun_tool_read_it() {
             size: m["size"].as_i64().unwrap(),
             mtime: m["mtime"].as_i64().unwrap(),
         };
-        let got = shown(&parse_session(case["text"].as_str().unwrap(), &meta));
+        let got = shown(&parse_session(
+            case["text"].as_str().unwrap().split('\n'),
+            &meta,
+        ));
         assert_eq!(got, want(case), "{}", case["name"]);
     }
 }
@@ -67,7 +70,7 @@ fn a_synthetic_message_is_no_request() {
         r#"{"type":"assistant","message":{"id":"m2","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0},"content":[]}}"#,
     ]
     .join("\n");
-    let row = parse_session(&text, &main_log()).row;
+    let row = parse_session(text.split('\n'), &main_log()).row;
     assert_eq!((row.requests, row.input, row.output), (1, 3, 5));
     assert_eq!(row.model.as_deref(), Some("claude-opus-5-5"));
 }
@@ -99,7 +102,7 @@ fn script_failures(calls: &[(&str, Value, &str)], thrown: Option<&str>) -> Vec<(
         );
     }
     let text: Vec<String> = lines.iter().map(Value::to_string).collect();
-    parse_session(&text.join("\n"), &main_log())
+    parse_session(text, &main_log())
         .errors
         .into_iter()
         .map(|e| (e.tool, format!("{} {}", e.kind, e.cls)))

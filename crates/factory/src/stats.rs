@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -512,6 +513,14 @@ fn read_lossy(path: &Path) -> Option<String> {
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The lines of `log`, one in memory at a time: session logs run to tens of megabytes, and the
+/// allocator would keep that much in each thread's arena that ever read one whole.
+fn lossy_lines(log: fs::File) -> impl Iterator<Item = std::io::Result<String>> {
+    BufReader::new(log)
+        .split(b'\n')
+        .map(|line| line.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))
+}
+
 fn names(dir: &Path) -> Option<Vec<String>> {
     Some(
         fs::read_dir(dir)
@@ -592,7 +601,7 @@ fn ingest_sessions(
         if known.get(&id) == Some(&(size, mtime)) {
             continue;
         }
-        let Some(text) = read_lossy(&file) else {
+        let Ok(log) = fs::File::open(&file) else {
             continue;
         };
         let meta = SessionMeta {
@@ -602,7 +611,12 @@ fn ingest_sessions(
             size,
             mtime,
         };
-        let mut parsed = parse_session(&text, &meta);
+        let mut broken = false;
+        let lines = lossy_lines(log).map_while(|line| line.map_err(|_| broken = true).ok());
+        let mut parsed = parse_session(lines, &meta);
+        if broken {
+            continue;
+        }
         if meta.parent.is_some() {
             parsed.row.agent = agent_type(&file);
         }
@@ -770,12 +784,13 @@ fn save(db: &mut Connection, p: &Parsed, old: &[String]) -> rusqlite::Result<()>
 
 /// Copies new ledger lines (a line's hash is its id, so reading one again adds nothing).
 fn ingest_events(metrics: &mut Metrics, ledger: &Path) -> rusqlite::Result<usize> {
-    let Some(text) = read_lossy(ledger) else {
+    let Ok(log) = fs::File::open(ledger) else {
         return Ok(0);
     };
     let tx = metrics.db.transaction()?;
     let mut n = 0;
-    for row in text.split('\n').filter_map(event_row) {
+    let lines = lossy_lines(log).map_while(Result::ok);
+    for row in lines.filter_map(|line| event_row(&line)) {
         n += tx.execute(
             "INSERT OR IGNORE INTO events (id, ts, type, repo, data) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![row.id, row.ts, row.kind, row.repo, row.data],
