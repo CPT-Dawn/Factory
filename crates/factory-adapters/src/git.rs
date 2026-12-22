@@ -294,7 +294,7 @@ impl Drop for Checkout {
 }
 
 /// The path, from the top of the tree, that the link at `path` to `target` names; none when it
-/// leaves the tree.
+/// leaves the tree or names its top.
 fn linked(path: &str, target: &str) -> Option<String> {
     if target.starts_with('/') {
         return None;
@@ -310,7 +310,7 @@ fn linked(path: &str, target: &str) -> Option<String> {
             name => names.push(name),
         }
     }
-    Some(names.join("/"))
+    (!names.is_empty()).then(|| names.join("/"))
 }
 
 /// The error a git command that exited non-zero is: its first stderr line.

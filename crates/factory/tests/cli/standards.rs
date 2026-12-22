@@ -113,6 +113,22 @@ fn a_standards_file_that_links_to_another_carries_that_files_base_text() {
 }
 
 #[test]
+fn a_standards_file_that_links_to_the_repo_itself_is_no_standards_file() {
+    let sandbox = Sandbox::new();
+    let repo = repo_over(&sandbox, &[("AGENTS.md", RULE)]);
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    std::os::unix::fs::symlink(".", repo.join("CLAUDE.md")).unwrap();
+    commit(&sandbox, &repo, &[]);
+    sandbox.git(&repo, &["checkout", "-q", "-B", "work"]);
+    commit(&sandbox, &repo, &[("a.txt", "a\n")]);
+
+    let shown = standards(&sandbox, &repo);
+
+    assert!(shown.contains(RULE), "{shown}");
+    assert!(!shown.contains("CLAUDE.md at main"), "{shown}");
+}
+
+#[test]
 fn a_standards_file_new_in_the_diff_is_carried_as_proposed() {
     let sandbox = Sandbox::new();
     let repo = repo_over(&sandbox, &[]);
