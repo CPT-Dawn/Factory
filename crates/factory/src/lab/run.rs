@@ -339,7 +339,12 @@ impl Say {
 /// run that starts its stack first takes longer.
 const AWAKE: Duration = Duration::from_secs(5);
 
-/// Starts `argv` with `env` on top of this process's, its stdout and stderr in `log` if given.
+/// Tells a leased command the second since the epoch it was started at, so that a deadline of its
+/// own counts from there and not from when it was queued. One the caller set stays.
+const COMMAND_START: &str = "DEVLAB_COMMAND_START";
+
+/// Starts `argv` with `env` on top of this process's, its stdout and stderr in `log` if given,
+/// and [`COMMAND_START`].
 fn spawn(argv: &[String], env: &[(String, String)], log: Option<&File>) -> std::io::Result<Child> {
     let Some((program, args)) = argv.split_first() else {
         return Err(std::io::ErrorKind::InvalidInput.into());
@@ -348,6 +353,9 @@ fn spawn(argv: &[String], env: &[(String, String)], log: Option<&File>) -> std::
     command
         .args(args)
         .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    if std::env::var_os(COMMAND_START).is_none_or(|set| set.is_empty()) {
+        command.env(COMMAND_START, super::service::now().to_string());
+    }
     if let Some(file) = log {
         command.stdout(Stdio::from(file.try_clone()?));
         command.stderr(Stdio::from(file.try_clone()?));

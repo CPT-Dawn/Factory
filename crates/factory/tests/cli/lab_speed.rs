@@ -231,3 +231,28 @@ fn a_waiter_gets_the_phone_only_once_the_last_lease_is_cleaned_off_it() {
         reverses(&sandbox, "FAKEPHONE01")
     );
 }
+
+#[test]
+fn a_leased_command_is_told_when_it_started_unless_its_caller_says() {
+    let (sandbox, world) = lab();
+    let wt = world.worktree("demo-start");
+    let acquired = owned(&sandbox, &wt, &["acquire", "--no-device", "--quiet"]);
+    assert_eq!(acquired.code, 0, "{acquired:?}");
+    let print = ["--", "sh", "-c", "date +%s; echo \"$DEVLAB_COMMAND_START\""];
+    for verb in [&["run", "--no-device", "--quiet"][..], &["exec"][..]] {
+        let args = [verb, &print].concat();
+        let told = |set: &str| -> Vec<String> {
+            let mut cmd = devlab(&sandbox, &wt, &args);
+            cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string())
+                .env("DEVLAB_COMMAND_START", set);
+            let out = run(cmd);
+            assert_eq!(out.code, 0, "{out:?}");
+            out.stdout.lines().map(str::to_owned).collect()
+        };
+
+        let own = told("");
+        let (now, start): (i64, i64) = (own[0].parse().unwrap(), own[1].parse().unwrap());
+        assert!((0..=5).contains(&(now - start)), "{verb:?}: {own:?}");
+        assert_eq!(told("1234")[1], "1234", "{verb:?}");
+    }
+}
