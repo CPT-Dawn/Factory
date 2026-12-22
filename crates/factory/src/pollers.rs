@@ -12,6 +12,9 @@
 //! head unfinished until it completes. While a
 //! listener is attached, a poller still reads every two minutes, in case the stream stalled.
 //!
+//! While GitHub's rate limit holds, a poller asks nothing and its waits go on: it reads again
+//! once the hold is over.
+//!
 //! Waits hold the poller; when the last one ends, the poller stops and its listener is killed.
 //!
 //! A wait on CI is kept in the database while its CLI waits, like every blocking wait (see
@@ -24,17 +27,19 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use factory_adapters::gh::{CiReads, Gh, Heard, Listener};
+use factory_adapters::gh::{CiReads, Gh, GhError, HOST, Heard, Listener, Meter};
 use factory_core::ci::{self, Branch, CheckRun, PullRequest, Tally, Verdict, Watched, WorkflowRun};
 use factory_core::duration;
 use factory_core::exit::Exit;
+use factory_core::github::is_limit;
 use tokio::sync::{broadcast, watch};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
+use crate::github;
 use crate::lock;
 use crate::output::Failure;
-use crate::paths::Paths;
+use crate::paths::{Paths, look_every};
 use crate::protocol::WaitCiResult;
 
 /// How many lines of a failed job's log the file keeps.
@@ -43,9 +48,14 @@ const TAIL_LINES: usize = 40;
 const ATTACHED_CHECK: Duration = Duration::from_secs(120);
 /// How many reads in a row may fail before the waits on a pull request fail with them.
 const READ_FAILURES: u32 = 3;
+/// How long a lookup that a rate limit refused waits before it asks again. It asks GitHub's
+/// GraphQL API, whose budget the [`Meter`] doesn't know.
+const LOOKUP_RETRY: Duration = Duration::from_secs(60);
 
 pub struct Pollers {
     paths: Paths,
+    /// The budget of github.com.
+    meter: Arc<Meter>,
     running: Mutex<HashMap<Watched, Weak<Poller>>>,
     /// Each pull request or branch a wait joins a poller on, for the CI watcher it wakes:
     /// every one of them, however many arrive while the watcher reads.
@@ -58,6 +68,8 @@ const HEARD: usize = 64;
 
 /// One pull request's poller; it stops when the last wait holding it drops it.
 struct Poller {
+    /// The budget of its host.
+    meter: Arc<Meter>,
     seen: watch::Receiver<Seen>,
     task: AbortHandle,
 }
@@ -88,9 +100,10 @@ pub struct Watch {
 }
 
 impl Pollers {
-    pub fn new(paths: Paths) -> Pollers {
+    pub fn new(paths: Paths, meter: Arc<Meter>) -> Pollers {
         Pollers {
             paths,
+            meter,
             running: Mutex::new(HashMap::new()),
             watched: broadcast::channel(HEARD).0,
         }
@@ -123,10 +136,16 @@ impl Pollers {
         if let Some(poller) = running.get(&pr).and_then(Weak::upgrade) {
             return Ok(Watch { pr, poller });
         }
+        let meter = if pr.host().eq_ignore_ascii_case(HOST) {
+            Arc::clone(&self.meter)
+        } else {
+            github::own_meter()
+        };
         let (tx, seen) = watch::channel(Seen::Nothing);
-        let reader = Reader::new(self.paths.clone(), pr.clone());
+        let reader = Reader::new(self.paths.clone(), pr.clone(), Arc::clone(&meter));
         let task = tokio::spawn(run(reader, interval, tx));
         let poller = Arc::new(Poller {
+            meter,
             seen,
             task: task.abort_handle(),
         });
@@ -137,7 +156,7 @@ impl Pollers {
     /// The pull request `pr` names from `cwd`.
     async fn pull(&self, pr: &str, cwd: PathBuf) -> Result<PullRequest, Failure> {
         let named = pr.to_owned();
-        let url = blocking(move || Gh.url(&named, &cwd))
+        let url = looked_up(move || Gh.url(&named, &cwd))
             .await?
             .map_err(|e| {
                 Failure::precondition(format!(
@@ -151,7 +170,7 @@ impl Pollers {
 
     /// The branch `name` of the repo whose checkout is `cwd`.
     async fn branch(&self, name: &str, cwd: PathBuf) -> Result<Branch, Failure> {
-        let url = blocking(move || Gh.repo_url(&cwd)).await?.map_err(|e| {
+        let url = looked_up(move || Gh.repo_url(&cwd)).await?.map_err(|e| {
             Failure::precondition(format!(
                 "cannot find the repo of branch {name}: {e}; wait on it from the repo's checkout"
             ))
@@ -192,7 +211,16 @@ impl Watch {
                     }
                 }
                 () = tokio::time::sleep_until(deadline) => {
-                    return Err(Failure::new(Exit::Timeout, still(&self.pr, &now, limit)));
+                    let said = match self.poller.meter.held() {
+                        Some(hold) => format!(
+                            "{}'s checks are not known after {}: {}; wait again",
+                            self.pr,
+                            duration::show(limit),
+                            github::why(&hold)
+                        ),
+                        None => still(&self.pr, &now, limit),
+                    };
+                    return Err(Failure::new(Exit::Timeout, said));
                 }
             }
         }
@@ -274,6 +302,10 @@ async fn run(mut reader: Reader, interval: Duration, seen: watch::Sender<Seen>) 
             }
             attached |= heard.contains(&Heard::Attached);
         }
+        if reader.meter.held().is_some() {
+            next_poll = Some(Instant::now() + interval);
+            continue;
+        }
         let (back, read) = match tokio::task::spawn_blocking(move || {
             let read = reader.read();
             (reader, read)
@@ -306,6 +338,8 @@ async fn run(mut reader: Reader, interval: Duration, seen: watch::Sender<Seen>) 
                 seen.send_replace(fresh);
             }
             Ok(None) => failures = 0,
+            // The meter has said why, and the read is made again once the hold is over.
+            Err(_) if reader.meter.held().is_some() => next_poll = Some(now + interval),
             Err(e) => {
                 failures += 1;
                 eprintln!("factory: reading {pr}'s checks failed: {e}");
@@ -354,6 +388,7 @@ struct Head {
 struct Reader {
     paths: Paths,
     pr: Watched,
+    meter: Arc<Meter>,
     reads: CiReads,
     /// What the last read that worked in full saw; none before it, and none to have the next
     /// read published whatever it sees.
@@ -361,10 +396,11 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(paths: Paths, pr: Watched) -> Reader {
+    fn new(paths: Paths, pr: Watched, meter: Arc<Meter>) -> Reader {
         Reader {
             paths,
-            reads: CiReads::on(pr.host()),
+            reads: CiReads::on(pr.host(), Arc::clone(&meter)),
+            meter,
             pr,
             last: None,
         }
@@ -460,6 +496,7 @@ impl Reader {
     /// The failures' file of `head`: each failed or cancelled check, its URL and its log's
     /// tail.
     fn failures(&self, head: &str, tally: &Tally) -> String {
+        let repo = format!("{}/{}", self.pr.owner(), self.pr.repo());
         let mut text = format!(
             "# {} at {}: {} failed",
             self.pr,
@@ -485,7 +522,7 @@ impl Reader {
                         format!("No log: the job never started ({conclusion}).\n")
                     })
                 }
-                Some(ci::ACTIONS) => match Gh.job_log(&self.pr, run.id) {
+                Some(ci::ACTIONS) => match self.reads.job_log(&repo, run.id) {
                     Ok(log) => {
                         text.push_str("```text\n");
                         for line in ci::tail(&log, TAIL_LINES) {
@@ -519,6 +556,23 @@ mod private {
             DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
         }
         crate::whole::write_private(path, text.as_bytes())
+    }
+}
+
+/// What `look` finds, asked again while a rate limit of GitHub's refuses it: the wait's own timeout
+/// ends it.
+async fn looked_up<T: Send + 'static>(
+    look: impl Fn() -> Result<T, GhError> + Send + Sync + 'static,
+) -> Result<Result<T, GhError>, Failure> {
+    let look = Arc::new(look);
+    loop {
+        let again = Arc::clone(&look);
+        match blocking(move || again()).await? {
+            Err(GhError(why)) if is_limit(&why) => {
+                tokio::time::sleep(look_every(LOOKUP_RETRY)).await;
+            }
+            found => return Ok(found),
+        }
     }
 }
 

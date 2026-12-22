@@ -74,6 +74,16 @@ Every command prints one line by default, `--json` on request, and uses fixed ex
 
 Status: every command above but `factory hook`, `factory recall`, `factory worktree setup`, `factory doctor` and `factory prune --dry-run` works through the daemon, which `factory install` sets up as a systemd user socket. `factory review` tries its backends in the order `~/.config/factory/config.toml` gives them. The spec is issue #1.
 
+## GitHub's rate limit
+
+GitHub gives the owner's token 5,000 REST calls an hour, which the daemon shares with every agent that runs `gh`. The daemon reads what is left from each answer. Every read it repeats sends the last answer's ETag, and an unchanged answer costs nothing.
+
+- **Under a fifth of the limit** (1,000 calls), the rest is a reserve for `factory wait ci`. The waits go on as before. The CI watcher reads every 6 minutes instead of every minute, and the Docket every 30 instead of every 5.
+- **When the limit is used up**, or GitHub asks for a pause (its secondary limit, with or without a `retry-after`), the daemon asks nothing until the time GitHub names. With no time named it waits a minute, then twice as long after each refusal, up to an hour. The pause outlives a restart of the daemon.
+- **A `factory wait ci` goes on through the pause** and answers after it. One whose own timeout ends first exits 124 and says until when GitHub is not asked.
+
+`factory status` has a `github:` row only while the budget is low or used up, with the local time it ends. `factory status --json` always has `github`: `state` (`ok`, `low`, `used_up` or `slowed_down`), `limit`, `remaining`, `resets`, `seen` and `held_until` in milliseconds, and `until`, the local time. They are null until GitHub has answered once. During a pause the cockpit's CI section and Docket say `github unreachable` and keep their last rows, stale since the pause or the last read.
+
 ## The lab's emulators
 
 The machine config, `~/.config/devlab/config.json` (`$XDG_CONFIG_HOME`), says what the emulators are made from:

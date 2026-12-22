@@ -4,9 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::support::github::{
-    FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT,
-};
+use crate::support::github::{FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, TIMED_OUT, TOO_FAST};
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, spawn, stop_daemon};
 
@@ -850,9 +848,125 @@ fn a_403_keeps_the_last_good_answer_marked_stale() {
     stale_after(FORBIDDEN, "HTTP 403");
 }
 
+/// Seconds since the epoch, `secs` from now.
+fn in_secs(secs: i64) -> i64 {
+    jiff::Timestamp::now().as_second() + secs
+}
+
+/// What `factory status --json` shows of GitHub's budget once its state is `state`.
+fn budget_when(sandbox: &Sandbox, state: &str) -> Value {
+    let mut github = Value::Null;
+    assert!(
+        poll_until(|| {
+            github = status(sandbox)["github"].clone();
+            github["state"] == state
+        }),
+        "never {state}: {github}"
+    );
+    github
+}
+
 #[test]
-fn a_spent_rate_limit_keeps_the_last_good_answer_marked_stale() {
-    stale_after(RATE_LIMITED, "rate limit");
+fn while_the_limit_holds_nothing_is_asked_and_the_feed_says_so_with_the_last_known_rows() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let good = idle(&sandbox)["repos"][0].clone();
+
+    let reset = in_secs(3600);
+    github.limit_until(reset);
+    move_clock(&sandbox, 61);
+    let wait = spawn(sandbox.factory_command(&["wait", "ci", "12", "--timeout", "3h"]));
+    let budget = budget_when(&sandbox, "used_up");
+    assert_eq!(budget["limit"], 5000, "{budget}");
+    assert_eq!(budget["remaining"], 0, "{budget}");
+    assert_eq!(budget["held_until"], reset * 1000, "{budget}");
+
+    let (chip, card) = bar_ci(&sandbox);
+    assert_eq!(card["error"], "github unreachable", "{card}");
+    assert!(card["stale_since"].is_string(), "{card}");
+    assert_eq!(card["green"], 1, "main's last known state: {card}");
+    assert_eq!(chip["text"], "all green", "{chip}");
+    assert_eq!(
+        card["runners"],
+        json!({"busy": 1, "idle": 1, "total": 2}),
+        "{card}"
+    );
+    let shop = status(&sandbox)["ci"]["repos"][0].clone();
+    assert_eq!(shop["seen"], good["seen"]);
+    assert_eq!(shop["error"], Value::Null, "the hold says why: {shop}");
+
+    // A restarted daemon reads every repo at start, but not before the reset.
+    stop_daemon(&sandbox);
+    let asked = sandbox.calls("gh").len();
+    move_clock(&sandbox, 1800);
+    let kept = budget_when(&sandbox, "used_up");
+    assert_eq!(kept["held_until"], budget["held_until"], "{kept}");
+    assert_eq!(bar_ci(&sandbox).1["error"], "github unreachable");
+    let since: Vec<_> = sandbox.calls("gh").split_off(asked);
+    assert!(
+        since.iter().all(|call| call[0] != "api"),
+        "asked during the hold: {since:?}"
+    );
+
+    github.lift_limit();
+    move_clock(&sandbox, 3602);
+    let out = finish(wait);
+    assert_eq!(out.code, 0, "{out:?}");
+    budget_when(&sandbox, "ok");
+    shop_when(&sandbox, |shop| shop["seen"] != good["seen"]);
+    let (_, card) = bar_ci(&sandbox);
+    assert!(card["error"].is_null(), "{card}");
+    assert!(card["stale_since"].is_null(), "{card}");
+}
+
+#[test]
+fn a_secondary_limit_is_held_for_the_time_github_names() {
+    let sandbox = watching(0);
+    let github = FakeGitHub::install(&sandbox);
+    github.limit(TOO_FAST);
+
+    let budget = budget_when(&sandbox, "slowed_down");
+
+    let held = budget["held_until"].as_i64().unwrap() - budget["seen"].as_i64().unwrap();
+    assert_eq!(held, 600_000, "{budget}");
+    let row = sandbox.factory(&["status"]).stdout;
+    assert!(
+        row.contains("\ngithub: asked to slow down, no calls until "),
+        "{row}"
+    );
+    github.lift_limit();
+    move_clock(&sandbox, 601);
+    shop(&sandbox);
+    budget_when(&sandbox, "ok");
+}
+
+#[test]
+fn on_the_reserve_the_watcher_leaves_six_times_as_long_between_reads() {
+    let sandbox = watching(0);
+    let github = FakeGitHub::install(&sandbox);
+    github.workflow_runs("in_progress", &[7]);
+    github.jobs(7, &[running_job()]);
+    let reset = in_secs(3000);
+    github.budget(1000, reset);
+    let ci = awaits_next_read(&sandbox);
+    let gap = |ci: &Value| ci["next"].as_i64().unwrap() - ci["repos"][0]["seen"].as_i64().unwrap();
+    assert!(gap(&ci) <= 60_000, "a thousand calls are enough: {ci}");
+    let quiet = sandbox.factory(&["status"]).stdout;
+    assert!(!quiet.contains("github:"), "{quiet}");
+
+    github.budget(999, reset);
+    reads_again_after(&github, &sandbox, 61, 2);
+    budget_when(&sandbox, "low");
+    let row = sandbox.factory(&["status"]).stdout;
+    assert!(
+        row.contains("\ngithub: 999 of 5000 calls left until "),
+        "{row}"
+    );
+    reads_again_after(&github, &sandbox, 422, 3);
+    let ci = awaits_next_read(&sandbox);
+    assert!(gap(&ci) > 300_000, "{ci}");
 }
 
 /// A job a runner works on.

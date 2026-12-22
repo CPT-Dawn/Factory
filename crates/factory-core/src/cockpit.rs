@@ -410,13 +410,14 @@ fn runners(ci: &Ci, on_host: impl Fn(&str) -> bool, expected: bool) -> Option<St
     )
 }
 
-/// Whether GitHub answers the CI watcher: down while every watched repo's latest read failed,
-/// unknown before any has answered; none while no repo is watched.
+/// Whether GitHub answers the CI watcher: down while every watched repo's latest read failed or
+/// its rate limit lets nothing be asked, unknown before any has answered; none while no repo is
+/// watched.
 fn github(ci: &Ci) -> Option<State> {
     if ci.repos.is_empty() {
         return None;
     }
-    if ci.repos.iter().all(|repo| repo.error.is_some()) {
+    if ci.hold.is_some() || ci.repos.iter().all(|repo| repo.error.is_some()) {
         return Some(State::Down);
     }
     if !ci.answered() {

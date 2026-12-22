@@ -189,9 +189,21 @@ fn local_midnight_is_the_start_of_the_day_in_the_zone() {
 
 #[test]
 fn the_docket_is_due_a_read_at_start_and_every_5_minutes_after() {
-    assert!(docket::due(None, MIDNIGHT));
-    assert!(!docket::due(Some(MIDNIGHT), MIDNIGHT + 5 * 60_000 - 1));
-    assert!(docket::due(Some(MIDNIGHT), MIDNIGHT + 5 * 60_000));
+    assert!(docket::due(None, MIDNIGHT, docket::REFRESH_MS));
+    assert!(!docket::due(
+        Some(MIDNIGHT),
+        MIDNIGHT + 5 * 60_000 - 1,
+        docket::REFRESH_MS
+    ));
+    assert!(docket::due(
+        Some(MIDNIGHT),
+        MIDNIGHT + 5 * 60_000,
+        docket::REFRESH_MS
+    ));
     // A clock that went back reads no sooner.
-    assert!(!docket::due(Some(MIDNIGHT), MIDNIGHT - HOUR));
+    assert!(!docket::due(
+        Some(MIDNIGHT),
+        MIDNIGHT - HOUR,
+        docket::REFRESH_MS
+    ));
 }

@@ -14,6 +14,7 @@ mod daemon;
 mod docket;
 mod doctor;
 mod fleet;
+mod github;
 mod history;
 mod hook;
 mod init;

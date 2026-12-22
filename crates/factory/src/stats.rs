@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_adapters::gh::Fetched;
+use factory_adapters::gh::{Fetched, Meter};
 use factory_adapters::stats::{GhListings, GitHistory, Listing, PER_PAGE};
 use factory_core::stats::git::{self as stats_git, HarnessCommit};
 use factory_core::stats::ledger::event_row;
@@ -414,8 +414,8 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
 
 /// The daemon's passes: one when it starts, then one each [`PERIOD_SECS`] after the last
 /// pass ended, whoever ran it. After each, the last finished week's scorecard is written, once. The daemon's log hears of a failing pass once, not at every look
-/// until it is mended.
-pub async fn keep(paths: Arc<Paths>) {
+/// until it is mended. None starts while a rate limit of GitHub's holds.
+pub async fn keep(paths: Arc<Paths>, github: Arc<Meter>) {
     let mut failing = false;
     loop {
         let due = {
@@ -424,7 +424,7 @@ pub async fn keep(paths: Arc<Paths>) {
                 .await
                 .unwrap_or(false)
         };
-        if due {
+        if due && github.held().is_none() {
             let run = Arc::clone(&paths);
             let passed = tokio::task::spawn_blocking(move || {
                 collect(&run, true).and_then(|_| report::weekly(&run))

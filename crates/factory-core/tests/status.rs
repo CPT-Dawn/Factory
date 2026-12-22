@@ -30,6 +30,7 @@ fn idle() -> Status {
         waits: Vec::new(),
         ci: Ci::default(),
         doctor: None,
+        github: Default::default(),
     }
 }
 

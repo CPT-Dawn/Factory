@@ -40,6 +40,10 @@ exit 1";
 pub const RATE_LIMITED: &str = "printf 'HTTP/2.0 403 Forbidden\\nX-Ratelimit-Remaining: 0\\n\\n{\"message\":\"API rate limit exceeded\"}'
 echo 'gh: API rate limit exceeded for user ID 1. (HTTP 403)' >&2
 exit 1";
+/// GitHub's secondary rate limit, with the seconds it wants without a call.
+pub const TOO_FAST: &str = "printf 'HTTP/2.0 403 Forbidden\\nRetry-After: 600\\nX-Ratelimit-Remaining: 4000\\n\\n{\"message\":\"You have exceeded a secondary rate limit\"}'
+echo 'gh: You have exceeded a secondary rate limit. (HTTP 403)' >&2
+exit 1";
 /// gh's own client giving up on GitHub.
 pub const TIMED_OUT: &str = "echo 'Get \"https://api.github.com/repos/CPT-Dawn/shop/actions/runners?per_page=100\": net/http: request canceled (Client.Timeout exceeded while awaiting headers)' >&2
 exit 1";
@@ -156,7 +160,7 @@ impl FakeGitHub {
             .iter()
             .map(|(id, updated)| {
                 json!({"id": id, "status": "completed", "name": "CI", "updated_at": updated,
-                       "created_at": updated})
+                       "created_at": updated, "head_branch": "fix/till"})
             })
             .collect();
         let file = if page == 1 {
@@ -287,9 +291,45 @@ impl FakeGitHub {
         fs::remove_file(self.dir.join("fail.sh")).expect("remove the failure script");
     }
 
+    /// Makes every `gh api` call fail as `body` does, as [`TOO_FAST`] does.
+    pub fn limit(&self, body: &str) {
+        fs::write(self.dir.join("limit.sh"), body).expect("write the limit script");
+    }
+
+    /// Refuses every `gh api` call, the hour's calls used up until `reset` (seconds since the
+    /// epoch).
+    pub fn limit_until(&self, reset: i64) {
+        self.limit(&RATE_LIMITED.replace(
+            "Remaining: 0",
+            &format!("Limit: 5000\\nX-Ratelimit-Remaining: 0\\nX-Ratelimit-Reset: {reset}"),
+        ));
+    }
+
+    /// Lets those calls answer again.
+    pub fn lift_limit(&self) {
+        fs::remove_file(self.dir.join("limit.sh")).expect("remove the limit script");
+    }
+
+    /// Has every answer say that `remaining` of the hour's 5000 calls are left until `reset`
+    /// (seconds since the epoch).
+    pub fn budget(&self, remaining: u32, reset: i64) {
+        fs::write(
+            self.dir.join("budget"),
+            format!(
+                "\nX-Ratelimit-Limit: 5000\nX-Ratelimit-Remaining: {remaining}\nX-Ratelimit-Reset: {reset}"
+            ),
+        )
+        .expect("write the budget");
+    }
+
     /// Leaves `repo` without the workflow runs every other repo is served.
     pub fn idle_repo(&self, repo: &str) {
         fs::write(self.dir.join(format!("idle-{repo}")), "").expect("mark an idle repo");
+    }
+
+    /// Refuses the next `gh pr view` for a rate limit.
+    pub fn limit_next_pr_view(&self) {
+        fs::write(self.dir.join("limit-pr"), "").expect("limit gh pr view");
     }
 
     /// Every `gh api` path the fake was asked for that reads the runner fleet, workflow runs,
@@ -572,6 +612,10 @@ fn script(dir: &std::path::Path) -> String {
 case "$1" in
 pr)
     while [ -f "$G/hold" ]; do sleep 0.05; done
+    if [ -f "$G/limit-pr" ]; then
+        rm "$G/limit-pr"
+        echo 'GraphQL: API rate limit already exceeded for user ID 1.' >&2; exit 1
+    fi
     if [ -f "$G/url" ]; then cat "$G/url"; else echo 'no pull requests found for branch "work"' >&2; exit 1; fi ;;
 repo)
     echo 'https://github.com/CPT-Dawn/shop' ;;
@@ -588,6 +632,7 @@ api)
         esac
         shift
     done
+    if [ -f "$G/limit.sh" ]; then . "$G/limit.sh"; exit $?; fi
     case "$path" in
     repos/CPT-Dawn/*/actions/runs\?head_sha=*) ;;
     repos/CPT-Dawn/*/actions/*)
@@ -610,6 +655,10 @@ api)
     repos/CPT-Dawn/*/actions/runners\?*)
         while [ -f "$G/hold-runners" ]; do sleep 0.05; done
         file="$G/runners.json" ;;
+    # The stats pass names its repo through gh's own placeholders.
+    'repos/{{owner}}/{{repo}}/actions/runs?'*page=1) file="$G/runs-latest.json" ;;
+    'repos/{{owner}}/{{repo}}/actions/runs?'*) file="$G/no-runs.json" ;;
+    'repos/{{owner}}/{{repo}}/pulls?'*) file="$G/no-list.json" ;;
     repos/CPT-Dawn/*/actions/runs\?status=queued*) file="$G/runs-queued.json" ;;
     repos/CPT-Dawn/*/actions/runs\?status=in_progress*) file="$G/runs-in_progress.json" ;;
     repos/CPT-Dawn/*/actions/runs\?per_page=*'&page='*)
@@ -662,6 +711,7 @@ api)
     */runs-queued.json|*/runs-in_progress.json|*/runs-latest*.json)
         if [ -f "$G/idle-$repo" ]; then file="$G/no-runs.json"; fi ;;
     esac
+    budget="$(cat "$G/budget" 2>/dev/null)"
     etag="\"$(cksum < "$file" | cut -d' ' -f1)\""
     if [ "${{etag_in#W/}}" = "$etag" ]; then code=304; else code=200; fi
     # A read is logged once it is served, so a test that saw it can change the checks.
@@ -669,18 +719,18 @@ api)
     at="$(date +%s%N)"
     if [ "$code" = 304 ]; then
         printf 'HTTP/2.0 304 Not Modified
-Etag: %s
+Etag: %s%s
 
-' "$etag"
+' "$etag" "$budget"
         echo 'gh: HTTP 304' >&2
         served
         exit 1
     fi
     printf 'HTTP/2.0 200 OK
 Content-Type: application/json; charset=utf-8
-Etag: W/%s
+Etag: W/%s%s
 
-' "$etag"
+' "$etag" "$budget"
     cat "$file"
     served ;;
 event)

@@ -35,6 +35,9 @@ pub struct Status {
     /// The watched repos' runner fleets, queued jobs and main's checks.
     #[serde(default)]
     pub ci: crate::fleet::Ci,
+    /// What GitHub's rate limit leaves the owner's token.
+    #[serde(default)]
+    pub github: crate::github::Shown,
     /// The PC's memory and CPU load; the cockpit feed shows neither (v3 on), so they stay here.
     #[serde(default)]
     pub host: Host,
@@ -375,6 +378,7 @@ pub fn screen(status: &Status) -> Vec<String> {
     claude(status, &mut rows);
     codex(status, &mut rows);
     ci(status, &mut rows);
+    rows.extend(status.github.row());
     agy(status, &mut rows);
     waits(status, &mut rows);
     if let Some(doctor) = &status.doctor {

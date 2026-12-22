@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use factory_adapters::gh::{DocketReads, GhError};
+use factory_adapters::gh::{DocketReads, GhError, Meter};
 use factory_core::docket::{self, Found, Reading};
 use factory_core::fleet::OWNER;
 
@@ -22,8 +22,8 @@ use crate::paths::look_every;
 /// How often the keeper looks at the clock.
 const TICK: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
 pub struct DocketKeeper {
+    meter: Arc<Meter>,
     reads: DocketReads,
     kept: Mutex<Kept>,
 }
@@ -39,6 +39,14 @@ struct Kept {
 }
 
 impl DocketKeeper {
+    pub fn new(meter: Arc<Meter>) -> DocketKeeper {
+        DocketKeeper {
+            reads: DocketReads::new(Arc::clone(&meter)),
+            meter,
+            kept: Mutex::default(),
+        }
+    }
+
     /// The Docket from the last good read's lists.
     pub fn snapshot(&self) -> Reading {
         let kept = lock(&self.kept);
@@ -52,12 +60,18 @@ impl DocketKeeper {
         }
     }
 
-    /// Reads as the daemon starts and every [`docket::REFRESH_MS`] after, until the daemon stops.
+    /// Reads as the daemon starts and every [`docket::REFRESH_MS`] after, until the daemon stops:
+    /// more rarely on the reserve of the waits on CI ([`Meter::pace`]), and once a hold on GitHub's
+    /// calls is over.
     pub async fn run(self: Arc<Self>) {
         let mut last: Option<i64> = None;
         loop {
             let now = clock::lab_now_ms();
-            if docket::due(last, now) {
+            let every = self.meter.pace(docket::REFRESH_MS);
+            if let Some(hold) = self.meter.held() {
+                lock(&self.kept).error = Some(crate::github::why(&hold));
+                last = None;
+            } else if docket::due(last, now, every) {
                 last = Some(now);
                 let keeper = Arc::clone(&self);
                 let _ = tokio::task::spawn_blocking(move || keeper.read()).await;
