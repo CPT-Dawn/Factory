@@ -33,7 +33,7 @@ What it refuses:
 
 - every other path, `$HOME`, other repos, the shared git dir and `/tmp` included, because the root is mounted read-only (`--ro-bind / /`). `/tmp` is left read-only rather than made a tmpfs, so inputs that live there stay visible.
 - the sockets in the runtime dir: the factory daemon's, herdr's, and systemd's user manager's. The runtime dir is replaced by an empty tmpfs.
-- every other name on the session bus. systemd's user manager (`org.freedesktop.systemd1`), which would start a unit outside the guard, answers `ServiceUnknown` through the proxy. With an API key the bus isn't reached at all: there is no proxy, and `DBUS_SESSION_BUS_ADDRESS` is unset.
+- every other name on the session bus. systemd's user manager (`org.freedesktop.systemd1`), which would start a unit outside the guard, answers `ServiceUnknown` through the proxy.
 - the host's device nodes (`/dev/pts/*`, USB, KVM, GPU), since `/dev` is the private one
 - Docker, whose socket `/run/docker.sock` is masked with `/dev/null` when it is there (a rootless Docker keeps its socket in the runtime dir, hidden with it)
 

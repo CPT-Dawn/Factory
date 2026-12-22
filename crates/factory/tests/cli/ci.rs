@@ -863,6 +863,54 @@ fn wait_ci_branch_main_exits_10_on_a_red_main_with_its_logs_and_the_json_names_i
 }
 
 #[test]
+fn wait_ci_reads_a_branch_whose_name_a_url_would_cut_short() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    github.main_checks(&[(1, "test", "completed", Some("success"))]);
+
+    let out = sandbox.factory(&["--json", "wait", "ci", "--branch", "fix#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let answer: serde_json::Value = serde_json::from_str(&out.stdout).expect("one JSON line");
+    assert_eq!(
+        answer["url"],
+        "https://github.com/CPT-Dawn/shop/tree/fix%2312"
+    );
+}
+
+#[test]
+fn a_poll_of_more_than_a_hundred_checks_sends_each_pages_etag() {
+    let sandbox = polling_every(1);
+    let github = FakeGitHub::install(&sandbox);
+    let mut runs: Vec<_> = (1..=101)
+        .map(|id| (id, "test", "completed", Some("success")))
+        .collect();
+    runs[100] = (101, "last", "in_progress", None);
+    github.checks(&runs);
+    let child = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
+    assert!(
+        poll_until(|| github.polls().len() >= 4),
+        "never polled twice"
+    );
+
+    runs[100] = (101, "last", "completed", Some("success"));
+    github.checks(&runs);
+    let out = finish(child);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let reads: Vec<String> = sandbox
+        .calls("gh")
+        .into_iter()
+        .map(|call| call.join(" "))
+        .filter(|call| call.contains("/check-runs"))
+        .collect();
+    assert!(
+        reads[2..].iter().all(|read| read.contains("If-None-Match")),
+        "{reads:?}"
+    );
+}
+
+#[test]
 fn wait_ci_takes_a_pull_request_or_a_branch_but_not_both_or_neither() {
     let sandbox = polling_every(1);
     FakeGitHub::install(&sandbox);

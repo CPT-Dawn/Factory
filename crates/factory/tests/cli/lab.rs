@@ -1,7 +1,7 @@
 //! `factory lab` beyond what the golden transcripts show: lease ids, owners, the store's write
 //! lock while the fakes of docker and systemctl run, the devices the daemon tracks and boots,
-//! the queue across daemon restarts, stacks being stopped, and the output contract under the
-//! `factory lab` name.
+//! the queue across daemon restarts, stacks being stopped, and what is left under the `factory
+//! lab` name.
 
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -134,25 +134,6 @@ fn the_owner_is_the_nearest_agent_above_the_shell() {
         "{}",
         daemon_log(&sandbox)
     );
-}
-
-#[test]
-fn factory_lab_names_a_file_with_devlabs_help_and_takes_the_global_json_flag() {
-    let (sandbox, world) = lab();
-    let wt = world.worktree("demo-name");
-    let as_devlab = owned(&sandbox, &wt, &["help"]);
-    for args in [&["lab", "help"][..], &["lab"]] {
-        let as_factory = sandbox.factory_in(&wt, args);
-        let line = one_line(&as_factory);
-        assert!(line.starts_with("factory lab: acquire, run, "), "{line}");
-        assert_eq!(named_file(line), as_devlab.stdout, "{line}");
-    }
-
-    let status = sandbox.factory_in(&wt, &["--json", "lab", "status"]);
-    assert_eq!(status.code, 0, "{status:?}");
-    let status: serde_json::Value =
-        serde_json::from_str(&status.stdout).unwrap_or_else(|e| panic!("{e}: {status:?}"));
-    assert!(status["slots"].is_array(), "{status}");
 }
 
 #[test]
@@ -953,14 +934,6 @@ fn a_lease_granted_after_its_caller_left_is_given_back() {
     assert_eq!(waiting(&sandbox, &wt), Vec::<String>::new());
 }
 
-/// `factory <args>` in `dir` for the owner process `pid`: the lab under its own name.
-fn native(sandbox: &Sandbox, dir: &Path, pid: u32, args: &[&str]) -> Run {
-    let mut cmd = sandbox.factory_command(args);
-    cmd.current_dir(dir)
-        .env("DEVLAB_OWNER_PID", pid.to_string());
-    run(cmd)
-}
-
 /// One line on stdout and nothing on stderr: the line.
 fn one_line(out: &Run) -> &str {
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
@@ -983,202 +956,86 @@ fn named_file(line: &str) -> String {
 }
 
 #[test]
-fn factory_lab_says_one_line_per_verb_and_json_with_the_flag() {
+fn factory_lab_help_names_a_file_with_devlabs_help() {
     let (sandbox, world) = lab();
-    let wt = world.worktree("demo-native");
-    let me = std::process::id();
-    let lab = |args: &[&str]| native(&sandbox, &wt, me, &[&["lab"], args].concat());
-
-    let acquired = lab(&["acquire", "--no-device"]);
-    let line = one_line(&acquired);
-    assert!(
-        line.starts_with("lease 1, slot 0 (stack http://127.0.0.1:27321, down); env in "),
-        "{line}"
-    );
-    assert!(
-        named_file(line).contains("export DEVLAB_LEASE=1\n"),
-        "{line}"
-    );
-    let env = one_line(&lab(&["env"])).to_owned();
-    assert!(
-        named_file(&env).contains("export API_PORT=27787\n"),
-        "{env}"
-    );
-    let env = one_json(&lab(&["--json", "env"]));
-    assert_eq!(env["lease"]["id"], 1, "{env}");
-    assert_eq!(env["env"]["DEVLAB_SLOT"], "0", "{env}");
-    assert!(env["envFile"].is_string(), "{env}");
-
-    let status = one_line(&lab(&["status"])).to_owned();
-    assert!(named_file(&status).contains("stack slots"), "{status}");
-    let board = one_json(&lab(&["status", "--json"]));
-    assert_eq!(board["leases"][0]["id"], 1, "{board}");
-    assert!(board["waiters"].is_array(), "{board}");
-    let globally = sandbox.factory_in(&wt, &["--json", "lab", "status"]);
-    assert!(one_json(&globally)["slots"].is_array(), "{globally:?}");
-
-    assert_eq!(one_line(&lab(&["stack"])), "stack demo on slot 0 is down");
-    assert_eq!(
-        one_json(&lab(&["--json", "stack", "status"]))["state"],
-        "down"
-    );
-    assert_eq!(one_line(&lab(&["gc"])), "no lease of an exited owner");
-    assert_eq!(
-        one_json(&lab(&["gc", "--json"]))["released"],
-        serde_json::json!([])
-    );
-    let help = one_json(&lab(&["help", "--json"]));
-    assert!(
-        help["help"].as_str().is_some_and(|h| h.contains("devlab")),
-        "{help}"
-    );
-
-    let ran = lab(&["exec", "--", "sh", "-c", "echo one; echo two >&2; exit 3"]);
-    assert_eq!((ran.code, ran.stderr.as_str()), (3, ""), "{ran:?}");
-    assert_eq!(ran.stdout.lines().count(), 1, "{ran:?}");
-    assert!(
-        ran.stdout.starts_with("sh exited 3 in lease 1; output in "),
-        "{ran:?}"
-    );
-    assert_eq!(named_file(ran.stdout.trim_end()), "one\ntwo\n");
-    let ran = lab(&[
-        "run",
-        "--json",
-        "--no-device",
-        "--",
-        "sh",
-        "-c",
-        "echo $DEVLAB_SLOT",
-    ]);
-    assert_eq!(ran.code, 0, "{ran:?}");
-    let ran = one_json(&ran);
-    assert_eq!(
-        (&ran["lease"], &ran["exit"]),
-        (&serde_json::json!(1), &serde_json::json!(0)),
-        "{ran}"
-    );
-    let output = ran["outputFile"].as_str().unwrap_or_default();
-    assert_eq!(
-        fs::read_to_string(output).unwrap_or_default(),
-        "0\n",
-        "{ran}"
-    );
-
-    assert_eq!(
-        one_line(&lab(&["release"])),
-        format!("released lease 1 ({})", wt.display())
-    );
-    assert_eq!(
-        one_json(&lab(&["--json", "release"]))["released"],
-        serde_json::json!([])
-    );
-    assert_eq!(one_line(&lab(&["release"])), "nothing held here");
-
-    let refused = lab(&["frobnicate"]);
-    assert_eq!(
-        (
-            refused.code,
-            refused.stdout.as_str(),
-            refused.stderr.as_str()
-        ),
-        (
-            2,
-            "",
-            "factory: unknown command frobnicate; factory lab help\n"
-        )
-    );
-}
-
-#[test]
-fn factory_lab_run_ends_the_lease_it_made_unless_kept_and_lands_in_the_ledger() {
-    let (sandbox, world) = lab();
-    let wt = world.worktree("demo-native-run");
-    let me = std::process::id();
-    let lab = |args: &[&str]| native(&sandbox, &wt, me, &[&["lab"], args].concat());
-
-    let ran = lab(&["run", "--no-device", "--", "true"]);
-    assert!(
-        one_line(&ran).starts_with("true exited 0 in lease 1; output in "),
-        "{ran:?}"
-    );
-    assert_eq!(one_line(&lab(&["release"])), "nothing held here");
-
-    let kept = lab(&["run", "--no-device", "--keep", "--", "true"]);
-    assert!(
-        one_line(&kept).starts_with("true exited 0 in lease 2; output in "),
-        "{kept:?}"
-    );
-    assert_eq!(
-        one_line(&lab(&["release"])),
-        format!("released lease 2 ({})", wt.display())
-    );
-    assert!(
-        poll_until(|| lab_runs(&sandbox).len() == 2),
-        "{:?}",
-        lab_runs(&sandbox)
-    );
-    let refused = lab(&["acquire", "--no-device", "--keep"]);
-    assert_eq!(
-        (refused.code, refused.stdout.as_str()),
-        (2, ""),
-        "{refused:?}"
-    );
-}
-
-#[test]
-fn factory_lab_preps_and_watches_as_devlab_does_in_one_line_each() {
-    let (sandbox, world) = lab();
-    let wt = world.worktree("demo-prep");
-    let me = std::process::id();
-    let lab = |args: &[&str]| native(&sandbox, &wt, me, &[&["lab"], args].concat());
-    for phone in ["FAKEPHONE01", "FAKEPHONE03"] {
-        world
-            .apply(&format!("plug {phone} device usb:1-1 model:Pixel_7"))
-            .unwrap();
+    let wt = world.worktree("demo-name");
+    let as_devlab = owned(&sandbox, &wt, &["help"]).stdout;
+    for args in [&["lab", "help"][..], &["lab"]] {
+        let help = sandbox.factory_in(&wt, args);
+        let line = one_line(&help);
+        assert!(line.starts_with("factory lab: reserve, help; "), "{line}");
+        assert_eq!(named_file(line), as_devlab, "{line}");
     }
-    world.apply("lock FAKEPHONE03").unwrap();
+    for args in [&["--json", "lab", "help"][..], &["lab", "help", "--json"]] {
+        assert_eq!(
+            one_json(&sandbox.factory_in(&wt, args))["help"],
+            as_devlab.as_str()
+        );
+    }
+}
 
+#[test]
+fn factory_lab_names_the_devlab_command_to_use_for_every_other_one() {
+    let (sandbox, world) = lab();
+    let wt = world.worktree("demo-name");
+    for verb in [
+        "acquire", "check", "env", "exec", "gc", "prep", "release", "run", "stack", "status",
+        "watch",
+    ] {
+        let refused = sandbox.factory_in(&wt, &["lab", verb, "--no-device"]);
+        assert_eq!(
+            (refused.code, refused.stdout.as_str(), refused.stderr),
+            (
+                2,
+                "",
+                format!("factory: factory lab has no {verb}; use devlab {verb}\n")
+            )
+        );
+    }
+    let as_json = sandbox.factory_in(&wt, &["lab", "status", "--json"]);
+    assert_eq!(as_json.code, 2, "{as_json:?}");
     assert_eq!(
-        one_line(&lab(&["prep", "FAKEPHONE01"])),
-        "FAKEPHONE01: ready"
+        one_json(&as_json),
+        serde_json::json!({"exit": 2, "error": "factory lab has no status; use devlab status"})
     );
-    let both = one_line(&lab(&["prep"])).to_owned();
-    assert!(
-        both.starts_with("prepped 2 devices, 1 with a warning; list in "),
-        "{both}"
-    );
+    let unknown = sandbox.factory_in(&wt, &["lab", "frobnicate"]);
     assert_eq!(
-        named_file(&both),
-        "FAKEPHONE01: ready\nFAKEPHONE03: lock screen still showing: unlock the phone once\n"
+        (unknown.code, unknown.stderr.as_str()),
+        (2, "factory: unknown command frobnicate; factory lab help\n")
     );
-    let json = one_json(&lab(&["prep", "--json", "FAKEPHONE03"]));
-    assert_eq!(json["devices"][0]["serial"], "FAKEPHONE03", "{json}");
-    assert!(
-        json["devices"][0]["warning"]
-            .as_str()
-            .is_some_and(|w| w.starts_with("lock screen")),
-        "{json}"
-    );
+}
 
-    assert_eq!(
-        one_line(&lab(&["watch"])),
-        "the factory daemon frees leases and stops idle emulators and stacks now; nothing to start"
-    );
-    assert_eq!(one_json(&lab(&["watch", "--json"]))["watcher"], "daemon");
+#[test]
+fn factory_lab_help_names_its_file_on_one_line_and_in_json_whatever_the_runtime_dir_holds() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    let odd: [(&[u8], &str); 2] = [(b"run\nx", "run\\nx"), (b"run\xffx", "run\\xffx")];
+    for (dir, said) in odd {
+        let (sandbox, _world) = lab();
+        let runtime = sandbox.path(OsStr::from_bytes(dir));
+        let sandbox = sandbox.env("XDG_RUNTIME_DIR", &runtime);
+        let report = runtime.join("factory/lab/help.txt");
+
+        let help = sandbox.factory(&["lab", "help"]);
+        let line = one_line(&help);
+        assert!(
+            line.contains("usage in $'")
+                && line.ends_with(&format!("/{said}/factory/lab/help.txt'")),
+            "{line}"
+        );
+        assert!(report.exists(), "{line}");
+        assert_eq!(
+            one_json(&sandbox.factory(&["lab", "help", "--json"]))["helpFile"].as_str(),
+            Some(report.to_string_lossy().as_ref())
+        );
+    }
 }
 
 #[test]
 fn factory_lab_reserve_help_is_there_where_its_refusal_points() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-lead");
-    let lab = |args: &[&str]| {
-        native(
-            &sandbox,
-            &wt,
-            std::process::id(),
-            &[&["lab"], args].concat(),
-        )
-    };
+    let lab = |args: &[&str]| sandbox.factory_in(&wt, &[&["lab"], args].concat());
 
     let refused = lab(&["reserve", "--soon"]);
     assert_eq!(
@@ -1222,49 +1079,6 @@ fn a_failed_boot_takes_back_nothing_another_lease_was_granted_since() {
         !status(&sandbox, &b).contains("Pixel 8        ready        free"),
         "{}",
         status(&sandbox, &b)
-    );
-}
-
-#[test]
-fn factory_lab_is_silent_while_it_waits() {
-    let (sandbox, world) = lab();
-    let (a, b) = (Agent::start(), Agent::start());
-    let [wa, wb, wc] = ["demo-a", "demo-b", "demo-c"].map(|n| world.worktree(n));
-    for (agent, wt) in [(&a, &wa), (&b, &wb)] {
-        let held = run(for_owner(
-            &sandbox,
-            wt,
-            agent.pid(),
-            &["acquire", "--no-device"],
-        ));
-        assert_eq!(held.code, 0, "{held:?}");
-    }
-    let me = std::process::id();
-    let waited = native(
-        &sandbox,
-        &wc,
-        me,
-        &["lab", "acquire", "--no-device", "--wait", "1"],
-    );
-    let as_json = native(
-        &sandbox,
-        &wc,
-        me,
-        &["lab", "acquire", "--no-device", "--wait", "0", "--json"],
-    );
-
-    assert_eq!(
-        (waited.code, waited.stdout.as_str(), waited.stderr.as_str()),
-        (
-            75,
-            "",
-            "factory: gave up after 1 s: all 2 stack slots of demo are held\n"
-        )
-    );
-    assert_eq!(as_json.code, 75, "{as_json:?}");
-    assert_eq!(
-        one_json(&as_json),
-        serde_json::json!({"exit": 75, "error": "gave up after 0 s: all 2 stack slots of demo are held"})
     );
 }
 
@@ -1338,11 +1152,7 @@ fn a_queued_request_keeps_its_deadline_across_a_daemon_restart() {
         c.pid(),
         &["acquire", "--no-device", "--wait", "30"],
     ));
-    let me = std::process::id();
-    let waiter = || {
-        let board = one_json(&native(&sandbox, &wa, me, &["lab", "status", "--json"]));
-        board["waiters"][0].clone()
-    };
+    let waiter = || board(&sandbox)["queue"][0].clone();
     let mut before = serde_json::Value::Null;
     assert!(poll_until(|| {
         before = waiter();
@@ -1387,11 +1197,11 @@ fn a_wait_that_ran_out_while_the_daemon_was_down_takes_no_slot_freed_meanwhile()
         c.pid(),
         &["acquire", "--no-device", "--wait", "3"],
     ));
-    let me = std::process::id();
     let mut deadline = 0;
     assert!(poll_until(|| {
-        let board = one_json(&native(&sandbox, &wa, me, &["lab", "status", "--json"]));
-        deadline = board["waiters"][0]["deadline_ms"].as_i64().unwrap_or(0);
+        deadline = board(&sandbox)["queue"][0]["deadline_ms"]
+            .as_i64()
+            .unwrap_or(0);
         deadline > 0
     }));
 
@@ -1597,7 +1407,7 @@ pub(super) fn await_lease_on(sandbox: &Sandbox, wt: &Path) -> i64 {
 /// The ids of the leases the board shows on `wt`.
 fn leases_in(sandbox: &Sandbox, wt: &Path) -> Vec<i64> {
     let mine = wt.to_string_lossy();
-    leases_on(&board(sandbox, wt))
+    leases_on(&board(sandbox))
         .into_iter()
         .filter(|(_, _, worktree)| *worktree == mine)
         .map(|(id, _, _)| id)
@@ -1610,7 +1420,7 @@ fn a_request_its_caller_sends_again_keeps_the_place_it_never_heard_of() {
     let full = FullDemo::hold(&sandbox, &world);
     let wt = world.worktree("demo-x");
     let first = queued_acquire(&sandbox, &wt);
-    let place = waiters_on(&board(&sandbox, &wt));
+    let place = queued_on(&board(&sandbox));
     assert_eq!(place.len(), 1, "{place:?}");
     // The first call goes with the daemon; its place stays in the store.
     first.freeze();
@@ -1651,7 +1461,7 @@ fn a_request_its_caller_sends_again_keeps_the_place_it_never_heard_of() {
     // It says why it waits once it has asked again.
     again.thaw();
     again.await_said(SLOTS_HELD);
-    let requeued = waiters_on(&board(&sandbox, &wt));
+    let requeued = queued_on(&board(&sandbox));
     full.free_one(&sandbox);
     let out = again.finish();
 
@@ -1686,10 +1496,8 @@ fn gc_has_nothing_to_say_of_leases_the_daemon_already_freed() {
     );
 
     // The daemon freed them: gc has nothing of its own to say.
-    let gc = native(&sandbox, &wa, std::process::id(), &["lab", "gc"]);
-    assert_eq!(one_line(&gc), "no lease of an exited owner");
-    let plain = run(devlab(&sandbox, &wa, &["gc"]));
-    assert_eq!((plain.code, plain.stdout.as_str()), (0, ""), "{plain:?}");
+    let gc = run(devlab(&sandbox, &wa, &["gc"]));
+    assert_eq!((gc.code, gc.stdout.as_str()), (0, ""), "{gc:?}");
 }
 
 /// A lead that reserved a slot and exited: the keeper watches leases' owners, not reservations',
@@ -1708,62 +1516,17 @@ fn orphaned_reservations(sandbox: &Sandbox, world: &World) -> (PathBuf, Vec<u32>
 }
 
 #[test]
-fn gc_names_its_file_on_one_line_and_in_json_whatever_the_runtime_dir_holds() {
-    use std::ffi::OsStr;
-    use std::os::unix::ffi::OsStrExt;
-    let odd: [(&[u8], &str); 2] = [(b"run\nx", "run\\nx"), (b"run\xffx", "run\\xffx")];
-    for (dir, said) in odd {
-        for json in [false, true] {
-            let (sandbox, world) = lab();
-            let runtime = sandbox.path(OsStr::from_bytes(dir));
-            let sandbox = sandbox.env("XDG_RUNTIME_DIR", &runtime);
-            let (wa, _) = orphaned_reservations(&sandbox, &world);
-            let report = runtime.join("factory/lab/gc.txt");
-            let args: &[&str] = if json {
-                &["lab", "gc", "--json"]
-            } else {
-                &["lab", "gc"]
-            };
-
-            let gc = native(&sandbox, &wa, std::process::id(), args);
-
-            let line = one_line(&gc);
-            if json {
-                let body: serde_json::Value = serde_json::from_str(line).expect("gc's JSON");
-                assert_eq!(
-                    body["releasedFile"].as_str(),
-                    Some(report.to_string_lossy().as_ref()),
-                    "{line}"
-                );
-            } else {
-                assert!(
-                    line.starts_with("released 2 leases of exited owners; list in $'")
-                        && line.ends_with(&format!("/{said}/factory/lab/gc.txt'")),
-                    "{line}"
-                );
-            }
-            assert!(report.exists(), "{line}");
-        }
-    }
-}
-
-#[test]
-fn gc_names_a_file_with_the_reservations_it_freed_itself() {
+fn gc_says_the_reservations_it_freed_itself() {
     let (sandbox, world) = lab();
     let (wa, pids) = orphaned_reservations(&sandbox, &world);
 
-    let gc = native(&sandbox, &wa, std::process::id(), &["lab", "gc"]);
+    let gc = run(devlab(&sandbox, &wa, &["gc"]));
 
-    let line = one_line(&gc);
-    assert!(
-        line.starts_with("released 2 leases of exited owners; list in "),
-        "{line}"
-    );
-    let freed = named_file(line);
+    assert_eq!((gc.code, gc.stdout.lines().count()), (0, 2), "{gc:?}");
     for pid in pids {
         assert!(
-            freed.contains(&format!("(sleep:{pid}, owner exited)")),
-            "{freed}"
+            gc.stdout.contains(&format!("(sleep:{pid}, owner exited)")),
+            "{gc:?}"
         );
     }
     // Said once: the next gc finds nothing.
@@ -1889,7 +1652,7 @@ fn a_stack_grant_lost_in_a_restart_starts_its_stack_against_the_ci_booking_it_wa
     assert_eq!(owned(&sandbox, &holder, &["release"]).code, 0);
     let mine = wt.to_string_lossy().into_owned();
     assert!(
-        poll_until(|| leases_on(&board(&sandbox, &holder))
+        poll_until(|| leases_on(&board(&sandbox))
             .iter()
             .any(|(_, _, worktree)| *worktree == mine)),
         "the waiter was never granted"
@@ -2091,13 +1854,13 @@ fn a_stopped_run_keeps_its_lease_until_its_command_is_gone_then_gives_it_back() 
         "the command never got the signal"
     );
     // The command still runs, cleaning up: the lease is still its.
-    let held = leases_on(&board(&sandbox, &wt));
+    let held = leases_on(&board(&sandbox));
     assert_eq!(held.len(), 1, "{held:?}");
 
     fs::write(wt.join("go"), "").expect("write go");
     let out = finish(child);
     assert_eq!(out.code, 143, "{out:?}");
-    assert!(leases_on(&board(&sandbox, &wt)).is_empty());
+    assert!(leases_on(&board(&sandbox)).is_empty());
     let event = the_lab_run(&sandbox);
     assert_eq!(event["outcome"], "stopped SIGTERM", "{event}");
     assert_eq!(event["phase"], "running", "{event}");
@@ -2171,23 +1934,36 @@ fn a_client_killed_while_queued_is_recorded_as_lost_and_leaves_the_queue() {
     assert!(!status.stdout.contains("waiting:"), "{status:?}");
 }
 
-/// The lab board, as `factory lab status --json` shows it.
-fn board(sandbox: &Sandbox, dir: &Path) -> serde_json::Value {
-    one_json(&native(
-        sandbox,
-        dir,
-        std::process::id(),
-        &["lab", "status", "--json"],
-    ))
+/// The lab's leases, queue and reservations, as `factory status --json` shows them.
+fn board(sandbox: &Sandbox) -> serde_json::Value {
+    one_json(&sandbox.factory(&["status", "--json"]))["lab"].clone()
 }
 
-/// The command each lease on the board runs: its lease id and the command.
-fn running_on(board: &serde_json::Value) -> Vec<(i64, String)> {
-    board["running"]
+/// The commands the leases run, as `devlab status --json` shows them.
+fn running(sandbox: &Sandbox, dir: &Path) -> Vec<String> {
+    let status = run(devlab(sandbox, dir, &["status", "--json"]));
+    let report: serde_json::Value =
+        serde_json::from_str(&status.stdout).unwrap_or_else(|e| panic!("{e}: {status:?}"));
+    report["leases"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|run| Some((run["lease"].as_i64()?, run["command"].as_str()?.to_owned())))
+        .filter_map(|lease| lease["running"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The requests in the board's queue, oldest first: their ids and labels.
+fn queued_on(board: &serde_json::Value) -> Vec<(i64, String)> {
+    board["queue"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|queued| {
+            (
+                queued["id"].as_i64().unwrap_or_default(),
+                queued["label"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
         .collect()
 }
 
@@ -2207,21 +1983,6 @@ fn leases_on(board: &serde_json::Value) -> Vec<(i64, i64, String)> {
         .collect()
 }
 
-/// The waiters on the board, oldest first: their ids and worktrees.
-fn waiters_on(board: &serde_json::Value) -> Vec<(i64, String)> {
-    board["waiters"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|waiter| {
-            (
-                waiter["id"].as_i64().unwrap_or_default(),
-                waiter["worktree"].as_str().unwrap_or_default().to_owned(),
-            )
-        })
-        .collect()
-}
-
 /// A command for `spawn_run` that starts, then ends with `code` once the test writes `go`.
 fn until_go(code: u8) -> String {
     format!("echo $$ > child.pid; while [ ! -e go ]; do sleep 0.1; done; exit {code}")
@@ -2236,12 +1997,12 @@ fn a_run_whose_command_runs_across_a_daemon_restart_keeps_its_lease_and_records_
         poll_until(|| wt.join("child.pid").exists()),
         "the command never started"
     );
-    let held = leases_on(&board(&sandbox, &wt));
+    let held = leases_on(&board(&sandbox));
 
     let stopping = std::time::Instant::now();
     stop_daemon(&sandbox);
     let took = stopping.elapsed();
-    let kept = leases_on(&board(&sandbox, &wt));
+    let kept = leases_on(&board(&sandbox));
     fs::write(wt.join("go"), "").expect("write go");
     let out = finish(child);
 
@@ -2279,7 +2040,7 @@ fn a_run_whose_command_outlasts_a_daemon_answer_is_still_followed_across_a_resta
     );
 
     stop_daemon(&sandbox);
-    let _ = board(&sandbox, &wt);
+    let _ = board(&sandbox);
     fs::write(wt.join("go"), "").expect("write go");
     let out = finish(child);
 
@@ -2295,7 +2056,7 @@ fn a_signal_while_a_run_waits_for_its_end_to_be_recorded_keeps_the_commands_exit
     let wt = world.worktree("demo-settling");
     // A daemon a devlab started would be hung up on, frozen, once that devlab exits (its
     // process group orphaned): this one's starter is gone before the freeze.
-    let _ = board(&sandbox, &wt);
+    let _ = board(&sandbox);
     let child = spawn_run(&sandbox, &wt, &until_go(3));
     assert!(
         poll_until(|| wt.join("child.pid").exists()),
@@ -2335,17 +2096,13 @@ fn runs_queued_across_a_daemon_restart_keep_their_places_and_are_granted_in_turn
     let order = sandbox.path("order");
     let note = |name: &str| format!("echo {name} >> '{}'", order.display());
     let a = spawn_run(&sandbox, &first, &note("first"));
-    assert!(poll_until(
-        || waiters_on(&board(&sandbox, &first)).len() == 1
-    ));
+    assert!(poll_until(|| queued_on(&board(&sandbox)).len() == 1));
     let b = spawn_run(&sandbox, &second, &note("second"));
-    assert!(poll_until(
-        || waiters_on(&board(&sandbox, &first)).len() == 2
-    ));
-    let queued = waiters_on(&board(&sandbox, &first));
+    assert!(poll_until(|| queued_on(&board(&sandbox)).len() == 2));
+    let queued = queued_on(&board(&sandbox));
 
     stop_daemon(&sandbox);
-    let requeued = waiters_on(&board(&sandbox, &first));
+    let requeued = queued_on(&board(&sandbox));
     let holder = world.worktree("demo-holder");
     assert_eq!(owned(&sandbox, &holder, &["release"]).code, 0);
     let out_a = finish(a);
@@ -2388,14 +2145,15 @@ fn a_run_shows_as_running_once_its_command_started_not_while_its_stack_comes_up(
     assert!(poll_until(|| holds.began(1)), "supabase start never ran");
 
     // Granted its lease, the run's command waits for its stack: nothing runs yet.
-    let booting = board(&sandbox, &wt);
+    let booting = board(&sandbox);
+    let running_then = running(&sandbox, &wt);
     holds.open(1);
-    let started = poll_until(|| !running_on(&board(&sandbox, &wt)).is_empty());
+    let started = poll_until(|| !running(&sandbox, &wt).is_empty());
     fs::write(wt.join("go"), "").expect("write go");
     let out = finish(child);
 
     assert_eq!(leases_on(&booting).len(), 1, "{booting}");
-    assert_eq!(running_on(&booting), Vec::new(), "{booting}");
+    assert_eq!(running_then, Vec::<String>::new());
     assert!(started, "the run never showed as running");
     assert_eq!(out.code, 0, "{out:?}");
 }
@@ -2412,7 +2170,7 @@ fn a_run_a_daemon_stop_cut_off_for_good_is_recorded_as_daemon_stopped_not_lost()
     // The daemon records the start after devlab says it: stopped first, it would call the run
     // queued.
     assert!(
-        poll_until(|| !running_on(&board(&sandbox, &wt)).is_empty()),
+        poll_until(|| !running(&sandbox, &wt).is_empty()),
         "the daemon never saw the run start"
     );
 
@@ -2421,7 +2179,7 @@ fn a_run_a_daemon_stop_cut_off_for_good_is_recorded_as_daemon_stopped_not_lost()
     stop_daemon(&sandbox);
     kill_group(child.id(), Signal::KILL);
     let _ = finish(child);
-    let after = board(&sandbox, &wt);
+    let after = board(&sandbox);
 
     let event = the_lab_run(&sandbox);
     assert_eq!(event["outcome"], "daemon-stopped", "{event}");
@@ -2442,13 +2200,13 @@ fn a_run_still_queued_when_the_daemon_stops_for_good_is_recorded_as_daemon_stopp
     stop_daemon(&sandbox);
     kill_group(child.id(), Signal::KILL);
     let _ = finish(child);
-    let after = board(&sandbox, &wt);
+    let after = board(&sandbox);
 
     let event = the_lab_run(&sandbox);
     assert_eq!(event["outcome"], "daemon-stopped", "{event}");
     assert_eq!(event["phase"], "queued", "{event}");
     assert_eq!(event["run_s"], 0, "{event}");
-    assert_eq!(waiters_on(&after), Vec::new());
+    assert_eq!(queued_on(&after), Vec::new());
 }
 
 /// A process that stands in for an agent owning leases, until the test kills it.
@@ -2574,16 +2332,16 @@ fn a_running_stack_is_granted_below_the_memory_floor_as_it_starts_nothing() {
 
 /// Names `runners-ci.slice` as the machine's CI slice and writes its cgroup files as the
 /// sandbox's user manager keeps them, nested under its parent slice as systemd puts it: it may
-/// grow to `max_mb` and uses `current_mb`.
-pub(super) fn ci_slice(sandbox: &Sandbox, max_mb: i64, current_mb: i64) {
+/// grow to `max_mb` and holds `held_mb` that it can't give back.
+pub(super) fn ci_slice(sandbox: &Sandbox, max_mb: i64, held_mb: i64) {
     fs::create_dir_all(sandbox.path("config/devlab")).expect("make the devlab config folder");
     write_machine_config(sandbox, r#""ciSlice": "runners-ci.slice""#);
-    unconfigured_ci_slice(sandbox, max_mb, current_mb);
+    unconfigured_ci_slice(sandbox, max_mb, held_mb);
 }
 
 /// Writes `runners-ci.slice`'s cgroup files, as [`ci_slice`] does, but leaves the machine
 /// config naming no CI slice.
-pub(super) fn unconfigured_ci_slice(sandbox: &Sandbox, max_mb: i64, current_mb: i64) {
+pub(super) fn unconfigured_ci_slice(sandbox: &Sandbox, max_mb: i64, held_mb: i64) {
     let uid = rustix::process::getuid().as_raw();
     let dir = sandbox.path(format!(
         "cgroup/user.slice/user-{uid}.slice/user@{uid}.service/runners.slice/runners-ci.slice"
@@ -2591,8 +2349,12 @@ pub(super) fn unconfigured_ci_slice(sandbox: &Sandbox, max_mb: i64, current_mb: 
     fs::create_dir_all(&dir).expect("make the CI slice");
     let mb = 1024 * 1024;
     fs::write(dir.join("memory.max"), format!("{}\n", max_mb * mb)).expect("write memory.max");
-    fs::write(dir.join("memory.current"), format!("{}\n", current_mb * mb))
-        .expect("write memory.current");
+    // Beside what it holds, 9 GB of page cache, which counts against nothing.
+    fs::write(
+        dir.join("memory.stat"),
+        format!("anon {}\nfile {}\nshmem 0\n", held_mb * mb, 9 * 1024 * mb),
+    )
+    .expect("write memory.stat");
 }
 
 #[test]
@@ -3081,16 +2843,15 @@ fn lease_waited_on(sandbox: &Sandbox, id: &str) -> bool {
 fn factory_wait_lease_returns_once_the_lease_is_released() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-wait-lease");
-    let me = std::process::id();
-    let acquired = native(&sandbox, &wt, me, &["lab", "acquire", "--no-device"]);
-    assert!(one_line(&acquired).starts_with("lease 1,"), "{acquired:?}");
+    let acquired = owned(&sandbox, &wt, &["acquire", "--no-device"]);
+    assert_eq!(lease_id(&acquired), "1");
     let waiter = spawn(sandbox.factory_command(&["wait", "lease", "1"]));
 
     assert!(
         poll_until(|| lease_waited_on(&sandbox, "1")),
         "the daemon never held the wait"
     );
-    let released = native(&sandbox, &wt, me, &["lab", "release"]);
+    let released = owned(&sandbox, &wt, &["release"]);
     assert_eq!(released.code, 0, "{released:?}");
     let out = finish(waiter);
 
@@ -3113,13 +2874,13 @@ fn factory_wait_lease_carries_on_across_a_daemon_restart_and_hears_what_happened
         .arg("30")
         .spawn()
         .expect("spawn the owner");
-    let acquired = native(
+    let acquired = run(for_owner(
         &sandbox,
         &wt,
         owner.id(),
-        &["lab", "acquire", "--no-device"],
-    );
-    assert!(one_line(&acquired).starts_with("lease 1,"), "{acquired:?}");
+        &["acquire", "--no-device"],
+    ));
+    assert_eq!(lease_id(&acquired), "1");
     let waiter = spawn(sandbox.factory_command(&["wait", "lease", "1"]));
     assert!(
         poll_until(|| lease_waited_on(&sandbox, "1")),
@@ -3149,13 +2910,13 @@ fn factory_wait_lease_returns_once_the_owner_exits() {
         .arg("30")
         .spawn()
         .expect("spawn the owner");
-    let acquired = native(
+    let acquired = run(for_owner(
         &sandbox,
         &wt,
         owner.id(),
-        &["lab", "acquire", "--no-device"],
-    );
-    assert!(one_line(&acquired).starts_with("lease 1,"), "{acquired:?}");
+        &["acquire", "--no-device"],
+    ));
+    assert_eq!(lease_id(&acquired), "1");
     let waiter = spawn(sandbox.factory_command(&["wait", "lease", "1"]));
     assert!(
         poll_until(|| lease_waited_on(&sandbox, "1")),
@@ -3177,8 +2938,7 @@ fn factory_wait_lease_returns_once_the_owner_exits() {
 fn factory_wait_lease_refuses_an_id_never_granted_and_times_out_on_a_held_one() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-wait-refused");
-    let me = std::process::id();
-    let acquired = native(&sandbox, &wt, me, &["lab", "acquire", "--no-device"]);
+    let acquired = owned(&sandbox, &wt, &["acquire", "--no-device"]);
     assert_eq!(acquired.code, 0, "{acquired:?}");
 
     let never = sandbox.factory(&["wait", "lease", "7"]);
@@ -3187,7 +2947,7 @@ fn factory_wait_lease_refuses_an_id_never_granted_and_times_out_on_a_held_one() 
         (
             4,
             "",
-            "factory: no lease 7 was ever granted; see factory lab status\n"
+            "factory: no lease 7 was ever granted; see devlab status\n"
         ),
         "{never:?}"
     );
@@ -3494,33 +3254,6 @@ fn release_all_mine_all_worktrees_ends_every_lease_of_the_owner_and_no_one_elses
 }
 
 #[test]
-fn factory_lab_release_says_in_one_line_and_in_json_what_is_still_held() {
-    let (sandbox, world) = lab();
-    let a = Agent::start();
-    let (one, two) = owner_holding_in_two_worktrees(&sandbox, &world, &a);
-    let at = |wt: &Path, args: &[&str]| native(&sandbox, wt, a.pid(), args);
-
-    let released = at(&two, &["lab", "release", "--json"]);
-    let json = one_json(&released);
-    assert_eq!(json["released"][0]["id"], 2, "{json}");
-    assert_eq!(json["stillHeld"][0]["id"], 1, "{json}");
-    assert_eq!(
-        json["stillHeld"][0]["worktree"],
-        one.to_string_lossy().as_ref(),
-        "{json}"
-    );
-
-    let line = at(&one, &["lab", "release"]);
-    assert_eq!(
-        one_line(&line),
-        format!("released lease 1 ({})", one.display()),
-        "{line:?}"
-    );
-    let nothing = at(&one, &["lab", "release"]);
-    assert_eq!(one_line(&nothing), "nothing held here");
-}
-
-#[test]
 fn release_by_id_ends_its_lease_whatever_the_devlab_json_of_the_folder_it_runs_in() {
     let (sandbox, world) = lab();
     let a = Agent::start();
@@ -3549,68 +3282,6 @@ fn release_by_id_ends_its_lease_whatever_the_devlab_json_of_the_folder_it_runs_i
         "{by_id:?}"
     );
     assert_eq!(all.code, 0, "{all:?}");
-}
-
-#[test]
-fn factory_lab_release_names_a_file_when_the_leases_it_ends_would_run_the_line_long() {
-    let (sandbox, world) = lab();
-    let a = Agent::start();
-    let_one_owner_hold_both_slots(&sandbox);
-    for name in ["demo-1".repeat(12), "demo-2".repeat(12)] {
-        let wt = world.worktree(&name);
-        let held = native(&sandbox, &wt, a.pid(), &["lab", "acquire", "--no-device"]);
-        assert_eq!(held.code, 0, "{held:?}");
-    }
-    let elsewhere = world.worktree("plain-elsewhere");
-
-    let out = native(
-        &sandbox,
-        &elsewhere,
-        a.pid(),
-        &["lab", "release", "--all-mine", "--all-worktrees"],
-    );
-
-    assert_eq!(out.code, 0, "{out:?}");
-    assert!(out.stdout.chars().count() <= 201, "{out:?}");
-    assert!(
-        out.stdout.starts_with("released 2 leases, list in "),
-        "{out:?}"
-    );
-    let listed = named_file(out.stdout.trim_end());
-    assert!(
-        listed.contains("released lease 1 (") && listed.contains("released lease 2 ("),
-        "{listed}"
-    );
-}
-
-#[test]
-fn factory_lab_release_json_names_the_file_its_long_line_would_name() {
-    let (sandbox, world) = lab();
-    let a = Agent::start();
-    let_one_owner_hold_both_slots(&sandbox);
-    for name in ["demo-1".repeat(12), "demo-2".repeat(12)] {
-        let wt = world.worktree(&name);
-        let held = native(&sandbox, &wt, a.pid(), &["lab", "acquire", "--no-device"]);
-        assert_eq!(held.code, 0, "{held:?}");
-    }
-    let elsewhere = world.worktree("plain-elsewhere");
-
-    let out = native(
-        &sandbox,
-        &elsewhere,
-        a.pid(),
-        &["lab", "release", "--all-mine", "--all-worktrees", "--json"],
-    );
-
-    let json = one_json(&out);
-    let file = json["releasedFile"]
-        .as_str()
-        .unwrap_or_else(|| panic!("no releasedFile in {json}"));
-    let listed = fs::read_to_string(file).expect("read the release list");
-    assert!(
-        listed.contains("released lease 1 (") && listed.contains("released lease 2 ("),
-        "{listed}"
-    );
 }
 
 #[test]

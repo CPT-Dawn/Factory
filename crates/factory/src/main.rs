@@ -3,7 +3,6 @@
 mod agy;
 mod buildinfo;
 mod ci;
-mod ci_meter;
 mod claude;
 mod cli;
 mod client;
@@ -48,14 +47,20 @@ mod worktree_setup;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use cli::{Cli, Command, QuotaCommand, StatsCommand, WaitCommand, WorktreeCommand};
 use output::{Done, Failure};
 
+/// Locks `mutex`, whether or not a thread that held it panicked.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
-    // The multicall: as `devlab` the lab speaks devlab's dialect; as `factory lab` it keeps
-    // the output contract.
+    // The multicall: every lab command is devlab's; `factory lab` keeps two under the output
+    // contract.
     let name = args.first().and_then(|arg| Path::new(arg).file_name());
     if name.is_some_and(|name| name == "devlab") {
         return lab::main(args.get(1..).unwrap_or_default());

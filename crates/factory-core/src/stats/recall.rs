@@ -10,7 +10,7 @@ use regex::{Regex, RegexBuilder};
 use serde_json::Value;
 
 use super::classify::js_regex;
-use super::js;
+use super::js::{self, units};
 use super::session::{
     COMMAND_NAME, EVAL_ID, NOT_SKILLS, Prompt, REPL_ERROR_ID, REPL_EVAL, REPL_EVENT, content,
     prompt_of, text_of,
@@ -438,11 +438,6 @@ pub fn after_compact(messages: &[(String, String)]) -> String {
     out.append(&mut lines);
     out.push(HOOK_FOOTER.to_owned());
     out.join("\n")
-}
-
-/// The length Claude Code counts.
-fn units(text: &str) -> usize {
-    text.encode_utf16().count()
 }
 
 /// A message with at most `keep` of its text, and what was cut said.

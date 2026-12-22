@@ -17,7 +17,7 @@ use std::thread;
 use std::time::Duration;
 
 use factory_core::exit::Exit;
-use factory_core::quota::{self, Candidate, Pick, Quota, WhenBusy};
+use factory_core::quota::{self, Candidate, Pick, Quota};
 use factory_core::status::{self, ClaudeState, QuotaState};
 use factory_core::timestamp::Timestamp;
 use factory_core::wait;
@@ -27,6 +27,7 @@ use tokio::sync::Notify;
 use crate::clock;
 use crate::lab::host;
 use crate::lab::wire::Process;
+use crate::lock;
 use crate::output::Failure;
 use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, CodexParams, MISMATCH, Outcome, QuotaParam,
@@ -147,6 +148,11 @@ struct Running {
 }
 
 impl State {
+    /// What is recorded of `backend`'s quota.
+    fn quota(&self, backend: &str) -> Quota {
+        self.quotas.get(backend).copied().unwrap_or(Quota::Unknown)
+    }
+
     /// How many reviews run on `backend`.
     fn running(&self, backend: &str) -> u32 {
         let count = self
@@ -313,7 +319,12 @@ impl Router {
         self.release(held);
         let params: AcquireParams = match serde_json::from_value(params) {
             Ok(params) => params,
-            Err(e) => return refuse(Exit::Usage, format!("bad acquire params: {e}; {MISMATCH}")),
+            Err(e) => {
+                return Outcome::refused(
+                    Exit::Usage,
+                    format!("bad acquire params: {e}; {MISMATCH}"),
+                );
+            }
         };
         // A process that asks for a slot holds none: one it was granted under an earlier
         // daemon, which went before it could answer, is given back first.
@@ -352,8 +363,7 @@ impl Router {
         if let Some((id, _)) = resumed {
             on_queued(id);
         }
-        // An agy pool that queues holds the review only for its step-over, from its first ask:
-        // then a later pool with room takes it.
+        // A resumed review waits since its first ask.
         let asked =
             resumed.map_or_else(clock::now, |(_, since)| Timestamp::from_unix_millis(since));
         let wanted: Vec<Wanted> = params
@@ -362,16 +372,6 @@ impl Router {
             .map(|backend| Wanted {
                 name: backend.name.as_str(),
                 concurrency: backend.concurrency,
-                when_busy: match (WhenBusy::from(backend.when_busy), backend.step_over_ms) {
-                    (WhenBusy::Queue, Some(ms)) => {
-                        WhenBusy::QueueUntil(Timestamp::from_unix_millis(
-                            asked
-                                .unix_millis()
-                                .saturating_add(i64::try_from(ms).unwrap_or(i64::MAX)),
-                        ))
-                    }
-                    (when_busy, _) => when_busy,
-                },
                 codex: backend.cli.as_deref() == Some(CODEX),
             })
             .collect();
@@ -446,7 +446,7 @@ impl Router {
                         let slot = match lock(&self.store).take_review_slot(&name, tier, review) {
                             Ok(slot) => slot,
                             Err(e) => {
-                                return refuse(
+                                return Outcome::refused(
                                     Exit::Precondition,
                                     format!(
                                         "cannot record the review slot on {name}: {e}; check the disk and FACTORY_STATE"
@@ -492,7 +492,7 @@ impl Router {
                 let id = match lock(&self.store).queue_review(&queued, review) {
                     Ok(id) => id,
                     Err(e) => {
-                        return refuse(
+                        return Outcome::refused(
                             Exit::Precondition,
                             format!(
                                 "cannot record the review's place in the queue: {e}; check the disk and FACTORY_STATE"
@@ -546,11 +546,7 @@ impl Router {
         let review = backends
             .iter()
             .map(|backend| {
-                let stored = state
-                    .quotas
-                    .get(&backend.name)
-                    .copied()
-                    .unwrap_or(Quota::Unknown);
+                let stored = state.quota(&backend.name);
                 let held = hold
                     .as_ref()
                     .filter(|_| backend.cli.as_deref() == Some(CODEX));
@@ -588,11 +584,6 @@ impl Router {
                         tiers
                     },
                     concurrency: backend.concurrency,
-                    when_busy: match WhenBusy::from(backend.when_busy) {
-                        WhenBusy::Queue | WhenBusy::QueueUntil(_) => "queue",
-                        WhenBusy::Next => "next",
-                    }
-                    .to_owned(),
                 }
             })
             .collect();
@@ -676,12 +667,6 @@ impl Router {
         self.changed.notify_waiters();
     }
 
-    /// Lets go of the slot `held` names, if any, as the daemon stops: the database keeps it for
-    /// its review, whose process holds it under the next daemon until it exits.
-    pub fn leave(&self, held: &mut Option<Held>) {
-        held.take();
-    }
-
     /// Gives slot `id` back, unless it is already, once its review has exited (or the daemon
     /// can't tell its review), and wakes the reviews waiting for one. Freed in memory whatever
     /// the database says: the next daemon drops a row whose review is gone.
@@ -705,14 +690,12 @@ impl Router {
     pub fn record(&self, params: Value) -> Outcome {
         let params: QuotaParams = match serde_json::from_value(params) {
             Ok(params) => params,
-            Err(e) => return refuse(Exit::Usage, format!("bad quota params: {e}; {MISMATCH}")),
+            Err(e) => {
+                return Outcome::refused(Exit::Usage, format!("bad quota params: {e}; {MISMATCH}"));
+            }
         };
         let mut state = lock(&self.state);
-        let known = state
-            .quotas
-            .get(&params.backend)
-            .copied()
-            .unwrap_or(Quota::Unknown);
+        let known = state.quota(&params.backend);
         let now = clock::now();
         let quota = known.learn((&params.quota).into(), now);
         let cooled = match (quota, &params.quota) {
@@ -729,7 +712,7 @@ impl Router {
             _ => None,
         };
         if let Err(e) = lock(&self.store).set_quota(&params.backend, quota, cooled) {
-            return refuse(
+            return Outcome::refused(
                 Exit::Precondition,
                 format!(
                     "cannot record {}'s quota: {e}; check the disk and FACTORY_STATE",
@@ -848,7 +831,6 @@ impl Router {
 struct Wanted<'a> {
     name: &'a str,
     concurrency: u32,
-    when_busy: WhenBusy,
     /// It runs on Codex, so a Codex hold is laid over its quota.
     codex: bool,
 }
@@ -864,11 +846,7 @@ fn candidates(
     wanted
         .iter()
         .map(|backend| {
-            let stored = state
-                .quotas
-                .get(backend.name)
-                .copied()
-                .unwrap_or(Quota::Unknown);
+            let stored = state.quota(backend.name);
             Candidate {
                 quota: match hold {
                     Some(hold) if backend.codex => hold.over(stored, now),
@@ -876,7 +854,6 @@ fn candidates(
                 },
                 running: state.running(backend.name),
                 concurrency: backend.concurrency,
-                when_busy: backend.when_busy,
             }
         })
         .collect()
@@ -890,7 +867,7 @@ fn out_of_quota(
     hold: Option<&Hold>,
 ) -> Outcome {
     let Some(first) = first else {
-        return refuse(
+        return Outcome::refused(
             Exit::Precondition,
             "no review backend is configured; add a [[review.backend]] to the config".to_owned(),
         );
@@ -906,7 +883,7 @@ fn out_of_quota(
             _ => None,
         })
         .collect();
-    refuse(
+    Outcome::refused(
         Exit::Busy,
         format!(
             "every review backend is out of quota ({}); retry after {first}",
@@ -916,19 +893,9 @@ fn out_of_quota(
 }
 
 /// How long from `now` to `reset`.
-fn until(reset: Timestamp, now: Timestamp) -> Duration {
+pub(crate) fn until(reset: Timestamp, now: Timestamp) -> Duration {
     let millis = reset.unix_millis().saturating_sub(now.unix_millis());
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
-}
-
-fn refuse(exit: Exit, message: String) -> Outcome {
-    Outcome::refused(exit, message)
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 // Two asks of one process at once is a race no command can make: the review CLI makes one at a
@@ -962,11 +929,11 @@ mod tests {
         (router, Arc::new(keeper))
     }
 
-    /// An ask for the one slot of a pool that queues, by review `label`, again at place
+    /// An ask for the one slot of a pool, by review `label`, again at place
     /// `resume` when it names one.
     fn ask(label: &str, resume: Option<i64>) -> Value {
         json!({
-            "backends": [{"name": "pool", "concurrency": 1, "when_busy": "queue"}],
+            "backends": [{"name": "pool", "concurrency": 1}],
             "review": {"repo": "repo", "label": label},
             "resume": resume,
         })

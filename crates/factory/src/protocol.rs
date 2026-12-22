@@ -7,10 +7,11 @@
 
 use factory_core::event::Fields;
 use factory_core::exit::Exit;
-use factory_core::quota::{Quota, WhenBusy};
+use factory_core::quota::Quota;
 use factory_core::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// What to do when the CLI and the daemon don't speak the same protocol.
 pub const MISMATCH: &str = "the daemon may be older than this factory: restart it";
@@ -102,6 +103,20 @@ pub struct ErrorBody {
     pub message: String,
 }
 
+/// Writes the line that answers request `id`, or one that comes before its answer; false when
+/// the CLI is gone.
+pub async fn send<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    id: Option<u64>,
+    outcome: Outcome,
+) -> bool {
+    let Ok(mut line) = serde_json::to_string(&Response { id, outcome }) else {
+        return false;
+    };
+    line.push('\n');
+    writer.write_all(line.as_bytes()).await.is_ok()
+}
+
 impl Outcome {
     /// A refusal with `exit`'s code and a one-line `message`.
     pub fn refused(exit: Exit, message: String) -> Outcome {
@@ -129,9 +144,6 @@ pub struct LogResult {
     pub ledger: String,
     /// The line as it landed, or for an event logged once that was there already, that line.
     pub event: Fields,
-    /// The event was there already, so none was appended.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub repeat: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -340,37 +352,6 @@ pub struct BackendSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<String>,
     pub concurrency: u32,
-    pub when_busy: WhenBusyParam,
-    /// For an agy pool that queues: how long, in milliseconds, the review waits on it before a
-    /// later pool with room takes it. None waits for a slot on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_over_ms: Option<u64>,
-}
-
-/// [`WhenBusy`] on the wire: `queue` or `next`.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WhenBusyParam {
-    Queue,
-    Next,
-}
-
-impl From<WhenBusy> for WhenBusyParam {
-    fn from(when_busy: WhenBusy) -> WhenBusyParam {
-        match when_busy {
-            WhenBusy::Queue | WhenBusy::QueueUntil(_) => WhenBusyParam::Queue,
-            WhenBusy::Next => WhenBusyParam::Next,
-        }
-    }
-}
-
-impl From<WhenBusyParam> for WhenBusy {
-    fn from(when_busy: WhenBusyParam) -> WhenBusy {
-        match when_busy {
-            WhenBusyParam::Queue => WhenBusy::Queue,
-            WhenBusyParam::Next => WhenBusy::Next,
-        }
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

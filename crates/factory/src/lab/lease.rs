@@ -15,9 +15,10 @@ use factory_core::lab::slots::{Env, slot_env};
 use super::context::Ctx;
 use super::host::proc;
 use super::wire::{
-    ACQUIRE, AcquireParams, DeviceAsk, EXEC, EXEC_END, ExecEnd, ExecParams, GC, Granted, LEASE,
-    Lease, Process, ProjectAsk, RECEIVED, RELEASE, ReleaseParams, Released, RunAsk, SLOT,
-    STACK_ROOM, STOPPING, SlotParams, SlotSchema, StackAsk, StackRoomParams, StopParams, Stopping,
+    ACQUIRE, AcquireParams, DeviceAsk, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC,
+    Granted, LEASE, Lease, Process, ProjectAsk, RECEIVED, RELEASE, ReleaseParams, Released, RunAsk,
+    SLOT, STACK_ROOM, STOPPING, SlotParams, SlotSchema, StackAsk, StackRoomParams, StopParams,
+    Stopping,
 };
 use super::{at_once, stack};
 use crate::client;
@@ -80,10 +81,17 @@ pub fn ask(
         None => None,
     };
     let wait_sec = opts.wait_sec.unwrap_or(ctx.cfg.wait_sec);
+    let lease = super::context::forced_lease().filter(|_| !opts.own);
     let params = AcquireParams {
         worktree: ctx.worktree.clone(),
         owner: ctx.owner.clone(),
-        lease: super::context::forced_lease(),
+        lease,
+        own: opts.own,
+        within: if opts.own {
+            Vec::new()
+        } else {
+            ctx.within(lease)
+        },
         project: project.clone(),
         wait_sec,
         devices: (opts.want > 0).then(|| device_ask(&ctx.cfg, ctx.project.as_ref(), opts)),
@@ -115,6 +123,12 @@ pub fn take(
 ) -> Result<(Lease, Option<bool>), Failure> {
     let lease = granted.lease;
     let mut up = None;
+    if opts.own && !lease.own {
+        return Err(Failure::precondition(format!(
+            "the running daemon is older than --own and granted lease {} as a shared one: run factory install, then retry",
+            lease.id
+        )));
+    }
     if let (Some(p), Some(slot)) = (&ctx.project, lease.slot) {
         stack::prepare_workdir(p, &ctx.worktree, slot)?;
         let info = stack::info(p, &ctx.worktree, slot)?;
@@ -185,6 +199,8 @@ fn device_ask(cfg: &MachineConfig, project: Option<&ProjectConfig>, opts: &Opts)
         stay_awake: cfg.prep_stay_awake,
         animations_off: cfg.prep_animations_off,
         max_per_owner: devices_per_owner(cfg, project),
+        phone: opts.phone.clone(),
+        api: opts.api,
     }
 }
 
@@ -282,6 +298,16 @@ pub fn find(ctx: &Ctx) -> Result<Option<Lease>, Failure> {
 /// devices that are gone.
 pub fn live(ctx: &Ctx) -> Result<Lease, Failure> {
     usable(ctx, find(ctx)?)
+}
+
+/// Why held lease `lease` can't be used any more, when a device it was granted went away.
+pub fn lost(ctx: &Ctx, lease: &Lease) -> Option<String> {
+    let find = FindParams {
+        lease: Some(lease.id),
+        ..ctx.find()
+    };
+    let now: Option<Lease> = client::call(&paths().ok()?, LEASE, &find).ok()?;
+    now?.lost()
 }
 
 /// The caller's lease for `devlab exec` of `argv`, as [`live`] finds it. The daemon counts

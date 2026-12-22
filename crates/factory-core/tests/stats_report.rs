@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use factory_core::stats::git::harness_tags;
+use factory_core::stats::git::{HarnessCommit, harness_tags};
 use factory_core::stats::report::{
     CiRun, Commit, Event, M, Report, Session, Store, Window, locale_compare, number_string,
     review_refused, round, to_fixed1,
@@ -614,6 +614,115 @@ fn the_scorecard_names_the_newest_harness_tag_made_by_its_windows_end() {
     assert!(
         scorecard(&Store::default()).contains("Harness: from before the first `harness-v*` tag.")
     );
+}
+
+#[test]
+fn a_light_review_and_a_spec_review_add_no_ticket() {
+    let mut builder = session(
+        "a",
+        None,
+        "claude-opus-5-6",
+        Some(output_of("claude-opus-5-6", 100_000)),
+    );
+    builder.reviews =
+        Some(r#"["/r/t1-r2.md","/r/t1-r2-light.md","/r/spec-x-r1.md","/r/spec.md"]"#.into());
+    let reviewed = |label: &str| {
+        let mut review = clean_review(FROM + 10, "t1");
+        review.data["label"] = json!(label);
+        review.data["report"] = json!(format!("/r/{label}.md"));
+        review
+    };
+    let store = Store {
+        sessions: vec![builder],
+        events: ["t1-r2", "t1-r2-light", "spec-x-r1", "spec"]
+            .map(reviewed)
+            .into(),
+        ..Store::default()
+    };
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    let (rows, _) = report.by_model(&window());
+    assert_eq!(rows[0].tickets, 1);
+    assert_eq!(rows[0].cost_per_ticket.n, 1.0);
+}
+
+#[test]
+fn a_review_with_no_harness_of_its_own_counts_for_the_one_it_ran_on() {
+    let mut at = clean_review(FROM + 10, "t1");
+    at.data["round"] = json!(1);
+    let store = Store {
+        events: vec![at],
+        harness: vec![HarnessCommit {
+            sha: "abc1234".into(),
+            ts: FROM - DAY,
+            subject: "feat: a harness".into(),
+        }],
+        ..Store::default()
+    };
+    let text = scorecard(&store);
+    assert!(
+        text.contains("| abc1234 | feat: a harness | 0 | – | – | 100% (1) |"),
+        "{text}"
+    );
+}
+
+#[test]
+fn phone_time_not_ready_carries_into_the_window_while_the_phone_stayed_plugged_in() {
+    let phone = |ts: i64, from: &str, to: &str| Event {
+        ts,
+        kind: "lab-readiness".into(),
+        repo: None,
+        data: json!({"phone": "p1", "from": from, "to": to}),
+    };
+    let asleep = || phone(FROM - DAY, "ready", "asleep");
+    let hours = DAY as f64 / 3600.0;
+    for (name, events, want) in [
+        (
+            "woken in the window",
+            vec![asleep(), phone(FROM + 3600, "asleep", "ready")],
+            (1.0, 1.0),
+        ),
+        (
+            "locked, then woken",
+            vec![
+                asleep(),
+                phone(FROM + 3600, "asleep", "locked"),
+                phone(FROM + 7200, "locked", "ready"),
+            ],
+            (2.0, 1.0),
+        ),
+        (
+            "woken after the window",
+            vec![asleep(), phone(TO + 10, "asleep", "ready")],
+            (3.0 * hours, 1.0),
+        ),
+        // An unplug logs nothing: the next the ledger hears of the phone, it is new.
+        (
+            "unplugged in between",
+            vec![asleep(), phone(FROM + 3600, "none", "ready")],
+            (0.0, 0.0),
+        ),
+        ("never heard of again", vec![asleep()], (0.0, 0.0)),
+        (
+            "ready since before the window",
+            vec![
+                phone(FROM - DAY, "asleep", "ready"),
+                phone(FROM + 3600, "ready", "ready"),
+            ],
+            (0.0, 0.0),
+        ),
+    ] {
+        let store = Store {
+            events,
+            ..Store::default()
+        };
+        let got = measured(&store, "labNotReady");
+        // No stretch at all has no hours.
+        let hours = (want.1 > 0.0).then_some(want.0);
+        assert_eq!((got.v, got.n), (hours, want.1), "{name}");
+    }
 }
 
 #[test]

@@ -94,7 +94,9 @@ pub fn plan(ask: &Reserve, board: &Board, now: i64) -> Plan {
             project: Some(ask.project.clone()),
             existing: None,
             devices: None,
+            most_phones: 0,
             devices_wait: None,
+            on_phones: false,
         };
         match decide(&one, &board, now) {
             Decision::Grant {
@@ -108,6 +110,7 @@ pub fn plan(ask: &Reserve, board: &Board, now: i64) -> Plan {
                     phones: 0,
                     owner: ask.owner.clone(),
                     owner_label: ask.owner_label.clone(),
+                    own: false,
                 });
                 slots.push(slot);
             }
@@ -217,6 +220,7 @@ mod tests {
             phones: 0,
             owner: owner.to_owned(),
             owner_label: format!("claude:{}", owner.split(':').next().unwrap_or("")),
+            own: false,
         }
     }
 
@@ -255,6 +259,8 @@ mod tests {
                 cap: Some(2),
                 max_slots,
                 devices: None,
+                named: None,
+                own: false,
             }],
             slots: (0..max_slots)
                 .map(|s| SlotView {
@@ -342,6 +348,8 @@ mod tests {
                 cap: Some(2),
                 max_slots: 2,
                 devices: None,
+                named: None,
+                own: false,
             },
         );
         assert_eq!(

@@ -1260,7 +1260,7 @@ fn an_escalation_no_backend_can_start_logs_no_escalation_event() {
     fs::create_dir_all(sandbox.path("config/factory")).unwrap();
     fs::write(
         sandbox.path("config/factory/config.toml"),
-        "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n",
+        "[[review.backend]]\ncli = \"agy\"\n",
     )
     .unwrap();
     fs::write(repo.join("t1-r3.txt"), "fix\n").unwrap();
@@ -1270,7 +1270,7 @@ fn an_escalation_no_backend_can_start_logs_no_escalation_event() {
     let out = sandbox.factory_in(&repo, &["review", "main", "t1-r3", "none", "--escalation"]);
 
     assert_eq!(out.code, 3, "{out:?}");
-    assert!(out.stderr.contains("GEMINI_API_KEY"), "{out:?}");
+    assert!(out.stderr.contains("no review backend can take"), "{out:?}");
     assert!(escalations(&sandbox, "t1").is_empty(), "{out:?}");
 }
 
@@ -2083,4 +2083,102 @@ fn a_round_on_a_new_branch_reviews_the_whole_diff_but_still_marks_the_round_befo
     // f5 unmarked, which stays open.
     assert_eq!(ledger["fixed"], 2, "{ledger}");
     assert_eq!(ledger["still_present"], 3, "{ledger}");
+}
+
+#[test]
+fn a_commit_made_while_the_review_is_prepared_is_left_for_the_next_round() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    codex_only(&sandbox);
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    // The spec is fetched after the diff is taken.
+    sandbox.fake(
+        "gh",
+        "echo late > late.txt\n\
+         git add late.txt\n\
+         git -c user.name=t -c user.email=test@example.invalid commit -q -m 'feat: too late'\n\
+         printf '# #12 Add a\\n'",
+    );
+    let head = sandbox.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t1-r1", "#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let now = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    assert_ne!(now.trim(), head, "gh committed");
+    let read = |name: &str| fs::read_to_string(sandbox.reviews().join(name)).unwrap();
+    let ledger: Value = serde_json::from_str(&read("t1-r1.findings.json")).unwrap();
+    assert_eq!(ledger["head"], head.as_str(), "{ledger}");
+    let event = sandbox.events("review").remove(0);
+    assert_eq!(event["head"], &head[..8], "{event}");
+    let bundle = read("t1-r1.bundle.md");
+    assert!(bundle.contains("feat: add a"), "{bundle}");
+    for late in ["late.txt", "too late"] {
+        assert!(!bundle.contains(late), "{late}: {bundle}");
+    }
+}
+
+#[test]
+fn a_fix_round_keeps_a_finding_on_a_file_with_a_non_ascii_name_whatever_gits_prefixes() {
+    for setting in [None, Some("diff.noprefix"), Some("diff.mnemonicPrefix")] {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo();
+        codex_only(&sandbox);
+        if let Some(setting) = setting {
+            sandbox.git(&repo, &["config", setting, "true"]);
+        }
+        sandbox.fake("codex", &codex_writes(FINDINGS_REPORT));
+        let first = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+        assert_eq!(first.code, 10, "{setting:?}: {first:?}");
+        fs::create_dir(repo.join("docs")).unwrap();
+        fs::write(repo.join("docs/café.md"), "un café\n").unwrap();
+        sandbox.git(&repo, &["add", "."]);
+        sandbox.git(&repo, &["commit", "-q", "-m", "fix: say it"]);
+        let found = r#",
+  {"status":"new","severity":"advisory","axis":"standards","tag":"mysterious-name","location":"docs/café.md:1","summary":"which café?"}
+]}"#;
+        sandbox.fake("codex", &codex_writes(&FIXED_REPORT.replace("\n]}", found)));
+
+        let out = sandbox.factory_in(&repo, &["review", "main", "t1-r2"]);
+
+        assert_eq!(out.code, 0, "{setting:?}: {out:?}");
+        assert!(
+            out.stdout.starts_with(
+                "review t1-r2: clean (0 blocking, 1 advisory, 0 question; 4 fixed) → "
+            ),
+            "{setting:?}: {out:?}"
+        );
+        let event = sandbox.events("review").remove(1);
+        assert_eq!(event["files"], "a.txt,docs/café.md", "{setting:?}: {event}");
+        let bundle = fs::read_to_string(sandbox.reviews().join("t1-r2.bundle.md")).unwrap();
+        assert!(
+            bundle.contains("+++ b/docs/café.md"),
+            "{setting:?}: {bundle}"
+        );
+    }
+}
+
+#[test]
+fn a_touched_doc_is_carried_as_committed_not_as_the_working_tree_has_it() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    codex_only(&sandbox);
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    for (name, text) in [("edited.md", "as committed\n"), ("removed.md", "kept\n")] {
+        fs::write(repo.join(name), text).unwrap();
+    }
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "docs: write"]);
+    fs::write(repo.join("edited.md"), "a scribble\n").unwrap();
+    fs::remove_file(repo.join("removed.md")).unwrap();
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let bundle = fs::read_to_string(sandbox.reviews().join("t1-r1.bundle.md")).unwrap();
+    assert!(!bundle.contains("a scribble"), "{bundle}");
+    for line in ["as committed", "kept"] {
+        // Once in the diff, with its plus sign, and once in the doc itself.
+        assert!(bundle.lines().any(|l| l == line), "{line}: {bundle}");
+    }
 }

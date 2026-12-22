@@ -11,14 +11,14 @@ use factory_core::lab::args::parse_opts;
 
 use super::lease::{self, Target};
 use super::wire::{Lease, Released, Stopping};
-use super::{android, at_once, check, reserve, run, stack, status};
+use super::{android, at_once, check, each, reserve, run, stack, status};
 use crate::output::Failure;
 use factory_adapters::adb::AdbCli;
 use factory_core::exit::Exit;
 
 pub(super) const HELP: &str = include_str!("help.txt");
 
-/// Runs one devlab command; `args` come after the name (`devlab` or `factory lab`).
+/// Runs one devlab command; `args` come after the name.
 pub fn main(args: &[OsString]) -> ExitCode {
     let args: Vec<String> = args
         .iter()
@@ -73,6 +73,7 @@ fn dispatch(argv: &[String]) -> Result<u8, Failure> {
             );
             Ok(0)
         }
+        "each" => each::each(args),
         "reserve" => reserve::main(args),
         "exec" => {
             let ctx = context()?;
@@ -84,7 +85,7 @@ fn dispatch(argv: &[String]) -> Result<u8, Failure> {
                 return Err(Failure::usage("devlab exec -- <cmd...>"));
             }
             let held = lease::exec_lease(&ctx, rest)?;
-            let ran = run::exec_in(&ctx, &held, rest, None);
+            let ran = run::exec_in(&ctx, &held, rest);
             lease::exec_ended();
             ran
         }
@@ -106,16 +107,7 @@ fn dispatch(argv: &[String]) -> Result<u8, Failure> {
             stop_failed.map_or(Ok(0), Err)
         }
         "stack" => {
-            let done = stack(
-                &context()?,
-                args.first().map_or("status", String::as_str),
-                &mut |w| note(w),
-            )?;
-            if let Stack::State { .. } = done {
-                println!("{}", done.devlab_line());
-            } else {
-                note(&done.devlab_line());
-            }
+            stack(&context()?, args.first().map_or("status", String::as_str))?;
             Ok(0)
         }
         "gc" => {
@@ -142,7 +134,10 @@ fn dispatch(argv: &[String]) -> Result<u8, Failure> {
             Ok(0)
         }
         "watch" => {
-            println!("devlab watch: {WATCH}");
+            // There is nothing left for it to start.
+            println!(
+                "devlab watch: the factory daemon frees leases and stops idle emulators and stacks now; nothing to start"
+            );
             Ok(0)
         }
         other => Err(Failure::usage(format!(
@@ -153,7 +148,7 @@ fn dispatch(argv: &[String]) -> Result<u8, Failure> {
 
 /// Whether `cmd`'s `flags` hold `--keep`, which only `run` takes: an acquired lease is kept
 /// until it is released anyway.
-pub(super) fn keep_flag(cmd: &str, flags: &[String]) -> Result<bool, Failure> {
+fn keep_flag(cmd: &str, flags: &[String]) -> Result<bool, Failure> {
     let keep = flags.iter().any(|f| f == "--keep");
     if keep && cmd != "run" {
         return Err(Failure::usage(
@@ -163,16 +158,9 @@ pub(super) fn keep_flag(cmd: &str, flags: &[String]) -> Result<bool, Failure> {
     Ok(keep)
 }
 
-/// What `watch` says: there is nothing left for it to start.
-pub(super) const WATCH: &str =
-    "the factory daemon frees leases and stops idle emulators and stacks now; nothing to start";
-
 /// Readies the phones named in `serials`, or every ready device when none is named: each serial,
 /// and the warning it left, if any.
-pub(super) fn prep(
-    ctx: &Ctx,
-    serials: &[String],
-) -> Result<Vec<(String, Option<&'static str>)>, Failure> {
+fn prep(ctx: &Ctx, serials: &[String]) -> Result<Vec<(String, Option<&'static str>)>, Failure> {
     let serials = if serials.is_empty() {
         status::ready_serials()?
     } else {
@@ -197,7 +185,7 @@ pub(super) fn prep(
 /// What `release` ends, from its arguments: `--lease <id>`, `--all-mine` (with
 /// `--all-worktrees`, every worktree's), else this worktree's lease; and whether `--stop-stack`
 /// was given, which only goes with the lease here.
-pub(super) fn release_args(args: &[String]) -> Result<(Target, bool), Failure> {
+fn release_args(args: &[String]) -> Result<(Target, bool), Failure> {
     let mut target = Target::Here;
     let mut stop_stack = false;
     let mut everywhere = false;
@@ -269,7 +257,7 @@ fn lease_id(text: &str) -> Result<Target, Failure> {
 /// by id that isn't held is exit 4), then each lease of the caller still held with the command
 /// that ends it. After `--all-mine` those are other worktrees' leases, which it would not end:
 /// subagents share their lead's owner, so they may be a sibling's.
-pub(super) fn release_lines(released: &Released, target: Target) -> Result<Vec<String>, Failure> {
+fn release_lines(released: &Released, target: Target) -> Result<Vec<String>, Failure> {
     let mut lines: Vec<String> = released
         .dropped
         .iter()
@@ -307,7 +295,7 @@ fn not_ending(lease: &Lease) -> String {
 }
 
 /// `still held: lease 1, /path, slot 0, phone SERIAL (Pixel 8): end it with devlab release --lease 1`.
-pub(super) fn still_held(lease: &Lease) -> String {
+fn still_held(lease: &Lease) -> String {
     format!(
         "still held: {}: end it with devlab release --lease {}",
         lease_parts(lease),
@@ -339,7 +327,7 @@ fn lease_parts(lease: &Lease) -> String {
 /// A stack that fails to stop does not undo the release: the failure comes back beside what was
 /// released, for the caller to say after it. The stack stopped is the held lease's own, by its
 /// worktree, even when `DEVLAB_LEASE` named a lease of another worktree.
-pub(super) fn release(
+fn release(
     ctx: &Ctx,
     stop_stack: bool,
     target: Target,
@@ -403,37 +391,8 @@ fn stop(held: &str, worktree: &str, slot: u32, granted: Option<&str>) -> Result<
     lease::disown_stack(&project.name, slot)
 }
 
-/// What `stack up`, `down` or `status` did to the lease's stack, by its project id.
-pub(super) enum Stack {
-    Up {
-        id: String,
-        slot: u32,
-        how: stack::Up,
-    },
-    Down {
-        id: String,
-        slot: u32,
-    },
-    State {
-        id: String,
-        slot: u32,
-        up: bool,
-    },
-}
-
-impl Stack {
-    /// How devlab says it.
-    pub(super) fn devlab_line(&self) -> String {
-        match self {
-            Stack::Up { id, slot, how } => format!("stack {id} {} on slot {slot}", how.word()),
-            Stack::Down { id, .. } => format!("stack {id} stopped"),
-            Stack::State { id, up, .. } => format!("{id} {}", if *up { "up" } else { "down" }),
-        }
-    }
-}
-
-/// `stack up`, `down` or `status` on the lease's stack; a warning about it goes to `warn`.
-pub(super) fn stack(ctx: &Ctx, sub: &str, warn: &mut dyn FnMut(&str)) -> Result<Stack, Failure> {
+/// `stack up`, `down` or `status` on the lease's stack: what it did on stderr, a state on stdout.
+fn stack(ctx: &Ctx, sub: &str) -> Result<(), Failure> {
     let held = lease::live(ctx)?;
     let (Some(project), Some(slot)) = (
         ctx.project.as_ref().filter(|p| p.supabase.is_some()),
@@ -449,23 +408,24 @@ pub(super) fn stack(ctx: &Ctx, sub: &str, warn: &mut dyn FnMut(&str)) -> Result<
         ));
     };
     let id = info.project_id;
-    Ok(match sub {
+    match sub {
         "up" => {
             let env = lease::lease_env(&held, Some(project))?;
             // No grant is made here: the daemon admits the stack on room as a grant would.
             let admit = || lease::stack_room(&project.name, slot);
-            let how = stack::up(project, &ctx.worktree, slot, &env, admit, warn)?;
+            let how = stack::up(project, &ctx.worktree, slot, &env, admit, &mut |w| note(w))?;
             lease::own_stack(&project.name, slot, &id, how)?;
-            Stack::Up { id, slot, how }
+            note(&format!("stack {id} {} on slot {slot}", how.word()));
         }
         "down" => {
             stack::down(project, &id, &ctx.worktree)?;
             lease::disown_stack(&project.name, slot)?;
-            Stack::Down { id, slot }
+            note(&format!("stack {id} stopped"));
         }
         _ => {
             let up = stack::running(&id);
-            Stack::State { id, slot, up }
+            println!("{id} {}", if up { "up" } else { "down" });
         }
-    })
+    }
+    Ok(())
 }

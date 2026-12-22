@@ -20,10 +20,10 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use factory_adapters::git::{GitRepo, Repo};
+use factory_adapters::git::{GitRepo, Repo, TOO_MUCH};
 use factory_adapters::procfs::ProcFs;
 use factory_core::exit::Exit;
-use factory_core::hook::{self, GitAction, PreTool};
+use factory_core::hook::{self, Commit, GitAction, PreTool};
 use serde_json::{Value, json};
 
 use crate::cli::HookCommand;
@@ -31,7 +31,7 @@ use crate::client;
 use crate::config;
 use crate::log;
 use crate::output::{self, Failure};
-use crate::paths::{self, Paths};
+use crate::paths::{self, Paths, expand_home};
 
 pub fn run(command: &HookCommand, json: bool) -> ExitCode {
     // Its input is the status line's, not a hook call's, and it fails in silence.
@@ -153,7 +153,7 @@ fn log_dialog(input: &Value, dialog: hook::Dialog) -> Result<(), Failure> {
 /// The repo a directory belongs to, a worktree's its main repo; the folder's name outside one.
 /// Read from the `.git` git itself reads, as a git process would spend a good part of the hook's
 /// time budget.
-fn repo_name(dir: &Path) -> String {
+pub(crate) fn repo_name(dir: &Path) -> String {
     let main = dir.ancestors().find_map(|top| {
         let git = top.join(".git");
         if git.is_dir() {
@@ -307,11 +307,13 @@ fn deny(reason: &str) -> Value {
 }
 
 /// The refusal for a commit, in any of its repositories, whose staged diff adds a private
-/// address from the config, or a push whose commits do. A diff that cannot be read is refused
+/// address from the owner's list, or a push whose commits do. A diff that cannot be read is refused
 /// too: the hook cannot say it is clean, and the line says how to look. A call in a repository
 /// the hook cannot work out fails with exit 2, which blocks it.
 fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure> {
-    let addresses = config::hook_settings(&paths::config_dir())?.private_addresses;
+    // Read for its refusal of a config that still holds the list.
+    config::hook_settings(&paths::config_dir())?;
+    let addresses = private_addresses()?;
     if addresses.is_empty() {
         return Ok(None);
     }
@@ -338,13 +340,20 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
         };
         let at = |path: &Option<String>| path.as_deref().map(|p| cwd.join(expand_home(p)));
         let repo = GitRepo::at(&dir).pointed_at(at(&action.git_dir), at(&action.work_tree));
+        // Pointed elsewhere, only git knows which repository that is.
+        let name = if action.git_dir.is_some() || action.work_tree.is_some() {
+            repo.name().unwrap_or_else(|_| repo_name(&dir))
+        } else {
+            repo_name(&dir)
+        };
         let reason = match &action.push {
             Some(push) => repo
                 .sent(push)
-                .map(|sent| hook::pushed_address(&sent, &addresses)),
-            None => repo
-                .staged_diff(action.tracked, action.added.as_deref())
-                .map(|diff| hook::private_address(&diff, &addresses)),
+                .map(|sent| hook::pushed_address(&name, &sent, &addresses)),
+            None => repo.staged(action).map(|staged| {
+                let words = commit_words(&dir, &action.commit);
+                hook::private_address(&name, &staged, &words, &addresses)
+            }),
         };
         let reason = reason.map_err(|e| {
             // Only once git has failed: the check costs a call that a clean commit need not make.
@@ -352,6 +361,12 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
                 let place = redacted(&dir.display().to_string(), &addresses);
                 return Failure::usage(format!(
                     "the hook found no repository for this git {verb} at {place}: run it in the repository, or name it, as in git -C <path> {verb}."
+                ));
+            }
+            if e.0.starts_with(TOO_MUCH) {
+                return Failure::precondition(format!(
+                    "The hook can't check so much at once ({}): run git add in a command of its own, then commit.",
+                    redacted(&e.0, &addresses)
                 ));
             }
             // What git said goes along unless it carries an address.
@@ -374,22 +389,40 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
     Ok(None)
 }
 
+/// What the commit's message and named author are made of: the words on the line, and the files it
+/// reads them from. A file the command itself writes is not there yet: the push checks the commit.
+fn commit_words(dir: &Path, commit: &Commit) -> Vec<String> {
+    let mut words = commit.words.clone();
+    words.extend(commit.files.iter().filter_map(|file| {
+        let path = dir.join(expand_home(file));
+        // Only a file that ends: `-F /dev/zero` never would.
+        fs::metadata(&path).ok().filter(fs::Metadata::is_file)?;
+        fs::read_to_string(path).ok()
+    }));
+    words
+}
+
+/// The owner's private addresses; none without the list, which turns the guard off. A list that
+/// is there and cannot be read refuses the call, as a clean commit cannot be told from a leak.
+fn private_addresses() -> Result<Vec<String>, Failure> {
+    let path = paths::private_addresses();
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(hook::address_list(&text).addresses),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(Failure::precondition(format!(
+            "The hook could not read the private-address list {} ({}): make it a file that you alone can read (chmod 600), then try again.",
+            path.display(),
+            e.kind()
+        ))),
+    }
+}
+
 /// `text`, or nothing in its place when it carries one of the private `addresses`.
 fn redacted(text: &str, addresses: &[String]) -> String {
     if hook::mentions_private(text, addresses) {
         String::new()
     } else {
         text.to_owned()
-    }
-}
-
-/// `~` and `~/x` the way the shell the command runs in would.
-fn expand_home(dir: &str) -> PathBuf {
-    let home = env::var_os("HOME").map(PathBuf::from);
-    match (dir, dir.strip_prefix("~/"), home) {
-        ("~", _, Some(home)) => home,
-        (_, Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(dir),
     }
 }
 

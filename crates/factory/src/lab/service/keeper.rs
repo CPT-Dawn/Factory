@@ -197,22 +197,31 @@ impl Lab {
                 // server keeps join them as the sweeps below find them.
                 let mut in_use = activity::adb_sessions(c, &host::alive, at)?;
                 in_use.extend(self.proxied(&leases));
-                let needs: Vec<Need> = activity::needs(c)?
-                    .into_iter()
-                    .map(|(mode, want)| Need {
-                        mode: Mode::from_word(&mode),
-                        want,
-                    })
-                    .collect();
+                let mut named = activity::named(c)?;
+                let mut named_needs: Vec<(BTreeSet<String>, u32)> = Vec::new();
+                let mut needs: Vec<Need> = Vec::new();
+                for (waiter, mode, want) in activity::needs(c)? {
+                    match named.remove(&waiter) {
+                        Some(serials) => named_needs.push((serials, want)),
+                        None => needs.push(Need {
+                            mode: Mode::from_word(&mode),
+                            want,
+                        }),
+                    }
+                }
                 // What nobody holds goes to the waiters before anything is taken from a lease.
                 let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-                let free_phones = count(
-                    attached
-                        .iter()
-                        .flatten()
-                        .filter(|a| grantable(a) && !taken.contains(&a.serial))
-                        .count(),
-                );
+                let free: Vec<&str> = attached
+                    .iter()
+                    .flatten()
+                    .filter(|a| grantable(a) && !taken.contains(&a.serial))
+                    .map(|a| a.serial.as_str())
+                    .collect();
+                let free_phones = count(free.len());
+                for (serials, want) in &mut named_needs {
+                    let met = free.iter().filter(|s| serials.contains(**s)).count();
+                    *want = want.saturating_sub(count(met));
+                }
                 let online = |serial: &str| {
                     attached
                         .iter()
@@ -239,6 +248,7 @@ impl Lab {
                         device_views(c, &leases, attached.as_deref(), &grantable, &uses, &in_use)?;
                     let mut due =
                         idle::sweep(&emulator_views, &slot_views, &views, &needs, timers, now);
+                    sweep_named(&mut due, &views, &named_needs, timers, now);
                     let kept = keep_adb_sessions(c, &mut due, at)?;
                     if kept.is_empty() {
                         break (views, due);
@@ -361,7 +371,7 @@ fn device_views(
         .iter()
         .flat_map(|l| {
             let busy = waiters.iter().any(|w| {
-                w.lease == Some(l.id) || (w.owner == l.owner_key() && w.worktree == l.worktree)
+                w.lease == Some(l.id) || (!w.own && store::finds(l, &w.worktree, &w.owner, None))
             });
             l.devices
                 .iter()
@@ -377,6 +387,35 @@ fn device_views(
                 })
         })
         .collect())
+}
+
+/// Adds to `due` the idle phones that waiters name (`needs`: the serials that fit, and how many of
+/// them the waiter still lacks): no other idle phone would serve one.
+fn sweep_named(
+    due: &mut idle::Sweep,
+    devices: &[IdleDevice],
+    needs: &[(BTreeSet<String>, u32)],
+    timers: Timers,
+    now: f64,
+) {
+    for (serials, want) in needs {
+        let is_due = |serial: &str| due.devices.iter().any(|(_, s)| s == serial);
+        let (coming, mine): (Vec<_>, Vec<_>) = devices
+            .iter()
+            .filter(|d| serials.contains(&d.serial))
+            .cloned()
+            .partition(|d| is_due(&d.serial));
+        let need = Need {
+            mode: Mode::Phone,
+            want: want.saturating_sub(u32::try_from(coming.len()).unwrap_or(u32::MAX)),
+        };
+        let more = idle::sweep(&[], &[], &mine, &[need], timers, now);
+        due.devices.extend(more.devices);
+        due.next = match (due.next, more.next) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
 }
 
 /// How soon the keeper looks again at a device it kept for a command's connection to adb: about

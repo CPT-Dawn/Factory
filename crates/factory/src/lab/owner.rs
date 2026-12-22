@@ -2,7 +2,7 @@
 //! process above that shell (claude, codex), not to the short-lived devlab process.
 
 use super::host::{Proc, proc};
-use super::wire::Owner;
+use super::wire::{Owner, Process};
 
 /// How far up the process tree the owner is looked for.
 const MAX_HOPS: usize = 64;
@@ -45,6 +45,22 @@ pub fn find_owner(names: &[String]) -> Owner {
             found: false,
         },
     }
+}
+
+/// The processes above this one, nearest first, up to `owner`: a lease of its own that one of
+/// them runs in is this call's too.
+pub fn within(owner: &Owner) -> Vec<Process> {
+    let mut above = Vec::new();
+    let mut pid = proc(i64::from(std::process::id())).map_or(0, |p| p.ppid);
+    while pid > 1 && pid != owner.pid && above.len() < MAX_HOPS {
+        let Some(p) = proc(pid) else { break };
+        pid = p.ppid;
+        above.push(Process {
+            pid: p.pid,
+            start: p.start,
+        });
+    }
+    above
 }
 
 fn owner(p: &Proc, found: bool) -> Owner {

@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::devices::Mode;
+use super::devices::{Mode, PhonePick};
 
 /// The longest a wait runs. Today's devlab waits a huge `--wait` out as good as forever; a
 /// year keeps that meaning without overflowing a deadline.
@@ -36,10 +36,16 @@ pub struct Opts {
     pub want: u32,
     /// Which kind of device: `--phone` or `--emulator`.
     pub mode: Mode,
+    /// The real phone it names, with `--serial` or `--model`.
+    pub phone: Option<PhonePick>,
+    /// The API level of the emulator it asks for, with `--api`.
+    pub api: Option<u32>,
     /// Start the slot's stack too.
     pub stack: bool,
     /// How long to queue; none takes the machine's default.
     pub wait_sec: Option<f64>,
+    /// A lease of its own (`--own`), whatever this worktree and owner hold.
+    pub own: bool,
 }
 
 impl Default for Opts {
@@ -47,21 +53,44 @@ impl Default for Opts {
         Opts {
             want: 1,
             mode: Mode::Any,
+            phone: None,
+            api: None,
             stack: false,
             wait_sec: None,
+            own: false,
         }
     }
+}
+
+/// The options read, before the command after them.
+struct Read<'a> {
+    opts: Opts,
+    rest: &'a [String],
+    /// The flags the caller reads itself.
+    flags: Vec<String>,
+    /// The options as given that each item's `run` takes too.
+    passed: Vec<String>,
+    jobs: Option<u32>,
 }
 
 /// Options for run and acquire, the command after them, and the other flags seen (`--quiet`);
 /// any other `--flag` before the command or `--` is refused, naming it. A
 /// `--wait -1` leaves `wait_sec` unset: the machine's default wait.
 pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), String> {
+    let read = read(args, false)?;
+    Ok((read.opts, read.rest, read.flags))
+}
+
+/// Reads the options before a command; `each` takes its own beside them.
+fn read(args: &[String], each: bool) -> Result<Read<'_>, String> {
     let mut want = 1.0;
     let mut opts = Opts::default();
     let mut flags = Vec::new();
+    let mut passed = Vec::new();
+    let mut jobs = None;
     let mut i = 0;
     while let Some(a) = args.get(i) {
+        let from = i;
         match a.as_str() {
             "--" => {
                 i += 1;
@@ -75,6 +104,33 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
             "--no-device" => want = 0.0,
             "--phone" => opts.mode = Mode::Phone,
             "--emulator" => opts.mode = Mode::Emulator,
+            "--serial" | "--model" => {
+                i += 1;
+                let named = args
+                    .get(i)
+                    .map(|text| text.trim())
+                    .filter(|text| !text.is_empty() && !text.starts_with('-'))
+                    .ok_or_else(|| {
+                        format!(
+                            "{a} takes the {} of a phone; devlab check lists them",
+                            &a[2..]
+                        )
+                    })?
+                    .to_owned();
+                let pick = if a == "--serial" {
+                    PhonePick::Serial(named)
+                } else {
+                    PhonePick::Model(named)
+                };
+                if opts.phone.replace(pick).is_some() {
+                    return Err("give one --serial or one --model".to_owned());
+                }
+            }
+            "--api" => {
+                i += 1;
+                let level = args.get(i).and_then(|text| text.trim().parse().ok());
+                opts.api = Some(level.ok_or("--api takes an Android API level, such as 34")?);
+            }
             "--stack" => opts.stack = true,
             "--wait" => {
                 i += 1;
@@ -86,6 +142,16 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
                     Some(wait_arg(args.get(i))?)
                 };
             }
+            "--own" => opts.own = true,
+            "--jobs" if each => {
+                i += 1;
+                let n = args.get(i).and_then(|text| text.trim().parse().ok());
+                jobs = Some(
+                    n.filter(|n| *n > 0)
+                        .ok_or("--jobs takes how many items run at once, 1 or more")?,
+                );
+            }
+            "--json" if each => flags.push("--json".to_owned()),
             // Flags the caller reads itself: --keep is run's (#53).
             flag @ ("--quiet" | "--keep") => flags.push(flag.to_owned()),
             flag if flag.len() > 1 && flag.starts_with('-') => {
@@ -94,6 +160,9 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
             _ => break,
         }
         i += 1;
+        if !["--own", "--jobs", "--json", "--wait", "--keep"].contains(&a.as_str()) {
+            passed.extend(args.get(from..i).unwrap_or_default().iter().cloned());
+        }
     }
     if want.fract() != 0.0 || !want.is_finite() || want < 0.0 {
         return Err("--devices takes a whole number".to_owned());
@@ -102,7 +171,99 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
     {
         opts.want = want as u32;
     }
-    Ok((opts, args.get(i..).unwrap_or_default(), flags))
+    check_picks(&mut opts)?;
+    Ok(Read {
+        opts,
+        rest: args.get(i..).unwrap_or_default(),
+        flags,
+        passed,
+        jobs,
+    })
+}
+
+/// What `devlab each` runs: one command, once per item.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Each {
+    pub opts: Opts,
+    /// The options as given that each item's `run` takes: all but `each`'s own and `--wait`.
+    pub passed: Vec<String>,
+    /// `--jobs`: how many items run at once.
+    pub jobs: Option<u32>,
+    pub json: bool,
+    pub command: Vec<String>,
+    pub items: Vec<String>,
+}
+
+/// What stands between `each`'s command and its items.
+const ITEMS: &str = ":::";
+
+/// Reads `devlab each [options] -- <cmd...> ::: <item>...`.
+pub fn parse_each(args: &[String]) -> Result<Each, String> {
+    let read = read(args, true)?;
+    let given = |flag: &str| read.flags.iter().any(|f| f == flag);
+    if given("--keep") {
+        return Err("--keep is run's only: each gives every lease back".to_owned());
+    }
+    let mut parts = read.rest.split(|word| word == ITEMS);
+    let (command, items) = (parts.next().unwrap_or_default(), parts.next());
+    let items = items.filter(|items| !items.is_empty());
+    let (Some(items), false) = (items, command.is_empty()) else {
+        return Err("devlab each [opts] [--jobs N] -- <cmd...> ::: <item>...".to_owned());
+    };
+    if parts.next().is_some() {
+        return Err("devlab each takes one :::, before its items".to_owned());
+    }
+    Ok(Each {
+        json: given("--json"),
+        command: command.to_vec(),
+        items: items.to_vec(),
+        opts: read.opts,
+        passed: read.passed,
+        jobs: read.jobs,
+    })
+}
+
+/// Refuses a named phone or an API level beside options that rule it out; one named alone asks for
+/// a phone, and a level alone for an emulator.
+fn check_picks(opts: &mut Opts) -> Result<(), String> {
+    if opts.api.is_some() {
+        if opts.mode == Mode::Phone || opts.phone.is_some() {
+            return Err("--api picks an emulator: leave out the phone options".to_owned());
+        }
+        if opts.want == 0 {
+            return Err("--api picks an emulator: leave out --no-device".to_owned());
+        }
+        opts.mode = Mode::Emulator;
+        return Ok(());
+    }
+    let Some(pick) = &opts.phone else {
+        return Ok(());
+    };
+    if opts.mode == Mode::Emulator {
+        return Err("--serial and --model name a real phone: leave out --emulator".to_owned());
+    }
+    if opts.want == 0 {
+        return Err("--serial and --model name a phone: leave out --no-device".to_owned());
+    }
+    if opts.want > 1 && matches!(pick, PhonePick::Serial(_)) {
+        return Err("--serial names one phone: leave out --pair and --devices".to_owned());
+    }
+    opts.mode = Mode::Phone;
+    Ok(())
+}
+
+impl Opts {
+    /// Whether it asks for a stack and says nothing of devices: it then gets the one device a
+    /// request gets by default.
+    pub fn only_names_a_stack(&self) -> bool {
+        self.stack
+            && *self
+                == Opts {
+                    stack: true,
+                    wait_sec: self.wait_sec,
+                    ..Opts::default()
+                }
+    }
 }
 
 /// How long a wait of `sec` seconds (finite and not negative, as [`parse_opts`] and the config
@@ -194,6 +355,102 @@ mod tests {
         );
         let (_, rest, _) = opts(&["true", "--abi"]).unwrap();
         assert_eq!(rest, vec!["true".to_owned(), "--abi".to_owned()]);
+    }
+
+    fn each(args: &[&str]) -> Result<Each, String> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        parse_each(&args)
+    }
+
+    #[test]
+    fn each_reads_its_command_and_items_and_hands_runs_options_on() {
+        let given = each(&[
+            "--own", "--model", "m346", "--jobs", "2", "--wait", "9m", "--json", "--stack", "--",
+            "sh", "-c", "{}", ":::", "a b", "--jobs",
+        ])
+        .unwrap();
+        assert_eq!(given.jobs, Some(2));
+        assert!(given.json && given.opts.stack);
+        assert_eq!(given.opts.mode, Mode::Phone);
+        assert_eq!(given.opts.wait_sec, Some(540.0));
+        assert_eq!(given.passed, ["--model", "m346", "--stack"]);
+        assert_eq!(given.command, ["sh", "-c", "{}"]);
+        assert_eq!(given.items, ["a b", "--jobs"]);
+    }
+
+    #[test]
+    fn each_refuses_what_it_cannot_run_and_run_knows_none_of_its_options() {
+        for args in [
+            &["--", "true"][..],
+            &["--", "true", ":::"],
+            &[":::", "a"],
+            &["--keep", "--", "true", ":::", "a"],
+            &["--jobs", "0", "--", "true", ":::", "a"],
+            &["--jobs", "--", "true", ":::", "a"],
+            &["--", "true", ":::", "a", ":::", "b"],
+        ] {
+            assert!(each(args).is_err(), "{args:?}");
+        }
+        for flag in ["--jobs", "--json"] {
+            assert_eq!(
+                opts(&[flag, "--", "true"]).unwrap_err(),
+                format!("unknown option {flag}; devlab help")
+            );
+        }
+        assert!(opts(&["--own", "--", "true"]).unwrap().0.own);
+    }
+
+    #[test]
+    fn a_named_phone_asks_for_a_phone_and_refuses_what_rules_it_out() {
+        let (o, rest, _) = opts(&["--serial", "R1", "--", "true"]).unwrap();
+        assert_eq!(
+            (o.mode, o.want, o.phone, rest),
+            (
+                Mode::Phone,
+                1,
+                Some(PhonePick::Serial("R1".to_owned())),
+                vec!["true".to_owned()]
+            )
+        );
+        let (o, _, _) = opts(&["--phone", "--pair", "--model", "sm-m346b"]).unwrap();
+        assert_eq!(
+            (o.mode, o.want, o.phone),
+            (
+                Mode::Phone,
+                2,
+                Some(PhonePick::Model("sm-m346b".to_owned()))
+            )
+        );
+        assert_eq!(
+            opts(&["--serial", "--", "true"]).unwrap_err(),
+            "--serial takes the serial of a phone; devlab check lists them"
+        );
+        for bad in [
+            &["--model"][..],
+            &["--serial", "R1", "--model", "x"],
+            &["--serial", "R1", "--emulator"],
+            &["--no-device", "--model", "x"],
+            &["--serial", "R1", "--pair"],
+        ] {
+            assert!(opts(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_api_level_asks_for_an_emulator() {
+        for args in [&["--api", "34"][..], &["--emulator", "--api", "34"]] {
+            let (o, _, _) = opts(args).unwrap();
+            assert_eq!((o.mode, o.api), (Mode::Emulator, Some(34)), "{args:?}");
+        }
+        for bad in [
+            &["--api"][..],
+            &["--api", "android-34"],
+            &["--api", "34", "--phone"],
+            &["--api", "34", "--serial", "R1"],
+            &["--api", "34", "--no-device"],
+        ] {
+            assert!(opts(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

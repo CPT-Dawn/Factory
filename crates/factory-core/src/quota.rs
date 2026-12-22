@@ -56,18 +56,6 @@ impl Quota {
     }
 }
 
-/// What a review does when a backend it could use has every slot taken.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum WhenBusy {
-    /// Wait for a slot on it.
-    Queue,
-    /// Wait for a slot on it until then, and from then try the next backend: an agy pool's
-    /// step-over.
-    QueueUntil(Timestamp),
-    /// Try the next backend.
-    Next,
-}
-
 /// One configured backend, as the router sees it when a review asks for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -76,7 +64,6 @@ pub struct Candidate {
     pub running: u32,
     /// The most reviews it may run at once.
     pub concurrency: u32,
-    pub when_busy: WhenBusy,
 }
 
 /// The router's answer to a review asking for a backend.
@@ -92,7 +79,7 @@ pub enum Pick {
 }
 
 /// Picks a backend for a review, trying `candidates` in their configured order: the first
-/// with quota and a free slot, passing over a busy one only when it says [`WhenBusy::Next`].
+/// with quota and a free slot, and a wait when the only ones with quota are busy.
 pub fn pick(candidates: &[Candidate], now: Timestamp) -> Pick {
     let mut busy = false;
     for (index, candidate) in candidates.iter().enumerate() {
@@ -102,11 +89,7 @@ pub fn pick(candidates: &[Candidate], now: Timestamp) -> Pick {
         if candidate.running < candidate.concurrency {
             return Pick::Take(index);
         }
-        match candidate.when_busy {
-            WhenBusy::Queue => return Pick::Wait,
-            WhenBusy::QueueUntil(until) if now < until => return Pick::Wait,
-            WhenBusy::QueueUntil(_) | WhenBusy::Next => busy = true,
-        }
+        busy = true;
     }
     if busy {
         return Pick::Wait;
@@ -121,18 +104,15 @@ pub fn pick(candidates: &[Candidate], now: Timestamp) -> Pick {
     Pick::OutOfQuota { until }
 }
 
-/// When a review that [`pick`] told to wait asks again, at the latest: the first cooldown to end,
-/// or the first step-over still to come. None: only when a slot frees.
+/// When a review that [`pick`] told to wait asks again, at the latest: the first cooldown to end.
+/// None: only when a slot frees.
 pub fn next_look(candidates: &[Candidate], now: Timestamp) -> Option<Timestamp> {
     candidates
         .iter()
-        .filter_map(
-            |candidate| match (candidate.quota.at(now), candidate.when_busy) {
-                (Quota::CoolingDown { until }, _) => Some(until),
-                (_, WhenBusy::QueueUntil(until)) if until > now => Some(until),
-                _ => None,
-            },
-        )
+        .filter_map(|candidate| match candidate.quota.at(now) {
+            Quota::CoolingDown { until } => Some(until),
+            _ => None,
+        })
         .min()
 }
 

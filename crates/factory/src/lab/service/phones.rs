@@ -719,6 +719,7 @@ impl Watcher {
                 readiness: Some(row.known.readiness),
                 warning: row.warning,
                 probed_ms: Some(row.probed_ms.0),
+                secure_lock: None,
             },
             (Some(phone), None) => PhoneCheck {
                 serial,
@@ -726,6 +727,7 @@ impl Watcher {
                 readiness: Some(Readiness::Offline),
                 warning: None,
                 probed_ms: None,
+                secure_lock: None,
             },
             (None, None) => PhoneCheck {
                 serial,
@@ -733,6 +735,7 @@ impl Watcher {
                 readiness: None,
                 warning: None,
                 probed_ms: None,
+                secure_lock: None,
             },
         }
     }

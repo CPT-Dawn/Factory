@@ -5,7 +5,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use factory_core::timestamp::Timestamp;
-use rustix::process::Signal;
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 
 use crate::support::{self, Sandbox, world};
@@ -326,14 +326,16 @@ fn holds_a_socket(pid: u32) -> bool {
     })
 }
 
-const ONE_CODEX_THEN_CLAUDE: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\nwhen_busy = \"WHEN\"\n\n\
+const ONE_CODEX: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n";
+
+const ONE_CODEX_THEN_CLAUDE: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n\n\
      [[review.backend]]\ncli = \"claude\"\n";
 
 #[test]
-fn a_review_finding_its_backend_full_takes_the_next_one_when_configured_to() {
+fn a_review_finding_its_backend_full_takes_the_next_one() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+    configure(&sandbox, ONE_CODEX_THEN_CLAUDE);
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
@@ -359,15 +361,10 @@ fn a_review_finding_its_backend_full_takes_the_next_one_when_configured_to() {
 }
 
 #[test]
-fn a_review_finding_its_backend_full_queues_for_it_when_configured_to() {
+fn a_review_finding_its_only_backend_full_queues_for_it() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    // The step-over is agy's alone: Codex set to queue holds the review past it.
-    let config = ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue");
-    configure(
-        &sandbox,
-        &format!("[review]\nstep_over = \"0s\"\n\n{config}"),
-    );
+    configure(&sandbox, ONE_CODEX);
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
@@ -433,7 +430,7 @@ fn a_running_reviews_slot_outlives_a_daemon_restart_until_the_review_ends() {
     for signal in [Signal::TERM, Signal::KILL] {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo();
-        configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+        configure(&sandbox, ONE_CODEX_THEN_CLAUDE);
         let gate = gate(&sandbox);
         sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
         sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
@@ -469,7 +466,7 @@ fn a_running_reviews_slot_outlives_a_daemon_restart_until_the_review_ends() {
 fn a_review_that_died_while_no_daemon_ran_holds_no_slot() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+    configure(&sandbox, ONE_CODEX_THEN_CLAUDE);
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     let mut first = sandbox.factory_command(&["review", "--standalone", "main", "t1"]);
@@ -620,7 +617,7 @@ fn a_review_queued_when_the_daemon_stops_waits_on_under_the_next_from_its_first_
     for signal in [Signal::TERM, Signal::KILL] {
         let sandbox = Sandbox::new();
         let repo = sandbox.repo();
-        configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
+        configure(&sandbox, ONE_CODEX);
         let gate = gate(&sandbox);
         sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
         let review = |label: &str| {
@@ -689,7 +686,7 @@ impl Ask {
             "id": 1,
             "method": "review.acquire",
             "params": {
-                "backends": [{"name": "codex", "concurrency": 1, "when_busy": "queue"}],
+                "backends": [{"name": "codex", "concurrency": 1}],
                 "review": {"repo": repo, "label": label},
                 "resume": resume,
             },
@@ -718,7 +715,7 @@ impl Ask {
 fn two_asks_for_one_review_back_from_a_restart_in_reverse_order_each_wait_at_their_own_place() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
-    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "queue"));
+    configure(&sandbox, ONE_CODEX);
     let gate = gate(&sandbox);
     sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
     let mut cmd = sandbox.factory_command(&["review", "--standalone", "main", "t1", "--json"]);
@@ -1014,4 +1011,140 @@ fn a_cooled_claude_pool_is_lifted_once_its_status_line_reads_room_again() {
     crate::claude::statusline(&sandbox, 5.0, now_seconds() + 3600);
 
     assert_ne!(pool_quota(&sandbox, "claude"), "cooling");
+}
+
+#[test]
+fn a_codex_limit_hit_after_a_daemon_restart_passes_the_review_on() {
+    for signal in [Signal::TERM, Signal::KILL] {
+        let sandbox = Sandbox::new().env("TZ", "UTC");
+        let repo = sandbox.repo();
+        configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+        let gate = gate(&sandbox);
+        let (reset, _) = reset_in_two_hours();
+        let limit = codex_out_of_quota(&reset);
+        sandbox.fake(
+            "codex",
+            &format!(
+                "echo start >> \"$0.log\"\nread go < '{}'\n{limit}",
+                gate.display()
+            ),
+        );
+        sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
+        let mut review =
+            sandbox.factory_command(&["review", "--standalone", "main", "t1", "--json"]);
+        review.current_dir(&repo);
+        let review = support::spawn(review);
+        assert!(
+            world::poll_until(|| codex_log(&sandbox).len() == 1),
+            "codex never started"
+        );
+
+        support::end_daemon(&sandbox, signal);
+        open(&gate);
+        let review = support::finish(review);
+
+        assert_eq!(review.code, 0, "{signal:?}: {review:?}");
+        let shown: Value = serde_json::from_str(&review.stdout).unwrap();
+        assert_eq!(shown["backend"], "claude", "{signal:?}: {shown}");
+        assert_eq!(
+            shown["cooled"][0]["backend"], "codex",
+            "{signal:?}: {shown}"
+        );
+        assert_eq!(
+            quota_of(&sandbox, "codex").as_deref(),
+            Some("cooling"),
+            "{signal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_review_that_ends_after_a_daemon_restart_still_reports_its_quota() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+    let gate = gate(&sandbox);
+    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+    let mut review = sandbox.factory_command(&["review", "--standalone", "main", "t1"]);
+    review.current_dir(&repo);
+    let review = support::spawn(review);
+    assert!(
+        world::poll_until(|| codex_log(&sandbox).len() == 1),
+        "codex never started"
+    );
+    assert_eq!(quota_of(&sandbox, "codex").as_deref(), Some("unknown"));
+
+    support::stop_daemon(&sandbox);
+    open(&gate);
+    let review = support::finish(review);
+
+    assert_eq!(review.code, 0, "{review:?}");
+    assert_eq!(quota_of(&sandbox, "codex").as_deref(), Some("available"));
+}
+
+/// What `factory status` says of the quota of the pool `name`.
+fn quota_of(sandbox: &Sandbox, name: &str) -> Option<String> {
+    let status = sandbox.factory(&["status", "--json"]);
+    let status: Value = serde_json::from_str(&status.stdout).ok()?;
+    let pools = status["review"].as_array()?;
+    let pool = pools.iter().find(|pool| pool["name"] == name)?;
+    pool["quota"].as_str().map(str::to_owned)
+}
+
+#[test]
+fn a_signal_to_the_review_alone_ends_its_reviewer_too() {
+    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo();
+        configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
+        sandbox.fake("codex", "echo $$ > \"$0.pid\"\nexec sleep 60");
+        let mut review = sandbox.factory_command(&["review", "--standalone", "main", "t1"]);
+        review.current_dir(&repo);
+        let review = support::spawn(review);
+        let pid = world::wait_until(&sandbox.path("bin/codex.pid"), |pid| pid.ends_with('\n'));
+
+        signal_alone(&review, signal);
+        let review = support::finish(review);
+
+        assert_ne!(review.code, 0, "{signal:?}: {review:?}");
+        assert!(
+            crate::agy::died(pid.trim()),
+            "{signal:?}: codex {} still runs",
+            pid.trim()
+        );
+    }
+}
+
+#[test]
+fn a_review_started_to_ignore_a_hangup_outlives_one() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
+    let gate = gate(&sandbox);
+    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+    // As nohup starts it.
+    let factory = sandbox.factory_command(&[]);
+    let mut review = sandbox.command("/bin/sh", &["-c", "trap '' HUP; exec \"$@\"", "sh"]);
+    review
+        .arg(factory.get_program())
+        .args(["review", "--standalone", "main", "t1"])
+        .current_dir(&repo);
+    let review = support::spawn(review);
+    assert!(
+        world::poll_until(|| codex_log(&sandbox).len() == 1),
+        "codex never started"
+    );
+
+    signal_alone(&review, Signal::HUP);
+    open(&gate);
+    let review = support::finish(review);
+
+    assert_eq!(review.code, 0, "{review:?}");
+}
+
+/// Sends `signal` to the process `child` and to nothing else of its group.
+fn signal_alone(child: &std::process::Child, signal: Signal) {
+    let pid = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    let sent = pid.map(|pid| kill_process(pid, signal));
+    assert!(matches!(sent, Some(Ok(()))), "{signal:?}: {sent:?}");
 }

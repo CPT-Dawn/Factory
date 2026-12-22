@@ -59,7 +59,7 @@ Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/
 | Phone wait, median seconds (granted waits that asked for a phone) | 637.0 *low n* | 180.0 | +457.0, worse | 1 | factory lab (E60), devlab.json caps |
 | Idle device-hours held while someone waited (a lease's idle time spread evenly over its hold) | 0.0 *low n* | 0.3 | −0.3, better | 6 | factory lab (E60): leases that end with their work, the idle reclaim |
 | Reclaims (devices taken from idle leases; n is leases ended) | 3 *low n* | 1 | +2 | 9 | factory lab (E60): the idle reclaim minutes; fewer idle leases, fewer reclaims |
-| Phone time not ready, hours (n is the stretches) | 377.2 *low n* | 205.7 | +171.4, worse | 4 | factory lab (E60): phone readiness (stay-awake, unlock), notifications |
+| Phone time not ready, hours (n is the stretches) | 480.1 *low n* | 360.4 | +119.8, worse | 5 | factory lab (E60): phone readiness (stay-awake, unlock), notifications |
 
 ## Harness failures by class
 
@@ -209,8 +209,8 @@ Sessions grouped by the newest DotFiles harness commit when they started (uncomm
 | harness | change | sessions | tool fail | interrupts/attended | r1 clean (reviews) |
 |---|---|---|---|---|---|
 | ffffff0 |  | 0 | – | – | 100% (1) |
-| ? |  | 6 | 0% | – | 75% (4) |
-| eea3d9e | fix(claude): second harness | 12 | 0% | 5.0 | 40% (5) |
+| ? |  | 6 | 0% | – | – (0) |
+| eea3d9e | fix(claude): second harness | 12 | 0% | 5.0 | 56% (9) |
 | 0000000 |  | 8 | 1% | 6.0 | – (0) |
 | f620b7b | feat(skills): first harness | 11 | 1% | 3.0 | 36% (11) |
 

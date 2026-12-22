@@ -13,13 +13,16 @@
 //! The repos to watch are looked for again every minute, with git only, so an idle factory
 //! costs GitHub nothing past that first read. A read that fails keeps the last good answer, marked with why, and every answer is kept in the database, so a restarted daemon resumes the watch.
 
+use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use factory_adapters::gh::{GhActions, GhError, HOST};
-use factory_adapters::git::Repos;
+use factory_adapters::gh::{CiReads, GhError, HOST};
+use factory_adapters::git::{GitRepo, Repo};
 use factory_core::ci::{Watched, WorkflowRun};
-use factory_core::fleet::{Ci, Job, MAIN, Main, OWNER, PullState, RepoCi, github_repo};
+use factory_core::fleet::{Ci, Job, MAIN, Main, MainState, OWNER, RepoCi, github_repo};
 use tokio::sync::broadcast::{
     self,
     error::{RecvError, TryRecvError},
@@ -27,6 +30,7 @@ use tokio::sync::broadcast::{
 
 use crate::clock;
 use crate::config::CiWatch;
+use crate::lock;
 use crate::output::Failure;
 use crate::store::Store;
 
@@ -50,7 +54,7 @@ const RETRY: &str =
     "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
 
 pub struct Fleet {
-    actions: GhActions,
+    reads: CiReads,
     store: Mutex<Store>,
     ci: Mutex<Ci>,
 }
@@ -60,7 +64,7 @@ impl Fleet {
     /// can't be read (`watch` is that failure), one that watches nothing and says why.
     pub fn open(watch: Result<CiWatch, Failure>, store: Store) -> Fleet {
         let fleet = Fleet {
-            actions: GhActions::default(),
+            reads: CiReads::on(HOST),
             store: Mutex::new(store),
             ci: Mutex::new(Ci::default()),
         };
@@ -98,6 +102,7 @@ impl Fleet {
             .collect();
         let mut ci = self.ci();
         ci.expected = watch.expected;
+        ci.vps_runners = watch.vps_runners;
         ci.error = None;
         ci.repos = repos;
         added
@@ -105,10 +110,7 @@ impl Fleet {
 
     /// `repo`'s CI as the database kept it.
     fn kept(&self, repo: &str) -> RepoCi {
-        let store = self
-            .store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let store = lock(&self.store);
         // The next good read replaces what couldn't be read.
         store.ci(repo).unwrap_or_else(|e| RepoCi {
             repo: repo.to_owned(),
@@ -133,9 +135,7 @@ impl Fleet {
     }
 
     fn ci(&self) -> MutexGuard<'_, Ci> {
-        self.ci
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.ci)
     }
 
     /// Whether `pr` is in one of the watched repos.
@@ -174,10 +174,10 @@ impl Fleet {
         // a repo nothing watches.
         let mut woken: Vec<String> = Vec::new();
         let mut last: Option<i64> = None;
-        let mut looked: Option<std::time::Instant> = None;
+        let mut looked: Option<Instant> = None;
         loop {
             if looked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
-                looked = Some(std::time::Instant::now());
+                looked = Some(Instant::now());
                 let discover = Arc::clone(&discover);
                 if let Ok(found) = tokio::task::spawn_blocking(move || discover()).await {
                     for repo in self.rewatch(found) {
@@ -259,14 +259,11 @@ impl Fleet {
             let woke = woken
                 .iter()
                 .any(|repo| repo.eq_ignore_ascii_case(&before.repo));
-            let read = read(&self.actions, &before, start || woke || watched);
+            let read = read(&self.reads, &before, start || woke || watched);
             let after = match read {
                 Ok((mut after, jobs)) => {
                     after.seen = Some(clock::now().unix_millis());
-                    let mut store = self
-                        .store
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut store = lock(&self.store);
                     let kept = store
                         .record_ci(&after, &jobs)
                         .and_then(|()| store.ci(&after.repo));
@@ -299,7 +296,7 @@ impl Fleet {
                 *slot = after;
             }
         }
-        self.actions.sweep();
+        self.reads.sweep();
     }
 }
 
@@ -307,13 +304,13 @@ impl Fleet {
 /// workflow ran on it at all. The workflow runs are read first: a run seen completed has made
 /// all its check runs, so the checks read after it hold them.
 fn head_state(
-    actions: &GhActions,
+    reads: &CiReads,
     repo: &str,
     head: &str,
-) -> Result<(PullState, Vec<WorkflowRun>, bool), GhError> {
-    let workflows = actions.head_runs(repo, head)?;
-    let checks = actions.checks(repo, head)?;
-    let state = PullState::of_head(&checks, &workflows);
+) -> Result<(MainState, Vec<WorkflowRun>, bool), GhError> {
+    let workflows = reads.head_runs(repo, head)?;
+    let checks = reads.checks(repo, head)?;
+    let state = MainState::of(&checks, &workflows);
     let ran = !checks.is_empty() || !workflows.is_empty();
     Ok((state, workflows, ran))
 }
@@ -325,25 +322,21 @@ fn head_state(
 /// watching (else main
 /// stays as `before` saw it, so an idle factory asks nothing of main past its first read).
 /// Also every job read, completed ones too, for the times the database keeps.
-fn read(
-    actions: &GhActions,
-    before: &RepoCi,
-    watched: bool,
-) -> Result<(RepoCi, Vec<Job>), GhError> {
+fn read(reads: &CiReads, before: &RepoCi, watched: bool) -> Result<(RepoCi, Vec<Job>), GhError> {
     let repo = before.repo.as_str();
-    let runners = actions.runners(repo)?;
+    let runners = reads.runners(repo)?;
     let now = clock::now().unix_millis();
     let since = before
         .seen
         .map_or(now - LOOKBACK_MS, |seen| seen - OVERLAP_MS);
-    let mut runs = actions.active_runs(repo)?;
-    runs.extend(actions.runs_since(repo, since)?);
+    let mut runs = reads.active_runs(repo)?;
+    runs.extend(reads.runs_since(repo, since)?);
     runs.extend(before.jobs.iter().map(|job| job.run_id));
     runs.sort_unstable();
     runs.dedup();
     let mut read = Vec::new();
     for run in runs {
-        read.extend(actions.jobs(repo, run)?);
+        read.extend(reads.jobs(repo, run)?);
     }
     let mut jobs: Vec<Job> = read
         .iter()
@@ -354,9 +347,9 @@ fn read(
     let main = if watched || !jobs.is_empty() {
         // A repo without main, or with no CI run on its head, shows no main, and keeps the rest
         // of its read.
-        match actions.branch_head(repo, MAIN)? {
+        match reads.branch_head(repo, MAIN)? {
             Some(sha) => {
-                let (state, workflows, ran) = head_state(actions, repo, &sha)?;
+                let (state, workflows, ran) = head_state(reads, repo, &sha)?;
                 let unfinished = workflows.iter().any(WorkflowRun::active);
                 ran.then_some(Main {
                     sha,
@@ -383,34 +376,97 @@ fn read(
     ))
 }
 
-/// The git checkouts directly in `kode` that have a remote on one of [`OWNER`]'s repos on
-/// github.com, as `git` opens them: each repo (`owner/name`, as the remote names it) with its
-/// folder, in the order of their folder names, each repo once. Asks git only; none when `kode`
-/// can't be listed.
-pub fn kode_checkouts(
-    git: &dyn Repos,
-    kode: &std::path::Path,
-) -> Vec<(String, std::path::PathBuf)> {
-    let Ok(entries) = std::fs::read_dir(kode) else {
-        return Vec::new();
-    };
-    let mut checkouts: Vec<std::path::PathBuf> = entries
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|dir| dir.join(".git").exists())
-        .collect();
-    checkouts.sort();
-    let mut repos: Vec<(String, std::path::PathBuf)> = Vec::new();
-    for dir in checkouts {
-        let urls = git.at(&dir).remote_urls().unwrap_or_default();
-        for repo in urls.iter().filter_map(|url| github_repo(url)) {
-            let of_owner = repo
-                .split_once('/')
-                .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OWNER));
-            if of_owner && !repos.iter().any(|(r, _)| r.eq_ignore_ascii_case(&repo)) {
-                repos.push((repo, dir.clone()));
-            }
+/// How long a checkout's remotes are kept while its own config stays as it was: a change to
+/// the user's git config, or to a file a config includes, shows by then.
+const REMOTES_KEPT: Duration = Duration::from_secs(3600);
+
+/// What tells a checkout's git config from the one read before: its inode, length and time of
+/// last change.
+type ConfigStamp = (u64, u64, i64, i64);
+
+/// Finds the checkouts of [`OWNER`]'s repos, asking git for a checkout's remotes only when its
+/// config changed since the last look, or an hour after.
+#[derive(Default)]
+pub struct Checkouts {
+    kept: Mutex<Remotes>,
+}
+
+/// Each checkout's config and remote URLs as last read.
+#[derive(Default)]
+struct Remotes {
+    since: Option<Instant>,
+    of: HashMap<PathBuf, (ConfigStamp, Vec<String>)>,
+}
+
+/// The stamp of the config git reads for the checkout at `dir`: a linked worktree's or a
+/// submodule's `.git` is a file that names its git dir, and a worktree's names the shared one in
+/// turn. None when it can't be found.
+fn config_stamp(dir: &Path) -> Option<ConfigStamp> {
+    let mut git = dir.join(".git");
+    if git.is_file() {
+        let text = std::fs::read_to_string(&git).ok()?;
+        git = dir.join(text.strip_prefix("gitdir:")?.trim());
+        if let Ok(common) = std::fs::read_to_string(git.join("commondir")) {
+            git = git.join(common.trim());
         }
     }
-    repos
+    let config = std::fs::metadata(git.join("config")).ok()?;
+    Some((
+        config.ino(),
+        config.len(),
+        config.ctime(),
+        config.ctime_nsec(),
+    ))
+}
+
+impl Checkouts {
+    /// The git checkouts directly in `kode` that have a remote on one of [`OWNER`]'s repos on
+    /// github.com: each repo (`owner/name`, as the remote names it) with its folder, in the order
+    /// of their folder names, each repo once. Asks git only; none when `kode` can't be listed.
+    pub fn find(&self, kode: &Path) -> Vec<(String, PathBuf)> {
+        let Ok(entries) = std::fs::read_dir(kode) else {
+            return Vec::new();
+        };
+        let mut checkouts: Vec<PathBuf> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|dir| dir.join(".git").exists())
+            .collect();
+        checkouts.sort();
+        let mut kept = lock(&self.kept);
+        if kept.since.is_none_or(|at| at.elapsed() >= REMOTES_KEPT) {
+            *kept = Remotes {
+                since: Some(Instant::now()),
+                of: HashMap::new(),
+            };
+        }
+        kept.of.retain(|dir, _| checkouts.contains(dir));
+        let mut repos: Vec<(String, PathBuf)> = Vec::new();
+        for dir in checkouts {
+            // Taken before git reads the config: a change meanwhile shows at the next look.
+            let stamp = config_stamp(&dir);
+            let known = kept
+                .of
+                .get(&dir)
+                .filter(|(at, _)| Some(*at) == stamp)
+                .map(|(_, urls)| urls.clone());
+            let urls = known.unwrap_or_else(|| {
+                // The daemon may have inherited a git hook's GIT_DIR.
+                let read = GitRepo::at(&dir).found_from_dir().remote_urls();
+                if let (Some(stamp), Ok(urls)) = (stamp, &read) {
+                    kept.of.insert(dir.clone(), (stamp, urls.clone()));
+                }
+                read.unwrap_or_default()
+            });
+            for repo in urls.iter().filter_map(|url| github_repo(url)) {
+                let of_owner = repo
+                    .split_once('/')
+                    .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OWNER));
+                if of_owner && !repos.iter().any(|(r, _)| r.eq_ignore_ascii_case(&repo)) {
+                    repos.push((repo, dir.clone()));
+                }
+            }
+        }
+        repos
+    }
 }

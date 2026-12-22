@@ -27,10 +27,9 @@
 //! factory-stats reads none), named by its label: the
 //! bundle (`.bundle.md`), the prompt (`.prompt`), the report (`.md`), the reviewer's run record
 //! (Codex `.jsonl`, agy `.agy.json`, Claude `.claude.json`, which factory-stats reads), the spec an
-//! issue ref names (`.spec.md`), the builder's evidence (`.evidence.md`), review.sh's ledger of the
-//! run (`.ledger.json`) and the findings ledger read from the report (`.findings.json`, not
-//! `.jsonl`, which factory-stats would read as a stream). Each run lands one `review` event in the
-//! ledger, with review.sh's fields.
+//! issue ref names (`.spec.md`), the builder's evidence (`.evidence.md`) and the findings ledger
+//! read from the report (`.findings.json`, not `.jsonl`, which factory-stats would read as a
+//! stream). Each run lands one `review` event in the ledger, with review.sh's fields.
 
 use std::cell::{Cell, RefCell};
 use std::env;
@@ -41,14 +40,15 @@ use std::time::{Duration, Instant};
 
 use factory_adapters::gh::Gh;
 use factory_adapters::git::{GitError, GitRepo, Repo};
+use factory_adapters::process;
 use factory_adapters::reviewer::{
     Agy, AgyModelsCli, Claude, Codex, Job, Reviewer, ReviewerError, home_of,
 };
 use factory_core::exit::Exit;
-use factory_core::quota::{Reset, WhenBusy};
+use factory_core::quota::Reset;
 use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
-    Standing, Tie, Verdict,
+    Standing, Tie, Verdict, short,
 };
 use factory_core::tier::{self, Tier};
 use factory_core::timestamp::Timestamp;
@@ -81,11 +81,10 @@ const EVIDENCE: &str = "factory-evidence.md";
 /// The longest a review may run, in seconds: a week.
 const MAX_TIMEOUT_S: u64 = 7 * 24 * 60 * 60;
 /// A touched doc larger than this is named in the bundle, not carried.
-const DOC_BYTES: u64 = 12 * 1024;
-/// The reviewer skill a prompt carries when neither the caller nor the config names one.
+const DOC_BYTES: usize = 12 * 1024;
+/// The reviewer skill a prompt carries when the caller names none.
 const DEFAULT_SKILL: &str = ".agents/skills/code-review/SKILL.md";
-/// The reviewer rules the Claude stand-in's prompt carries when the config names none: the file
-/// Codex reads its own from.
+/// The reviewer rules the Claude stand-in's prompt carries: the file Codex reads its own from.
 const DEFAULT_STEERING: &str = ".codex/AGENTS.md";
 /// The line a report Claude reviewed opens with: Claude's agents write the work, so its
 /// review is no second vendor's (spec #215).
@@ -100,7 +99,7 @@ pub struct Args {
     pub timeout: Option<Duration>,
     /// The ticket's tier, as the caller named it.
     pub tier: Option<String>,
-    /// The reviewer skill the prompt carries, over the config's.
+    /// The reviewer skill the prompt carries, over the default.
     pub skill: Option<PathBuf>,
     /// The review is an escalation's, which may run rounds 3 and 4.
     pub escalation: bool,
@@ -124,7 +123,7 @@ impl Args {
 }
 
 pub fn run(args: &Args) -> Result<Done, Failure> {
-    review::check_label(&args.label).map_err(|e| Failure::usage(e.to_string()))?;
+    review::check_label(&args.label).map_err(Failure::usage)?;
     review::admit(&args.label, &args.asked()).map_err(Failure::usage)?;
     let caller = args
         .tier
@@ -136,6 +135,9 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         })
         .transpose()?;
     let paths = Paths::from_env()?;
+    // The daemon frees the slot of a review that is gone, so its reviewer must be gone too.
+    process::end_with_this_process()
+        .map_err(|e| Failure::precondition(format!("cannot watch for signals: {e}; retry")))?;
     let started = Instant::now();
     let mut run = Run::default();
     let result = begin(args, &paths, &mut run).and_then(|(checkout, daemon)| {
@@ -237,7 +239,6 @@ fn reviewer(
             Agy::new(
                 model,
                 effort,
-                backend.auth,
                 paths.state.join("agy-usage.json"),
                 paths.state.join("checkouts"),
             )
@@ -254,6 +255,7 @@ fn reviewer(
 }
 
 /// The step that runs (or last ran) the review, as its event names it.
+#[derive(Clone)]
 struct Chosen {
     pool: String,
     cli: Cli,
@@ -268,6 +270,11 @@ struct LastFailure {
     failure: Failure,
     /// The model refused the review.
     refused: bool,
+    /// The step that failed, and what its run left, which a harness tried after it replaces.
+    chosen: Option<Chosen>,
+    tokens: Option<u64>,
+    report: String,
+    stream: String,
 }
 
 /// What a run learned on its way, for its event. The report, stream and findings ledger are
@@ -375,12 +382,7 @@ fn review(
     let (tier, source) = tier::tier(&args.label, caller, &inputs.whole);
     run.tier = Some(tier);
     run.tier_source = source.as_str();
-    run.files = inputs
-        .whole
-        .iter()
-        .map(|change| change.path.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    run.files = file_list(&inputs.whole);
     run.head = inputs.head.clone();
     run.notes.extend(inputs.notes.iter().cloned());
     run.from = inputs.from.clone().unwrap_or_default();
@@ -394,8 +396,8 @@ fn review(
     let bundle = inputs.bundle(args, &run.repo, tier).render();
     write(&files.bundle, &bundle)?;
     run.bundle_bytes = u64::try_from(bundle.len()).ok();
-    let skill = skill(args, setup)?;
-    let rules = given_or_home("reviewer rules", setup.steering.as_ref(), DEFAULT_STEERING)?;
+    let skill = skill(args)?;
+    let rules = at_home(DEFAULT_STEERING);
     let chain = setup.chain(tier);
     // The steps tried and done with: one whose model ran out while its pool's next model
     // is next in the chain.
@@ -416,6 +418,10 @@ fn review(
                 run.notes.remove(at);
             }
             run.refused = last.refused;
+            run.chosen = last.chosen;
+            run.tokens = last.tokens;
+            run.report = last.report;
+            run.stream = last.stream;
             return Err(last.failure);
         }
         if pools.is_empty() && !run.skipped.is_empty() {
@@ -429,7 +435,6 @@ fn review(
                 why.join(", ")
             )));
         }
-        let last = pools.len().saturating_sub(1);
         let slots = AcquireParams {
             resume: None,
             codex,
@@ -443,24 +448,12 @@ fn review(
             }),
             backends: pools
                 .iter()
-                .enumerate()
-                .map(|(at, &index)| {
+                .map(|&index| {
                     let backend = &setup.backends[index];
-                    // A busy pool passes the review on, but the chain's last waits for a slot.
-                    let chained = if at == last {
-                        WhenBusy::Queue
-                    } else {
-                        WhenBusy::Next
-                    };
                     BackendSlots {
                         cli: Some(config::cli_name(backend.cli).to_owned()),
                         name: backend.name.clone(),
                         concurrency: backend.concurrency,
-                        when_busy: backend.when_busy.unwrap_or(chained).into(),
-                        // Only agy steps over: Codex has its hold, and Claude stands in last.
-                        step_over_ms: (backend.cli == Cli::Agy).then(|| {
-                            u64::try_from(setup.step_over.as_millis()).unwrap_or(u64::MAX)
-                        }),
                     }
                 })
                 .collect(),
@@ -502,11 +495,8 @@ fn review(
             .find(|&at| chain[at].backend == index && !spent[at])
             .or_else(|| (0..chain.len()).find(|&at| chain[at].backend == index))
             .unwrap_or_default();
-        let step = chain.get(at).cloned().unwrap_or(Step {
-            backend: index,
-            model: None,
-            effort: None,
-        });
+        // The daemon grants a pool of the chain, so the chain has a step.
+        let step = chain[at].clone();
         let reviewer = reviewer(
             backend,
             &step,
@@ -525,7 +515,7 @@ fn review(
             Ok(()) => {}
             // A preflight reads the quota from the harness's usage.
             Err(ReviewerError::OutOfQuota(reset)) => {
-                cool(&mut daemon, run, &backend.name, reset, true)?;
+                cool(paths, run, &backend.name, reset, true)?;
                 continue;
             }
             Err(ReviewerError::NoSandbox(why)) => {
@@ -548,7 +538,7 @@ fn review(
                     },
                 };
                 // The review goes on whether or not this lands.
-                let _: Result<QuotaParams, _> = daemon.call(REVIEW_QUOTA, &unknown);
+                let _: Result<QuotaParams, _> = client::call(paths, REVIEW_QUOTA, &unknown);
                 run.skipped.push((backend.name.clone(), why));
                 continue;
             }
@@ -602,18 +592,12 @@ fn review(
                 spent[at] = true;
                 // agy's quota can be one model's: the chain's next model in this pool gets its
                 // try before the pool cools.
-                if chain.get(at + 1).is_some_and(|next| next.backend == index) {
+                if chain.get(at + 1).is_some_and(|next| next.backend == index) && !spent[at + 1] {
                     continue;
                 }
                 // Codex's and Claude's limits are their plans' windows; agy's errors name limits
                 // its usage query does not show.
-                cool(
-                    &mut daemon,
-                    run,
-                    &backend.name,
-                    reset,
-                    backend.cli != Cli::Agy,
-                )?;
+                cool(paths, run, &backend.name, reset, backend.cli != Cli::Agy)?;
                 continue;
             }
             // Its review ran without the sandbox, so it is not kept: the next backend reviews.
@@ -648,10 +632,10 @@ fn review(
         // A report with no verdict is a failed run too; one with findings is the review's
         // verdict, which no other harness is asked to better.
         let reading = match Reading::of(&text) {
-            Ok(reading) => reading,
-            Err(e) => {
+            Some(reading) => reading,
+            None => {
                 let failure = Failure::precondition(format!(
-                    "{e}: {}; read it there",
+                    "the report has no findings ledger and no VERDICT line: {}; read it there",
                     files.report.display()
                 ));
                 failed(run, &backend.name, failure);
@@ -664,7 +648,7 @@ fn review(
         };
         // The review is done whether or not this lands; the next run that cools it down
         // records its quota again. The daemon keeps a cooldown another review hit meanwhile.
-        let _: Result<QuotaParams, _> = daemon.call(REVIEW_QUOTA, &available);
+        let _: Result<QuotaParams, _> = client::call(paths, REVIEW_QUOTA, &available);
         break (text, reading);
     };
     let Some(chosen) = run.chosen.as_ref() else {
@@ -683,22 +667,6 @@ fn review(
         None => reading,
     };
     let round = review::round(&args.label, args.previous.is_some());
-    // review.sh's ledger of the run, which a fix round reads its head from.
-    let run_ledger = json!({
-        "label": args.label,
-        "round": round,
-        "base": args.base,
-        "from": run.from,
-        "head": inputs.head,
-        "tier": tier.as_str(),
-        "pool": pool,
-        "model": chosen.model.clone().unwrap_or_default(),
-        "effort": chosen.effort.clone().unwrap_or_default(),
-        "verdict": reading.verdict.to_string(),
-        "report": run.report,
-        "findings": reading.tallies.join(" "),
-    });
-    write(&files.ledger, &format!("{run_ledger:#}\n"))?;
     let mut ledger = json!({
         "label": args.label,
         "round": round,
@@ -787,25 +755,19 @@ fn review(
     Ok(done)
 }
 
-/// The reviewer skill the prompt carries: the caller's, else the config's, else the default
-/// when it is there. A skill the caller or the config names must be readable.
-fn skill(args: &Args, setup: &ReviewSetup) -> Result<Option<String>, Failure> {
-    let named = args.skill.as_ref().or(setup.skill.as_ref());
-    given_or_home("reviewer skill", named, DEFAULT_SKILL)
+/// The reviewer skill the prompt carries: the caller's, which must be readable, else the default
+/// when it is there.
+fn skill(args: &Args) -> Result<Option<String>, Failure> {
+    match &args.skill {
+        Some(named) => read_given("reviewer skill", named).map(Some),
+        None => Ok(at_home(DEFAULT_SKILL)),
+    }
 }
 
-/// The text of the file `named`, which must be readable, else of `default` in the home folder
-/// when it is there.
-fn given_or_home(
-    what: &str,
-    named: Option<&PathBuf>,
-    default: &str,
-) -> Result<Option<String>, Failure> {
-    if let Some(named) = named {
-        return read_given(what, named).map(Some);
-    }
-    let default = env::var_os("HOME").map(|home| PathBuf::from(home).join(default));
-    Ok(default.and_then(|path| fs::read_to_string(path).ok()))
+/// The text of the file `path` in the home folder, when it is there.
+fn at_home(path: &str) -> Option<String> {
+    let home = PathBuf::from(env::var_os("HOME")?);
+    fs::read_to_string(home.join(path)).ok()
 }
 
 /// The pools a run may still be granted, in the chain's order: each with a step not yet
@@ -866,13 +828,18 @@ fn failed(run: &mut Run, backend: &str, failure: Failure) {
         note,
         failure,
         refused: false,
+        chosen: run.chosen.clone(),
+        tokens: run.tokens,
+        report: run.report.clone(),
+        stream: run.stream.clone(),
     });
 }
 
 /// Cools `backend` down until its `reset`, in the daemon and in the run's record: a limit
-/// `shown_in_usage` lifts once the harness's usage reads room again.
+/// `shown_in_usage` lifts once the harness's usage reads room again. It asks on a connection of
+/// its own, as the daemon that granted the slot may have stopped while the reviewer ran.
 fn cool(
-    daemon: &mut client::Session,
+    paths: &Paths,
     run: &mut Run,
     backend: &str,
     reset: Reset,
@@ -887,7 +854,7 @@ fn cool(
             shown_in_usage,
         },
     };
-    let _: QuotaParams = daemon.call(REVIEW_QUOTA, &cooling)?;
+    let _: QuotaParams = client::call(paths, REVIEW_QUOTA, &cooling)?;
     run.cooled.push((backend.to_owned(), until));
     Ok(())
 }
@@ -930,6 +897,8 @@ impl Inputs {
         let base_commit = repo.commit(base).map_err(git_failed)?.ok_or_else(|| {
             Failure::usage(format!("unknown ref: {base}; name a branch, tag or commit"))
         })?;
+        // Named once: a commit made while the review is prepared is the next round's.
+        let head = repo.commit("HEAD").map_err(git_failed)?.unwrap_or_default();
         let mut notes = Vec::new();
         let report = previous;
         let previous = report
@@ -945,8 +914,8 @@ impl Inputs {
             None => Continued::default(),
         };
         let since = from.as_deref().unwrap_or(base.as_str());
-        let diff = repo.diff(since, DIFF_CONTEXT).map_err(git_failed)?;
-        let touched = tier::numstat(&repo.numstat(since).map_err(git_failed)?);
+        let diff = repo.diff(since, &head, DIFF_CONTEXT).map_err(git_failed)?;
+        let touched = tier::numstat(&repo.numstat(since, &head).map_err(git_failed)?);
         if diff.is_empty() && touched.is_empty() {
             return Err(Failure::usage(match &from {
                 Some(from) => format!(
@@ -957,27 +926,22 @@ impl Inputs {
             }));
         }
         let whole = match from {
-            Some(_) => tier::numstat(&repo.numstat(base).map_err(git_failed)?),
+            Some(_) => tier::numstat(&repo.numstat(base, &head).map_err(git_failed)?),
             None => touched.clone(),
         };
         let spec = match args.spec.as_deref().filter(|spec| *spec != "none") {
             Some(spec) => fetch_spec(spec, &files.spec, &mut notes)?,
             None => None,
         };
-        let top = repo.toplevel().map_err(git_failed)?;
-        let docs = touched
-            .iter()
-            .filter(|change| change.path.ends_with(".md"))
-            .filter_map(|change| {
-                let path = top.join(&change.path);
-                let meta = fs::metadata(&path).ok().filter(|meta| meta.is_file())?;
-                let text = (meta.len() < DOC_BYTES)
-                    .then(|| fs::read_to_string(&path).ok())
-                    .flatten();
-                Some((change.path.clone(), text))
-            })
-            .collect();
-        let standards = standards(repo, &base_commit)?;
+        let mut docs = Vec::new();
+        for change in touched.iter().filter(|c| c.path.ends_with(".md")) {
+            // None is a doc the change deletes.
+            if let Some(text) = repo.text(&head, &change.path).map_err(git_failed)? {
+                let short = text.len() < DOC_BYTES;
+                docs.push((change.path.clone(), short.then_some(text)));
+            }
+        }
+        let standards = standards(repo, &base_commit, &head)?;
         let evidence = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
         let evidence = fs::read_to_string(&evidence)
             .ok()
@@ -988,9 +952,9 @@ impl Inputs {
         }
         Ok(Inputs {
             base_commit,
-            head: repo.commit("HEAD").map_err(git_failed)?.unwrap_or_default(),
-            commits: repo.commits(since).map_err(git_failed)?,
-            diff_stat: repo.diff_stat(since).map_err(git_failed)?,
+            commits: repo.commits(since, &head).map_err(git_failed)?,
+            diff_stat: repo.diff_stat(since, &head).map_err(git_failed)?,
+            head,
             diff,
             whole,
             from,
@@ -1038,19 +1002,20 @@ impl Inputs {
     }
 }
 
-/// The standards that judge the change: the first of [`STANDARDS`] the base commit has, or,
-/// where it has none, the first the change adds. A file the working tree alone holds is
+/// The standards that judge the change up to `head`: the first of [`STANDARDS`] the base commit
+/// has, or, where it has none, the first the change adds. A file the working tree alone holds is
 /// neither.
 fn standards(
     repo: &impl Repo,
     base_commit: &str,
+    head: &str,
 ) -> Result<Option<(String, String, Standing)>, Failure> {
     let text = |rev: &str, name: &str| {
         let text = repo.text(rev, name).map_err(git_failed)?;
         Ok::<_, Failure>(text.filter(|text| !text.is_empty()))
     };
     let fork = repo.fork(base_commit).map_err(git_failed)?;
-    let edited = |name: &str| Ok::<_, Failure>(text(&fork, name)? != text("HEAD", name)?);
+    let edited = |name: &str| Ok::<_, Failure>(text(&fork, name)? != text(head, name)?);
     for name in STANDARDS {
         if let Some(base) = text(base_commit, name)? {
             let standing = if edited(name)? {
@@ -1062,7 +1027,7 @@ fn standards(
         }
     }
     for name in STANDARDS {
-        if let Some(added) = text("HEAD", name)?
+        if let Some(added) = text(head, name)?
             && edited(name)?
         {
             return Ok(Some((name.to_owned(), added, Standing::Proposed)));
@@ -1110,6 +1075,8 @@ struct Logged {
     base_commit: String,
     head: String,
     branch: String,
+    /// The files its diff changed, as the event lists them.
+    files: String,
     /// The path of its report.
     report: String,
     /// The issues it was for: its spec's, its follow-up's, and the spec it saved (an event
@@ -1147,6 +1114,15 @@ fn escalated(label: &str, paths: &Paths, repo: &str, prefix: &str) -> Result<(),
                 ),
             )
         })
+}
+
+/// The paths of `changes` as a review's event lists them.
+fn file_list(changes: &[tier::Change]) -> String {
+    changes
+        .iter()
+        .map(|change| change.path.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Holds the review to what the event ledger says of this repo's reviews: a round past the
@@ -1213,6 +1189,7 @@ fn held(
                         base_commit,
                         head,
                         branch: field(&event, "branch").unwrap_or_default(),
+                        files: field(&event, "files").unwrap_or_default(),
                         report: field(&event, "report").unwrap_or_default(),
                         issues: [spec_issue, follow_up, spec],
                     });
@@ -1232,6 +1209,7 @@ fn held(
                 base_commit: &logged.base_commit,
                 head: &logged.head,
                 branch: &logged.branch,
+                files: &logged.files,
             })
             .collect(),
         escalated: escalated.iter().map(String::as_str).collect(),
@@ -1240,6 +1218,7 @@ fn held(
     let tree = repo.tree("HEAD").map_err(git_failed)?;
     let base = repo.commit(&args.base).map_err(git_failed)?;
     let patch: RefCell<Option<String>> = RefCell::new(None);
+    let changed: RefCell<Option<String>> = RefCell::new(None);
     // A lookup git fails (a timeout) refuses the review: it cannot tell new work from capped.
     let lost = Cell::new(false);
     let lookup = |found: Result<Option<String>, GitError>| {
@@ -1272,6 +1251,18 @@ fn held(
         };
         if past_base == *base && tree.is_some() && lookup(repo.tree(&past_head))? == tree {
             return Ok(true);
+        }
+        // A patch names the files it changes, so a review that logged other files cannot have
+        // seen this one, and its diff need not be run. That takes an event whose files are
+        // those of `base_commit...head`, and none quoted, as factory once logged some names.
+        if !past.base_commit.is_empty() && !past.files.is_empty() && !past.files.contains('"') {
+            if changed.borrow().is_none() {
+                let numstat = lookup(repo.numstat(base, "HEAD").map(Some))?;
+                *changed.borrow_mut() = numstat.map(|text| file_list(&tier::numstat(&text)));
+            }
+            if changed.borrow().as_deref() != Some(past.files) {
+                return Ok(false);
+            }
         }
         if patch.borrow().is_none() {
             let current = lookup(repo.patch(base, "HEAD").map(Some))?;
@@ -1481,8 +1472,9 @@ fn previous_report(args: &Args, files: &Files) -> Result<Option<PathBuf>, Failur
 
 /// Where a fix round's diff starts: the head the previous round reviewed, when that is on
 /// this branch, and the open findings it carries. Its findings ledger (`.findings.json`) names it with the open findings;
-/// review.sh's ledger (`.ledger.json`) or the last ok `review` event of that report name
-/// it alone. Otherwise the round reviews the whole diff, and says why in `notes`.
+/// review.sh's ledger (`.ledger.json`, which only reviews of an earlier factory left) or the
+/// last ok `review` event of that report name it alone. Otherwise the round reviews the whole
+/// diff, and says why in `notes`.
 fn fix_start(
     repo: &impl Repo,
     args: &Args,
@@ -1544,10 +1536,6 @@ struct Continued {
     open: Option<Vec<Finding>>,
 }
 
-fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(8)]
-}
-
 /// The files of one review, in `<state>/reviews/<repo>/`, an eval's in its `eval/`.
 struct Files {
     bundle: PathBuf,
@@ -1557,8 +1545,6 @@ struct Files {
     report: PathBuf,
     /// The findings ledger read from the report.
     findings: PathBuf,
-    /// review.sh's ledger of the run: label, heads, tier, pool, verdict and FINDINGS words.
-    ledger: PathBuf,
     /// The builder's evidence, as the bundle carried it.
     evidence: PathBuf,
     /// The event ledger, where a fix round may find the head its previous round reviewed.
@@ -1588,7 +1574,6 @@ impl Files {
             prompt: file("prompt"),
             report: file("md"),
             findings: file("findings.json"),
-            ledger: file("ledger.json"),
             evidence: file("evidence.md"),
             events: paths.state.join("events.jsonl"),
             dir: dir.clone(),
@@ -1605,7 +1590,9 @@ impl Files {
     /// Removes what an earlier run under the same label left in the report, the findings
     /// ledger and this backend's `stream`, so nothing stale is read.
     fn clear_outputs(&self, stream: &Path) -> Result<(), Failure> {
-        for path in [&self.report, stream, &self.findings, &self.ledger] {
+        // review.sh's ledger of an earlier run would name its head to the next fix round.
+        let old = self.report.with_extension("ledger.json");
+        for path in [&self.report, stream, &self.findings, &old] {
             match fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
                     return Err(Failure::precondition(format!(

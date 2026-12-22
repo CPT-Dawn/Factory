@@ -1,7 +1,7 @@
 //! The lab's daemon methods and what they carry. The CLI reads configs, finds the owner and runs
 //! stacks; the daemon keeps the lease store and decides grants.
 
-use factory_core::lab::devices::{Held, Reclaimed, lost, reclaimed_lost};
+use factory_core::lab::devices::{Held, PhonePick, Reclaimed, lost, reclaimed_lost};
 use factory_core::lab::queue::{Holding, QueueEntry};
 use serde::{Deserialize, Serialize};
 
@@ -159,6 +159,18 @@ pub struct AcquireParams {
     /// `DEVLAB_RESERVATION`: a reservation of the caller's project to turn into this lease.
     #[serde(default)]
     pub reservation: Option<i64>,
+    /// `--own`: a new lease of its own, whatever this worktree and owner hold.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub own: bool,
+    /// [`FindParams::within`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<Process>,
+}
+
+/// Whether a flag can be left out of what is sent.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(flag: &bool) -> bool {
+    !flag
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -220,6 +232,7 @@ impl Reservation {
             worktree: String::new(),
             owner: self.owner_key(),
             owner_label: self.owner_label.clone(),
+            own: false,
         }
     }
 }
@@ -252,6 +265,12 @@ pub struct DeviceAsk {
     /// `maxDevicesPerOwner` as the configs set it; none: all phones but one.
     #[serde(default)]
     pub max_per_owner: Option<u32>,
+    /// The real phone it names, with `--serial` or `--model`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phone: Option<PhonePick>,
+    /// The API level of the emulator it asks for, with `--api`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api: Option<u32>,
 }
 
 /// A device a lease holds.
@@ -287,11 +306,24 @@ pub struct RunEnd {
     pub phase: String,
 }
 
+/// The answer to a run's end, once it is recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnded {
+    /// The devices of the lease that ended with the run, as `<kind> <serial>`, when the run used
+    /// none of them through adb.
+    #[serde(default)]
+    pub unused: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindParams {
     pub worktree: String,
     pub owner: Owner,
     pub lease: Option<i64>,
+    /// The processes above the call, nearest first, up to its owner: without `lease`, a call
+    /// under the `devlab run --own` of a lease finds that lease.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub within: Vec<Process>,
 }
 
 /// `devlab exec`'s lease, and the command it runs on it.
@@ -404,6 +436,9 @@ pub struct Lease {
     /// The devices a waiter took from it while it ran nothing (#57).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reclaimed: Vec<ReclaimedDevice>,
+    /// Made with `--own`: no call finds it by worktree and owner.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub own: bool,
 }
 
 /// A device taken from a lease for a waiter, after the lease ran nothing for `idle_min` minutes.
@@ -461,6 +496,7 @@ impl Lease {
             worktree: self.worktree.clone(),
             owner: self.owner_key(),
             owner_label: self.owner_label.clone(),
+            own: self.own,
         }
     }
 }
@@ -558,6 +594,9 @@ pub struct Waiter {
     /// The slots a reserve asks for, up to its owner's cap (#166); none for an acquire.
     #[serde(default)]
     pub reserve_slots: Option<u32>,
+    /// It asks for a lease of its own (`--own`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub own: bool,
 }
 
 impl Waiter {
@@ -576,6 +615,8 @@ impl Waiter {
             max_slots: self.max_slots,
             // What it asks of devices is kept apart, in `activity`.
             devices: None,
+            named: None,
+            own: self.own,
         }
     }
 }

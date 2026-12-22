@@ -1,9 +1,9 @@
 //! The hook rules, as tables: each row is one tool call and what the hook says to it.
 
 use factory_core::hook::{
-    DEFAULT_PUSH_TIMEOUT_MS, GitAction, Patch, PreTool, Process, Processes, Push, PushRef,
-    RESULT_LIMIT, Template, Templates, guarded_kill, mentions_private, post_tool, pre_tool,
-    private_address, pushed_address, subagent_stop,
+    Changes, Commit, DEFAULT_PUSH_TIMEOUT_MS, GitAction, Patch, PreTool, Process, Processes, Push,
+    PushRef, RESULT_LIMIT, Sent, Staged, Template, Templates, address_list, guarded_kill,
+    mentions_private, post_tool, pre_tool, subagent_stop,
 };
 use serde_json::{Value, json};
 
@@ -613,6 +613,7 @@ fn git(command: &str) -> Vec<GitAction> {
         .into_iter()
         .map(|action| GitAction {
             push: None,
+            commit: Commit::default(),
             ..action
         })
         .collect()
@@ -671,6 +672,7 @@ fn a_repository_the_line_does_not_name_is_unresolved() {
 #[test]
 fn a_push_names_what_it_sends() {
     let push = |remote: Option<&str>, refs: Vec<PushRef>| Push {
+        follow_tags: false,
         remote: remote.map(str::to_owned),
         refs,
     };
@@ -683,7 +685,13 @@ fn a_push_names_what_it_sends() {
     for (command, expected) in [
         ("git push", vec![current(None)]),
         ("git push origin", vec![current(origin)]),
-        ("git push --follow-tags", vec![current(None)]),
+        (
+            "git push --follow-tags",
+            vec![Push {
+                follow_tags: true,
+                ..current(None)
+            }],
+        ),
         ("git push -o ci.skip --repo=up", vec![current(Some("up"))]),
         (
             "git push -u origin HEAD",
@@ -758,6 +766,7 @@ fn action(dir: Option<&str>, tracked: bool, added: Option<&[&str]>) -> GitAction
         tracked,
         added: added.map(|paths| paths.iter().map(|p| (*p).to_owned()).collect()),
         push: None,
+        commit: Commit::default(),
     }
 }
 
@@ -1018,11 +1027,15 @@ fn a_commit_that_names_paths_takes_their_working_tree_along() {
         ),
         (
             "git add a && git commit -m x b",
-            action(None, false, Some(&["a", "b"])),
+            action(None, false, Some(&["b"])),
         ),
         (
             "git add -A && git commit -m x b",
-            action(None, false, Some(&[])),
+            action(None, false, Some(&["b"])),
+        ),
+        (
+            "git add a && git commit -m x --include b",
+            action(None, false, Some(&["a", "b"])),
         ),
     ] {
         assert_eq!(git(command), vec![expected], "{command:?}");
@@ -1147,6 +1160,27 @@ diff --git a/b.txt b/b.txt
 +clean
 ";
 
+/// The refusal for a commit whose staged diff is `diff`, in the repo `repo`.
+fn private_address(diff: &str, addresses: &[String]) -> Option<String> {
+    let changes = Changes {
+        index: diff.to_owned(),
+        ..Changes::default()
+    };
+    let staged = Staged {
+        changes,
+        ..Staged::default()
+    };
+    factory_core::hook::private_address("repo", &staged, &[], addresses)
+}
+
+fn pushed_address(commits: &[Patch], addresses: &[String]) -> Option<String> {
+    let sent = Sent {
+        commits: commits.to_vec(),
+        ..Sent::default()
+    };
+    factory_core::hook::pushed_address("repo", &sent, addresses)
+}
+
 fn addresses(list: &[&str]) -> Vec<String> {
     list.iter().map(|a| (*a).to_owned()).collect()
 }
@@ -1227,6 +1261,7 @@ fn patch(commit: &str, diff: &str) -> Patch {
     Patch {
         commit: commit.to_owned(),
         diff: diff.to_owned(),
+        ..Patch::default()
     }
 }
 
@@ -1296,6 +1331,24 @@ fn a_line_mentions_a_private_address_as_a_diff_would_add_it() {
         assert_eq!(mentions_private(text, &list), mentions, "{text:?}");
     }
     assert!(!mentions_private("anything", &addresses(&[" "])));
+}
+
+#[test]
+fn the_list_is_an_address_a_line_and_says_which_lines_are_not() {
+    let list = address_list(
+        "# mine\n\n a@example.invalid \n b+x#y@example.invalid # work\nNot One <c@example.invalid>\nd\n",
+    );
+
+    assert_eq!(
+        list.addresses,
+        [
+            "a@example.invalid",
+            "b+x#y@example.invalid",
+            "Not One <c@example.invalid>",
+            "d"
+        ]
+    );
+    assert_eq!(list.odd_lines, [5, 6]);
 }
 
 /// A process table the kill rule reads instead of /proc.

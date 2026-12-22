@@ -13,6 +13,7 @@ use std::time::Duration;
 use factory_core::status;
 use factory_core::wait::{Wait, WaitId, WaitOn, Waits};
 
+use crate::lock;
 use crate::output::Failure;
 use crate::store::{Store, WaitRow};
 
@@ -151,15 +152,11 @@ impl Registry {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.inner)
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
-        self.store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.store)
     }
 }
 

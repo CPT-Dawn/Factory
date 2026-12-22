@@ -82,14 +82,7 @@ pub struct Parsed {
 
 impl Parsed {
     pub(crate) fn tool(&mut self, name: &str) -> &mut ToolCount {
-        let at = match self.tools.iter().position(|(n, _)| n == name) {
-            Some(at) => at,
-            None => {
-                self.tools.push((name.to_owned(), ToolCount::default()));
-                self.tools.len() - 1
-            }
-        };
-        &mut self.tools[at].1
+        js::slot(&mut self.tools, name)
     }
 
     pub(crate) fn error(&mut self, ts: Option<i64>, tool: &str, cls: &str, kind: Kind, text: &str) {
@@ -327,7 +320,7 @@ pub fn parse_session<L: AsRef<str>>(
         if line.is_empty() {
             continue;
         }
-        let Ok(e) = serde_json::from_str::<Value>(line) else {
+        let Ok(mut e) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         if !e.is_object() {
@@ -392,10 +385,12 @@ pub fn parse_session<L: AsRef<str>>(
                     row.output += request.output;
                     request.add_to(&mut usage);
                 }
-                for c in m
-                    .get("content")
-                    .and_then(Value::as_array)
-                    .map_or(&[][..], Vec::as_slice)
+                // Each call's input is moved out of the line, not copied: a Write's holds a file.
+                for c in e
+                    .get_mut("message")
+                    .and_then(|m| m.get_mut("content"))
+                    .and_then(Value::as_array_mut)
+                    .map_or(&mut [][..], Vec::as_mut_slice)
                 {
                     if js::text(c, "type") != Some("tool_use") {
                         continue;
@@ -403,7 +398,6 @@ pub fn parse_session<L: AsRef<str>>(
                     let name = c
                         .get("name")
                         .map_or_else(|| "undefined".to_owned(), js::show);
-                    calls.insert(key(c.get("id")), (name.clone(), c.get("input").cloned()));
                     parsed.row.tool_calls += 1;
                     parsed.tool(&name).calls += 1;
                     let input = c.get("input");
@@ -425,6 +419,8 @@ pub fn parse_session<L: AsRef<str>>(
                     if name == "REPL" && ABORT.is_match(&code) {
                         stops.extend(ms);
                     }
+                    let id = key(c.get("id"));
+                    calls.insert(id, (name, c.get_mut("input").map(Value::take)));
                 }
             }
             Some("user") => {
@@ -442,10 +438,7 @@ pub fn parse_session<L: AsRef<str>>(
                     if js::text(b, "type") != Some("tool_result") {
                         continue;
                     }
-                    let call = calls.get(&key(b.get("tool_use_id"))).cloned();
-                    let name = call
-                        .as_ref()
-                        .map_or_else(|| "?".to_owned(), |(n, _)| n.clone());
+                    let call = calls.get(&key(b.get("tool_use_id")));
                     let body = text_of(b.get("content"));
                     if body.contains("left running was stopped") {
                         stops.extend(ms);
@@ -477,9 +470,9 @@ pub fn parse_session<L: AsRef<str>>(
                         let name = if companion {
                             "REPL".to_owned()
                         } else {
-                            name.clone()
+                            call.map_or_else(|| "?".to_owned(), |(n, _)| n.clone())
                         };
-                        let input = call.as_ref().and_then(|(_, i)| i.clone());
+                        let input = call.and_then(|(_, i)| i.clone());
                         fail(
                             &mut parsed,
                             &mut failed,

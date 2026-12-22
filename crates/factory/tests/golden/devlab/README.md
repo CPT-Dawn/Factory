@@ -29,7 +29,8 @@ lock-screen warning. `slots-wait-default` is parity regained: `--wait -1` is the
 default wait, as in the TypeScript devlab, so the call queues. `cli-usage` (the 2026-11-25 retro):
 `release --all-mine` gives back only the caller's leases held from its worktree, and names the
 others, since subagents share their lead's owner; `--all-mine --all-worktrees` gives back every
-one, as `--all-mine` did; the help says so.
+one, as `--all-mine` did; the help says so. `cli-usage`'s help also names what the TypeScript devlab
+never had, such as `--own` and `devlab each`.
 
 ## Replaying
 

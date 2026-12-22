@@ -1,5 +1,5 @@
 //! Antigravity (`agy`) as the first review backend: its free usage query before launch, its
-//! read-only and offline invocation, its sandbox check, its quota error and its auth modes.
+//! read-only and offline invocation, its sandbox check, its quota error and its sign-in.
 
 use std::fs;
 use std::thread;
@@ -333,6 +333,35 @@ fn assert_refused(config: &str, why: &str) {
 }
 
 #[test]
+fn a_setting_factory_no_longer_has_is_refused_by_name() {
+    for (config, setting) in [
+        ("[review]\nskill = \"~/skill.md\"\n", "skill"),
+        ("[review]\nsteering = \"~/rules.md\"\n", "steering"),
+        ("[review]\nstep_over = \"3m\"\n", "step_over"),
+        (
+            "[[review.backend]]\ncli = \"codex\"\nwhen_busy = \"next\"\n",
+            "when_busy",
+        ),
+        (
+            "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n",
+            "auth",
+        ),
+        (
+            "[[review.backend]]\ncli = \"agy\"\nreserve = 0.2\n",
+            "reserve",
+        ),
+    ] {
+        assert_refused(config, &format!("unknown field `{setting}`"));
+    }
+    for pool in ["agy-claude", "agy-argon"] {
+        assert_refused(
+            &format!("[review.chains]\nhard = [\"{pool}\", \"claude\"]\n"),
+            &format!("review.chains.hard: \"{pool}\" names no backend \"{pool}\"; fix the config"),
+        );
+    }
+}
+
+#[test]
 fn an_agy_backend_on_a_claude_or_gpt_model_is_refused_for_agy_runs_gemini_only() {
     for model in [
         "claude-opus-5-5",
@@ -355,20 +384,6 @@ fn an_agy_chain_step_on_a_claude_or_gpt_model_is_refused_for_agy_runs_gemini_onl
     assert_refused(
         "[review.chains]\nstandard = [\"agy-gemini:gpt-oss-120b-medium:high\", \"codex:gpt-6.2-sol:medium\"]\n",
         "review.chains.standard: \"gpt-oss-120b-medium\" is not Gemini, and agy runs Gemini only (ADR 0007); name a gemini-* model, or run it on codex or claude",
-    );
-}
-
-#[test]
-fn the_agy_claude_pool_is_refused_as_a_backend_or_a_chain_step() {
-    let gone =
-        "agy-claude is gone: agy runs Gemini only (ADR 0007); use agy-gemini, codex or claude";
-    assert_refused(
-        "[[review.backend]]\ncli = \"agy\"\nname = \"agy-claude\"\n",
-        &format!("backend {gone}"),
-    );
-    assert_refused(
-        "[review.chains]\nhard = [\"agy-claude:claude-opus-5-5-high:high\", \"claude:opus:high\"]\n",
-        &format!("review.chains.hard: {gone}"),
     );
 }
 
@@ -763,34 +778,6 @@ fn agy_reviews_inside_a_write_guard_that_leaves_only_its_checkout_its_log_and_it
 }
 
 #[test]
-fn an_api_key_review_reaches_no_session_bus() {
-    let sandbox = sandboxed().env("GEMINI_API_KEY", "test-key");
-    let repo = sandbox.repo();
-    configure(
-        &sandbox,
-        "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n",
-    );
-    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
-
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    assert!(
-        sandbox.calls("xdg-dbus-proxy").is_empty(),
-        "no keyring to reach: {:?}",
-        sandbox.calls("xdg-dbus-proxy")
-    );
-    let runs = guards_of(&sandbox, "agy");
-    let (guard, _) = guarded(&runs[0]);
-    assert!(
-        guard
-            .windows(2)
-            .any(|pair| pair == ["--unsetenv", "DBUS_SESSION_BUS_ADDRESS"]),
-        "{guard:?}"
-    );
-}
-
-#[test]
 fn a_bus_proxy_that_cannot_start_skips_agy_in_its_words() {
     let sandbox = sandboxed();
     agy_then_codex(&sandbox);
@@ -1083,27 +1070,6 @@ fn a_claude_model_chosen_in_agy_is_skipped_for_agy_runs_gemini_only() {
 }
 
 #[test]
-fn a_claude_model_chosen_in_agy_is_skipped_on_an_api_key_too() {
-    let sandbox = sandboxed().env("GEMINI_API_KEY", "test-key");
-    let repo = sandbox.repo();
-    configure(
-        &sandbox,
-        "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n\n[[review.backend]]\ncli = \"codex\"\n",
-    );
-    agy_settings(&sandbox, "Claude Opus 5.5 (Thinking)");
-    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
-    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
-
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    let shown = shown(&out.stdout);
-    assert_eq!(shown["backend"], "codex", "{shown}");
-    assert_eq!(shown["skipped"][0]["backend"], "agy", "{shown}");
-    assert!(reviews_run(&sandbox).is_empty(), "agy never reviews");
-}
-
-#[test]
 fn with_no_model_chosen_anywhere_the_quota_checked_is_that_of_agys_default_gemini() {
     for chosen in [None, Some("")] {
         let sandbox = sandboxed();
@@ -1145,10 +1111,7 @@ fn agy_notes_the_key(report: &str) -> String {
 fn the_subscription_login_keeps_any_api_key_away_from_agy() {
     let sandbox = sandboxed().env("GEMINI_API_KEY", "paid-key");
     let repo = sandbox.repo();
-    configure(
-        &sandbox,
-        "[[review.backend]]\ncli = \"agy\"\nauth = \"subscription\"\n",
-    );
+    configure(&sandbox, "[[review.backend]]\ncli = \"agy\"\n");
     sandbox.fake("agy", &agy(&usage_left(), &agy_notes_the_key(CLEAN_REPORT)));
 
     let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
@@ -1176,74 +1139,6 @@ fn an_agy_review_does_not_see_the_callers_herdr_pane() {
 
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(herdr_seen_by(&sandbox, "agy"), "unset unset unset");
-}
-
-#[test]
-fn an_api_key_runs_agy_on_the_gemini_api_without_a_usage_query() {
-    let sandbox = sandboxed().env("GEMINI_API_KEY", "test-key");
-    let repo = sandbox.repo();
-    configure(
-        &sandbox,
-        "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n",
-    );
-    sandbox.fake(
-        "agy",
-        &agy(
-            &usage(0.0, in_two_hours()),
-            &agy_notes_the_key(CLEAN_REPORT),
-        ),
-    );
-
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        usage_queries(&sandbox),
-        0,
-        "an API key has no account quota"
-    );
-    assert_eq!(
-        fs::read_to_string(sandbox.path("bin/agy.key")).unwrap(),
-        "test-key"
-    );
-    let settings = settings_of(&reviews_run(&sandbox)[0]);
-    assert_eq!(settings["modelProvider"], "gemini", "{settings}");
-    assert_eq!(settings["useG1Credits"], false, "{settings}");
-}
-
-#[test]
-fn an_api_key_backend_without_a_key_is_skipped() {
-    let sandbox = sandboxed();
-    let repo = sandbox.repo();
-    configure(
-        &sandbox,
-        "[[review.backend]]\ncli = \"agy\"\nauth = \"api-key\"\n",
-    );
-    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
-
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
-
-    assert_eq!(out.code, 3, "{out:?}");
-    assert_eq!(out.stderr_lines().len(), 1, "{out:?}");
-    assert!(out.stderr.contains("GEMINI_API_KEY"), "{out:?}");
-    assert!(agy_calls(&sandbox).is_empty(), "{:?}", agy_calls(&sandbox));
-}
-
-#[test]
-fn auth_is_refused_on_a_backend_other_than_agy() {
-    let sandbox = Sandbox::new();
-    let repo = sandbox.repo();
-    configure(
-        &sandbox,
-        "[[review.backend]]\ncli = \"codex\"\nauth = \"api-key\"\n",
-    );
-
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
-
-    assert_eq!(out.code, 3, "{out:?}");
-    assert_eq!(out.stderr_lines().len(), 1, "{out:?}");
-    assert!(out.stderr.contains("auth"), "{out:?}");
-    assert!(sandbox.calls("codex").is_empty());
 }
 
 #[test]
@@ -1321,7 +1216,7 @@ fn a_cached_usage_whose_empty_bucket_has_reset_is_asked_again() {
 }
 
 /// Whether the process `pid` has died (a zombie has), within a deadline.
-fn died(pid: &str) -> bool {
+pub(crate) fn died(pid: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
@@ -1422,7 +1317,7 @@ fn agy_out_of_quota_is_not_granted_again_while_the_review_waits_for_codex() {
     let repo = sandbox.repo();
     configure(
         &sandbox,
-        "[[review.backend]]\ncli = \"agy\"\n\n[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\nwhen_busy = \"queue\"\n",
+        "[[review.backend]]\ncli = \"agy\"\n\n[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n",
     );
     let failed = agy_fails(
         "RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 1s.",

@@ -6,6 +6,7 @@
 //! - [`slots`] lays out a slot's ports, its Supabase config and its environment.
 //! - [`grant`] decides, from one picture of the board, whether a request is served now.
 //! - [`devices`] reads adb's device lists and plans which phones and emulators a request gets.
+//! - [`each`] is what `devlab each` makes of its command and items.
 //! - [`emulator`] is the life of an emulator the daemon boots.
 //! - [`run`] says how a `devlab run` ended.
 //! - [`shell`] asks a device several things in one `adb shell`.
@@ -22,6 +23,7 @@ pub mod adb_servers;
 pub mod args;
 pub mod config;
 pub mod devices;
+pub mod each;
 pub mod emulator;
 pub mod events;
 pub mod grant;

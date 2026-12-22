@@ -1,7 +1,7 @@
 //! `factory lab`, which also answers to the name `devlab`: leases of this PC's local stack
 //! slots (#14). As `devlab` it speaks devlab's own dialect: its commands, its text and its exit
-//! codes, byte for byte with the golden transcripts (#13) ([`cli`]). As `factory lab` the same
-//! verbs keep the output contract ([`native`]).
+//! codes, byte for byte with the golden transcripts (#13) ([`cli`]). `factory lab` itself takes
+//! only `reserve` and `help` ([`native`]).
 //!
 //! The CLI reads the configs, finds the owner, runs stacks and commands; the daemon keeps the
 //! lease store and decides who is granted what ([`service`]). Phones and emulators (#16) are the
@@ -9,10 +9,10 @@
 //! devlab's watcher did (#18) is the daemon's keeper now: it frees an exited owner's leases and
 //! stops idle emulators and stacks. Reservations (#17) build on these modules beside them.
 
-/// Every command `devlab` and `factory lab` take ([`cli`] and [`native`] answer them).
-pub const COMMANDS: [&str; 13] = [
-    "acquire", "check", "env", "exec", "gc", "help", "prep", "release", "reserve", "run", "stack",
-    "status", "watch",
+/// Every command `devlab` takes ([`cli`] answers them).
+pub const COMMANDS: [&str; 14] = [
+    "acquire", "check", "each", "env", "exec", "gc", "help", "prep", "release", "reserve", "run",
+    "stack", "status", "watch",
 ];
 
 mod activity;
@@ -21,8 +21,10 @@ mod android;
 mod check;
 mod cli;
 mod context;
+mod each;
 mod events;
 pub(crate) mod host;
+mod item;
 mod lease;
 mod native;
 mod owner;
@@ -61,5 +63,5 @@ fn at_once<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 
 pub use cli::main;
 pub use context::ci_slice;
-pub use native::main as native;
+pub use native::{COMMANDS as NATIVE_COMMANDS, main as native};
 pub use wait::wait as wait_lease;

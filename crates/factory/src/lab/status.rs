@@ -50,6 +50,9 @@ struct LeaseLine {
     /// Minutes it has run nothing: 0 while it runs a command.
     idle_min: i64,
     running: Option<String>,
+    /// Made with `--own`: only `DEVLAB_LEASE` names it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    own: bool,
 }
 
 #[derive(Serialize)]
@@ -93,12 +96,12 @@ pub fn render(json: bool) -> Result<String, Failure> {
 }
 
 /// The daemon's board.
-pub fn board() -> Result<Board, Failure> {
+pub(super) fn board() -> Result<Board, Failure> {
     client::call(&Paths::from_env()?, STATUS, &())
 }
 
 /// The board as devlab's status screen shows it.
-pub fn screen(board: &Board) -> Result<String, Failure> {
+fn screen(board: &Board) -> Result<String, Failure> {
     let report = report(board, &context::machine_config()?);
     let mut out = Vec::new();
     if report.devices.is_empty() {
@@ -132,8 +135,13 @@ pub fn screen(board: &Board) -> Result<String, Failure> {
                 .as_deref()
                 .map_or_else(String::new, |command| format!(", running {command}"));
             out.push(format!(
-                "  lease {} {} ({}): age {}m, idle {}m{running}",
-                l.id, l.worktree, l.owner, l.age_min, l.idle_min
+                "  lease {} {} ({}){}: age {}m, idle {}m{running}",
+                l.id,
+                l.worktree,
+                l.owner,
+                if l.own { " --own" } else { "" },
+                l.age_min,
+                l.idle_min
             ));
         }
     }
@@ -316,6 +324,7 @@ fn report(board: &Board, cfg: &MachineConfig) -> Report {
                     minutes(board.now, l.touched)
                 },
                 running,
+                own: l.own,
             }
         })
         .collect();

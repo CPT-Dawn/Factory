@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod lab;
 
-use crate::fleet::{Ci, PullState, RepoCi, RunnerState};
+use crate::fleet::{Ci, MainState, RepoCi, RunnerState};
 use crate::status::{self, ClaudeState};
 use crate::timestamp::Timestamp;
 use crate::usage::{UsageReading, WindowKind, WindowState};
@@ -730,8 +730,8 @@ fn ci(snapshot: &Snapshot) -> Part {
     }
     let unreachable = github(ci) == Some(State::Down);
     let state = |repo: &RepoCi| match (repo.error.is_none() || unreachable, &repo.main) {
-        (true, Some(main)) if main.state == PullState::Passing => ("green", Tone::Ok),
-        (true, Some(main)) if main.state == PullState::Failing => ("red", Tone::Critical),
+        (true, Some(main)) if main.state == MainState::Passing => ("green", Tone::Ok),
+        (true, Some(main)) if main.state == MainState::Failing => ("red", Tone::Critical),
         _ => ("unknown", Tone::Muted),
     };
     let repos: Vec<&RepoCi> = ci

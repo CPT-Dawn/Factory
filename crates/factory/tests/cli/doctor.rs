@@ -2,6 +2,7 @@
 //! one check looks at. The shapes a check must tell apart are the core's tests.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -284,7 +285,7 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
     let out = home.doctor();
     let report = home.path("state/factory/doctor.md");
     let line = format!(
-        "doctor: 14 ok, 0 warnings, 0 failures → {}\n",
+        "doctor: 15 ok, 0 warnings, 0 failures, private-address guard off → {}\n",
         report.display()
     );
     let text = fs::read_to_string(&report).unwrap();
@@ -293,16 +294,81 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
         (0, line.as_str()),
         "{out:?}\n{text}"
     );
-    assert_eq!(text.matches(": ok\n").count(), 14, "{text}");
+    assert_eq!(text.matches(": ok\n").count(), 15, "{text}");
 
     let status = home.sandbox.factory(&["status"]);
     assert_eq!(
         status.stdout_lines().last(),
-        Some(&"doctor: 14 ok, 0 warnings, 0 failures, 0m ago"),
+        Some(&"doctor: 15 ok, 0 warnings, 0 failures, 0m ago"),
         "{status:?}"
     );
     // A run by hand is no daily run.
     assert_eq!(home.sandbox.events("doctor"), Vec::<Value>::new());
+}
+
+/// Writes the owner's list of private addresses, with the given mode.
+fn private_list(home: &Home, text: &str, mode: u32) {
+    let list = home.path("home/.local/share/factory/private-addresses");
+    fs::create_dir_all(list.parent().unwrap()).unwrap();
+    fs::write(&list, text).unwrap();
+    fs::set_permissions(&list, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn the_doctor_counts_the_addresses_the_guard_holds_and_never_names_one() {
+    let home = Home::new();
+    private_list(
+        &home,
+        "# mine\nsomeone@example.invalid\nother@example.invalid\n",
+        0o600,
+    );
+    let out = home.doctor();
+    let report = fs::read_to_string(home.path("state/factory/doctor.md")).unwrap();
+    assert!(
+        out.stdout.contains("15 ok") && out.stdout.contains("guard holds 2 addresses"),
+        "{out:?}"
+    );
+    assert!(report.contains("guard holds 2 addresses"), "{report}");
+    let json = home.sandbox.factory(&["doctor", "--json"]).stdout;
+    assert!(json.contains("guard holds 2 addresses"), "{json}");
+    for said in [&out.stdout, &report, &json] {
+        assert!(!said.contains("example.invalid"), "{said}");
+    }
+
+    private_list(&home, "someone@example.invalid\n", 0o600);
+    assert!(home.doctor().stdout.contains("guard holds 1 address →"));
+}
+
+#[test]
+fn a_list_of_private_addresses_others_can_read_or_nobody_can_warns() {
+    let home = Home::new();
+    for mode in [0o640, 0o604, 0o644] {
+        private_list(&home, "someone@example.invalid\n", mode);
+        home.only("private-addresses", "warning", "group or others");
+    }
+    private_list(
+        &home,
+        "someone@example.invalid\nSome One <other@example.invalid>\n",
+        0o600,
+    );
+    home.only("private-addresses", "warning", "line 2");
+    // A folder where the file belongs: not even root reads it as a list.
+    let list = home.path("home/.local/share/factory/private-addresses");
+    fs::remove_file(&list).unwrap();
+    fs::create_dir(&list).unwrap();
+    home.only("private-addresses", "warning", "can't tell");
+    let said = home.sandbox.factory(&["doctor", "--json"]).stdout;
+    assert!(!said.contains("example.invalid"), "{said}");
+}
+
+#[test]
+fn a_config_that_still_lists_the_addresses_fails_the_doctor() {
+    let home = Home::new();
+    let config = home.path("config/factory/config.toml");
+    let text = fs::read_to_string(&config).unwrap_or_default();
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, format!("{text}\n[hook]\nprivate_addresses = []\n")).unwrap();
+    home.only("private-addresses", "failure", "private_addresses");
 }
 
 #[test]
@@ -354,7 +420,7 @@ fn a_dead_skill_link_and_a_missing_preload_fail() {
 #[test]
 fn a_quoted_command_the_binary_lacks_fails() {
     let home = Home::new();
-    // Every command of both names, as their help lists them, is one.
+    // Every command of devlab, as its help lists them, is one.
     let lab = home.sandbox.factory(&["lab", "help", "--json"]);
     let help = serde_json::from_str::<Value>(&lab.stdout).unwrap()["help"]
         .as_str()
@@ -364,12 +430,14 @@ fn a_quoted_command_the_binary_lacks_fails() {
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix("devlab "))
         .filter_map(|line| line.split_whitespace().next())
-        .map(|command| format!("`devlab {command}` and `factory lab {command}`\n"))
+        .map(|command| format!("`devlab {command}`\n"))
         .collect();
     assert!(commands.contains("devlab acquire"), "{commands}");
     home.put(
         "home/.claude/CLAUDE.md",
-        &format!("{commands}`factory quota claude`, `factory doctor --json`"),
+        &format!(
+            "{commands}`factory lab reserve`, `factory quota claude`, `factory doctor --json`"
+        ),
     );
     assert_eq!(home.found(), []);
     // In a skill, reached through its link.

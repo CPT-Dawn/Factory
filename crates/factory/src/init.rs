@@ -15,6 +15,7 @@ use factory_core::lab::config::project_config;
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, renameat, statat, unlinkat};
 use serde_json::{Map, Value, json};
 
+use crate::doctor::file_name;
 use crate::output::{Done, Failure};
 use crate::paths;
 
@@ -358,12 +359,6 @@ fn read(path: &Path) -> Result<Option<String>, Failure> {
             path.display()
         ))),
     }
-}
-
-fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// The `devlab.json` for `path` declaring what `args` asks for, checked as the lab reads it.

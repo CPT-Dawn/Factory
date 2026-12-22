@@ -18,7 +18,6 @@ use factory_core::claude;
 use factory_core::quota::{self, Reset};
 use factory_core::review;
 use factory_core::timestamp::Timestamp;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::git::{Checkout, Git, Repo, Repos};
@@ -208,12 +207,12 @@ pub trait AgyUsage: Send + Sync {
     fn query(&self) -> Result<String, String>;
 }
 
-/// `agy -p /usage --output-format json` from PATH, as `auth` runs agy.
-pub struct AgyUsageCli(pub AgyAuth);
+/// `agy -p /usage --output-format json` from PATH.
+pub struct AgyUsageCli;
 
 impl AgyUsage for AgyUsageCli {
     fn query(&self) -> Result<String, String> {
-        agy_usage_query(self.0)
+        agy_usage_query()
     }
 }
 
@@ -230,12 +229,17 @@ impl AgyUsage for FakeAgyUsage {
     }
 }
 
-fn agy_usage_query(auth: AgyAuth) -> Result<String, String> {
+/// agy from PATH on its subscription login: never on an API key the caller has set.
+fn agy_command() -> Command {
     let mut cmd = Command::new("agy");
-    if auth == AgyAuth::Subscription {
-        cmd.env_remove("GEMINI_API_KEY");
-    }
-    cmd.args(["-p", "/usage", "--output-format", "json"])
+    cmd.env_remove("GEMINI_API_KEY");
+    cmd
+}
+
+/// What `agy <args>` prints when it exits 0, or why there is no answer.
+fn agy_answer(args: &[&str]) -> Result<String, String> {
+    let mut cmd = agy_command();
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -249,53 +253,42 @@ fn agy_usage_query(auth: AgyAuth) -> Result<String, String> {
                 .map_or("by a signal".to_owned(), |code| code.to_string())
         ));
     }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn agy_usage_query() -> Result<String, String> {
     // Only the Gemini groups: nothing that reads or caches the answer sees another vendor's.
-    Ok(quota::agy_gemini_only(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    agy_answer(&["-p", "/usage", "--output-format", "json"])
+        .map(|answer| quota::agy_gemini_only(&answer))
+}
+
+/// Writes agy's usage `answer`, its Gemini groups only (ADR 0007), to `cache` whole: a review
+/// reading it alongside never sees half an answer. One that can't be read is not written, and a
+/// write that fails costs the next review only a query of its own.
+pub fn keep_agy_usage(cache: &Path, answer: &str) {
+    if quota::agy_groups(answer).is_err() {
+        return;
+    }
+    let mut fresh = cache.as_os_str().to_owned();
+    fresh.push(format!(".{}", std::process::id()));
+    let written = fs::write(&fresh, quota::agy_gemini_only(answer));
+    if written.and_then(|()| fs::rename(&fresh, cache)).is_err() {
+        let _ = fs::remove_file(&fresh);
+    }
 }
 
 /// agy's model listing, `agy models`: its answer as it printed it, or why there is none.
 pub trait AgyModels {
-    fn list(&self, auth: AgyAuth) -> Result<String, String>;
+    fn list(&self) -> Result<String, String>;
 }
 
 /// `agy models` from PATH.
 pub struct AgyModelsCli;
 
 impl AgyModels for AgyModelsCli {
-    fn list(&self, auth: AgyAuth) -> Result<String, String> {
-        let mut cmd = Command::new("agy");
-        if auth == AgyAuth::Subscription {
-            cmd.env_remove("GEMINI_API_KEY");
-        }
-        cmd.arg("models")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let output = process::run(cmd, AGY_CHECK_TIMEOUT).map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "exited {}",
-                output
-                    .status
-                    .code()
-                    .map_or("by a signal".to_owned(), |code| code.to_string())
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    fn list(&self) -> Result<String, String> {
+        agy_answer(&["models"])
     }
-}
-
-/// How agy signs in, as the factory's config names it: `subscription` or `api-key`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AgyAuth {
-    /// The subscription login agy keeps, whose quota its usage query shows.
-    #[default]
-    Subscription,
-    /// A Gemini API key, read from `GEMINI_API_KEY`.
-    ApiKey,
 }
 
 /// Antigravity, headless: `agy -p` in plan mode inside its sandbox, with writes, URLs and MCP
@@ -312,7 +305,6 @@ pub enum AgyAuth {
 pub struct Agy {
     model: Option<String>,
     effort: Option<String>,
-    auth: AgyAuth,
     /// Where the last answer of its usage query is kept for reviews close together.
     usage_cache: PathBuf,
     /// Where its throwaway checkouts go, one per review process: `<repo>-<pid>`.
@@ -333,14 +325,12 @@ impl Agy {
     pub fn new(
         model: Option<String>,
         effort: Option<String>,
-        auth: AgyAuth,
         usage_cache: PathBuf,
         checkouts: PathBuf,
     ) -> Agy {
         Agy {
             model,
             effort,
-            auth,
             usage_cache,
             checkouts,
             repos: Arc::new(Git),
@@ -405,36 +395,15 @@ impl Agy {
     }
 
     /// Its `--settings`: no paid credits, commands run in the sandbox without asking, and the
-    /// denied tools. With an API key it runs on the Gemini API.
+    /// denied tools.
     fn settings(&self) -> String {
-        let mut settings = json!({
+        json!({
             "useG1Credits": false,
             "toolPermission": "proceed-in-sandbox",
             "allowNonWorkspaceAccess": true,
             "permissions": {"deny": AGY_DENIED},
-        });
-        if self.auth == AgyAuth::ApiKey {
-            settings["modelProvider"] = json!("gemini");
-        }
-        settings.to_string()
-    }
-
-    /// How a review on its auth reaches the session bus: the subscription login reads its
-    /// token from the keyring over it; an API key needs none of it.
-    fn bus(&self) -> guard::Bus {
-        match self.auth {
-            AgyAuth::Subscription => guard::Bus::Keyring,
-            AgyAuth::ApiKey => guard::Bus::Closed,
-        }
-    }
-
-    /// `cmd`, which runs agy, as its auth runs it.
-    fn as_its_auth(&self, mut cmd: Command) -> Command {
-        if self.auth == AgyAuth::Subscription {
-            cmd.env_remove("GEMINI_API_KEY");
-        }
-        cmd.stdin(Stdio::null());
-        cmd
+        })
+        .to_string()
     }
 
     /// What its usage query says, and whether that came from the cache: from the cache while
@@ -454,15 +423,9 @@ impl Agy {
                 return Ok((usage, true));
             }
         }
-        let usage = agy_usage_query(self.auth)
+        let usage = agy_usage_query()
             .map_err(|why| ReviewerError::NoUsage(format!("its usage query {why}")))?;
-        // A cache that can't be written only costs the next review another query. It is
-        // replaced whole, so a review reading it alongside never sees half an answer.
-        let mut fresh = self.usage_cache.clone().into_os_string();
-        fresh.push(format!(".{}", std::process::id()));
-        if fs::write(&fresh, &usage).is_ok() && fs::rename(&fresh, &self.usage_cache).is_err() {
-            let _ = fs::remove_file(&fresh);
-        }
+        keep_agy_usage(&self.usage_cache, &usage);
         Ok((usage, false))
     }
 
@@ -535,24 +498,15 @@ impl Reviewer for Agy {
 
     fn preflight(&self) -> Result<(), ReviewerError> {
         // A model chosen in agy's own settings is not checked with the config: a Claude or GPT
-        // one there would run another vendor through agy, whichever way it signs in.
+        // one there would run another vendor through agy.
         let model = self.quota_model();
         if !agy::gemini(&model) {
             return Err(ReviewerError::Unready(format!(
                 "its model {model:?} is not Gemini, and agy runs Gemini only (ADR 0007); choose a Gemini model in agy or name one in the config"
             )));
         }
-        match self.auth {
-            AgyAuth::Subscription => self.quota_left()?,
-            AgyAuth::ApiKey => {
-                if env::var_os("GEMINI_API_KEY").is_none_or(|key| key.is_empty()) {
-                    return Err(ReviewerError::Unready(
-                        "GEMINI_API_KEY is not set, and its auth is api-key".to_owned(),
-                    ));
-                }
-            }
-        }
-        sandbox_active(self.namespaces.as_ref(), self.bus())
+        self.quota_left()?;
+        sandbox_active(self.namespaces.as_ref())
     }
 
     fn review(&self, job: &Job) -> Result<(), ReviewerError> {
@@ -573,9 +527,10 @@ impl Reviewer for Agy {
         let (checkout, within) = self.checkout(job)?;
         // Under the write guard, which leaves it its checkout, its own log and agy's state, and
         // which stays up until the review is done.
-        let guard = guard::Guard::start(&[checkout.dir(), own_log.as_path()], self.bus())
-            .map_err(guard_down)?;
-        let mut cmd = self.as_its_auth(guard.command("agy"));
+        let guard =
+            guard::Guard::start(&[checkout.dir(), own_log.as_path()]).map_err(guard_down)?;
+        let mut cmd = guard.command("agy");
+        cmd.env_remove("GEMINI_API_KEY").stdin(Stdio::null());
         leave_herdr(&mut cmd);
         cmd.arg("-p")
             .arg(prompt)
@@ -669,9 +624,8 @@ fn sweep_checkouts(dir: &Path, repo: &dyn Repo) {
 pub trait Namespaces: fmt::Debug + Send + Sync {
     /// `Ok`, or why they are unavailable, in the probe's own words.
     fn user_namespaces(&self) -> Result<(), String>;
-    /// `Ok`, or why the guard, reaching the bus as `bus` says, can't start, in the probe's
-    /// own words.
-    fn guard(&self, bus: guard::Bus) -> Result<(), String>;
+    /// `Ok`, or why the guard can't start, in the probe's own words.
+    fn guard(&self) -> Result<(), String>;
 }
 
 /// The probes through `unshare --user --map-root-user true`, bare and under the guard.
@@ -710,8 +664,8 @@ impl Namespaces for Unshare {
         Unshare::probe(cmd, "unshare")
     }
 
-    fn guard(&self, bus: guard::Bus) -> Result<(), String> {
-        let guard = guard::Guard::start(&[], bus)?;
+    fn guard(&self) -> Result<(), String> {
+        let guard = guard::Guard::start(&[])?;
         let mut cmd = guard.command("unshare");
         cmd.args(UNSHARE_PROBE);
         Unshare::probe(cmd, guard::BWRAP)
@@ -731,19 +685,19 @@ impl Namespaces for FakeNamespaces {
         self.namespaces.clone().map_or(Ok(()), Err)
     }
 
-    fn guard(&self, _bus: guard::Bus) -> Result<(), String> {
+    fn guard(&self) -> Result<(), String> {
         self.guard.clone().map_or(Ok(()), Err)
     }
 }
 
 /// Whether agy's sandbox would be active, and its write guard start, as `namespaces` says.
-fn sandbox_active(namespaces: &dyn Namespaces, bus: guard::Bus) -> Result<(), ReviewerError> {
+fn sandbox_active(namespaces: &dyn Namespaces) -> Result<(), ReviewerError> {
     namespaces.user_namespaces().map_err(|why| {
         ReviewerError::NoSandbox(format!(
             "its sandbox is not active (unprivileged user namespaces are unavailable: {why})"
         ))
     })?;
-    namespaces.guard(bus).map_err(guard_down)
+    namespaces.guard().map_err(guard_down)
 }
 
 /// A review's sandbox, when its write guard can't start, for `why`.
@@ -952,7 +906,6 @@ mod seams {
         Agy::new(
             None,
             None,
-            AgyAuth::ApiKey,
             checkouts.join("usage.json"),
             checkouts.to_owned(),
         )
@@ -1014,7 +967,7 @@ mod seams {
             namespaces: Some("unshare: Operation not permitted".to_owned()),
             guard: None,
         };
-        match sandbox_active(&off, guard::Bus::Keyring) {
+        match sandbox_active(&off) {
             Err(ReviewerError::NoSandbox(why)) => assert_eq!(
                 why,
                 "its sandbox is not active (unprivileged user namespaces are unavailable: \
@@ -1022,7 +975,7 @@ mod seams {
             ),
             other => panic!("expected NoSandbox, got {other:?}"),
         }
-        assert!(sandbox_active(&FakeNamespaces::default(), guard::Bus::Keyring).is_ok());
+        assert!(sandbox_active(&FakeNamespaces::default()).is_ok());
     }
 
     #[test]
@@ -1031,7 +984,7 @@ mod seams {
             namespaces: None,
             guard: Some("bwrap: No such file or directory".to_owned()),
         };
-        match sandbox_active(&off, guard::Bus::Keyring) {
+        match sandbox_active(&off) {
             Err(ReviewerError::NoSandbox(why)) => assert_eq!(
                 why,
                 "its sandbox is not active (its write guard can't start: \

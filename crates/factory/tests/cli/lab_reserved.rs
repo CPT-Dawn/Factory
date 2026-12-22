@@ -102,8 +102,8 @@ fn a_reserved_device_is_neither_prepped_nor_probed() {
 #[test]
 fn the_per_owner_device_cap_counts_no_reserved_device() {
     let (sandbox, world, wt) = reserving();
-    // Two phones and the tablet: all phones but one is one phone, not the two that counting
-    // the tablet would make.
+    // Two phones and the tablet: one owner may hold two, not the three that counting the tablet
+    // would make.
     plugged(
         &world,
         &sandbox,
@@ -114,21 +114,16 @@ fn the_per_owner_device_cap_counts_no_reserved_device() {
             PLUG_PIXEL,
         ],
     );
-    let first = owned(&sandbox, &wt, &["acquire", "--phone", "--quiet"]);
-    assert_eq!(first.code, 0, "{first:?}");
-
-    let second = owned(
-        &sandbox,
-        &world.worktree("plain-reserved-b"),
-        &["acquire", "--phone", "--wait", "0"],
-    );
-
-    assert_eq!(second.code, 75, "{second:?}");
+    let refused = || {
+        let ask = ["acquire", "--devices", "3", "--phone", "--wait", "0"];
+        let out = owned(&sandbox, &wt, &ask);
+        assert_eq!(out.code, 75, "{out:?}");
+        out.stderr
+    };
     assert!(
-        second
-            .stderr
-            .contains("already holds 1 phone(s); 1 more would pass its cap of 1"),
-        "{second:?}"
+        poll_until(|| refused().contains("asks for 3 phones; one owner may hold at most 2")),
+        "{}",
+        refused()
     );
 }
 

@@ -30,8 +30,11 @@ pub fn run() -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let (diagnosis, tally) = examine(&paths)?;
     let report = paths.doctor_report();
+    let guard = diagnosis
+        .guard()
+        .map_or_else(String::new, |guard| format!(", {guard}"));
     let mut done = Done::new(
-        format!("{} → {}", tally.counts(), report.display()),
+        format!("{}{guard} → {}", tally.counts(), report.display()),
         diagnosis.json(&tally, &report.to_string_lossy()),
     );
     done.whole = true;

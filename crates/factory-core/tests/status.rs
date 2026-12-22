@@ -70,7 +70,6 @@ fn backend(name: &str, quota: QuotaState, resets: Option<&str>, running: u32, of
         running,
         tiers: Vec::new(),
         concurrency: of,
-        when_busy: "queue".to_owned(),
     }
 }
 
@@ -158,6 +157,7 @@ fn the_lab_says_what_room_is_left_once_the_daemon_counts_it() {
         Memory {
             available_mb: 20 * 1024,
             ci_headroom_mb: Some(2 * 1024),
+            ci_held_mb: 0,
         },
         2,
         2048,
@@ -189,6 +189,7 @@ fn idle_ci_leaves_room_the_memory_its_headroom_held_and_queued_jobs_take_it_back
     let memory = Memory {
         available_mb: 11_563,
         ci_headroom_mb: Some(19_414),
+        ci_held_mb: 0,
     };
     let mut status = idle();
     status.lab.room = Some(Room::new(memory, 0, 0));

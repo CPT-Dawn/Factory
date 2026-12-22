@@ -94,6 +94,9 @@ track-devices)
     }
     dumpsys() {
       case "$*" in
+      # A phone has a secure lock while world/secure names it.
+      "window policy")
+        if grep -qxF "$serial" "$w/secure"; then echo "      secure=true"; else echo "      secure=false"; fi ;;
       window)
         if grep -qxF "$serial" "$w/slow"; then sleep 6; fi
         if grep -qxF "$serial" "$w/locked"; then echo "  mDreamingLockscreen=true"; fi ;;

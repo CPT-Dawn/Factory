@@ -1,7 +1,7 @@
 //! One kind of waiter never blocks another, and one owner can't hold every phone (#58): a
 //! waiter short of a phone lets a waiter for no device go first, an owner holds at most
-//! `maxDevicesPerOwner` phones (all phones but one by default), and a request for more than
-//! that is refused at once. Emulators count against no owner's cap (#310).
+//! `maxDevicesPerOwner` phones (by default every phone, but all but one while another owner waits
+//! for one), and a request for more than it may ever hold is refused at once. Emulators count against no owner's cap (#310).
 
 use std::fs;
 use std::time::{Duration, Instant};
@@ -11,7 +11,7 @@ use crate::support::world::{World, poll_until};
 use crate::support::{Sandbox, finish, run, spawn};
 
 /// The lab with phones FAKEPHONE01 to FAKEPHONE0`n` plugged in, each ready.
-fn phones(n: u32) -> (Sandbox, World) {
+pub(crate) fn phones(n: u32) -> (Sandbox, World) {
     let (sandbox, world) = lab();
     for i in 1..=n {
         world
@@ -24,54 +24,42 @@ fn phones(n: u32) -> (Sandbox, World) {
 }
 
 #[test]
-fn one_owner_gets_two_of_three_phones_waits_naming_the_cap_and_another_owner_gets_the_third() {
+fn one_owner_gets_every_phone_while_nobody_else_waits_and_then_leaves_the_next_one_to_who_does() {
     let (sandbox, world) = phones(3);
     let (lead, other) = (Agent::start(), Agent::start());
-    let [a1, a2, a3, b] =
-        ["plain-a1", "plain-a2", "plain-a3", "plain-b"].map(|n| world.worktree(n));
-    for wt in [&a1, &a2] {
-        let held = run(for_owner(
-            &sandbox,
-            wt,
-            lead.pid(),
-            &["acquire", "--phone", "--quiet"],
-        ));
-        assert_eq!(held.code, 0, "{held:?}");
+    let [a1, a2, a3, a4, b] =
+        ["plain-a1", "plain-a2", "plain-a3", "plain-a4", "plain-b"].map(|n| world.worktree(n));
+    for wt in [&a1, &a2, &a3] {
+        held(&sandbox, wt, &lead, &["acquire", "--phone", "--quiet"]);
     }
-    let third = spawn(for_owner(
+    let more = spawn(for_owner(
         &sandbox,
-        &a3,
+        &a4,
         lead.pid(),
-        &["acquire", "--phone", "--wait", "8"],
+        &["acquire", "--phone", "--wait", "4"],
     ));
-    assert!(poll_until(|| waiting(&sandbox, &a1) == ["plain-a3"]));
-
-    // Queued behind the capped request, and served all the same.
-    let served = run(for_owner(
+    assert!(poll_until(|| waiting(&sandbox, &a1) == ["plain-a4"]));
+    let theirs = spawn(for_owner(
         &sandbox,
         &b,
         other.pid(),
         &["acquire", "--phone", "--wait", "30"],
     ));
-    let third = finish(third);
+    assert!(poll_until(|| waiting(&sandbox, &a1).len() == 2));
 
-    assert_eq!(served.code, 0, "{served:?}");
-    assert!(
-        served.stdout.contains("ANDROID_SERIAL=FAKEPHONE03"),
-        "{served:?}"
-    );
-    assert_eq!(third.code, 75, "{third:?}");
-    assert!(
-        third.stderr.contains(
-            "already holds 2 phone(s); 1 more would pass its cap of 2 (maxDevicesPerOwner; waits for one of its own leases to end)"
-        ),
-        "{third:?}"
-    );
+    // The phone given back goes to the other owner, though the first one's request came before.
+    let back = run(for_owner(&sandbox, &a1, lead.pid(), &["release"]));
+    assert_eq!(back.code, 0, "{back:?}");
+    let theirs = finish(theirs);
+    let more = finish(more);
+
+    assert_eq!(theirs.code, 0, "{theirs:?}");
+    assert_eq!(more.code, 75, "{more:?}");
 }
 
 #[test]
 fn a_request_for_more_phones_than_the_cap_exits_75_at_once() {
-    let (sandbox, world) = phones(3);
+    let (sandbox, world) = phones(2);
     let lead = Agent::start();
     let wt = world.worktree("plain-many");
     let started = Instant::now();
@@ -109,20 +97,23 @@ fn the_default_cap_counts_only_phones_that_are_ready_or_leased() {
     }
     let lead = Agent::start();
     let wt = world.worktree("plain-cap");
-    let ask = ["acquire", "--devices", "2", "--phone", "--wait", "0"];
+    let ask = ["acquire", "--devices", "3", "--phone", "--wait", "0"];
 
-    // Two phones are ready: one owner may hold one of them, as if the locked one and the
-    // unauthorized one were not there.
-    let refused = run(for_owner(&sandbox, &wt, lead.pid(), &ask));
-    assert_eq!(refused.code, 75, "{refused:?}");
+    // Two phones are ready: one owner may hold both, as if the locked one and the unauthorized
+    // one were not there.
+    let refused = || {
+        let out = run(for_owner(&sandbox, &wt, lead.pid(), &ask));
+        assert_eq!(out.code, 75, "{out:?}");
+        out.stderr
+    };
     assert!(
-        refused
-            .stderr
-            .contains("asks for 2 phones; one owner may hold at most 1 (maxDevicesPerOwner)"),
-        "{refused:?}"
+        poll_until(|| refused()
+            .contains("asks for 3 phones; one owner may hold at most 2 (maxDevicesPerOwner)")),
+        "{}",
+        refused()
     );
 
-    // Unlocked, it counts: all three phones but one.
+    // Unlocked, it counts: all three phones.
     world.apply("unlock FAKEPHONE03").unwrap();
     assert!(
         poll_until(|| run(for_owner(&sandbox, &wt, lead.pid(), &ask)).code == 0),
@@ -153,9 +144,9 @@ fn an_owner_holding_an_emulator_takes_a_free_phone_at_once() {
 
 #[test]
 fn an_owner_holding_a_phone_takes_a_free_emulator_at_once() {
-    // Two phones: a cap of one phone per owner, and a second phone free past it.
+    // A cap of one phone per owner, and a second phone free past it.
     let (sandbox, world) = phones(2);
-    write_machine_config(&sandbox, r#""maxEmulators": 2"#);
+    write_machine_config(&sandbox, r#""maxEmulators": 2, "maxDevicesPerOwner": 1"#);
     let lead = Agent::start();
     let [a, b, c] = ["plain-a", "plain-b", "plain-c"].map(|n| world.worktree(n));
     held(&sandbox, &a, &lead, &["acquire", "--phone", "--quiet"]);
@@ -177,8 +168,9 @@ fn an_owner_holding_a_phone_takes_a_free_emulator_at_once() {
 }
 
 #[test]
-fn an_owner_at_its_phone_cap_waits_for_another_phone_naming_the_cap() {
+fn an_owner_at_the_phone_cap_a_config_sets_waits_for_another_phone_naming_the_cap() {
     let (sandbox, world) = phones(2);
+    write_machine_config(&sandbox, r#""maxDevicesPerOwner": 1"#);
     let lead = Agent::start();
     let [a, b, c] = ["plain-a", "plain-b", "plain-c"].map(|n| world.worktree(n));
     held(&sandbox, &a, &lead, &["acquire", "--emulator", "--quiet"]);
@@ -202,9 +194,9 @@ fn an_owner_at_its_phone_cap_waits_for_another_phone_naming_the_cap() {
 
 #[test]
 fn a_waiter_for_any_device_at_its_phone_cap_lets_another_owner_take_a_free_phone() {
-    // Two phones: a cap of one phone per owner; no emulator for the request for any device.
+    // A cap of one phone per owner; no emulator for the request for any device.
     let (sandbox, world) = phones(2);
-    write_machine_config(&sandbox, r#""maxEmulators": 0"#);
+    write_machine_config(&sandbox, r#""maxEmulators": 0, "maxDevicesPerOwner": 1"#);
     let (lead, other) = (Agent::start(), Agent::start());
     let [a, a2, b] = ["plain-a", "plain-a2", "plain-b"].map(|n| world.worktree(n));
     held(&sandbox, &a, &lead, &["acquire", "--phone", "--quiet"]);

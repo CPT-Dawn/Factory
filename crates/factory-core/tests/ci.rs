@@ -1,9 +1,7 @@
 //! Which check runs pass, skip, fail or are pending, and when a wait on them is over (spec #1,
 //! user story 3).
 
-use factory_core::ci::{
-    self, Branch, Bucket, CheckRun, PullRequest, Verdict, Watched, WorkflowRun,
-};
+use factory_core::ci::{self, Branch, Bucket, CheckRun, PullRequest, Verdict, WorkflowRun};
 use factory_core::exit::Exit;
 
 fn run(name: &str, status: &str, conclusion: Option<&str>) -> CheckRun {
@@ -243,28 +241,28 @@ fn a_tail_drops_terminal_escape_sequences() {
 }
 
 #[test]
-fn a_watched_branch_or_pull_request_reads_back_from_its_url_alone() {
+fn a_branch_reads_back_from_its_url_alone() {
     let main = Branch::of_repo("https://github.com/acme/shop", "main").unwrap();
     assert_eq!(main.url(), "https://github.com/acme/shop/tree/main");
     let nested = Branch::of_repo("https://github.com/acme/shop/", "release/2.x").unwrap();
-    for branch in [main, nested] {
-        let watched = Watched::Branch(branch.clone());
-        assert_eq!(Watched::from_url(&watched.url()), Some(watched));
+    // Raw, the `#` would end the URL's path, and the `%` would start an escape.
+    let odd = Branch::of_repo("https://github.com/acme/shop", "fix#12/100%25").unwrap();
+    assert_eq!(
+        odd.url(),
+        "https://github.com/acme/shop/tree/fix%2312/100%2525"
+    );
+    for branch in [main, nested, odd] {
         assert_eq!(Branch::from_url(&branch.url()), Some(branch));
     }
-    let pr = PullRequest::from_url("https://github.com/acme/shop/pull/12").unwrap();
-    assert_eq!(
-        Watched::from_url("https://github.com/acme/shop/pull/12"),
-        Some(Watched::Pull(pr))
-    );
     for not in [
         "branch:main",
         "12",
+        "https://github.com/acme/shop/pull/12",
         "https://github.com/acme/shop",
         "https://github.com/acme/shop/tree/",
         "https://github.com/acme/shop/blob/main",
     ] {
-        assert_eq!(Watched::from_url(not), None, "{not}");
+        assert_eq!(Branch::from_url(not), None, "{not}");
     }
 }
 
