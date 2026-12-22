@@ -496,11 +496,8 @@ fn review(
             .find(|&at| chain[at].backend == index && !spent[at])
             .or_else(|| (0..chain.len()).find(|&at| chain[at].backend == index))
             .unwrap_or_default();
-        let step = chain.get(at).cloned().unwrap_or(Step {
-            backend: index,
-            model: None,
-            effort: None,
-        });
+        // The daemon grants a pool of the chain, so the chain has a step.
+        let step = chain[at].clone();
         let reviewer = reviewer(
             backend,
             &step,

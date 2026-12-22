@@ -148,6 +148,11 @@ struct Running {
 }
 
 impl State {
+    /// What is recorded of `backend`'s quota.
+    fn quota(&self, backend: &str) -> Quota {
+        self.quotas.get(backend).copied().unwrap_or(Quota::Unknown)
+    }
+
     /// How many reviews run on `backend`.
     fn running(&self, backend: &str) -> u32 {
         let count = self
@@ -541,11 +546,7 @@ impl Router {
         let review = backends
             .iter()
             .map(|backend| {
-                let stored = state
-                    .quotas
-                    .get(&backend.name)
-                    .copied()
-                    .unwrap_or(Quota::Unknown);
+                let stored = state.quota(&backend.name);
                 let held = hold
                     .as_ref()
                     .filter(|_| backend.cli.as_deref() == Some(CODEX));
@@ -694,11 +695,7 @@ impl Router {
             }
         };
         let mut state = lock(&self.state);
-        let known = state
-            .quotas
-            .get(&params.backend)
-            .copied()
-            .unwrap_or(Quota::Unknown);
+        let known = state.quota(&params.backend);
         let now = clock::now();
         let quota = known.learn((&params.quota).into(), now);
         let cooled = match (quota, &params.quota) {
@@ -849,11 +846,7 @@ fn candidates(
     wanted
         .iter()
         .map(|backend| {
-            let stored = state
-                .quotas
-                .get(backend.name)
-                .copied()
-                .unwrap_or(Quota::Unknown);
+            let stored = state.quota(backend.name);
             Candidate {
                 quota: match hold {
                     Some(hold) if backend.codex => hold.over(stored, now),
