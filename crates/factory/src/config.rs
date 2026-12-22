@@ -146,7 +146,7 @@ use serde::Deserialize;
 
 use crate::fleet::Checkouts;
 use crate::output::Failure;
-use crate::paths::Paths;
+use crate::paths::{Paths, expand_home};
 use crate::protocol::CodexParams;
 
 const DEFAULT_TIMEOUT_S: u64 = 1800;
@@ -855,17 +855,6 @@ fn parse_step(step: &str, backends: &[Backend]) -> Result<Step, String> {
         model,
         effort,
     })
-}
-
-/// A path the config names, with a leading `~/` as the home directory.
-fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map_or_else(
-            || PathBuf::from(path),
-            |home| PathBuf::from(home).join(rest),
-        ),
-        None => PathBuf::from(path),
-    }
 }
 
 /// Reads the config file at `path`; an absent file is an empty config.

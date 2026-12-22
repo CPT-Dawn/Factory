@@ -31,7 +31,7 @@ use crate::client;
 use crate::config;
 use crate::log;
 use crate::output::{self, Failure};
-use crate::paths::{self, Paths};
+use crate::paths::{self, Paths, expand_home};
 
 pub fn run(command: &HookCommand, json: bool) -> ExitCode {
     // Its input is the status line's, not a hook call's, and it fails in silence.
@@ -380,16 +380,6 @@ fn redacted(text: &str, addresses: &[String]) -> String {
         String::new()
     } else {
         text.to_owned()
-    }
-}
-
-/// `~` and `~/x` the way the shell the command runs in would.
-fn expand_home(dir: &str) -> PathBuf {
-    let home = env::var_os("HOME").map(PathBuf::from);
-    match (dir, dir.strip_prefix("~/"), home) {
-        ("~", _, Some(home)) => home,
-        (_, Some(rest), Some(home)) => home.join(rest),
-        _ => PathBuf::from(dir),
     }
 }
 

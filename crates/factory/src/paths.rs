@@ -47,6 +47,13 @@ pub struct Paths {
     pub kode: PathBuf,
 }
 
+/// `path` with a leading `~` as the home directory, as a shell reads it: what a command line or
+/// the config names.
+pub fn expand_home(path: &str) -> PathBuf {
+    let home = env::var_os("HOME").map(PathBuf::from);
+    factory_core::hook::expand_tilde(path, home.as_deref())
+}
+
 /// The config dir, `${XDG_CONFIG_HOME:-$HOME/.config}/factory`: all a hook needs of the paths, since
 /// it never talks to the daemon.
 pub fn config_dir() -> PathBuf {
