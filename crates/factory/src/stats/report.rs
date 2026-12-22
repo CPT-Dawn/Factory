@@ -237,12 +237,8 @@ fn rows<T>(
     Ok(found)
 }
 
-/// Every row a report reads, in the store's own order, and the harness commits and tags.
-fn load(
-    metrics: &Metrics,
-    harness: Vec<stats_git::HarnessCommit>,
-    harness_tags: Vec<stats_git::HarnessTag>,
-) -> rusqlite::Result<Store> {
+/// The sessions and their tool errors, in the store's own order: all a listing reads.
+fn load_listed(metrics: &Metrics) -> rusqlite::Result<Store> {
     let db = &metrics.db;
     let zero = |row: &rusqlite::Row, c: &str| number(row, c).map(|n| n.unwrap_or(0.0));
     Ok(Store {
@@ -288,6 +284,18 @@ fn load(
                 })
             },
         )?,
+        ..Store::default()
+    })
+}
+
+/// Every row a report reads, in the store's own order, and the harness commits and tags.
+fn load(
+    metrics: &Metrics,
+    harness: Vec<stats_git::HarnessCommit>,
+    harness_tags: Vec<stats_git::HarnessTag>,
+) -> rusqlite::Result<Store> {
+    let db = &metrics.db;
+    Ok(Store {
         events: rows(
             db,
             "SELECT ts, type, repo, data FROM events ORDER BY ts, rowid",
@@ -340,6 +348,7 @@ fn load(
         )?,
         harness,
         harness_tags,
+        ..load_listed(metrics)?
     })
 }
 
@@ -355,6 +364,12 @@ fn open(paths: &Paths, ctx: &Context) -> Result<Store, Failure> {
         .map(|refs| stats_git::harness_tags(&refs))
         .unwrap_or_default();
     load(&metrics, harness, tags).map_err(cannot(paths))
+}
+
+/// The store as a listing reads it.
+fn open_listed(paths: &Paths) -> Result<Store, Failure> {
+    let metrics = Metrics::open(&paths.metrics()).map_err(cannot(paths))?;
+    load_listed(&metrics).map_err(cannot(paths))
 }
 
 pub(crate) fn context(paths: &Paths) -> Result<Context, Failure> {
@@ -647,7 +662,7 @@ pub fn errors(args: &ErrorsArgs) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let ctx = context(&paths)?;
     let w = ctx.window(&args.window)?;
-    let store = open(&paths, &ctx)?;
+    let store = open_listed(&paths)?;
     let report = Report {
         store: &store,
         now_ms: ctx.now_ms,
@@ -676,7 +691,7 @@ pub fn sessions(args: &WindowArgs) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let ctx = context(&paths)?;
     let w = ctx.window(args)?;
-    let store = open(&paths, &ctx)?;
+    let store = open_listed(&paths)?;
     let report = Report {
         store: &store,
         now_ms: ctx.now_ms,
