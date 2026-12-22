@@ -37,6 +37,24 @@ pub enum Command {
     },
     /// One screen: leases and queue, reviewer quotas, CI and waits
     Status,
+    /// Search this session's log for what a compaction dropped: newest hits first, exit 1 for none
+    Recall {
+        /// A regular expression, matched without regard to case
+        #[arg(required_unless_present = "owner", allow_hyphen_values = true)]
+        pattern: Option<String>,
+        /// A session id, a subagent's id or a log's path; default: the running session's
+        #[arg(long, value_name = "ID|PATH")]
+        session: Option<String>,
+        /// At most this many hits (default 8; with --owner, all)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        limit: Option<u32>,
+        /// Characters shown on each side of a match
+        #[arg(long, value_name = "CHARS", default_value_t = 200)]
+        around: usize,
+        /// The messages the person typed, whole, oldest first
+        #[arg(long)]
+        owner: bool,
+    },
     /// Block, silent, until something happens
     Wait {
         #[command(subcommand)]
@@ -72,6 +90,10 @@ pub enum Command {
         /// A review outside a ticket's rounds, such as a retro's: its label names no -rN round
         #[arg(long, conflicts_with = "escalation")]
         standalone: bool,
+        /// A review that tries a reviewer out, left out of every measure of factory stats: its
+        /// label names no -rN round, and it counts toward no cap
+        #[arg(long, conflicts_with_all = ["escalation", "standalone", "follow_up"])]
+        eval: bool,
         /// The follow-up issue a new round 1 reviews, when its work was reviewed under a prefix
         /// that used its cap: #12, 12, owner/repo#12 or an issue URL
         #[arg(long, value_name = "ISSUE")]
@@ -93,6 +115,14 @@ pub enum Command {
     Stats {
         #[command(subcommand)]
         command: StatsCommand,
+    },
+    /// Check the setup agents run on: hooks, skills, docs, daemon, repos, disk; exit 10 when a check fails
+    Doctor,
+    /// Run the daemon's prune of working state now
+    Prune {
+        /// Remove nothing: say what a pass would remove, and list it in a file
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Run the daemon; other commands start it when it isn't running
     Daemon,
@@ -134,14 +164,18 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum HookCommand {
-    /// Before a tool runs: refuse npm, pkill -f and killall, a leaking commit or push, a REPL script that can't run
+    /// Before a tool runs: refuse npm, pkill -f and killall, a leaking commit or push, op where nobody can approve it, a REPL script that can't run
     PreTool,
+    /// When a command would open an approval dialog: refuse it saying how to write it, and log a dialog event
+    PermissionRequest,
     /// After a tool ran: a note to the model when its result is over 20k characters
     PostTool,
     /// When a subagent stops: send back a report longer than its template
     SubagentStop,
     /// When a turn ends on an API error: a rate limit holds Claude dispatches until its reset
     StopFailure,
+    /// After a compaction (SessionStart): the owner's messages word for word
+    AfterCompact,
     /// The status line's JSON, handed on: records Claude's 5-hour and weekly windows, prints nothing, exits 0
     Statusline,
 }
@@ -306,6 +340,30 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, clap::Error> {
         .after_help(exit_codes())
         .try_get_matches_from(args)?;
     Cli::from_arg_matches(&matches)
+}
+
+/// The commands of `factory` and of `devlab`, as `factory doctor` looks them up.
+pub fn trees() -> Vec<factory_core::doctor::Cli> {
+    fn tree(command: &clap::Command) -> factory_core::doctor::Cli {
+        factory_core::doctor::Cli {
+            name: command.get_name().to_owned(),
+            commands: command.get_subcommands().map(tree).collect(),
+        }
+    }
+    let lab = |name: &str| factory_core::doctor::Cli {
+        name: name.to_owned(),
+        commands: crate::lab::COMMANDS
+            .iter()
+            .map(|command| factory_core::doctor::Cli {
+                name: (*command).to_owned(),
+                commands: Vec::new(),
+            })
+            .collect(),
+    };
+    let mut factory = tree(&Cli::command());
+    factory.commands.retain(|command| command.name != "lab");
+    factory.commands.push(lab("lab"));
+    vec![factory, lab("devlab")]
 }
 
 /// Prints help or the version when asked, and otherwise refuses in one line with exit 2.

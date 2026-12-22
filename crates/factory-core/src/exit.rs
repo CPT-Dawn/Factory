@@ -12,6 +12,8 @@
 #[repr(u8)]
 pub enum Exit {
     Ok = 0,
+    /// A search found nothing, as grep says it.
+    NoMatch = 1,
     Usage = 2,
     /// A precondition or config is missing, or the daemon is unreachable.
     Precondition = 3,
@@ -26,8 +28,9 @@ pub enum Exit {
 }
 
 impl Exit {
-    pub const ALL: [Exit; 10] = [
+    pub const ALL: [Exit; 11] = [
         Exit::Ok,
+        Exit::NoMatch,
         Exit::Usage,
         Exit::Precondition,
         Exit::NoLease,
@@ -47,6 +50,7 @@ impl Exit {
     pub const fn meaning(self) -> &'static str {
         match self {
             Exit::Ok => "ok",
+            Exit::NoMatch => "no match",
             Exit::Usage => "usage",
             Exit::Precondition => "precondition, config or daemon unreachable",
             Exit::NoLease => "no lease",

@@ -19,7 +19,9 @@ use factory_core::status::QueuedReview;
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{UsageWindow, WindowKind};
 use factory_core::wait::WaitOn;
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 
 use crate::lab::wire::Process;
 use crate::output::Failure;
@@ -230,6 +232,11 @@ impl Store {
                  id INTEGER PRIMARY KEY CHECK (id = 1),
                  began_ms INTEGER NOT NULL
              );
+             CREATE TABLE IF NOT EXISTS doctor_run (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 began_ms INTEGER NOT NULL,
+                 failed TEXT
+             );
              CREATE TABLE IF NOT EXISTS wait (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  kind TEXT NOT NULL,
@@ -255,6 +262,12 @@ impl Store {
                 .map_err(cannot)?;
         }
         migration.commit().map_err(cannot)?;
+        Ok(Store { db })
+    }
+
+    /// The database at `path` as it is: nothing is made, moved to a newer schema or written.
+    pub fn read_only(path: &Path) -> rusqlite::Result<Store> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Ok(Store { db })
     }
 
@@ -697,6 +710,41 @@ impl Store {
             "INSERT INTO prune_pass (id, began_ms) VALUES (1, ?1)
              ON CONFLICT (id) DO UPDATE SET began_ms = ?1",
             params![began_ms],
+        )?;
+        Ok(())
+    }
+
+    /// When the daemon's last daily doctor run began (in milliseconds since the epoch), and the
+    /// checks that failed in the last one that ended; none before the first.
+    pub fn last_doctor(&self) -> rusqlite::Result<Option<(i64, Option<Vec<String>>)>> {
+        self.db
+            .query_row(
+                "SELECT began_ms, failed FROM doctor_run WHERE id = 1",
+                [],
+                |row| {
+                    let failed: Option<String> = row.get(1)?;
+                    let names = |f: String| f.split_whitespace().map(str::to_owned).collect();
+                    Ok((row.get(0)?, failed.map(names)))
+                },
+            )
+            .optional()
+    }
+
+    /// Records that a daily doctor run began at `began_ms`.
+    pub fn doctor_began(&self, began_ms: i64) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO doctor_run (id, began_ms) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET began_ms = ?1",
+            params![began_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Records the checks that failed in the daily doctor run that just ended.
+    pub fn doctor_failed(&self, failed: &[String]) -> rusqlite::Result<()> {
+        self.db.execute(
+            "UPDATE doctor_run SET failed = ?1 WHERE id = 1",
+            params![failed.join(" ")],
         )?;
         Ok(())
     }

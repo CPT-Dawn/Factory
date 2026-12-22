@@ -9,8 +9,9 @@ use regex::Regex;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use super::classify::{Context, Kind, classify, js_regex, snippet};
+use super::classify::{Context, Kind, Verdict, classify, js_regex, snippet};
 use super::js;
+use super::prices::Usage;
 
 /// One row of the metrics store's `sessions` table.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -49,6 +50,9 @@ pub struct SessionRow {
     pub agent: Option<String>,
     /// A JSON array of the review reports this session ran a review for.
     pub reviews: String,
+    /// A JSON array of the session's [`Usage`], by model and prompt length; None for a review
+    /// that ran outside Claude Code.
+    pub usage: Option<String>,
 }
 
 /// A tool's calls and errors in one session.
@@ -142,17 +146,18 @@ impl SessionRow {
             skills: "[]".to_owned(),
             agent: None,
             reviews: "[]".to_owned(),
+            usage: None,
         }
     }
 }
 
-const REPL_ERROR_ID: &str = "repl-error-";
+pub(super) const REPL_ERROR_ID: &str = "repl-error-";
 /// The id prefix of a tool call that a REPL script made itself.
 const NESTED_ID: &str = "repl_";
 /// How close (ms) a stop must be to a failure for the stop to have caused it.
 const STOP_WINDOW_MS: i64 = 2000;
 /// Slash commands that are no skill.
-const NOT_SKILLS: [&str; 7] = [
+pub(super) const NOT_SKILLS: [&str; 7] = [
     "clear", "model", "effort", "exit", "compact", "context", "resume",
 ];
 
@@ -166,15 +171,17 @@ static REVIEW_RAN: LazyLock<Regex> = LazyLock::new(|| {
     );
     js_regex(&source, "g")
 });
-static REPL_EVENT: LazyLock<Regex> =
+pub(super) static REPL_EVENT: LazyLock<Regex> =
     LazyLock::new(|| js_regex(r"<event\b([^>]*)>([\s\S]*?)<\/event>", "g"));
-static REPL_EVAL: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"kind="repl-eval""#, ""));
-static EVAL_ID: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"eval="(\d+)""#, ""));
+pub(super) static REPL_EVAL: LazyLock<Regex> =
+    LazyLock::new(|| js_regex(r#"kind="repl-eval""#, ""));
+pub(super) static EVAL_ID: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"eval="(\d+)""#, ""));
 static ERROR: LazyLock<Regex> = LazyLock::new(|| js_regex(r"<error>([\s\S]*?)(<\/error>|$)", ""));
 static AT: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"\bat="([^"]*)""#, ""));
-static COMMAND_NAME: LazyLock<Regex> =
+pub(super) static COMMAND_NAME: LazyLock<Regex> =
     LazyLock::new(|| js_regex(r"<command-name>\/?([\w:-]+)<\/command-name>", ""));
 static ABORT: LazyLock<Regex> = LazyLock::new(|| js_regex(r"\.abort\(\)", ""));
+static EXIT_1: LazyLock<Regex> = LazyLock::new(|| js_regex(r"exit code 1\b", "i"));
 static WORKTREE: LazyLock<Regex> = LazyLock::new(|| js_regex(r"\/worktrees?\/", ""));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -194,7 +201,7 @@ struct Failed {
     via: Via,
 }
 
-fn content(record: &Value) -> &[Value] {
+pub(super) fn content(record: &Value) -> &[Value] {
     record
         .get("message")
         .and_then(|m| m.get("content"))
@@ -224,7 +231,7 @@ fn starts_with(value: Option<&Value>, prefix: &str) -> bool {
 }
 
 /// `textOf`: a result's text, its blocks' texts joined by newlines.
-fn text_of(content: Option<&Value>) -> String {
+pub(super) fn text_of(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(blocks)) => blocks
@@ -236,10 +243,28 @@ fn text_of(content: Option<&Value>) -> String {
     }
 }
 
-fn add(total: &mut i64, value: Option<&Value>) {
+/// A token count, 0 for none.
+fn tokens(value: Option<&Value>) -> i64 {
     let n = js::count(value);
-    if n.is_finite() {
-        *total += n as i64;
+    if n.is_finite() { n as i64 } else { 0 }
+}
+
+/// One request's tokens as they are priced. A log that doesn't split its cache writes by
+/// lifetime has 5-minute ones.
+fn usage_of(model: Option<&str>, usage: &Value) -> Usage {
+    let cache_write_1h = tokens(
+        usage
+            .get("cache_creation")
+            .and_then(|c| c.get("ephemeral_1h_input_tokens")),
+    );
+    Usage {
+        model: model.unwrap_or_default().to_owned(),
+        long: false,
+        input: tokens(usage.get("input_tokens")),
+        cache_read: tokens(usage.get("cache_read_input_tokens")),
+        cache_write_5m: (tokens(usage.get("cache_creation_input_tokens")) - cache_write_1h).max(0),
+        cache_write_1h,
+        output: tokens(usage.get("output_tokens")),
     }
 }
 
@@ -251,6 +276,16 @@ fn first_string(slot: &mut Option<String>, value: Option<&Value>) {
 
 fn near(a: Option<i64>, b: Option<i64>) -> bool {
     matches!((a, b), (Some(a), Some(b)) if (a - b).abs() <= STOP_WINDOW_MS)
+}
+
+/// Whether a failure is the read that a REPL script's own `file(…).exists()` makes: one line from
+/// line 0, where a read of the file's text gives no lines or counts them from 1.
+fn is_exists_probe(f: &Failed) -> bool {
+    let number = |key| f.input.as_ref()?.get(key)?.as_i64();
+    f.via == Via::Nested
+        && f.name == "Read"
+        && number("offset") == Some(0)
+        && number("limit") == Some(1)
 }
 
 /// Digests one session log.
@@ -272,6 +307,7 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
     let mut evals: HashSet<String> = HashSet::new();
     let mut skills: BTreeSet<String> = BTreeSet::new();
     let mut reviews: Vec<String> = Vec::new();
+    let mut usage: Vec<Usage> = Vec::new();
     let mut entrypoint: Option<String> = None;
     // Failures are classed after the whole log is read: the signal that the session stopped a
     // call itself can come just before or just after it.
@@ -344,15 +380,13 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
                     && js::truthy(rid)
                     && requests.insert(key(rid))
                 {
-                    let usage = &m["usage"];
+                    let request = usage_of(js::text(m, "model"), &m["usage"]);
                     row.requests += 1;
-                    add(&mut row.input, usage.get("input_tokens"));
-                    add(&mut row.cache_read, usage.get("cache_read_input_tokens"));
-                    add(
-                        &mut row.cache_write,
-                        usage.get("cache_creation_input_tokens"),
-                    );
-                    add(&mut row.output, usage.get("output_tokens"));
+                    row.input += request.input;
+                    row.cache_read += request.cache_read;
+                    row.cache_write += request.cache_write_5m + request.cache_write_1h;
+                    row.output += request.output;
+                    request.add_to(&mut usage);
                 }
                 for c in m
                     .get("content")
@@ -528,8 +562,24 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
             dupes[c] = true;
         }
     }
+    let verdicts: Vec<Verdict> = failed
+        .iter()
+        .map(|f| {
+            let ctx = Context {
+                stopped: f.ms.is_some() && stops.iter().any(|&s| near(Some(s), f.ms)),
+                exists_probe: is_exists_probe(f),
+            };
+            classify(&f.msg, f.input.as_ref(), ctx)
+        })
+        .collect();
     // A script that threw because a call it made failed is told by that call's own failure
-    // too; the call's is the one kept. Each nested failure answers for one script failure.
+    // too; the call's is the one kept. Each nested failure answers for one script failure. An
+    // `exists()` that found no file threw nothing, and a command's "no" only its exit code.
+    let explains = |cause: usize, script: usize| match verdicts[cause].cls {
+        "exists-probe" => false,
+        "answered-no" => EXIT_1.is_match(&failed[script].msg),
+        _ => true,
+    };
     let mut causes: Vec<usize> = (0..failed.len())
         .filter(|&i| failed[i].via == Via::Nested)
         .collect();
@@ -539,7 +589,7 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
     for s in scripts {
         if let Some(at) = causes
             .iter()
-            .position(|&c| near(failed[c].ms, failed[s].ms))
+            .position(|&c| near(failed[c].ms, failed[s].ms) && explains(c, s))
         {
             causes.remove(at);
             dupes[s] = true;
@@ -548,9 +598,12 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
     for (f, _) in failed.iter().zip(&dupes).filter(|(_, d)| **d) {
         parsed.tool(&f.name).errors -= 1;
     }
-    for (f, _) in failed.iter().zip(&dupes).filter(|(_, d)| !**d) {
-        let stopped = f.ms.is_some() && stops.iter().any(|&s| near(Some(s), f.ms));
-        let v = classify(&f.msg, f.input.as_ref(), Context { stopped });
+    for ((f, v), _) in failed
+        .iter()
+        .zip(&verdicts)
+        .zip(&dupes)
+        .filter(|(_, d)| !**d)
+    {
         if v.cls == "user-rejected" {
             parsed.row.rejections += 1;
         }
@@ -572,6 +625,7 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
     }
     row.skills = serde_json::to_string(&skills).unwrap_or_else(|_| "[]".to_owned());
     row.reviews = serde_json::to_string(&reviews).unwrap_or_else(|_| "[]".to_owned());
+    row.usage = serde_json::to_string(&usage).ok();
     parsed
 }
 
@@ -584,26 +638,47 @@ fn prompt(
     stops: &mut Vec<i64>,
     skills: &mut BTreeSet<String>,
 ) {
-    let s1 = js::trim(s);
-    let interrupt = s1.starts_with("[Request interrupted by user");
-    if interrupt {
+    let prompt = prompt_of(js::trim(s));
+    if prompt == Prompt::Interrupt {
         stops.extend(ms);
     }
     if quiet {
         return;
     }
-    if interrupt {
-        row.interrupts += 1;
-    } else if let Some(name) = COMMAND_NAME.captures(s1).and_then(|m| m.get(1)) {
-        if !NOT_SKILLS.contains(&name.as_str()) {
-            skills.insert(name.as_str().to_owned());
+    match prompt {
+        Prompt::Interrupt => row.interrupts += 1,
+        Prompt::Command(name) => {
+            if !NOT_SKILLS.contains(&name) {
+                skills.insert(name.to_owned());
+            }
+            row.prompts += 1;
         }
-        row.prompts += 1;
-    } else if !s1.is_empty()
-        && !s1.starts_with('<')
-        && !s1.starts_with("Base directory for this skill")
-    {
-        row.prompts += 1;
+        Prompt::Typed => row.prompts += 1,
+        Prompt::Harness => {}
+    }
+}
+
+/// What a user's text is, by its start.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Prompt<'a> {
+    Interrupt,
+    /// A slash command, by its name.
+    Command(&'a str),
+    Typed,
+    /// Empty, or text the harness wrote.
+    Harness,
+}
+
+/// Reads a user's trimmed text.
+pub(super) fn prompt_of(s: &str) -> Prompt<'_> {
+    if s.starts_with("[Request interrupted by user") {
+        Prompt::Interrupt
+    } else if let Some(name) = COMMAND_NAME.captures(s).and_then(|m| m.get(1)) {
+        Prompt::Command(name.as_str())
+    } else if s.is_empty() || s.starts_with('<') || s.starts_with("Base directory for this skill") {
+        Prompt::Harness
+    } else {
+        Prompt::Typed
     }
 }
 

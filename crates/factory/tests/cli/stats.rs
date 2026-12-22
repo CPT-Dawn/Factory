@@ -197,8 +197,8 @@ fn dump(sandbox: &Sandbox) -> Value {
         "commits": query("SELECT * FROM commits ORDER BY repo, sha"),
         "ci_runs": query("SELECT * FROM ci_runs ORDER BY repo, id"),
         "prs": query("SELECT * FROM prs ORDER BY repo, number"),
-        // The pass's own bookkeeping: the end of the last pass and the ETags of GitHub's pages.
-        "meta": query("SELECT * FROM meta WHERE key != 'last_collect' AND key NOT LIKE 'etag:%' ORDER BY key"),
+        // The pass's own bookkeeping: its end, when each repo's CI was read, and GitHub's ETags.
+        "meta": query("SELECT * FROM meta WHERE key != 'last_collect' AND key NOT LIKE 'etag:%' AND key NOT LIKE 'ci_read:%' ORDER BY key"),
     });
     let mut tables: Value =
         serde_json::from_str(&tables.to_string().replace(&root(sandbox), "@ROOT@")).unwrap();
@@ -546,7 +546,7 @@ fn sizes(db: &Connection) -> Vec<(String, i64)> {
 
 // The bun tool's store.test.ts, at the binary's seam.
 #[test]
-fn a_store_from_before_agent_and_reviews_gains_them_and_its_claude_sessions_are_read_again() {
+fn a_store_from_before_agent_reviews_and_usage_gains_them_and_its_claude_sessions_are_read_again() {
     let sandbox = Sandbox::new();
     let db = old_store(
         &sandbox,
@@ -566,14 +566,14 @@ fn a_store_from_before_agent_and_reviews_gains_them_and_its_claude_sessions_are_
         sizes(&db),
         [("a".to_owned(), -1), ("codex/x".to_owned(), 10)]
     );
-    let added: (Option<String>, Option<String>) = db
+    let added: (Option<String>, Option<String>, Option<String>) = db
         .query_row(
-            "SELECT agent, reviews FROM sessions WHERE id = 'a'",
+            "SELECT agent, reviews, usage FROM sessions WHERE id = 'a'",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .unwrap();
-    assert_eq!(added, (None, None));
+    assert_eq!(added, (None, None, None));
 }
 
 #[test]
@@ -608,7 +608,7 @@ fn a_store_an_older_parser_wrote_has_its_claude_sessions_read_again_once() {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(parser, "6");
+    assert_eq!(parser, "7");
 }
 
 #[test]

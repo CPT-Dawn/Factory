@@ -2,6 +2,19 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-22: lab::sigterm_while_the_command_runs_reaches_the_command_and_the_ledger
+
+- **Symptom**: the push run of #341 (539639f, run 50943739408) failed at `support/mod.rs:434`: `process 170024 outlived 30s`. The pull_request run of the same commit passed.
+- **Cause**: the test's script. It ran `sleep 30 &` and its trap did `kill $!`. In dash, the `sh` of GitHub's runners, a TERM that reaches a child before the child has reset its signal handlers is lost: 85% of 12,000 such kills sent right after the fork, in a container on one CPU, and none of 13,500 in bash, the `sh` of the PC. The sleep then holds the run's output open for its 30 seconds, the test's deadline. The signal itself had reached the command.
+- **Fix**: this script and the one of `a_stopped_run_keeps_its_lease_until_its_command_is_gone_then_gives_it_back` start no background child. They loop over `sleep 0.05`, so their trap runs within 50 ms in any shell.
+- **Left**: the golden transcripts `slots-run-stopped-running` and `slots-exec-stopped` hold the same kind of script. They have not failed, and they stay as the TypeScript devlab recorded them (AGENTS.md, Parity) until one does.
+
+## 2026-12-22: claude::a_version_5_store_migrates_in_place_keeping_its_reading
+
+- **Symptom**: the pull_request run of #338 (b34d0e2, run 50937717278) failed at `claude.rs:535`: after `kill_daemon`, `factory quota claude` exited 3 with `lost the daemon … Broken pipe`, not 75. The push run of the same commit passed.
+- **Cause**: the test's stop helpers. They waited for the daemon's process to be gone, but in 14 of 1,600 runs at 16 copies in a 200% CPU scope its listening socket was still in `/proc/net/unix` 2 to 100 ms later, with no process found holding it. A client that connected in that time reached the dead daemon's queue and had its connection reset. In real use systemd holds the socket, so no client meets this.
+- **Fix**: `support::end_daemon`, which both helpers now call, also waits until the sockets that listened before the signal are gone. The old helper failed 1 of 240 runs under that load, the new one 0 of 1,120.
+
 ## 2026-12-14: ci_fleet::an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes
 
 - **Symptom**: the push run of #318 (e251dd3, run 49349432439, attempt 1) failed at `ci_fleet.rs:253`: after `wait ci 12`, the reads did not end with main's two reads (`branches/main`, then `runs?head_sha=<main head>`). The wait's `runs?head_sha=c0ffee…` read came last. The pull_request run of the same commit passed, and #318 touched none of the CI watcher.

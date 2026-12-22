@@ -33,12 +33,18 @@ mod codex;
 mod commit_msg;
 mod devlab_golden;
 mod docket;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod doctor;
 mod durations;
 mod harness;
 mod help;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod history;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod hook_texts;
 mod init;
 mod install;
 // cfg(test) for the same reason as support: its helpers unwrap.
@@ -79,9 +85,18 @@ mod log;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod prune;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod recall;
 mod reserve;
 mod router;
 mod wait_review;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod standards;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
+mod standin;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
 mod stats;
@@ -102,6 +117,8 @@ mod worktree;
 mod hook;
 #[cfg(test)]
 mod review;
+#[cfg(test)]
+mod review_eval;
 #[cfg(test)]
 mod support;
 mod tiers;

@@ -13,6 +13,7 @@ mod codex;
 mod config;
 mod daemon;
 mod docket;
+mod doctor;
 mod fleet;
 mod history;
 mod hook;
@@ -28,6 +29,7 @@ mod pollers;
 mod protocol;
 mod prune;
 mod quotas;
+mod recall;
 mod review;
 mod reviews;
 mod router;
@@ -94,6 +96,8 @@ fn run(command: Command, json: bool) -> ExitCode {
         }
         Command::Log { kind, pairs } => log::run(&kind, &pairs),
         Command::Status => status::run(),
+        Command::Doctor => doctor::run(),
+        Command::Prune { dry_run } => prune::command(dry_run),
         Command::Quota {
             command: QuotaCommand::Claude,
         } => claude::quota(),
@@ -107,6 +111,19 @@ fn run(command: Command, json: bool) -> ExitCode {
             command: QuotaCommand::Agy,
         } => agy::quota(json),
         Command::Cockpit => return cockpit::run(json),
+        Command::Recall {
+            pattern,
+            session,
+            limit,
+            around,
+            owner,
+        } => recall::run(&recall::Args {
+            pattern,
+            session,
+            limit,
+            around,
+            owner,
+        }),
         Command::Stats {
             command: StatsCommand::Collect { no_gh },
         } => stats::run(!no_gh),
@@ -191,6 +208,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             skill,
             escalation,
             standalone,
+            eval,
             follow_up,
         } => review::run(&review::Args {
             base,
@@ -202,6 +220,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             skill,
             escalation,
             standalone,
+            eval,
             follow_up,
         })
         // review.sh's failures said so, and factory-stats' classifier still matches the text.

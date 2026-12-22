@@ -2040,7 +2040,7 @@ fn sigterm_while_the_command_runs_reaches_the_command_and_the_ledger() {
     let wt = world.worktree("demo-running");
     let got = wt.join("got");
     let script =
-        r#"trap 'kill $!; echo TERM > got; exit 0' TERM; sleep 30 & echo $$ > child.pid; wait"#;
+        "trap 'echo TERM > got; exit 0' TERM; echo $$ > child.pid; while :; do sleep 0.05; done";
     let child = spawn_run(&sandbox, &wt, script);
     assert!(
         poll_until(|| wt.join("child.pid").exists()),
@@ -2069,7 +2069,7 @@ fn sigterm_while_the_command_runs_reaches_the_command_and_the_ledger() {
 fn a_stopped_run_keeps_its_lease_until_its_command_is_gone_then_gives_it_back() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-stopping");
-    let script = r#"trap 'kill $!; touch got; while [ ! -e go ]; do sleep 0.05; done; exit 0' TERM; sleep 30 & touch started; wait"#;
+    let script = "trap 'touch got; while [ ! -e go ]; do sleep 0.05; done; exit 0' TERM; touch started; while :; do sleep 0.05; done";
     let child = spawn_run(&sandbox, &wt, script);
     assert!(
         poll_until(|| wt.join("started").exists()),

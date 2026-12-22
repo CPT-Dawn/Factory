@@ -28,7 +28,9 @@ does the polling, pacing and bookkeeping, so no agent burns tokens watching a sp
 - **Gets a second opinion from another vendor.** `factory review` sends the diff to Gemini (agy), then Codex, then Claude, whichever has quota left first, and holds the round cap so a review can't loop forever.
 - **Paces the work to the plans.** The quota keeper tracks each harness's 5-hour and weekly windows and holds new work before the plan runs dry. A surprise 429 once stopped six subagents mid-ticket, and [there's a write-up](docs/claude-quota.md).
 - **Lends out the lab.** `factory lab` (also `devlab`) leases phones, emulators and local Supabase stacks to one holder at a time. A new stack or emulator gets in only while there's memory to spare, measured against what similar work actually used.
-- **Guards the PC from its own agents.** `factory hook` answers Claude Code's hooks in about 2 ms. Among other things, it refuses `npm`, `killall`, a CPU burner with no quota on it, a commit that adds a private address, and an agent in a herdr worktree editing the harness it runs on.
+- **Guards the PC from its own agents.** `factory hook` answers Claude Code's hooks in about 2 ms. Among other things, it refuses `npm`, `killall`, a CPU burner with no quota on it, a commit that adds a private address, and an agent in a herdr worktree editing the harness it runs on. It also answers the approval dialogs that would stall a session nobody is watching.
+- **Checks itself every morning.** `factory doctor` goes over 14 parts of the setup, from the hooks and models to disk space and red main branches, and names the fix for each thing it finds. You hear about it only when something new broke.
+- **Remembers what a summary forgot.** When Claude Code compacts a long session, `factory hook after-compact` puts your own messages back word for word, and `factory recall` lets the agent search the session's whole log for the rest.
 - **Feeds the desk display.** The daemon publishes one feed to the [CockPit](https://github.com/CPT-Dawn/CockPit) on the tablet next to the monitor. It holds only counts of quotas, work in flight, red CI and the Docket.
 
 ## How it works
@@ -57,12 +59,13 @@ Every command keeps the same output contract, because its main readers are agent
 | Code | Meaning | | Code | Meaning |
 | ---: | --- | --- | ---: | --- |
 | `0` | ok | | `75` | busy or out of quota |
-| `2` | usage | | `76` | device lost |
-| `3` | precondition, config or daemon unreachable | | `77` | emulator |
-| `4` | no lease | | `78` | stack |
-| `10` | needs attention | | `124` | timeout, so wait again |
+| `1` | no match | | `76` | device lost |
+| `2` | usage | | `77` | emulator |
+| `3` | precondition, config or daemon unreachable | | `78` | stack |
+| `4` | no lease | | `124` | timeout, so wait again |
+| `10` | needs attention | | | |
 
-The hooks are the one exception. They speak Claude Code's hook protocol, not the one-line rule.
+Two kinds of command are exceptions. The hooks speak Claude Code's hook protocol, and `factory recall` prints one line per match, as grep does.
 
 ## Under the hood
 

@@ -1,7 +1,6 @@
-//! The pre-tool guards that keep the shared host whole: CPU burners, commands that stop on an
-//! approval dialog nobody answers, REPL wait loops, and JS objects run as commands. Each row is a
-//! tool call; every deny has near-misses beside it that must pass, since a false positive stops
-//! every agent on the machine.
+//! The pre-tool guards that keep the shared host whole: CPU burners, REPL wait loops, and JS
+//! objects run as commands. Each row is a tool call; every deny has near-misses beside it that
+//! must pass, since a false positive stops every agent on the machine.
 
 use factory_core::hook::{DEFAULT_PUSH_TIMEOUT_MS, PreTool, pre_tool};
 
@@ -52,159 +51,161 @@ fn assert_passes(calls: &[Value]) {
     }
 }
 
-const RM_FIX: &str = "rm on a literal absolute path, as a command of its own";
-
+/// Claude Code runs these without a prompt (tested on 2.1.354); the few it does ask about are the
+/// permission-request hook's to answer.
 #[test]
-fn an_rm_that_stops_on_an_approval_dialog_is_denied() {
+fn an_rm_on_what_the_shell_expands_and_a_quoted_dollar_in_a_grep_pattern_pass() {
     let commands = [
         "rm $FILE",
-        "rm -rf \"$DIR\"",
-        "rm \"/tmp/$name\"",
-        "rm /tmp/\"a\"*",
-        "rm \"$(ls /tmp/x)\"",
-        "rm \"`ls`\"",
-        "rm -f \"${TMP}/x\"",
-        "rm -rf /tmp/build/*",
-        "rm *.log",
-        "rm file?.txt",
-        "rm -f out[12].txt",
+        "rm -rf \"$D\"",
+        "rm -rf /tmp/x/*",
+        "rm -f *.log",
         "rm $(cat list.txt)",
         "rm `ls *.tmp`",
-        "cd /tmp && rm -rf $X",
-        "rm -- $F",
         "sudo rm -rf $D",
         "bash -c 'rm /tmp/x'",
-        "sh -c \"rm -f /tmp/a.txt\"",
-        "bash -lc 'cd /tmp && rm -rf y'",
-    ];
-    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
-    assert_denied_with(&calls, RM_FIX);
-}
-
-#[test]
-fn an_rm_on_literal_paths_passes() {
-    let commands = [
-        "rm /abs/literal",
-        "rm -f ./a.txt",
-        "rm -rf /tmp/x/y",
-        "rm -f /tmp/a.txt /tmp/b.txt",
-        "rm -rf ~/scratch/t12",
-        "rm 'my file.txt'",
-        "rm -- '/tmp/report[1].txt'",
-        "rm '/tmp/a*b'",
-        "rm \"/tmp/what?.txt\"",
-        "rm '/tmp/$HOME'",
-        "rm /tmp/x\\*",
-        "rm -- -weird-name",
-        "git rm -r --cached $DIR",
-        "rmdir /tmp/x",
-        "echo rm $X",
-        "bash -c 'ls $HOME'",
-        "git commit -m 'stop rm $X'",
-        "find /tmp/x -name '*.o' -delete",
-    ];
-    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
-    assert_passes(&calls);
-}
-
-const ANCHOR_FIX: &str = "rg -F";
-
-#[test]
-fn a_dollar_inside_a_quoted_grep_pattern_is_denied() {
-    let commands = [
-        "rg 'foo$'",
+        "D=/tmp/x; rm -rf \"$D\"/*",
+        "rg 'foo$' f",
         "rg \"foo$\" src",
-        "rg -n '^fn main$' crates",
-        "rg -i \"^bar$ baz\"",
         "grep -E 'end$' notes.txt",
-        "grep -rn \"x$\" src",
-        "egrep 'a$|b' f",
-        "git grep 'x$'",
-        "git -C /tmp/repo grep -n 'y$'",
-        "rg -e 'foo$'",
-        "rg --regexp='foo$'",
-        "grep 'a$' \"$LOG\"",
-        "cd src && rg 'a$'",
-        "rg -A 3 'end$' src",
-        "bash -c \"rg 'x$' src\"",
-        "rg -e '-F$'",
-        "grep -e '-F$' f",
-        "grep -m1 'x$' f",
-        "grep -rne 'x$' .",
-        "rg -t rust 'fn$'",
         "git grep -n -e 'x$'",
-        "rg --max-count 2 'x$' src",
-        "grep --color 'end$' notes.txt",
-        "grep -n --colour 'end$' notes.txt",
-        "git grep --color 'x$'",
-        "git grep --open-files-in-pager 'x$'",
-        "git grep -Oless 'x$'",
-        "rg --color never 'x$' src",
-        "grep -n -B12 -A6 \"boarding-tick-${AARAV\\|boarding-retract\" file.yaml | head -70",
-        "cd /tmp/x && grep -n -B12 -A6 \"boarding-tick-${AARAV\\|boarding-retract\" file.yaml | head -70",
-        "rg \"${X\" src",
-        "grep \"a${|b}\" f",
-        "rg \"${X.y}\" src",
-        "grep \"a$ b\" f",
-        "egrep \"x$|y\" f",
-        "git grep -n \"x$\"",
-        "rg -e \"${}\" src",
-        "grep \"x\"'y$' f",
-    ];
-    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
-    assert_denied_with(&calls, ANCHOR_FIX);
-    let reason = denied(&bash("rg 'foo$'")).unwrap();
-    assert!(reason.contains("rg -e"), "{reason}");
-    assert!(reason.contains("grep -vxF ${path}"), "{reason}");
-}
-
-#[test]
-fn an_unquoted_or_fixed_string_dollar_passes() {
-    let commands = [
-        "rg foo$",
-        "rg -e foo$ src",
-        "rg -F 'a$b'",
-        "rg --fixed-strings 'a$'",
-        "grep -F 'x$' f",
-        "grep -rnF 'x$' .",
-        "fgrep 'a$' f",
-        "git grep -F 'x$'",
-        "rg 'foo'",
-        "grep x \"$1\"",
-        "rg -F \"${X}\" src",
-        "rg \"$PATTERN\" src",
-        "grep -n \"^${NAME}=\" f",
-        "egrep \"a${B}|c\" f",
-        "rg -e \"${X}\" src",
-        "grep \"$1\" f",
-        "rg \"$@\" src",
-        "rg \"${X:-a}\" src",
-        "rg \"${#X}\" src",
-        "rg \"${10}\" src",
-        "git grep -n \"x$(date)\"",
-        "grep -F \"a$\" f",
-        "rg --fixed-strings \"$PATTERN\" src",
-        "rg foo \"$DIR/a$\"",
-        "rg 'a' \"$DIR\"",
-        "rg '\\$HOME' src",
-        "rg \"\\$HOME\" src",
-        "echo 'foo$'",
-        "git log --grep='x$'",
-        "sed 's/a$/b/' f",
-        "awk '{print $1}' f",
-        "rg foo -g '!*.lock'",
-        "rg foo 'report$.txt'",
-        "grep -A 3 x 'a$b.txt'",
-        "rg -g '*.rs$' foo",
-        "grep -e foo 'dir$'",
-        "rg -f pats.txt 'dir$'",
-        "rg -iF 'a$' src",
-        "grep --color=auto x 'a$.txt'",
-        "rg --color always x 'a$.txt'",
-        "git grep -Oless x 'a$.txt'",
+        "bash -c \"rg 'x$' src\"",
+        "grep -n \"tick-${X\\|retract\" file.yaml | head -70",
     ];
     let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
     assert_passes(&calls);
+    assert_passes(&[
+        repl("await $`rm -rf $HOME/x/*`;"),
+        repl("await $`rg 'foo$' src`.text();"),
+        repl("await $(\"bash -c 'rm /tmp/a'\");"),
+    ]);
+}
+
+#[test]
+fn a_recursive_rm_under_a_variable_that_may_be_empty_is_denied() {
+    let commands = [
+        "rm -rf \"$D\"/*",
+        "rm -r ${D}/x",
+        "rm -rf $D/",
+        "rm -fR \"$D/x\"",
+        "rm --recursive -f \"${D}/x\"",
+        "rm --rec $D/x",
+        "rm $D/x -rf",
+        "rm -rf /tmp/a \"$D\"/b",
+        "rm -rf -- \"$D\"/x",
+        "cd /tmp && sudo rm -rf $D/x",
+        "rm -rf ${D%/}/x",
+        "rm -rf ${D:-}/x",
+        "bash -c 'rm -rf \"$D\"/x'",
+        // An empty value, one set for another shell, too late, or for rm alone, is none.
+        "D=; rm -rf $D/x",
+        "D=\"\"; rm -rf $D/x",
+        "(D=/tmp/x); rm -rf $D/x",
+        "rm -rf $D/x; D=/tmp/x",
+        "D=/tmp/x rm -rf \"$D\"/x",
+        "D=/tmp/x true; rm -rf $D/x",
+        "E=/tmp/x; rm -rf $D/x",
+        // Each side of a pipe and a list in the background run in a child.
+        "echo /tmp/x | read -r D; rm -rf \"$D\"/*",
+        "echo /tmp/x | read -r D && rm -rf \"$D\"/*",
+        "echo /tmp/x | { read -r D; }; rm -rf $D/x",
+        "ls | while read -r D; do :; done; rm -rf $D/x",
+        "ls | while read -r D; do :; done && rm -rf $D/x",
+        "D=/tmp/x | cat; rm -rf $D/x",
+        "D=/tmp/x & rm -rf $D/x",
+        "X=\"$(D=/tmp/x)\"; rm -rf $D/x",
+        // A bash -c sees what was exported to it, unless its script was expanded before.
+        "D=/tmp/x; bash -c 'rm -rf \"$D\"/*'",
+        "D=/tmp/x; bash -c \"rm -rf \\$D/x\"",
+        "D=/tmp/x bash -c \"rm -rf $D/x\"",
+        "export D=/tmp/x; sudo bash -c 'rm -rf $D/x'",
+        "export D=/tmp/x; env -i bash -c 'rm -rf $D/x'",
+        // A command substitution runs wherever the shell expands it.
+        "OUT=$(rm -rf $D/x)",
+        "OUT=\"$(rm -rf $D/x 2>&1)\"",
+        "echo \"a $(echo \"b $(rm -rf $D/x)\")\"",
+        "echo \"`rm -rf $D/x`\"",
+        "cat <<EOF\nit's $(rm -rf $D/x)\nEOF",
+    ];
+    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
+    assert_denied_with(&calls, "write ${D:?}/");
+    assert_denied_with(
+        &[
+            repl("await $`rm -rf \"$D\"/*`"),
+            repl("await $('rm -r $D/x')"),
+        ],
+        "write ${D:?}/",
+    );
+}
+
+#[test]
+fn a_recursive_rm_under_a_variable_with_a_value_and_its_lookalikes_pass() {
+    let commands = [
+        "rm -rf \"$HOME\"/scratch/x",
+        "rm -rf ${HOME}/scratch/x",
+        "rm -rf \"${D:?}\"/*",
+        "rm -rf ${D:?no folder}/x",
+        "rm -rf ${D:-/tmp/x}/y",
+        "D=/tmp/x; rm -rf \"$D\"/*",
+        "D=$(mktemp -d) && rm -rf \"$D\"/*",
+        "D=/tmp/x\nrm -rf $D/y",
+        "if true; then D=/tmp/x; fi; rm -rf $D/y",
+        "D=/tmp/x; (cd /tmp && rm -rf $D/y)",
+        "export D=/tmp/x; rm -rf $D/y",
+        "local D=/tmp/x; rm -rf $D/y",
+        "for D in a b; do rm -rf $D/y; done",
+        "ls | while read -r D; do rm -rf \"$D\"/y; done",
+        ": \"${D:=/tmp/x}\"; rm -rf $D/y",
+        "ls | { read -r D; rm -rf $D/y; }",
+        "ls | (read -r D; rm -rf $D/y)",
+        "D=/tmp/x; ls | sort; rm -rf $D/y",
+        "D=/tmp/x; ls | xargs rm -rf $D/y",
+        "D=/tmp/x && true & wait; D=/tmp/x; rm -rf $D/y",
+        "D=/tmp/x; case $1 in a) rm -rf $D/y;; esac; rm -rf $D/z",
+        "D=/tmp/x; OUT=\"$(rm -rf $D/y 2>&1)\"",
+        "D=/tmp/x bash -c 'rm -rf \"$D\"/y'",
+        "export D=/tmp/x; bash -c 'rm -rf $D/y'",
+        "D=/tmp/x; export D; bash -c 'rm -rf $D/y'",
+        "declare -x D=/tmp/x; bash -c 'rm -rf $D/y'",
+        "export D=/tmp/x; sudo -E bash -c 'rm -rf $D/y'",
+        "D=/tmp/x; bash -c \"rm -rf ${D%/}/y ${E:-$D}/z\"",
+        "cat <<'EOF'\n$(rm -rf $D/x)\nEOF",
+        "cat <<EOF\nrm -rf $D/x\n\\$(rm -rf $D/x)\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nfix: it's `rm -rf $D/x`\n\nSaid \"no\" to\nrm -rf $D/x\nEOF\n)\"",
+        "D=/tmp/x; bash -c \"rm -rf $D/y\"",
+        "rm -rf \"$D\"",
+        "rm -rf /tmp/$D/x",
+        "rm -rf \"$D\"old/x",
+        "rm -f \"$D\"/x",
+        "rm -rf '$D/x'",
+        "rm -rf \\$D/x",
+        "rm -rf /tmp/x > $D/log",
+        "git rm -r --cached $D/x",
+        "ls -r $D/x",
+        "echo 'rm -rf $D/x'",
+    ];
+    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
+    assert_passes(&calls);
+    assert_passes(&[repl("await $`rm -rf ${dir}/x`")]);
+}
+
+proptest::proptest! {
+    /// Whatever a line is made of, closed or not, the guards answer rather than panic or hang.
+    #[test]
+    fn any_command_line_gets_an_answer(
+        pieces in proptest::collection::vec(
+            proptest::sample::select(vec![
+                "\"", "'", "`", "$(", ")", "(", "${", "}", "$", "D", ":-", "/x", "é", "\\", "\n", " ",
+                ";", "|", "&&", "&", "<<EOF", "<<<", "EOF", "bash -c ", "rm -rf ", "D=", "while ", "done",
+                "case ", "export ", "read ", "sudo ",
+            ]),
+            0..40,
+        )
+    ) {
+        let line = pieces.concat();
+        let _ = denied(&bash(&line));
+        let _ = denied(&bash(&format!("D=/é; bash -c \"{line}\"")));
+    }
 }
 
 #[test]
@@ -237,18 +238,11 @@ fn the_shell_denies_reach_the_text_of_each_repl_template() {
     for (code, fix) in [
         ("await $`yes > /dev/null &`;", CAP),
         ("const r = await $`while :; do :; done`.nothrow();", CAP),
-        ("await $`rm -rf $HOME/x/*`;", RM_FIX),
-        ("await $`bash -c 'rm /tmp/a'`;", RM_FIX),
-        ("await $`rg 'foo$' src`.text();", ANCHOR_FIX),
-        ("await $`rg \"foo$\" src`.text();", ANCHOR_FIX),
-        (
-            "await $`cd /tmp/x && grep -n -B12 -A6 \"boarding-tick-\\${AARAV\\|boarding-retract\" file.yaml | head -70`.text();",
-            ANCHOR_FIX,
-        ),
+        ("await $`bash -c 'yes > /dev/null'`;", CAP),
         ("await $`[object Object] > out`;", "pass a string or array"),
         ("const a = 1;\nawait $`stress -c 4`;", "line 2"),
-        ("await $`echo \\`rm $x\\``;", RM_FIX),
-        ("$`cd ${dir} && rm \\${name}`", RM_FIX),
+        ("await $`echo \\`yes > /dev/null\\``;", CAP),
+        ("$`cd ${dir} && yes > /dev/null`", CAP),
     ] {
         let reason = denied(&repl(code)).unwrap_or_else(|| panic!("{code:?} should be denied"));
         assert!(reason.contains(fix), "{code:?}: {reason}");
@@ -259,24 +253,21 @@ fn the_shell_denies_reach_the_text_of_each_repl_template() {
 #[test]
 fn an_interpolation_is_one_literal_word_and_raw_text_is_unknown() {
     let codes = [
-        "await $`rm ${path}`;",
-        "await $`rm -f ${dir}/a.txt ${other}`;",
-        "await $`rg ${'foo$'} src`;",
-        "await $`rm ${{raw: x}}`;",
-        "await $`rm ${ {raw: '*.log'} }`;",
-        "const cmd = 'rm *.log'; await $(cmd);",
-        "const s = `rm $x`;",
-        "self.log('rm $x, yes > /dev/null');",
-        "// await $`rm $x`\nconst a = 1;",
-        "await $`git rm -r --cached ${dir}`;",
-        "await $`echo \\${HOME}`;",
-        "x.$`rm $y`;",
+        "await $`${'yes > /dev/null'}`;",
+        "await $`echo ${out} ${'; yes > /dev/null'}`;",
+        "await $`${{raw: x}} > /dev/null`;",
+        "await $`${ {raw: 'yes > /dev/null'} }`;",
+        "const cmd = 'yes > /dev/null'; await $(cmd);",
+        "const s = `yes > /dev/null`;",
+        "self.log('stress -c 4, yes > /dev/null');",
+        "// await $`yes > /dev/null`\nconst a = 1;",
+        "x.$`yes > /dev/null`;",
     ];
     let calls: Vec<Value> = codes.iter().map(|c| repl(c)).collect();
     assert_passes(&calls);
 }
 
-const WAIT_FIX: &str = "one wait per REPL call, or factory wait lead --any";
+const WAIT_FIX: &str = "; one wait per REPL call.";
 
 #[test]
 fn a_repl_script_that_waits_more_than_once_is_denied() {
@@ -285,13 +276,13 @@ fn a_repl_script_that_waits_more_than_once_is_denied() {
         "for (const pr of prs) await $`factory wait ci ${pr}`;",
         "for (let i = 0; i < 3; i++)\n  await $`factory wait ci 1`.nothrow();",
         "while (true) {\n  const r = await $`factory wait review t1-r1`.nothrow();\n  if (r.exitCode === 0) break;\n}",
-        "do { await $`factory wait lead x`; } while (more);",
+        "do { await $`factory wait lease 3`; } while (more);",
         "for await (const x of xs) { await $`factory wait ci 1` }",
         "$`bun test`.then(() => $`factory wait ci 3`)",
         "p.catch(async () => { await $`factory wait ci 3` })",
         "p.finally(() => $('factory wait ci 3'))",
         "setInterval(() => $`factory wait ci 3`, 1000)",
-        "setTimeout(async () => { await $('factory wait lead x', 600000) }, 10)",
+        "setTimeout(async () => { await $('factory wait lease 3', 600000) }, 10)",
         "prs.forEach(pr => $`factory wait ci ${pr}`)",
         "await Promise.all(prs.map(pr => $`factory wait ci ${pr}`))",
         "await $`factory wait ci 1`;\nawait $`factory wait ci 2`;",
@@ -333,7 +324,7 @@ fn one_awaited_wait_and_mere_mentions_pass() {
         "while (more()) { await $`echo factory wait ci 1` }",
         "async function f() { await $`factory wait ci 1` }\nawait f();",
         "const out = await $`factory status`.text();\nwhile (x) { y(); }",
-        "xs.map(x => x * 2);\nawait $`factory wait lead --any`;",
+        "xs.map(x => x * 2);\nawait $`factory wait lease 3`;",
         "const t = `for (;;) { factory wait ci 1 }`;",
         "do { x(); } while (more)\nawait $`factory wait ci 1`",
         "for (const f of fs) log(f)\nawait $`factory wait ci 1`",
@@ -431,7 +422,7 @@ fn the_push_timeout_is_only_asked_for_a_push() {
 
 #[test]
 fn a_deny_wins_over_the_push_hint() {
-    let code = "await $`git push && rm -rf $X`.timeout(1000)";
+    let code = "await $`git push && yes > /dev/null`.timeout(1000)";
     assert!(denied(&repl(code)).is_some(), "{code:?}");
 }
 
@@ -534,22 +525,18 @@ fn a_burner_inside_a_cpu_capped_scope_and_finite_lookalikes_pass() {
 #[test]
 fn a_string_call_gets_the_shell_denies_too() {
     let codes = [
-        "await $('rm -rf $X')",
-        "await $(\"rm $FILE\", 1000)",
-        "await $(`rm -rf /tmp/a*`)",
         "await $('yes > /dev/null')",
         "await $('systemd-run --user --scope -p CPUQuota= -- stress -c 1')",
         // A string's text runs in the shell as a template's does.
-        "await $('rm -f *.log');",
-        "await $(\"rg 'foo$' src\", 60000);",
-        "await $(\"bash -c 'rm /tmp/a'\");",
+        "await $(\"while :; do :; done\", 60000);",
+        "await $(\"bash -c 'stress -c 4'\");",
     ];
     for code in codes {
         assert!(denied(&repl(code)).is_some(), "{code:?} should be denied");
     }
     assert_passes(&[
-        repl("await $('rm /tmp/scratch/out.txt')"),
-        repl("await $(`rm ${target}`)"),
+        repl("await $('yes | head -3')"),
+        repl("await $(`yes > ${target}`)"),
         repl("await $(cmd)"),
     ]);
 }

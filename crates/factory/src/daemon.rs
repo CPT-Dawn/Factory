@@ -123,6 +123,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         GhActions::default(),
     ));
     let prune_store = Store::open(&paths.database())?;
+    let doctor_store = Store::open(&paths.database())?;
     let reviews_store = Store::open(&paths.database())?;
     // Opened under the lock: it forgets the waiters a dead daemon left.
     let lab = Lab::open(&paths.lab_db(), Arc::clone(&ledger)).map_err(|e| {
@@ -176,6 +177,9 @@ pub fn run(json: bool) -> Result<(), Failure> {
             tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
         }
         crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
+        if crate::paths::doctor_runs() {
+            crate::doctor::keep(paths.clone(), Arc::clone(&ledger), doctor_store);
+        }
         tokio::spawn(crate::ci_meter::run(
             Arc::clone(&fleet),
             Arc::clone(&ledger),

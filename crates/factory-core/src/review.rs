@@ -114,12 +114,14 @@ pub struct Asked<'a> {
     pub escalation: bool,
     /// A review outside a ticket's rounds (a retro's), whose label names no round.
     pub standalone: bool,
+    /// A review that tries a reviewer out, outside every round and cap.
+    pub eval: bool,
     /// The follow-up issue a new round 1 reviews work for, past another prefix's cap.
     pub follow_up: Option<&'a str>,
 }
 
 /// Holds a label to the round cap: a label names its round (`<prefix>-rN` or
-/// `<prefix>-rN-light`) unless the review is standalone; rounds 1 to `CAP` always, the two
+/// `<prefix>-rN-light`) unless the review is standalone or an eval; rounds 1 to `CAP` always, the two
 /// after only for an escalation, the light review only after round `CAP` or
 /// `ESCALATION_CAP`. A refusal is the one line that says so and what to do instead.
 pub fn admit(label: &str, asked: &Asked<'_>) -> Result<(), String> {
@@ -127,9 +129,14 @@ pub fn admit(label: &str, asked: &Asked<'_>) -> Result<(), String> {
     let escalation = asked.escalation;
     let place = Place::of(label);
     match place {
-        Place::Single if !asked.standalone => {
+        Place::Single if !asked.standalone && !asked.eval => {
             return Err(format!(
                 "{label} names no review round: label a ticket's review <prefix>-rN (<prefix>-rN-light after the last round), or pass --standalone for a review outside a ticket, such as a retro's"
+            ));
+        }
+        Place::Round { .. } | Place::Light { .. } if asked.eval => {
+            return Err(format!(
+                "--eval takes no round: give it a label with no -rN, not {label}"
             ));
         }
         Place::Round { .. } | Place::Light { .. } if asked.standalone => {
@@ -552,6 +559,17 @@ pub enum Doc<'a> {
     TooLong(&'a str),
 }
 
+/// Where the standards a bundle carries stand towards the change under review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The base has them and the change leaves them alone.
+    Base,
+    /// The base has them and the change edits them.
+    Edited,
+    /// The base has none: the change adds them.
+    Proposed,
+}
+
 /// Everything a reviewer reads, gathered before it starts, so it re-runs and re-reads nothing.
 #[derive(Clone, Debug)]
 pub struct Bundle<'a> {
@@ -577,8 +595,9 @@ pub struct Bundle<'a> {
     /// The Markdown files the diff touches: a doc often states the rule its own change must
     /// follow (docs/flakes.md: waits need a deadline).
     pub docs: Vec<Doc<'a>>,
-    /// The repo's standards file, which names what tooling already enforces.
-    pub standards: Option<Part<'a>>,
+    /// The repo's standards file, which names what tooling already enforces: the base's, so a
+    /// change can't edit the rules that judge it.
+    pub standards: Option<(Part<'a>, Standing)>,
     /// The implementer's record of the gates and checks it ran.
     pub evidence: Option<Part<'a>>,
 }
@@ -647,8 +666,18 @@ impl Bundle<'_> {
         }
         out.push_str("\n## Coding standards\n\n");
         match self.standards {
-            Some(standards) => {
-                out.push_str(&format!("From {}:\n\n", standards.name));
+            Some((standards, standing)) => {
+                let name = standards.name;
+                let base = format!("{} ({})", self.base, short(self.base_commit));
+                out.push_str(&match standing {
+                    Standing::Base => format!("From {name} at {base}:\n\n"),
+                    Standing::Edited => format!(
+                        "From {name} at {base}. The change under review edits this file. The base's text below judges the change; the edit is a change to judge, not a rule in force.\n\n"
+                    ),
+                    Standing::Proposed => format!(
+                        "None at {base}. The change under review adds {name}, carried below as proposed: a change to judge, not a rule in force.\n\n"
+                    ),
+                });
                 block(&mut out, standards.text, "");
             }
             None => out.push_str("none documented: the smell baseline only\n"),
@@ -704,14 +733,24 @@ One entry per open finding (an empty list when none is open): severity is blocki
 /// What a fix round's reviewer is told on top of the report contract.
 pub const FIX_ROUND: &str = r#"This is a fix round: the bundle's diff is only the fix, and its "Previous findings" are the open findings of the round before. Put each of them in your findings ledger again, whole and with its "id", and add `"status": "fixed"` or `"status": "still_present"`. Report a new finding (no id, `"status": "new"`) only on a line the fix touched, except a hard Standards violation or a security problem, which you report wherever it is. The factory drops any other new finding."#;
 
-/// What a headless Claude reviewer is told beside its prompt: it stands in for the others,
-/// and its prompt carries the reviewer skill they run.
-pub const STANDIN_REVIEWER: &str = "You are the factory's code reviewer, standing in while the \
-     agy pools and Codex are out of quota. Your prompt carries the review skill and names the \
-     bundle; when it does not carry the skill, read ~/.agents/skills/code-review/SKILL.md first \
-     (a `code-review` skill in your listing is the dispatcher, not the reviewer). Follow the \
-     skill exactly: both axes in this one session, the report format, and the closing FINDINGS \
-     and VERDICT lines. The reviewer rules in ~/.codex/AGENTS.md apply as well.";
+/// What the Claude stand-in is told to be, before the reviewer rules.
+const STANDIN_REVIEWER: &str = "You are the reviewer for the review bundle your prompt names. \
+     Follow the review skill in your prompt: cover both of its axes in this one session, write the \
+     report in its format, and end with its FINDINGS and VERDICT lines. Your final message is the \
+     whole report. You read and report, and you change nothing: you edit no file, make no commit \
+     and post no comment.";
+
+/// The Claude stand-in's whole system prompt: what it is, and the reviewer `rules` that Codex
+/// and agy read from their own steering, when there are any.
+pub fn standin_prompt(rules: Option<&str>) -> String {
+    match rules {
+        Some(rules) => format!(
+            "{STANDIN_REVIEWER} The reviewer rules below apply beside the skill.\n\n{}\n",
+            rules.trim()
+        ),
+        None => STANDIN_REVIEWER.to_owned(),
+    }
+}
 
 /// The reviewer skill as a prompt carries it: its text without the front matter.
 pub fn skill_body(skill: &str) -> &str {
@@ -808,6 +847,20 @@ pub fn tokens(cli: &str, record: &str) -> Option<u64> {
         }
         _ => None,
     }
+}
+
+/// The model that answered a Claude run, by the `modelUsage` of its result: the one that wrote
+/// the most, since Claude Code also asks a small model for side work. None when the result names
+/// none.
+pub fn answered_by(result: &str) -> Option<String> {
+    let result: Value = serde_json::from_str(result).ok()?;
+    let (key, usage) = result
+        .get("modelUsage")?
+        .as_object()?
+        .iter()
+        .max_by_key(|(_, usage)| usage["outputTokens"].as_u64())?;
+    // The key can be an alias or carry a context size; the canonical name is the model's own.
+    Some(usage["canonicalModel"].as_str().unwrap_or(key).to_owned())
 }
 
 /// How much a finding holds a review back: only blocking findings do.
@@ -1174,6 +1227,10 @@ pub struct Record<'a> {
     /// When the daemon noted the run's start: a wait on the label tells this run's event from
     /// an overlapping run's by it.
     pub began: Option<Timestamp>,
+    /// The review tries a reviewer out, logged as `eval=true`, which factory-stats leaves out.
+    pub eval: bool,
+    /// The run failed because the model refused the review, logged as `outcome=refused`.
+    pub refused: bool,
     /// What the report says, or why the run failed.
     pub result: Result<&'a Reading, &'a str>,
 }
@@ -1184,6 +1241,7 @@ impl Record<'_> {
     pub fn pairs(&self) -> Vec<String> {
         let (outcome, verdict, reason) = match self.result {
             Ok(reading) => ("ok", reading.verdict.to_string(), ""),
+            Err(reason) if self.refused => ("refused", String::new(), reason),
             Err(reason) => ("error", String::new(), reason),
         };
         let mut pairs = vec![
@@ -1221,6 +1279,7 @@ impl Record<'_> {
             format!("skipped={}", self.skipped),
             format!("failed={}", self.failed),
             format!("same_vendor={}", if self.same_vendor { "true" } else { "" }),
+            format!("eval={}", if self.eval { "true" } else { "" }),
             format!("model={}", self.model.unwrap_or_default()),
             format!("effort={}", self.effort.unwrap_or_default()),
             format!("report={}", self.report),
@@ -2163,6 +2222,8 @@ diff --git a/README.md b/README.md
             build: "ed05528-dirty",
             follow_up: "",
             began: Some(Timestamp::from_unix_millis(1_000)),
+            eval: false,
+            refused: false,
             result,
         }
     }

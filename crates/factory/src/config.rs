@@ -74,6 +74,7 @@
 //!
 //! [review]
 //! skill = "~/.agents/skills/code-review/SKILL.md"  # the reviewer skill every prompt carries
+//! steering = "~/.codex/AGENTS.md"  # the reviewer rules the Claude stand-in's prompt carries
 //! step_over = "3m"         # how long a review queues on a full agy pool set to "queue" before
 //!                          # a later pool of its chain with room takes it (default 3m)
 //!
@@ -138,6 +139,14 @@
 //! ```toml
 //! [prune]
 //! keep_days = 30   # days nothing in a folder may change before it goes; default and least: 30
+//! big_file_days = 7   # days a big log or build in notes or scratch may go unchanged; default: 7, least: 2
+//! ```
+//!
+//! Its `[doctor]` table says what `factory doctor` holds the machine to:
+//!
+//! ```toml
+//! [doctor]
+//! state_gb = 15   # the state folder's size, in GB, from which it fails; default: 15
 //! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -210,6 +219,8 @@ pub struct ReviewSetup {
     pub trivial: Vec<Step>,
     /// The reviewer skill the prompt carries, as configured.
     pub skill: Option<PathBuf>,
+    /// The reviewer rules the Claude stand-in's prompt carries, as configured.
+    pub steering: Option<PathBuf>,
     /// `[agy] hold_at_percent`: the share of either bucket of agy's model group from which its
     /// backends hold off, until that bucket resets.
     pub agy_hold_at: f64,
@@ -247,6 +258,15 @@ struct ConfigFile {
     stats: StatsSection,
     #[serde(default)]
     prune: PruneSection,
+    #[serde(default)]
+    doctor: DoctorSection,
+}
+
+/// `[doctor]`: what `factory doctor` holds the machine to.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct DoctorSection {
+    state_gb: Option<f64>,
 }
 
 /// `[prune]`: how long the daemon's prune leaves working state alone.
@@ -254,15 +274,29 @@ struct ConfigFile {
 #[serde(deny_unknown_fields)]
 struct PruneSection {
     keep_days: Option<u32>,
+    big_file_days: Option<u32>,
 }
 
-/// How many days nothing in a folder of working state may change before the prune removes it:
-/// `[prune] keep_days`, 30 by default. It can keep things longer, never shorter: a smaller value
-/// counts as 30.
-pub fn prune_keep_days(paths: &Paths) -> Result<u32, Failure> {
+/// How long the prune leaves working state alone, from `[prune]`. Either can keep things longer
+/// than its least, never shorter: a smaller value counts as the least.
+pub struct PruneDays {
+    /// `keep_days`, 30 by default and at least: how long nothing in a folder may change before
+    /// it goes.
+    pub keep: u32,
+    /// `big_file_days`, 7 by default, 2 at least: how long a big file may go unchanged.
+    pub big_file: u32,
+}
+
+pub fn prune_days(paths: &Paths) -> Result<PruneDays, Failure> {
+    use factory_core::prune::{BIG_FILE_DAYS, KEEP_DAYS, LEAST_BIG_FILE_DAYS};
     let (_, file) = load_config(paths)?;
-    let least = factory_core::prune::KEEP_DAYS;
-    Ok(file.prune.keep_days.map_or(least, |days| days.max(least)))
+    Ok(PruneDays {
+        keep: file.prune.keep_days.map_or(KEEP_DAYS, |d| d.max(KEEP_DAYS)),
+        big_file: file
+            .prune
+            .big_file_days
+            .map_or(BIG_FILE_DAYS, |d| d.max(LEAST_BIG_FILE_DAYS)),
+    })
 }
 
 /// `[stats]`: where a stats pass looks, factory-stats' `config.json` moved into the factory's.
@@ -374,28 +408,47 @@ pub struct CiWatch {
     pub expected: u32,
 }
 
-/// The repos to watch: those of `~/Kode`'s checkouts ([`crate::fleet::kode_repos`]) that `[ci]
-/// repos` doesn't name, in any case.
+/// The repos to watch: those of [`watched_checkouts`].
 pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
-    let (path, file) = load_config(paths)?;
-    let mut excluded: Vec<String> = Vec::new();
-    for repo in file.ci.repos {
-        if !factory_core::fleet::is_repo(&repo) {
-            return Err(Failure::precondition(format!(
-                "{}: ci.repos: {repo:?} is not owner/name; fix the config",
-                path.display()
-            )));
-        }
-        excluded.push(repo);
-    }
-    let repos = crate::fleet::kode_repos(&factory_adapters::git::Git, &paths.kode)
-        .into_iter()
-        .filter(|repo| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)))
-        .collect();
+    let (_, file) = load_config(paths)?;
+    let repos = watched_checkouts(paths)?;
     Ok(CiWatch {
-        repos,
+        repos: repos.into_iter().map(|(repo, _)| repo).collect(),
         expected: file.ci.expected.unwrap_or(0),
     })
+}
+
+/// The watched repos, each with its folder: `~/Kode`'s checkouts
+/// ([`crate::fleet::kode_checkouts`]) that `[ci] repos` doesn't name, in any case.
+pub fn watched_checkouts(paths: &Paths) -> Result<Vec<(String, PathBuf)>, Failure> {
+    let (path, file) = load_config(paths)?;
+    let excluded = file.ci.repos;
+    if let Some(repo) = excluded.iter().find(|r| !factory_core::fleet::is_repo(r)) {
+        return Err(Failure::precondition(format!(
+            "{}: ci.repos: {repo:?} is not owner/name; fix the config",
+            path.display()
+        )));
+    }
+    let mut repos = crate::fleet::kode_checkouts(&factory_adapters::git::Git, &paths.kode);
+    repos.retain(|(repo, _)| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)));
+    Ok(repos)
+}
+
+/// The most the state folder may hold, in GB, when `[doctor] state_gb` doesn't say.
+const DEFAULT_STATE_GB: f64 = 15.0;
+
+/// `[doctor] state_gb`: the size from which `factory doctor` fails the state folder.
+pub fn doctor_state_gb(paths: &Paths) -> Result<f64, Failure> {
+    let (path, file) = load_config(paths)?;
+    let gb = file.doctor.state_gb.unwrap_or(DEFAULT_STATE_GB);
+    if gb > 0.0 && gb.is_finite() {
+        Ok(gb)
+    } else {
+        Err(Failure::precondition(format!(
+            "{}: doctor.state_gb: {gb} is no size; give the GB it may hold, such as 15",
+            path.display()
+        )))
+    }
 }
 
 /// The file as the hooks read it: `[hook]` alone, so a mistake in `[review]` cannot stop a
@@ -521,6 +574,7 @@ struct Review {
     #[serde(default)]
     chains: Chains,
     skill: Option<String>,
+    steering: Option<String>,
     step_over: Option<String>,
 }
 
@@ -813,6 +867,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         standard: chain(Tier::Standard, chains.standard)?,
         trivial: chain(Tier::Trivial, chains.trivial)?,
         skill: review.skill.map(|skill| expand_home(&skill)),
+        steering: review.steering.map(|rules| expand_home(&rules)),
         backends,
         agy_hold_at,
         step_over,

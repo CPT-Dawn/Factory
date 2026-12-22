@@ -19,7 +19,9 @@ use factory_core::stats::git::{self as stats_git, HarnessCommit};
 use factory_core::stats::ledger::event_row;
 use factory_core::stats::review::{ReviewMeta, Reviewer};
 use factory_core::stats::session::{Parsed, SessionMeta, parse_session};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
+};
 use serde_json::{Value, json};
 
 use crate::clock;
@@ -35,7 +37,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, parent TEXT, file TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
   kind TEXT NOT NULL, repo TEXT, cwd TEXT, branch TEXT, cc_version TEXT, model TEXT, effort TEXT, harness TEXT,
   started INTEGER, ended INTEGER, requests INTEGER, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
-  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, reviews TEXT);
+  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, reviews TEXT, usage TEXT);
 CREATE TABLE IF NOT EXISTS tool_stats (session TEXT NOT NULL, tool TEXT NOT NULL, calls INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (session, tool));
 CREATE TABLE IF NOT EXISTS tool_errors (session TEXT NOT NULL, ts INTEGER, tool TEXT NOT NULL, cls TEXT NOT NULL, kind TEXT NOT NULL, snippet TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS tool_errors_session ON tool_errors(session);
@@ -49,14 +51,18 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
 /// Columns added since the first schema. A store that lacks one gains it, and its Claude
 /// session logs are read again on the next pass (a size of -1 never matches).
-const ADDED: [(&str, &str); 2] = [("sessions", "agent"), ("sessions", "reviews")];
+const ADDED: [(&str, &str); 3] = [
+    ("sessions", "agent"),
+    ("sessions", "reviews"),
+    ("sessions", "usage"),
+];
 
-/// The parser's version, the bun tool's `PARSER`: a store an older parser wrote has its Claude
-/// sessions read again. Bump it when the session parser or the classifier reads an unchanged
-/// log differently.
-const PARSER: u32 = 6;
+/// The parser's version, counted on from the bun tool's `PARSER`: a store an older parser wrote
+/// has its Claude sessions read again. Bump it when the session parser or the classifier reads an
+/// unchanged log differently.
+const PARSER: u32 = 7;
 
-const SESSION_COLUMNS: [&str; 29] = [
+const SESSION_COLUMNS: [&str; 30] = [
     "id",
     "parent",
     "file",
@@ -86,6 +92,7 @@ const SESSION_COLUMNS: [&str; 29] = [
     "skills",
     "agent",
     "reviews",
+    "usage",
 ];
 
 /// How often the daemon runs a pass.
@@ -134,29 +141,104 @@ impl Metrics {
         Ok(Metrics { db })
     }
 
+    /// The store at `path` as it is: nothing is made, brought up to date or written.
+    pub fn read_only(path: &Path) -> rusqlite::Result<Metrics> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(BUSY)?;
+        Ok(Metrics { db })
+    }
+
+    /// The CI runs of pushes to a repo's main or master, each repo by its folder's name.
+    pub fn main_runs(&self) -> rusqlite::Result<Vec<factory_core::doctor::Run>> {
+        self.db
+            .prepare(
+                "SELECT repo, workflow, sha, conclusion, ts FROM ci_runs
+                 WHERE event = 'push' AND branch IN ('main', 'master')
+                     AND workflow IS NOT NULL AND sha IS NOT NULL",
+            )?
+            .query_map([], |r| {
+                Ok(factory_core::doctor::Run {
+                    repo: r.get(0)?,
+                    workflow: r.get(1)?,
+                    sha: r.get(2)?,
+                    conclusion: r.get(3)?,
+                    at: r.get::<_, i64>(4)? * 1000,
+                })
+            })?
+            .collect()
+    }
+
+    /// When the last pull request of each branch was merged, in unix seconds, by its repo's
+    /// folder name and its branch.
+    pub fn merged_branches(&self) -> rusqlite::Result<HashMap<(String, String), i64>> {
+        self.db
+            .prepare(
+                "SELECT repo, branch, MAX(merged) FROM prs
+                 WHERE merged IS NOT NULL AND branch IS NOT NULL GROUP BY repo, branch",
+            )?
+            .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
+            .collect()
+    }
+
+    /// The Claude sessions that ended from `since` on, in unix seconds, each with its model.
+    pub fn models_used(&self, since: i64) -> rusqlite::Result<Vec<factory_core::doctor::Used>> {
+        self.db
+            .prepare(
+                "SELECT model, ended FROM sessions WHERE model LIKE 'claude-%' AND ended >= ?1",
+            )?
+            .query_map([since], |r| {
+                Ok(factory_core::doctor::Used {
+                    model: r.get(0)?,
+                    ended: r.get::<_, i64>(1)? * 1000,
+                })
+            })?
+            .collect()
+    }
+
     /// When the last pass ended, in unix seconds; None before the first.
     pub fn last_collect(&self) -> rusqlite::Result<Option<i64>> {
+        self.moment("last_collect")
+    }
+
+    /// When the CI runs of `checkout` were last read, in unix seconds; None before the first.
+    pub fn ci_read(&self, checkout: &Path) -> rusqlite::Result<Option<i64>> {
+        self.moment(&ci_read_key(checkout))
+    }
+
+    fn moment(&self, key: &str) -> rusqlite::Result<Option<i64>> {
         let value: Option<String> = self
             .db
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'last_collect'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional()?;
         Ok(value.and_then(|v| v.parse().ok()))
     }
 }
 
-/// Brings a store an older schema or parser wrote up to date.
+/// Brings a store an older schema or parser wrote up to date, under the write lock from the first
+/// look on: of two openers at once, the second finds the work done.
 fn migrate(db: &Connection) -> rusqlite::Result<()> {
-    let parser: Option<String> = db
-        .query_row("SELECT value FROM meta WHERE key = 'parser'", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    let stale = parser.and_then(|p| p.parse::<f64>().ok()).unwrap_or(1.0) < f64::from(PARSER);
+    if missing_columns(db)?.is_empty() && !stale(db)? {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let reread = "UPDATE sessions SET size = -1 WHERE kind NOT IN ('codex', 'agy')";
+    for (table, column) in missing_columns(&tx)? {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+        tx.execute(reread, [])?;
+    }
+    if stale(&tx)? {
+        tx.execute(reread, [])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('parser', ?1)",
+            [PARSER.to_string()],
+        )?;
+    }
+    tx.commit()
+}
+
+/// The columns of [`ADDED`] the store lacks.
+fn missing_columns(db: &Connection) -> rusqlite::Result<Vec<(&'static str, &'static str)>> {
+    let mut missing = Vec::new();
     for (table, column) in ADDED {
         let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
         let has = stmt
@@ -164,20 +246,21 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
             .collect::<rusqlite::Result<Vec<_>>>()?
             .iter()
             .any(|c| c == column);
-        if has {
-            continue;
+        if !has {
+            missing.push((table, column));
         }
-        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
-        db.execute(reread, [])?;
     }
-    if stale {
-        db.execute(reread, [])?;
-        db.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('parser', ?1)",
-            [PARSER.to_string()],
-        )?;
-    }
-    Ok(())
+    Ok(missing)
+}
+
+/// Whether an older parser wrote the store's Claude sessions.
+fn stale(db: &Connection) -> rusqlite::Result<bool> {
+    let parser: Option<String> = db
+        .query_row("SELECT value FROM meta WHERE key = 'parser'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(parser.and_then(|p| p.parse::<f64>().ok()).unwrap_or(1.0) < f64::from(PARSER))
 }
 
 /// What one repo gave a pass: its commits, and its CI runs and PRs when gh read them.
@@ -410,7 +493,7 @@ fn names(dir: &Path) -> Option<Vec<String>> {
 
 /// The session logs under Claude's projects dir: each top-level log, and each subagent's under
 /// `<session>/subagents/`.
-fn log_files(dir: &Path) -> Vec<(PathBuf, String, Option<String>)> {
+pub(crate) fn log_files(dir: &Path) -> Vec<(PathBuf, String, Option<String>)> {
     let mut found = Vec::new();
     for slug in names(dir).unwrap_or_default() {
         let project = dir.join(&slug);
@@ -635,7 +718,8 @@ fn save(db: &mut Connection, p: &Parsed, old: &[String]) -> rusqlite::Result<()>
             r.turn_ms,
             r.skills,
             r.agent,
-            r.reviews
+            r.reviews,
+            r.usage
         ],
     )?;
     for (name, t) in &p.tools {
@@ -759,6 +843,11 @@ fn changed_pages(
     Ok(Some(changed))
 }
 
+/// The meta key that keeps when a checkout's CI runs were last read, changed or not.
+fn ci_read_key(checkout: &Path) -> String {
+    format!("ci_read:{}", checkout.display())
+}
+
 /// CI runs and PRs from GitHub, each page read only when it changed since the last pass read
 /// it: its ETag is kept in the store's meta, and GitHub answers an unchanged page with a 304
 /// that costs no rate limit. The counts are of the rows the changed pages held; None when the
@@ -790,6 +879,10 @@ fn ingest_github(
     .unwrap_or_default();
     let tx = metrics.db.transaction()?;
     let (mut run_count, mut pr_count) = (0, 0);
+    tx.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+        params![ci_read_key(path), now.to_string()],
+    )?;
     for (_, _, value) in &runs {
         let (rows, _) = stats_git::run_rows(value, now);
         for r in &rows {
