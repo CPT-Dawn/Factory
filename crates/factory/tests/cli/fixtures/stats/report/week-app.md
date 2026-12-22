@@ -1,5 +1,7 @@
 # Factory scorecard: 2026-11-16 → 2026-11-22 (App)
 
+Harness: from before the first `harness-v*` tag.
+
 Compared with 2026-11-09 → 2026-11-15. 
 n is the sample behind a number; under 10 it is marked *low n*: read it as an anecdote, not a trend. A dash means no data yet.
 
@@ -30,9 +32,9 @@ Activity: 0 attended, 0 lead, 2 headless, 2 subagent, 1 codex, 4 agy sessions; 1
 | API requests per lead session (median) | – | 0.0 |  | 0 | tool economy (fewer, fuller calls), effort level, subagent fan-out |
 | API requests per headless session (median) | 208.5 *low n* | 11.0 | +197.5, worse | 2 | tool economy (fewer, fuller calls), effort level, subagent fan-out |
 | Prompt tokens per request (mean) | 6k | 17k | −11k, better | 593 | skill and steering size, context economy (slices, not whole files), compactions |
-| Weighted tokens per attended session (median) | – | 1038k |  | 0 | the raw row priced: cache reads 0.1x, cache writes 1.25x of input; stable prompts keep it low |
-| Weighted tokens per lead session (median) | – | 559k |  | 0 | the raw row priced: cache reads 0.1x, cache writes 1.25x of input; stable prompts keep it low |
-| Weighted tokens per headless session (median) | 411k *low n* | 613k | −201k, better | 2 | the raw row priced: cache reads 0.1x, cache writes 1.25x of input; stable prompts keep it low |
+| Cost per attended session, list price (median) | – | $3.55 |  | 0 | the tokens row priced per model: model and effort per role; stable prompts (cache reads are the cheapest tokens) |
+| Cost per lead session, list price (median) | – | $1.09 |  | 0 | the tokens row priced per model: model and effort per role; stable prompts (cache reads are the cheapest tokens) |
+| Cost per headless session, list price (median) | $1.25 *low n* | $1.67 | −$0.43, better | 2 | the tokens row priced per model: model and effort per role; stable prompts (cache reads are the cheapest tokens) |
 | Input served from cache | 83% *low n* | 92% | -8 pts, worse | 3 | stable prompts; fewer model switches and compactions |
 | Tool calls that failed (harness failures) | 0% | 1% | 0 pts, better | 417 | steering files, aliases, CLIs; see recurring errors |
 | Red test/check runs per session | 1.0 *low n* | 1.2 | −0.2 | 2 | normal in TDD; a jump means flaky tests or a broken loop |
@@ -42,6 +44,8 @@ Activity: 0 attended, 0 lead, 2 headless, 2 subagent, 1 codex, 4 agy sessions; 1
 | Codex tokens per review run (median) | 3308k *low n* | – |  | 1 | codex/code-review skill size, model_reasoning_effort, diff size |
 | agy tokens per review run (median) | 3848k *low n* | – |  | 4 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
 | Stand-in answers and judgements (afk) | 1 *low n* | 0 | +1, worse | 2 | to-spec/to-tickets, the night wiki |
+
+Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/docs/en/about-claude/pricing.md). Not in the price table: an unnamed model as Opus 5.6, claude-haiku-4-5 as Haiku 5.5, claude-opus-4-5 as Opus 5.6, claude-sonnet-4-5 as Sonnet 5.6.
 
 ## Reliability
 
@@ -84,11 +88,11 @@ tests 5 · naming 4 · error-handling 1
 
 Builder sessions by role, model and effort (harness/EXPERIMENTS.md, model tiers). A review counts for the session that ran it; blocking = hard Standards + Spec findings, per round-1 review (n).
 
-| role | model | effort | sessions | tokens (median) | tickets | tokens per ticket (median) | blocking per r1 (n) | r1 clean | r2+ clean (n) |
-|---|---|---|---|---|---|---|---|---|---|
-| headless |  | medium | 1 | 1474k | 0 | – | – | – | – |
-| headless | claude-haiku-4-5 | low | 1 | 1575k | 0 | – | – | – | – |
-| subagent | ? | ? | 1 | 640k | 0 | – | – | – | – |
+| role | model | effort | sessions | tokens (median) | tickets | tokens per ticket (median) | cost per ticket, list price (median) | blocking per r1 (n) | r1 clean | r2+ clean (n) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| headless |  | medium | 1 | 1474k | 0 | – | – | – | – | – |
+| headless | claude-haiku-4-5 | low | 1 | 1575k | 0 | – | – | – | – | – |
+| subagent | ? | ? | 1 | 640k | 0 | – | – | – | – | – |
 
 Escalations: sonnet-high → opus-high 1 of 1 tickets (100%); unlabelled → opus-high: 1; unlabelled → ?: 1.
 
