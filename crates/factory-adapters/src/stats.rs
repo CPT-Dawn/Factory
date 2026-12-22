@@ -8,7 +8,9 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use factory_core::stats::git::{COMMIT_FORMAT, HARNESS_FORMAT, HARNESS_PATHS};
+use factory_core::stats::git::{
+    COMMIT_FORMAT, HARNESS_FORMAT, HARNESS_PATHS, HARNESS_TAG_FORMAT, HARNESS_TAGS,
+};
 use serde_json::Value;
 
 use crate::gh::{Fetched, GhError, failed, http_response};
@@ -24,6 +26,9 @@ pub trait History: Send + Sync {
     /// The DotFiles commits touching the harness paths, newest first, as `HARNESS_FORMAT`
     /// prints them; None when git can't read them.
     fn harness_log(&self, dotfiles: &Path) -> Option<String>;
+    /// The DotFiles tags that name a harness release, oldest first, as `HARNESS_TAG_FORMAT`
+    /// prints them; None when git can't read them.
+    fn harness_tags(&self, dotfiles: &Path) -> Option<String>;
     /// The repo's commits on its main (main, else master, else origin's HEAD, else HEAD) of the
     /// last `days` days, merges left out, as `COMMIT_FORMAT` and `--name-only` print them;
     /// None when git can't read them.
@@ -57,6 +62,18 @@ impl History for GitHistory {
     fn harness_log(&self, dotfiles: &Path) -> Option<String> {
         let mut args = vec!["log", HARNESS_FORMAT, "--"];
         args.extend(HARNESS_PATHS);
+        git(dotfiles, &args, TIMEOUT)
+    }
+
+    fn harness_tags(&self, dotfiles: &Path) -> Option<String> {
+        // The last key sorts first: by date, and tags of one moment by version.
+        let args = [
+            "for-each-ref",
+            "--sort=version:refname",
+            "--sort=creatordate",
+            HARNESS_TAG_FORMAT,
+            HARNESS_TAGS,
+        ];
         git(dotfiles, &args, TIMEOUT)
     }
 
@@ -105,6 +122,7 @@ impl History for GitHistory {
 #[derive(Default)]
 pub struct FakeHistory {
     pub harness: Option<String>,
+    pub tags: Option<String>,
     pub commits: HashMap<PathBuf, String>,
     pub common: HashMap<PathBuf, PathBuf>,
     pub times: HashMap<String, i64>,
@@ -113,6 +131,10 @@ pub struct FakeHistory {
 impl History for FakeHistory {
     fn harness_log(&self, _dotfiles: &Path) -> Option<String> {
         self.harness.clone()
+    }
+
+    fn harness_tags(&self, _dotfiles: &Path) -> Option<String> {
+        self.tags.clone()
     }
 
     fn commit_log(&self, repo: &Path, _days: u32) -> Option<String> {

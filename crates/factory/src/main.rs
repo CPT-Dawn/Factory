@@ -208,6 +208,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             skill,
             escalation,
             standalone,
+            eval,
             follow_up,
         } => review::run(&review::Args {
             base,
@@ -219,6 +220,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             skill,
             escalation,
             standalone,
+            eval,
             follow_up,
         })
         // review.sh's failures said so, and factory-stats' classifier still matches the text.

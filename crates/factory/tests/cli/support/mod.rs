@@ -444,14 +444,39 @@ pub fn finish_within(child: Child, deadline: Duration) -> Run {
 /// Stops the sandbox's daemon as systemd does for a restart (SIGTERM), and returns once it is
 /// gone; the next call starts another.
 pub fn stop_daemon(sandbox: &Sandbox) {
+    end_daemon(sandbox, Signal::TERM);
+}
+
+/// Sends the sandbox's daemon `signal`, and returns once it and its listening socket are gone.
+pub fn end_daemon(sandbox: &Sandbox, signal: Signal) {
     let pid: u32 = fs::read_to_string(sandbox.path("run/factory/daemon.pid"))
         .expect("a daemon runs")
         .trim()
         .parse()
         .expect("a pid");
-    kill_group(pid, Signal::TERM);
-    let gone = world::poll_until(|| daemon_gone(pid));
-    assert!(gone, "daemon {pid} outlived its TERM");
+    let socket = sandbox.path("run/factory/factory.sock");
+    let its_own = listeners(&socket);
+    kill_group(pid, signal);
+    let gone = world::poll_until(|| {
+        daemon_gone(pid) && !listeners(&socket).iter().any(|l| its_own.contains(l))
+    });
+    assert!(gone, "daemon {pid} outlived {signal:?}");
+}
+
+/// The inodes of the sockets listening on `path`. On a busy machine one outlasts its daemon by up
+/// to 0.1 s, and a client that connects in that time has its connection reset.
+fn listeners(path: &Path) -> Vec<String> {
+    let path = path.to_string_lossy();
+    let table = fs::read_to_string("/proc/net/unix").unwrap_or_default();
+    table
+        .lines()
+        .filter(|line| line.ends_with(&*path))
+        .filter_map(|line| {
+            // Num, RefCount, Protocol, Flags (this one says it listens), Type, St, Inode, Path.
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            (fields.get(3) == Some(&"00010000")).then(|| fields[6].to_owned())
+        })
+        .collect()
 }
 
 /// Whether the daemon `pid` is gone. A zombie leader can outlast its other threads, which still

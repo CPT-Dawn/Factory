@@ -28,7 +28,8 @@ does the polling, pacing and bookkeeping, so no agent burns tokens watching a sp
 - **Gets a second opinion from another vendor.** `factory review` sends the diff to Gemini (agy), then Codex, then Claude, whichever has quota left first, and holds the round cap so a review can't loop forever.
 - **Paces the work to the plans.** The quota keeper tracks each harness's 5-hour and weekly windows and holds new work before the plan runs dry. A surprise 429 once stopped six subagents mid-ticket, and [there's a write-up](docs/claude-quota.md).
 - **Lends out the lab.** `factory lab` (also `devlab`) leases phones, emulators and local Supabase stacks to one holder at a time. A new stack or emulator gets in only while there's memory to spare, measured against what similar work actually used.
-- **Guards the PC from its own agents.** `factory hook` answers Claude Code's hooks in about 2 ms. Among other things, it refuses `npm`, `killall`, a CPU burner with no quota on it, a commit that adds a private address, and an agent in a herdr worktree editing the harness it runs on.
+- **Guards the PC from its own agents.** `factory hook` answers Claude Code's hooks in about 2 ms. Among other things, it refuses `npm`, `killall`, a CPU burner with no quota on it, a commit that adds a private address, and an agent in a herdr worktree editing the harness it runs on. It also answers the approval dialogs that would stall a session nobody is watching.
+- **Remembers what a summary forgot.** When Claude Code compacts a long session, `factory hook after-compact` puts your own messages back word for word, and `factory recall` lets the agent search the session's whole log for the rest.
 - **Feeds the desk display.** The daemon publishes one feed to the [CockPit](https://github.com/CPT-Dawn/CockPit) on the tablet next to the monitor. It holds only counts of quotas, work in flight, red CI and the Docket.
 
 ## How it works

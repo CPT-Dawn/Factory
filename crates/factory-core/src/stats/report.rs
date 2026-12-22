@@ -2,7 +2,8 @@
 //! compared with the window before, rendered as the scorecard the bun tool's `report.ts` wrote,
 //! byte for byte, less the measures of the lead layer, which retired (ADR 0008): the
 //! chief-of-staff answers per lead, the leads that failed to start, finished or parked, and the
-//! leads started. Every metric names its lever: the harness file or habit that moves it.
+//! leads started. Costs are at list price, where the bun tool weighed tokens. Every metric names
+//! its lever: the harness file or habit that moves it.
 //!
 //! The rows come in as arguments, in the order SQLite gave them to the bun tool (a table's own
 //! order; events by time, then by row), so ties fall the way they fell there.
@@ -12,8 +13,9 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
-use super::git::HarnessCommit;
+use super::git::{HarnessCommit, HarnessTag};
 use super::js;
+use super::prices::{self, Usage, family};
 
 /// One row of the `sessions` table. A count the store holds as NULL is 0, as JavaScript adds
 /// it; `requests` keeps its NULL, which `=== 0` and `> 0` tell apart.
@@ -42,6 +44,8 @@ pub struct Session {
     pub skills: Option<String>,
     pub agent: Option<String>,
     pub reviews: Option<String>,
+    /// A JSON array of its [`Usage`]; None for a row written before the store had it.
+    pub usage: Option<String>,
 }
 
 /// One row of the `tool_errors` table, the fields a report reads.
@@ -101,6 +105,7 @@ pub struct Store {
     pub ci_runs: Vec<CiRun>,
     pub prs: Vec<Pr>,
     pub harness: Vec<HarnessCommit>,
+    pub harness_tags: Vec<HarnessTag>,
 }
 
 const WEEK: i64 = 7 * 86400;
@@ -206,6 +211,7 @@ enum Fmt {
     One,
     K,
     N,
+    Dollars,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -237,7 +243,7 @@ struct Def {
 fn defs() -> Vec<Def> {
     use Area::{Efficiency as E, Quality as Q, Reliability as R};
     use Better::{Down, Neither, Up};
-    use Fmt::{K, N, One, Percent as P};
+    use Fmt::{Dollars, K, N, One, Percent as P};
     let one = |key: &str, area, label: &str, fmt, better, lever| Def {
         key: key.to_owned(),
         area,
@@ -348,7 +354,7 @@ fn defs() -> Vec<Def> {
         Down,
         "skill and steering size, context economy (slices, not whole files), compactions",
     ));
-    d.extend(per_kind("weightedTokens", "Weighted tokens per {kind} session (median)", K, "the raw row priced: cache reads 0.1x, cache writes 1.25x of input; stable prompts keep it low"));
+    d.extend(per_kind("cost", "Cost per {kind} session, list price (median)", Dollars, "the tokens row priced per model: model and effort per role; stable prompts (cache reads are the cheapest tokens)"));
     d.extend([
         one("cacheRead", E, "Input served from cache", P, Up, "stable prompts; fewer model switches and compactions"),
         one("toolFail", E, "Tool calls that failed (harness failures)", P, Down, "steering files, aliases, CLIs; see recurring errors"),
@@ -530,6 +536,7 @@ fn fmt(v: Option<f64>, f: Fmt) -> String {
         Fmt::K => format!("{}k", rounded(v / 1000.0)),
         Fmt::N => rounded(v),
         Fmt::One => to_fixed1(v),
+        Fmt::Dollars => format!("${v:.2}"),
     }
 }
 
@@ -653,8 +660,28 @@ fn total_tokens(s: &Session) -> f64 {
     s.input + s.cache_read + s.cache_write + s.output
 }
 
-fn weighted_tokens(s: &Session) -> f64 {
-    s.input + 0.1 * s.cache_read + 1.25 * s.cache_write + s.output
+/// A session's tokens as they are priced. A row written before the store split them has its
+/// totals under its last model, as short prompts with 5-minute cache writes.
+fn usage(s: &Session) -> Vec<Usage> {
+    s.usage
+        .as_deref()
+        .and_then(|u| serde_json::from_str(u).ok())
+        .unwrap_or_else(|| {
+            vec![Usage {
+                model: s.model.clone().unwrap_or_default(),
+                long: false,
+                input: s.input as i64,
+                cache_read: s.cache_read as i64,
+                cache_write_5m: s.cache_write as i64,
+                cache_write_1h: 0,
+                output: s.output as i64,
+            }]
+        })
+}
+
+/// What a session's tokens cost at list price, in dollars.
+fn cost(s: &Session) -> f64 {
+    prices::cost(&usage(s))
 }
 
 fn prompt_tokens(s: &Session) -> f64 {
@@ -708,15 +735,6 @@ fn counted(r: &Event) -> bool {
 
 fn blocking_of(r: &Event) -> f64 {
     n0(field(r, "standards_hard")) + n0(field(r, "spec_findings"))
-}
-
-/// `"claude-sonnet-5-5"` → sonnet: a model's family, the first one named.
-fn family(model: &str) -> String {
-    ["opus", "sonnet", "haiku"]
-        .iter()
-        .filter_map(|f| model.find(f).map(|at| (at, *f)))
-        .min_by_key(|(at, _)| *at)
-        .map_or_else(|| model.to_owned(), |(_, f)| f.to_owned())
 }
 
 /// The tier an escalation names, family and effort ("opus-medium"); high when it names none.
@@ -795,11 +813,18 @@ impl Report<'_> {
             .collect()
     }
 
-    fn events(&self, kind: &str, w: &Window) -> Vec<&Event> {
-        let mut found: Vec<&Event> = self
-            .store
+    /// The events the report counts: all but a review that tried a reviewer out
+    /// (`factory review --eval`).
+    fn measured_events(&self) -> impl Iterator<Item = &Event> {
+        self.store
             .events
             .iter()
+            .filter(|e| !is_str(e, "eval", "true"))
+    }
+
+    fn events(&self, kind: &str, w: &Window) -> Vec<&Event> {
+        let mut found: Vec<&Event> = self
+            .measured_events()
             .filter(|e| e.kind == kind && e.ts >= w.from && e.ts < w.to)
             .filter(|e| w.repo.is_none() || e.repo == w.repo)
             .collect();
@@ -839,9 +864,7 @@ impl Report<'_> {
     fn recorded(&self, w: &Window) -> bool {
         !self.sessions_in(w).is_empty()
             || self
-                .store
-                .events
-                .iter()
+                .measured_events()
                 .any(|e| e.ts >= w.from && e.ts < w.to)
     }
 
@@ -1133,7 +1156,12 @@ impl Report<'_> {
             (
                 "reviewErr".into(),
                 ratio(
-                    len(ran.iter().filter(|r| is_str(r, "outcome", "error")).count()),
+                    len(ran
+                        .iter()
+                        .filter(|r| {
+                            is_str(r, "outcome", "error") || is_str(r, "outcome", "refused")
+                        })
+                        .count()),
                     len(ran.len()),
                 ),
             ),
@@ -1162,10 +1190,7 @@ impl Report<'_> {
                 format!("requests:{kind}"),
                 median(&per_root(&|s| s.requests.unwrap_or(0.0), kind)),
             ));
-            m.push((
-                format!("weightedTokens:{kind}"),
-                median(&per_root(&weighted_tokens, kind)),
-            ));
+            m.push((format!("cost:{kind}"), median(&per_root(&cost, kind))));
         }
 
         let repo_ok = |r: &str| w.repo.as_deref().is_none_or(|want| want == r);
@@ -1280,6 +1305,8 @@ pub struct ModelRow {
     pub tokens: M,
     pub tickets: usize,
     pub tokens_per_ticket: M,
+    /// Dollars at list price.
+    pub cost_per_ticket: M,
     pub blocking: M,
     pub r1_clean: M,
     pub r2_clean: M,
@@ -1402,7 +1429,7 @@ impl Report<'_> {
         }
         let mut rows: Vec<ModelRow> = Vec::new();
         for ((role, model, effort), ss) in &groups {
-            let mut per_ticket: Vec<(String, f64)> = Vec::new();
+            let mut per_ticket: Vec<(String, f64, f64)> = Vec::new();
             let mut revs: Vec<&Event> = Vec::new();
             for s in ss {
                 let mine = by_session.get(s.id.as_str()).cloned().unwrap_or_default();
@@ -1421,16 +1448,19 @@ impl Report<'_> {
                     }
                 }
                 for key in seen {
-                    match per_ticket.iter_mut().find(|(k, _)| *k == key) {
-                        Some((_, v)) => *v += total_tokens(s),
-                        None => per_ticket.push((key, total_tokens(s))),
+                    match per_ticket.iter_mut().find(|(k, ..)| *k == key) {
+                        Some((_, tokens, dollars)) => {
+                            *tokens += total_tokens(s);
+                            *dollars += cost(s);
+                        }
+                        None => per_ticket.push((key, total_tokens(s), cost(s))),
                     }
                 }
             }
             if role == "implementer" {
                 let tier = tier_of(model, (effort != "?").then_some(effort.as_str()));
                 let set = started(&mut started_on, &tier);
-                for (t, _) in &per_ticket {
+                for (t, ..) in &per_ticket {
                     set.insert(t.clone());
                 }
             }
@@ -1452,7 +1482,10 @@ impl Report<'_> {
                 sessions: ss.len(),
                 tokens: median(&ss.iter().map(|s| total_tokens(s)).collect::<Vec<_>>()),
                 tickets: per_ticket.len(),
-                tokens_per_ticket: median(&per_ticket.iter().map(|(_, v)| *v).collect::<Vec<_>>()),
+                tokens_per_ticket: median(
+                    &per_ticket.iter().map(|(_, v, _)| *v).collect::<Vec<_>>(),
+                ),
+                cost_per_ticket: median(&per_ticket.iter().map(|(.., v)| *v).collect::<Vec<_>>()),
                 blocking: blocking_m(&with_counts),
                 r1_clean: ratio(
                     len(r1.iter().filter(|d| is_str(d, "verdict", "clean")).count()),
@@ -1793,6 +1826,7 @@ impl ModelRow {
         json!({
             "role": self.role, "model": self.model, "effort": self.effort, "sessions": self.sessions,
             "tokens": self.tokens.json(), "tickets": self.tickets, "tokensPerTicket": self.tokens_per_ticket.json(),
+            "costPerTicket": self.cost_per_ticket.json(),
             "blocking": self.blocking.json(), "r1Clean": self.r1_clean.json(), "r2Clean": self.r2_clean.json(),
         })
     }
@@ -1853,6 +1887,8 @@ impl Report<'_> {
                 .map_or_else(String::new, |r| format!(" ({r})"))
         ));
         out.push(String::new());
+        out.push(format!("Harness: {}.", self.harness_version(w)));
+        out.push(String::new());
         let quiet = if self.recorded(&prev) {
             ""
         } else {
@@ -1907,6 +1943,10 @@ impl Report<'_> {
                 ));
             }
             out.push(String::new());
+            if area == Area::Efficiency {
+                out.push(self.price_note(w));
+                out.push(String::new());
+            }
         }
         out.extend(self.recurring_errors(w));
         out.extend(self.review_tags(w));
@@ -1917,6 +1957,52 @@ impl Report<'_> {
         let mut text = out.join("\n");
         text.push('\n');
         text
+    }
+
+    /// The harness version a window's numbers belong to: the newest DotFiles `harness-v*` tag made
+    /// before the window ends, so an old week written again keeps the version it ran on.
+    fn harness_version(&self, w: &Window) -> &str {
+        self.store
+            .harness_tags
+            .iter()
+            .rfind(|t| t.ts < w.to)
+            .map_or("from before the first `harness-v*` tag", |t| {
+                t.name.as_str()
+            })
+    }
+
+    /// Where the costs of the window and the one before come from, and each model there that the
+    /// price table lacks, with the one it is priced as.
+    fn price_note(&self, w: &Window) -> String {
+        let mut stand_ins: Vec<(String, &str)> = Vec::new();
+        for window in [w, &w.previous()] {
+            for u in builders(&self.sessions_in(window))
+                .into_iter()
+                .flat_map(usage)
+            {
+                let (name, own) = prices::priced_as(&u.model);
+                if !own && !stand_ins.iter().any(|(model, _)| *model == u.model) {
+                    stand_ins.push((u.model, name));
+                }
+            }
+        }
+        stand_ins.sort_by(|a, b| locale_compare(&a.0, &b.0));
+        let mut note = format!(
+            "Costs are Anthropic's list prices, read {} ({}).",
+            prices::READ_ON,
+            prices::SOURCE
+        );
+        if !stand_ins.is_empty() {
+            let named: Vec<String> = stand_ins
+                .iter()
+                .map(|(model, name)| match model.as_str() {
+                    "" => format!("an unnamed model as {name}"),
+                    model => format!("{} as {name}", cell(model)),
+                })
+                .collect();
+            note.push_str(&format!(" Not in the price table: {}.", named.join(", ")));
+        }
+        note
     }
 
     fn recurring_errors(&self, w: &Window) -> Vec<String> {
@@ -2067,12 +2153,12 @@ impl Report<'_> {
             String::new(),
             "Builder sessions by role, model and effort (harness/EXPERIMENTS.md, model tiers). A review counts for the session that ran it; blocking = hard Standards + Spec findings, per round-1 review (n).".to_owned(),
             String::new(),
-            "| role | model | effort | sessions | tokens (median) | tickets | tokens per ticket (median) | blocking per r1 (n) | r1 clean | r2+ clean (n) |".to_owned(),
-            "|---|---|---|---|---|---|---|---|---|---|".to_owned(),
+            "| role | model | effort | sessions | tokens (median) | tickets | tokens per ticket (median) | cost per ticket, list price (median) | blocking per r1 (n) | r1 clean | r2+ clean (n) |".to_owned(),
+            "|---|---|---|---|---|---|---|---|---|---|---|".to_owned(),
         ];
         out.extend(rows.iter().map(|r| {
             format!(
-                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
                 r.role,
                 r.model,
                 r.effort,
@@ -2080,6 +2166,7 @@ impl Report<'_> {
                 fmt(r.tokens.v, Fmt::K),
                 r.tickets,
                 fmt(r.tokens_per_ticket.v, Fmt::K),
+                fmt(r.cost_per_ticket.v, Fmt::Dollars),
                 with_n(r.blocking, Fmt::One),
                 fmt(r.r1_clean.v, Fmt::Percent),
                 with_n(r.r2_clean, Fmt::Percent)

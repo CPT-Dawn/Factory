@@ -19,7 +19,7 @@ use factory_core::quota::{self, Reset};
 use factory_core::review;
 use factory_core::timestamp::Timestamp;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::git::{Checkout, Git, Repo, Repos};
 use crate::guard;
@@ -39,6 +39,8 @@ pub struct Job {
     /// Where the backend's event stream goes.
     pub stream: PathBuf,
     pub timeout: Duration,
+    /// Claude saves no session log of the run, which factory-stats would count.
+    pub unsaved: bool,
 }
 
 #[derive(Debug)]
@@ -47,6 +49,8 @@ pub enum ReviewerError {
     Start(io::Error),
     /// The backend exited with this code (none when a signal ended it).
     Exited(Option<i32>),
+    /// The backend's model refused the review.
+    Refused,
     /// The backend outlived the job's timeout and was killed with its process group.
     TimedOut(Duration),
     /// The job's files could not be opened.
@@ -749,55 +753,32 @@ fn guard_down(why: String) -> ReviewerError {
     ))
 }
 
-/// The tools a headless Claude reviewer may not use: it reads and reports, and runs no skill
-/// of its own (the review skill is a file it reads).
-const CLAUDE_DISALLOWED: [&str; 8] = [
-    "Edit",
-    "Write",
-    "NotebookEdit",
-    "Skill",
-    "Agent",
-    "Task",
-    "WebFetch",
-    "WebSearch",
-];
+/// The tools the Claude stand-in has.
+const CLAUDE_TOOLS: &str = "Read,Grep,Glob,Bash";
+/// The tools it may use on any file. Bash has no allow rule: Claude Code runs the commands it can
+/// tell only read (`git diff`, `git log`, `git show`, `git status`, `sed -n`, `rg`) without one,
+/// and a rule such as `Bash(git diff:*)` would let `git diff --output=<file>` write.
+const CLAUDE_ALLOWED: &str = "Read,Grep,Glob";
 
-/// Claude Code, headless: `claude -p` with the user's settings only, no plugins and no MCP
-/// servers, and no tool that edits.
+/// Claude Code, headless and read-only: `claude -p` on the reviewer's instructions alone, with
+/// no settings, hooks, CLAUDE.md, memory, plugins or MCP servers of the user's or the repo's, in
+/// the permission mode that refuses whatever would ask.
 #[derive(Clone, Debug, Default)]
 pub struct Claude {
     model: Option<String>,
     effort: Option<String>,
-    /// The plugins the user's settings enable, each turned off for the review.
-    plugins: Vec<String>,
+    /// The reviewer rules its system prompt carries.
+    rules: Option<String>,
 }
 
 impl Claude {
-    /// Claude on this `model` at this `effort`, with `claude_home` (`$CLAUDE_CONFIG_DIR`,
-    /// else `~/.claude`) read for the plugins its user settings enable.
-    pub fn new(model: Option<String>, effort: Option<String>, claude_home: &Path) -> Claude {
-        let settings = fs::read_to_string(claude_home.join("settings.json")).unwrap_or_default();
-        let plugins = serde_json::from_str::<Value>(&settings)
-            .ok()
-            .and_then(|settings| settings.get("enabledPlugins")?.as_object().cloned())
-            .map(|plugins| plugins.keys().cloned().collect())
-            .unwrap_or_default();
+    /// Claude on this `model` at this `effort`, held to the reviewer `rules`.
+    pub fn new(model: Option<String>, effort: Option<String>, rules: Option<String>) -> Claude {
         Claude {
             model,
             effort,
-            plugins,
+            rules,
         }
-    }
-
-    /// The `--settings` that turn off every plugin: each one the user's settings name, and
-    /// those synced from claude.ai. Flag settings outrank user settings plugin by plugin.
-    fn plugins_off(&self) -> String {
-        let off: Map<String, Value> = self
-            .plugins
-            .iter()
-            .map(|plugin| (plugin.clone(), Value::Bool(false)))
-            .collect();
-        json!({"enabledPlugins": off, "syncClaudeAiPlugins": false}).to_string()
     }
 }
 
@@ -835,28 +816,41 @@ impl Reviewer for Claude {
         if let Some(effort) = &self.effort {
             cmd.args(["--effort", effort]);
         }
-        cmd.args(["--output-format", "json", "--disallowedTools"])
-            .args(CLAUDE_DISALLOWED)
+        let settings = json!({
+            "autoMemoryEnabled": false,
+            "includeGitInstructions": false,
+            "syncClaudeAiPlugins": false,
+        });
+        cmd.args(["--output-format", "json", "--setting-sources", ""])
+            .arg("--strict-mcp-config")
+            .args(["--settings", &settings.to_string()])
+            .args(["--permission-mode", "dontAsk"])
+            .args(["--tools", CLAUDE_TOOLS])
+            .args(["--allowedTools", CLAUDE_ALLOWED])
             .args([
-                "--setting-sources",
-                "user",
-                "--strict-mcp-config",
-                "--settings",
-            ])
-            .arg(self.plugins_off())
-            .arg("--append-system-prompt")
-            .arg(review::STANDIN_REVIEWER)
-            .env_remove("CLAUDE_CODE_PLUGIN_DIRS")
+                "--system-prompt",
+                &review::standin_prompt(self.rules.as_deref()),
+            ]);
+        // The bundle's folder, outside the checkout, so `sed -n` reads it as Read does.
+        if let Some(dir) = job.prompt.parent() {
+            cmd.arg("--add-dir").arg(dir);
+        }
+        if job.unsaved {
+            cmd.arg("--no-session-persistence");
+        }
+        cmd.env_remove("CLAUDE_CODE_PLUGIN_DIRS")
             .current_dir(&job.cwd)
             .stdin(Stdio::from(prompt))
             .stdout(Stdio::from(stream))
             .stderr(Stdio::from(log));
         let outcome = run(cmd, job.timeout)?;
         let result = fs::read_to_string(&job.stream).unwrap_or_default();
-        let report = serde_json::from_str::<Value>(&result)
-            .ok()
-            .and_then(|result| Some(result.get("result")?.as_str()?.to_owned()))
-            .unwrap_or_default();
+        let result: Value = serde_json::from_str(&result).unwrap_or_default();
+        // Its text is Claude Code's notice, not a report, whatever the run exits with.
+        if result["stop_reason"] == "refusal" {
+            return Err(ReviewerError::Refused);
+        }
+        let report = result["result"].as_str().unwrap_or_default();
         if let Some(code) = outcome {
             // Its failure's own words are its `result` and its stderr, not what it read.
             let log = fs::read_to_string(job.stream.with_extension("log")).unwrap_or_default();
@@ -964,6 +958,7 @@ impl fmt::Display for ReviewerError {
         match self {
             ReviewerError::Start(e) => write!(f, "cannot start: {e}"),
             ReviewerError::Exited(Some(code)) => write!(f, "exited {code}"),
+            ReviewerError::Refused => write!(f, "refused the review"),
             ReviewerError::Exited(None) => write!(f, "was killed by a signal"),
             ReviewerError::TimedOut(timeout) => write!(f, "timed out after {}s", timeout.as_secs()),
             ReviewerError::Files(e) => write!(f, "cannot open its files: {e}"),
@@ -1030,6 +1025,7 @@ mod seams {
             report: dir.join("report"),
             stream: dir.join("stream"),
             timeout: Duration::from_secs(1),
+            unsaved: false,
         };
         fs::create_dir_all(dir.join(format!("repo-{}", std::process::id())).join("app")).unwrap();
         let (checkout, within) = agy.checkout(&job).unwrap();

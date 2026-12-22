@@ -13,8 +13,8 @@ review.sh [--tier hard|standard|trivial] [--escalation] <base> <label> [<spec>] 
 ```
 
 (`--escalation` is passed through to factory; a review.sh older than the round cap, docs/adr/0002, lacks it.
-`factory review` also takes `--standalone` and `--follow-up <issue>`, below; a review.sh that does not pass
-them through cannot run a retro's review or a follow-up's.)
+`factory review` also takes `--standalone`, `--eval` and `--follow-up <issue>`, below; a review.sh that does
+not pass them through cannot run a retro's review, an eval or a follow-up's.)
 
 The shim checks the label (letters, digits, `_`, `-`) and the tier before it calls factory, and exits 2 with a
 `code-review: ` line on stderr when either is wrong. It runs:
@@ -30,7 +30,12 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   with exit 2 and one line saying to report what is still open; `--escalation` on rounds 1 and 2 is refused too.
 - A label that names no round (`t1`, `retro-lab-light2`, `t1-r5-light-2`, a zero-padded `t1-r02`, an empty
   prefix `-r1`) is refused unless the review is
-  `--standalone`, a review outside a ticket such as a retro's; `--standalone` with a `-rN` label is refused.
+  `--standalone`, a review outside a ticket such as a retro's, or `--eval`; either with a `-rN` label is refused.
+- `--eval` runs the same review to try a reviewer out. It takes no round and no cap: it reviews work a prefix
+  has reviewed to its cap, and the same label may run again. Its files go in `<state>/reviews/<repo>/eval/`, its
+  `review` event and `--json` carry `eval` (`true`), `factory wait review <label>` waits for it as for any
+  review, and `factory stats` counts it nowhere: not its event, and not the reviewer's session. It does not go
+  with `--standalone`, `--escalation` or `--follow-up`.
 - A round past 2 needs an `escalation` event naming the prefix in this repo's ledger. `--escalation` on round 3,
   round 4 or the light review after round 4 logs that event itself (`repo`, `prefix`, `ticket`, `label`) as
   the reviewer starts, once a backend has passed its preflight, so a round refused or with no backend to run it
@@ -54,6 +59,11 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
 - `--skill` is the reviewer skill every backend's prompt carries, so a worktree's review.sh runs that worktree's
   skill and no backend spends a turn loading it. Without it, factory takes `[review] skill` from its config,
   else `~/.agents/skills/code-review/SKILL.md`.
+- The bundle's coding standards are the base commit's, so a change can't edit the rules that judge it: the first
+  of `CODING_STANDARDS.md`, `CONTRIBUTING.md`, `CLAUDE.md` and `AGENTS.md` the base has, a link followed to its
+  file. When the change under review edits that file, a line above it says so. Where the base has none and the
+  change adds one, the bundle says the base has none and carries the new file, marked as proposed. A standards
+  file nobody committed is not read.
 - The tier picks the chain of reviewers, as review.sh's did: a spec review (`spec-*`) is the `spec` tier, whatever the diff or tag, on its own chain; a diff of only
   docs and config (at most 400 lines), or of at most 5 lines and no test, is `trivial` unless tagged hard; else
   the caller's tier, or standard. The chains and pools are factory's config (`[review.chains]`, `config.rs`),
@@ -87,6 +97,19 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
 - A review Claude ran is same-vendor: Claude's agents write the work. Its report opens with
   `> Same-vendor review: Claude reviewed this, not a second vendor.`, and its event and `--json` carry
   `same_vendor` (`true`).
+- The Claude stand-in runs on its reviewer instructions alone. Its system prompt says what it is and carries the
+  reviewer rules of the file `[review] steering` names in factory's config, else of `~/.codex/AGENTS.md` while
+  that is there, so Codex and the stand-in read one text; a named file that can't be read refuses the review with
+  exit 2. It loads no settings, hooks, CLAUDE.md, memory, plugins or MCP servers of the user's or the repo's
+  (`--setting-sources ""`), and has the tools Read, Grep, Glob and Bash in the permission mode `dontAsk`, which
+  refuses whatever would ask. No rule allows a Bash command: Claude Code runs the ones it can tell only read
+  (`git diff`, `git log`, `git show`, `git status`, `sed -n`, `rg`) without one, and refuses the rest, down to
+  `git diff --output=<file>`, which a rule such as `Bash(git diff:*)` would let write. It can read the bundle's
+  folder, outside the checkout.
+- A Claude run's `model`, in the event and `--json`, is the one that answered, by its result's `modelUsage`
+  (`claude-opus-5-6`), not the alias it was asked by (`opus`). A run Claude refuses (`stop_reason` `refusal`) is
+  a failed run and moves on like any other; when no harness is left, the event's `outcome` is `refused`, not
+  `error`, and it has no verdict.
 - An agy pool whose usage answer can't be read (the query fails, or the answer shows no buckets for its one
   quota group) is skipped with one stderr line, `factory: <pool> skipped: <why>`, and `factory status` shows its quota
   as unknown with the reason until a review learns it again.
@@ -124,7 +147,7 @@ Every run, failed ones too, logs one `review` event with review.sh's fields: `re
 branch spec outcome verdict reason reviewer tier tier_source pool model effort tokens duration_s report stream
 bundle_bytes files` and the report's `FINDINGS:` words, `from` and `head` as 8 characters. `reviewer` is the
 CLI (`agy`, `codex`, `claude`), `pool` the backend. factory adds `backend`, `fallback_from`, `skipped`,
-`failed`, `same_vendor`, `findings`, `began` (when the daemon noted the run's start) and the counts.
+`failed`, `same_vendor`, `eval`, `findings`, `began` (when the daemon noted the run's start) and the counts.
 
 ## What the shim prints and returns
 
@@ -139,10 +162,10 @@ CLI (`agy`, `codex`, `claude`), `pool` the backend. factory adds `backend`, `fal
 ## `factory wait review <label> [--timeout <duration>]`
 
 Blocks, silent, until the review `<label>` ends, then prints the same one line `factory review` printed (for a
-review that failed, `review <label>: error (<reason>)`, plus ` → <report>` when one was written). The default
+review that failed, `review <label>: error (<reason>)`, or `refused` for `error` when the model refused it, plus ` → <report>` when one was written). The default
 timeout is 9 minutes.
 
-- Exit 0 for a clean review; 10 for findings or a review that ended in an error; 124 when none ended in time.
+- Exit 0 for a clean review; 10 for findings or a review that failed; 124 when none ended in time.
   Run it again to keep waiting.
 - `--json` prints the `review` event with an `exit` field.
 - It waits in the repo of the directory it runs in; from a directory that is no repo it takes the label in any

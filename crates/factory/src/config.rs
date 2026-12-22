@@ -74,6 +74,7 @@
 //!
 //! [review]
 //! skill = "~/.agents/skills/code-review/SKILL.md"  # the reviewer skill every prompt carries
+//! steering = "~/.codex/AGENTS.md"  # the reviewer rules the Claude stand-in's prompt carries
 //! step_over = "3m"         # how long a review queues on a full agy pool set to "queue" before
 //!                          # a later pool of its chain with room takes it (default 3m)
 //!
@@ -218,6 +219,8 @@ pub struct ReviewSetup {
     pub trivial: Vec<Step>,
     /// The reviewer skill the prompt carries, as configured.
     pub skill: Option<PathBuf>,
+    /// The reviewer rules the Claude stand-in's prompt carries, as configured.
+    pub steering: Option<PathBuf>,
     /// `[agy] hold_at_percent`: the share of either bucket of agy's model group from which its
     /// backends hold off, until that bucket resets.
     pub agy_hold_at: f64,
@@ -571,6 +574,7 @@ struct Review {
     #[serde(default)]
     chains: Chains,
     skill: Option<String>,
+    steering: Option<String>,
     step_over: Option<String>,
 }
 
@@ -863,6 +867,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         standard: chain(Tier::Standard, chains.standard)?,
         trivial: chain(Tier::Trivial, chains.trivial)?,
         skill: review.skill.map(|skill| expand_home(&skill)),
+        steering: review.steering.map(|rules| expand_home(&rules)),
         backends,
         agy_hold_at,
         step_over,

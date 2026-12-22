@@ -18,6 +18,9 @@ const TIMEOUT: Duration = Duration::from_secs(60);
 const UNTRACKED_LIMIT: usize = 200;
 const UNTRACKED_BYTES: u64 = 16 << 20;
 
+/// The most links followed from one file of a commit to another.
+const LINKS: usize = 5;
+
 /// What naming a build asks of the checkout it is built from (`factory --version`).
 pub trait Build {
     /// Where the directory sits in its work tree, as `git rev-parse --show-prefix` says.
@@ -71,6 +74,11 @@ pub trait Repo {
     /// The tree of the commit `rev` names: what it holds, whatever its history; none when
     /// it names no commit.
     fn tree(&self, rev: &str) -> Result<Option<String>, GitError>;
+    /// The commit `base...HEAD` starts from: where HEAD's history left `base`'s.
+    fn fork(&self, base: &str) -> Result<String, GitError>;
+    /// The text of the file at `path`, from the top of the tree, in the commit `rev` names, a
+    /// link followed to the file it names in that commit; none when there is no such file.
+    fn text(&self, rev: &str, path: &str) -> Result<Option<String>, GitError>;
     /// The full diff of `base...HEAD`, with `context` lines around each change. Lockfiles are
     /// left out: they show in the diff stat only.
     fn diff(&self, base: &str, context: u32) -> Result<String, GitError>;
@@ -285,6 +293,26 @@ impl Drop for Checkout {
     }
 }
 
+/// The path, from the top of the tree, that the link at `path` to `target` names; none when it
+/// leaves the tree or names its top.
+fn linked(path: &str, target: &str) -> Option<String> {
+    if target.starts_with('/') {
+        return None;
+    }
+    let mut names: Vec<&str> = path.split('/').collect();
+    names.pop();
+    for name in target.split('/') {
+        match name {
+            "" | "." => {}
+            ".." => {
+                names.pop()?;
+            }
+            name => names.push(name),
+        }
+    }
+    (!names.is_empty()).then(|| names.join("/"))
+}
+
 /// The error a git command that exited non-zero is: its first stderr line.
 fn failed(args: &[&str], output: &Output) -> GitError {
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -375,6 +403,31 @@ impl Repo for GitRepo {
 
     fn tree(&self, rev: &str) -> Result<Option<String>, GitError> {
         self.object(&format!("{rev}^{{commit}}^{{tree}}"))
+    }
+
+    fn fork(&self, base: &str) -> Result<String, GitError> {
+        let fork = self.git(&["merge-base", base, HEAD])?;
+        Ok(fork.trim_end().to_owned())
+    }
+
+    fn text(&self, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+        let mut path = path.to_owned();
+        for _ in 0..=LINKS {
+            let entry = self.git(&["ls-tree", "--full-tree", rev, "--", &path])?;
+            let is_link = entry.starts_with("120000 ");
+            if !is_link && !entry.starts_with("100") {
+                return Ok(None);
+            }
+            let text = self.git(&["cat-file", "blob", &format!("{rev}:{path}")])?;
+            if !is_link {
+                return Ok(Some(text));
+            }
+            let Some(target) = linked(&path, &text) else {
+                return Ok(None);
+            };
+            path = target;
+        }
+        Ok(None)
     }
 
     fn diff(&self, base: &str, context: u32) -> Result<String, GitError> {
@@ -750,6 +803,8 @@ pub struct FakeRepo {
     pub revs: Vec<(String, String)>,
     /// Each known rev and the tree of its commit.
     pub trees: Vec<(String, String)>,
+    /// Each (rev, path) and the text of that file in that commit.
+    pub texts: Vec<(String, String, String)>,
     pub diff: String,
     /// Each (base, head) pair and the patch of `base...head`; empty for any other.
     pub patches: Vec<(String, String, String)>,
@@ -825,6 +880,18 @@ impl Repo for FakeRepo {
             .iter()
             .find(|(known, _)| known == rev)
             .map(|(_, tree)| tree.clone()))
+    }
+
+    fn fork(&self, base: &str) -> Result<String, GitError> {
+        Ok(base.to_owned())
+    }
+
+    fn text(&self, rev: &str, path: &str) -> Result<Option<String>, GitError> {
+        Ok(self
+            .texts
+            .iter()
+            .find(|(r, p, _)| r == rev && p == path)
+            .map(|(_, _, text)| text.clone()))
     }
 
     fn diff(&self, _base: &str, _context: u32) -> Result<String, GitError> {

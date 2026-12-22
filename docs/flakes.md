@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-22: claude::a_version_5_store_migrates_in_place_keeping_its_reading
+
+- **Symptom**: the push run of #338 (b34d0e2, run 50937717278) failed at `claude.rs:535`: after `kill_daemon`, `factory quota claude` exited 3 with `lost the daemon … Broken pipe`, not 75. The pull_request run of the same commit passed.
+- **Cause**: the test's stop helpers. They waited for the daemon's process to be gone, but in 14 of 1,600 runs at 16 copies in a 200% CPU scope its listening socket was still in `/proc/net/unix` 2 to 100 ms later, with no process found holding it. A client that connected in that time reached the dead daemon's queue and had its connection reset. In real use systemd holds the socket, so no client meets this.
+- **Fix**: `support::end_daemon`, which both helpers now call, also waits until the sockets that listened before the signal are gone. The old helper failed 1 of 240 runs under that load, the new one 0 of 1,120.
+
 ## 2026-12-14: ci_fleet::an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes
 
 - **Symptom**: the push run of #318 (e251dd3, run 49349432439, attempt 1) failed at `ci_fleet.rs:253`: after `wait ci 12`, the reads did not end with main's two reads (`branches/main`, then `runs?head_sha=<main head>`). The wait's `runs?head_sha=c0ffee…` read came last. The pull_request run of the same commit passed, and #318 touched none of the CI watcher.

@@ -145,60 +145,9 @@ pub(crate) fn configure(sandbox: &Sandbox, toml: &str) {
 }
 
 /// The value that follows `flag` in `argv`.
-fn after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+pub(crate) fn after<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
     let at = argv.iter().position(|arg| arg == flag)?;
     argv.get(at + 1).map(String::as_str)
-}
-
-#[test]
-fn claude_reviews_with_user_settings_only_and_no_plugins_or_mcp_servers() {
-    let sandbox = Sandbox::new().env("CLAUDE_CODE_PLUGIN_DIRS", "/tmp/somewhere");
-    let repo = sandbox.repo();
-    configure(&sandbox, "[[review.backend]]\ncli = \"claude\"\n");
-    fs::create_dir_all(sandbox.path("home/.claude")).unwrap();
-    fs::write(
-        sandbox.path("home/.claude/settings.json"),
-        r#"{"enabledPlugins": {"helper@market": true, "idle@market": false}, "model": "opus"}"#,
-    )
-    .unwrap();
-    sandbox.fake(
-        "claude",
-        &format!(
-            "printf '%s' \"${{CLAUDE_CODE_PLUGIN_DIRS-unset}}\" > \"$0.plugin-dirs\"\n{}",
-            claude_writes(CLEAN_REPORT)
-        ),
-    );
-
-    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t1"]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    let calls = sandbox.calls("claude");
-    assert_eq!(calls.len(), 1, "{calls:?}");
-    let argv = &calls[0];
-    assert_eq!(after(argv, "--setting-sources"), Some("user"), "{argv:?}");
-    assert!(
-        argv.iter().any(|arg| arg == "--strict-mcp-config"),
-        "{argv:?}"
-    );
-    for absent in ["--mcp-config", "--plugin-dir", "--bare"] {
-        assert!(
-            !argv.iter().any(|arg| arg == absent),
-            "{absent} in {argv:?}"
-        );
-    }
-    let settings: Value = serde_json::from_str(after(argv, "--settings").unwrap()).unwrap();
-    assert_eq!(
-        settings["enabledPlugins"]["helper@market"], false,
-        "{settings}"
-    );
-    assert_eq!(
-        settings["enabledPlugins"]["idle@market"], false,
-        "{settings}"
-    );
-    assert_eq!(
-        fs::read_to_string(sandbox.path("bin/claude.plugin-dirs")).unwrap(),
-        "unset"
-    );
 }
 
 /// `sandbox` as a herdr pane: herdr's pane variables are set.
@@ -464,20 +413,7 @@ fn a_review_finding_its_backend_full_queues_for_it_when_configured_to() {
 
 /// Kills the daemon the way a crash would, and waits until its socket stops answering.
 pub(crate) fn kill_daemon(sandbox: &Sandbox) {
-    stop_daemon(sandbox, Signal::KILL);
-}
-
-/// Sends the daemon `signal`, and waits until it is gone: a client may start the next one at
-/// once.
-fn stop_daemon(sandbox: &Sandbox, signal: Signal) {
-    let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).unwrap_or_default();
-    let pid: u32 = pid.trim().parse().unwrap_or(0);
-    assert!(pid > 0, "no daemon pid");
-    support::kill_group(pid, signal);
-    assert!(
-        world::poll_until(|| support::daemon_gone(pid)),
-        "the daemon outlived {signal:?}"
-    );
+    support::end_daemon(sandbox, Signal::KILL);
 }
 
 /// How many reviews `factory status` says run on the pool `name`.
@@ -509,7 +445,7 @@ fn a_running_reviews_slot_outlives_a_daemon_restart_until_the_review_ends() {
             "codex never started"
         );
 
-        stop_daemon(&sandbox, signal);
+        support::end_daemon(&sandbox, signal);
         let second = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2", "--json"]);
 
         assert_eq!(second.code, 0, "{signal:?}: {second:?}");
@@ -708,7 +644,7 @@ fn a_review_queued_when_the_daemon_stops_waits_on_under_the_next_from_its_first_
             "t2 never queued"
         );
 
-        stop_daemon(&sandbox, signal);
+        support::end_daemon(&sandbox, signal);
 
         assert!(
             world::poll_until(|| review_queue(&sandbox) == queued),
