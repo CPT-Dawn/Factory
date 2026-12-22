@@ -18,9 +18,10 @@ use factory_adapters::process;
 use factory_adapters::stats::GitHistory;
 use factory_adapters::upkeep::GitUpkeep;
 use factory_core::doctor::{
-    self, Branch, Daemon, Diagnosis, Doc, Facts, Files, Read, Replies, Repo, Skill, Used, Worktree,
-    quoted_paths,
+    self, Branch, Daemon, Diagnosis, Doc, Facts, Files, PrivateList, Read, Replies, Repo, Skill,
+    Used, Worktree, quoted_paths,
 };
+use factory_core::hook;
 use factory_core::tier::Tier;
 use factory_core::timestamp::Timestamp;
 use serde_json::Value;
@@ -100,7 +101,26 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         models_used: used(&metrics, now),
         dialogs: dialogs(&paths.ledger(), since),
         fallbacks,
+        private_list: private_list(),
+        hook_config: config::hook_settings(&paths.config).map(drop).map_err(said),
     })
+}
+
+/// The private-address list: how much it holds and who can read it, never what it says.
+fn private_list() -> Read<Option<PrivateList>> {
+    let path = paths::private_addresses();
+    let meta = match fs::metadata(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        meta => meta.map_err(cannot(&path))?,
+    };
+    let list = hook::address_list(&fs::read_to_string(&path).map_err(cannot(&path))?);
+    let mode = meta.mode() & 0o777;
+    Ok(Some(PrivateList {
+        path: path.display().to_string(),
+        addresses: list.addresses.len(),
+        odd_lines: list.odd_lines,
+        open_mode: (mode & 0o044 != 0).then_some(mode),
+    }))
 }
 
 #[allow(clippy::needless_pass_by_value)] // the shape `map_err` takes

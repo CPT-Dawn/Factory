@@ -66,6 +66,8 @@ mod lab_snapshot;
 mod lab_usb;
 mod log;
 #[cfg(test)]
+mod private_address;
+#[cfg(test)]
 mod prune;
 #[cfg(test)]
 mod recall;

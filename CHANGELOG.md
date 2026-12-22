@@ -4,6 +4,8 @@ What changes for whoever runs Factory, newest first. Versions follow [Semantic V
 
 ## Unreleased
 
+Delete `[hook] private_addresses` from `config.toml`: commits and pushes are refused while it is there. To turn the guard on, list your private addresses in `~/.local/share/factory/private-addresses`, one a line, and `chmod 600` it.
+
 ### New
 
 - `devlab run` and `acquire` take `--serial` and `--model` to lease the phone they name, and `--api LEVEL` to lease an emulator of that Android API level.
@@ -11,6 +13,8 @@ What changes for whoever runs Factory, newest first. Versions follow [Semantic V
 
 ### Changed
 
+- The private-address guard reads its list from that file, outside git, and `factory doctor` says how many addresses it holds.
+- It checks what a commit or push really adds, binary files, messages, authors, committers and annotated tags included, and matches an address only as a whole. Its refusal names the repo and the file and line or the commit.
 - Room counts CI's memory once, in what jobs can't give back. A CI job's need no longer includes its page cache, a job on the VPS (`[ci] vps_runners`) books nothing on this PC, and what running jobs hold already is not set aside again. A need is learned by job name, not by class, from the `ci-job-end` events the CI runner logs: `factory log ci-job-end repo=<owner/name> job=<name> held_mb=<MB>`. The daemon no longer measures jobs itself, `factory status --json` drops `lab.needs.measuring`, and a CI need names its `job`, not its `class`.
 - One owner may lease every phone while no other owner waits for one. Set `maxDevicesPerOwner` to keep a fixed cap.
 - `devlab` no longer queues for memory when the stack it asks for runs already.

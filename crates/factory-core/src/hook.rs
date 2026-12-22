@@ -8,12 +8,18 @@ mod guard;
 mod harness;
 mod js;
 mod kill;
+mod private;
 mod scope;
 pub(crate) mod shell;
 
 pub use harness::{Places, expand_tilde, harness_write, unattended_op, worktree_ssh};
 pub use kill::{Process, Processes, guarded_kill};
+pub use private::{
+    AddressList, Changes, Patch, Sent, Staged, Tag, address_list, mentions_private,
+    private_address, pushed_address,
+};
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -63,6 +69,29 @@ pub struct GitAction {
     pub added: Option<Vec<String>>,
     /// A push, which sends commits and takes nothing staged along: what it was told to send.
     pub push: Option<Push>,
+    /// What else a commit's own words and the variables of the command say of it.
+    pub commit: Commit,
+}
+
+/// What a commit is made of besides what it takes along.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Commit {
+    /// It commits the pathspecs it names and nothing else that is staged.
+    pub only: bool,
+    /// The pathspecs an earlier `git add -f` named, whose ignored files are staged too; none named
+    /// for all of them.
+    pub forced: Option<Vec<String>>,
+    /// The words that end up in the commit: its message, trailers and named author.
+    pub words: Vec<String>,
+    /// The files it reads its message from.
+    pub files: Vec<String>,
+    /// The configuration `git -c` gives that says who commits.
+    pub config: Vec<String>,
+    /// The variables the command sets that say who commits.
+    pub variables: Vec<(String, String)>,
+    /// Whether it takes another author than git would name: `--author`, or the author of the
+    /// commit it amends or reuses.
+    pub author_set: bool,
 }
 
 impl GitAction {
@@ -91,6 +120,8 @@ pub struct Push {
     pub remote: Option<String>,
     /// What it sends; nothing for a push that only deletes.
     pub refs: Vec<PushRef>,
+    /// Whether the annotated tags of what it sends go too (`--follow-tags`).
+    pub follow_tags: bool,
 }
 
 /// One thing a push sends.
@@ -415,6 +446,7 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
     struct Staged {
         tracked: bool,
         added: Option<Vec<String>>,
+        forced: Option<Vec<String>>,
     }
     let mut dirs = Directories::default();
     let mut staged: BTreeMap<[Option<String>; 3], Staged> = BTreeMap::new();
@@ -444,11 +476,19 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
             .or_default();
         match sub.as_str() {
             "add" | "stage" => {
-                let (all, update, paths) = add_args(args);
+                let AddArgs {
+                    all,
+                    update,
+                    force,
+                    paths,
+                } = add_args(args);
                 // Pathspecs narrow `-u` and `-A` to themselves.
                 if update && !all && paths.is_empty() {
                     here.tracked = true;
                 } else {
+                    if force {
+                        stage_more(&mut here.forced, paths.clone());
+                    }
                     stage_more(&mut here.added, paths);
                 }
             }
@@ -456,11 +496,35 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
                 let mut added = here.added.clone();
                 let mut tracked = here.tracked;
                 let mut push = None;
+                let mut commit = Commit::default();
                 if sub == "commit" {
                     let own = commit_args(args);
                     tracked |= own.all;
+                    let only = own.paths.as_ref().is_some_and(|paths| !paths.is_empty())
+                        && !own.all
+                        && !own.include;
+                    if only {
+                        (tracked, added) = (false, None);
+                    }
                     if let Some(paths) = own.paths {
                         stage_more(&mut added, paths);
+                    }
+                    commit = Commit {
+                        only,
+                        forced: here.forced.clone(),
+                        words: own.words,
+                        files: own.files,
+                        config: git.config,
+                        variables: identity_variables(&call.assignments),
+                        author_set: own.author_set,
+                    };
+                    // `-F -` reads the message from the line itself, or from what feeds it.
+                    if commit
+                        .files
+                        .iter()
+                        .any(|file| file == "-" || file == "/dev/stdin")
+                    {
+                        commit.words.push(command.to_owned());
                     }
                 } else {
                     (tracked, added) = (false, None);
@@ -473,6 +537,7 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
                     tracked,
                     added,
                     push,
+                    commit,
                 };
                 if !actions.contains(&action) {
                     actions.push(action);
@@ -493,9 +558,16 @@ fn stage_more(added: &mut Option<Vec<String>>, paths: Vec<String>) {
     }
 }
 
-/// What `git add` was told: whether `-A`, whether `-u`, and the pathspecs.
-fn add_args(args: &[String]) -> (bool, bool, Vec<String>) {
-    let (mut all, mut update) = (false, false);
+/// What `git add` was told: whether `-A`, `-u` and `-f`, and the pathspecs.
+struct AddArgs {
+    all: bool,
+    update: bool,
+    force: bool,
+    paths: Vec<String>,
+}
+
+fn add_args(args: &[String]) -> AddArgs {
+    let (mut all, mut update, mut force) = (false, false, false);
     let mut paths = Vec::new();
     let mut options_end = false;
     for arg in args {
@@ -503,22 +575,36 @@ fn add_args(args: &[String]) -> (bool, bool, Vec<String>) {
             paths.push(arg.clone());
         } else if arg == "--" {
             options_end = true;
-        } else if arg == "--all" || is_short_flag(arg, 'A') {
-            all = true;
-        } else if arg == "--update" || is_short_flag(arg, 'u') {
-            update = true;
+        } else {
+            all |= arg == "--all" || is_short_flag(arg, 'A');
+            update |= arg == "--update" || is_short_flag(arg, 'u');
+            force |= arg == "--force" || is_short_flag(arg, 'f');
         }
     }
-    (all, update, paths)
+    AddArgs {
+        all,
+        update,
+        force,
+        paths,
+    }
 }
 
-/// What `git commit` was told that changes what it takes along.
+/// What `git commit` was told that changes what it takes along or what it says.
+#[derive(Default)]
 struct CommitArgs {
     /// `-a`: every tracked change.
     all: bool,
-    /// The working tree of these pathspecs (`--only` or `--include`); none listed for
-    /// `--pathspec-from-file`, which could name any.
+    /// `-i`: what is staged goes along with the pathspecs.
+    include: bool,
+    /// The working tree of these pathspecs; none listed for `--pathspec-from-file`, which could
+    /// name any.
     paths: Option<Vec<String>>,
+    /// The values of `-m`, `--message`, `--trailer` and `--author`.
+    words: Vec<String>,
+    /// The values of `-F` and `--file`.
+    files: Vec<String>,
+    /// `--author`, or the author of another commit: `--amend`, `-C` or `-c`.
+    author_set: bool,
 }
 
 /// The short options of `git commit` that take a value, attached or as the next word.
@@ -527,31 +613,48 @@ const COMMIT_SHORT_VALUES: &[char] = &['m', 'F', 'C', 'c', 't'];
 const COMMIT_SHORT_OPTIONAL: &[char] = &['S', 'u'];
 /// Its long options that take the next word as their value when no `=` gives it.
 const COMMIT_LONG_VALUES: &[&str] = &[
-    "--message",
-    "--file",
-    "--reuse-message",
-    "--reedit-message",
-    "--author",
-    "--date",
-    "--template",
-    "--fixup",
-    "--squash",
-    "--cleanup",
-    "--trailer",
-    "--pathspec-from-file",
+    "message",
+    "file",
+    "reuse-message",
+    "reedit-message",
+    "author",
+    "date",
+    "template",
+    "fixup",
+    "squash",
+    "cleanup",
+    "trailer",
+    "pathspec-from-file",
 ];
 
+impl CommitArgs {
+    /// Takes the value of the option `name`, the long one or the short one's long name.
+    fn value(&mut self, name: &str, value: &str) {
+        match name {
+            "message" | "trailer" => self.words.push(value.to_owned()),
+            "author" => {
+                self.words.push(value.to_owned());
+                self.author_set = true;
+            }
+            "file" => self.files.push(value.to_owned()),
+            "reuse-message" | "reedit-message" => self.author_set = true,
+            _ => {}
+        }
+    }
+}
+
 fn commit_args(args: &[String]) -> CommitArgs {
-    let mut all = false;
+    let mut said = CommitArgs::default();
     let mut paths: Vec<String> = Vec::new();
     let mut from_file = false;
-    let mut skip_next = false;
+    let (mut amend, mut reset_author) = (false, false);
+    // The option whose value is the next word.
+    let mut value_of: Option<&str> = None;
     let mut options_end = false;
     for arg in args {
-        if std::mem::take(&mut skip_next) {
-            continue;
-        }
-        if options_end || !arg.starts_with('-') || arg == "-" {
+        if let Some(name) = value_of.take() {
+            said.value(name, arg);
+        } else if options_end || !arg.starts_with('-') || arg == "-" {
             paths.push(arg.clone());
         } else if arg == "--" {
             options_end = true;
@@ -559,15 +662,37 @@ fn commit_args(args: &[String]) -> CommitArgs {
             let (name, value) = long
                 .split_once('=')
                 .map_or((long, None), |(n, v)| (n, Some(v)));
-            all |= name == "all";
+            said.all |= name == "all";
+            said.include |= name == "include";
+            amend |= name == "amend";
+            reset_author |= name == "reset-author";
             from_file |= name == "pathspec-from-file";
-            skip_next = value.is_none() && COMMIT_LONG_VALUES.contains(&arg.as_str());
+            match value {
+                Some(value) => said.value(name, value),
+                None => {
+                    value_of = COMMIT_LONG_VALUES
+                        .iter()
+                        .copied()
+                        .find(|long| *long == name)
+                }
+            }
         } else {
             for (at, flag) in arg.char_indices().skip(1) {
-                all |= flag == 'a';
+                said.all |= flag == 'a';
+                said.include |= flag == 'i';
                 if COMMIT_SHORT_VALUES.contains(&flag) {
+                    let name = match flag {
+                        'm' => "message",
+                        'F' => "file",
+                        'C' => "reuse-message",
+                        'c' => "reedit-message",
+                        _ => "template",
+                    };
                     // The rest of the word is the value, or else the next word is.
-                    skip_next = at + flag.len_utf8() == arg.len();
+                    match &arg[at + flag.len_utf8()..] {
+                        "" => value_of = Some(name),
+                        value => said.value(name, value),
+                    }
                     break;
                 }
                 if COMMIT_SHORT_OPTIONAL.contains(&flag) {
@@ -576,12 +701,27 @@ fn commit_args(args: &[String]) -> CommitArgs {
             }
         }
     }
-    let paths = if from_file {
+    said.author_set |= amend && !reset_author;
+    said.paths = if from_file {
         Some(Vec::new())
     } else {
         (!paths.is_empty()).then_some(paths)
     };
-    CommitArgs { all, paths }
+    said
+}
+
+/// The variables of a command's assignments that say who commits.
+fn identity_variables(assignments: &[&str]) -> Vec<(String, String)> {
+    assignments
+        .iter()
+        .filter_map(|assignment| assignment.split_once('='))
+        .filter(|(name, _)| {
+            *name == "EMAIL"
+                || name.starts_with("GIT_AUTHOR_")
+                || name.starts_with("GIT_COMMITTER_")
+        })
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .collect()
 }
 
 /// The long options of `git push` that take the next word as their value when no `=` gives it.
@@ -593,6 +733,7 @@ fn push_args(args: &[String]) -> Push {
     let mut remote = None;
     let mut specs: Vec<&str> = Vec::new();
     let (mut branches, mut tags, mut delete) = (false, false, false);
+    let mut follow_tags = false;
     let mut skip_next = false;
     let mut options_end = false;
     for (at, arg) in args.iter().enumerate() {
@@ -614,6 +755,7 @@ fn push_args(args: &[String]) -> Push {
             match name {
                 "all" | "branches" => branches = true,
                 "tags" => tags = true,
+                "follow-tags" => follow_tags = true,
                 "mirror" => (branches, tags) = (true, true),
                 "delete" => delete = true,
                 "repo" => {
@@ -676,14 +818,29 @@ fn push_args(args: &[String]) -> Push {
             more(PushRef::Current);
         }
     }
-    Push { remote, refs }
+    Push {
+        remote,
+        refs,
+        follow_tags,
+    }
 }
 
-/// `next` as seen from `base`: an absolute path stands alone.
+/// `next` as seen from `base`: an absolute path stands alone, and so does one from the home
+/// directory, which `$HOME` names as well as `~` does.
 fn join(base: Option<&str>, next: &str) -> String {
+    let next = ["$HOME", "${HOME}"]
+        .iter()
+        .find_map(|home| next.strip_prefix(home))
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .map_or_else(
+            || Cow::Borrowed(next),
+            |rest| Cow::Owned(format!("~{rest}")),
+        );
     match base {
-        Some(base) => Path::new(base).join(next).to_string_lossy().into_owned(),
-        None => next.to_owned(),
+        Some(base) if !next.starts_with('~') => {
+            Path::new(base).join(&*next).to_string_lossy().into_owned()
+        }
+        _ => next.into_owned(),
     }
 }
 
@@ -697,6 +854,8 @@ struct GitGlobals<'a> {
     dir: Option<String>,
     git_dir: Option<String>,
     work_tree: Option<String>,
+    /// The `-c` configuration that says who commits.
+    config: Vec<String>,
     rest: &'a [String],
 }
 
@@ -712,6 +871,7 @@ impl<'a> GitGlobals<'a> {
                 _ => {}
             }
         }
+        let mut config = Vec::new();
         let mut at = 0;
         while let Some(arg) = args.get(at) {
             let value = args.get(at + 1).cloned();
@@ -723,7 +883,13 @@ impl<'a> GitGlobals<'a> {
                 }
                 _ if arg == "--git-dir" => git_dir = value,
                 _ if arg == "--work-tree" => work_tree = value,
-                _ if matches!(arg.as_str(), "-c" | "--namespace" | "--config-env") => {}
+                _ if arg == "-c" => config.extend(value.filter(|given| {
+                    let key = given.to_ascii_lowercase();
+                    ["user.", "author.", "committer."]
+                        .iter()
+                        .any(|section| key.starts_with(section))
+                })),
+                _ if matches!(arg.as_str(), "--namespace" | "--config-env") => {}
                 Some(("--git-dir", given)) => {
                     git_dir = Some(given.to_owned());
                     at += 1;
@@ -748,6 +914,7 @@ impl<'a> GitGlobals<'a> {
             git_dir: from_dir(git_dir),
             work_tree: from_dir(work_tree),
             dir,
+            config,
             rest: args.get(at..).unwrap_or_default(),
         }
     }
@@ -772,109 +939,6 @@ fn all_parts(command: &str) -> Vec<Part> {
         }
     }
     all
-}
-
-/// The refusal for a staged diff that adds one of the private `addresses`, naming the file and not
-/// the address, since the line lands in the agent's transcript. Addresses match without case;
-/// an empty one matches nothing.
-pub fn private_address(diff: &str, addresses: &[String]) -> Option<String> {
-    let named = leaking_file(diff, &needles(addresses), "git diff --cached --name-only")?;
-    Some(format!(
-        "The staged diff adds a private address in {named}: remove it, or unstage that file, then commit again."
-    ))
-}
-
-/// One commit a push sends: its short sha and its patch, a combined diff for a merge.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Patch {
-    pub commit: String,
-    pub diff: String,
-}
-
-/// The refusal for a push whose commits, given oldest first, add one of the private
-/// `addresses`: it names the first commit that does and its file, as [`private_address`] does.
-pub fn pushed_address(sent: &[Patch], addresses: &[String]) -> Option<String> {
-    let needles = needles(addresses);
-    sent.iter().find_map(|patch| {
-        let commit = &patch.commit;
-        let look = format!("git show --name-only {commit}");
-        let named = leaking_file(&patch.diff, &needles, &look)?;
-        Some(format!(
-            "Commit {commit} in this push adds a private address in {named}: rewrite that commit without it, then push again."
-        ))
-    })
-}
-
-/// The file in `diff` that adds one of the `needles`, as the refusal may name it: a name that
-/// has the address itself gives way to the command (`look`) that lists the names.
-fn leaking_file(diff: &str, needles: &[String], look: &str) -> Option<String> {
-    if needles.is_empty() {
-        return None;
-    }
-    let has = |text: &str| contains_any(text, needles);
-    // The name may carry the address too; the line must not.
-    let name_of = |file: &str| {
-        if has(file) {
-            format!("a file whose name has it (see {look})")
-        } else {
-            file.to_owned()
-        }
-    };
-    let mut file = "";
-    let mut in_header = false;
-    // A file whose new path carries the address leaks it even when its content is clean,
-    // unless the diff deletes it.
-    let mut named = false;
-    let mut deleted = false;
-    for line in diff.lines() {
-        // A merge's combined diff names the file once.
-        let header = line
-            .strip_prefix("diff --git ")
-            .map(|names| names.rsplit_once(" b/").map_or(names, |(_, new)| new))
-            .or_else(|| line.strip_prefix("diff --cc "))
-            .or_else(|| line.strip_prefix("diff --combined "));
-        if let Some(name) = header {
-            if named && !deleted {
-                return Some(name_of(file));
-            }
-            in_header = true;
-            file = name;
-            named = has(file);
-            deleted = false;
-        } else if line.starts_with("@@") {
-            in_header = false;
-        } else if in_header && line.starts_with("deleted file mode") {
-            deleted = true;
-        } else if !in_header && line.starts_with('+') && has(line) {
-            return Some(name_of(file));
-        }
-    }
-    if named && !deleted {
-        return Some(name_of(file));
-    }
-    None
-}
-
-/// Whether `text` holds one of the private `addresses`, matched as [`private_address`] matches
-/// them: a line that does must not reach the agent's transcript.
-pub fn mentions_private(text: &str, addresses: &[String]) -> bool {
-    contains_any(text, &needles(addresses))
-}
-
-/// The addresses as they are looked for: trimmed, lower case, none empty.
-fn needles(addresses: &[String]) -> Vec<String> {
-    addresses
-        .iter()
-        .map(|a| a.trim().to_lowercase())
-        .filter(|a| !a.is_empty())
-        .collect()
-}
-
-fn contains_any(text: &str, needles: &[String]) -> bool {
-    let lowered = text.to_lowercase();
-    needles
-        .iter()
-        .any(|needle| lowered.contains(needle.as_str()))
 }
 
 /// The JavaScript package managers bun replaces.
