@@ -64,7 +64,7 @@ Every command keeps the same output contract, because its main readers are agent
 | `4` | no lease | | `124` | timeout, so wait again |
 | `10` | needs attention | | | |
 
-The hooks are the one exception. They speak Claude Code's hook protocol, not the one-line rule.
+Two kinds of command are exceptions. The hooks speak Claude Code's hook protocol, and `factory recall` prints one line per match, as grep does.
 
 ## Under the hood
 

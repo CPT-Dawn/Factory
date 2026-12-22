@@ -101,7 +101,7 @@ fn hits_are_newest_first_one_line_each_over_what_was_said_run_returned_and_typed
     assert_eq!(run.code, 0, "{run:?}");
     let got = lines(&run);
     assert!(got[0].starts_with("4 hits, 0 not shown"), "{run:?}");
-    assert!(got[0].contains("lead's log"), "{run:?}");
+    assert!(got[0].contains("main session's log"), "{run:?}");
     assert_eq!(
         &got[1..],
         [
@@ -283,7 +283,7 @@ fn a_session_is_named_by_its_id_a_subagents_id_or_a_path() {
     ] {
         let run = lab.recall(&["needle", "--session", arg]);
         assert!(run.stdout.contains(text), "{run:?}");
-        assert!(!run.stdout.contains("lead's log"), "{run:?}");
+        assert!(!run.stdout.contains("main session's log"), "{run:?}");
     }
     let run = lab.recall(&["needle", "--session", "nothing"]);
     assert_eq!(run.code, 1, "{run:?}");
