@@ -63,8 +63,8 @@ use super::wire::{
     DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease,
     LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
     RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunEnded,
-    RunResume, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams,
-    Stopping, UNRESERVE, UNRESERVE_IDS, Waiter,
+    RunResume, SETTLING, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams,
+    StopParams, Stopping, UNRESERVE, UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, at_once, context, host, stack};
@@ -1858,6 +1858,7 @@ fn fresh_run(p: &AcquireParams, id: i64) -> RunRow {
         command: String::new(),
         session: None,
         keep: false,
+        each: false,
     });
     RunRow {
         id,
@@ -3037,6 +3038,10 @@ pub async fn acquire<W, R, S>(
             // The wait ran out before this look: what the last one found.
             Ok(None) => said.clone(),
             Ok(Some(Ok(taken))) => {
+                // Before anyone else hears of the grant, and before the devices are readied.
+                if p.run.as_ref().is_some_and(|run| run.each) {
+                    send(writer, id, Outcome::Note(SETTLING.to_owned())).await;
+                }
                 lab.notify();
                 lab.watch_owner(&taken.granted.lease);
                 let (fresh, previous, schema, ci_booked_mb) = (

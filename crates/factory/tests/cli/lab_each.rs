@@ -9,7 +9,7 @@ use std::process::Command;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::Value;
 
-use crate::lab::{Agent, for_owner, lab, lab_in, owned, waiting, write_machine_config};
+use crate::lab::{Agent, for_owner, hold_call, lab, lab_in, owned, waiting, write_machine_config};
 use crate::lab_own::{all_free, board, slots};
 use crate::lab_share::phones;
 use crate::support::world::poll_until;
@@ -60,6 +60,19 @@ fn noted(sandbox: &Sandbox, file: &str) -> Vec<Vec<String>> {
 /// The one object `each --json` prints.
 fn report(out: &Run) -> Value {
     serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"))
+}
+
+/// How many of the items' logs say `text`.
+fn logs_that_say(sandbox: &Sandbox, text: &str) -> usize {
+    let entries = |dir: PathBuf| {
+        let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+        entries.map(|entry| entry.path())
+    };
+    entries(sandbox.path("state/factory/scratch"))
+        .flat_map(entries)
+        .flat_map(entries)
+        .filter(|log| fs::read_to_string(log).is_ok_and(|said| said.contains(text)))
+        .count()
 }
 
 fn is_running(pid: &str) -> bool {
@@ -324,29 +337,96 @@ fn items_that_start_stacks_take_turns_when_memory_has_room_for_one() {
             real.display()
         ),
     );
-    let alone = "mkdir stack-up || echo clash >> clashes; sleep 0.6; rmdir stack-up";
-
-    let out = run(each(
+    let alone = "mkdir stack-up || echo clash >> clashes\n\
+        until [ -e go ]; do sleep 0.05; done; rmdir stack-up";
+    let going = spawn(each(
         &sandbox,
         &wt,
         lead.pid(),
-        &["--stack", "--phone", "--wait", "1"],
+        &["--stack", "--phone", "--wait", "0"],
         alone,
         &["a", "b", "c"],
     ));
+    // The others wait past a --wait of none, for a run whose items hold leases gives up on none.
+    let short = "too little memory to start a stack";
+    let waited = poll_until(|| {
+        noted(&sandbox, "started").len() == 1
+            && waiting(&sandbox, &wt).len() == 2
+            && logs_that_say(&sandbox, short) > 0
+    });
+    fs::write(logs(&sandbox).join("go"), "").expect("let the items end");
 
+    let out = finish(going);
+
+    assert!(waited, "{out:?}");
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(noted(&sandbox, "started").len(), 3);
     assert!(noted(&sandbox, "clashes").is_empty());
-    // The last to run waited longer than --wait, for a run whose items hold leases gives up on none.
-    let waited = out.stdout.lines().take(3).filter(|line| {
-        let log = line.rsplit("  ").next().unwrap_or_default();
-        fs::read_to_string(log)
-            .unwrap_or_default()
-            .contains("too little memory to start a stack")
-    });
-    assert!(waited.count() >= 2, "{out:?}");
     assert!(out.stdout.contains("3 of 3 ok"), "{out:?}");
+}
+
+#[test]
+fn a_phone_still_being_readied_keeps_the_others_waiting() {
+    let (sandbox, world) = phones(2);
+    let (lead, other) = (Agent::start(), Agent::start());
+    let (wt, theirs) = (world.worktree("plain-lead"), world.worktree("plain-other"));
+    let take = ["acquire", "--serial", "FAKEPHONE02"];
+    let held = run(for_owner(&sandbox, &theirs, other.pid(), &take));
+    assert_eq!(held.code, 0, "{held:?}");
+    let preps = hold_call(&sandbox, "adb", "*ro.product.cpu.abi*", 1);
+
+    let going = spawn(each(
+        &sandbox,
+        &wt,
+        lead.pid(),
+        &["--phone", "--jobs", "2", "--wait", "0"],
+        "",
+        &["a", "b", "c"],
+    ));
+    // One item has the free phone, whose prep hangs, and the other one was told to wait.
+    let both = poll_until(|| preps.began(1) && logs_that_say(&sandbox, "waiting: ") == 1);
+    preps.open(1);
+
+    let out = finish(going);
+    assert!(both, "{out:?}");
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains("3 of 3 ok"), "{out:?}");
+}
+
+#[test]
+fn an_item_granted_after_a_wait_waits_no_more_while_its_phone_is_readied() {
+    let (sandbox, world) = phones(1);
+    let (lead, other) = (Agent::start(), Agent::start());
+    let (wt, theirs) = (world.worktree("plain-lead"), world.worktree("plain-other"));
+    let held = run(for_owner(&sandbox, &theirs, other.pid(), &["acquire"]));
+    assert_eq!(held.code, 0, "{held:?}");
+    // What the phone's next look finds has it readied again.
+    world
+        .apply("setting FAKEPHONE01 verifier_verify_adb_installs 1")
+        .unwrap();
+    let going = spawn(each(
+        &sandbox,
+        &wt,
+        lead.pid(),
+        &["--phone", "--jobs", "2", "--wait", "6"],
+        "",
+        &["a", "b"],
+    ));
+    let waited = poll_until(|| logs_that_say(&sandbox, "waiting: ") == 2);
+    let preps = hold_call(&sandbox, "adb", "*ro.product.cpu.abi*", 1);
+    let released = run(for_owner(&sandbox, &theirs, other.pid(), &["release"]));
+    assert_eq!(released.code, 0, "{released:?}");
+    let readied = poll_until(|| preps.began(1));
+    // A request that began to wait after both items gives up after them, had they waited on.
+    let clock = ["acquire", "--phone", "--wait", "6"];
+    let outwaited = run(for_owner(&sandbox, &theirs, other.pid(), &clock));
+    preps.open(1);
+
+    let out = finish(going);
+    assert!(waited && readied, "{out:?}");
+    assert_eq!(outwaited.code, 75, "{outwaited:?}");
+    assert_eq!(out.code, 0, "{out:?}");
+    assert!(out.stdout.contains("2 of 2 ok"), "{out:?}");
 }
 
 #[test]

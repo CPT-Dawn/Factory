@@ -301,7 +301,14 @@ pub struct RunAsk {
     /// `--keep`: a lease the run makes outlives it. Without it, that lease ends with the run.
     #[serde(default)]
     pub keep: bool,
+    /// The run is an item of `devlab each`: it is told [`SETTLING`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub each: bool,
 }
+
+/// The note an item's run gets the moment its lease is granted, before its devices are readied. No
+/// one reads it: the run passes it on to its `devlab each`.
+pub const SETTLING: &str = "granted: its devices are being readied";
 
 /// How a run ended, in the ledger's words: [`factory_core::lab::run::End::outcome`] and
 /// [`factory_core::lab::run::Phase::word`].

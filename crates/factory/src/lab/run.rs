@@ -37,7 +37,7 @@ use super::item::{self, Link, Said};
 use super::lease::{self, apply_reverses, lease_env, me, wake};
 use super::wire::{
     ACQUIRE, AcquireParams, Granted, Lease, RECEIVED, RUN_END, RUN_END_ID, RUN_RESUME, RUN_START,
-    RUN_STOPPING, RunAsk, RunEnd, RunEnded, RunResume,
+    RUN_STOPPING, RunAsk, RunEnd, RunEnded, RunResume, SETTLING,
 };
 use crate::client::{self, Session};
 use crate::lock;
@@ -84,6 +84,7 @@ pub fn run(
             .ok()
             .filter(|id| !id.is_empty()),
         keep,
+        each: link.is_some(),
     };
     let (params, listen) = lease::ask(ctx, opts, Some(ask))?;
     let paths = lease::paths()?;
@@ -110,7 +111,7 @@ pub fn run(
             } else {
                 say(&Said::Settling);
             }
-            if why != said {
+            if why != said && why != SETTLING {
                 note(why);
                 why.clone_into(&mut said);
             }

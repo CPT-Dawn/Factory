@@ -337,7 +337,10 @@ impl Run {
             Stands::Waiting(since) => Some(since),
             _ => None,
         });
-        gives_up_at(since.min(), self.holds(), self.held_until, self.wait)
+        // One that has not said yet where it stands may hold a lease.
+        let unsaid = |w: &Worker| matches!(w.stands, Stands::Starting);
+        let holds = self.holds() || self.workers.iter().flatten().any(unsaid);
+        gives_up_at(since.min(), holds, self.held_until, self.wait)
     }
 
     /// Nothing came free in time: the items that wait leave the queue, and no more are started.
