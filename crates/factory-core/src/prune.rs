@@ -11,6 +11,9 @@ pub const BIG_FILE_DAYS: u32 = 7;
 /// The least the config can set [`BIG_FILE_DAYS`] to.
 pub const LEAST_BIG_FILE_DAYS: u32 = 2;
 
+/// How many days a finished branch may go unused before it goes.
+pub const BRANCH_DAYS: u32 = 1;
+
 /// The bytes a file must be larger than to count as big.
 const BIG_FILE_BYTES: u64 = 1_000_000;
 

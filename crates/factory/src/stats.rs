@@ -110,6 +110,17 @@ fn busy(e: &rusqlite::Error) -> bool {
     )
 }
 
+/// What a branch's pull requests came to.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Pulls {
+    /// Whether one is open.
+    pub open: bool,
+    /// When the last of them was merged, in unix seconds.
+    pub merged: Option<i64>,
+    /// When the last of them was merged or closed, in unix seconds.
+    pub ended: Option<i64>,
+}
+
 /// The metrics store, open.
 pub struct Metrics {
     db: Connection,
@@ -168,15 +179,22 @@ impl Metrics {
             .collect()
     }
 
-    /// When the last pull request of each branch was merged, in unix seconds, by its repo's
-    /// folder name and its branch.
-    pub fn merged_branches(&self) -> rusqlite::Result<HashMap<(String, String), i64>> {
+    /// What the pull requests of each branch came to, by its repo's folder name and its branch.
+    pub fn branch_pulls(&self) -> rusqlite::Result<HashMap<(String, String), Pulls>> {
         self.db
             .prepare(
-                "SELECT repo, branch, MAX(merged) FROM prs
-                 WHERE merged IS NOT NULL AND branch IS NOT NULL GROUP BY repo, branch",
+                "SELECT repo, branch, MAX(COALESCE(state, '') = 'OPEN'), MAX(merged),
+                     MAX(COALESCE(merged, closed)) FROM prs
+                 WHERE branch IS NOT NULL GROUP BY repo, branch",
             )?
-            .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
+            .query_map([], |r| {
+                let pulls = Pulls {
+                    open: r.get(2)?,
+                    merged: r.get(3)?,
+                    ended: r.get(4)?,
+                };
+                Ok(((r.get(0)?, r.get(1)?), pulls))
+            })?
             .collect()
     }
 

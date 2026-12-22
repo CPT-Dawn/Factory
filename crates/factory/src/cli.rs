@@ -118,7 +118,7 @@ pub enum Command {
     },
     /// Check the setup agents run on: hooks, skills, docs, daemon, repos, disk; exit 10 when a check fails
     Doctor,
-    /// Run the daemon's prune of working state now
+    /// Run the daemon's prune of working state and finished branches now
     Prune {
         /// Remove nothing: say what a pass would remove, and list it in a file
         #[arg(long)]

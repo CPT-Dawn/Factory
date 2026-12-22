@@ -1,7 +1,7 @@
 //! The daemon's daily prune: folders in notes, reviews and leads that nothing has changed in for
 //! 30 days go whole, and so do the loose logs agents leave beside their herdr worktrees. Each pass
 //! that removes anything says what and how many bytes in one ledger event, and logs a line per
-//! thing removed.
+//! thing removed. A local branch that main has goes too, a day after its last use.
 
 use std::fs;
 use std::os::unix::fs::OpenOptionsExt;
@@ -505,7 +505,7 @@ fn a_dry_run_says_what_a_pass_would_remove_and_removes_nothing() {
     assert_eq!(
         out.stdout,
         format!(
-            "would remove 1 entry (5 bytes) and {} big files ({} bytes) → {}\n",
+            "would remove 1 entry (5 bytes), {} big files ({} bytes) and 0 branches → {}\n",
             gone.len(),
             8 * BIG + 3,
             list.display()
@@ -536,9 +536,169 @@ fn factory_prune_runs_a_pass_now() {
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
         out.stdout,
-        format!("removed 0 entries (0 bytes) and 1 big file ({BIG} bytes)\n")
+        format!("removed 0 entries (0 bytes), 1 big file ({BIG} bytes) and 0 branches\n")
     );
     assert_eq!(out.stderr, "");
     assert!(!big.exists());
     assert_eq!(prunes(&sandbox, 2)[1]["big_files"], 1);
+}
+
+/// The checkout App, its main on the sandbox's GitHub, with gh serving `pulls` as its pull
+/// requests, which the daemon's stats have read.
+fn app(sandbox: &Sandbox, pulls: &Value) -> PathBuf {
+    let app = sandbox.kode_repo("App", "git@github.com:CPT-Dawn/App.git");
+    sandbox.github_repo("App");
+    sandbox.git_ago(&app, 72, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    sandbox.git(&app, &["push", "-q", "origin", "main"]);
+    put(sandbox, "pulls.json", &pulls.to_string());
+    sandbox.fake(
+        "gh",
+        &format!(
+            r#"for path; do :; done
+body='{{"workflow_runs":[]}}'
+case "$path" in */pulls*) body=$(cat '{}');; esac
+printf 'HTTP/2.0 200 OK\n\n%s' "$body""#,
+            sandbox.path("pulls.json").display()
+        ),
+    );
+    let out = sandbox.factory(&["stats", "collect"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    app
+}
+
+/// The local branches git lists in `repo`.
+fn branches(sandbox: &Sandbox, repo: &Path) -> Vec<String> {
+    sandbox
+        .git(repo, &["branch", "--format=%(refname:short)"])
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn head(sandbox: &Sandbox, repo: &Path, rev: &str) -> String {
+    sandbox.git(repo, &["rev-parse", rev]).trim().to_owned()
+}
+
+/// Commits on a new `branch` two days ago, and merges it into the main on GitHub alone: the
+/// checkout's own `origin/main` stays behind.
+fn merge_on_github(sandbox: &Sandbox, repo: &Path, branch: &str) {
+    let main = head(sandbox, repo, "origin/main");
+    sandbox.git_ago(repo, 48, &["checkout", "-q", "-b", branch, "origin/main"]);
+    sandbox.git_ago(repo, 48, &["commit", "-q", "--allow-empty", "-m", branch]);
+    sandbox.git(repo, &["push", "-q", "origin", "HEAD:main"]);
+    sandbox.git(repo, &["update-ref", "refs/remotes/origin/main", &main]);
+    sandbox.git(repo, &["checkout", "-q", "main"]);
+}
+
+#[test]
+fn a_branch_that_main_has_goes_a_day_after_its_last_use() {
+    let sandbox = Sandbox::new();
+    let open = json!([{"number": 1, "state": "open", "head": {"ref": "open"},
+                       "created_at": "2026-01-01T00:00:00Z"}]);
+    let app = app(&sandbox, &open);
+    merge_on_github(&sandbox, &app, "done");
+    let done = head(&sandbox, &app, "done");
+    for (branch, hours) in [("open", 48), ("held", 48), ("resting", 23), ("fresh", 0)] {
+        sandbox.git_ago(
+            &app,
+            hours,
+            &["branch", "--no-track", branch, "origin/main"],
+        );
+    }
+    let held = sandbox.path("wt/held");
+    let args = ["worktree", "add", "-q", held.to_str().unwrap(), "held"];
+    sandbox.git(&app, &args);
+    // The main checkout is on a branch of its own, so nothing but its name keeps main.
+    sandbox.git_ago(&app, 48, &["checkout", "-q", "-b", "here"]);
+    sandbox.git_ago(&app, 48, &["checkout", "-q", "-b", "ahead"]);
+    sandbox.git_ago(&app, 48, &["commit", "-q", "--allow-empty", "-m", "b"]);
+    sandbox.git_ago(&app, 48, &["checkout", "-q", "here"]);
+
+    start(&sandbox);
+    let events = prunes(&sandbox, 1);
+
+    assert_eq!(
+        events[0]["branches"],
+        json!([{"repo": "App", "branch": "done", "commit": done}])
+    );
+    assert_eq!(events[0]["unfetched"], json!([]));
+    assert_eq!(
+        branches(&sandbox, &app),
+        ["ahead", "fresh", "held", "here", "main", "open", "resting"]
+    );
+}
+
+#[test]
+fn a_prune_that_cannot_fetch_works_from_the_main_it_has_and_says_so() {
+    let sandbox = Sandbox::new();
+    start(&sandbox);
+    let app = app(&sandbox, &json!([]));
+    merge_on_github(&sandbox, &app, "unseen");
+    sandbox.git_ago(&app, 48, &["branch", "--no-track", "done", "origin/main"]);
+    sandbox.fake("ssh", "echo 'no route to host' >&2; exit 255");
+
+    let out = sandbox.factory(&["prune"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str()),
+        (
+            0,
+            "removed 0 entries (0 bytes), 0 big files (0 bytes) and 1 branch, \
+             1 repo not fetched, so judged by the origin/main it has\n"
+        ),
+        "{out:?}"
+    );
+    assert_eq!(branches(&sandbox, &app), ["main", "unseen"]);
+    let event = &prunes(&sandbox, 1)[0];
+    let why = event["unfetched"][0].as_str().unwrap();
+    assert!(
+        why.starts_with("App: ") && why.contains("no route to host"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_dry_run_lists_the_branches_and_deletes_none() {
+    let sandbox = Sandbox::new();
+    let app = app(&sandbox, &json!([]));
+    merge_on_github(&sandbox, &app, "done");
+    let done = head(&sandbox, &app, "done");
+    let held = sandbox.path("wt/held");
+    let args = [
+        "worktree",
+        "add",
+        "-q",
+        "-b",
+        "held",
+        held.to_str().unwrap(),
+    ];
+    sandbox.git_ago(&app, 48, &args);
+
+    let out = sandbox.factory(&["prune", "--dry-run"]);
+
+    assert!(out.stdout.contains(" and 1 branch → "), "{out:?}");
+    let listed = fs::read_to_string(sandbox.path(state("prune-dry-run.txt"))).unwrap();
+    assert_eq!(listed, format!("branch\t{done}\tApp: done\n"));
+    assert_eq!(branches(&sandbox, &app), ["done", "held", "main"]);
+}
+
+#[test]
+fn a_repo_whose_pull_requests_were_never_read_keeps_its_branches() {
+    let sandbox = Sandbox::new();
+    start(&sandbox);
+    let app = app(&sandbox, &json!([]));
+    sandbox.git_ago(&app, 48, &["branch", "--no-track", "done", "origin/main"]);
+    // Another checkout, which no stats pass has read.
+    let moved = sandbox.path("home/Kode/Moved");
+    fs::rename(&app, &moved).unwrap();
+
+    let out = sandbox.factory(&["prune", "--json"]);
+
+    let said: Value = serde_json::from_str(&out.stdout).unwrap();
+    let failed = said["failed"][0].as_str().unwrap();
+    assert!(
+        failed.contains("Moved") && failed.contains("factory stats collect"),
+        "{failed}"
+    );
+    assert_eq!(branches(&sandbox, &moved), ["done", "main"]);
 }

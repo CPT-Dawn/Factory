@@ -3,10 +3,11 @@
 //! a repo's folder in notes, reviews, leads and scratch, whole, once nothing in it has changed for
 //! `[prune] keep_days` (30, the least it can be), and the agents' loose logs beside the herdr
 //! worktrees by the same rule. Inside a younger entry of notes or scratch it removes each big log,
-//! recording or build unchanged for `[prune] big_file_days`. It follows no link and removes nothing
-//! else: not the worktrees, the wiki, the ledger, the metrics store or the databases. Each pass that
-//! removes anything says so in one `prune` event (the whole entries and their bytes, and the big
-//! files' count and bytes), and the daemon's log has a line for each thing removed, with its size.
+//! recording or build unchanged for `[prune] big_file_days`. In each watched repo it deletes the
+//! local branches that `origin/main` has and nobody used for a day. It follows no link and removes
+//! nothing else: not the worktrees, the wiki, the ledger, the metrics store or the databases. Each
+//! pass that removes anything says so in one `prune` event (the whole entries and their bytes, the
+//! big files' count and bytes, and each branch with its commit), and the daemon's log has a line for each thing removed, with its size.
 //! `factory prune` runs a pass now; with `--dry-run` it only says what one would remove.
 
 use std::ffi::{OsStr, OsString};
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use factory_adapters::upkeep::{Branch, GitUpkeep, Upkeep};
 use factory_core::event::{Event, Fields};
 use factory_core::prune;
 use rustix::fs::{
@@ -29,10 +31,12 @@ use serde_json::{Value, json};
 use crate::client;
 use crate::clock;
 use crate::config::{self, PruneDays};
+use crate::doctor;
 use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
 use crate::protocol::{LOG, LogParams, LogResult};
+use crate::stats::Metrics;
 use crate::store::Store;
 
 /// How often the keeper looks whether a pass is due.
@@ -45,6 +49,14 @@ struct Removed {
     bytes: u64,
 }
 
+/// A local branch a pass deleted, or would.
+#[derive(Debug)]
+struct Deleted {
+    repo: String,
+    branch: String,
+    commit: String,
+}
+
 /// What a pass removed, or with `dry` would remove.
 #[derive(Debug, Default)]
 struct Pass {
@@ -53,13 +65,17 @@ struct Pass {
     entries: Vec<Removed>,
     /// Single files by the big-file rule.
     big_files: Vec<Removed>,
+    /// The branches that `origin/main` has, by repo.
+    branches: Vec<Deleted>,
+    /// The repos that could not be fetched, each with why: judged by the `origin/main` they have.
+    unfetched: Vec<String>,
     /// What should have gone and couldn't, each with why.
     failed: Vec<String>,
 }
 
 impl Pass {
     fn removed_nothing(&self) -> bool {
-        self.entries.is_empty() && self.big_files.is_empty()
+        self.entries.is_empty() && self.big_files.is_empty() && self.branches.is_empty()
     }
 
     /// The fields of the `prune` event.
@@ -75,18 +91,27 @@ impl Pass {
         fields.insert("bytes".to_owned(), bytes(&self.entries).into());
         fields.insert("big_files".to_owned(), self.big_files.len().into());
         fields.insert("big_bytes".to_owned(), bytes(&self.big_files).into());
+        let branches = self
+            .branches
+            .iter()
+            .map(|b| json!({"repo": b.repo, "branch": b.branch, "commit": b.commit}))
+            .collect();
+        fields.insert("branches".to_owned(), Value::Array(branches));
+        fields.insert("unfetched".to_owned(), json!(self.unfetched));
         fields
     }
 
-    /// `2 entries (10 bytes) and 1 big file (2000000 bytes)`.
+    /// `2 entries (10 bytes), 1 big file (2000000 bytes) and 3 branches`.
     fn summary(&self) -> String {
         let (entries, files) = (self.entries.len(), self.big_files.len());
+        let branches = self.branches.len();
         format!(
-            "{entries} {} ({} bytes) and {files} big {} ({} bytes)",
+            "{entries} {} ({} bytes), {files} big {} ({} bytes) and {branches} {}",
             if entries == 1 { "entry" } else { "entries" },
             bytes(&self.entries),
             if files == 1 { "file" } else { "files" },
             bytes(&self.big_files),
+            if branches == 1 { "branch" } else { "branches" },
         )
     }
 }
@@ -111,6 +136,9 @@ pub fn command(dry_run: bool) -> Result<Done, Failure> {
                 let _ = writeln!(listed, "{rule}\t{}\t{}", r.bytes, r.path.display());
             }
         }
+        for b in &found.branches {
+            let _ = writeln!(listed, "branch\t{}\t{}: {}", b.commit, b.repo, b.branch);
+        }
         std::fs::create_dir_all(&paths.state)
             .and_then(|()| std::fs::write(&list, listed))
             .map_err(|e| {
@@ -123,10 +151,6 @@ pub fn command(dry_run: bool) -> Result<Done, Failure> {
         json["list"] = json!(list.to_string_lossy());
     } else {
         line = format!("removed {}", found.summary());
-        json["failed"] = json!(found.failed);
-        if !found.failed.is_empty() {
-            let _ = write!(line, ", {} could not be removed", found.failed.len());
-        }
         if !found.removed_nothing() {
             let params = LogParams {
                 kind: "prune".to_owned(),
@@ -135,6 +159,19 @@ pub fn command(dry_run: bool) -> Result<Done, Failure> {
             };
             client::call::<_, LogResult>(&paths, LOG, &params)?;
         }
+    }
+    json["failed"] = json!(found.failed);
+    if !found.failed.is_empty() {
+        let _ = write!(line, ", {} could not be removed", found.failed.len());
+    }
+    if !found.unfetched.is_empty() {
+        let repos = found.unfetched.len();
+        let _ = write!(
+            line,
+            ", {repos} {} not fetched, so judged by the origin/main {}",
+            if repos == 1 { "repo" } else { "repos" },
+            if repos == 1 { "it has" } else { "they have" },
+        );
     }
     let mut done = Done::new(line, json);
     done.whole = true;
@@ -189,6 +226,15 @@ fn run(paths: &Paths, ledger: &Ledger, now: i64) {
             r.path.display(),
             r.bytes
         );
+    }
+    for b in &done.branches {
+        eprintln!(
+            "factory: prune: deleted {}'s branch {} (was {})",
+            b.repo, b.branch, b.commit
+        );
+    }
+    for unfetched in &done.unfetched {
+        eprintln!("factory: prune: judged by the origin/main it has: {unfetched}");
     }
     for failed in &done.failed {
         eprintln!("factory: prune: cannot remove {failed}");
@@ -257,10 +303,89 @@ fn pass(paths: &Paths, now: i64, days: &PruneDays, dry: bool) -> Pass {
         }
     }
     found.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    found.finished_branches(paths, now);
     found
 }
 
 impl Pass {
+    /// Takes each watched repo's local branches that its `origin/main` has, fetched first, and
+    /// that last moved a day ago or more. One with an open pull request, as the daemon's stats
+    /// last read them, stays.
+    fn finished_branches(&mut self, paths: &Paths, now: i64) {
+        let checkouts = match config::watched_checkouts(paths) {
+            Ok(checkouts) => checkouts,
+            Err(failure) => {
+                self.failed.push(format!("branches: {}", failure.message));
+                return;
+            }
+        };
+        let dry = self.dry;
+        let mut fetched = doctor::each(&checkouts, |(_, dir)| {
+            let fetch = GitUpkeep.fetch(dir, !dry);
+            (dir.clone(), fetch, finished(dir, now))
+        });
+        fetched.sort_by(|(a, ..), (b, ..)| a.cmp(b));
+        for (dir, fetch, finished) in fetched {
+            let repo = doctor::file_name(&dir);
+            if let Err(e) = fetch {
+                self.unfetched.push(format!("{repo}: {e}"));
+            }
+            let taken = finished.and_then(|finished| self.branches_of(paths, &dir, &finished, now));
+            if let Err(e) = taken {
+                self.failed.push(format!("{repo}'s branches: {e}"));
+            }
+        }
+    }
+
+    /// Takes the `finished` branches of the checkout `dir` that have no open pull request.
+    fn branches_of(
+        &mut self,
+        paths: &Paths,
+        dir: &Path,
+        finished: &[Branch],
+        now: i64,
+    ) -> Result<(), String> {
+        if finished.is_empty() {
+            return Ok(());
+        }
+        let repo = doctor::file_name(dir);
+        let metrics = Metrics::read_only(&paths.metrics());
+        let pulls = metrics.and_then(|m| Ok((m.ci_read(dir)?, m.branch_pulls()?)));
+        let pulls = match pulls {
+            Ok((Some(_), pulls)) => pulls,
+            Ok((None, _)) | Err(_) => {
+                return Err(
+                    "which have an open pull request was never read; run `factory stats collect`"
+                        .to_owned(),
+                );
+            }
+        };
+        for branch in finished {
+            let name = &branch.name;
+            if pulls
+                .get(&(repo.clone(), name.clone()))
+                .is_some_and(|pulls| pulls.open)
+            {
+                continue;
+            }
+            let gone = if self.dry {
+                Ok(true)
+            } else {
+                delete(dir, branch, now)
+            };
+            match gone {
+                Ok(true) => self.branches.push(Deleted {
+                    repo: repo.clone(),
+                    branch: name.clone(),
+                    commit: branch.head.clone(),
+                }),
+                Ok(false) => {}
+                Err(e) => self.failed.push(format!("{repo}'s branch {name}: {e}")),
+            }
+        }
+        Ok(())
+    }
+
     /// Takes `name` in the folder `at`, whole, when nothing in it has changed for `keep_days`;
     /// whether it was that old.
     fn whole_entry(
@@ -342,6 +467,38 @@ impl Pass {
             _ => false,
         }
     }
+}
+
+/// The local branches of the checkout `dir` that are finished by `now`.
+fn finished(dir: &Path, now: i64) -> Result<Vec<Branch>, String> {
+    let mut finished = Vec::new();
+    for branch in GitUpkeep.branches(dir)? {
+        if is_finished(dir, &branch, now)? {
+            finished.push(branch);
+        }
+    }
+    Ok(finished)
+}
+
+/// Whether `branch` is a local one that `origin/main` has, that no worktree has checked out and
+/// that last moved long enough ago. One whose reflog has no entry can't show that, and stays.
+fn is_finished(dir: &Path, branch: &Branch, now: i64) -> Result<bool, String> {
+    if branch.on_origin || !branch.in_main || branch.checked_out || branch.name == "main" {
+        return Ok(false);
+    }
+    let moved = GitUpkeep.last_moved(dir, &branch.name)?;
+    Ok(moved.is_some_and(|secs| prune::is_stale(secs * 1000, now, prune::BRANCH_DAYS)))
+}
+
+/// Deletes `branch` if it is still as it was judged, which an agent that took it up meanwhile
+/// changed; whether it did.
+fn delete(dir: &Path, branch: &Branch, now: i64) -> Result<bool, String> {
+    let same = GitUpkeep.branches(dir)?.contains(branch);
+    if !same || !is_finished(dir, branch, now)? {
+        return Ok(false);
+    }
+    GitUpkeep.delete_branch(dir, &branch.name)?;
+    Ok(true)
 }
 
 /// Runs `take` on what is in the folder `dir`, and when it says it removed there, sets the

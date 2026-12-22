@@ -158,11 +158,12 @@ for path; do :; done
 body='{{"workflow_runs":[]}}'
 case "$path" in
   */actions/runs*page=1) [ "$(basename "$PWD")" = App ] && body=$(cat '{runs}');;
-  */pulls*) body='[]';;
+  */pulls*) body='[]'; [ "$(basename "$PWD")" = App ] && [ -e '{pulls}' ] && body=$(cat '{pulls}');;
 esac
 printf 'HTTP/2.0 200 OK\n\n%s' "$body""#,
                 down = home.path("gh-down").display(),
-                runs = home.path("runs.json").display()
+                runs = home.path("runs.json").display(),
+                pulls = home.path("pulls.json").display()
             ),
         );
         home.runs(&[("success", 40)]);
@@ -500,6 +501,59 @@ fn a_repo_without_its_hooks_or_with_a_merged_worktree_left_over_fails() {
     let merged = crate::support::run(merge);
     assert_eq!(merged.code, 0, "{merged:?}");
     home.only("repos", "failure", "its branch done was merged 2 days ago");
+}
+
+#[test]
+fn a_branch_whose_pull_request_was_squash_merged_is_named_with_its_delete_command() {
+    let home = Home::new();
+    let app = home.path("home/Kode/App");
+    home.sandbox.github_repo("App");
+    home.git("App", &["push", "-q", "origin", "main"]);
+    // One branch squash-merged, one closed, one still open, and one that took a merged one's name.
+    for (branch, hours) in [("squashed", 72), ("closed", 72), ("open", 72), ("again", 1)] {
+        let sandbox = &home.sandbox;
+        sandbox.git_ago(&app, hours, &["checkout", "-q", "-b", branch, "main"]);
+        let commit = ["commit", "-q", "--allow-empty", "-m", branch];
+        sandbox.git_ago(&app, hours, &commit);
+        home.git("App", &["push", "-q", "origin", branch]);
+        home.git("App", &["checkout", "-q", "main"]);
+    }
+    home.git("App", &["branch", "-q", "-D", "squashed"]);
+    let pull = |number: u32, branch: &str, merged: Option<String>, closed: Option<String>| {
+        json!({"number": number, "head": {"ref": branch}, "created_at": moment(72),
+               "state": if closed.is_some() { "closed" } else { "open" },
+               "merged_at": merged, "closed_at": closed})
+    };
+    let ended = Some(moment(48));
+    home.put(
+        "pulls.json",
+        &json!([
+            pull(1, "squashed", ended.clone(), ended.clone()),
+            pull(2, "closed", None, ended.clone()),
+            pull(3, "open", None, None),
+            pull(4, "again", ended.clone(), ended),
+        ])
+        .to_string(),
+    );
+    home.collect();
+
+    home.only(
+        "repos",
+        "failure",
+        "App: 3 branches are left over, the pull request merged or closed over a day ago: \
+         closed, origin/closed, origin/squashed",
+    );
+    let report = fs::read_to_string(home.path("state/factory/doctor.md")).unwrap();
+    let delete = "git branch -D closed && git push origin --delete closed squashed";
+    assert!(report.contains(delete), "{report}");
+
+    // The command does what it says.
+    home.git("App", &["branch", "-D", "closed"]);
+    home.git(
+        "App",
+        &["push", "-q", "origin", "--delete", "closed", "squashed"],
+    );
+    assert_eq!(home.found(), []);
 }
 
 #[test]
