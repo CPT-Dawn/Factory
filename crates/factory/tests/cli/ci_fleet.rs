@@ -855,6 +855,54 @@ fn a_spent_rate_limit_keeps_the_last_good_answer_marked_stale() {
     stale_after(RATE_LIMITED, "rate limit");
 }
 
+/// A job a runner works on.
+fn running_job() -> Job<'static> {
+    Job {
+        id: 71,
+        name: "test",
+        status: "in_progress",
+        conclusion: None,
+        created: "2026-11-23T04:00:00Z",
+        started: Some("2026-11-23T04:01:00Z"),
+        completed: None,
+        runner: Some("ci-1"),
+        labels: &["self-hosted"],
+    }
+}
+
+#[test]
+fn a_repo_left_out_of_a_read_keeps_its_etags_for_the_next_read_of_every_repo() {
+    let sandbox = watching(0);
+    sandbox.kode_repo("till", "https://github.com/CPT-Dawn/till.git");
+    let github = FakeGitHub::install(&sandbox);
+    github.idle_repo("till");
+    github.workflow_runs("in_progress", &[7]);
+    github.jobs(7, &[running_job()]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let runner_reads = |repo: &str| -> Vec<bool> {
+        let path = format!("repos/CPT-Dawn/{repo}/actions/runners?");
+        let calls = sandbox.calls("gh");
+        calls
+            .iter()
+            .filter(|call| call.iter().any(|arg| arg.starts_with(&path)))
+            .map(|call| call.iter().any(|arg| arg.starts_with("If-None-Match: ")))
+            .collect()
+    };
+    awaits_next_read(&sandbox);
+    reads_again_after(&github, &sandbox, 61, 3);
+    assert_eq!(runner_reads("shop"), [false, true]);
+    assert_eq!(runner_reads("till"), [false], "nothing to watch in till");
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    move_clock(&sandbox, 122);
+    assert!(
+        poll_until(|| runner_reads("till").len() == 2),
+        "the wait wakes a read of every repo: {:?}",
+        runner_reads("till")
+    );
+    assert_eq!(runner_reads("till"), [false, true]);
+}
+
 #[test]
 fn a_gh_timeout_keeps_the_last_good_answer_marked_stale() {
     stale_after(TIMED_OUT, "Timeout");

@@ -392,7 +392,7 @@ impl Reader {
             // A head that moved on is read whole at the next poll.
             self.last = seen.is_some().then_some(head);
         }
-        self.reads.sweep();
+        self.reads.sweep(&repo);
         Ok(seen)
     }
 

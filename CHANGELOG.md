@@ -38,6 +38,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 ### Fixed
 
+- The CI watcher sends every repo's ETags again. It forgot those of each repo a read left out, so a `factory wait ci`, which wakes a read of every repo, paid in full for at least four calls a repo.
 - An emulator that crashes or is stopped gives its place back at once, and one whose config changed starts again. Newer systemd (seen with 262) answers 4 for a unit that is gone, which the lab did not take for ended: the place stayed taken for up to 10 minutes, and a changed AVD failed with "would not stop".
 - A leased phone that a loose cable drops off adb keeps its lease when it is back within 10 s. Its reverses are put back, the run does not end in exit 76, and no notification is sent.
 - A phone whose shell hangs no longer holds up the lease of another phone.

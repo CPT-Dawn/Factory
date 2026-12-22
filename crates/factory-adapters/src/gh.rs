@@ -522,9 +522,10 @@ impl<T: Clone> Cache<T> {
         }
     }
 
-    fn sweep(&self) {
+    /// Forgets the answers to the paths under `within` not read since the last sweep.
+    fn sweep(&self, within: &str) {
         self.entries()
-            .retain(|_, cached| std::mem::take(&mut cached.used));
+            .retain(|path, cached| !path.starts_with(within) || std::mem::take(&mut cached.used));
     }
 }
 
@@ -542,14 +543,17 @@ impl CiReads {
         }
     }
 
-    /// Called after each round of reads: forgets what that round didn't read again.
-    pub fn sweep(&self) {
-        self.runners.sweep();
-        self.runs.sweep();
-        self.head_runs.sweep();
-        self.jobs.sweep();
-        self.checks.sweep();
-        self.heads.sweep();
+    /// Called after each round of reads of `repo` that worked: forgets what that round didn't
+    /// read again. Another repo's answers stay, and so do those a failed round never reached, or
+    /// the next read of them would send no ETag and be charged in full.
+    pub fn sweep(&self, repo: &str) {
+        let within = format!("repos/{repo}/");
+        self.runners.sweep(&within);
+        self.runs.sweep(&within);
+        self.head_runs.sweep(&within);
+        self.jobs.sweep(&within);
+        self.checks.sweep(&within);
+        self.heads.sweep(&within);
     }
 
     pub fn runners(&self, repo: &str) -> Result<Vec<Runner>, GhError> {
@@ -682,8 +686,8 @@ impl CiReads {
 impl DocketReads {
     /// Called after each round of reads: forgets what that round didn't read again.
     pub fn sweep(&self) {
-        self.repos.sweep();
-        self.issues.sweep();
+        self.repos.sweep("");
+        self.issues.sweep("");
     }
 
     /// Every repo `owner` owns, private ones included, as gh's signed-in owner sees them.

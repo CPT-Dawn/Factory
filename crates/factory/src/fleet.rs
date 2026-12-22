@@ -286,6 +286,7 @@ impl Fleet {
                             ));
                         }
                     }
+                    self.reads.sweep(&after.repo);
                     after
                 }
                 Err(GhError(why)) => RepoCi {
@@ -297,7 +298,6 @@ impl Fleet {
                 *slot = after;
             }
         }
-        self.reads.sweep();
     }
 }
 

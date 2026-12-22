@@ -287,6 +287,11 @@ impl FakeGitHub {
         fs::remove_file(self.dir.join("fail.sh")).expect("remove the failure script");
     }
 
+    /// Leaves `repo` without the workflow runs every other repo is served.
+    pub fn idle_repo(&self, repo: &str) {
+        fs::write(self.dir.join(format!("idle-{repo}")), "").expect("mark an idle repo");
+    }
+
     /// Every `gh api` path the fake was asked for that reads the runner fleet, workflow runs,
     /// jobs or main's head: the CI watcher's reads, and a wait's reads of
     /// the workflow runs on its head (and of main's head, for a wait on main), which run beside
@@ -651,6 +656,11 @@ api)
         esac
         [ -f "$file" ] || file="$G/no-list.json" ;;
     *) echo "fake gh: no route for $path" >&2; exit 1 ;;
+    esac
+    repo="${{path#repos/CPT-Dawn/}}"; repo="${{repo%%/*}}"
+    case "$file" in
+    */runs-queued.json|*/runs-in_progress.json|*/runs-latest*.json)
+        if [ -f "$G/idle-$repo" ]; then file="$G/no-runs.json"; fi ;;
     esac
     etag="\"$(cksum < "$file" | cut -d' ' -f1)\""
     if [ "${{etag_in#W/}}" = "$etag" ]; then code=304; else code=200; fi
