@@ -441,6 +441,25 @@ pub fn insert_emulator(
     Ok(())
 }
 
+/// Puts back `row`, which [`insert_emulator`] replaced for a boot that never began: its emulator still
+/// runs as it did, and no lease counts it as held.
+pub fn put_back_emulator(c: &Connection, row: &EmulatorRow) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO emulators (idx, serial, state, idle_since, gpu)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![row.idx, row.serial, row.state, row.idle_since, row.gpu],
+    )?;
+    c.execute(
+        "INSERT OR REPLACE INTO emulator_avds (idx, avd) VALUES (?1, ?2)",
+        params![row.idx, row.avd],
+    )?;
+    c.execute(
+        "DELETE FROM emulator_boots WHERE idx = ?1",
+        params![row.idx],
+    )?;
+    Ok(())
+}
+
 /// Marks a booting emulator ready, idle since `idle_since` (none: a lease holds it).
 pub fn set_emulator_ready(
     c: &Connection,

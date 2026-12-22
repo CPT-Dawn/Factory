@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use super::lab::{owned, write_machine_config};
 use super::lab_api::{given, granted, install, run_on, with_images};
+use super::lab_own::board;
 use crate::support::Sandbox;
 
 fn avd(sandbox: &Sandbox, name: &str) -> PathBuf {
@@ -115,6 +116,17 @@ fn an_image_that_is_not_installed_fails_the_start_and_keeps_the_avd() {
         "{out:?}"
     );
     assert!(data.exists(), "the AVD lost its data for no new one");
+    // The emulator that was to make way still runs: it idles on as before, to be lent or stopped.
+    let board = board(&sandbox, &wt);
+    let running = &board["devices"][0];
+    assert_eq!(running["serial"], "emulator-5580", "{board}");
+    let holder = running["holder"].as_str().unwrap_or_default();
+    assert!(holder.starts_with("idle "), "{board}");
+    run_on(&sandbox, &wt, &["--api", "34"]);
+    assert_eq!(
+        given(&sandbox, "systemd-run", "-avd"),
+        ["devlab-0", "devlab-0-api34"]
+    );
 }
 
 #[test]

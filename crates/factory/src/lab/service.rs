@@ -1516,6 +1516,8 @@ struct Taken {
     fresh: bool,
     /// The emulators to boot, by index; each is in the store as booting.
     boots: Vec<u32>,
+    /// The idle emulators that run on until their place boots again, as the store had them.
+    replaced: Vec<store::EmulatorRow>,
     /// The phones just granted, whose ABI is still to be read.
     phones: Vec<String>,
     /// The idle emulators just granted.
@@ -2358,6 +2360,7 @@ fn try_grant(
         }
         granted_stack(c, p, &lease)?;
         let (mut boots, mut phones, mut reused) = (Vec::new(), Vec::new(), Vec::new());
+        let mut replaced = Vec::new();
         // A grant is the answer to a reclaim: the lease holds what this request asked for.
         activity::clear_reclaimed(c, lease.id)?;
         if let (Some(Planned { plan, used }), Some(ask)) = (planned, &p.devices) {
@@ -2393,6 +2396,8 @@ fn try_grant(
                     .iter()
                     .filter_map(|serial| index_of(serial, ask.port_base)),
             );
+            replaced = store::emulators(c)?;
+            replaced.retain(|row| plan.reboot.contains(&row.serial));
             let rebooted = plan
                 .reboot
                 .iter()
@@ -2449,6 +2454,7 @@ fn try_grant(
             },
             fresh,
             boots,
+            replaced,
             phones,
             reused,
             from,
@@ -2533,7 +2539,7 @@ async fn settle<W: AsyncWrite + Unpin>(
     if !taken.boots.is_empty() {
         let note = Outcome::Note(booting_note(taken.boots.len()));
         send(writer, id, note).await;
-        if let Err(why) = boot(lab, &ask, lease_id, &taken.boots).await {
+        if let Err(why) = boot(lab, &ask, lease_id, &taken.boots, &taken.replaced).await {
             let lab = Arc::clone(lab);
             let (phones, reused) = (taken.phones.clone(), taken.reused.clone());
             blocking(move || {
@@ -2629,8 +2635,14 @@ impl Lab {
 /// Boots the emulators at `idxs` for lease `lease`. They stay booting until every one has
 /// finished, then join the lease together. One whose unit won't start or ends, or that doesn't
 /// boot in time, fails them all: those still booting are stopped and forgotten, never marked
-/// ready, and those that finished idle.
-async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Result<(), String> {
+/// ready, and those that finished idle. One of `replaced` that still runs idles on.
+async fn boot(
+    lab: &Arc<Lab>,
+    ask: &DeviceAsk,
+    lease: i64,
+    idxs: &[u32],
+    replaced: &[store::EmulatorRow],
+) -> Result<(), String> {
     let specs: Vec<EmulatorSpec> = idxs.iter().map(|idx| android::spec(*idx, ask)).collect();
     // How many units started, and why the next one could not; a start that panicked may have
     // started any of them.
@@ -2654,7 +2666,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
     if let Err(why) = started {
         let mut booting = specs;
         let unstarted = booting.split_off(began);
-        lab.forget(booting, unstarted).await;
+        lab.forget(booting, unstarted, replaced.to_vec()).await;
         return Err(why);
     }
     let begun = Instant::now();
@@ -2681,7 +2693,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
         let steps = match steps {
             Ok(steps) => steps,
             Err(why) => {
-                lab.forget(pending, Vec::new()).await;
+                lab.forget(pending, Vec::new(), Vec::new()).await;
                 let _ = lab.hand_over(finished, None).await;
                 return Err(why);
             }
@@ -2699,7 +2711,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
             }
         }
         if let Some(why) = failed {
-            lab.forget(waiting, Vec::new()).await;
+            lab.forget(waiting, Vec::new(), Vec::new()).await;
             let _ = lab.hand_over(finished, None).await;
             return Err(why);
         }
@@ -2777,8 +2789,14 @@ impl Lab {
     }
 
     /// Discards the emulators in `booting`, whose boots began and won't finish ([`Lab::discard`]),
-    /// and forgets those in `unstarted`, whose units never started and whose snapshots stay.
-    async fn forget(self: &Arc<Self>, booting: Vec<EmulatorSpec>, unstarted: Vec<EmulatorSpec>) {
+    /// and forgets those in `unstarted`, whose units never started and whose snapshots stay. Where
+    /// the one of `replaced` that was to make way may still run, it is in the store again as it was.
+    async fn forget(
+        self: &Arc<Self>,
+        booting: Vec<EmulatorSpec>,
+        unstarted: Vec<EmulatorSpec>,
+        replaced: Vec<store::EmulatorRow>,
+    ) {
         if booting.is_empty() && unstarted.is_empty() {
             return;
         }
@@ -2788,7 +2806,14 @@ impl Lab {
                 lab.discard(spec.idx, spec.avd.clone());
             }
             for spec in &unstarted {
-                lab.write(|c, _| store::delete_emulator(c, spec.idx, "booting"))?;
+                let was = replaced
+                    .iter()
+                    .find(|row| row.idx == spec.idx)
+                    .filter(|_| android::emulators().unit_active(&spec.unit) != Some(false));
+                lab.write(|c, _| match was {
+                    Some(row) => store::put_back_emulator(c, row),
+                    None => store::delete_emulator(c, spec.idx, "booting"),
+                })?;
             }
             lab.notify_waiters();
             Ok(())
