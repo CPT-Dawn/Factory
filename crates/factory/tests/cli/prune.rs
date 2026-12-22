@@ -682,23 +682,48 @@ fn a_dry_run_lists_the_branches_and_deletes_none() {
     assert_eq!(branches(&sandbox, &app), ["done", "held", "main"]);
 }
 
+/// What `factory prune` says it could not do, one thing.
+fn failed(sandbox: &Sandbox) -> String {
+    let out = sandbox.factory(&["prune", "--json"]);
+    let said: Value = serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    assert_eq!(said["failed"].as_array().unwrap().len(), 1, "{said}");
+    said["failed"][0].as_str().unwrap().to_owned()
+}
+
 #[test]
 fn a_repo_whose_pull_requests_were_never_read_keeps_its_branches() {
     let sandbox = Sandbox::new();
     start(&sandbox);
     let app = app(&sandbox, &json!([]));
     sandbox.git_ago(&app, 48, &["branch", "--no-track", "done", "origin/main"]);
-    // Another checkout, which no stats pass has read.
+    // Another checkout, whose CI runs GitHub gives and whose pull requests it doesn't.
     let moved = sandbox.path("home/Kode/Moved");
     fs::rename(&app, &moved).unwrap();
+    fs::remove_file(sandbox.path("pulls.json")).unwrap();
+    let out = sandbox.factory(&["stats", "collect"]);
+    assert_eq!(out.code, 0, "{out:?}");
 
-    let out = sandbox.factory(&["prune", "--json"]);
+    let why = failed(&sandbox);
 
-    let said: Value = serde_json::from_str(&out.stdout).unwrap();
-    let failed = said["failed"][0].as_str().unwrap();
     assert!(
-        failed.contains("Moved") && failed.contains("factory stats collect"),
-        "{failed}"
+        why.contains("Moved") && why.contains("factory stats collect"),
+        "{why}"
     );
     assert_eq!(branches(&sandbox, &moved), ["done", "main"]);
+}
+
+#[test]
+fn a_metrics_store_that_cannot_be_read_is_named_and_the_branches_stay() {
+    let sandbox = Sandbox::new();
+    start(&sandbox);
+    let app = app(&sandbox, &json!([]));
+    sandbox.git_ago(&app, 48, &["branch", "--no-track", "done", "origin/main"]);
+    let store = sandbox.path(state("metrics.db"));
+    fs::remove_file(&store).unwrap();
+    fs::create_dir(&store).unwrap();
+
+    let why = failed(&sandbox);
+
+    assert!(why.contains(store.to_str().unwrap()), "{why}");
+    assert_eq!(branches(&sandbox, &app), ["done", "main"]);
 }

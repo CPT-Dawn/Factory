@@ -151,6 +151,8 @@ pub struct PrRow {
     pub created: i64,
     pub merged: Option<i64>,
     pub closed: Option<i64>,
+    /// The last commit of its branch; None for a fork's, whose branch only shares the name of one here.
+    pub head: Option<String>,
 }
 
 /// An ISO moment in seconds; None for an empty or missing one.
@@ -211,6 +213,11 @@ pub fn pr_rows(page: &Value, now: i64) -> Vec<PrRow> {
                 created: iso(p.get("created_at")).unwrap_or(now),
                 merged,
                 closed: iso(p.get("closed_at")),
+                head: p
+                    .pointer("/head/repo/full_name")
+                    .filter(|repo| p.pointer("/base/repo/full_name") == Some(repo))
+                    .and_then(|_| p.pointer("/head/sha")?.as_str())
+                    .map(str::to_owned),
             }
         })
         .collect()

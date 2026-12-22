@@ -350,16 +350,15 @@ impl Pass {
         }
         let repo = doctor::file_name(dir);
         let metrics = Metrics::read_only(&paths.metrics());
-        let pulls = metrics.and_then(|m| Ok((m.ci_read(dir)?, m.branch_pulls()?)));
-        let pulls = match pulls {
-            Ok((Some(_), pulls)) => pulls,
-            Ok((None, _)) | Err(_) => {
-                return Err(
-                    "which have an open pull request was never read; run `factory stats collect`"
-                        .to_owned(),
-                );
-            }
-        };
+        let pulls = metrics.and_then(|m| Ok((m.pulls_read(dir)?, m.branch_pulls()?)));
+        let (read, pulls) =
+            pulls.map_err(|e| format!("the metrics store {}: {e}", paths.metrics().display()))?;
+        if read.is_none() {
+            return Err(
+                "which have an open pull request was never read; run `factory stats collect`"
+                    .to_owned(),
+            );
+        }
         for branch in finished {
             let name = &branch.name;
             if pulls

@@ -13,7 +13,7 @@ pub struct Repo {
     pub hooks_path: Read<Option<String>>,
     /// Its worktrees that have a branch checked out, its main checkout left out.
     pub worktrees: Read<Vec<Worktree>>,
-    /// Its local branches and its origin's.
+    /// Its branches that had a pull request, local ones and its origin's.
     pub branches: Read<Vec<Branch>>,
 }
 
@@ -21,13 +21,14 @@ pub struct Branch {
     pub name: String,
     /// Whether it is origin's, not a local one.
     pub on_origin: bool,
-    /// Whether `origin/main` has its tip.
-    pub in_main: bool,
+    /// Whether the daily prune deletes it by itself, once nobody used it for a day.
+    pub pruned: bool,
     /// Whether a worktree has it checked out.
     pub checked_out: bool,
     /// Whether it has an open pull request.
     pub pull_open: bool,
-    /// When its last pull request was merged or closed, in milliseconds since the epoch.
+    /// When its last pull request was merged or closed, in milliseconds since the epoch; none when
+    /// it has commits that one never had.
     pub pull_ended: Option<i64>,
 }
 
@@ -128,7 +129,7 @@ pub(super) fn upkeep(facts: &Facts) -> Vec<Finding> {
 }
 
 /// The branches of `repo` whose pull request was merged or closed over a day ago, in one finding.
-/// A local one that `origin/main` has is the prune's to delete.
+/// One the prune deletes by itself is left out.
 fn left_over(repo: &str, branches: &[Branch], now: i64) -> Option<Finding> {
     let in_use = |name: &str| {
         branches
@@ -141,7 +142,7 @@ fn left_over(repo: &str, branches: &[Branch], now: i64) -> Option<Finding> {
             branch.name != "main"
                 && !branch.pull_open
                 && branch.pull_ended.is_some_and(|at| now - at > LEFT_OVER_MS)
-                && (branch.on_origin || !branch.in_main)
+                && !branch.pruned
                 && !in_use(&branch.name)
         })
         .collect();

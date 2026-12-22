@@ -35,8 +35,6 @@ pub struct Branch {
     pub on_origin: bool,
     /// The commit it is at.
     pub head: String,
-    /// When that commit was made, in seconds since the epoch.
-    pub made: i64,
     /// Whether `origin/main` has that commit.
     pub in_main: bool,
     /// Whether a worktree, the main checkout included, has it checked out.
@@ -210,12 +208,12 @@ impl Upkeep for GitUpkeep {
             None => None,
         };
         let in_main: HashSet<String> = lines(in_main, '\n').into_iter().collect();
-        let format = "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(symref)%00%(worktreepath)";
+        let format = "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)";
         let args = ["for-each-ref", format, "refs/heads", "refs/remotes/origin"];
         let branch = |line: &String| {
             let mut fields = line.split('\0');
             let mut field = || fields.next();
-            let (full, head, made) = (field()?, field()?, field()?.parse().ok()?);
+            let (full, head) = (field()?, field()?);
             let (symref, worktree) = (field()?, field()?);
             let local = full.strip_prefix("refs/heads/");
             let name = local.or_else(|| full.strip_prefix("refs/remotes/origin/"))?;
@@ -224,7 +222,6 @@ impl Upkeep for GitUpkeep {
                 name: name.to_owned(),
                 on_origin: local.is_none(),
                 head: head.to_owned(),
-                made,
                 in_main: in_main.contains(full),
                 checked_out: !worktree.is_empty(),
             })

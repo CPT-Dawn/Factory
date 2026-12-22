@@ -163,7 +163,7 @@ mod doctor {
         Branch {
             name: name.to_owned(),
             on_origin: false,
-            in_main: false,
+            pruned: false,
             checked_out: false,
             pull_open: false,
             pull_ended,
@@ -567,16 +567,13 @@ mod doctor {
                 old("t1"),
                 old("a;b"),
                 on_origin("t1"),
-                Branch {
-                    in_main: true,
-                    ..on_origin("dependabot/x")
-                },
+                on_origin("dependabot/x"),
                 // None of these is left over.
                 old("main"),
                 on_origin("main"),
                 branch("no-pull", None),
                 Branch {
-                    in_main: true,
+                    pruned: true,
                     ..old("the-prunes")
                 },
                 Branch {

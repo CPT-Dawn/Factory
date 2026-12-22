@@ -13,6 +13,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
+use factory_adapters::git::{GitRepo, Repo as _};
 use factory_adapters::process;
 use factory_adapters::stats::{GitHistory, History};
 use factory_adapters::upkeep::{GitUpkeep, Upkeep};
@@ -400,24 +401,35 @@ fn worktrees(repo: &Path, pull_merged: impl Fn(&str) -> Option<i64>) -> Read<Vec
     Ok(worktrees)
 }
 
-/// The branches of the repo `name` at `dir`, local ones and its origin's.
+/// The branches of the repo `name` at `dir` that had a pull request, local ones and its origin's.
 fn branches(dir: &Path, name: &str, pulls: &Read<BranchPulls>) -> Read<Vec<Branch>> {
     let pulls = pulls.as_ref().map_err(Clone::clone)?;
-    let branches = GitUpkeep.branches(dir)?.into_iter().map(|branch| {
-        let of_branch = pulls.get(&(name.to_owned(), branch.name.clone()));
-        let pulls = of_branch.copied().unwrap_or_default();
-        // A pull request of an earlier branch of the same name ended before this one's commits.
-        let ended = pulls.ended.filter(|ended| *ended >= branch.made);
-        Branch {
+    let git = GitRepo::at(dir).found_from_dir();
+    let mut branches = Vec::new();
+    for branch in GitUpkeep.branches(dir)? {
+        let Some(pulls) = pulls.get(&(name.to_owned(), branch.name.clone())) else {
+            continue;
+        };
+        // A branch with commits the pull request never had holds other work: a later branch of
+        // the same name, or commits nobody pushed.
+        let pull_ended = match &pulls.ended {
+            Some((at, head)) if git.holds(head, &branch.head).map_err(|e| e.0)? => Some(at * 1000),
+            _ => None,
+        };
+        // The prune keeps a branch whose reflog can't say when it was last used.
+        let pruned = !branch.on_origin
+            && branch.in_main
+            && GitUpkeep.last_moved(dir, &branch.name)?.is_some();
+        branches.push(Branch {
             name: branch.name,
             on_origin: branch.on_origin,
-            in_main: branch.in_main,
+            pruned,
             checked_out: branch.checked_out,
             pull_open: pulls.open,
-            pull_ended: ended.map(|secs| secs * 1000),
-        }
-    });
-    Ok(branches.collect())
+            pull_ended,
+        });
+    }
+    Ok(branches)
 }
 
 /// The paths AGENTS.md and CLAUDE.md quote that the repo at `dir` has nowhere: not in its working
