@@ -32,19 +32,27 @@ struct Read {
 /// the peaks while it holds the lab, and the ledger runs to tens of megabytes.
 pub struct Needs {
     ledger: Arc<Ledger>,
-    read: Mutex<Option<Read>>,
+    last: Mutex<Last>,
+}
+
+#[derive(Default)]
+struct Last {
+    read: Option<Read>,
+    /// Why the ledger can't be read, as the daemon's log last said it; none once it can.
+    failure: Option<String>,
 }
 
 impl Needs {
     pub fn new(ledger: Arc<Ledger>) -> Needs {
         Needs {
             ledger,
-            read: Mutex::new(None),
+            last: Mutex::default(),
         }
     }
 
     /// The peaks now. A ledger that can't be read gives those read before, so a claim never
-    /// measured takes its default need, and says why on the daemon's log.
+    /// measured takes its default need, and says why on the daemon's log, once per reason. Each
+    /// call tries it again until it can.
     pub fn peaks(&self) -> Arc<Peaks> {
         // Only a plain file is read: a ledger linked to a device (`/dev/full` never ends) or
         // made a dir holds no peaks.
@@ -55,29 +63,38 @@ impl Needs {
             return Arc::default();
         };
         let stamp = (meta.ino(), meta.len(), meta.modified().ok());
-        let mut read = lock(&self.read);
-        let (from, before) = match read.as_ref() {
-            Some(last) if last.stamp == stamp => return Arc::clone(&last.peaks),
-            Some(last) if last.stamp.0 == stamp.0 && last.end <= stamp.1 => {
-                (last.end, Peaks::clone(&last.peaks))
+        let mut last = lock(&self.last);
+        let (from, before) = match last.read.as_ref() {
+            Some(read) if read.stamp == stamp => return Arc::clone(&read.peaks),
+            Some(read) if read.stamp.0 == stamp.0 && read.end <= stamp.1 => {
+                (read.end, Peaks::clone(&read.peaks))
             }
             _ => (0, Peaks::default()),
         };
         let mut peaks = before.clone();
-        let end = self.ledger.peaks_past(from, &mut peaks).unwrap_or_else(|e| {
-            eprintln!(
-                "factory: cannot read the measured peaks from {}: {e}; every claim measured past byte {from} is left out until it can: check FACTORY_STATE",
-                self.ledger.path.display()
-            );
-            peaks = before;
-            from
-        });
+        let end = match self.ledger.peaks_past(from, &mut peaks) {
+            Ok(end) => end,
+            Err(e) => {
+                let why = format!(
+                    "cannot read the measured peaks from {}: {e}; every claim measured past byte {from} is left out until it can: check FACTORY_STATE",
+                    self.ledger.path.display()
+                );
+                if last.failure.as_ref() != Some(&why) {
+                    eprintln!("factory: {why}");
+                    last.failure = Some(why);
+                }
+                return Arc::new(before);
+            }
+        };
         let peaks = Arc::new(peaks);
-        *read = Some(Read {
-            stamp,
-            end,
-            peaks: Arc::clone(&peaks),
-        });
+        *last = Last {
+            read: Some(Read {
+                stamp,
+                end,
+                peaks: Arc::clone(&peaks),
+            }),
+            failure: None,
+        };
         peaks
     }
 }
