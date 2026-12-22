@@ -1,5 +1,7 @@
 # Factory scorecard: 2026-11-02 → 2026-11-08
 
+Harness: from before the first `harness-v*` tag.
+
 Compared with 2026-10-26 → 2026-11-01. Nothing was recorded in that window, so every before cell is a dash. 
 n is the sample behind a number; under 10 it is marked *low n*: read it as an anecdote, not a trend. A dash means no data yet.
 
@@ -30,9 +32,9 @@ Activity: 8 attended, 9 lead, 5 headless, 14 subagent, 2 codex, 3 agy sessions; 
 | API requests per lead session (median) | 193.0 *low n* | – |  | 9 | tool economy (fewer, fuller calls), effort level, subagent fan-out |
 | API requests per headless session (median) | 120.5 *low n* | – |  | 4 | tool economy (fewer, fuller calls), effort level, subagent fan-out |
 | Prompt tokens per request (mean) | 18k | – |  | 5216 | skill and steering size, context economy (slices, not whole files), compactions |
-| Weighted tokens per attended session (median) | 629k *low n* | – |  | 8 | the raw row priced: cache reads 0.1x, cache writes 1.25x of input; stable prompts keep it low |
-| Weighted tokens per lead session (median) | 602k *low n* | – |  | 9 | the raw row priced: cache reads 0.1x, cache writes 1.25x of input; stable prompts keep it low |
-| Weighted tokens per headless session (median) | 683k *low n* | – |  | 4 | the raw row priced: cache reads 0.1x, cache writes 1.25x of input; stable prompts keep it low |
+| Cost per attended session, list price (median) | $2.64 *low n* | – |  | 8 | the tokens row priced per model: model and effort per role; stable prompts (cache reads are the cheapest tokens) |
+| Cost per lead session, list price (median) | $1.44 *low n* | – |  | 9 | the tokens row priced per model: model and effort per role; stable prompts (cache reads are the cheapest tokens) |
+| Cost per headless session, list price (median) | $1.21 *low n* | – |  | 4 | the tokens row priced per model: model and effort per role; stable prompts (cache reads are the cheapest tokens) |
 | Input served from cache | 92% | – |  | 35 | stable prompts; fewer model switches and compactions |
 | Tool calls that failed (harness failures) | 0% | – |  | 5736 | steering files, aliases, CLIs; see recurring errors |
 | Red test/check runs per session | 0.4 | – |  | 21 | normal in TDD; a jump means flaky tests or a broken loop |
@@ -42,6 +44,8 @@ Activity: 8 attended, 9 lead, 5 headless, 14 subagent, 2 codex, 3 agy sessions; 
 | Codex tokens per review run (median) | 976k *low n* | – |  | 2 | codex/code-review skill size, model_reasoning_effort, diff size |
 | agy tokens per review run (median) | 4004k *low n* | – |  | 2 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
 | Stand-in answers and judgements (afk) | 2 | – |  | 21 | to-spec/to-tickets, the night wiki |
+
+Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/docs/en/about-claude/pricing.md). Not in the price table: an unnamed model as Opus 5.6, claude-haiku-4-5 as Haiku 5.5, claude-opus-4-5 as Opus 5.6, claude-sonnet-4-5 as Sonnet 5.6.
 
 ## Reliability
 
@@ -88,39 +92,39 @@ naming 16 · tests 13 · error-handling 9
 
 Builder sessions by role, model and effort (harness/EXPERIMENTS.md, model tiers). A review counts for the session that ran it; blocking = hard Standards + Spec findings, per round-1 review (n).
 
-| role | model | effort | sessions | tokens (median) | tickets | tokens per ticket (median) | blocking per r1 (n) | r1 clean | r2+ clean (n) |
-|---|---|---|---|---|---|---|---|---|---|
-| attended | ? | high | 1 | 1817k | 0 | – | – | – | – |
-| attended | ? | low | 1 | 3137k | 0 | – | – | – | – |
-| attended | ? | medium | 1 | 5118k | 0 | – | – | – | – |
-| attended | claude-haiku-4-5 | ? | 1 | 1338k | 0 | – | – | – | – |
-| attended | claude-opus-4-5 | low | 2 | 1686k | 0 | – | – | – | – |
-| attended | claude-sonnet-4-5 | ? | 1 | 668k | 0 | – | – | – | – |
-| attended | claude-sonnet-4-5 | high | 1 | 2261k | 0 | – | – | – | – |
-| Explore | ? | ? | 1 | 4237k | 0 | – | – | – | – |
-| Explore | claude-haiku-4-5 | ? | 1 | 2629k | 0 | – | – | – | – |
-| general-purpose | claude-haiku-4-5 | high | 1 | 2288k | 0 | – | – | – | – |
-| general-purpose | claude-opus-4-5 | high | 1 | 399k | 0 | – | – | – | – |
-| general-purpose | claude-sonnet-4-5 | ? | 1 | 4822k | 0 | – | – | – | – |
-| headless | claude-sonnet-4-5 | high | 1 | 4911k | 0 | – | – | – | – |
-| headless | claude-sonnet-4-5 | low | 1 | 5242k | 0 | – | – | – | – |
-| headless | claude-sonnet-4-5 | medium | 2 | 3472k | 0 | – | – | – | – |
-| implementer | ? | ? | 1 | 621k | 0 | – | – | – | – |
-| implementer | ? | low | 1 | 931k | 0 | – | – | – | – |
-| implementer | claude-haiku-4-5 | ? | 1 | 4932k | 0 | – | – | – | – |
-| implementer | claude-sonnet-4-5 | ? | 1 | 1818k | 0 | – | – | – | – |
-| implementer | claude-sonnet-4-5 | low | 1 | 1091k | 0 | – | – | – | – |
-| lead |  | ? | 1 | 1493k | 1 | 1493k | – | – | 0% (1) |
-| lead |  | high | 2 | 4622k | 0 | – | – | – | – |
-| lead | ? | ? | 1 | 1710k | 0 | – | – | – | – |
-| lead | ? | medium | 2 | 2241k | 0 | – | – | – | – |
-| lead | claude-haiku-4-5 | ? | 1 | 1341k | 0 | – | – | – | – |
-| lead | claude-haiku-4-5 | high | 1 | 2715k | 0 | – | – | – | – |
-| lead | claude-sonnet-4-5 | low | 1 | 3919k | 0 | – | – | – | – |
-| merger | claude-haiku-4-5 | high | 1 | 4139k | 0 | – | – | – | – |
-| merger | claude-sonnet-4-5 | low | 1 | 2976k | 0 | – | – | – | – |
-| subagent | claude-opus-4-5 | medium | 1 | 1946k | 0 | – | – | – | – |
-| subagent | claude-sonnet-4-5 | medium | 1 | 4432k | 0 | – | – | – | – |
+| role | model | effort | sessions | tokens (median) | tickets | tokens per ticket (median) | cost per ticket, list price (median) | blocking per r1 (n) | r1 clean | r2+ clean (n) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| attended | ? | high | 1 | 1817k | 0 | – | – | – | – | – |
+| attended | ? | low | 1 | 3137k | 0 | – | – | – | – | – |
+| attended | ? | medium | 1 | 5118k | 0 | – | – | – | – | – |
+| attended | claude-haiku-4-5 | ? | 1 | 1338k | 0 | – | – | – | – | – |
+| attended | claude-opus-4-5 | low | 2 | 1686k | 0 | – | – | – | – | – |
+| attended | claude-sonnet-4-5 | ? | 1 | 668k | 0 | – | – | – | – | – |
+| attended | claude-sonnet-4-5 | high | 1 | 2261k | 0 | – | – | – | – | – |
+| Explore | ? | ? | 1 | 4237k | 0 | – | – | – | – | – |
+| Explore | claude-haiku-4-5 | ? | 1 | 2629k | 0 | – | – | – | – | – |
+| general-purpose | claude-haiku-4-5 | high | 1 | 2288k | 0 | – | – | – | – | – |
+| general-purpose | claude-opus-4-5 | high | 1 | 399k | 0 | – | – | – | – | – |
+| general-purpose | claude-sonnet-4-5 | ? | 1 | 4822k | 0 | – | – | – | – | – |
+| headless | claude-sonnet-4-5 | high | 1 | 4911k | 0 | – | – | – | – | – |
+| headless | claude-sonnet-4-5 | low | 1 | 5242k | 0 | – | – | – | – | – |
+| headless | claude-sonnet-4-5 | medium | 2 | 3472k | 0 | – | – | – | – | – |
+| implementer | ? | ? | 1 | 621k | 0 | – | – | – | – | – |
+| implementer | ? | low | 1 | 931k | 0 | – | – | – | – | – |
+| implementer | claude-haiku-4-5 | ? | 1 | 4932k | 0 | – | – | – | – | – |
+| implementer | claude-sonnet-4-5 | ? | 1 | 1818k | 0 | – | – | – | – | – |
+| implementer | claude-sonnet-4-5 | low | 1 | 1091k | 0 | – | – | – | – | – |
+| lead |  | ? | 1 | 1493k | 1 | 1493k | $2.46 | – | – | 0% (1) |
+| lead |  | high | 2 | 4622k | 0 | – | – | – | – | – |
+| lead | ? | ? | 1 | 1710k | 0 | – | – | – | – | – |
+| lead | ? | medium | 2 | 2241k | 0 | – | – | – | – | – |
+| lead | claude-haiku-4-5 | ? | 1 | 1341k | 0 | – | – | – | – | – |
+| lead | claude-haiku-4-5 | high | 1 | 2715k | 0 | – | – | – | – | – |
+| lead | claude-sonnet-4-5 | low | 1 | 3919k | 0 | – | – | – | – | – |
+| merger | claude-haiku-4-5 | high | 1 | 4139k | 0 | – | – | – | – | – |
+| merger | claude-sonnet-4-5 | low | 1 | 2976k | 0 | – | – | – | – | – |
+| subagent | claude-opus-4-5 | medium | 1 | 1946k | 0 | – | – | – | – | – |
+| subagent | claude-sonnet-4-5 | medium | 1 | 4432k | 0 | – | – | – | – | – |
 
 Escalations: sonnet-high → ?-high 1 of 2 tickets (50%); sonnet-high → opus-high 1 of 2 tickets (50%).
 

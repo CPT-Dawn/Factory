@@ -235,8 +235,12 @@ fn rows<T>(
     Ok(found)
 }
 
-/// Every row a report reads, in the store's own order, and the harness commits.
-fn load(metrics: &Metrics, harness: Vec<stats_git::HarnessCommit>) -> rusqlite::Result<Store> {
+/// Every row a report reads, in the store's own order, and the harness commits and tags.
+fn load(
+    metrics: &Metrics,
+    harness: Vec<stats_git::HarnessCommit>,
+    harness_tags: Vec<stats_git::HarnessTag>,
+) -> rusqlite::Result<Store> {
     let db = &metrics.db;
     let zero = |row: &rusqlite::Row, c: &str| number(row, c).map(|n| n.unwrap_or(0.0));
     Ok(Store {
@@ -265,6 +269,7 @@ fn load(metrics: &Metrics, harness: Vec<stats_git::HarnessCommit>) -> rusqlite::
                 skills: r.get("skills")?,
                 agent: r.get("agent")?,
                 reviews: r.get("reviews")?,
+                usage: r.get("usage")?,
             })
         })?,
         tool_errors: rows(
@@ -332,10 +337,11 @@ fn load(metrics: &Metrics, harness: Vec<stats_git::HarnessCommit>) -> rusqlite::
             },
         )?,
         harness,
+        harness_tags,
     })
 }
 
-/// The store and the harness commits, read for a report.
+/// The store and the harness commits and tags, read for a report.
 fn open(paths: &Paths, ctx: &Context) -> Result<Store, Failure> {
     let metrics = Metrics::open(&paths.metrics()).map_err(cannot(paths))?;
     let harness = ctx
@@ -343,7 +349,12 @@ fn open(paths: &Paths, ctx: &Context) -> Result<Store, Failure> {
         .harness_log(&ctx.dotfiles)
         .map(|log| stats_git::harness_commits(&log))
         .unwrap_or_default();
-    load(&metrics, harness).map_err(cannot(paths))
+    let tags = ctx
+        .history
+        .harness_tags(&ctx.dotfiles)
+        .map(|refs| stats_git::harness_tags(&refs))
+        .unwrap_or_default();
+    load(&metrics, harness, tags).map_err(cannot(paths))
 }
 
 pub(crate) fn context<'a>(paths: &Paths, history: &'a dyn History) -> Result<Context<'a>, Failure> {

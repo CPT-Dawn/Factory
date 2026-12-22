@@ -17,9 +17,13 @@ fn corpus() -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
+/// A parse as the bun tool shows one: it kept no usage by model.
+#[cfg(test)]
 fn shown(p: &Parsed) -> Value {
     let tools: Map<String, Value> = p.tools.iter().map(|(n, t)| (n.clone(), json!(t))).collect();
-    json!({"row": p.row, "tools": tools, "errors": p.errors})
+    let mut row = json!(p.row);
+    row.as_object_mut().unwrap().remove("usage");
+    json!({"row": row, "tools": tools, "errors": p.errors})
 }
 
 fn want(case: &Value) -> Value {
@@ -42,6 +46,18 @@ fn each_session_log_reads_as_the_bun_tool_read_it() {
     }
 }
 
+/// What the collector knows of a main session's log.
+#[cfg(test)]
+fn main_log() -> SessionMeta {
+    SessionMeta {
+        id: "s".to_owned(),
+        parent: None,
+        file: "/s.jsonl".to_owned(),
+        size: 1,
+        mtime: 1,
+    }
+}
+
 /// A tool call a REPL script makes is logged as a message of its own, model `<synthetic>` with a
 /// usage block of zeros: no API request.
 #[test]
@@ -51,16 +67,90 @@ fn a_synthetic_message_is_no_request() {
         r#"{"type":"assistant","message":{"id":"m2","model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0},"content":[]}}"#,
     ]
     .join("\n");
-    let meta = SessionMeta {
-        id: "s".to_owned(),
-        parent: None,
-        file: "/s.jsonl".to_owned(),
-        size: 1,
-        mtime: 1,
-    };
-    let row = parse_session(&text, &meta).row;
+    let row = parse_session(&text, &main_log()).row;
     assert_eq!((row.requests, row.input, row.output), (1, 3, 5));
     assert_eq!(row.model.as_deref(), Some("claude-opus-5-5"));
+}
+
+/// The failures of a session whose one REPL script made `calls` (each a tool, its input and the
+/// error it met) and then failed itself with `thrown`, if it did: each one's tool and class.
+#[cfg(test)]
+fn script_failures(calls: &[(&str, Value, &str)], thrown: Option<&str>) -> Vec<(String, String)> {
+    let at = "2026-12-22T10:00:00.000Z";
+    let mut lines = Vec::new();
+    for (i, (tool, input, error)) in calls.iter().enumerate() {
+        let id = format!("repl_{i}");
+        lines.push(
+            json!({"type": "assistant", "timestamp": at, "message": {"model": "<synthetic>",
+            "content": [{"type": "tool_use", "id": id, "name": tool, "input": input}]}}),
+        );
+        lines.push(
+            json!({"type": "user", "timestamp": at, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": id, "is_error": true, "content": error}]}}),
+        );
+    }
+    if let Some(thrown) = thrown {
+        let event = format!(
+            r#"<event kind="repl-eval" at="{at}" eval="1"><error>{thrown}</error></event>"#
+        );
+        lines.push(
+            json!({"type": "user", "timestamp": at, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "toolu_1", "content": event}]}}),
+        );
+    }
+    let text: Vec<String> = lines.iter().map(Value::to_string).collect();
+    parse_session(&text.join("\n"), &main_log())
+        .errors
+        .into_iter()
+        .map(|e| (e.tool, format!("{} {}", e.kind, e.cls)))
+        .collect()
+}
+
+#[cfg(test)]
+fn failures(of: &[(&str, &str)]) -> Vec<(String, String)> {
+    of.iter()
+        .map(|(tool, cls)| ((*tool).to_owned(), (*cls).to_owned()))
+        .collect()
+}
+
+const MISSING: &str = "File does not exist. Note: your current working directory is /w.";
+
+#[test]
+fn a_scripts_exists_that_finds_no_file_is_noise_and_hides_no_failure() {
+    let probe = json!({"file_path": "/w/ready", "offset": 0, "limit": 1});
+    let read = json!({"file_path": "/w/ready"});
+
+    assert_eq!(
+        script_failures(&[("Read", probe.clone(), MISSING)], None),
+        failures(&[("Read", "noise exists-probe")])
+    );
+    // A read of the whole file is a failure, and the reason its script threw.
+    assert_eq!(
+        script_failures(&[("Read", read, MISSING)], Some(MISSING)),
+        failures(&[("Read", "fail missing-path")])
+    );
+    assert_eq!(
+        script_failures(
+            &[("Read", probe, MISSING)],
+            Some("TypeError: x is not a function")
+        ),
+        failures(&[("Read", "noise exists-probe"), ("REPL", "fail script-bug")])
+    );
+}
+
+#[test]
+fn a_commands_no_explains_only_the_script_that_threw_its_exit_code() {
+    let ask = json!({"command": "git merge-base --is-ancestor a b"});
+    let calls = [("Bash", ask, "Exit code 1")];
+
+    assert_eq!(
+        script_failures(&calls, Some("ShellError: exit code 1")),
+        failures(&[("Bash", "noise answered-no")])
+    );
+    assert_eq!(
+        script_failures(&calls, Some("TypeError: x is not a function")),
+        failures(&[("Bash", "noise answered-no"), ("REPL", "fail script-bug")])
+    );
 }
 
 #[cfg(test)]

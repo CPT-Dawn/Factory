@@ -4,12 +4,13 @@
 //! (sessions of every kind, reviews, leads, the lab's events, commits, CI runs and PRs), and each
 //! `.md` and `.json` beside it is what the bun tool's `factory-stats report` printed for it, with
 //! the arguments its test names, in Asia/Kolkata, its DotFiles the `DotFiles.bundle` fixture's,
-//! less the lead layer's measures, which retired with it (ADR 0008).
+//! less the lead layer's measures, which retired with it (ADR 0008), and with this build's own
+//! lines: the harness version, the costs at list price and where the prices come from (#331).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::support::Sandbox;
 use crate::support::seed;
@@ -84,6 +85,61 @@ fn a_report_is_the_bun_tools_report_on_the_same_store() {
     ] {
         let (_, got) = report(&sandbox, args);
         assert_eq!(got, golden(golden_file), "{golden_file}");
+    }
+}
+
+/// The same usage as `stats_prices.rs` works out by hand: Opus 2.24, Sonnet 1.95 and Haiku 0.21,
+/// with 0.55 for its prompt over 100K.
+#[test]
+fn a_collected_session_costs_its_list_price_in_the_report() {
+    let sandbox = Sandbox::new();
+    let log = [
+        ("claude-opus-5-6", 100_000, 2_000_000, 40_000, 30_000, 50_000),
+        ("claude-sonnet-5-6", 200_000, 3_000_000, 100_000, 50_000, 80_000),
+        ("claude-haiku-5-5", 20_000, 60_000, 20_000, 0, 400_000),
+        ("claude-haiku-5-5", 100_000, 900_000, 0, 200_000, 100_000),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, (model, input, read, w5m, w1h, output))| {
+        json!({"type": "assistant", "timestamp": "2026-12-22T10:00:00.000Z", "entrypoint": "cli",
+            "requestId": format!("r{i}"), "message": {"model": model, "content": [], "usage": {
+                "input_tokens": input, "cache_read_input_tokens": read,
+                "cache_creation_input_tokens": w5m + w1h, "output_tokens": output,
+                "cache_creation": {"ephemeral_5m_input_tokens": w5m, "ephemeral_1h_input_tokens": w1h}}}})
+        .to_string()
+    })
+    .collect::<Vec<_>>()
+    .join("\n");
+    let project = sandbox.path("home/.claude/projects/-w");
+    fs::create_dir_all(&project).unwrap();
+    fs::write(project.join("priced.jsonl"), log).unwrap();
+    let out = sandbox.factory(&["stats", "collect", "--no-gh"]);
+    assert_eq!(out.code, 0, "{out:?}");
+
+    let (_, got) = report(
+        &sandbox,
+        &["--since", "2026-12-21", "--until", "2026-12-24"],
+    );
+    assert!(
+        got.contains("| Cost per attended session, list price (median) | $4.94 "),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_report_names_the_harness_tag_its_window_ran_on() {
+    let sandbox = store();
+    let dotfiles = sandbox.path("home/Kode/DotFiles");
+    // A tag is as old as its commit: 19 and 21 November.
+    sandbox.git(&dotfiles, &["tag", "harness-v0.9", "f620b7b"]);
+    sandbox.git(&dotfiles, &["tag", "harness-v1.0", "eea3d9e"]);
+    for (until, tag) in [("2026-11-20", "v0.9"), ("2026-11-23", "v1.0")] {
+        let (_, got) = report(&sandbox, &["--since", "2026-11-16", "--until", until]);
+        assert!(
+            got.contains(&format!("\nHarness: harness-{tag}.\n")),
+            "{got}"
+        );
     }
 }
 

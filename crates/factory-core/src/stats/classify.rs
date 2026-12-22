@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
+use super::answers::ends_in_answer;
 use super::js;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,10 +41,12 @@ pub struct Verdict {
 
 /// What the session around an error shows. `stopped`: the session stopped this call itself,
 /// within moments of it failing (a REPL abort(), the delivery of a script it stopped, an Esc
-/// interrupt).
+/// interrupt). `exists_probe`: the call is the read a REPL script's own `file(…).exists()`
+/// makes to see whether the file is there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Context {
     pub stopped: bool,
+    pub exists_probe: bool,
 }
 
 /// A JavaScript regular expression, compiled to mean what it means in JavaScript without the
@@ -386,6 +389,22 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 "i",
             ),
         ),
+        // The file isn't there: what the script asked.
+        rule("exists-probe", Noise, {
+            let missing = js_regex(r"^File does not exist\b", "");
+            Box::new(move |t: &str, _: &str, x: Context| {
+                x.exists_probe && missing.is_match(js::trim(t))
+            }) as When
+        }),
+        // Exit 1 from a command that answers yes or no (`git merge-base --is-ancestor`, `pgrep`,
+        // `test`, `grep -q`, …), unless a `cd` or a `git fetch` before it says it failed.
+        rule("answered-no", Noise, {
+            let exit_1 = js_regex(r"^\s*(Error: )?Exit code 1\b", "");
+            let failed_before = js_regex(r"\bcd:|\[rejected\]|(^|\n)error: ", "");
+            Box::new(move |t: &str, c: &str, _: Context| {
+                exit_1.is_match(t) && !failed_before.is_match(t) && ends_in_answer(c)
+            }) as When
+        }),
         rule(
             "script-syntax",
             Fail,

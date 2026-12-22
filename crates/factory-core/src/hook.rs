@@ -8,7 +8,7 @@ mod guard;
 mod harness;
 mod js;
 mod kill;
-mod shell;
+pub(crate) mod shell;
 
 pub use harness::{Places, harness_write, lead_ssh};
 pub use kill::{Process, Processes, SUB_UID_FLOOR, guarded_kill};

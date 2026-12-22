@@ -3,9 +3,10 @@
 
 use std::cmp::Ordering;
 
+use factory_core::stats::git::harness_tags;
 use factory_core::stats::report::{
-    CiRun, Commit, Event, M, Report, Store, Window, locale_compare, number_string, review_refused,
-    round, to_fixed1,
+    CiRun, Commit, Event, M, Report, Session, Store, Window, locale_compare, number_string,
+    review_refused, round, to_fixed1,
 };
 use serde_json::{Value, json};
 
@@ -445,6 +446,176 @@ fn a_window_with_no_friction_has_no_friction_section() {
     );
 }
 
+#[cfg(test)]
+fn session(id: &str, parent: Option<&str>, model: &str, usage: Option<Value>) -> Session {
+    Session {
+        id: id.into(),
+        parent: parent.map(str::to_owned),
+        kind: if parent.is_some() {
+            "subagent"
+        } else {
+            "attended"
+        }
+        .into(),
+        repo: Some("Shop".into()),
+        model: Some(model.into()),
+        started: Some(FROM + 5),
+        requests: Some(1.0),
+        usage: usage.map(|u| u.to_string()),
+        ..Default::default()
+    }
+}
+
+#[cfg(test)]
+fn output_of(model: &str, output: i64) -> Value {
+    json!([{"model": model, "long": false, "input": 0, "cache_read": 0,
+            "cache_write_5m": 0, "cache_write_1h": 0, "output": output}])
+}
+
+#[cfg(test)]
+fn scorecard(store: &Store) -> String {
+    Report {
+        store,
+        now_ms: TO * 1000,
+    }
+    .render(&window(), &|_| "day".into())
+}
+
+#[test]
+fn a_session_costs_what_it_and_its_subagents_spent_at_list_price() {
+    // A row the store held before it split usage: a million tokens of each sort, Opus 5.5's.
+    let before = Session {
+        input: 1e6,
+        cache_read: 1e6,
+        cache_write: 1e6,
+        output: 1e6,
+        ..session("old", None, "claude-opus-5-5", None)
+    };
+    let store = Store {
+        sessions: vec![
+            session(
+                "a",
+                None,
+                "claude-opus-5-6",
+                Some(output_of("claude-opus-5-6", 100_000)),
+            ),
+            session(
+                "a/1",
+                Some("a"),
+                "claude-sonnet-5-6",
+                Some(output_of("claude-sonnet-5-6", 50_000)),
+            ),
+            before,
+        ],
+        ..Store::default()
+    };
+    // The median of 2.00 + 0.50 and 4 + 0.20 + 5 + 20.
+    assert_eq!(measured(&store, "cost:attended").v, Some(15.85));
+    assert!(
+        scorecard(&store)
+            .contains("| Cost per attended session, list price (median) | $15.85 *low n* | – |")
+    );
+}
+
+#[test]
+fn a_models_cost_per_ticket_is_the_dollars_of_the_sessions_that_reviewed_it() {
+    let mut builder = session(
+        "a",
+        None,
+        "claude-opus-5-6",
+        Some(output_of("claude-opus-5-6", 100_000)),
+    );
+    builder.reviews = Some(r#"["/r/t1-r1.md"]"#.into());
+    let mut review = clean_review(FROM + 10, "t1");
+    review.data["report"] = json!("/r/t1-r1.md");
+    let store = Store {
+        sessions: vec![builder],
+        events: vec![review],
+        ..Store::default()
+    };
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    let (rows, _) = report.by_model(&window());
+    assert_eq!(
+        (rows[0].cost_per_ticket.v, rows[0].cost_per_ticket.n),
+        (Some(2.0), 1.0)
+    );
+    assert!(
+        scorecard(&store).contains("| 1 | 0k | $2.00 |"),
+        "{}",
+        scorecard(&store)
+    );
+}
+
+#[test]
+fn the_scorecard_names_once_each_model_priced_as_another() {
+    let old = |id| {
+        session(
+            id,
+            None,
+            "claude-haiku-4-5",
+            Some(output_of("claude-haiku-4-5", 1)),
+        )
+    };
+    let store = Store {
+        sessions: vec![
+            old("a"),
+            old("b"),
+            session(
+                "c",
+                None,
+                "claude-opus-5-6",
+                Some(output_of("claude-opus-5-6", 1)),
+            ),
+        ],
+        ..Store::default()
+    };
+    let text = scorecard(&store);
+    assert!(
+        text.contains("read 2026-12-22 (https://platform.claude.com/docs/en/about-claude/pricing.md). Not in the price table: claude-haiku-4-5 as Haiku 5.5.\n"),
+        "{text}"
+    );
+    assert_eq!(text.matches("as Haiku 5.5").count(), 1);
+}
+
+#[test]
+fn the_scorecard_names_the_newest_harness_tag_made_by_its_windows_end() {
+    let store = Store {
+        harness_tags: harness_tags(&format!(
+            "{}\tharness-v0.9\n{}\tharness-v1.0\n{}\tharness-v1.1\n",
+            FROM - DAY,
+            FROM + DAY,
+            TO + DAY
+        )),
+        ..Store::default()
+    };
+    assert!(scorecard(&store).contains("\n\nHarness: harness-v1.0.\n\n"));
+    assert!(
+        scorecard(&Store::default()).contains("Harness: from before the first `harness-v*` tag.")
+    );
+}
+
+#[test]
+fn an_escalation_from_fable_names_its_family() {
+    let store = Store {
+        events: vec![Event {
+            ts: FROM + 10,
+            kind: "escalation".into(),
+            repo: Some("Shop".into()),
+            data: json!({"from": "claude-fable-5-2", "to": "opus-high", "ticket": "t1"}),
+        }],
+        ..Store::default()
+    };
+    let report = Report {
+        store: &store,
+        now_ms: TO * 1000,
+    };
+    let (_, escalations) = report.by_model(&window());
+    assert_eq!(escalations[0].from, "fable-high");
+}
+
 #[test]
 fn the_scorecard_counts_the_stand_ins_afk_logged_in_its_window() {
     let standin = |ts: i64| Event {
@@ -454,7 +625,7 @@ fn the_scorecard_counts_the_stand_ins_afk_logged_in_its_window() {
         data: json!({"type": "standin", "slug": "cart", "kind": "answer"}),
     };
     let store = Store {
-        sessions: vec![factory_core::stats::report::Session {
+        sessions: vec![Session {
             id: "night".into(),
             kind: "attended".into(),
             repo: Some("Shop".into()),

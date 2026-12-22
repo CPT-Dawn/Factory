@@ -19,7 +19,7 @@ use factory_core::stats::git::{self as stats_git, HarnessCommit};
 use factory_core::stats::ledger::event_row;
 use factory_core::stats::review::{ReviewMeta, Reviewer};
 use factory_core::stats::session::{Parsed, SessionMeta, parse_session};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::{Value, json};
 
 use crate::clock;
@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, parent TEXT, file TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
   kind TEXT NOT NULL, repo TEXT, cwd TEXT, branch TEXT, cc_version TEXT, model TEXT, effort TEXT, harness TEXT,
   started INTEGER, ended INTEGER, requests INTEGER, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
-  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, reviews TEXT);
+  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, reviews TEXT, usage TEXT);
 CREATE TABLE IF NOT EXISTS tool_stats (session TEXT NOT NULL, tool TEXT NOT NULL, calls INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (session, tool));
 CREATE TABLE IF NOT EXISTS tool_errors (session TEXT NOT NULL, ts INTEGER, tool TEXT NOT NULL, cls TEXT NOT NULL, kind TEXT NOT NULL, snippet TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS tool_errors_session ON tool_errors(session);
@@ -49,14 +49,18 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 
 /// Columns added since the first schema. A store that lacks one gains it, and its Claude
 /// session logs are read again on the next pass (a size of -1 never matches).
-const ADDED: [(&str, &str); 2] = [("sessions", "agent"), ("sessions", "reviews")];
+const ADDED: [(&str, &str); 3] = [
+    ("sessions", "agent"),
+    ("sessions", "reviews"),
+    ("sessions", "usage"),
+];
 
-/// The parser's version, the bun tool's `PARSER`: a store an older parser wrote has its Claude
-/// sessions read again. Bump it when the session parser or the classifier reads an unchanged
-/// log differently.
-const PARSER: u32 = 6;
+/// The parser's version, counted on from the bun tool's `PARSER`: a store an older parser wrote
+/// has its Claude sessions read again. Bump it when the session parser or the classifier reads an
+/// unchanged log differently.
+const PARSER: u32 = 7;
 
-const SESSION_COLUMNS: [&str; 29] = [
+const SESSION_COLUMNS: [&str; 30] = [
     "id",
     "parent",
     "file",
@@ -86,6 +90,7 @@ const SESSION_COLUMNS: [&str; 29] = [
     "skills",
     "agent",
     "reviews",
+    "usage",
 ];
 
 /// How often the daemon runs a pass.
@@ -148,15 +153,31 @@ impl Metrics {
     }
 }
 
-/// Brings a store an older schema or parser wrote up to date.
+/// Brings a store an older schema or parser wrote up to date, under the write lock from the first
+/// look on: of two openers at once, the second finds the work done.
 fn migrate(db: &Connection) -> rusqlite::Result<()> {
-    let parser: Option<String> = db
-        .query_row("SELECT value FROM meta WHERE key = 'parser'", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    let stale = parser.and_then(|p| p.parse::<f64>().ok()).unwrap_or(1.0) < f64::from(PARSER);
+    if missing_columns(db)?.is_empty() && !stale(db)? {
+        return Ok(());
+    }
+    let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
     let reread = "UPDATE sessions SET size = -1 WHERE kind NOT IN ('codex', 'agy')";
+    for (table, column) in missing_columns(&tx)? {
+        tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
+        tx.execute(reread, [])?;
+    }
+    if stale(&tx)? {
+        tx.execute(reread, [])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('parser', ?1)",
+            [PARSER.to_string()],
+        )?;
+    }
+    tx.commit()
+}
+
+/// The columns of [`ADDED`] the store lacks.
+fn missing_columns(db: &Connection) -> rusqlite::Result<Vec<(&'static str, &'static str)>> {
+    let mut missing = Vec::new();
     for (table, column) in ADDED {
         let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
         let has = stmt
@@ -164,20 +185,21 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
             .collect::<rusqlite::Result<Vec<_>>>()?
             .iter()
             .any(|c| c == column);
-        if has {
-            continue;
+        if !has {
+            missing.push((table, column));
         }
-        db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
-        db.execute(reread, [])?;
     }
-    if stale {
-        db.execute(reread, [])?;
-        db.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('parser', ?1)",
-            [PARSER.to_string()],
-        )?;
-    }
-    Ok(())
+    Ok(missing)
+}
+
+/// Whether an older parser wrote the store's Claude sessions.
+fn stale(db: &Connection) -> rusqlite::Result<bool> {
+    let parser: Option<String> = db
+        .query_row("SELECT value FROM meta WHERE key = 'parser'", [], |r| {
+            r.get(0)
+        })
+        .optional()?;
+    Ok(parser.and_then(|p| p.parse::<f64>().ok()).unwrap_or(1.0) < f64::from(PARSER))
 }
 
 /// What one repo gave a pass: its commits, and its CI runs and PRs when gh read them.
@@ -635,7 +657,8 @@ fn save(db: &mut Connection, p: &Parsed, old: &[String]) -> rusqlite::Result<()>
             r.turn_ms,
             r.skills,
             r.agent,
-            r.reviews
+            r.reviews,
+            r.usage
         ],
     )?;
     for (name, t) in &p.tools {
