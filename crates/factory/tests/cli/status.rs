@@ -94,6 +94,7 @@ fn json_gives_every_field_of_every_section() {
             "ci",
             "claude",
             "codex",
+            "doctor",
             "host",
             "lab",
             "now",

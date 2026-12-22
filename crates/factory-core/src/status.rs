@@ -38,6 +38,9 @@ pub struct Status {
     /// The PC's memory and CPU load; the cockpit feed shows neither (v3 on), so they stay here.
     #[serde(default)]
     pub host: Host,
+    /// The last `factory doctor` run; none before the first.
+    #[serde(default)]
+    pub doctor: Option<crate::doctor::Tally>,
 }
 
 /// The PC's memory and CPU load.
@@ -378,6 +381,10 @@ pub fn screen(status: &Status) -> Vec<String> {
     ci(status, &mut rows);
     agy(status, &mut rows);
     waits(status, &mut rows);
+    if let Some(doctor) = &status.doctor {
+        let ago = ago(status.now / 1000, doctor.at / 1000);
+        rows.push(format!("{}, {ago} ago", doctor.counts()));
+    }
     rows.iter().map(|row| fit(row)).collect()
 }
 

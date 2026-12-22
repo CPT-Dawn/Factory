@@ -1,0 +1,553 @@
+//! What `factory doctor` reads: files, git and the daemon's stores, none of it changed.
+
+use std::collections::{HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::io;
+use std::num::NonZeroUsize;
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
+
+use factory_adapters::process;
+use factory_adapters::stats::{GitHistory, History};
+use factory_adapters::upkeep::{GitUpkeep, Upkeep};
+use factory_core::doctor::{
+    self, Daemon, Diagnosis, Doc, Facts, Files, Read, Replies, Repo, Skill, Used, Worktree,
+    quoted_paths,
+};
+use factory_core::tier::Tier;
+use factory_core::timestamp::Timestamp;
+use serde_json::Value;
+
+use crate::cli;
+use crate::config::{self, Cli};
+use crate::output::Failure;
+use crate::paths::{self, Paths};
+use crate::stats::{self, Metrics};
+use crate::store::Store;
+
+const DAY_MS: i64 = 24 * 3_600_000;
+
+/// The watched repos, each with its folder.
+type Checkouts = Vec<(String, PathBuf)>;
+
+/// Runs every check on the machine as it is at `now`. What takes longest is read side by side:
+/// the state folder's walk, the day's session logs and the repos' git.
+pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
+    let since = now - DAY_MS;
+    let metrics = Metrics::read_only(&paths.metrics())
+        .map_err(|e| format!("the metrics store {}: {e}", paths.metrics().display()));
+    let store = Store::read_only(&paths.database())
+        .map_err(|e| format!("the database {}: {e}", paths.database().display()));
+    let merged = metrics
+        .as_ref()
+        .ok()
+        .and_then(|metrics| metrics.merged_branches().ok())
+        .unwrap_or_default();
+    let checkouts = config::watched_checkouts(paths).map_err(said);
+    let dotfiles = config::stats_sources(paths)
+        .map(|sources| sources.dotfiles)
+        .map_err(said);
+
+    let (state_bytes, fallbacks, repos, daemon) = std::thread::scope(|scope| {
+        let state = scope.spawn(|| disk_bytes(&paths.state));
+        let fallbacks = scope.spawn(|| fallbacks(&paths.claude_projects(), since));
+        let repos = scope.spawn(|| repos(checkouts.as_ref().map_err(Clone::clone)?, &merged));
+        let daemon = daemon_versions(paths);
+        (join(state), join(fallbacks), join(repos), daemon)
+    });
+    let (running, installed) = daemon;
+
+    let files = Machine {
+        bin: paths.bin.clone(),
+    };
+    doctor::diagnose(&Facts {
+        now,
+        files: &files,
+        clis: cli::trees(),
+        settings: text(&paths.claude.join("settings.json")),
+        catalog: texts(&paths.claude.join("cache/model-catalog"), "json"),
+        review_models: review_models(paths),
+        instructions: doc(&paths.claude.join("CLAUDE.md"), "~/.claude/CLAUDE.md"),
+        agents: agents(&paths.claude.join("agents")),
+        skills: skills(&paths.claude.join("skills")),
+        broken_links: broken_links(&paths.claude),
+        daemon: Daemon {
+            running,
+            installed,
+            last_prune: with(&store, Store::last_prune),
+            scorecard: dotfiles.clone().and_then(|dir| scorecard(&dir, now)),
+        },
+        repos,
+        harness_changes: dotfiles.clone().and_then(|dir| changes(&dir)),
+        ci_read: checkouts
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|checkouts| with(&metrics, |metrics| ci_read(metrics, checkouts))),
+        main_runs: with(&metrics, Metrics::main_runs),
+        disk_percent: disk_percent(&paths.state),
+        state_bytes,
+        state_gb: config::doctor_state_gb(paths).map_err(said),
+        weekly: with(&store, Store::claude_quota).map(|quota| quota.weekly),
+        experiments: dotfiles
+            .clone()
+            .and_then(|dir| text(&dir.join("harness/EXPERIMENTS.md"))),
+        settled: dotfiles.and_then(|dir| texts(&dir.join("harness/experiments"), "md")),
+        retro_folders: retro_folders(&paths.state.join("scratch")),
+        models_used: used(&metrics, now),
+        dialogs: dialogs(&paths.ledger(), since),
+        fallbacks,
+    })
+}
+
+#[allow(clippy::needless_pass_by_value)] // the shape `map_err` takes
+fn said(failure: Failure) -> String {
+    failure.message
+}
+
+/// Why `path` can't be read.
+fn cannot(path: &Path) -> impl Fn(io::Error) -> String + '_ {
+    move |e| format!("{}: {e}", path.display())
+}
+
+fn join<T>(thread: std::thread::ScopedJoinHandle<'_, Read<T>>) -> Read<T> {
+    thread
+        .join()
+        .unwrap_or_else(|_| Err("its reader stopped".to_owned()))
+}
+
+/// What `ask` gets of a store, or why the store can't be read.
+fn with<S, T>(store: &Read<S>, ask: impl Fn(&S) -> rusqlite::Result<T>) -> Read<T> {
+    let store = store.as_ref().map_err(Clone::clone)?;
+    ask(store).map_err(|e| format!("the daemon's store: {e}"))
+}
+
+/// `f` of each of `items`, on the machine's CPUs side by side, in no order.
+fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let next = AtomicUsize::new(0);
+    let done = Mutex::new(Vec::with_capacity(items.len()));
+    let cpus = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    std::thread::scope(|scope| {
+        for _ in 0..cpus.min(items.len()) {
+            scope.spawn(|| {
+                while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let result = f(item);
+                    done.lock().unwrap_or_else(|p| p.into_inner()).push(result);
+                }
+            });
+        }
+    });
+    done.into_inner().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The machine's files, with `bin` on the PATH: the daemon's service may not have it there, and
+/// Claude Code's shell does.
+struct Machine {
+    bin: PathBuf,
+}
+
+impl Files for Machine {
+    fn program(&self, name: &str) -> bool {
+        if name.contains('/') {
+            return self.exists(name);
+        }
+        let path = env::var_os("PATH").unwrap_or_default();
+        env::split_paths(&path)
+            .chain([self.bin.clone()])
+            .any(|dir| dir.join(name).is_file())
+    }
+
+    fn exists(&self, path: &str) -> bool {
+        let home = env::var("HOME").unwrap_or_default();
+        let under_home = ["~/", "$HOME/", "${HOME}/"]
+            .iter()
+            .find_map(|start| path.strip_prefix(start));
+        match under_home {
+            Some(rest) => Path::new(&home).join(rest).exists(),
+            None => Path::new(path).exists(),
+        }
+    }
+}
+
+fn text(path: &Path) -> Read<String> {
+    let bytes = fs::read(path).map_err(cannot(path))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn doc(path: &Path, name: &str) -> Read<Doc> {
+    Ok(Doc {
+        name: name.to_owned(),
+        text: text(path)?,
+    })
+}
+
+/// The entries of `dir`, by name.
+fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .collect();
+    entries.sort();
+    Ok(entries)
+}
+
+fn entries(dir: &Path) -> Read<Vec<PathBuf>> {
+    list(dir).map_err(cannot(dir))
+}
+
+/// What was read at `path`, where nothing there means nothing was written yet, or that it went
+/// since it was listed.
+fn written<T: Default>(path: &Path, read: io::Result<T>) -> Read<T> {
+    match read {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        read => read.map_err(cannot(path)),
+    }
+}
+
+fn has_ending(path: &Path, ending: &str) -> bool {
+    path.extension().is_some_and(|e| e == ending)
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// The texts of the files in `dir` with this `ending`.
+fn texts(dir: &Path, ending: &str) -> Read<Vec<String>> {
+    let files = entries(dir)?;
+    files
+        .iter()
+        .filter(|f| has_ending(f, ending))
+        .map(|f| text(f))
+        .collect()
+}
+
+fn agents(dir: &Path) -> Read<Vec<Doc>> {
+    entries(dir)?
+        .iter()
+        // A dead link is the skills check's to say.
+        .filter(|path| has_ending(path, "md") && path.exists())
+        .map(|path| doc(path, &format!("~/.claude/agents/{}", file_name(path))))
+        .collect()
+}
+
+/// The skills in `dir`, each a folder, or a link to one, that holds a SKILL.md.
+fn skills(dir: &Path) -> Read<Vec<Skill>> {
+    let mut skills = Vec::new();
+    for folder in entries(dir)? {
+        let main = folder.join("SKILL.md");
+        if !main.is_file() {
+            continue;
+        }
+        let name = file_name(&folder);
+        let shown = |path: &Path| {
+            let inside = path.strip_prefix(&folder).unwrap_or(path);
+            format!("~/.claude/skills/{name}/{}", inside.display())
+        };
+        let mut others = Vec::new();
+        let mut folders = vec![folder.clone()];
+        while let Some(inside) = folders.pop() {
+            for path in entries(&inside)? {
+                // A link inside a skill may lead back above it.
+                if path.is_dir() && !path.is_symlink() {
+                    folders.push(path);
+                } else if has_ending(&path, "md") && path.is_file() && path != main {
+                    others.push(doc(&path, &shown(&path))?);
+                }
+            }
+        }
+        skills.push(Skill {
+            main: doc(&main, &shown(&main))?,
+            others,
+            name,
+        });
+    }
+    Ok(skills)
+}
+
+fn broken_links(claude: &Path) -> Read<Vec<String>> {
+    let mut broken = Vec::new();
+    for folder in ["skills", "agents"] {
+        for path in entries(&claude.join(folder))? {
+            if path.is_symlink() && !path.exists() {
+                broken.push(format!("~/.claude/{folder}/{}", file_name(&path)));
+            }
+        }
+    }
+    Ok(broken)
+}
+
+/// The models the review chains run on Claude; the other vendors' are not Claude Code's to list.
+fn review_models(paths: &Paths) -> Read<Vec<(String, String)>> {
+    let setup = config::review_setup(paths).map_err(said)?;
+    let mut models = Vec::new();
+    for tier in [Tier::Hard, Tier::Spec, Tier::Standard, Tier::Trivial] {
+        for step in setup.chain(tier) {
+            let backend = &setup.backends[step.backend];
+            let model = step.model.as_ref().or(backend.model.as_ref());
+            if let (Cli::Claude, Some(model)) = (backend.cli, model) {
+                models.push((format!("the {tier} review chain"), model.clone()));
+            }
+        }
+    }
+    Ok(models)
+}
+
+/// The running daemon's version, none when none runs, and the installed binary's.
+fn daemon_versions(paths: &Paths) -> (Read<Option<String>>, Read<String>) {
+    let running = match UnixStream::connect(paths.live_socket()) {
+        Err(_) => Ok(None),
+        // The kernel keeps the file a process runs, even one an upgrade replaced since.
+        Ok(_) => text(&paths.daemon_pid())
+            .and_then(|pid| version(&Path::new("/proc").join(pid.trim()).join("exe")))
+            .map(Some),
+    };
+    (running, version(&paths.bin.join("factory")))
+}
+
+/// What `binary --version` says after the name.
+fn version(binary: &Path) -> Read<String> {
+    let mut cmd = Command::new(binary);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let out = process::run(cmd, Duration::from_secs(2))
+        .map_err(|e| format!("{} --version: {e}", binary.display()))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    said.trim()
+        .strip_prefix("factory ")
+        .map(str::to_owned)
+        .ok_or_else(|| format!("{} --version says no version", binary.display()))
+}
+
+/// The last finished week, and whether the harness checkout has its scorecard.
+fn scorecard(dotfiles: &Path, now: i64) -> Read<(String, bool)> {
+    let folder = dotfiles.join("harness/scorecards");
+    if !folder.is_dir() {
+        return Err(format!("{}: no such folder", folder.display()));
+    }
+    let week = stats::report::last_week(now / 1000);
+    let written = folder.join(format!("{week}.md")).is_file();
+    Ok((week, written))
+}
+
+/// When `path` itself last changed, links not followed, in milliseconds since the epoch.
+fn changed(path: &Path) -> io::Result<i64> {
+    let at = fs::symlink_metadata(path)?.modified()?;
+    let since = at.duration_since(UNIX_EPOCH).unwrap_or_default();
+    Ok(i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The uncommitted files of the checkout at `dir`, each with when it changed.
+fn changes(dir: &Path) -> Read<Vec<(String, i64)>> {
+    let when = |file: &str| {
+        let path = dir.join(file);
+        // A deleted file's folder changed when it went.
+        path.ancestors()
+            .find_map(|path| changed(path).ok())
+            .unwrap_or_default()
+    };
+    let files = GitUpkeep.uncommitted(dir)?;
+    Ok(files
+        .into_iter()
+        .map(|file| (file.clone(), when(&file)))
+        .collect())
+}
+
+/// Each watched repo's upkeep. `merged` says when each repo's branches were merged by a pull
+/// request, which a squash leaves no trace of in git.
+fn repos(checkouts: &Checkouts, merged: &HashMap<(String, String), i64>) -> Read<Vec<Repo>> {
+    let mut repos = each(checkouts, |(_, dir)| {
+        let name = file_name(dir);
+        Repo {
+            dead_paths: dead_paths(dir),
+            githooks: dir.join(".githooks").is_dir(),
+            hooks_path: GitUpkeep.hooks_path(dir),
+            worktrees: worktrees(dir, |branch| {
+                merged.get(&(name.clone(), branch.to_owned())).copied()
+            }),
+            name,
+        }
+    });
+    repos.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(repos)
+}
+
+fn worktrees(repo: &Path, pull_merged: impl Fn(&str) -> Option<i64>) -> Read<Vec<Worktree>> {
+    let mut worktrees = Vec::new();
+    for worktree in GitUpkeep.worktrees(repo)? {
+        // A pull request of an earlier branch of the same name merged before this one's commits.
+        let by_pull = || {
+            let made = GitHistory.commit_time(repo, &worktree.head)?;
+            pull_merged(&worktree.branch).filter(|merged| *merged >= made)
+        };
+        let merged = GitUpkeep.merged(repo, &worktree.head)?.or_else(by_pull);
+        worktrees.push(Worktree {
+            path: worktree.path.display().to_string(),
+            branch: worktree.branch,
+            merged: merged.map(|secs| secs * 1000),
+        });
+    }
+    Ok(worktrees)
+}
+
+/// The paths AGENTS.md and CLAUDE.md quote that the repo at `dir` has nowhere: not in its working
+/// tree, not as the end of a tracked file's path, and not as something git ignores, which a
+/// build or a person puts there.
+fn dead_paths(dir: &Path) -> Read<Vec<(String, String)>> {
+    let mut absent: Vec<(String, String)> = Vec::new();
+    for name in ["AGENTS.md", "CLAUDE.md"] {
+        let file = dir.join(name);
+        if !file.is_file() || file.is_symlink() {
+            continue;
+        }
+        let quoted = quoted_paths(&text(&file)?, |folder| dir.join(folder).is_dir());
+        let gone = quoted.into_iter().filter(|path| !dir.join(path).exists());
+        absent.extend(gone.map(|path| (name.to_owned(), path)));
+    }
+    if absent.is_empty() {
+        return Ok(absent);
+    }
+    let tracked = GitUpkeep.tracked(dir)?;
+    absent.retain(|(_, path)| {
+        let part = format!("/{path}/");
+        !tracked
+            .iter()
+            .any(|file| format!("/{file}/").contains(&part))
+    });
+    // An ignore rule may name a folder only, which a path without its slash is not.
+    let asked: Vec<String> = absent
+        .iter()
+        .flat_map(|(_, path)| [path.clone(), format!("{path}/")])
+        .collect();
+    let ignored = GitUpkeep.ignored(dir, &asked)?;
+    absent.retain(|(_, path)| !ignored.iter().any(|i| i.trim_end_matches('/') == path));
+    Ok(absent)
+}
+
+/// When the CI runs of each of `checkouts` were last read.
+fn ci_read(
+    metrics: &Metrics,
+    checkouts: &Checkouts,
+) -> rusqlite::Result<Vec<(String, Option<i64>)>> {
+    checkouts
+        .iter()
+        .map(|(_, dir)| Ok((file_name(dir), metrics.ci_read(dir)?.map(|at| at * 1000))))
+        .collect()
+}
+
+/// How full the disk that holds `path` is, as `df` says it: of what a user may fill.
+fn disk_percent(path: &Path) -> Read<f64> {
+    if let Some(told) = paths::disk_percent() {
+        return Ok(told);
+    }
+    let disk = rustix::fs::statvfs(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let used = disk.f_blocks.saturating_sub(disk.f_bfree);
+    #[allow(clippy::cast_precision_loss)]
+    Ok(used as f64 * 100.0 / (used + disk.f_bavail).max(1) as f64)
+}
+
+/// The bytes everything under `top` takes on the disk, a file with several names counted once.
+/// What goes while it is read counts as gone.
+fn disk_bytes(top: &Path) -> Read<u64> {
+    let linked: Mutex<HashSet<(u64, u64)>> = Mutex::default();
+    let list = |dir: &PathBuf| -> io::Result<(u64, Vec<PathBuf>)> {
+        let (mut bytes, mut folders) = (0, Vec::new());
+        for entry in fs::read_dir(dir)?.filter_map(Result::ok) {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.is_dir() {
+                folders.push(entry.path());
+            } else if meta.nlink() > 1 {
+                let id = (meta.dev(), meta.ino());
+                if !linked.lock().unwrap_or_else(|p| p.into_inner()).insert(id) {
+                    continue;
+                }
+            }
+            bytes += meta.blocks() * 512;
+        }
+        Ok((bytes, folders))
+    };
+    let (mut total, mut folders) = list(&top.to_owned()).map_err(cannot(top))?;
+    while !folders.is_empty() {
+        let mut deeper = Vec::new();
+        for (dir, listed) in each(&folders, |dir| (dir.clone(), list(dir))) {
+            match listed {
+                Ok((bytes, inside)) => {
+                    total += bytes;
+                    deeper.extend(inside);
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(cannot(&dir)(e)),
+            }
+        }
+        folders = deeper;
+    }
+    Ok(total)
+}
+
+/// When each `retro-*` folder of a repo's scratch folder last changed.
+fn retro_folders(scratch: &Path) -> Read<Vec<i64>> {
+    let mut found = Vec::new();
+    for repo in written(scratch, list(scratch))? {
+        if !repo.is_dir() {
+            continue;
+        }
+        for path in written(&repo, list(&repo))? {
+            if path.is_dir() && file_name(&path).starts_with("retro-") {
+                found.extend(written(&path, changed(&path).map(Some))?);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The sessions of the last 60 days: enough to find the last day with one before a week ago.
+fn used(metrics: &Read<Metrics>, now: i64) -> Read<Vec<Used>> {
+    with(metrics, |metrics| {
+        metrics.models_used((now - 60 * DAY_MS) / 1000)
+    })
+}
+
+/// How many `dialog` events the ledger has from `since` on; a machine with no ledger had none.
+fn dialogs(ledger: &Path, since: i64) -> Read<usize> {
+    let text = written(ledger, fs::read(ledger))?;
+    let counts = |line: &&[u8]| {
+        let event: Value = serde_json::from_slice(line).unwrap_or_default();
+        event["type"] == "dialog"
+            && event["ts"]
+                .as_str()
+                .and_then(Timestamp::parse)
+                .is_some_and(|at| at.unix_millis() >= since)
+    };
+    Ok(text.split(|b| *b == b'\n').filter(counts).count())
+}
+
+/// The older model each session or subagent fell back to in a reply from `since` on.
+fn fallbacks(projects: &Path, since: i64) -> Read<Vec<String>> {
+    written(projects, list(projects))?;
+    let mut logs: Vec<PathBuf> = stats::log_files(projects)
+        .into_iter()
+        .map(|(file, _, _)| file)
+        .collect();
+    logs.retain(|log| changed(log).is_ok_and(|at| at >= since));
+    let older = each(&logs, |log| -> Read<Option<String>> {
+        let bytes = written(log, fs::read(log))?;
+        let mut replies = Replies::new(since);
+        for line in bytes.split(|b| *b == b'\n') {
+            replies.feed(&String::from_utf8_lossy(line));
+        }
+        Ok(replies.older())
+    });
+    let older: Read<Vec<Option<String>>> = older.into_iter().collect();
+    Ok(older?.into_iter().flatten().collect())
+}
