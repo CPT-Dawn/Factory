@@ -503,7 +503,7 @@ fn an_emulator_a_dead_daemon_left_booting_is_stopped_and_forgotten_never_ready()
 }
 
 /// A look whose `systemctl is-active` gives no answer says nothing of the unit: the emulator
-/// boots on, and is ready once it finishes. Only exit 3 says a unit is not active; a systemctl
+/// boots on, and is ready once it finishes. Only exits 3 and 4 say a unit is not active; a systemctl
 /// killed before it answers, as a stopping daemon's SIGTERM can kill the one a look has just
 /// started, or one that cannot reach the user's bus says nothing. Such a look once failed the
 /// boot as "exited while booting" and stopped the emulator, so the caller never asked the next

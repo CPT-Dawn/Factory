@@ -203,12 +203,12 @@ fn an_emulator_unit_systemd_run_starts_is_active_and_attached() {
     run(sandbox.command("systemctl", &["--user", "stop", "devlab-emu-0"]));
     let after = run(sandbox.command("systemctl", &["--user", "is-active", "devlab-emu-0"]));
 
-    assert_eq!((before.code, started.code, during.code), (3, 0, 0));
+    assert_eq!((before.code, started.code, during.code), (4, 0, 0));
     assert!(
         listed.stdout.contains("\nemulator-5580          device "),
         "{listed:?}"
     );
-    assert_eq!((after.code, after.stdout.as_str()), (3, "inactive\n"));
+    assert_eq!((after.code, after.stdout.as_str()), (4, "inactive\n"));
 }
 
 #[test]
