@@ -112,10 +112,6 @@ pub fn run(json: bool) -> Result<(), Failure> {
         .with_agy_guard(guard_problem)
         .with_agy_cache(paths.state.join("agy-usage.json")),
     );
-    // Cooldown files an older build kept, which nothing reads now.
-    for legacy in ["agy-cooldown", "agy-claude-cooldown"] {
-        let _ = fs::remove_file(paths.state.join(legacy));
-    }
     let fleet = Arc::new(Fleet::open(
         crate::config::ci_watch(&paths),
         Store::open(&paths.database())?,

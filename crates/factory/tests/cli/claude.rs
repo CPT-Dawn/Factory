@@ -490,45 +490,13 @@ fn a_wait_ends_when_a_new_window_has_room() {
 }
 
 #[test]
-fn a_version_5_store_migrates_in_place_keeping_its_reading() {
+fn a_weekly_hold_outlives_each_daemon_restart() {
     let sandbox = utc();
     let resets = now_secs() + 2 * HOUR;
-    let path = sandbox.path("state/factory/factory.db");
-    // The store a schema-5 build made, holding its last 5h reading.
-    seed::write(
-        &path,
-        "CREATE TABLE claude_quota (
-                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                 used_percent REAL,
-                 resets_ms INTEGER,
-                 seen_ms INTEGER,
-                 limit_until_ms INTEGER,
-                 limit_at_ms INTEGER
-             );
-             CREATE TABLE quota (
-                 backend TEXT PRIMARY KEY,
-                 state TEXT NOT NULL CHECK (state IN ('available', 'cooling')),
-                 until_ms INTEGER
-             );
-             PRAGMA user_version = 5;",
-    );
-    seed::write_with(
-        &path,
-        "INSERT INTO claude_quota (id, used_percent, resets_ms, seen_ms) VALUES (1, 40.0, ?1, ?2)",
-        [resets * 1000, now_secs() * 1000],
-    );
-
-    let out = quota(&sandbox);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        out.stdout,
-        format!("claude: 5h 40% resets {}; dispatch\n", stamp(resets))
-    );
-    // The weekly window the migrated store now keeps outlives a restart, and the migrated
-    // store opens again as it is.
     hook(&sandbox, &statusline_input(41.0, resets, 91.0));
     assert_eq!(quota(&sandbox).code, 75);
+
+    // Twice, so a store opened again as it is opens again.
     for _ in 0..2 {
         crate::router::kill_daemon(&sandbox);
         let held = quota(&sandbox);
@@ -539,6 +507,36 @@ fn a_version_5_store_migrates_in_place_keeping_its_reading() {
             "{held:?}"
         );
         assert!(held.stderr.contains("; 5h 41%, weekly 91%; "), "{held:?}");
+    }
+}
+
+#[test]
+fn a_store_from_an_older_factory_is_refused_with_one_line_and_left_as_it_was() {
+    for (db, version, current) in [("factory.db", 7, 8), ("lab.db", 2, 3), ("factory.db", 0, 8)] {
+        let sandbox = utc();
+        let path = sandbox.path("state/factory").join(db);
+        // As an older build left it.
+        seed::write(
+            &path,
+            &format!(
+                "CREATE TABLE wait (id INTEGER PRIMARY KEY); PRAGMA user_version = {version};"
+            ),
+        );
+
+        let out = quota(&sandbox);
+
+        assert_eq!(out.code, 3, "{out:?}");
+        let why = format!(
+            "the database {} is from an older factory (schema {version}, this one reads {current}); move the file aside",
+            path.display()
+        );
+        assert!(out.stderr.contains(&why), "{out:?}");
+        assert_eq!(out.stderr.lines().count(), 1, "{out:?}");
+        let tables: i64 = rusqlite::Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(tables, 1, "{db}");
     }
 }
 

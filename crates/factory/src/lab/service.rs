@@ -235,8 +235,7 @@ type Answer<T> = Result<T, ErrorBody>;
 
 impl Lab {
     pub fn open(path: &Path, ledger: Arc<Ledger>) -> Result<Lab, String> {
-        let store =
-            Store::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let store = Store::open(path)?;
         let read_only = store::Reader::open(path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         // The ledger's thread, on its own connection: it appends what the lab's transactions

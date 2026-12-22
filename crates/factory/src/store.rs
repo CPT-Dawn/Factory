@@ -9,7 +9,6 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use factory_core::agy;
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
 use factory_core::fleet::{Job, Main, Pull, PullState, RepoCi, Runner, RunnerState};
@@ -49,22 +48,6 @@ pub struct ReviewSlot {
 /// The schema version this daemon writes, kept in `PRAGMA user_version`.
 const VERSION: i64 = 8;
 
-/// The tables schema 8 drops: what the lead layer and its context steward kept, and the waits
-/// `--notify` kept, all retired (ADR 0008).
-const RETIRED_TABLES: [&str; 7] = [
-    "lead",
-    "lead_pending",
-    "lead_promise",
-    "scope_stamp",
-    "monitor",
-    "context",
-    "notify_wait",
-];
-
-/// What schema 7 adds to the quota table an older schema made: how a cooldown was recorded
-/// (#284).
-const COOLED_COLUMNS: [(&str, &str); 2] = [("shown", "INTEGER"), ("cooled_ms", "INTEGER")];
-
 /// A cooldown as a daemon recorded it, which the next daemon reads back (#284).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cooled {
@@ -74,12 +57,29 @@ pub enum Cooled {
     Unshown,
 }
 
-/// What schema 6 adds to a table an older schema made: Claude's weekly window.
-const WEEKLY_COLUMNS: [(&str, &str); 3] = [
-    ("weekly_used_percent", "REAL"),
-    ("weekly_resets_ms", "INTEGER"),
-    ("weekly_seen_ms", "INTEGER"),
-];
+/// Refuses the database at `path` when an older factory made it: it holds tables at a schema
+/// `version` below `current`, and nothing here moves it on. One with no table is new.
+pub fn refuse_older(
+    db: &Connection,
+    path: &Path,
+    version: i64,
+    current: i64,
+) -> Result<(), Failure> {
+    let made: bool = db
+        .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master)", [], |row| {
+            row.get(0)
+        })
+        .map_err(|e| {
+            Failure::precondition(format!("cannot read the database {}: {e}", path.display()))
+        })?;
+    if made && version < current {
+        return Err(Failure::precondition(format!(
+            "the database {} is from an older factory (schema {version}, this one reads {current}); move the file aside",
+            path.display()
+        )));
+    }
+    Ok(())
+}
 
 pub struct Store {
     db: Connection,
@@ -113,12 +113,12 @@ impl Store {
                 path.display()
             )));
         }
-        // One transaction: a store is at one schema or the next, never halfway. It takes the write
-        // lock first, as `atomically` does: the migration looks before it writes.
-        let migration = db
+        refuse_older(&db, path, version, VERSION)?;
+        // One transaction: a store is whole or not made, never halfway.
+        let making = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(cannot)?;
-        migration
+        making
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS quota (
                  backend TEXT PRIMARY KEY,
@@ -251,19 +251,10 @@ impl Store {
              ",
             )
             .map_err(cannot)?;
-        add_late_columns(&migration).map_err(cannot)?;
-        drop_other_vendors_agy_history(&migration).map_err(cannot)?;
-        if version < VERSION {
-            add_columns(&migration, "claude_quota", &WEEKLY_COLUMNS).map_err(cannot)?;
-            // A cooldown kept before schema 7 says nothing of how it was recorded: a reading
-            // with room lifts it, as it did then.
-            add_columns(&migration, "quota", &COOLED_COLUMNS).map_err(cannot)?;
-            drop_lead_layer(&migration).map_err(cannot)?;
-            migration
-                .pragma_update(None, "user_version", VERSION)
-                .map_err(cannot)?;
-        }
-        migration.commit().map_err(cannot)?;
+        making
+            .pragma_update(None, "user_version", VERSION)
+            .map_err(cannot)?;
+        making.commit().map_err(cannot)?;
         Ok(Store { db })
     }
 
@@ -954,91 +945,6 @@ fn sql(id: u64) -> i64 {
 /// A GitHub id SQLite kept.
 fn unsql(id: i64) -> u64 {
     u64::try_from(id).unwrap_or_default()
-}
-
-/// The columns a later schema adds, on a `table` an older schema made without them.
-fn add_columns(db: &Connection, table: &str, columns: &[(&str, &str)]) -> rusqlite::Result<()> {
-    for (name, kind) in columns {
-        add_column(db, table, name, kind)?;
-    }
-    Ok(())
-}
-
-/// Drops the usage history an earlier build kept of agy's groups other than Gemini, such as
-/// `Claude and GPT models`: agy runs Gemini only (ADR 0007), and those rows are no longer kept.
-fn drop_other_vendors_agy_history(db: &Connection) -> rusqlite::Result<()> {
-    let groups = db
-        .prepare(
-            "SELECT DISTINCT quota_group FROM usage_history
-             WHERE harness = 'agy' AND quota_group IS NOT NULL",
-        )?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for group in groups.iter().filter(|group| !agy::gemini(group)) {
-        db.execute(
-            "DELETE FROM usage_history WHERE harness = 'agy' AND quota_group = ?1",
-            [group],
-        )?;
-    }
-    Ok(())
-}
-
-/// Drops what schema 8 retires (ADR 0008): [`RETIRED_TABLES`], the kept waits on a lead or on
-/// room for one, which no daemon answers now, and the wait table's columns those kept.
-fn drop_lead_layer(db: &Connection) -> rusqlite::Result<()> {
-    for table in RETIRED_TABLES {
-        db.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
-    }
-    db.execute_batch("DELETE FROM wait WHERE kind IN ('lead', 'room');")?;
-    for column in ["lead_pane", "lead_report"] {
-        if has_column(db, "wait", column)? {
-            db.execute_batch(&format!("ALTER TABLE wait DROP COLUMN {column};"))?;
-        }
-    }
-    Ok(())
-}
-
-/// Whether `table` has the column `column`.
-fn has_column(db: &Connection, table: &str, column: &str) -> rusqlite::Result<bool> {
-    db.query_row(
-        "SELECT COUNT(*) > 0 FROM pragma_table_info(?1) WHERE name = ?2",
-        [table, column],
-        |row| row.get(0),
-    )
-}
-
-/// Column `column` of `table`, declared `decl` (its type and any default), on a table an earlier
-/// build made without it; whether it was added.
-fn add_column(db: &Connection, table: &str, column: &str, decl: &str) -> rusqlite::Result<bool> {
-    if has_column(db, table, column)? {
-        return Ok(false);
-    }
-    db.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} {decl};"))?;
-    Ok(true)
-}
-
-/// The columns an earlier build made its tables without, at this same schema:
-/// - `codex_quota.asked_ms`: the last ask is taken to be the last window it saw, so a restart soon
-///   after it asks nothing.
-/// - `ci_main.unfinished`: 0 until the next read of main says otherwise.
-/// - `ci_job.labels`: a job kept without them asks for no label until the next read of it (#166).
-/// - `review_queue.told`: a review queued before then was never told its place's id, so it
-///   asks for the place by its process and the review it names (#209).
-fn add_late_columns(db: &Connection) -> rusqlite::Result<()> {
-    if add_column(db, "codex_quota", "asked_ms", "INTEGER")? {
-        db.execute_batch(
-            "UPDATE codex_quota
-                 SET asked_ms = NULLIF(MAX(COALESCE(seen_ms, 0), COALESCE(weekly_seen_ms, 0)), 0);",
-        )?;
-    }
-    for (table, column, decl) in [
-        ("ci_main", "unfinished", "INTEGER NOT NULL DEFAULT 0"),
-        ("ci_job", "labels", "TEXT"),
-        ("review_queue", "told", "INTEGER NOT NULL DEFAULT 0"),
-    ] {
-        add_column(db, table, column, decl)?;
-    }
-    Ok(())
 }
 
 /// A blocking `factory wait` the daemon holds, as the database keeps it, so a CLI that lost

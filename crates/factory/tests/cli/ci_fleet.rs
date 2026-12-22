@@ -2,15 +2,13 @@
 //! and running jobs and its open `factory/*` pull requests' checks, against a fake GitHub behind
 //! the fake `gh`, once as the daemon starts and then only while something needs watching.
 
-use std::path::Path;
-
 use serde_json::{Value, json};
 
 use crate::support::github::{
     FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT,
 };
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, finish, seed, spawn, stop_daemon};
+use crate::support::{Sandbox, finish, spawn, stop_daemon};
 
 /// A sandbox whose `~/Kode` holds CPT-Dawn/shop, its CI watched with `expected` runners, on a clock a test
 /// moves with [`move_clock`].
@@ -378,12 +376,8 @@ fn room(sandbox: &Sandbox) -> Value {
 
 #[test]
 fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
-    // The CI slice may grow by 20 GB. The config still names a kvm floor, as one written
-    // before #226 does: it loads, and the floor counts for nothing.
+    // The CI slice may grow by 20 GB.
     let sandbox = watching(2);
-    let config = sandbox.path("config/factory/config.toml");
-    let text = std::fs::read_to_string(&config).unwrap();
-    std::fs::write(&config, format!("{text}kvm_floor_mb = 9728\n")).unwrap();
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
@@ -1372,40 +1366,6 @@ fn the_watcher_keeps_reading_while_mains_head_has_an_unfinished_workflow_run() {
         assert!(status(&sandbox)["ci"]["next"].is_null());
     }
     assert_eq!(github.watcher_reads(&sandbox), reads);
-}
-
-/// The fixture is the database an earlier build made, at schema 6: only its table of main heads,
-/// without the column for a head's unfinished workflow runs, holding CPT-Dawn/shop's failing head
-/// abc1234def.
-#[test]
-fn a_database_an_earlier_build_made_keeps_its_main_and_takes_the_next_read() {
-    let sandbox = watching(2);
-    let github = FakeGitHub::install(&sandbox);
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/cli/fixtures/ci-main-before-unfinished.db");
-    seed::copy(&sandbox.path("state/factory/factory.db"), &fixture);
-
-    // A read at start that fails keeps main as the database kept it.
-    github.fail_actions(FORBIDDEN);
-    let mut kept = Value::Null;
-    assert!(
-        poll_until(|| {
-            kept = status(&sandbox)["ci"]["repos"][0].clone();
-            !kept["error"].is_null()
-        }),
-        "the read at start never failed: {kept}"
-    );
-    assert_eq!(
-        (&kept["main"]["sha"], &kept["main"]["state"]),
-        (&json!("abc1234def"), &json!("failing")),
-        "{kept}"
-    );
-
-    github.heal_actions();
-    move_clock(&sandbox, 60);
-    assert_eq!(sandbox.factory(&["wait", "ci", "main"]).code, 0);
-    let shop = shop_when(&sandbox, |shop| shop["main"]["sha"] == MAIN_HEAD);
-    assert_eq!(shop["error"], Value::Null, "{shop}");
 }
 
 #[test]

@@ -45,15 +45,6 @@ pub fn write_with(db: &Path, sql: &str, params: impl Params) -> usize {
         .unwrap_or_else(|e| panic!("seed {}: {e}", db.display()))
 }
 
-/// Puts the database file `made`, which an earlier build made, at `db`.
-pub fn copy(db: &Path, made: &Path) {
-    if let Some(dir) = db.parent() {
-        fs::create_dir_all(dir).unwrap_or_else(|e| panic!("make {}: {e}", dir.display()));
-    }
-    fs::copy(made, db)
-        .unwrap_or_else(|e| panic!("copy {} to {}: {e}", made.display(), db.display()));
-}
-
 /// The write lock of a database, held as another writer holds it until this drops.
 pub struct WriteLock(Connection);
 

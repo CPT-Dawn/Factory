@@ -22,8 +22,6 @@ CREATE TABLE IF NOT EXISTS lab_events (
   kind TEXT NOT NULL,
   fields TEXT NOT NULL
 );
--- A table an earlier build of #62 kept, to join a reclaim to the grant that took its device.
-DROP TABLE IF EXISTS reclaim_handoffs;
 CREATE TABLE IF NOT EXISTS wait_reasons (
   waiter INTEGER PRIMARY KEY,
   why TEXT NOT NULL

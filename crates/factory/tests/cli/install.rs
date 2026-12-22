@@ -113,39 +113,17 @@ fn install_puts_the_factory_slice_in_place_below_the_desktops_cpu_weight() {
 }
 
 #[test]
-fn install_removes_the_slice_the_retired_leads_ran_in() {
-    let sandbox = Sandbox::new();
-    sandbox.fake("systemctl", "exit 0");
-    let units = dotfiles_units(&sandbox);
-    let leads = sandbox.path("config/systemd/user/factory-leads.slice");
-    fs::create_dir_all(leads.parent().unwrap()).unwrap();
-    fs::write(&leads, "[Slice]\nCPUWeight=20\n").unwrap();
-
-    let out = sandbox.factory(&["install", "--units", units.to_str().unwrap()]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    assert!(
-        fs::symlink_metadata(&leads).is_err(),
-        "the leads' slice is still there"
-    );
-}
-
-#[test]
-fn uninstall_removes_the_slices() {
+fn uninstall_removes_the_slice() {
     let sandbox = installed();
-    let leads = sandbox.path("config/systemd/user/factory-leads.slice");
-    fs::write(&leads, "[Slice]\nCPUWeight=20\n").unwrap();
 
     let out = sandbox.factory(&["uninstall"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    for slice in ["factory.slice", "factory-leads.slice"] {
-        let path = sandbox.path("config/systemd/user").join(slice);
-        assert!(
-            fs::symlink_metadata(&path).is_err(),
-            "{slice} is still there"
-        );
-    }
+    let slice = sandbox.path("config/systemd/user/factory.slice");
+    assert!(
+        fs::symlink_metadata(&slice).is_err(),
+        "factory.slice is still there"
+    );
 }
 
 #[test]
