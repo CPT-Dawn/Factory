@@ -59,17 +59,26 @@ pub fn config_dir() -> PathBuf {
         .join("factory")
 }
 
-/// The wiki of the repo named `repo`: `${XDG_DATA_HOME:-$HOME/.local/share}/factory/wiki/<repo>`,
-/// where the chief of staff keeps its notes.
-pub fn wiki_dir(repo: &str) -> PathBuf {
+/// The data dir, `${XDG_DATA_HOME:-$HOME/.local/share}/factory`: what outlives a reinstall and is
+/// no config, so no repo holds it.
+pub fn data_dir() -> PathBuf {
     let var = |key: &str| env::var_os(key).filter(|value| !value.is_empty());
     var("XDG_DATA_HOME")
         .map_or_else(
             || Path::new(&var("HOME").unwrap_or_else(|| OsString::from("/"))).join(".local/share"),
             PathBuf::from,
         )
-        .join("factory/wiki")
-        .join(repo)
+        .join("factory")
+}
+
+/// The wiki of the repo named `repo`, where the chief of staff keeps its notes.
+pub fn wiki_dir(repo: &str) -> PathBuf {
+    data_dir().join("wiki").join(repo)
+}
+
+/// The owner's private addresses, one a line: the list the hook's commit and push guard reads.
+pub fn private_addresses() -> PathBuf {
+    data_dir().join("private-addresses")
 }
 
 /// The process table the hook's kill guard reads: /proc. Only the test build (the `fake-proc`

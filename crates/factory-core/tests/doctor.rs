@@ -5,8 +5,8 @@
 #[cfg(test)]
 mod doctor {
     use factory_core::doctor::{
-        Branch, Cli, Daemon, Doc, Facts, Files, Level, Replies, Repo, Run, Skill, Used, Worktree,
-        diagnose, is_due, newly_failed, quoted_paths,
+        Branch, Cli, Daemon, Doc, Facts, Files, Level, PrivateList, Replies, Repo, Run, Skill,
+        Used, Worktree, diagnose, is_due, newly_failed, quoted_paths,
     };
     use factory_core::timestamp::Timestamp;
     use factory_core::usage::{UsageWindow, WindowKind};
@@ -144,6 +144,13 @@ mod doctor {
             ]),
             dialogs: Ok(5),
             fallbacks: Ok(Vec::new()),
+            private_list: Ok(Some(PrivateList {
+                path: "/data/private-addresses".to_owned(),
+                addresses: 2,
+                odd_lines: Vec::new(),
+                open_mode: None,
+            })),
+            hook_config: Ok(()),
         }
     }
 
@@ -239,13 +246,13 @@ mod doctor {
     fn a_healthy_machine_is_ok_on_every_check() {
         assert_eq!(found(|_| {}), []);
         let tally = diagnose(&healthy()).tally(now());
-        assert_eq!(tally.counts(), "doctor: 14 ok, 0 warnings, 0 failures");
+        assert_eq!(tally.counts(), "doctor: 15 ok, 0 warnings, 0 failures");
     }
 
     #[test]
     fn a_fact_that_cannot_be_read_warns_and_is_never_ok() {
         let gone = || "no such file".to_owned();
-        let breaks: [(&str, Break); 27] = [
+        let breaks: [(&str, Break); 28] = [
             ("hooks", |f, e| f.settings = Err(e)),
             ("models", |f, e| f.catalog = Err(e)),
             ("models", |f, e| f.review_models = Err(e)),
@@ -278,6 +285,7 @@ mod doctor {
             ("dialogs", |f, e| f.dialogs = Err(e)),
             ("dialogs", |f, e| f.settings = Err(e)),
             ("fallbacks", |f, e| f.fallbacks = Err(e)),
+            ("private-addresses", |f, e| f.private_list = Err(e)),
         ];
         for (check, break_it) in breaks {
             let found = found(|f| break_it(f, gone()));
@@ -956,7 +964,7 @@ mod doctor {
         facts.weekly = Ok(None);
         let diagnosis = diagnose(&facts);
         let tally = diagnosis.tally(now());
-        assert_eq!(tally.counts(), "doctor: 12 ok, 1 warning, 1 failure");
+        assert_eq!(tally.counts(), "doctor: 13 ok, 1 warning, 1 failure");
         assert_eq!(diagnosis.failed(), ["dialogs"]);
         let report = diagnosis.report(&tally, "2026-12-22 11:30");
         assert!(

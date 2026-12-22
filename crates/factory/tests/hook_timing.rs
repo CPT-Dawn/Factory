@@ -164,10 +164,10 @@ mod timing {
     #[test]
     fn a_hook_call_completes_in_under_5_ms() {
         let sandbox = Sandbox::new();
-        config(
-            &sandbox,
-            &format!("[hook]\nprivate_addresses = [\"{OWNER}\"]\n[hook.report]\nmax_lines = 5\n"),
-        );
+        config(&sandbox, "[hook.report]\nmax_lines = 5\n");
+        let data = sandbox.path("home/.local/share/factory");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("private-addresses"), format!("{OWNER}\n")).unwrap();
         let repo = sandbox.repo();
         std::fs::write(repo.join("a.txt"), "edited\n").unwrap();
         std::fs::write(repo.join("new.txt"), "new\n").unwrap();
@@ -199,14 +199,15 @@ mod timing {
                 plain,
             ),
             // The costliest check: what is staged, and what the command stages before it commits.
-            // Its four git calls run side by side: 6 to 8 ms of CPU among them, which this
-            // machine spreads over its cores to end the call in under 5 ms of wall time. It is
+            // Its five git calls run side by side, the guard's identity and merge reads among
+            // them: about 9 ms of CPU, and past 12 ms beside a full test run, which this
+            // machine spreads over its cores to end the call in a few ms of wall time. It is
             // blocked while they run, about 1 ms idle, and their own waits for a CPU count: up
             // to 12 ms at twice as many busy threads as cores, 25 ms at four times.
             (
                 "pre-tool",
                 bash_in(&repo, "git add a.txt new.txt && git commit -m x"),
-                (Duration::from_millis(12), Duration::from_millis(40)),
+                (Duration::from_millis(20), Duration::from_millis(40)),
             ),
             // It waits for the daemon to log the event: about 1 ms idle, up to 6 ms at four times
             // as many busy threads as cores, as the daemon's own waits for a CPU count.
