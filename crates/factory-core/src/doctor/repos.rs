@@ -13,6 +13,23 @@ pub struct Repo {
     pub hooks_path: Read<Option<String>>,
     /// Its worktrees that have a branch checked out, its main checkout left out.
     pub worktrees: Read<Vec<Worktree>>,
+    /// Its branches that had a pull request, local ones and its origin's.
+    pub branches: Read<Vec<Branch>>,
+}
+
+pub struct Branch {
+    pub name: String,
+    /// Whether it is origin's, not a local one.
+    pub on_origin: bool,
+    /// Whether the daily prune deletes it by itself, once nobody used it for a day.
+    pub pruned: bool,
+    /// Whether a worktree has it checked out.
+    pub checked_out: bool,
+    /// Whether it has an open pull request.
+    pub pull_open: bool,
+    /// When its last pull request was merged or closed, in milliseconds since the epoch; none when
+    /// it has commits that one never had.
+    pub pull_ended: Option<i64>,
 }
 
 pub struct Worktree {
@@ -52,7 +69,8 @@ fn each_repo(facts: &Facts, look: impl Fn(&Repo) -> Vec<Finding>) -> Vec<Finding
     read(&facts.repos, |repos| repos.iter().flat_map(look).collect())
 }
 
-/// How long an uncommitted change, or a worktree whose branch was merged, may stay.
+/// How long an uncommitted change, a worktree whose branch was merged, or a branch whose pull
+/// request ended may stay.
 const LEFT_OVER_MS: i64 = DAY_MS;
 
 pub(super) fn upkeep(facts: &Facts) -> Vec<Finding> {
@@ -85,6 +103,9 @@ pub(super) fn upkeep(facts: &Facts) -> Vec<Finding> {
                 })
                 .collect()
         }));
+        found.extend(read(&repo.branches, |branches| {
+            left_over(&repo.name, branches, now).into_iter().collect()
+        }));
         found
     });
     found.extend(read(&facts.harness_changes, |changes| {
@@ -105,6 +126,71 @@ pub(super) fn upkeep(facts: &Facts) -> Vec<Finding> {
         )]
     }));
     found
+}
+
+/// The branches of `repo` whose pull request was merged or closed over a day ago, in one finding.
+/// One the prune deletes by itself is left out.
+fn left_over(repo: &str, branches: &[Branch], now: i64) -> Option<Finding> {
+    let in_use = |name: &str| {
+        branches
+            .iter()
+            .any(|branch| branch.name == name && branch.checked_out)
+    };
+    let left: Vec<&Branch> = branches
+        .iter()
+        .filter(|branch| {
+            branch.name != "main"
+                && !branch.pull_open
+                && branch.pull_ended.is_some_and(|at| now - at > LEFT_OVER_MS)
+                && !branch.pruned
+                && !in_use(&branch.name)
+        })
+        .collect();
+    if left.is_empty() {
+        return None;
+    }
+    let mut names: Vec<String> = left
+        .iter()
+        .take(3)
+        .map(|branch| match branch.on_origin {
+            true => format!("origin/{}", branch.name),
+            false => branch.name.clone(),
+        })
+        .collect();
+    if left.len() > names.len() {
+        names.push(format!("{} more", left.len() - names.len()));
+    }
+    let delete = |command: &str, on_origin: bool| {
+        let of_kind = left.iter().filter(|branch| branch.on_origin == on_origin);
+        let names: Vec<String> = of_kind.map(|branch| shell_word(&branch.name)).collect();
+        (!names.is_empty()).then(|| format!("{command} {}", names.join(" ")))
+    };
+    let commands = [
+        delete("git branch -D", false),
+        delete("git push origin --delete", true),
+    ];
+    let commands: Vec<String> = commands.into_iter().flatten().collect();
+    Some(failure(
+        format!(
+            "{repo}: {} left over, the pull request merged or closed over a day ago: {}",
+            match left.len() {
+                1 => "1 branch is".to_owned(),
+                n => format!("{n} branches are"),
+            },
+            names.join(", ")
+        ),
+        format!("run `{}` in the repo", commands.join(" && ")),
+    ))
+}
+
+/// `name` as one word of a shell command: git lets a branch name hold `;`, `$` and quotes.
+fn shell_word(name: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./+@".contains(c);
+    if name.chars().all(plain) {
+        name.to_owned()
+    } else {
+        format!("'{}'", name.replace('\'', r"'\''"))
+    }
 }
 
 /// How long a repo's main may stay red.

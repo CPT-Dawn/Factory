@@ -13,11 +13,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
+use factory_adapters::git::{GitRepo, Repo as _};
 use factory_adapters::process;
 use factory_adapters::stats::{GitHistory, History};
 use factory_adapters::upkeep::{GitUpkeep, Upkeep};
 use factory_core::doctor::{
-    self, Daemon, Diagnosis, Doc, Facts, Files, Read, Replies, Repo, Skill, Used, Worktree,
+    self, Branch, Daemon, Diagnosis, Doc, Facts, Files, Read, Replies, Repo, Skill, Used, Worktree,
     quoted_paths,
 };
 use factory_core::tier::Tier;
@@ -28,7 +29,7 @@ use crate::cli;
 use crate::config::{self, Cli};
 use crate::output::Failure;
 use crate::paths::{self, Paths};
-use crate::stats::{self, Metrics};
+use crate::stats::{self, Metrics, Pulls};
 use crate::store::Store;
 
 const DAY_MS: i64 = 24 * 3_600_000;
@@ -44,11 +45,7 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         .map_err(|e| format!("the metrics store {}: {e}", paths.metrics().display()));
     let store = Store::read_only(&paths.database())
         .map_err(|e| format!("the database {}: {e}", paths.database().display()));
-    let merged = metrics
-        .as_ref()
-        .ok()
-        .and_then(|metrics| metrics.merged_branches().ok())
-        .unwrap_or_default();
+    let pulls = with(&metrics, Metrics::branch_pulls);
     let checkouts = config::watched_checkouts(paths).map_err(said);
     let dotfiles = config::stats_sources(paths)
         .map(|sources| sources.dotfiles)
@@ -57,7 +54,7 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
     let (state_bytes, fallbacks, repos, daemon) = std::thread::scope(|scope| {
         let state = scope.spawn(|| disk_bytes(&paths.state));
         let fallbacks = scope.spawn(|| fallbacks(&paths.claude_projects(), since));
-        let repos = scope.spawn(|| repos(checkouts.as_ref().map_err(Clone::clone)?, &merged));
+        let repos = scope.spawn(|| repos(checkouts.as_ref().map_err(Clone::clone)?, &pulls));
         let daemon = daemon_versions(paths);
         (join(state), join(fallbacks), join(repos), daemon)
     });
@@ -128,7 +125,7 @@ fn with<S, T>(store: &Read<S>, ask: impl Fn(&S) -> rusqlite::Result<T>) -> Read<
 }
 
 /// `f` of each of `items`, on the machine's CPUs side by side, in no order.
-fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let done = Mutex::new(Vec::with_capacity(items.len()));
     let cpus = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
@@ -212,7 +209,7 @@ fn has_ending(path: &Path, ending: &str) -> bool {
     path.extension().is_some_and(|e| e == ending)
 }
 
-fn file_name(path: &Path) -> String {
+pub fn file_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or_default()
         .to_string_lossy()
@@ -362,9 +359,12 @@ fn changes(dir: &Path) -> Read<Vec<(String, i64)>> {
         .collect())
 }
 
-/// Each watched repo's upkeep. `merged` says when each repo's branches were merged by a pull
+/// The pull requests of each branch, by its repo's name and its own.
+type BranchPulls = HashMap<(String, String), Pulls>;
+
+/// Each watched repo's upkeep. `pulls` says when each repo's branches were merged by a pull
 /// request, which a squash leaves no trace of in git.
-fn repos(checkouts: &Checkouts, merged: &HashMap<(String, String), i64>) -> Read<Vec<Repo>> {
+fn repos(checkouts: &Checkouts, pulls: &Read<BranchPulls>) -> Read<Vec<Repo>> {
     let mut repos = each(checkouts, |(_, dir)| {
         let name = file_name(dir);
         Repo {
@@ -372,8 +372,10 @@ fn repos(checkouts: &Checkouts, merged: &HashMap<(String, String), i64>) -> Read
             githooks: dir.join(".githooks").is_dir(),
             hooks_path: GitUpkeep.hooks_path(dir),
             worktrees: worktrees(dir, |branch| {
-                merged.get(&(name.clone(), branch.to_owned())).copied()
+                let pulls = pulls.as_ref().ok()?;
+                pulls.get(&(name.clone(), branch.to_owned()))?.merged
             }),
+            branches: branches(dir, &name, pulls),
             name,
         }
     });
@@ -397,6 +399,37 @@ fn worktrees(repo: &Path, pull_merged: impl Fn(&str) -> Option<i64>) -> Read<Vec
         });
     }
     Ok(worktrees)
+}
+
+/// The branches of the repo `name` at `dir` that had a pull request, local ones and its origin's.
+fn branches(dir: &Path, name: &str, pulls: &Read<BranchPulls>) -> Read<Vec<Branch>> {
+    let pulls = pulls.as_ref().map_err(Clone::clone)?;
+    let git = GitRepo::at(dir).found_from_dir();
+    let mut branches = Vec::new();
+    for branch in GitUpkeep.branches(dir)? {
+        let Some(pulls) = pulls.get(&(name.to_owned(), branch.name.clone())) else {
+            continue;
+        };
+        // A branch with commits the pull request never had holds other work: a later branch of
+        // the same name, or commits nobody pushed.
+        let pull_ended = match &pulls.ended {
+            Some((at, head)) if git.holds(head, &branch.head).map_err(|e| e.0)? => Some(at * 1000),
+            _ => None,
+        };
+        // The prune keeps a branch whose reflog can't say when it was last used.
+        let pruned = !branch.on_origin
+            && branch.in_main
+            && GitUpkeep.last_moved(dir, &branch.name)?.is_some();
+        branches.push(Branch {
+            name: branch.name,
+            on_origin: branch.on_origin,
+            pruned,
+            checked_out: branch.checked_out,
+            pull_open: pulls.open,
+            pull_ended,
+        });
+    }
+    Ok(branches)
 }
 
 /// The paths AGENTS.md and CLAUDE.md quote that the repo at `dir` has nowhere: not in its working

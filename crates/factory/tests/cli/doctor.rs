@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::claude;
 use crate::support::world::poll_until;
-use crate::support::{Run, Sandbox, stop_daemon};
+use crate::support::{Run, Sandbox, seed, stop_daemon};
 
 const DAY: u64 = 86_400;
 
@@ -158,11 +158,12 @@ for path; do :; done
 body='{{"workflow_runs":[]}}'
 case "$path" in
   */actions/runs*page=1) [ "$(basename "$PWD")" = App ] && body=$(cat '{runs}');;
-  */pulls*) body='[]';;
+  */pulls*) body='[]'; [ "$(basename "$PWD")" = App ] && [ -e '{pulls}' ] && body=$(cat '{pulls}');;
 esac
 printf 'HTTP/2.0 200 OK\n\n%s' "$body""#,
                 down = home.path("gh-down").display(),
-                runs = home.path("runs.json").display()
+                runs = home.path("runs.json").display(),
+                pulls = home.path("pulls.json").display()
             ),
         );
         home.runs(&[("success", 40)]);
@@ -500,6 +501,165 @@ fn a_repo_without_its_hooks_or_with_a_merged_worktree_left_over_fails() {
     let merged = crate::support::run(merge);
     assert_eq!(merged.code, 0, "{merged:?}");
     home.only("repos", "failure", "its branch done was merged 2 days ago");
+}
+
+/// Cuts `branch` from App's main three days ago, with one commit, and pushes it.
+fn pushed(home: &Home, branch: &str) {
+    let app = home.path("home/Kode/App");
+    let commit = ["commit", "-q", "--allow-empty", "-m", branch];
+    home.sandbox
+        .git_ago(&app, 72, &["checkout", "-q", "-b", branch, "main"]);
+    home.sandbox.git_ago(&app, 72, &commit);
+    home.git("App", &["push", "-q", "origin", branch]);
+    home.git("App", &["checkout", "-q", "main"]);
+}
+
+/// App's pull request of the branch `branch` of `from`, as GitHub lists it: at the commit
+/// `rev` names, and open, or merged or closed two days ago.
+fn pull(home: &Home, number: u32, from: &str, branch: &str, rev: &str, state: &str) -> Value {
+    let ended = (state != "open").then(|| moment(48));
+    json!({
+        "number": number,
+        "state": if state == "open" { "open" } else { "closed" },
+        "created_at": moment(72),
+        "merged_at": ended.clone().filter(|_| state == "merged"),
+        "closed_at": ended,
+        "head": {"ref": branch, "sha": home.git("App", &["rev-parse", rev]).trim(),
+                 "repo": {"full_name": from}},
+        "base": {"repo": {"full_name": APP}},
+    })
+}
+
+const APP: &str = "CPT-Dawn/App";
+
+/// Has GitHub list `pulls` for App, and the daemon's stats read them.
+fn pulls(home: &Home, pulls: &[Value]) {
+    home.put("pulls.json", &json!(pulls).to_string());
+    home.collect();
+}
+
+#[test]
+fn a_branch_whose_pull_request_was_squash_merged_is_named_with_its_delete_command() {
+    let home = Home::new();
+    home.sandbox.github_repo("App");
+    home.git("App", &["push", "-q", "origin", "main"]);
+    for branch in ["squashed", "closed", "open"] {
+        pushed(&home, branch);
+    }
+    let of = |number, branch, state| pull(&home, number, APP, branch, branch, state);
+    let listed = [
+        of(1, "squashed", "merged"),
+        of(2, "closed", "closed"),
+        of(3, "open", "open"),
+    ];
+    home.git("App", &["branch", "-q", "-D", "squashed"]);
+    pulls(&home, &listed);
+
+    home.only(
+        "repos",
+        "failure",
+        "App: 3 branches are left over, the pull request merged or closed over a day ago: \
+         closed, origin/closed, origin/squashed",
+    );
+    let report = fs::read_to_string(home.path("state/factory/doctor.md")).unwrap();
+    let delete = "git branch -D closed && git push origin --delete closed squashed";
+    assert!(report.contains(delete), "{report}");
+
+    // The command does what it says.
+    home.git("App", &["branch", "-D", "closed"]);
+    home.git(
+        "App",
+        &["push", "-q", "origin", "--delete", "closed", "squashed"],
+    );
+    assert_eq!(home.found(), []);
+}
+
+#[test]
+fn a_branch_with_commits_its_pull_request_never_had_is_not_named() {
+    let home = Home::new();
+    home.sandbox.github_repo("App");
+    home.git("App", &["push", "-q", "origin", "main"]);
+    for branch in ["dev", "more"] {
+        pushed(&home, branch);
+    }
+    let listed = [
+        pull(&home, 1, "someone/App", "dev", "dev", "closed"),
+        pull(&home, 2, APP, "more", "more", "merged"),
+    ];
+    // A commit made before the merge, and never pushed.
+    home.git("App", &["checkout", "-q", "more"]);
+    home.sandbox.git_ago(
+        &home.path("home/Kode/App"),
+        60,
+        &["commit", "-q", "--allow-empty", "-m", "late"],
+    );
+    home.git("App", &["checkout", "-q", "main"]);
+    pulls(&home, &listed);
+
+    home.only("repos", "failure", "App: 1 branch is left over");
+    home.only("repos", "failure", ": origin/more");
+}
+
+#[test]
+fn a_merged_branch_the_prune_cannot_date_is_named() {
+    let home = Home::new();
+    home.sandbox.github_repo("App");
+    pushed(&home, "dated");
+    pushed(&home, "undated");
+    let listed = [
+        pull(&home, 1, APP, "dated", "dated", "merged"),
+        pull(&home, 2, APP, "undated", "undated", "merged"),
+    ];
+    home.git("App", &["merge", "-q", "-m", "m", "dated", "undated"]);
+    home.git("App", &["push", "-q", "origin", "main"]);
+    home.git(
+        "App",
+        &["push", "-q", "origin", "--delete", "dated", "undated"],
+    );
+    // As `git gc` leaves the reflog of a branch 90 days old.
+    home.git(
+        "App",
+        &["reflog", "expire", "--expire=all", "refs/heads/undated"],
+    );
+    pulls(&home, &listed);
+
+    home.only("repos", "failure", "App: 1 branch is left over");
+    home.only("repos", "failure", ": undated");
+}
+
+#[test]
+fn a_store_from_before_pull_heads_has_its_pull_requests_read_again() {
+    let home = Home::new();
+    home.sandbox.github_repo("App");
+    home.git("App", &["push", "-q", "origin", "main"]);
+    pushed(&home, "squashed");
+    // GitHub calls the list unchanged whenever it is sent the ETag it gave.
+    home.put(
+        "pulls.json",
+        &json!([pull(&home, 1, APP, "squashed", "squashed", "merged")]).to_string(),
+    );
+    home.sandbox.fake(
+        "gh",
+        &format!(
+            r#"for path; do :; done
+case "$path" in
+  */pulls*) case "$*" in *If-None-Match*) printf 'HTTP/2.0 304 Not Modified\n\n'; exit 1;; esac
+    printf 'HTTP/2.0 200 OK\nEtag: "p"\n\n%s' "$(cat '{}')";;
+  *) printf 'HTTP/2.0 200 OK\n\n{{"workflow_runs":[]}}';;
+esac"#,
+            home.path("pulls.json").display()
+        ),
+    );
+    home.collect();
+    // Stands in for the store of factory 1.0.0, which kept no head of a pull request.
+    seed::write(
+        &home.path("state/factory/metrics.db"),
+        "ALTER TABLE prs DROP COLUMN head;",
+    );
+
+    home.collect();
+
+    home.only("repos", "failure", "squashed, origin/squashed");
 }
 
 #[test]

@@ -5,8 +5,8 @@
 #[cfg(test)]
 mod doctor {
     use factory_core::doctor::{
-        Cli, Daemon, Doc, Facts, Files, Level, Replies, Repo, Run, Skill, Used, Worktree, diagnose,
-        is_due, newly_failed, quoted_paths,
+        Branch, Cli, Daemon, Doc, Facts, Files, Level, Replies, Repo, Run, Skill, Used, Worktree,
+        diagnose, is_due, newly_failed, quoted_paths,
     };
     use factory_core::timestamp::Timestamp;
     use factory_core::usage::{UsageWindow, WindowKind};
@@ -154,6 +154,19 @@ mod doctor {
             githooks: true,
             hooks_path: Ok(Some(".githooks".to_owned())),
             worktrees: Ok(vec![worktree(None), worktree(Some(now() - 23 * HOUR))]),
+            branches: Ok(vec![branch("t1", Some(now() - 23 * HOUR))]),
+        }
+    }
+
+    /// A local branch outside main whose pull request ended at `pull_ended`.
+    fn branch(name: &str, pull_ended: Option<i64>) -> Branch {
+        Branch {
+            name: name.to_owned(),
+            on_origin: false,
+            pruned: false,
+            checked_out: false,
+            pull_open: false,
+            pull_ended,
         }
     }
 
@@ -232,7 +245,7 @@ mod doctor {
     #[test]
     fn a_fact_that_cannot_be_read_warns_and_is_never_ok() {
         let gone = || "no such file".to_owned();
-        let breaks: [(&str, Break); 26] = [
+        let breaks: [(&str, Break); 27] = [
             ("hooks", |f, e| f.settings = Err(e)),
             ("models", |f, e| f.catalog = Err(e)),
             ("models", |f, e| f.review_models = Err(e)),
@@ -246,6 +259,12 @@ mod doctor {
             ("daemon", |f, e| f.daemon.scorecard = Err(e)),
             ("paths", |f, e| f.repos = Err(e)),
             ("repos", |f, e| f.harness_changes = Err(e)),
+            ("repos", |f, e| {
+                f.repos = Ok(vec![Repo {
+                    branches: Err(e),
+                    ..repo()
+                }]);
+            }),
             ("main", |f, e| f.main_runs = Err(e)),
             ("main", |f, e| f.ci_read = Err(e)),
             ("room", |f, e| f.disk_percent = Err(e)),
@@ -536,6 +555,58 @@ mod doctor {
     }
 
     #[test]
+    fn a_branch_whose_pull_request_ended_is_named_with_the_command_that_deletes_it() {
+        let old = |name: &str| branch(name, Some(now() - 2 * DAY));
+        let on_origin = |name: &str| Branch {
+            on_origin: true,
+            ..old(name)
+        };
+        let mut facts = healthy();
+        facts.repos = Ok(vec![Repo {
+            branches: Ok(vec![
+                old("t1"),
+                old("a;b"),
+                on_origin("t1"),
+                on_origin("dependabot/x"),
+                // None of these is left over.
+                old("main"),
+                on_origin("main"),
+                branch("no-pull", None),
+                Branch {
+                    pruned: true,
+                    ..old("the-prunes")
+                },
+                Branch {
+                    pull_open: true,
+                    ..old("open")
+                },
+                Branch {
+                    pull_open: true,
+                    ..on_origin("open")
+                },
+                Branch {
+                    checked_out: true,
+                    ..old("held")
+                },
+                on_origin("held"),
+            ]),
+            ..repo()
+        }]);
+        let seen = diagnose(&facts);
+        let found: Vec<_> = seen.0.iter().flat_map(|c| &c.findings).collect();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(
+            found[0].what,
+            "App: 4 branches are left over, the pull request merged or closed over a day ago: \
+             t1, a;b, origin/t1, 1 more"
+        );
+        assert_eq!(
+            found[0].fix,
+            "run `git branch -D t1 'a;b' && git push origin --delete t1 dependabot/x` in the repo"
+        );
+    }
+
+    #[test]
     fn a_repo_uses_its_hooks_and_keeps_nothing_left_over() {
         let with = |change: fn(&mut Repo)| {
             move |f: &mut Facts| {
@@ -562,6 +633,12 @@ mod doctor {
             Level::Failure,
             "/w/t1 is left over; its branch t1 was merged 25 hours ago",
             with(|r| r.worktrees = Ok(vec![worktree(Some(now() - 25 * HOUR))])),
+        );
+        one(
+            "repos",
+            Level::Failure,
+            "App: 1 branch is left over, the pull request merged or closed over a day ago: t1",
+            with(|r| r.branches = Ok(vec![branch("t1", Some(now() - 25 * HOUR))])),
         );
         one(
             "repos",

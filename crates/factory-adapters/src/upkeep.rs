@@ -1,13 +1,23 @@
-//! What `factory doctor` asks git of a checkout: its hooks, its leftovers and its files.
+//! What `factory doctor` and the prune ask git of a checkout: its hooks, its leftovers and its
+//! files. The prune also has git fetch, and delete a branch.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
+
+use factory_core::git_env;
 
 use crate::process;
 
 /// How long one git call may take.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a fetch may take.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The default branch as the last fetch saw it.
+const ORIGIN_MAIN: &str = "refs/remotes/origin/main";
 
 /// A worktree beside the main checkout, with a branch checked out.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -16,6 +26,19 @@ pub struct Worktree {
     pub branch: String,
     /// The commit its branch is at.
     pub head: String,
+}
+
+/// A branch of a checkout, or one of its origin as the last fetch saw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Branch {
+    pub name: String,
+    pub on_origin: bool,
+    /// The commit it is at.
+    pub head: String,
+    /// Whether `origin/main` has that commit.
+    pub in_main: bool,
+    /// Whether a worktree, the main checkout included, has it checked out.
+    pub checked_out: bool,
 }
 
 /// The state of a checkout; each answer says why when git can't give it.
@@ -29,6 +52,16 @@ pub trait Upkeep: Sync {
     /// When a merge brought `commit` into the default branch, in seconds since the epoch. None
     /// when none did, a branch just cut from it included.
     fn merged(&self, repo: &Path, commit: &str) -> Result<Option<i64>, String>;
+    /// Its local branches and its origin's.
+    fn branches(&self, repo: &Path) -> Result<Vec<Branch>, String>;
+    /// When the local `branch` last moved, by its reflog, in seconds since the epoch; none when
+    /// the reflog has no entry.
+    fn last_moved(&self, repo: &Path, branch: &str) -> Result<Option<i64>, String>;
+    /// Brings what is known of origin's branches up to date, and with `forget` drops those that
+    /// origin no longer has.
+    fn fetch(&self, repo: &Path, forget: bool) -> Result<(), String>;
+    /// Deletes the local `branch`, wherever its commits are; git refuses one that is checked out.
+    fn delete_branch(&self, repo: &Path, branch: &str) -> Result<(), String>;
     /// The files git tracks.
     fn tracked(&self, repo: &Path) -> Result<Vec<String>, String>;
     /// Those of `paths` that git ignores.
@@ -40,18 +73,35 @@ pub struct GitUpkeep;
 
 /// Runs `git -C repo args`: its stdout, or none when it exits with `no`, its way to say no.
 fn git(repo: &Path, args: &[&str], no: Option<i32>) -> Result<Option<String>, String> {
+    git_within(TIMEOUT, repo, args, no)
+}
+
+/// [`git`], given `timeout` to end.
+fn git_within(
+    timeout: Duration,
+    repo: &Path,
+    args: &[&str],
+    no: Option<i32>,
+) -> Result<Option<String>, String> {
     let mut cmd = Command::new("git");
+    // A git hook that started this process points git at its own repository.
+    for name in git_env::REPO_LOCATION {
+        cmd.env_remove(name);
+    }
     cmd.arg("-C")
         .arg(repo)
         .args(["-c", "core.quotePath=false"])
         .args(args)
         // A look must not take the index lock to refresh stat info.
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // No one is there to type a password: a remote that asks for one fails at once.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("SSH_ASKPASS_REQUIRE", "never")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let shown = format!("git {} in {}", args[0], repo.display());
-    let out = process::run(cmd, TIMEOUT).map_err(|e| format!("{shown}: {e}"))?;
+    let out = process::run(cmd, timeout).map_err(|e| format!("{shown}: {e}"))?;
     if out.status.success() {
         Ok(Some(String::from_utf8_lossy(&out.stdout).into_owned()))
     } else if no.is_some() && out.status.code() == no {
@@ -146,6 +196,74 @@ impl Upkeep for GitUpkeep {
         }))
     }
 
+    fn branches(&self, repo: &Path) -> Result<Vec<Branch>, String> {
+        let main = git(repo, &["rev-parse", "-q", "--verify", ORIGIN_MAIN], Some(1))?;
+        let merged = format!("--merged={ORIGIN_MAIN}");
+        let in_main = match main {
+            Some(_) => git(
+                repo,
+                &["for-each-ref", &merged, "--format=%(refname)"],
+                None,
+            )?,
+            None => None,
+        };
+        let in_main: HashSet<String> = lines(in_main, '\n').into_iter().collect();
+        let format = "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)";
+        let args = ["for-each-ref", format, "refs/heads", "refs/remotes/origin"];
+        let branch = |line: &String| {
+            let mut fields = line.split('\0');
+            let mut field = || fields.next();
+            let (full, head) = (field()?, field()?);
+            let (symref, worktree) = (field()?, field()?);
+            let local = full.strip_prefix("refs/heads/");
+            let name = local.or_else(|| full.strip_prefix("refs/remotes/origin/"))?;
+            // `origin/HEAD` and its like are another name for a branch.
+            symref.is_empty().then(|| Branch {
+                name: name.to_owned(),
+                on_origin: local.is_none(),
+                head: head.to_owned(),
+                in_main: in_main.contains(full),
+                checked_out: !worktree.is_empty(),
+            })
+        };
+        Ok(lines(git(repo, &args, None)?, '\n')
+            .iter()
+            .filter_map(branch)
+            .collect())
+    }
+
+    fn last_moved(&self, repo: &Path, branch: &str) -> Result<Option<i64>, String> {
+        let name = format!("refs/heads/{branch}");
+        let args = [
+            "log",
+            "--walk-reflogs",
+            "--max-count=1",
+            "--date=unix",
+            "--format=%gd",
+            &name,
+            "--",
+        ];
+        let entry = git(repo, &args, None)?.unwrap_or_default();
+        // `refs/heads/t1@{1766000000}`.
+        let time = entry.trim_end().strip_suffix('}');
+        Ok(time.and_then(|entry| entry.rsplit_once("@{")?.1.parse().ok()))
+    }
+
+    fn fetch(&self, repo: &Path, forget: bool) -> Result<(), String> {
+        // FETCH_HEAD may be an agent's, between its own fetch and its merge.
+        let mut args = vec!["fetch", "--quiet", "--no-write-fetch-head"];
+        if forget {
+            args.push("--prune");
+        }
+        // Named here, so that `--prune` drops none but origin's branches whatever the config maps.
+        args.extend(["origin", "+refs/heads/*:refs/remotes/origin/*"]);
+        git_within(FETCH_TIMEOUT, repo, &args, None).map(drop)
+    }
+
+    fn delete_branch(&self, repo: &Path, branch: &str) -> Result<(), String> {
+        git(repo, &["branch", "-D", "--", branch], None).map(drop)
+    }
+
     fn tracked(&self, repo: &Path) -> Result<Vec<String>, String> {
         Ok(lines(git(repo, &["ls-files", "-z"], None)?, '\0'))
     }
@@ -169,6 +287,8 @@ pub struct FakeUpkeep {
     pub uncommitted: Vec<String>,
     pub worktrees: Vec<Worktree>,
     pub merged: Option<i64>,
+    pub branches: Vec<Branch>,
+    pub last_moved: Option<i64>,
     pub tracked: Vec<String>,
     pub ignored: Vec<String>,
 }
@@ -188,6 +308,22 @@ impl Upkeep for FakeUpkeep {
 
     fn merged(&self, _: &Path, _: &str) -> Result<Option<i64>, String> {
         Ok(self.merged)
+    }
+
+    fn branches(&self, _: &Path) -> Result<Vec<Branch>, String> {
+        Ok(self.branches.clone())
+    }
+
+    fn last_moved(&self, _: &Path, _: &str) -> Result<Option<i64>, String> {
+        Ok(self.last_moved)
+    }
+
+    fn fetch(&self, _: &Path, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn delete_branch(&self, _: &Path, _: &str) -> Result<(), String> {
+        Ok(())
     }
 
     fn tracked(&self, _: &Path) -> Result<Vec<String>, String> {

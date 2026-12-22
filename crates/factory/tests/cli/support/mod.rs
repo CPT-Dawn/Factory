@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rustix::process::{Pid, Signal, kill_process_group};
 use tempfile::TempDir;
@@ -46,6 +46,7 @@ pub const FAKED_TOOLS: &[&str] = &[
     "unshare",
     "bwrap",
     "xdg-dbus-proxy",
+    "ssh",
 ];
 
 /// The fake that `codex app-server` is handed on to: the daemon's read of Codex's usage windows.
@@ -311,11 +312,36 @@ impl Sandbox {
 
     /// Runs git in `dir` as the sandbox's committer, failing the test when it fails.
     pub fn git(&self, dir: &Path, args: &[&str]) -> String {
+        self.git_ago(dir, 0, args)
+    }
+
+    /// [`Sandbox::git`] as it would have run `hours` ago: its commits and reflog entries say so.
+    pub fn git_ago(&self, dir: &Path, hours: u64, args: &[&str]) -> String {
+        let at = SystemTime::now() - Duration::from_secs(hours * 3600);
+        let secs = at.duration_since(UNIX_EPOCH).expect("a time").as_secs();
         let mut cmd = self.command("git", &COMMITTER);
-        cmd.args(args).current_dir(dir);
+        cmd.args(args)
+            .current_dir(dir)
+            .env("GIT_COMMITTER_DATE", format!("{secs} +0000"));
         let out = run(cmd);
         assert_eq!(out.code, 0, "git {args:?}: {out:?}");
         out.stdout
+    }
+
+    /// Makes an empty repository on the sandbox's GitHub for the checkout `name` of
+    /// [`Sandbox::kode_repo`], and scripts the fake `ssh` that reaches it.
+    pub fn github_repo(&self, name: &str) {
+        let github = self.path("github");
+        let bare = github.join(format!("CPT-Dawn/{name}.git"));
+        fs::create_dir_all(&bare).expect("create the GitHub repo");
+        self.git(&bare, &["init", "-q", "--bare", "-b", "main"]);
+        self.fake(
+            "ssh",
+            &format!(
+                "for command; do :; done\ncd '{}' && eval \"$command\"",
+                github.display()
+            ),
+        );
     }
 
     /// Where `factory review` keeps its files for the sandbox's [`Sandbox::repo`].

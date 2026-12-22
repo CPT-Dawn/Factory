@@ -196,9 +196,9 @@ fn dump(sandbox: &Sandbox) -> Value {
         "events": query("SELECT * FROM events ORDER BY id"),
         "commits": query("SELECT * FROM commits ORDER BY repo, sha"),
         "ci_runs": query("SELECT * FROM ci_runs ORDER BY repo, id"),
-        "prs": query("SELECT * FROM prs ORDER BY repo, number"),
+        "prs": query("SELECT repo, number, branch, state, created, merged, closed FROM prs ORDER BY repo, number"),
         // The pass's own bookkeeping: its end, when each repo's CI was read, and GitHub's ETags.
-        "meta": query("SELECT * FROM meta WHERE key != 'last_collect' AND key NOT LIKE 'etag:%' AND key NOT LIKE 'ci_read:%' ORDER BY key"),
+        "meta": query("SELECT * FROM meta WHERE key != 'last_collect' AND key NOT LIKE 'etag:%' AND key NOT LIKE 'ci_read:%' AND key NOT LIKE 'pulls_read:%' ORDER BY key"),
     });
     let mut tables: Value =
         serde_json::from_str(&tables.to_string().replace(&root(sandbox), "@ROOT@")).unwrap();
@@ -368,6 +368,27 @@ fn a_full_page_leads_to_the_next_and_both_are_asked_again_by_etag() {
     assert_eq!(runs_asked(0)[..2], [(path(1), false), (path(2), false)]);
     assert_eq!(runs_asked(asked), [(path(1), true), (path(2), true)]);
     assert_eq!(dump(&sandbox)["ci_runs"].as_array().unwrap().len(), 101);
+}
+
+#[test]
+fn a_page_that_cannot_be_read_is_asked_again_with_the_one_before_it() {
+    let sandbox = Sandbox::new();
+    machine(&sandbox);
+    let pull = |id: usize| json!({"number": id, "state": "open", "head": {"ref": format!("b{id}")}, "created_at": "2026-11-20T10:00:00Z"});
+    let page = |ids: std::ops::Range<usize>| Value::from(ids.map(pull).collect::<Vec<_>>());
+    let file = |page: usize| sandbox.path(format!("github/Kode-App/pulls-{page}.json"));
+    fs::write(file(1), page(1..101).to_string()).unwrap();
+    fs::write(file(2), "<html>502</html>").unwrap();
+    let read = || {
+        let out = sandbox.factory(&["stats", "collect"]);
+        assert_eq!(out.code, 0, "{out:?}");
+        let prs = dump(&sandbox)["prs"].as_array().unwrap().clone();
+        prs.iter().filter(|pr| pr["repo"] == "App").count()
+    };
+
+    assert_eq!(read(), 100);
+    fs::write(file(2), page(101..103).to_string()).unwrap();
+    assert_eq!(read(), 102);
 }
 
 #[test]

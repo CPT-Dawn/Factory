@@ -24,7 +24,7 @@ pub use machine::Daemon;
 pub use models::Replies;
 pub use paths::quoted as quoted_paths;
 pub use record::Used;
-pub use repos::{Repo, Run, Worktree};
+pub use repos::{Branch, Repo, Run, Worktree};
 
 /// Something read from the machine, or why it can't be.
 pub type Read<T> = Result<T, String>;
