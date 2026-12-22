@@ -118,6 +118,7 @@ pub fn spec(idx: u32, ask: &DeviceAsk) -> EmulatorSpec {
         port: port_of(idx, ask.port_base),
         serial: serial_of(idx, ask.port_base),
         image: ask.image.clone(),
+        guest_mb: ask.emulator_guest_mb,
         device: ask.device.clone(),
         gpu: ask.gpu.clone(),
     }

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use factory_adapters::emulator::avd_for;
+use factory_adapters::emulator::serves;
 use factory_core::exit::Exit;
 use factory_core::lab::base_name;
 use factory_core::lab::devices::{
@@ -14,7 +14,7 @@ use rusqlite::Connection;
 
 use super::{Lease, Refused, Sight, activity, grant_readiness, state_of, store};
 use crate::lab::readiness::ReadyRow;
-use crate::lab::wire::{DeviceAsk, LeaseDevice};
+use crate::lab::wire::LeaseDevice;
 
 /// Each phone adb lists or a lease holds, by serial, with its model: an offline phone's line
 /// names none, so its lease or its last probe does.
@@ -89,14 +89,13 @@ pub(super) fn fitting(
 pub(super) fn other_level(
     c: &Connection,
     api: u32,
-    ask: &DeviceAsk,
     lease: &Lease,
     seen: &[Attached],
 ) -> rusqlite::Result<Option<Refused>> {
     let rows = store::emulators(c)?;
     let of_level = |serial: &str| {
         rows.iter()
-            .any(|e| e.serial == serial && e.avd == avd_for(e.idx, Some(api), &ask.image))
+            .any(|e| e.serial == serial && serves(e.idx, &e.avd, Some(api)))
     };
     Ok(lease
         .devices

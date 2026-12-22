@@ -37,7 +37,7 @@ fn snapshot(sandbox: &Sandbox) -> PathBuf {
 fn seed_snapshot(sandbox: &Sandbox) {
     let avd = avd(sandbox);
     fs::create_dir_all(snapshot(sandbox)).expect("make the snapshot");
-    fs::write(avd.join("config.ini"), "avd.ini.encoding=UTF-8\n").expect("write config.ini");
+    fs::write(avd.join("config.ini"), "hw.ramSize=2560\n").expect("write config.ini");
 }
 
 fn daemon_log(sandbox: &Sandbox) -> String {

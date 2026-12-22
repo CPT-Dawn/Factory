@@ -11,7 +11,8 @@ use std::time::Duration;
 use crate::adb::{AdbCli, android_home, tool};
 use crate::process;
 use factory_core::lab::emulator::{
-    api_level, arg_of_exec_start, avd_name, image_of_level, level_avd_name, newest_image,
+    api_level, arg_of_exec_start, avd_name, image_of_config, image_of_level, level_avd_name,
+    newest_image, ram_of_config,
 };
 use factory_core::lab::slots::shq;
 
@@ -37,8 +38,11 @@ pub struct EmulatorSpec {
     pub unit: String,
     pub port: u32,
     pub serial: String,
-    /// The system image a new AVD is made from; empty picks the newest installed.
+    /// The machine config's system image, which the slot's own AVD follows; empty makes a new one
+    /// from the newest installed and leaves one that exists as it is.
     pub image: String,
+    /// The guest's memory.
+    pub guest_mb: i64,
     pub device: String,
     pub gpu: String,
 }
@@ -159,18 +163,18 @@ pub fn level_image(api: u32, configured: &str) -> Result<String, String> {
 }
 
 /// The AVD emulator `idx` boots for a request of API level `api` (none: any): its own,
-/// `devlab-<idx>`, when that is of the level, or would be once made from the config's image
-/// `configured`; else one kept for the level beside it.
+/// `devlab-<idx>`, when that is of the level once its next start has it follow the config's image
+/// `configured` ([`SystemdEmulators::ensure_avd`]); else one kept for the level beside it.
 pub fn avd_for(idx: u32, api: Option<u32>, configured: &str) -> String {
     let own = avd_name(idx);
     let Some(api) = api else {
         return own;
     };
     let level = match avd_ini(&own) {
-        Some(ini) => avd_level(&ini),
-        None => machine_image(configured)
+        Some(ini) if configured.is_empty() => avd_level(&ini),
+        _ => machine_image(configured)
             .ok()
-            .and_then(|image| api_level(image.split(';').nth(1)?)),
+            .and_then(|image| level_of_image(&image)),
     };
     if level == Some(api) {
         own
@@ -179,15 +183,23 @@ pub fn avd_for(idx: u32, api: Option<u32>, configured: &str) -> String {
     }
 }
 
-/// The API level of the AVD whose config.ini is `ini`: that of its system image,
-/// `image.sysdir.1=system-images/android-35/google_apis/x86_64/`.
+/// Whether emulator `idx`, which runs AVD `avd`, is one a request of API level `api` (none: any) may
+/// have as it runs. The level is that of the image the AVD was made from: the config may name
+/// another by now, which the AVD follows only at its next start.
+pub fn serves(idx: u32, avd: &str, api: Option<u32>) -> bool {
+    match api {
+        None => avd == avd_name(idx),
+        Some(_) => avd_ini(avd).and_then(|ini| avd_level(&ini)) == api,
+    }
+}
+
+/// The API level of the AVD whose config.ini is `ini`: that of its system image.
 fn avd_level(ini: &Path) -> Option<u32> {
-    let text = fs::read_to_string(ini).ok()?;
-    let image = text.lines().find_map(|line| {
-        let (key, value) = line.split_once('=')?;
-        (key.trim() == "image.sysdir.1").then(|| value.trim().to_owned())
-    })?;
-    image.split('/').find_map(api_level)
+    level_of_image(&image_of_config(&fs::read_to_string(ini).ok()?)?)
+}
+
+fn level_of_image(image: &str) -> Option<u32> {
+    api_level(image.split(';').nth(1)?)
 }
 
 /// The newest x86_64 system image installed ([`newest_image`]).
@@ -203,10 +215,11 @@ fn auto_image() -> Result<String, String> {
         .ok_or_else(|| "no x86_64 system image of a released Android is installed".to_owned())
 }
 
-/// The AVD's config.ini, tuned for headless test runs.
-fn tune(ini: &Path) {
-    const TUNE: [(&str, &str); 5] = [
-        ("hw.ramSize", "2048"),
+/// The AVD's config.ini, tuned for headless test runs of a guest of `guest_mb`.
+fn tune(ini: &Path, guest_mb: i64) -> Result<(), String> {
+    let guest = guest_mb.to_string();
+    let tune: [(&str, &str); 5] = [
+        ("hw.ramSize", &guest),
         ("hw.keyboard", "yes"),
         ("disk.dataPartition.size", "6G"),
         ("hw.audioInput", "no"),
@@ -218,51 +231,113 @@ fn tune(ini: &Path) {
         .filter(|l| !l.is_empty())
         .filter(|l| {
             let key = l.split('=').next().unwrap_or("").trim();
-            !TUNE.iter().any(|(k, _)| *k == key)
+            !tune.iter().any(|(k, _)| *k == key)
         })
         .map(str::to_owned)
         .collect();
-    lines.extend(TUNE.iter().map(|(k, v)| format!("{k}={v}")));
-    let _ = fs::write(ini, lines.join("\n") + "\n");
+    lines.extend(tune.iter().map(|(k, v)| format!("{k}={v}")));
+    fs::write(ini, lines.join("\n") + "\n").map_err(|e| {
+        format!(
+            "could not write {}: {e}; run: chmod u+w {}",
+            ini.display(),
+            shq(&ini.to_string_lossy())
+        )
+    })
+}
+
+/// Makes the spec's AVD from system image `image`, in place of one of the name.
+fn create_avd(spec: &EmulatorSpec, image: &str) -> Result<(), String> {
+    let mut cmd = Command::new(tool("avdmanager"));
+    cmd.args(["create", "avd", "-n", &spec.avd, "-k", image, "-d"])
+        .arg(&spec.device)
+        .arg("--force")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // avdmanager asks whether to make a custom hardware profile: no.
+    let out = spawn_answering(cmd, b"no\n");
+    let ini = avd_ini(&spec.avd);
+    match (out, ini) {
+        (Ok((true, _)), Some(ini)) => tune(&ini, spec.guest_mb),
+        (out, _) => {
+            let said = match out {
+                Ok((_, text)) => text,
+                Err(e) => e,
+            };
+            Err(format!(
+                "avdmanager could not create {} from {image}: {}",
+                spec.avd,
+                // It ends some errors with a line that says "null".
+                said.trim()
+                    .lines()
+                    .rfind(|line| line.trim() != "null")
+                    .unwrap_or("")
+            ))
+        }
+    }
 }
 
 impl SystemdEmulators {
-    /// Makes the spec's AVD if it has none; else why not (exit 77).
+    /// Makes the spec's AVD if it has none, and has one it has follow the config: one made from
+    /// another image is made anew, which loses its data, and one whose guest has another memory
+    /// gets the new one and boots cold once, since its quick-boot snapshot holds the old. A slot's
+    /// own AVD stays as it is while the config names no image. The caller holds the slot, so an
+    /// emulator that still runs on it is nobody's, and is stopped before its AVD is touched. Else
+    /// why not (exit 77).
     pub fn ensure_avd(&self, spec: &EmulatorSpec) -> Result<(), String> {
-        if avd_ini(&spec.avd).is_some() {
+        let level = spec.api.filter(|_| spec.avd != avd_name(spec.idx));
+        let Some(ini) = avd_ini(&spec.avd) else {
+            let image = match level {
+                Some(api) => level_image(api, &spec.image)?,
+                None => machine_image(&spec.image)?,
+            };
+            return create_avd(spec, &image);
+        };
+        let text = fs::read_to_string(&ini)
+            .map_err(|e| format!("could not read {}: {e}", ini.display()))?;
+        let image = match level {
+            Some(api) => level_image(api, &spec.image)?,
+            None => spec.image.clone(),
+        };
+        // An AVD whose image can't be told keeps its data.
+        let old = image_of_config(&text).filter(|old| !image.is_empty() && *old != image);
+        if let Some(old) = old {
+            if !android_home().join(image.replace(';', "/")).is_dir() {
+                return Err(format!(
+                    "emulatorImage {image} is not installed; install it with: sdkmanager \"{image}\""
+                ));
+            }
+            self.end(spec)?;
+            create_avd(spec, &image)?;
+            eprintln!(
+                "factory: lab: made {} anew from {image}; it was of {old}, and its data is gone",
+                spec.avd
+            );
+        } else if ram_of_config(&text) != Some(spec.guest_mb.to_string().as_str()) {
+            self.end(spec)?;
+            if let Some(dir) = ini.parent() {
+                remove_snapshot(&dir.join("snapshots/default_boot"))?;
+            }
+            tune(&ini, spec.guest_mb)?;
+        }
+        Ok(())
+    }
+
+    /// Stops what still runs on the spec's slot; an error while its unit may run on.
+    fn end(&self, spec: &EmulatorSpec) -> Result<(), String> {
+        if self.unit_active(&spec.unit) == Some(false) {
             return Ok(());
         }
-        let image = match spec.api {
-            Some(api) if spec.avd != avd_name(spec.idx) => level_image(api, &spec.image)?,
-            _ => machine_image(&spec.image)?,
-        };
-        let mut cmd = Command::new(tool("avdmanager"));
-        cmd.args(["create", "avd", "-n", &spec.avd, "-k", &image, "-d"])
-            .arg(&spec.device)
-            .arg("--force")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        // avdmanager asks whether to make a custom hardware profile: no.
-        let out = spawn_answering(cmd, b"no\n");
-        let ini = avd_ini(&spec.avd);
-        match (out, ini) {
-            (Ok((true, _)), Some(ini)) => {
-                tune(&ini);
-                Ok(())
-            }
-            (out, _) => {
-                let said = match out {
-                    Ok((_, text)) => text,
-                    Err(e) => e,
-                };
-                Err(format!(
-                    "avdmanager could not create {} from {image}: {}",
-                    spec.avd,
-                    said.trim().lines().last().unwrap_or("")
-                ))
-            }
+        AdbCli.emu_kill(&spec.serial);
+        if self.await_end(&spec.unit) {
+            return Ok(());
         }
+        Err(format!(
+            "{} would not stop, so {} can't follow the config; run: systemctl --user stop {}",
+            spec.unit,
+            spec.avd,
+            shq(&spec.unit)
+        ))
     }
 
     /// Starts the spec's unit, unless it runs; else why not (exit 77).

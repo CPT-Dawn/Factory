@@ -19,7 +19,7 @@ pub(crate) fn with_images() -> (Sandbox, World) {
 }
 
 /// What each call of `tool` was given for `flag`, in order.
-fn given(sandbox: &Sandbox, tool: &str, flag: &str) -> Vec<String> {
+pub(crate) fn given(sandbox: &Sandbox, tool: &str, flag: &str) -> Vec<String> {
     sandbox
         .calls(tool)
         .iter()
@@ -30,7 +30,7 @@ fn given(sandbox: &Sandbox, tool: &str, flag: &str) -> Vec<String> {
         .collect()
 }
 
-fn granted(out: &Run) {
+pub(crate) fn granted(out: &Run) {
     assert_eq!(out.code, 0, "{out:?}");
     assert!(
         out.stdout.contains("ANDROID_SERIAL=emulator-5580"),

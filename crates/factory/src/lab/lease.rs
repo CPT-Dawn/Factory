@@ -188,6 +188,7 @@ fn device_ask(cfg: &MachineConfig, project: Option<&ProjectConfig>, opts: &Opts)
         mode: opts.mode.as_str().to_owned(),
         max_emulators: cfg.max_emulators,
         emulator_ram_mb: cfg.emulator_ram_mb,
+        emulator_guest_mb: cfg.emulator_guest_mb,
         host_floor_mb: cfg.host_floor_mb,
         port_base: cfg.emulator_port_base,
         image: cfg.emulator_image.clone(),
