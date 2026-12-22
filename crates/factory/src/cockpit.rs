@@ -1,7 +1,7 @@
 //! `factory cockpit`: the cockpit feed. One daemon call for the whole snapshot, and no other
 //! process; factory-core's feed builder turns it into one line, or with `--json` into the v4
-//! document the CockPit repo's contract pins (ADR 0005). The factory measures, the cockpit
-//! displays (ADR 0001).
+//! document the CockPit repo's contract pins. The factory measures, the cockpit displays
+//! (ADR 0005).
 //!
 //! With the daemon unreachable (nothing listens, it hangs up or it doesn't answer in time),
 //! `--json` still prints a valid document that says the daemon is down, and exits 0: the tablet

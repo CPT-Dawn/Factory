@@ -2,10 +2,9 @@
 //!
 //! The `devlab` name keeps devlab's own codes and text; `run` passes its child's code through.
 //!
-//! One deliberate exception: `factory cockpit --json` (and its alias `factory bar --json`) exits
-//! 0 with a valid feed whose critical "daemon down" chip says the daemon is unreachable, so the
-//! cockpit says what is wrong instead of going blank (ADR 0001). Without `--json` it exits 3 as
-//! usual.
+//! One deliberate exception: `factory cockpit --json` exits 0 with a valid feed whose critical
+//! "daemon down" chip says the daemon is unreachable, so the cockpit says what is wrong instead of
+//! going blank (ADR 0005). Without `--json` it exits 3 as usual.
 
 /// What a command's exit code says; the discriminant is the code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
