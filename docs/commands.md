@@ -6,7 +6,7 @@ A Rust harness for an agent software factory: Claude Code agents build, a cross-
 
 One binary, `factory`:
 
-- `factory lab` (also answers to `devlab`): leases phones, emulators and local stack slots between agents.
+- `factory lab` (also answers to `devlab`): leases phones, emulators and local stack slots between agents. `--serial <serial>` and `--model <text>` lease the real phone they name. A phone nobody has attached is exit 2 at once, with the list of the phones there are. One that is held or not ready is waited for, and its wait holds up no request that another phone can serve.
 - `factory review`: routes a code review to the first reviewer with quota left (Antigravity, then Codex, then Claude). The rules it judges by are the base commit's, not the change's own. The Claude stand-in only reads: it runs on its reviewer instructions, with none of the user's settings, hooks or CLAUDE.md. `--eval` tries a reviewer out: the same review, outside every round and cap, which `factory stats` counts nowhere. Arguments, files and the event: [review-shim.md](review-shim.md).
 - `factory wait ci|review|claude|lease`: blocks on the daemon, silently, until a PR's checks finish (or main's latest head's, with `wait ci main`), a review ends, the Claude plan has room again, or a lab lease is held no more, then prints one line.
 - `factory prune [--dry-run]`: runs the daily prune of the state folder and of finished branches now, or says what it would remove.

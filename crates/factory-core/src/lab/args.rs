@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use super::devices::Mode;
+use super::devices::{Mode, PhonePick};
 
 /// The longest a wait runs. Today's devlab waits a huge `--wait` out as good as forever; a
 /// year keeps that meaning without overflowing a deadline.
@@ -36,6 +36,8 @@ pub struct Opts {
     pub want: u32,
     /// Which kind of device: `--phone` or `--emulator`.
     pub mode: Mode,
+    /// The real phone it names, with `--serial` or `--model`.
+    pub phone: Option<PhonePick>,
     /// Start the slot's stack too.
     pub stack: bool,
     /// How long to queue; none takes the machine's default.
@@ -47,6 +49,7 @@ impl Default for Opts {
         Opts {
             want: 1,
             mode: Mode::Any,
+            phone: None,
             stack: false,
             wait_sec: None,
         }
@@ -75,6 +78,28 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
             "--no-device" => want = 0.0,
             "--phone" => opts.mode = Mode::Phone,
             "--emulator" => opts.mode = Mode::Emulator,
+            "--serial" | "--model" => {
+                i += 1;
+                let named = args
+                    .get(i)
+                    .map(|text| text.trim())
+                    .filter(|text| !text.is_empty() && !text.starts_with('-'))
+                    .ok_or_else(|| {
+                        format!(
+                            "{a} takes the {} of a phone; devlab check lists them",
+                            &a[2..]
+                        )
+                    })?
+                    .to_owned();
+                let pick = if a == "--serial" {
+                    PhonePick::Serial(named)
+                } else {
+                    PhonePick::Model(named)
+                };
+                if opts.phone.replace(pick).is_some() {
+                    return Err("give one --serial or one --model".to_owned());
+                }
+            }
             "--stack" => opts.stack = true,
             "--wait" => {
                 i += 1;
@@ -102,7 +127,26 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
     {
         opts.want = want as u32;
     }
+    check_picks(&mut opts)?;
     Ok((opts, args.get(i..).unwrap_or_default(), flags))
+}
+
+/// Refuses a named phone beside options that rule it out; one named alone asks for a phone.
+fn check_picks(opts: &mut Opts) -> Result<(), String> {
+    let Some(pick) = &opts.phone else {
+        return Ok(());
+    };
+    if opts.mode == Mode::Emulator {
+        return Err("--serial and --model name a real phone: leave out --emulator".to_owned());
+    }
+    if opts.want == 0 {
+        return Err("--serial and --model name a phone: leave out --no-device".to_owned());
+    }
+    if opts.want > 1 && matches!(pick, PhonePick::Serial(_)) {
+        return Err("--serial names one phone: leave out --pair and --devices".to_owned());
+    }
+    opts.mode = Mode::Phone;
+    Ok(())
 }
 
 /// How long a wait of `sec` seconds (finite and not negative, as [`parse_opts`] and the config
@@ -194,6 +238,42 @@ mod tests {
         );
         let (_, rest, _) = opts(&["true", "--abi"]).unwrap();
         assert_eq!(rest, vec!["true".to_owned(), "--abi".to_owned()]);
+    }
+
+    #[test]
+    fn a_named_phone_asks_for_a_phone_and_refuses_what_rules_it_out() {
+        let (o, rest, _) = opts(&["--serial", "R1", "--", "true"]).unwrap();
+        assert_eq!(
+            (o.mode, o.want, o.phone, rest),
+            (
+                Mode::Phone,
+                1,
+                Some(PhonePick::Serial("R1".to_owned())),
+                vec!["true".to_owned()]
+            )
+        );
+        let (o, _, _) = opts(&["--phone", "--pair", "--model", "sm-m346b"]).unwrap();
+        assert_eq!(
+            (o.mode, o.want, o.phone),
+            (
+                Mode::Phone,
+                2,
+                Some(PhonePick::Model("sm-m346b".to_owned()))
+            )
+        );
+        assert_eq!(
+            opts(&["--serial", "--", "true"]).unwrap_err(),
+            "--serial takes the serial of a phone; devlab check lists them"
+        );
+        for bad in [
+            &["--model"][..],
+            &["--serial", "R1", "--model", "x"],
+            &["--serial", "R1", "--emulator"],
+            &["--no-device", "--model", "x"],
+            &["--serial", "R1", "--pair"],
+        ] {
+            assert!(opts(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

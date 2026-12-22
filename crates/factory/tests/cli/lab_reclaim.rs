@@ -22,6 +22,10 @@ impl Owner {
         cmd.arg("120").stdin(Stdio::null());
         Owner(spawn(cmd))
     }
+
+    pub(super) fn pid(&self) -> u32 {
+        self.0.id()
+    }
 }
 
 impl Drop for Owner {

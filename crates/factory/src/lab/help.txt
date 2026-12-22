@@ -1,6 +1,7 @@
 devlab: lease this PC's phones, emulators and local stack slots, one holder at a time.
 
-Agents: lease before touching adb, an emulator or a local stack; never pick a serial or port yourself.
+Agents: lease before touching adb, an emulator or a local stack; never pick a port yourself, and
+take a phone by its serial with --serial, not by leasing until the right one comes.
   devlab run [opts] -- <cmd...>   lease (or reuse this worktree's lease), then run cmd with its env:
                                   ANDROID_SERIAL, DEVLAB_SERIALS, slot ports, SUPABASE_URL, ...
                                   A lease the run made ends when cmd does, whatever its exit or
@@ -24,6 +25,9 @@ Options for run/acquire:
   --devices N    devices to hold (default 1); --pair is 2; --no-device holds only a stack slot
   --phone        real phones only (wait for one); --emulator emulators only. Default: phones first,
                  then an emulator when none is free and the cap and memory allow
+  --serial S     that phone and no other, by its serial; --model TEXT a phone whose model contains
+                 TEXT, whatever its case. An unknown one fails at once and lists the phones there
+                 are; one that is held or not ready is waited for, saying why
   --stack        start the slot's local stack too (quiet; log path on failure)
   --wait SEC     how long to queue for a free device or slot (default 480); 0 = do not wait;
                  seconds, or 90s, 9m or 1h
@@ -36,7 +40,8 @@ Over the cap it queues, naming the cap, and steps aside for other owners until o
 leases ends. Phones count alike: at most maxDevicesPerOwner phones (default: all ready or leased
 phones but one); a request for more phones is refused (exit 75). Emulators count against no
 owner's cap, so a request for any device past it takes emulators. A request waiting for a phone lets requests
-that need none go first. Leased devices: ANDROID_SERIAL is set, so plain adb,
+that need none go first. One waiting for the phone it names lets those that another phone can serve
+go first, and its own phone goes to no later request. Leased devices: ANDROID_SERIAL is set, so plain adb,
 maestro and expo commands reach only them. Phone builds' fixed ports reach your slot through adb reverse.
 
 Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,

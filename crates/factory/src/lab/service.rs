@@ -39,7 +39,7 @@ use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
-    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_held_by, takes,
+    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_held_by, promised, takes,
 };
 use factory_core::lab::ready::{Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock};
 use factory_core::lab::room::Room;
@@ -92,6 +92,7 @@ const AWAY_GRACE_MS: i64 = 30_000;
 /// How long a caller may take to say it has its grant before the grant is given back.
 const RECEIVED_TIMEOUT: Duration = Duration::from_secs(10);
 
+mod named;
 mod phones;
 mod proxy;
 mod reserve;
@@ -1326,13 +1327,23 @@ fn drop_lost(c: &Connection, lease: Option<&Lease>, seen: &[Attached]) -> rusqli
     Ok(have)
 }
 
+/// Which phones a request may take: those in `named`, when it names one, and none in `promised`
+/// ([`promised`]).
+#[derive(Clone, Copy)]
+struct Choice<'a> {
+    named: Option<&'a BTreeSet<String>>,
+    promised: &'a BTreeSet<String>,
+}
+
 /// What the request's device ask plans for the `want` devices its lease lacks (a top-up), or
 /// why it waits. `phone_room`: the phones its owner may still take under its cap.
+#[allow(clippy::too_many_arguments)]
 fn plan(
     c: &Connection,
     ask: &DeviceAsk,
     want: u32,
     phone_room: u32,
+    choice: Choice<'_>,
     sight: Sight<'_>,
     free: Free,
     stopping: &keeper::Stopping,
@@ -1343,6 +1354,7 @@ fn plan(
         probes,
         now,
     } = sight;
+    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     if want == 0 {
         return Ok(Ok(None));
     }
@@ -1359,8 +1371,11 @@ fn plan(
         .filter(|a| !is_taken(&a.serial) && ready_of(a) == Some(Readiness::Ready))
         .map(|a| a.serial.clone())
         .collect();
+    let ready = free_phones.len();
+    free_phones.retain(|serial| !choice.promised.contains(serial));
+    let promised_phones = count(ready - free_phones.len());
+    free_phones.retain(|serial| choice.named.is_none_or(|named| named.contains(serial)));
     rotate_phones(&mut free_phones, &store::phone_grants(c)?);
-    let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     // The free phones that can't be granted, by what is wrong with each; a held one is busy.
     // A request for emulators alone takes no phone, and its wait counts none of them.
     let mut unready = Unready::default();
@@ -1413,8 +1428,21 @@ fn plan(
                 .filter(|a| a.kind == "phone" && is_taken(&a.serial))
                 .count(),
         ),
+        promised_phones,
     };
-    Ok(plan_devices(&input).map(|plan| {
+    let plan = match (plan_devices(&input), choice.named) {
+        (Err(_), Some(named)) => {
+            let sight = Sight {
+                seen,
+                since,
+                probes,
+                now,
+            };
+            Err(named::why_waits(c, named, choice.promised, &sight)?)
+        }
+        (plan, _) => plan,
+    };
+    Ok(plan.map(|plan| {
         Some(Planned {
             plan,
             used: emus.iter().map(|e| e.idx).collect(),
@@ -1510,8 +1538,8 @@ enum Refused {
     /// A free phone's ready probe is more than 10 s old: have it probed again, and look again.
     /// Nothing the look did is kept.
     Reprobe,
-    /// It is never served, for this: it gives up at once (exit 75).
-    Never(String),
+    /// It is never served, for this: it gives up at once, with this exit.
+    Never(Exit, String),
     /// Its wait was over by the time its look would have granted: the deadline wins over a
     /// probe that ended after it (#63). Nothing the look did is kept.
     Late,
@@ -1521,7 +1549,7 @@ impl Refused {
     /// What the wait says; a look that asks for no [`Refused::Reprobe`] gets none.
     fn why(self) -> String {
         match self {
-            Refused::Wait(why) | Refused::Never(why) => why,
+            Refused::Wait(why) | Refused::Never(_, why) => why,
             Refused::Reprobe => "a phone is being probed again".to_owned(),
             Refused::Late => "the wait ended before the phones' probes did".to_owned(),
         }
@@ -1682,6 +1710,20 @@ fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
     Ok(leases)
 }
 
+/// The queue, each waiter with what it asks of devices and the phones it names.
+fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
+    let asks = activity::asks(c)?;
+    let mut named = activity::named(c)?;
+    Ok(store::waiters(c)?
+        .iter()
+        .map(|w| QueueEntry {
+            devices: asks.get(&w.id).copied(),
+            named: named.remove(&w.id),
+            ..w.entry()
+        })
+        .collect())
+}
+
 /// The board a request is decided on: the leases and the reservations ([`holdings`]), the
 /// queue, and the asker's project's slots.
 fn grant_board(
@@ -1693,16 +1735,9 @@ fn grant_board(
     free: Free,
 ) -> rusqlite::Result<grant::Board> {
     let rows = store::slots(c)?;
-    let asks = activity::asks(c)?;
     Ok(grant::Board {
         leases: holdings(c)?,
-        queue: store::waiters(c)?
-            .iter()
-            .map(|w| QueueEntry {
-                devices: asks.get(&w.id).copied(),
-                ..w.entry()
-            })
-            .collect(),
+        queue: queue_entries(c)?,
         slots: project.map_or_else(Vec::new, |project| {
             (0..project.max_slots)
                 .map(|slot| {
@@ -1799,6 +1834,22 @@ fn try_grant(
             None => (Some(Vec::new()), BTreeMap::new(), 0),
         };
         let probes = lab.probes(c)?;
+        // A request that names a phone nobody has is told so at once.
+        let named = match p.devices.as_ref().and_then(|ask| ask.phone.as_ref()) {
+            Some(pick) => {
+                let lease = store::find_lease(c, &p.worktree, &p.owner, p.lease)?;
+                let (lease, seen) = (lease.as_ref(), attached.as_deref());
+                match named::fitting(c, pick, waiter, lease, seen, &probes.rows)? {
+                    Ok(named) => Some(named),
+                    Err(refused) => return Ok(Err(refused)),
+                }
+            }
+            None => None,
+        };
+        let renamed = match &named {
+            Some(named) => activity::set_named(c, waiter, named)?,
+            None => false,
+        };
         // Before anything is written: a look that has a phone probed again keeps nothing.
         if reprobe
             && let (Some(ask), Some(seen)) = (&p.devices, &attached)
@@ -1924,6 +1975,10 @@ fn try_grant(
             u32::try_from(n).unwrap_or(u32::MAX)
         });
         let phones_held = phones_held_by(&holdings(c)?)(&p.owner.key());
+        let promised = match &p.devices {
+            Some(_) => promised(&queue_entries(c)?, waiter, &holdings(c)?),
+            None => BTreeSet::new(),
+        };
         let planned = match (&p.devices, &attached) {
             (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
             (Some(ask), Some(attached)) => plan(
@@ -1931,6 +1986,10 @@ fn try_grant(
                 ask,
                 ask.want.saturating_sub(have),
                 phone_cap(sharable, ask.max_per_owner).saturating_sub(phones_held),
+                Choice {
+                    named: named.as_ref(),
+                    promised: &promised,
+                },
                 Sight {
                     seen: attached,
                     since: &since,
@@ -1999,7 +2058,7 @@ fn try_grant(
                 // What it asks of devices tells the waiters behind it whether it is in their way
                 // (#58): when that changes, they look again.
                 let reclaims = activity::set_need(c, waiter, reclaim)?;
-                if activity::set_ask(c, waiter, devices)? || reclaims {
+                if activity::set_ask(c, waiter, devices)? || reclaims || renamed {
                     lab.notify();
                 }
                 return Ok(Err(Refused::Wait(why)));
@@ -2009,7 +2068,7 @@ fn try_grant(
                     c.execute_batch("ROLLBACK TO claim")?;
                 }
                 c.execute_batch("RELEASE claim")?;
-                return Ok(Err(Refused::Never(why)));
+                return Ok(Err(Refused::Never(Exit::Busy, why)));
             }
             Decision::Grant { slot, new } => (slot, new),
         };
@@ -2139,8 +2198,8 @@ fn try_grant(
     });
     drop(gate);
     match looked? {
-        Err(Refused::Never(message)) => Err(ErrorBody {
-            code: Exit::Busy.code(),
+        Err(Refused::Never(exit, message)) => Err(ErrorBody {
+            code: exit.code(),
             message,
         }),
         looked => Ok(looked),

@@ -3,7 +3,7 @@
 //! devices through adb (#180), and the devices waiters took from leases that left them idle. And what each waiter asks of devices as its last look found it, for the
 //! queue (#58). Written by the daemon alone, in the lab's short transactions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use factory_core::lab::devices::Mode;
 use factory_core::lab::queue::DeviceNeed;
@@ -25,6 +25,11 @@ CREATE TABLE IF NOT EXISTS waiter_asks (
   lacks INTEGER NOT NULL,
   cap INTEGER NOT NULL,
   short INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS waiter_named (
+  waiter INTEGER NOT NULL,
+  serial TEXT NOT NULL,
+  PRIMARY KEY (waiter, serial)
 );
 CREATE TABLE IF NOT EXISTS execs (
   pid INTEGER NOT NULL,
@@ -79,16 +84,16 @@ pub fn set_need(c: &Connection, waiter: i64, need: Option<(&str, u32)>) -> rusql
     }
 }
 
-/// What the waiters still waiting are short of, as `(mode, want)`. The asks of waiters that
-/// are gone or were granted are forgotten.
-pub fn needs(c: &Connection) -> rusqlite::Result<Vec<(String, u32)>> {
+/// What the waiters still waiting are short of, as `(waiter, mode, want)`. The asks of waiters
+/// that are gone or were granted are forgotten.
+pub fn needs(c: &Connection) -> rusqlite::Result<Vec<(i64, String, u32)>> {
     c.execute(
         "DELETE FROM waiter_devices
          WHERE waiter NOT IN (SELECT id FROM waiters WHERE granted IS NULL)",
         [],
     )?;
-    let mut q = c.prepare("SELECT mode, want FROM waiter_devices ORDER BY waiter")?;
-    q.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+    let mut q = c.prepare("SELECT waiter, mode, want FROM waiter_devices ORDER BY waiter")?;
+    q.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
         .collect()
 }
 
@@ -96,7 +101,45 @@ pub fn needs(c: &Connection) -> rusqlite::Result<Vec<(String, u32)>> {
 pub fn forget_waiter(c: &Connection, waiter: i64) -> rusqlite::Result<()> {
     c.execute("DELETE FROM waiter_devices WHERE waiter = ?1", [waiter])?;
     c.execute("DELETE FROM waiter_asks WHERE waiter = ?1", [waiter])?;
+    c.execute("DELETE FROM waiter_named WHERE waiter = ?1", [waiter])?;
     Ok(())
+}
+
+/// Keeps the serials that fit the phone waiter `waiter` names, as its look found them; true when
+/// they changed, so the waiters behind it should look again.
+pub fn set_named(
+    c: &Connection,
+    waiter: i64,
+    serials: &BTreeSet<String>,
+) -> rusqlite::Result<bool> {
+    if named(c)?.get(&waiter) == Some(serials) {
+        return Ok(false);
+    }
+    c.execute("DELETE FROM waiter_named WHERE waiter = ?1", [waiter])?;
+    for serial in serials {
+        c.execute(
+            "INSERT INTO waiter_named (waiter, serial) VALUES (?1, ?2)",
+            params![waiter, serial],
+        )?;
+    }
+    Ok(true)
+}
+
+/// The serials that fit the phone each waiter still waiting names, by waiter; none for one that
+/// names none. Those of waiters that are gone or were granted are forgotten.
+pub fn named(c: &Connection) -> rusqlite::Result<BTreeMap<i64, BTreeSet<String>>> {
+    c.execute(
+        "DELETE FROM waiter_named
+         WHERE waiter NOT IN (SELECT id FROM waiters WHERE granted IS NULL)",
+        [],
+    )?;
+    let mut q = c.prepare("SELECT waiter, serial FROM waiter_named")?;
+    let mut out: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
+    for row in q.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))? {
+        let (waiter, serial) = row?;
+        out.entry(waiter).or_default().insert(serial);
+    }
+    Ok(out)
 }
 
 /// Records what waiter `waiter` asks of devices as its look found it (none: no device); true

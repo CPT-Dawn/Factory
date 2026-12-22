@@ -255,6 +255,7 @@ mod tests {
                 cap: Some(2),
                 max_slots,
                 devices: None,
+                named: None,
             }],
             slots: (0..max_slots)
                 .map(|s| SlotView {
@@ -342,6 +343,7 @@ mod tests {
                 cap: Some(2),
                 max_slots: 2,
                 devices: None,
+                named: None,
             },
         );
         assert_eq!(

@@ -1,7 +1,10 @@
 //! The FIFO queue acquire waits in. An owner at its per-owner cap steps aside: it can't be served
 //! until one of its own leases ends, so it must not hold up the owners behind it. So does a waiter
 //! short of devices, for the waiters that ask for none of the kind it waits for (#58): FIFO holds
-//! only among waiters for the same devices.
+//! only among waiters for the same devices. One short of the phones it names holds up only the
+//! waiters that name no other, and those phones are promised to it ([`promised`]).
+
+use std::collections::BTreeSet;
 
 use super::devices::Mode;
 use super::js_round;
@@ -43,6 +46,8 @@ pub struct QueueEntry {
     pub max_slots: u32,
     /// None when it asks for no device.
     pub devices: Option<DeviceNeed>,
+    /// The serials that fit the phone it names; none when it names none.
+    pub named: Option<BTreeSet<String>>,
 }
 
 /// Whether `e` is served by a lease that exists, so it asks for no new slot: the one it names,
@@ -121,6 +126,37 @@ pub fn competes(mine: Option<Mode>, theirs: Mode) -> bool {
     mine.is_some_and(|mine| mine == theirs || mine == Mode::Any || theirs == Mode::Any)
 }
 
+/// Whether a request for `wants` (none: no device) that names the phones `named` waits for a
+/// waiter short of `theirs`, `(kind, named)`: they compete, and where that waiter names phones the
+/// request names no other. One that can take another goes ahead, leaving those alone.
+fn waits_for(
+    wants: Option<Mode>,
+    named: Option<&BTreeSet<String>>,
+    theirs: (Mode, Option<&BTreeSet<String>>),
+) -> bool {
+    competes(wants, theirs.0)
+        && theirs
+            .1
+            .is_none_or(|theirs| named.is_some_and(|mine| mine.is_subset(theirs)))
+}
+
+/// The phones waiter `me` leaves alone: those the waiters before it name and are short of, but
+/// for one whose owner is at a cap, which no phone would serve.
+pub fn promised(queue: &[QueueEntry], me: i64, leases: &[Holding]) -> BTreeSet<String> {
+    let (slots, phones) = (held_by(leases), phones_held_by(leases));
+    let counts = Counts {
+        slots: &slots,
+        phones: &phones,
+    };
+    live_queue(queue, leases)
+        .into_iter()
+        .take_while(|e| e.id != me)
+        .filter(|e| e.devices.is_some_and(|d| d.short) && !capped(e, &counts))
+        .filter_map(|e| e.named)
+        .flatten()
+        .collect()
+}
+
 /// Whether waiter `e`'s owner is at a cap, so that only one of its own leases ending serves it.
 fn capped(e: &QueueEntry, counts: &Counts<'_>) -> bool {
     waiter_capped(e, counts.slots).is_some()
@@ -148,7 +184,8 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
     // The kinds of device the waiters stepping aside so far wait for: a waiter is short of
     // devices, or queued behind one that is and that it competes with. Either waits on devices,
     // and lets a request that doesn't compete for its own go ahead of it.
-    let mut held: Vec<Mode> = Vec::new();
+    let mut held: Vec<(Mode, Option<&BTreeSet<String>>)> = Vec::new();
+    let named = mine.and_then(|e| e.named.as_ref());
     let head = queue.iter().find(|e| {
         if e.id == me {
             return true;
@@ -157,10 +194,13 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
             return false;
         }
         let on_devices = kind(e).filter(|theirs| {
-            e.devices.is_some_and(|d| d.short) || held.iter().any(|k| competes(Some(*theirs), *k))
+            e.devices.is_some_and(|d| d.short)
+                || held
+                    .iter()
+                    .any(|k| waits_for(Some(*theirs), e.named.as_ref(), *k))
         });
-        match on_devices {
-            Some(theirs) if !competes(wants, theirs) => {
+        match on_devices.map(|kind| (kind, e.named.as_ref())) {
+            Some(theirs) if !waits_for(wants, named, theirs) => {
                 held.push(theirs);
                 false
             }
@@ -263,6 +303,7 @@ mod tests {
             cap: Some(2),
             max_slots: 3,
             devices: None,
+            named: None,
         }
     }
 
@@ -279,6 +320,7 @@ mod tests {
             cap: Some(2),
             max_slots: 3,
             devices: None,
+            named: None,
         }
     }
 
@@ -372,6 +414,70 @@ mod tests {
             queue_turn(&[other(1), lead(2)], 2, &counts(&held(0)), 29).as_deref(),
             Some("queued behind codex:200 @ main (waiting since 0 min)")
         );
+    }
+
+    /// Waiter `id` for one phone, short of it or not, naming `named` when that is not empty.
+    fn phone_waiter(id: i64, short: bool, named: &[&str]) -> QueueEntry {
+        QueueEntry {
+            project: None,
+            cap: None,
+            owner: format!("{id}:o"),
+            devices: Some(DeviceNeed {
+                mode: Mode::Phone,
+                want: 1,
+                lacks: 1,
+                cap: 2,
+                short,
+            }),
+            named: (!named.is_empty()).then(|| named.iter().map(|s| (*s).to_owned()).collect()),
+            ..other(id)
+        }
+    }
+
+    #[test]
+    fn a_waiter_short_of_the_phone_it_names_holds_up_only_requests_for_that_phone() {
+        let goes = |queue: &[QueueEntry]| queue_turn(queue, 2, &counts(&held(0)), 0).is_none();
+        for (named, ahead) in [
+            (&[][..], true),
+            (&["R2"], true),
+            (&["R1", "R2"], true),
+            (&["R1"], false),
+        ] {
+            let queue = [
+                phone_waiter(1, true, &["R1"]),
+                phone_waiter(2, false, named),
+            ];
+            assert_eq!(goes(&queue), ahead, "{named:?}");
+        }
+        // One for any phone keeps its place before one that names a phone, as before.
+        let queue = [phone_waiter(1, true, &[]), phone_waiter(2, false, &["R1"])];
+        assert!(!goes(&queue));
+    }
+
+    #[test]
+    fn the_phone_a_waiter_names_is_promised_to_it_against_later_requests_alone() {
+        let queue = [
+            phone_waiter(1, true, &["R1"]),
+            phone_waiter(2, true, &["R2"]),
+            phone_waiter(3, true, &[]),
+        ];
+        let serials = |me, leases: &[Holding]| -> Vec<String> {
+            promised(&queue, me, leases).into_iter().collect()
+        };
+        assert!(serials(1, &[]).is_empty());
+        assert_eq!(serials(2, &[]), ["R1"]);
+        assert_eq!(serials(3, &[]), ["R1", "R2"]);
+        // One at its phone cap takes no phone, so it keeps none from the others.
+        let capped = Holding {
+            id: 1,
+            project: None,
+            slot: None,
+            phones: 2,
+            worktree: "elsewhere".to_owned(),
+            owner: "1:o".to_owned(),
+            owner_label: "codex:200".to_owned(),
+        };
+        assert_eq!(serials(3, &[capped]), ["R2"]);
     }
 
     #[test]
