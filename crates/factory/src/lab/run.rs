@@ -42,7 +42,7 @@ use super::wire::{
 };
 use crate::client::{self, Session};
 use crate::output::Failure;
-use crate::paths::Paths;
+use crate::paths::{Paths, answer_timeout};
 use crate::protocol::{Request, Response};
 
 /// Exit code when the command can't be run or waited for, as a shell says it.
@@ -52,7 +52,9 @@ const CANNOT_RUN: u8 = 127;
 const LEAVE_GRACE: Duration = Duration::from_millis(500);
 /// How long a run that ended waits for a daemon to record its end: one that went away gets
 /// the time a resume takes, and a last answer.
-const SETTLE_TIMEOUT: Duration = client::RESUME_TIMEOUT.saturating_add(client::ANSWER_TIMEOUT);
+fn settle_timeout() -> Duration {
+    client::RESUME_TIMEOUT.saturating_add(answer_timeout())
+}
 
 /// `devlab run`: [`run_to`] with the caller's stdio, the lease's summary said unless `quiet`.
 pub fn run(
@@ -451,7 +453,7 @@ impl Watch {
         if !state.followed {
             return;
         }
-        let _ = settled.wait_timeout_while(state, SETTLE_TIMEOUT, |s| !s.settled);
+        let _ = settled.wait_timeout_while(state, settle_timeout(), |s| !s.settled);
     }
 }
 

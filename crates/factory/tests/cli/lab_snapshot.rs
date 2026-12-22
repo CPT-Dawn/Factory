@@ -83,6 +83,8 @@ fn an_emulator_that_exits_while_booting_loses_its_snapshot_and_the_next_boot_is_
 #[test]
 fn an_emulator_a_dead_daemon_left_booting_is_killed_unsaved_and_boots_cold_again() {
     let (sandbox, world) = lab();
+    // The boot under way outlasts any drain.
+    let sandbox = sandbox.env("FACTORY_DRAIN_MS", "500");
     seed_snapshot(&sandbox);
     let wt = world.worktree("plain-a");
     world.apply("stall emulator-5580").unwrap();
@@ -219,6 +221,10 @@ fn a_snapshot_that_cannot_be_removed_is_logged_and_fails_the_next_start_until_it
 #[test]
 fn an_emulator_that_would_not_stop_holds_its_place_until_a_later_try_stops_it() {
     let (sandbox, world) = lab();
+    // The boot under way outlasts any drain, and the unit any wait for its end.
+    let sandbox = sandbox
+        .env("FACTORY_DRAIN_MS", "500")
+        .env("FACTORY_UNIT_LOOK_MS", "100");
     seed_snapshot(&sandbox);
     let wt = world.worktree("plain-a");
     world.apply("stall emulator-5580").unwrap();
@@ -232,7 +238,7 @@ fn an_emulator_that_would_not_stop_holds_its_place_until_a_later_try_stops_it() 
     stop_daemon(&sandbox);
 
     // The next daemon cannot stop the half-booted emulator its dead one left. It says what to
-    // do, and the emulator keeps its place, booting. Each try waits 10 s for the unit to end.
+    // do, and the emulator keeps its place, booting. Each try takes ten looks at the unit.
     let said = "devlab-emu-0 would not stop; \
                 run: systemctl --user kill --signal=SIGKILL devlab-emu-0";
     let status = || owned(&sandbox, &wt, &["status"]).stdout;

@@ -15,12 +15,12 @@ use std::time::Duration;
 use factory_core::cockpit::{self, Snapshot};
 use serde_json::{Value, json};
 
-use crate::client::{self, ANSWER_TIMEOUT, Unanswered};
+use crate::client::{self, Unanswered};
 use crate::clock;
 use crate::config;
 use crate::fleet::Fleet;
 use crate::output::{self, Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, answer_timeout};
 use crate::protocol::{COCKPIT, CockpitParams};
 use crate::quotas::QuotaKeeper;
 
@@ -29,7 +29,7 @@ pub fn run(json: bool) -> ExitCode {
         Ok(request) => request,
         Err(failure) => return output::finish(Err(failure), json),
     };
-    match client::call_running::<_, Snapshot>(&paths, COCKPIT, &params, ANSWER_TIMEOUT) {
+    match client::call_running::<_, Snapshot>(&paths, COCKPIT, &params, answer_timeout()) {
         Ok(snapshot) => {
             let feed = cockpit::feed(&snapshot);
             let line = cockpit::line(&feed);

@@ -62,7 +62,10 @@ pub trait Emulators: Send + Sync {
 }
 
 /// The user's systemd and the Android SDK.
-pub struct SystemdEmulators;
+pub struct SystemdEmulators {
+    /// The pause between two looks at whether a unit has ended.
+    pub look_every: Duration,
+}
 
 fn systemctl(args: &[&str], timeout: Duration) -> bool {
     systemctl_exit(args, timeout) == Some(0)
@@ -355,13 +358,13 @@ impl Emulators for SystemdEmulators {
 }
 
 impl SystemdEmulators {
-    /// Waits up to 10 s for `unit` to end, then stops it; whether it ended.
+    /// Waits for `unit` to end, ten looks long, then stops it; whether it ended.
     fn await_end(&self, unit: &str) -> bool {
         for _ in 0..10 {
             if self.unit_active(unit) == Some(false) {
                 return true;
             }
-            std::thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(self.look_every);
         }
         systemctl(&["stop", unit], STOP_TIMEOUT)
     }

@@ -6,13 +6,21 @@ use std::io::Read;
 use std::time::{Duration, Instant};
 
 use factory_adapters::adb::{Adb, Pace, TrackDevices};
-use factory_adapters::emulator::{EmulatorSpec, Emulators};
+use factory_adapters::emulator::{EmulatorSpec, Emulators, SystemdEmulators};
 use factory_core::lab::devices::{
     Attached, LOCK_PROBE, parse_track, prep_command, prep_warning, restart_delay,
 };
 use factory_core::lab::emulator::{Look, avd_name, port_of, serial_of, unit_name};
 
 use super::wire::DeviceAsk;
+use crate::paths::unit_look_every;
+
+/// This PC's emulators.
+pub fn emulators() -> SystemdEmulators {
+    SystemdEmulators {
+        look_every: unit_look_every(),
+    }
+}
 
 /// Follows adb's device list for as long as the process runs: `frame` gets each list a stream
 /// shows; `lost` is told each time a stream ends, since the list it showed last is then no

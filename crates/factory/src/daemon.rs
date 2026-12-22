@@ -43,7 +43,7 @@ use crate::lab::service::{self, Lab};
 use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
 use crate::ledger::Ledger;
 use crate::output::{self, Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, drain_timeout};
 use crate::pollers::Pollers;
 use crate::protocol::{
     AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
@@ -73,9 +73,6 @@ struct Daemon {
     fleet: Arc<Fleet>,
     docket: Arc<DocketKeeper>,
 }
-
-/// How long a stopping daemon gives the connections it holds to finish their requests.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Runs the daemon until it is stopped; the ready line is all it prints.
 pub fn run(json: bool) -> Result<(), Failure> {
@@ -312,7 +309,7 @@ fn bind(socket: &Path) -> Result<StdListener, Failure> {
 
 /// Answers connections on both sockets, systemd's or its own and the live one, taking each in a
 /// fair turn, until the daemon is stopping, then lets the ones it took finish, for up to
-/// [`DRAIN_TIMEOUT`]. Connections it never took on systemd's socket stay queued there for the
+/// [`drain_timeout`]. Connections it never took on systemd's socket stay queued there for the
 /// next daemon; those on a socket of its own are refused once it is gone.
 async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
     let [listener, live] = listeners;
@@ -349,12 +346,13 @@ async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
     daemon.waits.stop();
     let _ = hang_up.send(true);
     let drained = async { while connections.join_next().await.is_some() {} };
-    if tokio::time::timeout(DRAIN_TIMEOUT, drained).await.is_err() {
+    let patience = drain_timeout();
+    if tokio::time::timeout(patience, drained).await.is_err() {
         let _ = writeln!(
             io::stderr(),
             "factory: stopped with {} connections unanswered after {}s",
             connections.len(),
-            DRAIN_TIMEOUT.as_secs()
+            patience.as_secs()
         );
     }
 }

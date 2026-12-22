@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use factory_adapters::adb::{Adb, AdbCli, AdbTrack};
 use factory_adapters::docker::{Containers, Docker};
-use factory_adapters::emulator::{EmulatorSpec, Emulators, SystemdEmulators};
+use factory_adapters::emulator::{EmulatorSpec, Emulators};
 use factory_core::admission::Peaks;
 use factory_core::admission::admits;
 use factory_core::event::Fields;
@@ -1254,7 +1254,7 @@ fn forget_dead_emulators(lab: &Lab, attached: &[Attached]) {
     for row in rows {
         if State::from_word(&row.state) == State::Ready
             && state_of(attached, &row.serial) != Some("device")
-            && SystemdEmulators.unit_active(&unit_name(row.idx)) == Some(false)
+            && android::emulators().unit_active(&unit_name(row.idx)) == Some(false)
         {
             let _ = lab.write(|c, _| store::delete_emulator(c, row.idx, "ready"));
         }
@@ -2282,9 +2282,9 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
         let all = specs.len();
         tokio::task::spawn_blocking(move || {
             for (began, spec) in specs.iter().enumerate() {
-                if let Err(why) = SystemdEmulators
+                if let Err(why) = android::emulators()
                     .ensure_avd(spec)
-                    .and_then(|()| SystemdEmulators.start(spec))
+                    .and_then(|()| android::emulators().start(spec))
                 {
                     return (began, Err(why));
                 }
@@ -2312,7 +2312,8 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
                 pending
                     .iter()
                     .map(|spec| {
-                        let look = android::look(&SystemdEmulators, &AdbCli, spec, &seen, elapsed);
+                        let look =
+                            android::look(&android::emulators(), &AdbCli, spec, &seen, elapsed);
                         boot_step(spec.idx, &spec.serial, look)
                     })
                     .collect::<Vec<Boot>>()
@@ -2402,7 +2403,7 @@ impl Lab {
             })?;
             if handed.is_ok() {
                 for spec in &specs {
-                    if let Err(why) = SystemdEmulators.booted(&spec.avd) {
+                    if let Err(why) = android::emulators().booted(&spec.avd) {
                         eprintln!("factory: lab: {why}");
                     }
                     let _ = AdbCli.shell(&spec.serial, "input keyevent 82");
@@ -2446,11 +2447,11 @@ impl Lab {
         let (unit, avd) = (unit_name(idx), avd_name(idx));
         // Done with the unit: the discard finished, or the unit ended though the snapshot stays,
         // which the AVD's mark keeps its next start from loading.
-        let ended = |unit: &str, avd: &str| match SystemdEmulators.discard(unit, avd) {
+        let ended = |unit: &str, avd: &str| match android::emulators().discard(unit, avd) {
             Ok(()) => true,
             Err(why) => {
                 eprintln!("factory: lab: {why}");
-                SystemdEmulators.unit_active(unit) == Some(false)
+                android::emulators().unit_active(unit) == Some(false)
             }
         };
         let forget = move |lab: &Lab| {

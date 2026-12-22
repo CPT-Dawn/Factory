@@ -319,7 +319,8 @@ fn the_cockpit_has_a_meter_for_each_codex_window() {
 
 #[test]
 fn a_cockpit_run_waits_on_no_codex_ask_and_shows_the_reading_once_it_lands() {
-    let sandbox = Sandbox::new();
+    // Longer than the cockpit run may take, so one that waited for the ask would show.
+    let sandbox = Sandbox::new().env("FACTORY_CODEX_PATIENCE_MS", "4000");
     let gate = gate(&sandbox);
     sandbox.fake(
         APP_SERVER,
@@ -631,7 +632,7 @@ fn a_review_that_claude_takes_never_asks_codex_about_its_plan() {
 
 #[test]
 fn a_review_waits_out_an_ask_that_a_look_gives_up_on() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new().env("FACTORY_CODEX_PATIENCE_MS", "1000");
     let repo = sandbox.repo();
     configure(
         &sandbox,

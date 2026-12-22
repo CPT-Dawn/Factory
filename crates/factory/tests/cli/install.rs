@@ -488,7 +488,7 @@ fn install_and_uninstall_answer_in_json() {
 
 #[test]
 fn a_call_while_a_daemon_the_cli_started_stops_waits_and_starts_the_next() {
-    let sandbox = Sandbox::new();
+    let sandbox = Sandbox::new().env("FACTORY_DRAIN_MS", "2000");
     assert_eq!(sandbox.factory(&["log", "review", "n=1"]).code, 0);
     // A caller that connected and has not asked yet keeps the stopping daemon draining.
     let socket = sandbox.path("run/factory/factory.sock");

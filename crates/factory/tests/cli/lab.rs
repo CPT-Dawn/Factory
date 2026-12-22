@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::io::{BufRead, BufReader};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -481,6 +482,8 @@ fn an_emulator_whose_unit_ends_while_it_boots_is_never_ready_and_is_forgotten() 
 #[test]
 fn an_emulator_a_dead_daemon_left_booting_is_stopped_and_forgotten_never_ready() {
     let (sandbox, world) = lab();
+    // The boot under way outlasts any drain.
+    let sandbox = sandbox.env("FACTORY_DRAIN_MS", "500");
     let wt = world.worktree("plain-a");
     world.apply("stall emulator-5580").unwrap();
     let child = boot_in_background(&sandbox, &wt, "--emulator");
@@ -2253,10 +2256,17 @@ fn a_run_whose_command_runs_across_a_daemon_restart_keeps_its_lease_and_records_
 #[test]
 fn a_run_whose_command_outlasts_a_daemon_answer_is_still_followed_across_a_restart() {
     let (sandbox, world) = lab();
+    let sandbox = sandbox.env("FACTORY_ANSWER_MS", "3000");
     let wt = world.worktree("demo-long");
-    // Longer than devlab waits for any one answer of the daemon's (10 s).
-    let script = "sleep 11; touch slept; while [ ! -e go ]; do sleep 0.1; done; exit 4".to_owned();
-    let child = spawn_run(&sandbox, &wt, &script);
+    // Longer than devlab waits for any one answer of the daemon's.
+    let script = "sleep 4; touch slept; while [ ! -e go ]; do sleep 0.1; done; exit 4".to_owned();
+    // Started by its own path, the only way the test build reads the shorter wait.
+    let mut cmd =
+        sandbox.factory_command(&["run", "--no-device", "--quiet", "--", "sh", "-c", &script]);
+    cmd.arg0("devlab")
+        .current_dir(&wt)
+        .env("DEVLAB_OWNER_PID", std::process::id().to_string());
+    let child = spawn(cmd);
     assert!(
         poll_until(|| wt.join("slept").exists()),
         "the command never slept"
