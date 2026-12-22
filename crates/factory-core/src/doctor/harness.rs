@@ -93,6 +93,9 @@ const WIRED: [(&str, &str, Option<&str>); 6] = [
     ("SessionStart", "after-compact", Some("compact")),
 ];
 
+/// The tools the pre-tool rules read, so its matcher must let each of them through.
+const GUARDED: [&str; 6] = ["Bash", "Monitor", "REPL", "Edit", "Write", "NotebookEdit"];
+
 const SETTINGS: &str = "~/.claude/settings.json";
 
 /// Programs that run the file their first argument names.
@@ -122,6 +125,7 @@ pub(super) fn hooks(facts: &Facts) -> Vec<Finding> {
         for (event, name, matcher) in WIRED {
             found.extend(unwired(&hooks, event, name, matcher));
         }
+        found.extend(unguarded(&hooks));
         for hook in &hooks {
             found.extend(unrunnable(hook, facts));
         }
@@ -152,9 +156,18 @@ impl Hook<'_> {
         })
     }
 
-    /// Whether its matcher lets `source` through: none, or one that lists it.
+    /// Whether its matcher lets `source` through, as Claude Code reads one: none and `*` let
+    /// all through, names split by `|` or `,` list them, and anything else is a regex.
     fn matches(&self, source: &str) -> bool {
-        matches!(self.matcher, "" | "*") || self.matcher.split('|').any(|m| m == source)
+        let listed = |c: char| c.is_ascii_alphanumeric() || "_- ,|".contains(c);
+        match self.matcher {
+            "" | "*" => true,
+            list if list.chars().all(listed) => {
+                list.split(['|', ',']).any(|name| name.trim() == source)
+            }
+            // A pattern this can't read is let through: it may well be right.
+            pattern => Regex::new(pattern).map_or(true, |regex| regex.is_match(source)),
+        }
     }
 }
 
@@ -192,6 +205,31 @@ fn unwired(hooks: &[Hook], event: &str, name: &str, matcher: Option<&str>) -> Op
         failure(
             "the PreToolUse hook lets a call through when it fails to run",
             format!("set `\"onFailure\": \"block\"` on it in {SETTINGS}"),
+        )
+    })
+}
+
+/// The tools the pre-tool hook rules on that none of its matchers lets through. Without the
+/// hook there is no matcher to judge: [`unwired`] says so.
+fn unguarded(hooks: &[Hook]) -> Option<Finding> {
+    let pre_tool: Vec<&Hook> = hooks
+        .iter()
+        .filter(|hook| hook.event == "PreToolUse" && hook.calls("pre-tool"))
+        .collect();
+    if pre_tool.is_empty() {
+        return None;
+    }
+    let left_out: Vec<&str> = GUARDED
+        .into_iter()
+        .filter(|tool| !pre_tool.iter().any(|hook| hook.matches(tool)))
+        .collect();
+    (!left_out.is_empty()).then(|| {
+        failure(
+            format!(
+                "the PreToolUse matcher of `factory hook pre-tool` leaves out {}",
+                left_out.join(", ")
+            ),
+            format!("set its matcher to `{}` in {SETTINGS}", GUARDED.join("|")),
         )
     })
 }

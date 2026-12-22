@@ -63,7 +63,7 @@ mod doctor {
         "modelSettings": {"claude-opus-5-6": {"effortLevel": "medium"}},
         "skillOverrides": {"built-in": "off"},
         "hooks": {
-            "PreToolUse": [{"matcher": "Bash", "hooks": [
+            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit", "hooks": [
                 {"type": "command", "command": "factory hook pre-tool", "onFailure": "block"}]}],
             "PermissionRequest": [{"hooks": [{"type": "command", "command": "factory hook permission-request"}]}],
             "PostToolUse": [{"hooks": [{"type": "command", "command": "factory hook post-tool"}]}],
@@ -318,6 +318,50 @@ mod doctor {
                 f,
                 r#""matcher": "compact""#,
                 r#""matcher": "resume|compact""#
+            )),
+            []
+        );
+    }
+
+    #[test]
+    fn the_pre_tool_matcher_must_let_every_guarded_tool_through() {
+        const LIST: &str = "Bash|Monitor|REPL|Edit|Write|NotebookEdit";
+        for left_out in LIST.split('|') {
+            let rest: Vec<_> = LIST.split('|').filter(|tool| *tool != left_out).collect();
+            one(
+                "hooks",
+                Level::Failure,
+                &format!("leaves out {left_out}"),
+                |f| {
+                    edit(f, LIST, &rest.join("|"));
+                },
+            );
+        }
+        // Claude Code reads a list with commas, "*", none and a pattern too.
+        for passes in [
+            "Bash, Monitor, REPL, Edit, Write, NotebookEdit",
+            "*",
+            "",
+            ".*",
+            "^(Bash|Monitor|REPL|Edit|Write|NotebookEdit)$",
+        ] {
+            assert_eq!(found(|f| edit(f, LIST, passes)), [], "{passes}");
+        }
+        one(
+            "hooks",
+            Level::Failure,
+            "leaves out Monitor, NotebookEdit",
+            |f| {
+                edit(f, LIST, "^(Bash|REPL|Edit|Write)$");
+            },
+        );
+        // Two groups that share the tools between them leave none out.
+        assert_eq!(
+            found(|f| edit(
+                f,
+                r#""PreToolUse": [{"#,
+                r#""PreToolUse": [{"matcher": "Monitor", "hooks": [
+                    {"type": "command", "command": "factory hook pre-tool", "onFailure": "block"}]}, {"#
             )),
             []
         );

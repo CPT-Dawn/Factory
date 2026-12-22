@@ -81,7 +81,7 @@ pub trait Processes {
     fn all(&self) -> Vec<Process>;
 }
 
-/// The refusal for a Bash command or REPL script whose `kill`, `pkill` or `killall` reaches a
+/// The refusal for a Bash or Monitor command or REPL script whose `kill`, `pkill` or `killall` reaches a
 /// process the guard keeps ([`Process::guarded`]): a stack's, or a CI job's in the slice
 /// `ci_slice` (empty when none is set). Other tools and lines that kill nothing are let through
 /// without a look at `processes`.
@@ -89,7 +89,7 @@ pub fn guarded_kill(input: &Value, processes: &impl Processes, ci_slice: &str) -
     let params = input.get("tool_input");
     let text = |key: &str| params?.get(key)?.as_str();
     let lines: Vec<String> = match input.get("tool_name").and_then(Value::as_str) {
-        Some("Bash") => vec![text("command")?.to_owned()],
+        Some("Bash" | "Monitor") => vec![text("command")?.to_owned()],
         Some("REPL") => js::shell_calls(text("code")?)
             .into_iter()
             .map(|call| call.text)

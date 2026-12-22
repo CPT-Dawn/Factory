@@ -56,7 +56,7 @@ pub trait Places {
 }
 
 /// The tools that write a file, and the fields that name it.
-const WRITE_TOOLS: &[&str] = &["Edit", "Write", "NotebookEdit"];
+pub(super) const WRITE_TOOLS: &[&str] = &["Edit", "Write", "NotebookEdit"];
 const TARGET_FIELDS: &[&str] = &["file_path", "notebook_path"];
 
 /// A protected root: where it is, before links are resolved, and how a refusal names it.
@@ -108,7 +108,7 @@ pub fn harness_write(input: &Value, places: &impl Places) -> Option<String> {
 /// The programs that reach another host. git starts ssh itself and is not one of them.
 const REMOTE_SHELLS: &[&str] = &["ssh", "scp", "sftp"];
 
-/// The refusal for a `Bash` call, or a REPL `$` call, that runs `ssh`, `scp` or `sftp` from a
+/// The refusal for a `Bash` or `Monitor` call, or a REPL `$` call, that runs `ssh`, `scp` or `sftp` from a
 /// session whose resolved `cwd` lies under the herdr worktrees root. A call the hook cannot
 /// place, with no `cwd` or one that does not resolve, passes.
 pub fn worktree_ssh(input: &Value, places: &impl Places) -> Option<String> {
@@ -128,7 +128,7 @@ fn remote_shell(command: &str) -> Option<&'static str> {
     })
 }
 
-/// The refusal for a `Bash` call, or a REPL `$` call, that runs `op`, 1Password's CLI, where
+/// The refusal for a `Bash` or `Monitor` call, or a REPL `$` call, that runs `op`, 1Password's CLI, where
 /// nobody can answer the approval prompt it raises: from a subagent, or from a session under the
 /// herdr worktrees root. `op --version`, `op --help` and a command's own `--help` raise none.
 pub fn unattended_op(input: &Value, places: &impl Places) -> Option<String> {
@@ -171,13 +171,13 @@ fn is_subagent(input: &Value) -> bool {
     })
 }
 
-/// What `find` finds in the shell text a `Bash` call or a REPL script's `$` calls run, with the
-/// script's line for the latter.
+/// What `find` finds in the shell text a `Bash` or `Monitor` call or a REPL script's `$` calls
+/// run, with the script's line for the latter.
 fn in_shell_text<T>(input: &Value, find: impl Fn(&str) -> Option<T>) -> Option<(T, Option<usize>)> {
     let params = input.get("tool_input")?;
     let text = |key: &str| params.get(key)?.as_str();
     match input.get("tool_name")?.as_str()? {
-        "Bash" => Some((find(text("command")?)?, None)),
+        "Bash" | "Monitor" => Some((find(text("command")?)?, None)),
         "REPL" => js::shell_calls(text("code")?)
             .iter()
             .find_map(|call| Some((find(&call.text)?, Some(call.line)))),

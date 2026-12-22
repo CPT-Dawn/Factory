@@ -130,6 +130,34 @@ fn without_codexs_rules_the_standin_still_reviews() {
     assert!(prompt.contains("review bundle"), "{prompt}");
 }
 
+#[test]
+fn the_standins_prompt_fits_a_run_with_and_without_the_review_skill() {
+    let (sandbox, repo) = standin();
+    let skill = sandbox.path("home/.agents/skills/code-review");
+
+    let without = standin_prompt(&sandbox, &repo);
+
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "# How to review\n").unwrap();
+    let out = sandbox.factory_in(&repo, &["review", "--standalone", "main", "t2"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    let calls = sandbox.calls("claude");
+    let with = after(&calls[1], "--system-prompt").unwrap();
+
+    for prompt in [without.as_str(), with] {
+        for said in [
+            // The skill is followed only where there is one, and the axes are named where not.
+            "Where your prompt carries the review skill, follow it",
+            "Where it carries none",
+            "standards",
+            "spec",
+            "Bash runs only commands that read",
+        ] {
+            assert!(prompt.contains(said), "{said} in {prompt}");
+        }
+    }
+}
+
 /// A fake `claude` body that prints `result` and exits `code`.
 fn claude_prints(result: &Value, code: i32) -> String {
     format!("cat > /dev/null\ncat <<'RESULT'\n{result}\nRESULT\nexit {code}")
