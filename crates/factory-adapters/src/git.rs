@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use factory_core::hook::{Patch, Push, PushRef};
+use factory_core::hook::{Changes, GitAction, Patch, Push, PushRef, Sent, Staged, Tag};
 
 use crate::process;
 
@@ -15,8 +15,27 @@ use crate::process;
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// The most untracked files a staged-diff check reads, and the most bytes of them.
-const UNTRACKED_LIMIT: usize = 200;
+const UNTRACKED_LIMIT: usize = 2000;
 const UNTRACKED_BYTES: u64 = 16 << 20;
+/// How the error over either limit starts: `git add` in a command of its own lifts both.
+pub const TOO_MUCH: &str = "too much new to read";
+
+/// How the guard's diffs read whatever the config says: every file as text, renames as renames,
+/// paths from the top of the tree, the usual prefixes and no context.
+const GUARD_DIFF: [&str; 10] = [
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--text",
+    "--find-renames",
+    "--no-relative",
+    "--unified=0",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+    "--submodule=short",
+];
+/// Names as they are, not octal escapes.
+const PLAIN_PATHS: [&str; 2] = ["-c", "core.quotePath=false"];
 
 /// The most links followed from one file of a commit to another.
 const LINKS: usize = 5;
@@ -70,18 +89,19 @@ pub trait Repo {
     fn toplevel(&self) -> Result<PathBuf, GitError>;
     /// The git dir of this worktree, where the implementer leaves its evidence.
     fn git_dir(&self) -> Result<PathBuf, GitError>;
-    /// What a commit made now would add: the staged diff; with `tracked`, every tracked change
-    /// too (`commit -a`); with `added`, what `git add` of those pathspecs would stage as well,
-    /// the whole tree for none, untracked files included.
-    fn staged_diff(&self, tracked: bool, added: Option<&[String]>) -> Result<String, GitError>;
+    /// What the commit `action` would add if it were made now, and who would make it: the staged
+    /// diff, unless it commits named paths alone; with `tracked`, every tracked change too
+    /// (`commit -a`); with `added`, what `git add` of those pathspecs would stage as well, the
+    /// whole tree for none, untracked files included.
+    fn staged(&self, action: &GitAction) -> Result<Staged, GitError>;
     /// The git dir its worktrees share, which holds their objects and refs.
     fn common_dir(&self) -> Result<PathBuf, GitError>;
-    /// The commits `push` would send, oldest first, each with its patch (a merge's as a
-    /// combined diff), worked out from the refs here, with no call to the remote. A branch the
-    /// remote has, as its remote-tracking ref says, sends the commits that ref lacks; a new
-    /// branch, and a tag, every commit that no remote-tracking ref has. A ref that names no
-    /// commit sends nothing, as git refuses to push it.
-    fn sent(&self, push: &Push) -> Result<Vec<Patch>, GitError>;
+    /// What `push` would send, worked out from the refs here, with no call to the remote: the
+    /// commits that none of the remote's tracking refs has, or that no remote's has when it has
+    /// none here, oldest first, each with its patch (a merge's as a combined diff); and the
+    /// annotated tags. A source that names no commit yet is taken for `HEAD`, as the same
+    /// command makes such a branch before it pushes.
+    fn sent(&self, push: &Push) -> Result<Sent, GitError>;
     /// A detached checkout of `rev` at `dir`, outside this repository, in a worktree of its
     /// own: what is done in it leaves this repository's working tree alone. Whatever an earlier
     /// checkout left at `dir` is removed first. The checkout is removed when it is dropped.
@@ -509,82 +529,168 @@ impl Repo for GitRepo {
         Ok(PathBuf::from(dir.trim_end()))
     }
 
-    fn sent(&self, push: &Push) -> Result<Vec<Patch>, GitError> {
-        self.sent_commits(push)
+    fn sent(&self, push: &Push) -> Result<Sent, GitError> {
+        self.sent_by(push)
     }
 
-    fn staged_diff(&self, tracked: bool, added: Option<&[String]>) -> Result<String, GitError> {
+    fn staged(&self, action: &GitAction) -> Result<Staged, GitError> {
         // What a commit made now takes: the index, or with `tracked` every tracked file as it is
         // in the working tree. An earlier `git add` puts its paths' working tree in the index
         // too, untracked files included.
+        let only = action.commit.only;
         let all = [String::from(":/")];
-        // Declared before the jobs that may borrow it.
-        let empty_tree: String;
-        let spec = added.map(|paths| if paths.is_empty() { &all[..] } else { paths });
-        let mut jobs: Vec<Vec<&str>> = vec![if tracked {
-            vec![HEAD]
-        } else {
-            vec!["--cached"]
-        }];
-        if let (Some(spec), false) = (spec, tracked) {
-            jobs.push([&[HEAD, "--"][..], &as_strs(spec)].concat());
-        }
-        let mut jobs: Vec<Vec<&str>> = jobs
-            .into_iter()
-            .map(|job| [&["diff", "--no-color", "--no-ext-diff"][..], &job].concat())
-            .collect();
+        let spec = action
+            .added
+            .as_deref()
+            .map(|paths| if paths.is_empty() { &all[..] } else { paths });
+        let forced = action
+            .commit
+            .forced
+            .as_deref()
+            .map(|paths| if paths.is_empty() { &all[..] } else { paths });
+        // The two diffs against `base`, the index's and the working tree's.
+        let diffs = |base: &str| {
+            let diff = [&PLAIN_PATHS[..], &["diff"], &GUARD_DIFF].concat();
+            let mut jobs = Vec::new();
+            if !only && !action.tracked {
+                let mut job = [&diff[..], &["--cached"]].concat();
+                // Left to git, `HEAD` is the empty tree before the first commit.
+                if base != HEAD {
+                    job.push(base);
+                }
+                jobs.push(("index", owned(&job)));
+            }
+            if action.tracked {
+                jobs.push(("tree", owned(&[&diff[..], &[base]].concat())));
+            } else if let Some(spec) = spec {
+                jobs.push((
+                    "tree",
+                    owned(&[&diff[..], &[base, "--"], &as_strs(spec)].concat()),
+                ));
+            }
+            jobs
+        };
+        let mut jobs = diffs(HEAD);
+        let listed = |forced: bool, spec: &[String]| {
+            let mut listing = [
+                &PLAIN_PATHS[..],
+                &["ls-files", "--others", "-z", "--full-name"],
+            ]
+            .concat();
+            // A forced add stages the ignored files too.
+            if !forced {
+                listing.push("--exclude-standard");
+            }
+            listing.push("--");
+            listing.extend(as_strs(spec));
+            owned(&listing)
+        };
         if let Some(spec) = spec {
-            let listing = [
-                "ls-files",
-                "--others",
-                "--exclude-standard",
-                "-z",
-                "--full-name",
-                "--",
-            ];
-            jobs.push([&listing[..], &as_strs(spec)].concat());
+            if !action.tracked && !only {
+                let stale = ["diff", "--name-only", "--no-relative", "-z", "--"];
+                jobs.push((
+                    "stale",
+                    owned(&[&PLAIN_PATHS[..], &stale, &as_strs(spec)].concat()),
+                ));
+            }
+            jobs.push(("untracked", listed(false, spec)));
+            if let Some(forced) = forced {
+                jobs.push(("untracked", listed(true, forced)));
+            }
             // The listing names files from the top of the working tree.
-            jobs.push(vec!["rev-parse", "--show-toplevel"]);
+            jobs.push(("top", owned(&["rev-parse", "--show-toplevel"])));
         }
+        jobs.push((
+            "merging",
+            owned(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]),
+        ));
+        let config: Vec<&str> = action
+            .commit
+            .config
+            .iter()
+            .flat_map(|given| ["-c", given])
+            .collect();
+        jobs.push(("who", owned(&[&config[..], &["var", "-l"]].concat())));
+
         // A hook runs on every tool call: the git calls run side by side.
-        let mut outputs = self.all(&jobs)?;
-        // Where a diff job names what it compares with, after its three options.
-        const AGAINST: usize = 3;
-        let against_head = |job: &Vec<&str>| job.get(AGAINST) == Some(&HEAD);
-        if jobs
+        let mut outputs = self.all(&jobs, &action.commit.variables)?;
+        let unborn = jobs
             .iter()
             .zip(&outputs)
-            .any(|(job, out)| against_head(job) && !out.status.success())
-            && self.commit(HEAD)?.is_none()
-        {
+            .any(|((kind, _), out)| *kind == "tree" && !out.status.success())
+            && self.commit(HEAD)?.is_none();
+        if unborn {
             // Before the first commit, what is tracked is all new.
-            empty_tree = self.git(&["hash-object", "-t", "tree", "/dev/null"])?;
-            let empty = empty_tree.trim_end();
-            for (job, out) in jobs.iter_mut().zip(outputs.iter_mut()) {
-                if against_head(job) {
-                    job[AGAINST] = empty;
-                    *out = self.output(job)?;
+            let empty = self.git(&["hash-object", "-t", "tree", "/dev/null"])?;
+            for ((kind, args), out) in jobs.iter_mut().zip(outputs.iter_mut()) {
+                if *kind == "tree" {
+                    for arg in args.iter_mut().filter(|arg| *arg == HEAD) {
+                        empty.trim_end().clone_into(arg);
+                    }
+                    *out = self.output(&as_strs(args))?;
                 }
             }
         }
-        let mut text = String::new();
-        let mut untracked = None;
+
+        let mut staged = Staged::default();
+        let mut listing = String::new();
         let mut top = None;
-        for (job, out) in jobs.iter().zip(&outputs) {
+        let mut merging = false;
+        for ((kind, args), out) in jobs.iter().zip(&outputs) {
+            // Only a merge in progress and an identity that git can name exit zero.
             if !out.status.success() {
-                return Err(failed(job, out));
+                if matches!(*kind, "merging" | "who") {
+                    continue;
+                }
+                return Err(failed(&as_strs(args), out));
             }
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            match job[0] {
-                "ls-files" => untracked = Some(stdout),
-                "rev-parse" => top = Some(PathBuf::from(stdout.trim_end())),
-                _ => text.push_str(&stdout),
+            let stdout = text_of(&out.stdout);
+            match *kind {
+                "index" => staged.changes.index = stdout,
+                "tree" => staged.changes.tree = stdout,
+                "stale" => staged.changes.stale = names(&stdout),
+                "untracked" => listing.push_str(&stdout),
+                "top" => top = Some(PathBuf::from(stdout.trim_end())),
+                "merging" => merging = true,
+                _ => {
+                    let ident = |name: &str| {
+                        stdout
+                            .lines()
+                            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+                            .map(str::to_owned)
+                    };
+                    if !action.commit.author_set {
+                        staged.author = ident("GIT_AUTHOR_IDENT");
+                    }
+                    staged.committer = ident("GIT_COMMITTER_IDENT");
+                }
             }
         }
-        if let (Some(listing), Some(top)) = (untracked, top) {
-            untracked_diff(&top, &listing, &mut text)?;
+        let mut untracked = String::new();
+        if let Some(top) = top {
+            untracked_diff(&top, &listing, &mut untracked)?;
         }
-        Ok(text)
+        staged.changes.tree.push_str(&untracked);
+        if merging {
+            let jobs = diffs("MERGE_HEAD");
+            let mut theirs = Changes {
+                stale: staged.changes.stale.clone(),
+                ..Changes::default()
+            };
+            for ((kind, args), out) in jobs.iter().zip(self.all(&jobs, &[])?) {
+                if !out.status.success() {
+                    return Err(failed(&as_strs(args), &out));
+                }
+                let stdout = text_of(&out.stdout);
+                match *kind {
+                    "index" => theirs.index = stdout,
+                    _ => theirs.tree = stdout,
+                }
+            }
+            theirs.tree.push_str(&untracked);
+            staged.merged = Some(theirs);
+        }
+        Ok(staged)
     }
 }
 
@@ -595,13 +701,61 @@ fn as_strs(strings: &[String]) -> Vec<&str> {
     strings.iter().map(String::as_str).collect()
 }
 
+fn owned(strings: &[&str]) -> Vec<String> {
+    strings.iter().map(|s| (*s).to_owned()).collect()
+}
+
+/// The most bytes of a diff that is not all UTF-8 whose other characters are still worth reading.
+const LOSSY_LIMIT: usize = 1 << 20;
+
+/// git's output as text. A binary file's bytes are mostly no UTF-8, and swapping each for the
+/// replacement character costs several times what git took to print them: past
+/// [`LOSSY_LIMIT`] every byte that is not ASCII reads as `?`, which hides no address that is
+/// plain ASCII.
+fn text_of(output: &[u8]) -> String {
+    match std::str::from_utf8(output) {
+        Ok(text) => text.to_owned(),
+        Err(_) if output.len() > LOSSY_LIMIT => output
+            .iter()
+            .map(|&byte| char::from(if byte.is_ascii() { byte } else { b'?' }))
+            .collect(),
+        Err(_) => String::from_utf8_lossy(output).into_owned(),
+    }
+}
+
+/// The names of a `-z` listing.
+fn names(listing: &str) -> Vec<String> {
+    listing
+        .split('\0')
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The lines that open each commit of the log the guard reads, and its patch: no line of a diff
+/// starts with a control character.
+const COMMIT_MARK: &str = "\u{1}\u{1}commit ";
+const PATCH_MARK: &str = "\u{1}\u{1}patch";
+
 impl GitRepo {
-    /// Runs each git command to its end, side by side, in order of `jobs`.
-    fn all(&self, jobs: &[Vec<&str>]) -> Result<Vec<Output>, GitError> {
+    /// Runs each git command to its end, side by side, in order of `jobs`, with `variables` set.
+    fn all(
+        &self,
+        jobs: &[(&str, Vec<String>)],
+        variables: &[(String, String)],
+    ) -> Result<Vec<Output>, GitError> {
         std::thread::scope(|scope| {
             let running: Vec<_> = jobs
                 .iter()
-                .map(|job| scope.spawn(move || self.output(job)))
+                .map(|(_, args)| {
+                    scope.spawn(move || {
+                        let args = as_strs(args);
+                        let mut command = self.command(&args);
+                        command.envs(variables.iter().map(|(name, value)| (name, value)));
+                        process::run(command, TIMEOUT)
+                            .map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
+                    })
+                })
                 .collect();
             running
                 .into_iter()
@@ -612,114 +766,123 @@ impl GitRepo {
                 .collect()
         })
     }
-}
 
-impl GitRepo {
-    fn sent_commits(&self, push: &Push) -> Result<Vec<Patch>, GitError> {
-        let mut sent: Vec<Patch> = Vec::new();
-        for (src, dst) in self.updates(push)? {
-            // Git refuses to push a ref that names no commit, so it sends nothing. A commit made
-            // earlier in the same line is checked as a commit.
-            let Some(local) = self.commit(&src)? else {
-                continue;
-            };
-            let remote = match self.remote_branch(push.remote.as_deref(), &src, dst.as_deref())? {
-                Some(remote) => vec![local, format!("^{remote}")],
-                None => vec![local, "--not".to_owned(), "--remotes".to_owned()],
-            };
-            let mut args = vec![
-                "log",
-                "--reverse",
-                "-p",
-                "--cc",
-                "--no-color",
-                "--no-ext-diff",
-                "--format=%x00%h",
-            ];
-            args.extend(as_strs(&remote));
-            for chunk in self.git(&args)?.split('\0').skip(1) {
-                let (commit, diff) = chunk.split_once('\n').unwrap_or((chunk, ""));
-                // Two updates can send the same commit.
-                if !sent.iter().any(|patch| patch.commit == commit) {
-                    sent.push(Patch {
-                        commit: commit.to_owned(),
-                        diff: diff.to_owned(),
-                    });
+    fn sent_by(&self, push: &Push) -> Result<Sent, GitError> {
+        let mut tips: Vec<&str> = Vec::new();
+        // The branch whose push remote is asked for, when the line names no remote.
+        let mut branch = None;
+        for pushed in &push.refs {
+            let tip = match pushed {
+                PushRef::Current if self.commit(HEAD)?.is_some() => HEAD,
+                PushRef::Current => continue,
+                PushRef::Ref { src, .. } => {
+                    branch = branch.or(Some(src.as_str()));
+                    if self.commit(src)?.is_some() {
+                        src
+                    } else if self.commit(HEAD)?.is_some() {
+                        HEAD
+                    } else {
+                        continue;
+                    }
                 }
-            }
+                PushRef::Branches => "--branches",
+                PushRef::Tags => "--tags",
+            };
+            tips.push(tip);
         }
+        let mut sent = Sent::default();
+        if tips.is_empty() {
+            return Ok(sent);
+        }
+        let remote = match &push.remote {
+            Some(remote) => remote.clone(),
+            None => self.push_remote(branch)?,
+        };
+        let tracked = format!("refs/remotes/{remote}/");
+        let known = self.git(&["for-each-ref", "--count=1", "--format=%(refname)", &tracked])?;
+        let pushed = if known.is_empty() {
+            "--remotes".to_owned()
+        } else {
+            format!("--remotes={remote}")
+        };
+        let format = "--format=%x01%x01commit %h %H%n%an <%ae>%n%cn <%ce>%n%B%n%x01%x01patch";
+        let mut args = [&PLAIN_PATHS[..], &["log"], &GUARD_DIFF].concat();
+        args.extend([
+            "--reverse",
+            "--patch",
+            "--cc",
+            "--root",
+            "--no-show-signature",
+            format,
+        ]);
+        args.extend(tips);
+        args.extend(["--not", &pushed, "--"]);
+        let mut full = Vec::new();
+        for chunk in self.git(&args)?.split(COMMIT_MARK).skip(1) {
+            let mut lines = chunk.splitn(4, '\n');
+            let mut next = || lines.next().unwrap_or_default();
+            let (short, long) = next().split_once(' ').unwrap_or_default();
+            let (author, committer, rest) = (next(), next(), next());
+            let (message, diff) = rest.split_once(PATCH_MARK).unwrap_or((rest, ""));
+            full.push(long.to_owned());
+            sent.commits.push(Patch {
+                commit: short.to_owned(),
+                author: author.to_owned(),
+                committer: committer.to_owned(),
+                message: message.to_owned(),
+                diff: diff.to_owned(),
+            });
+        }
+        sent.tags = self.tags(push, &full)?;
         Ok(sent)
     }
 
-    /// Each ref the push updates: what it sends, and the remote ref it goes to when the line
-    /// names one.
-    fn updates(&self, push: &Push) -> Result<Vec<(String, Option<String>)>, GitError> {
-        let mut updates = Vec::new();
-        for pushed in &push.refs {
-            match pushed {
-                PushRef::Current => updates.push((HEAD.to_owned(), None)),
-                PushRef::Ref { src, dst } => updates.push((src.clone(), dst.clone())),
-                PushRef::Branches | PushRef::Tags => {
-                    let under = if *pushed == PushRef::Branches {
-                        "refs/heads"
-                    } else {
-                        "refs/tags"
-                    };
-                    // A tag goes to the remote under its own name, which no remote-tracking ref
-                    // follows.
-                    let format = "--format=%(refname)%00%(*objecttype)%(objecttype)";
-                    for line in self.git(&["for-each-ref", format, under])?.lines() {
-                        let (name, kind) = line.split_once('\0').unwrap_or((line, ""));
-                        // A tag of a tree or blob sends no commit.
-                        if kind.starts_with("commit") {
-                            let dst = (*pushed == PushRef::Tags).then(|| name.to_owned());
-                            updates.push((name.to_owned(), dst));
-                        }
-                    }
-                }
-            }
-        }
-        Ok(updates)
+    /// Where a push of `branch`, or of the current one, goes when the line names no remote.
+    fn push_remote(&self, branch: Option<&str>) -> Result<String, GitError> {
+        let format = "--format=%(HEAD)%00%(refname)%00%(push:remotename)";
+        let branches = self.git(&["for-each-ref", format, "refs/heads"])?;
+        let named = branch.map(|branch| format!("refs/heads/{branch}"));
+        let of = |wanted: &dyn Fn(&str, &str) -> bool| {
+            branches.lines().find_map(|line| {
+                let mut fields = line.split('\0');
+                let (head, name, remote) = (fields.next()?, fields.next()?, fields.next()?);
+                (wanted(head, name) && !remote.is_empty()).then(|| remote.to_owned())
+            })
+        };
+        Ok(of(&|_, name| named.as_deref() == Some(name))
+            .or_else(|| of(&|head, _| head == "*"))
+            .unwrap_or_else(|| "origin".to_owned()))
     }
 
-    /// The remote-tracking commit of the branch an update of `src` (to `dst` when named)
-    /// goes to on `remote`: none for a branch the remote does not have, or a ref that is no
-    /// branch.
-    fn remote_branch(
-        &self,
-        remote: Option<&str>,
-        src: &str,
-        dst: Option<&str>,
-    ) -> Result<Option<String>, GitError> {
-        let branch = match dst {
-            Some(dst) if dst.starts_with("refs/") && !dst.starts_with("refs/heads/") => {
-                return Ok(None);
+    /// The annotated tags the push sends: those it names, all of them with `--tags`, and with
+    /// `--follow-tags` those of the `sent` commits.
+    fn tags(&self, push: &Push, sent: &[String]) -> Result<Vec<Tag>, GitError> {
+        let named = |pushed: &PushRef| !matches!(pushed, PushRef::Current | PushRef::Branches);
+        if !push.follow_tags && !push.refs.iter().any(named) {
+            return Ok(Vec::new());
+        }
+        let format = "--format=%(refname)%00%(objecttype)%00%(*objectname)%00%(taggername) %(taggeremail)%00%(contents)%00";
+        let listing = self.git(&["for-each-ref", format, "refs/tags"])?;
+        let fields: Vec<&str> = listing.split('\0').collect();
+        let mut tags = Vec::new();
+        for [name, kind, target, tagger, message] in fields.as_chunks::<5>().0 {
+            // A newline ends each tag's record.
+            let name = name.trim_start();
+            let short = name.strip_prefix("refs/tags/").unwrap_or(name);
+            let goes = push.refs.iter().any(|pushed| match pushed {
+                PushRef::Tags => true,
+                PushRef::Ref { src, .. } => src == name || src == short,
+                PushRef::Current | PushRef::Branches => false,
+            }) || (push.follow_tags && sent.iter().any(|commit| commit == target));
+            if *kind == "tag" && goes {
+                tags.push(Tag {
+                    name: short.to_owned(),
+                    tagger: (*tagger).to_owned(),
+                    message: (*message).to_owned(),
+                });
             }
-            Some(dst) => dst.trim_start_matches("refs/heads/").to_owned(),
-            None => {
-                let full = self.output(&["rev-parse", "--symbolic-full-name", src])?;
-                let full = String::from_utf8_lossy(&full.stdout);
-                match full.trim().strip_prefix("refs/heads/") {
-                    Some(branch) => branch.to_owned(),
-                    None => return Ok(None),
-                }
-            }
-        };
-        // With no remote named, the branch's push ref says where it goes, else origin.
-        let remote = match remote {
-            Some(remote) => remote,
-            None => {
-                if dst.is_none() {
-                    // A branch with nowhere to push to fails here; origin is where git push goes then.
-                    let pushes_to = format!("{branch}@{{push}}");
-                    if let Ok(Some(commit)) = self.commit(&pushes_to) {
-                        return Ok(Some(commit));
-                    }
-                }
-                "origin"
-            }
-        };
-        self.commit(&format!("refs/remotes/{remote}/{branch}"))
+        }
+        Ok(tags)
     }
 }
 
@@ -727,13 +890,16 @@ impl GitRepo {
 /// `git add` would stage: each file's lines added, a symlink's target as its content.
 fn untracked_diff(top: &Path, listing: &str, text: &mut String) -> Result<(), GitError> {
     // A nested repository is listed with a trailing slash; `git add` stages no content of it.
-    let files: Vec<&str> = listing
+    let mut files: Vec<&str> = listing
         .split('\0')
         .filter(|file| !file.is_empty() && !file.ends_with('/'))
         .collect();
+    // Listed twice when a forced add and a plain one both take it.
+    files.sort_unstable();
+    files.dedup();
     if files.len() > UNTRACKED_LIMIT {
         return Err(GitError(format!(
-            "{} untracked files are to be added, more than the {UNTRACKED_LIMIT} it checks",
+            "{TOO_MUCH}: {} untracked files, more than {UNTRACKED_LIMIT}",
             files.len()
         )));
     }
@@ -748,10 +914,10 @@ fn untracked_diff(top: &Path, listing: &str, text: &mut String) -> Result<(), Gi
                 .into_owned(),
             meta if meta.len() + read > UNTRACKED_BYTES => {
                 return Err(GitError(format!(
-                    "the untracked files to be added hold more than the {UNTRACKED_BYTES} bytes it checks"
+                    "{TOO_MUCH}: untracked files of more than {UNTRACKED_BYTES} bytes"
                 )));
             }
-            _ => String::from_utf8_lossy(&std::fs::read(&path).map_err(unreadable)?).into_owned(),
+            _ => text_of(&std::fs::read(&path).map_err(unreadable)?),
         };
         read += content.len() as u64;
         text.push_str(&format!(
@@ -788,9 +954,9 @@ pub struct FakeRepo {
     pub branch: String,
     pub toplevel: PathBuf,
     pub git_dir: PathBuf,
-    pub staged_diff: String,
+    pub staged: Staged,
     /// What any push sends.
-    pub sent: Vec<Patch>,
+    pub sent: Sent,
     pub common_dir: PathBuf,
     /// The checkouts made and not yet dropped, by directory; each is an empty directory.
     pub checkouts: Arc<Mutex<Vec<PathBuf>>>,
@@ -910,12 +1076,12 @@ impl Repo for FakeRepo {
         Ok(self.common_dir.clone())
     }
 
-    fn sent(&self, _push: &Push) -> Result<Vec<Patch>, GitError> {
+    fn sent(&self, _push: &Push) -> Result<Sent, GitError> {
         Ok(self.sent.clone())
     }
 
-    fn staged_diff(&self, _tracked: bool, _added: Option<&[String]>) -> Result<String, GitError> {
-        Ok(self.staged_diff.clone())
+    fn staged(&self, _action: &GitAction) -> Result<Staged, GitError> {
+        Ok(self.staged.clone())
     }
 }
 
