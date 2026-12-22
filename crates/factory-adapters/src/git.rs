@@ -586,13 +586,6 @@ impl Repo for GitRepo {
             owned(&listing)
         };
         if let Some(spec) = spec {
-            if !action.tracked && !only {
-                let stale = ["diff", "--name-only", "--no-relative", "-z", "--"];
-                jobs.push((
-                    "stale",
-                    owned(&[&PLAIN_PATHS[..], &stale, &as_strs(spec)].concat()),
-                ));
-            }
             jobs.push(("untracked", listed(false, spec)));
             if let Some(forced) = forced {
                 jobs.push(("untracked", listed(true, forced)));
@@ -645,7 +638,6 @@ impl Repo for GitRepo {
             match *kind {
                 "index" => staged.changes.index = stdout,
                 "tree" => staged.changes.tree = stdout,
-                "stale" => staged.changes.stale = names(&stdout),
                 "untracked" => listing.push_str(&stdout),
                 "places" => {
                     let mut lines = stdout.lines();
@@ -666,6 +658,15 @@ impl Repo for GitRepo {
                     staged.committer = ident("GIT_COMMITTER_IDENT");
                 }
             }
+        }
+        // Which staged files the command stages anew matters only when something is staged, which
+        // a command that stages for itself most often finds nothing of.
+        if let Some(spec) = spec
+            && !staged.changes.index.is_empty()
+        {
+            let listing = ["diff", "--name-only", "--no-relative", "-z", "--"];
+            let args = [&PLAIN_PATHS[..], &listing, &as_strs(spec)].concat();
+            staged.changes.stale = names(&self.git(&args)?);
         }
         let mut untracked = String::new();
         untracked_diff(&top, &listing, &mut untracked)?;
