@@ -645,14 +645,14 @@ impl Repo for GitRepo {
         if let Some(spec) = spec
             && !staged.changes.index.is_empty()
         {
-            let listing = ["diff", "--name-only", "--no-relative", "-z", "--"];
+            let listing = ["diff", "--name-only", "--no-relative", "--"];
             let args = [&PLAIN_PATHS[..], &listing, &as_strs(spec)].concat();
             let out = self.output(&args)?;
             if !out.status.success() {
                 return Err(failed(&args, &out));
             }
-            // Read as the diffs are, whose files these names are compared with.
-            staged.changes.stale = names(&text_of(&out.stdout));
+            // Without `-z`, git quotes these names as it does in the diffs they are compared with.
+            staged.changes.stale = text_of(&out.stdout).lines().map(str::to_owned).collect();
         }
         let mut untracked = String::new();
         untracked_diff(&top, &listing, &mut untracked)?;
@@ -713,13 +713,25 @@ fn text_of(output: &[u8]) -> String {
     text
 }
 
-/// The names of a `-z` listing.
-fn names(listing: &str) -> Vec<String> {
-    listing
-        .split('\0')
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// `prefix` and the path `file` as git's diffs write them: in quotes, with escapes, when the path
+/// has a control character, a quote or a backslash.
+fn quoted(prefix: &str, file: &str) -> String {
+    if !file.contains(|c: char| c.is_ascii_control() || matches!(c, '"' | '\\')) {
+        return format!("{prefix}{file}");
+    }
+    let mut text = format!("\"{prefix}");
+    for c in file.chars() {
+        match c {
+            '"' | '\\' => text.extend(['\\', c]),
+            '\t' => text.push_str("\\t"),
+            '\n' => text.push_str("\\n"),
+            '\r' => text.push_str("\\r"),
+            c if c.is_ascii_control() => text.push_str(&format!("\\{:03o}", u32::from(c))),
+            c => text.push(c),
+        }
+    }
+    text.push('"');
+    text
 }
 
 /// How the log the guard reads opens each commit: a NUL, then four fields that each end with one,
@@ -992,8 +1004,9 @@ fn untracked_diff(top: &Path, listing: &str, text: &mut String) -> Result<(), Gi
             _ => text_of(&std::fs::read(&path).map_err(unreadable)?),
         };
         read += content.len() as u64;
+        let (old, new) = (quoted("a/", file), quoted("b/", file));
         text.push_str(&format!(
-            "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1 @@\n"
+            "diff --git {old} {new}\nnew file mode 100644\n--- /dev/null\n+++ {new}\n@@ -0,0 +1 @@\n"
         ));
         for line in content.lines() {
             text.push('+');

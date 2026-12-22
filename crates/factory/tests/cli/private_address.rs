@@ -689,3 +689,39 @@ fn a_file_with_nul_bytes_cannot_pass_for_the_next_commit() {
         "{reason}"
     );
 }
+
+#[test]
+fn a_path_is_named_whole_whatever_it_holds() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    fs::create_dir(repo.join("x b")).unwrap();
+    for path in ["x b/y.txt", "x b/y b", "tab\there"] {
+        put(&repo, path, format!("{OWNER}\n"));
+        let shown = path.replace('\t', "\\t");
+        let named = |reason: String| assert!(reason.contains(&shown), "{path}: {reason}");
+
+        named(refused(&sandbox, &repo, "git add -A && git commit -m x"));
+        sandbox.git(&repo, &["add", "-A"]);
+        named(refused(&sandbox, &repo, COMMIT));
+        sandbox.git(&repo, &["commit", "-q", "-m", "x"]);
+        named(refused(&sandbox, &repo, "git push origin work"));
+        sandbox.git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+        fs::create_dir_all(repo.join("x b")).unwrap();
+    }
+}
+
+#[test]
+fn the_rest_of_a_name_after_a_line_break_is_checked() {
+    let (sandbox, repo) = guarded();
+    put(&repo, &format!("a\n{OWNER}"), "clean\n");
+
+    refused(&sandbox, &repo, "git add -A && git commit -m x");
+}
+
+#[test]
+fn a_fix_to_a_file_whose_name_git_quotes_passes() {
+    let (sandbox, repo) = guarded();
+    stage(&sandbox, &repo, "tab\there", format!("{OWNER}\n"));
+    put(&repo, "tab\there", "fixed\n");
+
+    passes(&sandbox, &repo, "git add -A && git commit -m x");
+}

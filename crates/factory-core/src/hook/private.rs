@@ -2,6 +2,8 @@
 //! commit or push would add of them. No refusal says an address, since hook output lands in logs
 //! and transcripts.
 
+use std::borrow::Cow;
+
 use regex::{Regex, RegexBuilder};
 
 /// What a commit would put in the files: the diffs that add it.
@@ -10,7 +12,7 @@ pub struct Changes {
     /// What is staged.
     pub index: String,
     /// The files of the index that the command stages again before it commits, whose staged
-    /// content the commit no longer takes.
+    /// content the commit no longer takes. Named as the diffs name them, quotes included.
     pub stale: Vec<String>,
     /// What the command takes from the working tree on top of the index.
     pub tree: String,
@@ -89,7 +91,7 @@ pub fn private_address(
     }
     let leak = added.first()?;
     Some(match leak.line {
-        Some(line) if !needles.within(leak.file) => format!(
+        Some(line) if !needles.within(&leak.file) => format!(
             "{repo}: this commit adds a private address at {}:{line}: take it out in a command of its own, then commit again.",
             leak.file
         ),
@@ -124,7 +126,7 @@ pub fn pushed_address(repo: &str, sent: &Sent, addresses: &[String]) -> Option<S
             continue;
         };
         return Some(match leak.line {
-            Some(line) if !needles.within(leak.file) => format!(
+            Some(line) if !needles.within(&leak.file) => format!(
                 "{repo}: commit {commit} in this push adds a private address at {}:{line}: rewrite that commit without it, then push on its own.",
                 leak.file
             ),
@@ -159,7 +161,7 @@ fn shown<'a>(name: &'a str, needles: &Needles) -> &'a str {
 
 /// A line or a file name a diff adds that holds a private address.
 struct Leak<'a> {
-    file: &'a str,
+    file: Cow<'a, str>,
     /// The line's number in the file as the diff leaves it; none for the file's name.
     line: Option<u64>,
     text: &'a str,
@@ -177,10 +179,23 @@ impl Leak<'_> {
 impl Changes {
     fn added(&self, needles: &Needles) -> Vec<Leak<'_>> {
         let mut added = leaks(&self.index, needles);
-        added.retain(|leak| !self.stale.iter().any(|file| file == leak.file));
+        added.retain(|leak| !self.stale.iter().any(|file| *file == leak.file));
         added.extend(leaks(&self.tree, needles));
         added
     }
+}
+
+/// The file that the rest of a `diff --git` line names, a name in quotes with them. The two names
+/// there differ only in their prefix, so the middle of the text parts them, whatever they hold.
+/// None for a rename or a copy, whose own lines name the file.
+fn same_name(names: &str) -> Option<Cow<'_, str>> {
+    let (old, new) = names.split_at_checked(names.len() / 2)?;
+    let new = new.strip_prefix(' ')?;
+    if let Some(name) = new.strip_prefix("b/") {
+        return (old.strip_prefix("a/")? == name).then_some(Cow::Borrowed(name));
+    }
+    let name = new.strip_prefix("\"b/")?;
+    (old.strip_prefix("\"a/")? == name).then(|| Cow::Owned(format!("\"{name}")))
 }
 
 /// What `diff` adds that holds one of the addresses: the added lines, and the names of the files
@@ -191,7 +206,7 @@ fn leaks<'a>(diff: &'a str, needles: &Needles) -> Vec<Leak<'a>> {
     if !needles.within(diff) {
         return found;
     }
-    let mut file = "";
+    let mut file = Cow::Borrowed("");
     let mut in_header = false;
     // A merge's combined diff has a column of markers for each parent.
     let mut parents = 1;
@@ -199,9 +214,8 @@ fn leaks<'a>(diff: &'a str, needles: &Needles) -> Vec<Leak<'a>> {
     for line in diff.lines() {
         let header = line
             .strip_prefix("diff --git ")
-            .map(|names| names.rsplit_once(" b/").map_or(names, |(_, new)| new))
-            .or_else(|| line.strip_prefix("diff --cc "))
-            .or_else(|| line.strip_prefix("diff --combined "));
+            .map(|names| same_name(names).unwrap_or_default())
+            .or_else(|| line.strip_prefix("diff --cc ").map(Cow::Borrowed));
         if let Some(name) = header {
             (file, in_header, parents) = (name, true, 1);
         } else if let Some(ranges) = line.strip_prefix("@@") {
@@ -213,10 +227,15 @@ fn leaks<'a>(diff: &'a str, needles: &Needles) -> Vec<Leak<'a>> {
                 .and_then(|start| start.parse().ok())
                 .unwrap_or(1);
         } else if in_header {
-            let named = ["new file mode", "rename to ", "copy to "];
-            if named.iter().any(|start| line.starts_with(start)) && needles.within(file) {
+            let moved = ["rename to ", "copy to "]
+                .iter()
+                .find_map(|start| line.strip_prefix(start));
+            if let Some(name) = moved {
+                file = Cow::Borrowed(name);
+            }
+            if (moved.is_some() || line.starts_with("new file mode")) && needles.within(&file) {
                 found.push(Leak {
-                    file,
+                    file: file.clone(),
                     line: None,
                     text: "",
                 });
@@ -228,7 +247,7 @@ fn leaks<'a>(diff: &'a str, needles: &Needles) -> Vec<Leak<'a>> {
             // Added by this commit: a line none of its parents has.
             if markers.bytes().all(|marker| marker == b'+') && needles.hold(text) {
                 found.push(Leak {
-                    file,
+                    file: file.clone(),
                     line: Some(line_number),
                     text,
                 });
