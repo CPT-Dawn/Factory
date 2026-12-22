@@ -29,13 +29,9 @@ pub fn level_avd_name(idx: u32, api: u32) -> String {
 }
 
 /// The API level an `android-<level>` folder name says, as system images and AVDs name theirs: 36
-/// for `android-36` and for its minor release `android-36.1`.
+/// for `android-36` and for its minor release `android-36.1`. None for a preview.
 pub fn api_level(name: &str) -> Option<u32> {
-    let level = name.strip_prefix("android-")?;
-    let end = level
-        .find(|c: char| !c.is_ascii_digit())
-        .unwrap_or(level.len());
-    level.get(..end)?.parse().ok()
+    released(name).map(|(major, _)| major)
 }
 
 /// The slot AVD `name` is of, and its API level when it is one kept for a level: what [avd_name] and
@@ -100,7 +96,7 @@ fn tag_rank(tag: &str) -> usize {
 
 /// The released API level the folder name `name` says, with its minor release: (37, 0) for
 /// `android-37` and `android-37.0`, (35, 0) for `android-35-ext15`. None for a preview, whose
-/// folder has a code name (`android-Baklava`).
+/// folder has a code name (`android-Baklava`, `android-36.0-Baklava`).
 fn released(name: &str) -> Option<(u32, u32)> {
     let level = name.strip_prefix("android-")?;
     let level = match level.split_once("-ext") {
@@ -360,6 +356,7 @@ mod tests {
         );
         assert_eq!(api_level("android-36.1"), Some(36));
         assert_eq!(api_level("android-Baklava"), None);
+        assert_eq!(api_level("android-36.0-Baklava"), None);
     }
 
     #[test]

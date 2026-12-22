@@ -2117,6 +2117,10 @@ fn try_grant(
                 None => look.lapsed,
             };
             if !lapsed.is_empty() {
+                // The look that follows finds the names as they are, so it wakes nobody.
+                if renamed {
+                    lab.notify_waiters();
+                }
                 return Ok(Err(Refused::Reprobe(lapsed)));
             }
         }
