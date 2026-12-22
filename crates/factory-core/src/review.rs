@@ -918,12 +918,15 @@ pub enum Status {
     Fixed,
     /// An earlier finding the fix left open.
     StillPresent,
+    /// The reviewer gave none: a new finding, unless a fix round finds its id among the earlier
+    /// ones.
+    Unsaid,
 }
 
 impl Status {
     fn as_str(self) -> &'static str {
         match self {
-            Status::New => "new",
+            Status::New | Status::Unsaid => "new",
             Status::Fixed => "fixed",
             Status::StillPresent => "still_present",
         }
@@ -966,7 +969,7 @@ impl Finding {
         if !self.id.is_empty() {
             value["id"] = self.id.clone().into();
         }
-        if self.status != Status::New {
+        if !matches!(self.status, Status::New | Status::Unsaid) {
             value["status"] = self.status.as_str().into();
         }
         value
@@ -1077,7 +1080,7 @@ impl Reading {
                     continue;
                 }
                 Status::StillPresent => still_present += 1,
-                Status::New => {}
+                Status::New | Status::Unsaid => {}
             }
             match finding.severity {
                 Severity::Blocking => counts.blocking += 1,
@@ -1102,12 +1105,21 @@ impl Reading {
 
     /// Holds a fix round's reading to the round's rules. Each of the `previous` round's open
     /// findings the reviewer did not mark by its id stays open, as still present: nothing
-    /// shows it fixed. A new finding off the lines `fix` touched is dropped, unless it is hard
+    /// shows it fixed. One it returned by its id with no status is still present too. A new finding off the lines `fix` touched is dropped, unless it is hard
     /// or a security problem. A reading with no findings ledger is returned as it is.
     pub fn within(self, previous: &[Finding], fix: &Fix) -> Reading {
         let Some(mut findings) = self.findings else {
             return self;
         };
+        for finding in &mut findings {
+            if finding.status == Status::Unsaid {
+                finding.status = if previous.iter().any(|p| p.id == finding.id) {
+                    Status::StillPresent
+                } else {
+                    Status::New
+                };
+            }
+        }
         let marked = |id: &str| {
             findings
                 .iter()
@@ -1365,7 +1377,7 @@ fn finding(value: &Value) -> Option<Finding> {
         id: text("id"),
         status: match value.get("status").and_then(Value::as_str) {
             Some(word) => Status::parse(word)?,
-            None => Status::New,
+            None => Status::Unsaid,
         },
     })
 }
@@ -2303,5 +2315,42 @@ diff --git a/README.md b/README.md
                 assert_eq!(reading.verdict, Verdict::Clean, "{report}");
             }
         }
+    }
+
+    #[test]
+    fn an_old_finding_returned_with_no_status_is_still_present_and_counts_once() {
+        let previous = Previous::of_ledger(&format!(
+            r#"{{"head": "h", "findings": [{}, {}]}}"#,
+            entry("blocking", "spec", "t", "src/lib.rs:11", ""),
+            entry("blocking", "spec", "t", "b:2", "")
+        ))
+        .unwrap();
+        let report = report_of(&[
+            entry("blocking", "spec", "t", "src/lib.rs:11", r#", "id": "f1""#),
+            entry("blocking", "spec", "t", "b:2", r#", "id": "f2""#),
+            // An id no old finding has, and a finding said to be new, are new findings.
+            entry("advisory", "spec", "u", "src/lib.rs:12", r#", "id": "f3""#),
+            entry(
+                "question",
+                "spec",
+                "u",
+                "README.md:1",
+                r#", "id": "f1", "status": "new""#,
+            ),
+        ]);
+
+        let reading = Reading::of(&report)
+            .unwrap()
+            .within(&previous.open.unwrap(), &Fix::of_diff(FIX));
+
+        assert_eq!(
+            reading.counts,
+            Counts {
+                blocking: 2,
+                advisory: 1,
+                question: 1
+            }
+        );
+        assert_eq!((reading.still_present, reading.dropped.len()), (2, 0));
     }
 }
