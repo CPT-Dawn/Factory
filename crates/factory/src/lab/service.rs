@@ -172,11 +172,11 @@ pub struct Lab {
     /// What the running stacks' containers held at the stack sweep's last look, in MB; none
     /// before its first.
     stacks_mb: Mutex<Option<u64>>,
-    /// Whether docker answered the stack sweep's last look; none while it had no slot to look
-    /// at.
     /// The stray adb servers, by pid and port, that the last look could not stop: said once,
     /// not again on every look while they run on (#272).
     unstopped: Mutex<HashSet<(u32, u16)>>,
+    /// Whether docker answered the stack sweep's last look; none while it had no slot to look
+    /// at.
     docker: Mutex<Option<bool>>,
 }
 
@@ -2788,10 +2788,11 @@ impl Lab {
         .await;
     }
 
-    /// Stops the emulator at `idx`, which runs AVD `avd` and whose boot began and won't finish, without saving a snapshot,
-    /// then forgets it ([`SystemdEmulators::discard`]). While its unit runs on after a discard that
-    /// failed, its row stays booting, so no grant starts that unit again, and a thread tries the
-    /// discard again every [`DISCARD_RETRY`] until the unit has ended (#309). Blocks.
+    /// Stops the emulator at `idx`, which runs AVD `avd` and whose boot began and won't finish,
+    /// without saving a snapshot, then forgets it ([`SystemdEmulators::discard`]). While its unit
+    /// runs on after a discard that failed, its row stays booting, so no grant starts that unit
+    /// again, and a thread tries the discard again every [`DISCARD_RETRY`] until the unit has ended
+    /// (#309). Blocks.
     fn discard(self: &Arc<Self>, idx: u32, avd: String) {
         let unit = unit_name(idx);
         // Done with the unit: the discard finished, or the unit ended though the snapshot stays,

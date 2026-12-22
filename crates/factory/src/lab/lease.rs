@@ -408,8 +408,6 @@ pub fn gc() -> Result<Vec<String>, Failure> {
     client::call(&paths()?, GC, &())
 }
 
-/// Makes the slot's stack, Supabase project `stack_id`, devlab's to stop once idle: one this
-/// lease started (`Up::Started`), or one it found running, which keeps the schema it ran.
 /// Asks the daemon whether the stack of `project`'s slot `slot` may start now (#226): exit 7
 /// naming room and need when it may not.
 pub fn stack_room(project: &str, slot: u32) -> Result<(), Failure> {
@@ -424,6 +422,8 @@ pub fn stack_room(project: &str, slot: u32) -> Result<(), Failure> {
     why.map_or(Ok(()), |why| Err(Failure::new(Exit::Stack, why)))
 }
 
+/// Makes the slot's stack, Supabase project `stack_id`, devlab's to stop once idle: one this
+/// lease started (`Up::Started`), or one it found running, which keeps the schema it ran.
 pub fn own_stack(project: &str, slot: u32, stack_id: &str, how: stack::Up) -> Result<(), Failure> {
     client::call(
         &paths()?,
