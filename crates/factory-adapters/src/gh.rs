@@ -430,8 +430,6 @@ pub struct OwnedRepo {
     pub name: String,
     pub archived: bool,
     pub fork: bool,
-    /// How many issues and PRs it has open.
-    pub open: u64,
 }
 
 /// What the daemon reads again and again of one GitHub host: for the CI watcher, a repo's
@@ -699,25 +697,20 @@ impl GhActions {
         Ok(repos)
     }
 
-    /// Every open issue and PR of `repo`.
-    pub fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError> {
-        named(repo)?;
-        let path = format!("repos/{repo}/issues?state=open&per_page={PAGE}");
-        list(&self.host, &self.issues, &path, "", |item| {
-            found_issue(repo, item)
-        })
+    /// Every open issue and PR of the repos gh's signed-in user owns or is a member of, in one
+    /// list, so a round costs one read however many repos there are.
+    pub fn open_issues(&self) -> Result<Vec<Found>, GhError> {
+        let path = format!("user/issues?filter=all&state=open&per_page={PAGE}");
+        list(&self.host, &self.issues, &path, "", found_issue)
     }
 
-    /// Every issue and PR of `repo` changed at or after `since` (milliseconds since the epoch),
-    /// open or closed.
-    pub fn issues_since(&self, repo: &str, since: i64) -> Result<Vec<Found>, GhError> {
-        named(repo)?;
+    /// Every issue and PR of those repos changed at or after `since` (milliseconds since the
+    /// epoch), open or closed.
+    pub fn issues_since(&self, since: i64) -> Result<Vec<Found>, GhError> {
         let since = Timestamp::from_unix_millis(since.div_euclid(1000) * 1000).to_string();
         let since = since.replace(".000Z", "Z");
-        let path = format!("repos/{repo}/issues?state=all&since={since}&per_page={PAGE}");
-        list(&self.host, &self.issues, &path, "", |item| {
-            found_issue(repo, item)
-        })
+        let path = format!("user/issues?filter=all&state=all&since={since}&per_page={PAGE}");
+        list(&self.host, &self.issues, &path, "", found_issue)
     }
 }
 
@@ -736,16 +729,15 @@ fn owned_repo(value: &Value) -> Option<OwnedRepo> {
         name: value["full_name"].as_str()?.to_owned(),
         archived: value["archived"].as_bool()?,
         fork: value["fork"].as_bool()?,
-        open: value["open_issues_count"].as_u64().unwrap_or(0),
     })
 }
 
-/// One issue or PR of `repo`'s issues listing as the Docket counts it: no title or author is
-/// kept. None when it lacks a field.
-fn found_issue(repo: &str, value: &Value) -> Option<Found> {
+/// One issue or PR of an issues listing as the Docket counts it: no title or author is kept.
+/// None when it lacks a field.
+fn found_issue(value: &Value) -> Option<Found> {
     let moment = |key: &str| Timestamp::parse(value[key].as_str()?).map(Timestamp::unix_millis);
     Some(Found {
-        repo: repo.to_owned(),
+        repo: value["repository"]["full_name"].as_str()?.to_owned(),
         number: value["number"].as_u64()?,
         pull: value["pull_request"].is_object().then(|| FoundPull {
             draft: value["draft"] == true,

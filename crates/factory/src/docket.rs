@@ -1,12 +1,13 @@
 //! The daemon's Docket (CPT-Dawn/CockPit#52, #265): it reads the owner's repos on GitHub as the
-//! daemon starts and every 5 minutes after, on the lab's clock: each repo that is neither
-//! archived nor a fork, its open issues and PRs, and those changed since local midnight. Every
-//! read is conditional, so an unchanged list costs no rate limit. A cockpit run reads what the
+//! daemon starts and every 5 minutes after, on the lab's clock: which repos are neither archived
+//! nor forks, and, in one list each for all repos, the open issues and PRs and those changed
+//! since local midnight. Every read is conditional, so an unchanged list costs no rate limit. A cockpit run reads what the
 //! keeper holds and never reads GitHub; a read that fails keeps the last good lists, marked with
 //! why and since when.
 //!
 //! The counts are worked out from those lists as each cockpit run asks.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -92,8 +93,6 @@ impl DocketKeeper {
     /// The open issues and PRs of the owner's repos that are neither archived nor forks, and
     /// those changed since `midnight`.
     fn lists(&self, midnight: i64) -> Result<(Vec<Found>, Vec<Found>), GhError> {
-        let mut open = Vec::new();
-        let mut today = Vec::new();
         let repos = self.reads.owned_repos(OWNER)?;
         // The owner has repos: none means gh is signed in as someone else, whose empty Docket
         // must not pass for the owner's (#272).
@@ -102,13 +101,20 @@ impl DocketKeeper {
                 "gh lists no repo of {OWNER}'s; check gh auth status names {OWNER}"
             )));
         }
-        for repo in repos.iter().filter(|repo| !repo.archived && !repo.fork) {
-            if repo.open > 0 {
-                open.extend(self.reads.open_issues(&repo.name)?);
-            }
-            today.extend(self.reads.issues_since(&repo.name, midnight)?);
-        }
-        Ok((open, today))
+        let counted: HashSet<&str> = repos
+            .iter()
+            .filter(|repo| !repo.archived && !repo.fork)
+            .map(|repo| repo.name.as_str())
+            .collect();
+        // The lists hold every repo the owner works in: other people's too.
+        let of_counted = |mut found: Vec<Found>| {
+            found.retain(|item| counted.contains(item.repo.as_str()));
+            found
+        };
+        Ok((
+            of_counted(self.reads.open_issues()?),
+            of_counted(self.reads.issues_since(midnight)?),
+        ))
     }
 }
 

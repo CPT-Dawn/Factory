@@ -223,22 +223,34 @@ impl FakeGitHub {
         self.put("repos.json", &repos);
     }
 
-    /// Sets the open issues and PRs of the owner's repo `name`, as GitHub's issues listing gives
-    /// them: its first page, or page `page`.
+    /// Sets the open issues and PRs of the owner's repo `name` in GitHub's one listing of every
+    /// repo's issues: on its first page, or page `page`.
     pub fn issues_open(&self, name: &str, page: Option<u32>, items: &[Value]) {
         let file = page.map_or_else(
-            || format!("issues-open-{name}.json"),
-            |page| format!("issues-open-{name}-{page}.json"),
+            || "issues-open.json".to_owned(),
+            |page| format!("issues-open-{page}.json"),
         );
-        self.put(&file, &Value::Array(items.to_vec()));
+        self.list_issues(&file, name, items);
     }
 
     /// Sets the issues and PRs of the owner's repo `name` changed since midnight.
     pub fn issues_today(&self, name: &str, items: &[Value]) {
-        self.put(
-            &format!("issues-today-{name}.json"),
-            &Value::Array(items.to_vec()),
-        );
+        self.list_issues("issues-today.json", name, items);
+    }
+
+    /// Puts `items` in the listing `file` as the issues of the owner's repo `name`, in place of
+    /// those it had there.
+    fn list_issues(&self, file: &str, name: &str, items: &[Value]) {
+        let repo = json!({"full_name": format!("CPT-Dawn/{name}")});
+        let mut listed: Vec<Value> = fs::read_to_string(self.dir.join(file))
+            .map(|text| serde_json::from_str(&text).expect("an issues listing"))
+            .unwrap_or_default();
+        listed.retain(|item| item["repository"] != repo);
+        listed.extend(items.iter().cloned().map(|mut item| {
+            item["repository"] = repo.clone();
+            item
+        }));
+        self.put(file, &Value::Array(listed));
     }
 
     /// Makes every read the Docket makes fail: `body` is shell run in its place, as
@@ -252,16 +264,14 @@ impl FakeGitHub {
         fs::remove_file(self.dir.join("fail-docket.sh")).expect("remove the failure script");
     }
 
-    /// Every `gh api` call the Docket made: of the owner's repos, or a repo's issues.
+    /// Every `gh api` call the Docket made: of the owner's repos, or of their issues.
     pub fn docket_reads(&self, sandbox: &Sandbox) -> Vec<Vec<String>> {
         sandbox
             .calls("gh")
             .into_iter()
             .filter(|call| {
-                call.iter().any(|arg| {
-                    arg.starts_with("user/repos?")
-                        || (arg.starts_with("repos/") && arg.contains("/issues?"))
-                })
+                call.iter()
+                    .any(|arg| arg.starts_with("user/repos?") || arg.starts_with("user/issues?"))
             })
             .collect()
     }
@@ -577,7 +587,7 @@ api)
     repos/CPT-Dawn/*/actions/runs\?head_sha=*) ;;
     repos/CPT-Dawn/*/actions/*)
         if [ -f "$G/fail.sh" ]; then . "$G/fail.sh"; exit $?; fi ;;
-    user/repos\?*|repos/CPT-Dawn/*/issues\?*)
+    user/repos\?*|user/issues\?*)
         if [ -f "$G/fail-docket.sh" ]; then . "$G/fail-docket.sh"; exit $?; fi ;;
     esac
     case "$path" in
@@ -633,12 +643,11 @@ api)
     user/repos\?*'&page='*)
         file="$G/repos-${{path##*&page=}}.json"; [ -f "$file" ] || file="$G/no-list.json" ;;
     user/repos\?*) file="$G/repos.json" ;;
-    repos/CPT-Dawn/*/issues\?*)
-        r="${{path#repos/CPT-Dawn/}}"; r="${{r%%/*}}"
+    user/issues\?*)
         case "$path" in *state=open*) kind=open ;; *) kind=today ;; esac
         case "$path" in
-        *'&page='*) file="$G/issues-$kind-$r-${{path##*&page=}}.json" ;;
-        *) file="$G/issues-$kind-$r.json" ;;
+        *'&page='*) file="$G/issues-$kind-${{path##*&page=}}.json" ;;
+        *) file="$G/issues-$kind.json" ;;
         esac
         [ -f "$file" ] || file="$G/no-list.json" ;;
     *) echo "fake gh: no route for $path" >&2; exit 1 ;;
