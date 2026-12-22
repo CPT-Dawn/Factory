@@ -168,6 +168,20 @@ fn check_picks(opts: &mut Opts) -> Result<(), String> {
     Ok(())
 }
 
+impl Opts {
+    /// Whether it asks for a stack and says nothing of devices: it then gets the one device a
+    /// request gets by default.
+    pub fn only_names_a_stack(&self) -> bool {
+        self.stack
+            && *self
+                == Opts {
+                    stack: true,
+                    wait_sec: self.wait_sec,
+                    ..Opts::default()
+                }
+    }
+}
+
 /// How long a wait of `sec` seconds (finite and not negative, as [`parse_opts`] and the config
 /// leave it) runs: its seconds, up to [`LONGEST_WAIT`].
 pub fn wait_span(sec: f64) -> Duration {

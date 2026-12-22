@@ -60,9 +60,9 @@ use super::wire::{
     ADB, ADB_PORT, AcquireParams, AdbParams, AdbPortParams, Board, CI_BOOKED, DeviceAsk,
     DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease,
     LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
-    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunResume, SLOT,
-    STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams, Stopping, UNRESERVE,
-    UNRESERVE_IDS, Waiter,
+    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunEnded,
+    RunResume, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams, StopParams,
+    Stopping, UNRESERVE, UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
 use super::{android, context, host};
@@ -3064,6 +3064,24 @@ fn run_end(line: &str) -> Option<RunEnd> {
         .flatten()
 }
 
+/// The devices lease `lease` holds, as `<kind> <serial>`, when it used none of them through adb: no
+/// call is on record and no connection of its adb proxy uses one now.
+fn never_used(lab: &Lab, c: &Connection, lease: i64) -> rusqlite::Result<Vec<String>> {
+    let Some(held) = store::lease(c, lease)? else {
+        return Ok(Vec::new());
+    };
+    let used = activity::adb_uses(c)?.keys().any(|(id, _)| *id == lease)
+        || !lab.proxied(std::slice::from_ref(&held)).is_empty();
+    if used {
+        return Ok(Vec::new());
+    }
+    Ok(held
+        .devices
+        .iter()
+        .map(|d| format!("{} {}", d.kind, d.serial))
+        .collect())
+}
+
 /// A `devlab run` the daemon follows, from its acquire to its end, across daemon restarts:
 /// the store keeps it (`kept`) until its end is recorded.
 struct Run {
@@ -3137,9 +3155,10 @@ impl Run {
                 continue;
             };
             if let Some(end) = run_end(&line) {
-                self.record(end.outcome, &end.phase).await;
+                let unused = self.record(end.outcome, &end.phase).await;
                 if request.id == RUN_END_ID {
-                    let done = Outcome::Result(Value::Bool(true));
+                    let ended = RunEnded { unused };
+                    let done = Outcome::Result(serde_json::to_value(ended).unwrap_or_default());
                     send(
                         writer,
                         Response {
@@ -3166,8 +3185,10 @@ impl Run {
         }
     }
 
-    /// Writes the run's `lab-run` event, unless another took the run out of the store first.
-    async fn record(&self, outcome: String, phase: &str) {
+    /// Writes the run's `lab-run` event, unless another took the run out of the store first. The
+    /// devices of the lease that ended with it, when the run used none of them through adb.
+    async fn record(&self, outcome: String, phase: &str) -> Vec<String> {
+        let mut unused = Vec::new();
         if self.kept {
             let (lab, id) = (Arc::clone(&self.lab), self.row.id);
             let taken = blocking(move || {
@@ -3175,20 +3196,23 @@ impl Run {
                     let Some(run) = store::take_run(c, id)? else {
                         return Ok(None);
                     };
+                    let mut unused = Vec::new();
                     if let Some(lease) = run.lease {
                         store::touch(c, lease, now)?;
+                        unused = never_used(&lab, c, lease)?;
                     }
-                    Ok(Some((run, store::end_run_lease(c, id, now)?)))
+                    Ok(Some((unused, store::end_run_lease(c, id, now)?)))
                 })
             })
             .await;
             match taken {
-                Ok(None) => return,
+                Ok(None) => return unused,
                 // A run's end frees its lease's devices for the keeper's next look, or ends the
                 // lease it made.
-                Ok(Some((_, ended))) => {
+                Ok(Some((left, ended))) => {
                     self.lab.notify();
                     if let Some(ended) = ended {
+                        unused = left;
                         keeper::take_back_reverses_on_thread(
                             self.lab.attached.borrow().shown.clone(),
                             vec![ended],
@@ -3201,6 +3225,7 @@ impl Run {
         }
         let (lab, fields) = (Arc::clone(&self.lab), run_fields(&self.row, outcome, phase));
         let _ = tokio::task::spawn_blocking(move || lab.log("lab-run", fields)).await;
+        unused
     }
 }
 

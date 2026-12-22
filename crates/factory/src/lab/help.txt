@@ -31,7 +31,8 @@ Options for run/acquire:
   --api LEVEL    an emulator of that Android API level, such as 34, from an installed system image.
                  Its first boot makes an AVD of several GB, kept for the next. A level with no image
                  fails at once (exit 3), listing the installed levels and the sdkmanager command
-  --stack        start the slot's local stack too (quiet; log path on failure)
+  --stack        start the slot's local stack too (quiet; log path on failure); it still leases a
+                 device: add --no-device when cmd needs only the stack
   --wait SEC     how long to queue for a free device or slot (default 480); 0 = do not wait;
                  seconds, or 90s, 9m or 1h
   --keep         run only: keep the lease the run made once cmd ends (devlab release ends it)

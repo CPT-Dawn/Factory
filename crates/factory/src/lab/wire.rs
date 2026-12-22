@@ -293,6 +293,15 @@ pub struct RunEnd {
     pub phase: String,
 }
 
+/// The answer to a run's end, once it is recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunEnded {
+    /// The devices of the lease that ended with the run, as `<kind> <serial>`, when the run used
+    /// none of them through adb.
+    #[serde(default)]
+    pub unused: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FindParams {
     pub worktree: String,

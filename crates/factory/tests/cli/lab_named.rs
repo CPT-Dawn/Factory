@@ -187,3 +187,27 @@ fn a_named_phone_an_idle_lease_holds_is_taken_back_though_another_is_free() {
     ]);
     got(&taken, "FAKEPHONE02");
 }
+
+#[test]
+fn a_run_for_a_stack_alone_that_never_used_its_device_names_no_device() {
+    let (sandbox, world) = three_phones();
+    let demo = At::new(&sandbox, &world, "demo-a");
+    let hint = "devlab: phone FAKEPHONE01 was held for the whole run and never used through adb: a run that needs only the stack takes --no-device\n";
+    let hinted = |args: &[&str]| {
+        let out = demo.devlab(&[&["run"], args].concat());
+        assert_eq!(out.code, 0, "{out:?}");
+        out.stderr.contains("--no-device").then_some(out.stderr)
+    };
+
+    let said = hinted(&["--stack", "--", "true"]).expect("the hint");
+    assert!(said.ends_with(hint), "{said:?}");
+    for args in [
+        &["--stack", "--", "sh", "-c", "adb shell echo hi || true"][..],
+        &["--stack", "--quiet", "--", "true"],
+        &["--stack", "--phone", "--", "true"],
+        &["--stack", "--no-device", "--", "true"],
+        &["--", "true"],
+    ] {
+        assert_eq!(hinted(args), None, "{args:?}");
+    }
+}
