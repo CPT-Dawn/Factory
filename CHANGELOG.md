@@ -7,6 +7,8 @@ What changes for whoever runs Factory, newest first. Versions follow [Semantic V
 ### Removed
 
 - `factory lab` keeps only `reserve` and `help`. Every other lab command is `devlab`'s, and `factory lab status` now exits 2 and says so.
+- The review settings `[review] skill`, `steering` and `step_over`, and `when_busy`, `auth` and `reserve` of a `[[review.backend]]`, are gone, and so are the old pool names `agy-claude` and `agy-argon`. A config that still has one is refused by name. A review passes a busy backend for the next with room, as it did by default, and agy always runs on its subscription login.
+- `factory status --json` no longer gives a backend's `when_busy`.
 
 ## 1.1.0, 2026-12-22
 

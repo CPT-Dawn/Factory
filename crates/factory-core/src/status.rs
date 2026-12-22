@@ -167,8 +167,6 @@ pub struct Backend {
     #[serde(default)]
     pub tiers: Vec<String>,
     pub concurrency: u32,
-    /// `queue` or `next`.
-    pub when_busy: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

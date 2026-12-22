@@ -31,7 +31,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use factory_adapters::reviewer::{AgyAuth, AgyUsageCli};
+use factory_adapters::reviewer::AgyUsageCli;
 use listenfd::ListenFd;
 
 use crate::clock;
@@ -104,7 +104,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         QuotaKeeper::open(
             Store::open(&paths.database())?,
             Arc::new(AppServer::new()),
-            Arc::new(AgyUsageCli(AgyAuth::Subscription)),
+            Arc::new(AgyUsageCli),
         )?
         .with_agy_guard(guard_problem)
         .with_agy_cache(paths.state.join("agy-usage.json")),

@@ -7,7 +7,7 @@
 
 use factory_core::event::Fields;
 use factory_core::exit::Exit;
-use factory_core::quota::{Quota, WhenBusy};
+use factory_core::quota::Quota;
 use factory_core::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -340,37 +340,6 @@ pub struct BackendSlots {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<String>,
     pub concurrency: u32,
-    pub when_busy: WhenBusyParam,
-    /// For an agy pool that queues: how long, in milliseconds, the review waits on it before a
-    /// later pool with room takes it. None waits for a slot on it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_over_ms: Option<u64>,
-}
-
-/// [`WhenBusy`] on the wire: `queue` or `next`.
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum WhenBusyParam {
-    Queue,
-    Next,
-}
-
-impl From<WhenBusy> for WhenBusyParam {
-    fn from(when_busy: WhenBusy) -> WhenBusyParam {
-        match when_busy {
-            WhenBusy::Queue | WhenBusy::QueueUntil(_) => WhenBusyParam::Queue,
-            WhenBusy::Next => WhenBusyParam::Next,
-        }
-    }
-}
-
-impl From<WhenBusyParam> for WhenBusy {
-    fn from(when_busy: WhenBusyParam) -> WhenBusy {
-        match when_busy {
-            WhenBusyParam::Queue => WhenBusy::Queue,
-            WhenBusyParam::Next => WhenBusy::Next,
-        }
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

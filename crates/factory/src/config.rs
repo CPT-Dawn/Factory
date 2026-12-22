@@ -18,19 +18,13 @@
 //!
 //! A review checks the models the config names for agy against `agy models` when it loads the
 //! config, and refuses one agy doesn't list before any review runs (#174). agy runs Gemini only
-//! (ADR 0007): a config that names a Claude or GPT model for agy, or the old `agy-claude` pool,
-//! is refused, listed or not.
+//! (ADR 0007): a config that names a Claude or GPT model for agy is refused, listed or not.
 //!
 //! Argon is in no default chain's fixed steps (trivial's light model is whatever agy lists), but
 //! a chain may name it (`agy-gemini:gemini-4-argon-high:high`).
-//! An old config's `agy-argon` pool still works: configured, it is a pool of its own that reads
-//! the shared Gemini group; named in a chain over the default pools, it is `agy-gemini`.
 //!
-//! A pool's `when_busy` left unset passes a busy pool to the next one in the chain, and waits
-//! for a slot on the chain's last. An agy pool set to `queue` holds a review only for `[review]
-//! step_over` (default 3m), after which a later pool of the chain with room takes it; with every
-//! pool busy, the review waits for a slot. Codex and Claude pools set to `queue` hold it until
-//! a slot frees.
+//! A review passes a busy pool for the next one in its chain with room, and waits for a slot when
+//! every one is busy.
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
 //! and which repos the daemon leaves out of the CI it watches for the status screen and the cockpit:
@@ -59,7 +53,6 @@
 //! effort = "high"          # default: the CLI's own
 //! timeout = 1800           # seconds before its process group is killed
 //! concurrency = 2          # reviews it runs at once
-//! when_busy = "queue"      # at its limit: "queue" for it, or take the "next" backend
 //!
 //! [[review.backend]]
 //! cli = "agy"
@@ -67,16 +60,6 @@
 //!                          # under "model" in ~/.gemini/antigravity-cli/settings.json),
 //!                          # else agy's default, Gemini 4 Neon; either way its quota is
 //!                          # agy's one Gemini group in its /usage
-//! auth = "subscription"    # agy only: its "subscription" login, or an "api-key" in
-//!                          # GEMINI_API_KEY (default: subscription)
-//! reserve = 0.2            # agy only: below this share of its group's 5-hour bucket, only
-//!                          # hard and spec reviews may take it
-//!
-//! [review]
-//! skill = "~/.agents/skills/code-review/SKILL.md"  # the reviewer skill every prompt carries
-//! steering = "~/.codex/AGENTS.md"  # the reviewer rules the Claude stand-in's prompt carries
-//! step_over = "3m"         # how long a review queues on a full agy pool set to "queue" before
-//!                          # a later pool of its chain with room takes it (default 3m)
 //!
 //! [review.chains]          # per tier: "pool:model:effort", model and effort optional
 //! hard = ["agy:gemini-4-neon-high:high", "codex:gpt-6.2-sol:high"]
@@ -149,16 +132,15 @@
 //! state_gb = 15   # the state folder's size, in GB, from which it fails; default: 15
 //! ```
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use factory_adapters::reviewer::{AgyAuth, AgyModels};
+use factory_adapters::reviewer::AgyModels;
 use factory_core::agy::{self, Listed};
 use factory_core::hook::{Template, Templates};
-use factory_core::quota::WhenBusy;
 use factory_core::tier::Tier;
 use serde::Deserialize;
 
@@ -169,8 +151,6 @@ use crate::protocol::CodexParams;
 const DEFAULT_TIMEOUT_S: u64 = 1800;
 const DEFAULT_CONCURRENCY: u32 = 2;
 const DEFAULT_POLL: Duration = Duration::from_secs(30);
-/// How long a review waits on a busy agy pool that queues before it steps over to a later one.
-const DEFAULT_STEP_OVER: Duration = Duration::from_secs(180);
 
 /// The CLI a backend runs on, which picks its adapter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -191,12 +171,7 @@ pub struct Backend {
     pub effort: Option<String>,
     pub timeout: Duration,
     pub concurrency: u32,
-    /// What a review does when it is busy; unset, the chain decides: the next pool, or a wait
-    /// on the chain's last.
-    pub when_busy: Option<WhenBusy>,
-    /// How agy signs in; the other CLIs take none.
-    pub auth: AgyAuth,
-    /// The share of agy's five-hour bucket kept for hard reviews.
+    /// The share of agy's five-hour bucket kept for hard and spec reviews.
     pub reserve: Option<f64>,
 }
 
@@ -217,16 +192,9 @@ pub struct ReviewSetup {
     pub spec: Vec<Step>,
     pub standard: Vec<Step>,
     pub trivial: Vec<Step>,
-    /// The reviewer skill the prompt carries, as configured.
-    pub skill: Option<PathBuf>,
-    /// The reviewer rules the Claude stand-in's prompt carries, as configured.
-    pub steering: Option<PathBuf>,
     /// `[agy] hold_at_percent`: the share of either bucket of agy's model group from which its
     /// backends hold off, until that bucket resets.
     pub agy_hold_at: f64,
-    /// `[review] step_over`: how long a review waits on a busy agy pool that queues before a
-    /// later pool of its chain with room takes it.
-    pub step_over: Duration,
 }
 
 impl ReviewSetup {
@@ -569,9 +537,6 @@ struct Review {
     backend: Vec<Entry>,
     #[serde(default)]
     chains: Chains,
-    skill: Option<String>,
-    steering: Option<String>,
-    step_over: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -592,16 +557,6 @@ struct Entry {
     effort: Option<String>,
     timeout: Option<u64>,
     concurrency: Option<u32>,
-    when_busy: Option<Busy>,
-    auth: Option<AgyAuth>,
-    reserve: Option<f64>,
-}
-
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum Busy {
-    Queue,
-    Next,
 }
 
 /// How often a wait on CI polls GitHub when it can't listen for events.
@@ -698,14 +653,14 @@ pub fn codex_params(paths: &Paths) -> Result<CodexParams, Failure> {
     })
 }
 
-/// The review backends, each tier's chain over them, and the reviewer skill, as the config
+/// The review backends and each tier's chain over them, as the config
 /// file says, without asking agy which models it lists: what `factory status` shows.
 pub fn review_setup(paths: &Paths) -> Result<ReviewSetup, Failure> {
     setup(paths, None)
 }
 
 /// The review backends and chains a review runs, checked against the models agy lists
-/// (`agy models`, asked once per sign-in a pool uses): a model the config
+/// (`agy models`): a model the config
 /// names for agy that agy doesn't list is refused here, before any review runs (#174). The
 /// default chains leave out the agy models agy doesn't list, and the trivial chain leads with
 /// the light Gemini model agy lists ([`factory_core::agy::light`]). Where agy gives no listing,
@@ -725,11 +680,6 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
     )?;
     let codex_on = file.codex.enabled.unwrap_or(true);
     let review = file.review;
-    let step_over = match review.step_over.as_deref() {
-        None => DEFAULT_STEP_OVER,
-        Some(step_over) => factory_core::duration::parse(step_over)
-            .map_err(|e| refuse(format!("review.step_over: {e}; fix the config")))?,
-    };
     let configured = !review.backend.is_empty();
     let backends = if configured {
         let mut names = HashSet::new();
@@ -737,29 +687,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
             .backend
             .into_iter()
             .map(|entry| {
-                let (auth, reserve) = (entry.auth.is_some(), entry.reserve);
                 let backend = backend(entry);
-                if auth && backend.cli != Cli::Agy {
-                    return Err(refuse(format!(
-                        "backend {} sets auth, which only agy takes; remove it",
-                        backend.name
-                    )));
-                }
-                match reserve {
-                    Some(_) if backend.cli != Cli::Agy => {
-                        return Err(refuse(format!(
-                            "backend {} sets reserve, which only agy takes; remove it",
-                            backend.name
-                        )));
-                    }
-                    Some(reserve) if !(0.0..1.0).contains(&reserve) => {
-                        return Err(refuse(format!(
-                            "backend {} has reserve {reserve}; give a share from 0 to below 1",
-                            backend.name
-                        )));
-                    }
-                    _ => {}
-                }
                 if backend.concurrency == 0 {
                     return Err(refuse(format!(
                         "backend {} has concurrency 0; give it 1 or more",
@@ -779,9 +707,6 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         default_backends()
     };
     for backend in &backends {
-        if backend.name == AGY_CLAUDE {
-            return Err(refuse(format!("backend {AGY_CLAUDE_GONE}")));
-        }
         if let (Cli::Agy, Some(model)) = (backend.cli, &backend.model)
             && !agy::gemini(model)
         {
@@ -797,7 +722,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         let (Cli::Agy, Some(model)) = (backend.cli, &backend.model) else {
             continue;
         };
-        if unlisted(&mut listing, backend.auth, model) {
+        if unlisted(&mut listing, model) {
             return Err(refuse(format!(
                 "backend {}: agy lists no model {model:?}; {NAME_A_LISTED}",
                 backend.name
@@ -826,9 +751,6 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         given
             .iter()
             .map(|step| {
-                if step.split(':').next() == Some(AGY_CLAUDE) {
-                    return Err(refuse(format!("review.chains.{tier}: {AGY_CLAUDE_GONE}")));
-                }
                 let step = parse_step(step, &backends).map_err(|why| {
                     refuse(format!("review.chains.{tier}: {why}; fix the config"))
                 })?;
@@ -843,7 +765,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
                     }
                     Some(model)
                         if backends[step.backend].cli == Cli::Agy
-                            && unlisted(&mut listing, backends[step.backend].auth, model) =>
+                            && unlisted(&mut listing, model) =>
                     {
                         Err(refuse(format!(
                             "review.chains.{tier}: agy lists no model {model:?}; {NAME_A_LISTED}"
@@ -862,11 +784,8 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         spec: chain(Tier::Spec, chains.spec.or_else(|| chains.hard.clone()))?,
         standard: chain(Tier::Standard, chains.standard)?,
         trivial: chain(Tier::Trivial, chains.trivial)?,
-        skill: review.skill.map(|skill| expand_home(&skill)),
-        steering: review.steering.map(|rules| expand_home(&rules)),
         backends,
         agy_hold_at,
-        step_over,
     };
     if codex_on {
         Ok(setup)
@@ -907,16 +826,15 @@ pub fn review_backends(paths: &Paths) -> Result<Vec<Backend>, Failure> {
     review_setup(paths).map(|setup| setup.backends)
 }
 
-/// A chain's step, `pool:model:effort`, with the model and effort optional. `agy-argon`, when no
-/// pool has that name, is `agy-gemini`'s.
+/// A chain's step, `pool:model:effort`, with the model and effort optional.
 fn parse_step(step: &str, backends: &[Backend]) -> Result<Step, String> {
     let mut parts = step.splitn(3, ':');
     let pool = parts.next().unwrap_or_default();
     let given = |part: Option<&str>| part.filter(|part| !part.is_empty()).map(str::to_owned);
     let (model, effort) = (given(parts.next()), given(parts.next()));
-    let named = |pool: &str| backends.iter().position(|backend| backend.name == pool);
-    let backend = named(pool)
-        .or_else(|| (pool == FOLDED.0).then(|| named(FOLDED.1)).flatten())
+    let backend = backends
+        .iter()
+        .position(|backend| backend.name == pool)
         .ok_or_else(|| format!("{step:?} names no backend {pool:?}"))?;
     Ok(Step {
         backend,
@@ -972,21 +890,9 @@ fn backend(entry: Entry) -> Backend {
         effort: entry.effort,
         timeout: Duration::from_secs(entry.timeout.unwrap_or(DEFAULT_TIMEOUT_S)),
         concurrency: entry.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
-        when_busy: entry.when_busy.map(|busy| match busy {
-            Busy::Next => WhenBusy::Next,
-            Busy::Queue => WhenBusy::Queue,
-        }),
-        auth: entry.auth.unwrap_or_default(),
-        reserve: entry.reserve,
+        reserve: None,
     }
 }
-
-/// The pool agy's Claude and GPT models had, before agy ran Gemini only (ADR 0007). A config
-/// that still names it is refused.
-const AGY_CLAUDE: &str = "agy-claude";
-/// What a config naming [`AGY_CLAUDE`] is told.
-const AGY_CLAUDE_GONE: &str =
-    "agy-claude is gone: agy runs Gemini only (ADR 0007); use agy-gemini, codex or claude";
 
 /// What a config naming `model`, not a Gemini one, for agy is told.
 fn not_gemini(model: &str) -> String {
@@ -1006,9 +912,6 @@ fn default_backends() -> Vec<Backend> {
             effort: None,
             timeout: None,
             concurrency: None,
-            when_busy: None,
-            auth: None,
-            reserve: None,
         })
     };
     vec![
@@ -1021,10 +924,6 @@ fn default_backends() -> Vec<Backend> {
 /// The share of Gemini's five-hour bucket kept for hard reviews, whichever Gemini model spends
 /// it: Argon draws on the same group as Neon and Flash.
 const DEFAULT_GEMINI_RESERVE: f64 = 0.2;
-
-/// The pool an old config's `agy-argon` names when it configures no pool of that name: Argon
-/// shares the Gemini group's quota (spec #47).
-const FOLDED: (&str, &str) = ("agy-argon", "agy-gemini");
 
 /// review.sh's chains, over [`default_backends`]. Argon left them (owner, 2026-11-24): it
 /// shares the Gemini quota, and the replays' known findings went to the models kept. Config can
@@ -1067,7 +966,7 @@ fn default_chain(tier: Tier, backends: &[Backend], listing: &mut Option<Listing>
             .iter()
             .position(|backend| backend.name == LIGHT_POOL)
             .and_then(|backend| {
-                let model = listing.as_mut()?.light(backends[backend].auth)?;
+                let model = listing.as_mut()?.light()?;
                 let effort = agy::takes_effort(&model.id)
                     .then(|| level(&model.id))
                     .flatten();
@@ -1084,7 +983,7 @@ fn default_chain(tier: Tier, backends: &[Backend], listing: &mut Option<Listing>
         .iter()
         .filter_map(|step| parse_step(step, backends).ok())
         .filter(|step| match (&step.model, backends[step.backend].cli) {
-            (Some(model), Cli::Agy) => !unlisted(listing, backends[step.backend].auth, model),
+            (Some(model), Cli::Agy) => !unlisted(listing, model),
             _ => true,
         });
     light.into_iter().chain(steps).collect()
@@ -1098,49 +997,40 @@ fn level(id: &str) -> Option<String> {
 /// What a refusal of a model agy doesn't list asks for.
 const NAME_A_LISTED: &str = "name one `agy models` lists and fix the config";
 
-/// agy's model listings for one config load, asked of agy once per way of signing in, as
-/// each pool signs in: a subscription and an API key may list different models. Not kept
-/// between loads, so a model that leaves agy's list leaves the chains at the next review.
+/// agy's model listing for one config load, asked of agy once, when a chain first needs it. Not
+/// kept between loads, so a model that leaves agy's list leaves the chains at the next review.
 struct Listing<'a> {
     agy: &'a dyn AgyModels,
-    /// Each sign-in's listing, once asked; empty when agy gave none.
-    asked: HashMap<AgyAuth, Vec<Listed>>,
+    /// The listing, once asked; empty when agy gave none.
+    asked: Option<Vec<Listed>>,
 }
 
 impl<'a> Listing<'a> {
     fn new(agy: &'a dyn AgyModels) -> Listing<'a> {
-        Listing {
-            agy,
-            asked: HashMap::new(),
-        }
+        Listing { agy, asked: None }
     }
 
-    /// The models agy lists to `auth`; empty when it gives no listing.
-    fn models(&mut self, auth: AgyAuth) -> &[Listed] {
+    /// The models agy lists; empty when it gives no listing.
+    fn models(&mut self) -> &[Listed] {
         let agy = self.agy;
-        self.asked.entry(auth).or_insert_with(|| {
-            agy.list(auth)
+        self.asked.get_or_insert_with(|| {
+            agy.list()
                 .map_or_else(|_| Vec::new(), |text| agy::listed(&text))
         })
     }
 
-    /// Whether agy knows `model` for `auth`: none when agy gives no listing to tell by.
-    fn knows(&mut self, auth: AgyAuth, model: &str) -> Option<bool> {
-        let models = self.models(auth);
-        (!models.is_empty()).then(|| agy::knows(models, model))
-    }
-
-    /// The light Gemini model agy lists to `auth`, if any.
-    fn light(&mut self, auth: AgyAuth) -> Option<Listed> {
-        agy::light(self.models(auth)).cloned()
+    /// The light Gemini model agy lists, if any.
+    fn light(&mut self) -> Option<Listed> {
+        agy::light(self.models()).cloned()
     }
 }
 
-/// Whether agy's listing for `auth`, where there is one, lacks `model`.
-fn unlisted(listing: &mut Option<Listing>, auth: AgyAuth, model: &str) -> bool {
-    listing
-        .as_mut()
-        .is_some_and(|listing| listing.knows(auth, model) == Some(false))
+/// Whether agy's listing, where there is one, lacks `model`.
+fn unlisted(listing: &mut Option<Listing>, model: &str) -> bool {
+    listing.as_mut().is_some_and(|listing| {
+        let models = listing.models();
+        !models.is_empty() && !agy::knows(models, model)
+    })
 }
 
 pub fn cli_name(cli: Cli) -> &'static str {

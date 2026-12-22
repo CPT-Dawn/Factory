@@ -11,7 +11,7 @@
 //! are hidden too. The runtime dir (`$XDG_RUNTIME_DIR`, with the factory's, herdr's, systemd's
 //! and other sockets) is an empty tmpfs, Docker's socket, when it is there, is masked, and `/dev` is a minimal
 //! private one with its own `/dev/shm`. agy's subscription login reads its token from the
-//! Secret Service keyring over the session bus, so for it the bus is given back through
+//! Secret Service keyring over the session bus, so the bus is given back through
 //! `xdg-dbus-proxy`, filtered to the keyring alone: systemd's user manager, which would run
 //! anything outside the guard, isn't reachable through it. A fresh `/proc` lets agy's own
 //! sandbox start its user namespace inside the guard.
@@ -47,15 +47,6 @@ const PROXY_READY: Duration = Duration::from_secs(10);
 /// rootless Docker keeps its socket in the runtime dir, which the guard hides whole.
 const MASKED: [&str; 1] = ["/run/docker.sock"];
 
-/// Whether a guarded program reaches the session bus.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Bus {
-    /// Through the proxy, to the keyring alone: agy's subscription login.
-    Keyring,
-    /// Not at all.
-    Closed,
-}
-
 /// A guard that is up: programs run under it with [`Guard::command`] while it lives, and the
 /// bus proxy it started, if any, stops when it drops.
 pub struct Guard {
@@ -65,14 +56,13 @@ pub struct Guard {
 
 impl Guard {
     /// The guard for a program that may write only to `writable` and agy's own state, and
-    /// reaches the bus as `bus` says. `Err` says, in one line, why it can't start.
-    pub fn start(writable: &[&Path], bus: Bus) -> Result<Guard, String> {
+    /// reaches the session bus through a proxy to the keyring alone, for agy's subscription
+    /// login. `Err` says, in one line, why it can't start.
+    pub fn start(writable: &[&Path]) -> Result<Guard, String> {
         let env = Env::current();
-        let proxy = match (bus, env.session_bus()) {
-            (Bus::Keyring, Some((address, target))) => {
-                Some((Proxy::start(&env.socket_dir(), &address)?, target))
-            }
-            _ => None,
+        let proxy = match env.session_bus() {
+            Some((address, target)) => Some((Proxy::start(&env.socket_dir(), &address)?, target)),
+            None => None,
         };
         let args = args(
             &env,

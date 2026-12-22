@@ -45,7 +45,7 @@ use factory_adapters::reviewer::{
     Agy, AgyModelsCli, Claude, Codex, Job, Reviewer, ReviewerError, home_of,
 };
 use factory_core::exit::Exit;
-use factory_core::quota::{Reset, WhenBusy};
+use factory_core::quota::Reset;
 use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
     Standing, Tie, Verdict,
@@ -82,10 +82,9 @@ const EVIDENCE: &str = "factory-evidence.md";
 const MAX_TIMEOUT_S: u64 = 7 * 24 * 60 * 60;
 /// A touched doc larger than this is named in the bundle, not carried.
 const DOC_BYTES: u64 = 12 * 1024;
-/// The reviewer skill a prompt carries when neither the caller nor the config names one.
+/// The reviewer skill a prompt carries when the caller names none.
 const DEFAULT_SKILL: &str = ".agents/skills/code-review/SKILL.md";
-/// The reviewer rules the Claude stand-in's prompt carries when the config names none: the file
-/// Codex reads its own from.
+/// The reviewer rules the Claude stand-in's prompt carries: the file Codex reads its own from.
 const DEFAULT_STEERING: &str = ".codex/AGENTS.md";
 /// The line a report Claude reviewed opens with: Claude's agents write the work, so its
 /// review is no second vendor's (spec #215).
@@ -100,7 +99,7 @@ pub struct Args {
     pub timeout: Option<Duration>,
     /// The ticket's tier, as the caller named it.
     pub tier: Option<String>,
-    /// The reviewer skill the prompt carries, over the config's.
+    /// The reviewer skill the prompt carries, over the default.
     pub skill: Option<PathBuf>,
     /// The review is an escalation's, which may run rounds 3 and 4.
     pub escalation: bool,
@@ -237,7 +236,6 @@ fn reviewer(
             Agy::new(
                 model,
                 effort,
-                backend.auth,
                 paths.state.join("agy-usage.json"),
                 paths.state.join("checkouts"),
             )
@@ -394,8 +392,8 @@ fn review(
     let bundle = inputs.bundle(args, &run.repo, tier).render();
     write(&files.bundle, &bundle)?;
     run.bundle_bytes = u64::try_from(bundle.len()).ok();
-    let skill = skill(args, setup)?;
-    let rules = given_or_home("reviewer rules", setup.steering.as_ref(), DEFAULT_STEERING)?;
+    let skill = skill(args)?;
+    let rules = at_home(DEFAULT_STEERING);
     let chain = setup.chain(tier);
     // The steps tried and done with: one whose model ran out while its pool's next model
     // is next in the chain.
@@ -429,7 +427,6 @@ fn review(
                 why.join(", ")
             )));
         }
-        let last = pools.len().saturating_sub(1);
         let slots = AcquireParams {
             resume: None,
             codex,
@@ -443,24 +440,12 @@ fn review(
             }),
             backends: pools
                 .iter()
-                .enumerate()
-                .map(|(at, &index)| {
+                .map(|&index| {
                     let backend = &setup.backends[index];
-                    // A busy pool passes the review on, but the chain's last waits for a slot.
-                    let chained = if at == last {
-                        WhenBusy::Queue
-                    } else {
-                        WhenBusy::Next
-                    };
                     BackendSlots {
                         cli: Some(config::cli_name(backend.cli).to_owned()),
                         name: backend.name.clone(),
                         concurrency: backend.concurrency,
-                        when_busy: backend.when_busy.unwrap_or(chained).into(),
-                        // Only agy steps over: Codex has its hold, and Claude stands in last.
-                        step_over_ms: (backend.cli == Cli::Agy).then(|| {
-                            u64::try_from(setup.step_over.as_millis()).unwrap_or(u64::MAX)
-                        }),
                     }
                 })
                 .collect(),
@@ -787,25 +772,19 @@ fn review(
     Ok(done)
 }
 
-/// The reviewer skill the prompt carries: the caller's, else the config's, else the default
-/// when it is there. A skill the caller or the config names must be readable.
-fn skill(args: &Args, setup: &ReviewSetup) -> Result<Option<String>, Failure> {
-    let named = args.skill.as_ref().or(setup.skill.as_ref());
-    given_or_home("reviewer skill", named, DEFAULT_SKILL)
+/// The reviewer skill the prompt carries: the caller's, which must be readable, else the default
+/// when it is there.
+fn skill(args: &Args) -> Result<Option<String>, Failure> {
+    match &args.skill {
+        Some(named) => read_given("reviewer skill", named).map(Some),
+        None => Ok(at_home(DEFAULT_SKILL)),
+    }
 }
 
-/// The text of the file `named`, which must be readable, else of `default` in the home folder
-/// when it is there.
-fn given_or_home(
-    what: &str,
-    named: Option<&PathBuf>,
-    default: &str,
-) -> Result<Option<String>, Failure> {
-    if let Some(named) = named {
-        return read_given(what, named).map(Some);
-    }
-    let default = env::var_os("HOME").map(|home| PathBuf::from(home).join(default));
-    Ok(default.and_then(|path| fs::read_to_string(path).ok()))
+/// The text of the file `path` in the home folder, when it is there.
+fn at_home(path: &str) -> Option<String> {
+    let home = PathBuf::from(env::var_os("HOME")?);
+    fs::read_to_string(home.join(path)).ok()
 }
 
 /// The pools a run may still be granted, in the chain's order: each with a step not yet

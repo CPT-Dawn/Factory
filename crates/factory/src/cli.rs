@@ -78,7 +78,7 @@ pub enum Command {
         /// (a spec review is its own tier, spec; a small or docs-only diff is trivial unless tagged hard)
         #[arg(long, value_name = "TIER")]
         tier: Option<String>,
-        /// The reviewer skill the prompt carries (default: the config's, else
+        /// The reviewer skill the prompt carries (default:
         /// ~/.agents/skills/code-review/SKILL.md)
         #[arg(long, value_name = "FILE")]
         skill: Option<PathBuf>,

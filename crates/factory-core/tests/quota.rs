@@ -1,7 +1,7 @@
 //! The quota state machine, the router's pick and the out-of-quota readers (spec #1,
 //! "Reviewer router").
 
-use factory_core::quota::{self, AgyUsage, Candidate, Pick, Quota, Reset, WhenBusy};
+use factory_core::quota::{self, AgyUsage, Candidate, Pick, Quota, Reset};
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{GroupWindow, QuotaGroup, WindowKind, WindowState};
 
@@ -19,16 +19,14 @@ fn idle(quota: Quota) -> Candidate {
         quota,
         running: 0,
         concurrency: 1,
-        when_busy: WhenBusy::Queue,
     }
 }
 
-fn full(when_busy: WhenBusy) -> Candidate {
+fn full() -> Candidate {
     Candidate {
         quota: Quota::Unknown,
         running: 1,
         concurrency: 1,
-        when_busy,
     }
 }
 
@@ -87,23 +85,14 @@ fn the_router_takes_the_first_backend_with_quota_and_a_free_slot_or_says_why_not
             Pick::Take(0),
         ),
         (
-            "busy, next",
-            vec![full(WhenBusy::Next), idle(Quota::Unknown)],
+            "first busy",
+            vec![full(), idle(Quota::Unknown)],
             Pick::Take(1),
         ),
-        (
-            "busy, queue",
-            vec![full(WhenBusy::Queue), idle(Quota::Unknown)],
-            Pick::Wait,
-        ),
-        (
-            "all busy",
-            vec![full(WhenBusy::Next), full(WhenBusy::Next)],
-            Pick::Wait,
-        ),
+        ("all busy", vec![full(), full()], Pick::Wait),
         (
             "busy then cooling",
-            vec![full(WhenBusy::Next), idle(cooling(T13_00))],
+            vec![full(), idle(cooling(T13_00))],
             Pick::Wait,
         ),
         (
@@ -121,42 +110,13 @@ fn the_router_takes_the_first_backend_with_quota_and_a_free_slot_or_says_why_not
 }
 
 #[test]
-fn a_review_queued_on_a_busy_agy_pool_steps_over_to_a_later_one_with_room_once_its_wait_is_up() {
-    let step_over = WhenBusy::QueueUntil(at(T10_00 + 180));
-    let queued = [full(step_over), idle(Quota::Unknown)];
+fn a_waiting_review_looks_again_at_the_first_reset_to_come() {
+    let cooling = |seconds| idle(Quota::CoolingDown { until: at(seconds) });
+    let waits = [full(), cooling(T13_00), cooling(T11_00)];
 
-    assert_eq!(quota::pick(&queued, at(T10_00 + 179)), Pick::Wait);
-    assert_eq!(
-        quota::next_look(&queued, at(T10_00 + 179)),
-        Some(at(T10_00 + 180))
-    );
-    assert_eq!(quota::pick(&queued, at(T10_00 + 180)), Pick::Take(1));
-    assert_eq!(
-        quota::pick(&[full(step_over), full(WhenBusy::Queue)], at(T10_00 + 600)),
-        Pick::Wait,
-        "with every pool busy it still queues"
-    );
-    assert_eq!(
-        quota::pick(&[full(WhenBusy::Queue), idle(Quota::Unknown)], at(T13_00)),
-        Pick::Wait,
-        "a pool that queues with no step-over holds the review"
-    );
-}
-
-#[test]
-fn a_waiting_review_looks_again_at_the_first_reset_or_step_over_to_come() {
-    let cooling = idle(Quota::CoolingDown { until: at(T13_00) });
-    let stepping = full(WhenBusy::QueueUntil(at(T11_00)));
-
-    assert_eq!(
-        quota::next_look(&[cooling, stepping], at(T10_00)),
-        Some(at(T11_00))
-    );
-    assert_eq!(
-        quota::next_look(&[cooling, stepping], at(T11_00)),
-        Some(at(T13_00))
-    );
-    assert_eq!(quota::next_look(&[full(WhenBusy::Queue)], at(T10_00)), None);
+    assert_eq!(quota::next_look(&waits, at(T10_00)), Some(at(T11_00)));
+    assert_eq!(quota::next_look(&waits, at(T11_00)), Some(at(T13_00)));
+    assert_eq!(quota::next_look(&[full()], at(T10_00)), None);
 }
 
 #[test]
@@ -165,7 +125,6 @@ fn a_concurrency_above_one_lets_that_many_reviews_run() {
         quota: Quota::Unknown,
         running: 1,
         concurrency: 2,
-        when_busy: WhenBusy::Queue,
     };
 
     assert_eq!(quota::pick(&[two], at(T10_00)), Pick::Take(0));

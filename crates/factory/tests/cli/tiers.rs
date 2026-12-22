@@ -5,7 +5,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -164,7 +163,7 @@ impl Lab {
         self.sandbox.fake(
             "agy",
             &format!(
-                "if [ \"$1\" = models ]; then [ -n \"$GEMINI_API_KEY\" ] && exec cat '{models}-key'; cat '{models}'; exit 0; fi\n\
+                "if [ \"$1\" = models ]; then cat '{models}'; exit 0; fi\n\
                  if [ \"$2\" = /usage ]; then cat '{usage}'; exit 0; fi\n\
                  printf '%s' \"$2\" > \"$0.prompt\"\n\
                  model=; effort=; log=; prev=; for a in \"$@\"; do [ \"$prev\" = --model ] && model=$a; [ \"$prev\" = --effort ] && effort=$a; [ \"$prev\" = --log-file ] && log=$a; prev=$a; done\n\
@@ -819,28 +818,6 @@ fn a_model_that_leaves_agys_list_leaves_the_trivial_chain_at_the_next_review() {
 }
 
 #[test]
-fn each_agy_pool_is_checked_against_what_agy_lists_to_its_sign_in() {
-    let sandbox = Sandbox::new().env("GEMINI_API_KEY", "test-key");
-    let lab = Lab::in_sandbox(sandbox, "tiny", 0.9, 1.0, &["ok"]);
-    must(
-        fs::write(
-            lab.file("models-key"),
-            "gemini-4-carbon-high\tGemini 4 Carbon (High)\n",
-        ),
-        "write the API key's models",
-    );
-    lab.configure(
-        "[[review.backend]]\ncli = \"agy\"\nname = \"agy-sub\"\nmodel = \"gemini-4-neon-high\"\n\n\
-         [[review.backend]]\ncli = \"agy\"\nname = \"agy-key\"\nauth = \"api-key\"\nmodel = \"gemini-4-carbon-high\"\n",
-    );
-
-    let out = lab.review(&["base", "t174-r1"]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who(), ["agy gemini-4-neon-high"]);
-}
-
-#[test]
 fn without_agys_listing_the_trivial_chain_starts_past_the_light_model() {
     let lab = Lab::new("tiny", 0.9, 1.0, &["ok"]);
     lab.models("");
@@ -996,80 +973,11 @@ fn with_the_agy_pool_full_a_spec_review_runs_on_codex_and_says_so() {
     }
 }
 
-/// One-slot agy pools that queue when full, with a review's wait on them cut to a second.
-const QUEUE_ON_AGY: &str = "[review]\nstep_over = \"1s\"\n\n\
-    [[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"gemini-4-neon-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
-    [[review.backend]]\ncli = \"agy\"\nname = \"agy-hydrogen\"\nmodel = \"gemini-4-hydrogen-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
-    [[review.backend]]\ncli = \"codex\"\nmodel = \"gpt-6.2-sol\"\nconcurrency = 1\n";
-
 #[test]
-fn a_review_queued_on_full_agy_pools_steps_over_to_codex_once_its_wait_is_up() {
+fn with_every_pool_full_a_review_queues_for_a_slot() {
     let lab = Lab::new("code", 0.9, 1.0, &["hold", "hold", "ok"]);
-    lab.configure(QUEUE_ON_AGY);
-    let review = |label: &str| {
-        let mut cmd = lab
-            .sandbox
-            .factory_command(&["review", "--tier", "hard", "base", label]);
-        cmd.current_dir(&lab.repo);
-        spawn(cmd)
-    };
-    let gemini = review("t1-r1");
-    assert!(world::poll_until(|| lab.runs().len() == 1), "t1 started");
-    // The agy-hydrogen pool is full too: this review waits its second on agy-gemini first.
-    let second = review("t2-r1");
-    assert!(world::poll_until(|| lab.runs().len() == 2), "t2 started");
-
-    let started = Instant::now();
-    let codex = review("t3-r1");
-    let ran = world::poll_until(|| lab.runs().len() == 3);
-    let waited = started.elapsed();
-    fs::write(lab.file("release"), "").unwrap();
-
-    assert!(ran, "t3 never ran: {:?}", lab.runs());
-    // The holds keep both agy pools until they are released, or a minute on, so a run this soon
-    // is the step-over's, not a freed slot's.
-    assert!(
-        (Duration::from_secs(1)..Duration::from_secs(5)).contains(&waited),
-        "stepped over after {waited:?}"
-    );
-    let out = finish(codex);
-    assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(
-        lab.who(),
-        [
-            "agy gemini-4-neon-high",
-            "agy gemini-4-hydrogen-high",
-            "codex"
-        ]
-    );
-    // The held reviews end as they are released, maybe after this one.
-    let event = lab.review_event("t3-r1");
-    assert_eq!(event["label"], "t3-r1", "{event}");
-    assert_eq!(event["pool"], "codex", "{event}");
-    assert_eq!(event["model"], "gpt-6.2-sol", "{event}");
-    assert_eq!(finish(gemini).code, 0);
-    assert_eq!(finish(second).code, 0);
-}
-
-#[test]
-fn a_step_over_that_is_no_duration_is_refused_at_config_load() {
-    let lab = Lab::new("code", 0.9, 1.0, &["ok"]);
-    lab.configure("[review]\nstep_over = \"soon\"\n");
-
-    let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
-
-    assert_eq!(out.code, 3, "{out:?}");
-    assert!(out.stderr.contains("review.step_over"), "{out:?}");
-    assert!(lab.runs().is_empty(), "{:?}", lab.runs());
-}
-
-#[test]
-fn with_every_pool_full_a_review_still_queues_past_its_wait() {
-    let lab = Lab::new("code", 0.9, 1.0, &["hold", "hold", "ok"]);
-    // A step-over of no time: a review that asks is past it at once.
     lab.configure(
-        "[review]\nstep_over = \"0s\"\n\n\
-         [[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"gemini-4-neon-high\"\nconcurrency = 1\nwhen_busy = \"queue\"\n\n\
+        "[[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"gemini-4-neon-high\"\nconcurrency = 1\n\n\
          [[review.backend]]\ncli = \"agy\"\nname = \"agy-hydrogen\"\nmodel = \"gemini-4-hydrogen-high\"\nconcurrency = 1\n",
     );
     let review = |label: &str| {
@@ -1343,21 +1251,6 @@ fn a_review_claude_ran_is_flagged_same_vendor_in_its_event_and_report() {
     assert_eq!(event.get("same_vendor"), None, "{event}");
     let report = read(&other.reviews().join("t14c-r1.md"));
     assert!(!report.contains("Same-vendor"), "{report}");
-}
-
-#[test]
-fn a_chain_naming_agy_argon_runs_argon_on_the_gemini_pool() {
-    let lab = Lab::new("code", 0.9, 1.0, &["ok"]);
-    lab.models(WITH_ARGON_AND_FLASH);
-    lab.configure(
-        "[review.chains]\nhard = [\"agy-argon:gemini-4-argon-high:high\", \"codex:gpt-6.2-sol:high\"]\n",
-    );
-
-    let out = lab.review(&["--tier", "hard", "base", "t13-r1"]);
-
-    assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(lab.who(), ["agy gemini-4-argon-high"]);
-    assert_eq!(lab.last_event()["pool"], "agy-gemini");
 }
 
 #[test]
