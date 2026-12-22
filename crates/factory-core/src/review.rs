@@ -552,6 +552,17 @@ pub enum Doc<'a> {
     TooLong(&'a str),
 }
 
+/// Where the standards a bundle carries stand towards the change under review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// The base has them and the change leaves them alone.
+    Base,
+    /// The base has them and the change edits them.
+    Edited,
+    /// The base has none: the change adds them.
+    Proposed,
+}
+
 /// Everything a reviewer reads, gathered before it starts, so it re-runs and re-reads nothing.
 #[derive(Clone, Debug)]
 pub struct Bundle<'a> {
@@ -577,8 +588,9 @@ pub struct Bundle<'a> {
     /// The Markdown files the diff touches: a doc often states the rule its own change must
     /// follow (docs/flakes.md: waits need a deadline).
     pub docs: Vec<Doc<'a>>,
-    /// The repo's standards file, which names what tooling already enforces.
-    pub standards: Option<Part<'a>>,
+    /// The repo's standards file, which names what tooling already enforces: the base's, so a
+    /// change can't edit the rules that judge it.
+    pub standards: Option<(Part<'a>, Standing)>,
     /// The implementer's record of the gates and checks it ran.
     pub evidence: Option<Part<'a>>,
 }
@@ -647,8 +659,18 @@ impl Bundle<'_> {
         }
         out.push_str("\n## Coding standards\n\n");
         match self.standards {
-            Some(standards) => {
-                out.push_str(&format!("From {}:\n\n", standards.name));
+            Some((standards, standing)) => {
+                let name = standards.name;
+                let base = format!("{} ({})", self.base, short(self.base_commit));
+                out.push_str(&match standing {
+                    Standing::Base => format!("From {name} at {base}:\n\n"),
+                    Standing::Edited => format!(
+                        "From {name} at {base}. The change under review edits this file. The base's text below judges the change; the edit is a change to judge, not a rule in force.\n\n"
+                    ),
+                    Standing::Proposed => format!(
+                        "None at {base}. The change under review adds {name}, carried below as proposed: a change to judge, not a rule in force.\n\n"
+                    ),
+                });
                 block(&mut out, standards.text, "");
             }
             None => out.push_str("none documented: the smell baseline only\n"),

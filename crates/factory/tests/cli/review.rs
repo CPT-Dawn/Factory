@@ -9,7 +9,7 @@ use crate::support::Sandbox;
 
 /// Codex the one backend, so a test about Codex's review meets no agy pool on the way: an agy
 /// whose usage can't be read is skipped with a line on stderr.
-fn codex_only(sandbox: &Sandbox) {
+pub(crate) fn codex_only(sandbox: &Sandbox) {
     configure(sandbox, "[[review.backend]]\ncli = \"codex\"\n");
 }
 

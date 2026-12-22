@@ -44,7 +44,7 @@ use factory_core::exit::Exit;
 use factory_core::quota::{Reset, WhenBusy};
 use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
-    Tie, Verdict,
+    Standing, Tie, Verdict,
 };
 use factory_core::tier::{self, Tier};
 use factory_core::timestamp::Timestamp;
@@ -855,7 +855,7 @@ struct Inputs {
     /// The Markdown files this round's diff touches: each one's path and its text, none when
     /// it is too long to carry.
     docs: Vec<(String, Option<String>)>,
-    standards: Option<(String, String)>,
+    standards: Option<(String, String, Standing)>,
     evidence: Option<(String, String)>,
 }
 
@@ -918,13 +918,7 @@ impl Inputs {
                 Some((change.path.clone(), text))
             })
             .collect();
-        let standards = STANDARDS.iter().find_map(|name| {
-            let path = top.join(name);
-            let text = fs::read_to_string(&path)
-                .ok()
-                .filter(|text| !text.is_empty())?;
-            Some((path.display().to_string(), text))
-        });
+        let standards = standards(repo, &base_commit)?;
         let evidence = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
         let evidence = fs::read_to_string(&evidence)
             .ok()
@@ -976,10 +970,46 @@ impl Inputs {
                     None => Doc::TooLong(name),
                 })
                 .collect(),
-            standards: self.standards.as_ref().map(part),
+            standards: self
+                .standards
+                .as_ref()
+                .map(|(name, text, standing)| (Part { name, text }, *standing)),
             evidence: self.evidence.as_ref().map(part),
         }
     }
+}
+
+/// The standards that judge the change: the first of [`STANDARDS`] the base commit has, or,
+/// where it has none, the first the change adds. A file the working tree alone holds is
+/// neither.
+fn standards(
+    repo: &impl Repo,
+    base_commit: &str,
+) -> Result<Option<(String, String, Standing)>, Failure> {
+    let text = |rev: &str, name: &str| {
+        let text = repo.text(rev, name).map_err(git_failed)?;
+        Ok::<_, Failure>(text.filter(|text| !text.is_empty()))
+    };
+    let fork = repo.fork(base_commit).map_err(git_failed)?;
+    let edited = |name: &str| Ok::<_, Failure>(text(&fork, name)? != text("HEAD", name)?);
+    for name in STANDARDS {
+        if let Some(base) = text(base_commit, name)? {
+            let standing = if edited(name)? {
+                Standing::Edited
+            } else {
+                Standing::Base
+            };
+            return Ok(Some((name.to_owned(), base, standing)));
+        }
+    }
+    for name in STANDARDS {
+        if let Some(added) = text("HEAD", name)?
+            && edited(name)?
+        {
+            return Ok(Some((name.to_owned(), added, Standing::Proposed)));
+        }
+    }
+    Ok(None)
 }
 
 /// The follow-up issue the caller named, as gh is asked for it, and its URL: an issue ref
