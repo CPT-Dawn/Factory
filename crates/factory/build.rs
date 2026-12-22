@@ -6,7 +6,6 @@
 //! The name must not go stale, in a worktree too (there `.git` is a file). The build reruns when
 //! a watched source path changes, the worktree's HEAD, index or reflog changes, or a branch ref
 //! is written (the common git dir keeps them, loose or packed).
-
 //!
 //! It runs git with std alone. A build dependency on another crate of the workspace would have
 //! cargo build that crate, and all it depends on, a second time: what a build script needs is
