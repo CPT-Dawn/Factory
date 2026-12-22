@@ -2284,6 +2284,7 @@ impl Report<'_> {
         if versions.is_empty() {
             return Vec::new();
         }
+        let failed = self.fails_by_session();
         let mut rows: Vec<(f64, String)> = versions
             .iter()
             .map(|h| {
@@ -2292,13 +2293,7 @@ impl Report<'_> {
                     .copied()
                     .filter(|x| x.harness.as_deref().unwrap_or("?") == h)
                     .collect();
-                let ids: HashSet<&str> = s.iter().map(|x| x.id.as_str()).collect();
-                let fails = self
-                    .store
-                    .tool_errors
-                    .iter()
-                    .filter(|e| e.kind == "fail" && ids.contains(e.session.as_str()))
-                    .count();
+                let fails: usize = s.iter().filter_map(|x| failed.get(x.id.as_str())).sum();
                 let att: Vec<&Session> =
                     s.iter().copied().filter(|x| x.kind == "attended").collect();
                 let rv: Vec<&Event> = reviews
@@ -2433,6 +2428,15 @@ impl Report<'_> {
             .collect()
     }
 
+    /// Each session's tool errors that count against the harness.
+    fn fails_by_session(&self) -> HashMap<&str, usize> {
+        let mut fails: HashMap<&str, usize> = HashMap::new();
+        for e in self.store.tool_errors.iter().filter(|e| e.kind == "fail") {
+            *fails.entry(e.session.as_str()).or_default() += 1;
+        }
+        fails
+    }
+
     /// The window's sessions but subagents, oldest first, with their tokens alone and with their
     /// subagents', tool calls, failures, interrupts and skills: the bun tool's `sessions` table.
     pub fn sessions_table(&self, w: &Window) -> Vec<String> {
@@ -2443,10 +2447,7 @@ impl Report<'_> {
                 *subs.entry(parent).or_default() += total_tokens(s);
             }
         }
-        let mut fails: HashMap<&str, usize> = HashMap::new();
-        for e in self.store.tool_errors.iter().filter(|e| e.kind == "fail") {
-            *fails.entry(e.session.as_str()).or_default() += 1;
-        }
+        let fails = self.fails_by_session();
         let mut top: Vec<&Session> = all
             .iter()
             .copied()
