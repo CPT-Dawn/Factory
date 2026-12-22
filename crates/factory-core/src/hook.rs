@@ -19,6 +19,7 @@ pub use private::{
     private_address, pushed_address,
 };
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -824,11 +825,22 @@ fn push_args(args: &[String]) -> Push {
     }
 }
 
-/// `next` as seen from `base`: an absolute path stands alone.
+/// `next` as seen from `base`: an absolute path stands alone, and so does one from the home
+/// directory, which `$HOME` names as well as `~` does.
 fn join(base: Option<&str>, next: &str) -> String {
+    let next = ["$HOME", "${HOME}"]
+        .iter()
+        .find_map(|home| next.strip_prefix(home))
+        .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+        .map_or_else(
+            || Cow::Borrowed(next),
+            |rest| Cow::Owned(format!("~{rest}")),
+        );
     match base {
-        Some(base) => Path::new(base).join(next).to_string_lossy().into_owned(),
-        None => next.to_owned(),
+        Some(base) if !next.starts_with('~') => {
+            Path::new(base).join(&*next).to_string_lossy().into_owned()
+        }
+        _ => next.into_owned(),
     }
 }
 

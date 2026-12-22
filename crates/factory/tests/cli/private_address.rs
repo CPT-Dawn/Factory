@@ -401,6 +401,26 @@ fn a_first_commit_is_checked_whatever_log_show_root_says() {
 }
 
 #[test]
+fn a_repo_named_from_the_home_directory_is_found() {
+    let (sandbox, repo) = guarded();
+    let home = sandbox.path("home");
+    std::os::unix::fs::symlink(&repo, home.join("linked")).unwrap();
+    stage(&sandbox, &repo, "a.txt", format!("{OWNER}\n"));
+    for command in [
+        "cd $HOME/linked && git commit -m x",
+        "cd \"${HOME}/linked\" && git commit -m x",
+        "git -C \"$HOME/linked\" commit -m x",
+        "cd /tmp && cd ~/linked && git commit -m x",
+        "cd / && git -C ~/linked commit -m x",
+    ] {
+        assert!(
+            refused(&sandbox, &repo, command).contains("a.txt:1"),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn a_worktree_named_with_dash_c_is_checked_for_commit_and_push() {
     let (sandbox, repo) = guarded_with_a_remote();
     let tree = sandbox.path("tree");
