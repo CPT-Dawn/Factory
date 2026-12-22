@@ -82,7 +82,7 @@ fn is_running(pid: &str) -> bool {
 
 #[test]
 fn six_items_run_three_at_a_time_on_three_phones_each_once() {
-    let (sandbox, world) = phones(3);
+    let (sandbox, world) = ready_phones(3);
     let (lead, wt) = (Agent::start(), world.worktree("plain-each"));
     // The first items wait for one another: fewer than three at once would never end.
     let together = "until [ \"$(wc -l < started)\" -ge 3 ]; do sleep 0.05; done; echo \"out $1\"";
@@ -123,7 +123,7 @@ fn six_items_run_three_at_a_time_on_three_phones_each_once() {
 
 #[test]
 fn one_failing_item_fails_the_run_and_stops_no_other() {
-    let (sandbox, world) = phones(3);
+    let (sandbox, world) = ready_phones(3);
     let (lead, wt) = (Agent::start(), world.worktree("plain-fails"));
     let fails = "[ \"$1\" != b ] || exit 3";
 
@@ -158,7 +158,7 @@ fn one_failing_item_fails_the_run_and_stops_no_other() {
 
 #[test]
 fn a_phone_lost_midway_puts_its_item_back_once() {
-    let (sandbox, world) = phones(3);
+    let (sandbox, world) = ready_phones(3);
     let (lead, wt) = (Agent::start(), world.worktree("plain-lost"));
     // Item b fails once its phone is gone, as a flow on it would.
     let on_a_lost_phone = "if [ \"$1\" = b ] && [ ! -e lost ]; then\n\
@@ -223,7 +223,7 @@ fn a_phone_that_a_loose_cable_drops_for_a_moment_is_no_lost_device() {
 fn a_signal_midway_leaves_no_lease_waiter_reservation_or_process() {
     // SIGKILL can't be passed on: the items stop because the run is gone.
     for (signal, code) in [(Signal::TERM, Some(143)), (Signal::KILL, None)] {
-        let (sandbox, world) = phones(3);
+        let (sandbox, world) = ready_phones(3);
         let (lead, wt) = (Agent::start(), world.worktree("demo-signal"));
         slots(&wt, 4, 4);
         let hangs = "until [ -e never ]; do sleep 0.05; done";
@@ -275,7 +275,7 @@ fn a_second_owner_who_waits_gets_the_next_phone_given_back() {
         &["--phone", "--jobs", "6"],
         &["--jobs", "6"],
     ] {
-        let (sandbox, world) = phones(3);
+        let (sandbox, world) = ready_phones(3);
         // No emulator to turn to: a request for any device waits for a phone too.
         write_machine_config(&sandbox, "\"maxEmulators\": 0");
         let (lead, other) = (Agent::start(), Agent::start());
@@ -432,7 +432,7 @@ fn an_item_granted_after_a_wait_waits_no_more_while_its_phone_is_readied() {
 
 #[test]
 fn an_owners_slot_cap_does_not_stop_it_short_of_the_phones() {
-    let (sandbox, world) = phones(3);
+    let (sandbox, world) = ready_phones(3);
     let (lead, wt) = (Agent::start(), world.worktree("demo-cap"));
     slots(&wt, 4, 1);
     let together = "until [ \"$(wc -l < started)\" -ge 3 ]; do sleep 0.05; done";

@@ -7,13 +7,18 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use super::lab::{Agent, devlab, for_owner, lab, waiting, write_machine_config};
+use super::lab::{Agent, devlab, for_owner, lab, lab_in, waiting, write_machine_config};
 use crate::support::world::{World, poll_until};
 use crate::support::{Sandbox, finish, run, spawn};
 
 /// The lab with phones FAKEPHONE01 to FAKEPHONE0`n` plugged in, each ready.
 pub(crate) fn phones(n: u32) -> (Sandbox, World) {
-    let (sandbox, world) = lab();
+    phones_in(Sandbox::new(), n)
+}
+
+/// [`phones`] in `sandbox`.
+fn phones_in(sandbox: Sandbox, n: u32) -> (Sandbox, World) {
+    let (sandbox, world) = lab_in(sandbox);
     for i in 1..=n {
         world
             .apply(&format!(
@@ -149,7 +154,8 @@ fn held(sandbox: &Sandbox, dir: &std::path::Path, owner: &Agent, args: &[&str]) 
 #[test]
 fn an_owner_holding_an_emulator_takes_a_free_phone_at_once() {
     // One phone: a cap of one phone per owner.
-    let (sandbox, world) = ready_phones(1);
+    let sandbox = Sandbox::new().env("FACTORY_FIRST_PROBES_MS", "10000");
+    let (sandbox, world) = phones_in(sandbox, 1);
     let lead = Agent::start();
     let [a, b] = ["plain-a", "plain-b"].map(|n| world.worktree(n));
     held(&sandbox, &a, &lead, &["acquire", "--emulator", "--quiet"]);
