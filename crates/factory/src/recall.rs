@@ -48,7 +48,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
                 })?;
             // A subagent's environment names its lead's session, and nothing tells them apart.
             let scope = format!(
-                "; searched the lead's log, session {id} (a subagent's own: --session <its id>)"
+                "; searched the main session's log, {id} (a subagent's own: --session <its id>)"
             );
             (find(&projects, &id)?, scope)
         }
