@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-23: lab::runs_queued_across_a_daemon_restart_keep_their_places_and_are_granted_in_turn
+
+- **Symptom**: 1 of 6 full runs at 48 test threads on a loaded PC failed with `the second run went before the first`.
+- **Cause**: the test. A `devlab run` gives its slot back as it ends, so the second run may start before the test sees the first one's process gone and looks whether the second has run. With 500 ms put before that look, main (82f7180) failed 8 of 8 runs.
+- **Fix**: each run appends its name to one file, and the test compares the order.
+
 ## 2026-12-22: docket::a_failed_read_forgets_no_etag_so_the_read_after_it_is_still_conditional
 
 - **Symptom**: a full run at 23:52 local time failed at `docket.rs:185`: one of the three reads sent no `If-None-Match`.
