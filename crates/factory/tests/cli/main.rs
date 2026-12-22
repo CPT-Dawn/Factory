@@ -27,6 +27,8 @@ mod docket;
 #[cfg(test)]
 mod doctor;
 mod durations;
+#[cfg(test)]
+mod github_https;
 mod harness;
 mod help;
 #[cfg(test)]

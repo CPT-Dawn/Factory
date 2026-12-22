@@ -153,6 +153,6 @@ impl GhListings {
         let path = listing.path(page);
         let mut cmd = Command::new("gh");
         cmd.args(["api", "-i"]).current_dir(dir);
-        answer(cmd, &path, etag)?.parsed(&path, |body| serde_json::from_str(body))
+        answer(cmd, &path, etag, TIMEOUT)?.parsed(&path, |body| serde_json::from_str(body))
     }
 }

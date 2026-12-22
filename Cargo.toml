@@ -26,6 +26,9 @@ proptest = "1"
 toml = "1.2"
 jiff = "1"
 tempfile = "3"
+# HTTPS for the daemon: blocking, on rustls with ring and Mozilla's bundled roots.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sha2 = "0.11"
 jsonschema = { version = "0.66", default-features = false }
 

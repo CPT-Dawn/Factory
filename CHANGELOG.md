@@ -35,6 +35,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - `devlab` no longer queues for memory when the stack it asks for runs already.
 - A review no longer writes `<label>.ledger.json`, review.sh's ledger of the run. A fix round reads the previous head from `.findings.json`, and still reads an old `.ledger.json`.
 - Red CI now means that a build or a test on main is broken. A main where only a security check failed (`audit`, `bun audit` or `cargo-deny advisories`) shows as an amber `audit`. One still being checked shows as `running 12m, was green`: how long, and how the last finished check ended. It was `unknown` on the cockpit and `pending` in `factory status`. `unknown` is left for when GitHub can't be read. The CI chip counts the red mains, or else the audits, or else the running ones. In `factory status --json` a main's `state` can be `audit`, and a main still checked has `since` and `last`. The cockpit feed stays at version 4, and an older CockPit app shows the new words as they are.
+- The daemon reads GitHub over HTTPS itself, with the token `gh auth token` gives it, instead of starting a `gh api` for each read. 20 reads take under 10 ms of CPU instead of 1.5 s. It goes back to `gh api` for a minute when GitHub can't be reached that way.
 - The Docket is read in three GitHub calls a round, however many repos you have. It took one for each repo before, and another for each with open issues.
 
 ### Removed

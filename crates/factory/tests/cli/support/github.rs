@@ -5,7 +5,8 @@
 //! and its head's check runs (with an ETag of the body, and `304 Not Modified` when the request
 //! sends it back, as GitHub does), on its commit statuses and its workflow runs, `gh api` on a job's logs, and `gh event listen`, which
 //! refuses as an account without event subscriptions does unless a test scripts it. Each read
-//! of the check runs is logged with its time and status in `github/polls`.
+//! of the check runs is logged with its time and status in `github/polls`. An [`Api`] serves the
+//! same answers over HTTP.
 //!
 //! For the CI watcher it also serves the repo's self-hosted runners, its queued and running
 //! workflow runs, each run's jobs and its open pull requests, and can be made to fail those reads
@@ -13,7 +14,12 @@
 //! served the same answers.
 
 use std::fs;
-use std::path::PathBuf;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
 
 use serde_json::{Value, json};
 
@@ -617,7 +623,164 @@ impl FakeGitHub {
     }
 }
 
-fn script(dir: &std::path::Path) -> String {
+/// One request the [`Api`] got, and the status it answered: 0 for none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Request {
+    pub path: String,
+    pub etag: Option<String>,
+    pub token: String,
+    pub status: u16,
+    /// Which connection it came on, from 1.
+    pub connection: usize,
+}
+
+/// How the [`Api`] treats a request.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Manner {
+    Answers,
+    /// It closes the connection.
+    HangsUp,
+    /// It says nothing and keeps the connection open.
+    Silent,
+}
+
+/// GitHub's API on a port of 127.0.0.1: it answers what the sandbox's fake `gh` would, to the one
+/// token it takes.
+pub struct Api {
+    dir: PathBuf,
+    state: Arc<Mutex<Served>>,
+}
+
+struct Served {
+    manner: Manner,
+    token: String,
+    requests: Vec<Request>,
+}
+
+impl Api {
+    /// Has the daemon of `sandbox` read GitHub here, with `token` as gh's token and the one taken.
+    pub fn serve(sandbox: Sandbox, token: &str) -> (Sandbox, FakeGitHub, Api) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind a port of loopback");
+        let port = listener.local_addr().expect("the port").port();
+        let sandbox = sandbox.env("FACTORY_GITHUB_PORT", port.to_string());
+        let github = FakeGitHub::install(&sandbox);
+        let api = Api {
+            dir: github.dir.clone(),
+            state: Arc::new(Mutex::new(Served {
+                manner: Manner::Answers,
+                token: token.to_owned(),
+                requests: Vec::new(),
+            })),
+        };
+        api.gh_token(token);
+        let (script, state) = (sandbox.path("scripts/gh"), Arc::clone(&api.state));
+        thread::spawn(move || {
+            for (nth, stream) in listener.incoming().enumerate() {
+                let (script, state) = (script.clone(), Arc::clone(&state));
+                let stream = stream.expect("a connection");
+                thread::spawn(move || talk(stream, nth + 1, &script, &state));
+            }
+        });
+        (sandbox, github, api)
+    }
+
+    /// Has gh hold `token`.
+    pub fn gh_token(&self, token: &str) {
+        fs::write(self.dir.join("token"), format!("{token}\n")).expect("write gh's token");
+    }
+
+    /// Takes `token` alone from now on.
+    pub fn takes(&self, token: &str) {
+        token.clone_into(&mut self.state.lock().expect("the api").token);
+    }
+
+    pub fn manner(&self, manner: Manner) {
+        self.state.lock().expect("the api").manner = manner;
+    }
+
+    /// Every request so far, oldest first.
+    pub fn requests(&self) -> Vec<Request> {
+        self.state.lock().expect("the api").requests.clone()
+    }
+}
+
+/// Answers the requests that come on `stream`, one after another, until either side closes it.
+fn talk(mut stream: TcpStream, connection: usize, script: &Path, state: &Mutex<Served>) {
+    let mut lines = BufReader::new(stream.try_clone().expect("a second handle")).lines();
+    loop {
+        let head: Vec<String> = lines
+            .by_ref()
+            .map_while(Result::ok)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        let Some(path) = head.first().and_then(|line| line.split(' ').nth(1)) else {
+            return;
+        };
+        let header = |name: &str| {
+            head.iter()
+                .filter_map(|line| line.split_once(": "))
+                .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.to_owned())
+        };
+        let mut request = Request {
+            path: path.trim_start_matches('/').to_owned(),
+            etag: header("if-none-match"),
+            token: header("authorization")
+                .and_then(|value| value.strip_prefix("Bearer ").map(str::to_owned))
+                .unwrap_or_default(),
+            status: 0,
+            connection,
+        };
+        let (manner, taken) = {
+            let state = state.lock().expect("the api");
+            (state.manner, state.token == request.token)
+        };
+        let answer = match manner {
+            Manner::Answers if taken => answered(script, &request),
+            Manner::Answers => {
+                "HTTP/2.0 401 Unauthorized\n\n{\"message\":\"Bad credentials\"}".to_owned()
+            }
+            Manner::HangsUp | Manner::Silent => String::new(),
+        };
+        let (head, body) = answer.split_once("\n\n").unwrap_or_default();
+        request.status = head
+            .split(' ')
+            .nth(1)
+            .and_then(|status| status.parse().ok())
+            .unwrap_or(0);
+        let status = request.status;
+        state.lock().expect("the api").requests.push(request);
+        if manner == Manner::HangsUp {
+            return;
+        }
+        if manner == Manner::Silent {
+            continue;
+        }
+        let head = head
+            .replacen("HTTP/2.0", "HTTP/1.1", 1)
+            .replace('\n', "\r\n");
+        let length = match status {
+            304 => String::new(),
+            _ => format!("Content-Length: {}\r\n", body.len()),
+        };
+        if write!(stream, "{head}\r\n{length}\r\n{body}").is_err() {
+            return;
+        }
+    }
+}
+
+/// What the fake `gh api -i` prints for `request`; the call is not among [`Sandbox::calls`].
+fn answered(script: &Path, request: &Request) -> String {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg(script).args(["api", "-i"]);
+    if let Some(etag) = &request.etag {
+        cmd.args(["-H", &format!("If-None-Match: {etag}")]);
+    }
+    let output = cmd.arg(&request.path).output().expect("run the fake gh");
+    String::from_utf8(output.stdout).expect("an answer in UTF-8")
+}
+
+fn script(dir: &Path) -> String {
     format!(
         r#"G='{dir}'
 case "$1" in
@@ -630,6 +793,8 @@ pr)
     if [ -f "$G/url" ]; then cat "$G/url"; else echo 'no pull requests found for branch "work"' >&2; exit 1; fi ;;
 repo)
     echo 'https://github.com/CPT-Dawn/shop' ;;
+auth)
+    if [ -f "$G/token" ]; then cat "$G/token"; else echo 'no oauth token found for github.com' >&2; exit 1; fi ;;
 api)
     shift
     etag_in=''; path=''; escapes=''

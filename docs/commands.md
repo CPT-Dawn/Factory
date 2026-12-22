@@ -75,6 +75,12 @@ Every command prints one line by default, `--json` on request, and uses fixed ex
 
 Status: every command above but `factory hook`, `factory recall`, `factory worktree setup`, `factory stats jobs`, `factory doctor` and `factory prune --dry-run` works through the daemon, which `factory install` sets up as a systemd user socket. `factory review` tries its backends in the order `~/.config/factory/config.toml` gives them. The spec is issue #1.
 
+## How the daemon reads GitHub
+
+The reads the daemon repeats (a wait's checks, the CI watcher's and the Docket's) go to `api.github.com` over HTTPS from inside the daemon, on connections it keeps for 90 s. Twenty of them take under 10 ms of CPU, against 1.5 s through `gh api`. The daemon asks `gh auth token` for the token once, keeps it in memory only, and asks again when GitHub answers 401.
+
+When gh has no token, or a request gets no answer within 15 s, the daemon says so once in its log and `gh api` does the reads for the next minute. Job logs, `gh pr view`, `gh event listen`, the stats pass and every host other than github.com always go through `gh`.
+
 ## GitHub's rate limit
 
 GitHub gives the owner's token 5,000 REST calls an hour, which the daemon shares with every agent that runs `gh`. The daemon reads what is left from each answer. Every read it repeats sends the last answer's ETag, and an unchanged answer costs nothing.
