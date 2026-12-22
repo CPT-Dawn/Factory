@@ -1881,3 +1881,32 @@ fn the_kill_guards_refusal_names_the_slice_and_no_project() {
     );
     assert!(!reason.contains("PeekaBus"), "{reason}");
 }
+
+#[test]
+fn a_commit_or_push_in_quotes_or_a_here_document_is_found() {
+    for (command, dir) in [
+        ("echo \"$(git push)\"", None),
+        ("out=\"$(cd /a && git commit -m x)\"; echo $out", Some("/a")),
+        ("cd /a && echo \"`git push`\"", Some("/a")),
+        ("bash <<'EOF'\ncd /a\ngit commit -m x\nEOF", Some("/a")),
+        ("cd /a && bash -s <<EOF\ngit push\nEOF", Some("/a")),
+        ("bash <<EOF\ncd $REPO\ngit push\nEOF", Some("$REPO")),
+        ("bash -c 'echo \"$(git push)\"'", None),
+        ("cat <<EOF\n$(git push)\nEOF", None),
+    ] {
+        let found = actions(command);
+        assert_eq!(found.len(), 1, "{command:?}: {found:?}");
+        assert_eq!(found[0].dir.as_deref(), dir, "{command:?}");
+    }
+    // A `cd` in there stays in there, and text is no command.
+    for (command, dir) in [
+        ("echo \"$(cd /a)\" && git push", None),
+        ("bash <<'EOF'\ncd /a\nEOF\ngit push", None),
+        ("git commit -m \"$(cat <<'EOF'\ngit push\nEOF\n)\"", None),
+    ] {
+        let found = actions(command);
+        assert_eq!(found.len(), 1, "{command:?}: {found:?}");
+        assert_eq!(found[0].dir.as_deref(), dir, "{command:?}");
+    }
+    assert!(actions("echo '$(git push)'").is_empty());
+}

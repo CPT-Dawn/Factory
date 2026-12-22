@@ -470,7 +470,7 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
     let mut scope = Scope::new(Values::default());
     let mut staged: BTreeMap<[Option<String>; 3], Staged> = BTreeMap::new();
     let mut actions: Vec<GitAction> = Vec::new();
-    for part in all_parts(command) {
+    for part in all_parts(&shell::line(command)) {
         let Part::Command(words) = &part else {
             dirs.part(&part);
             scope.part(&part);
@@ -1000,22 +1000,22 @@ impl<'a> GitGlobals<'a> {
     }
 }
 
-/// Every piece of a command line, those inside `bash -c '…'` included, as a child of its own.
-fn all_parts(command: &str) -> Vec<Part> {
+/// Every piece of a command line, those of its quoted command substitutions and of the scripts it
+/// gives a shell included, each of these as a child of its own.
+fn all_parts(line: &shell::Line) -> Vec<Part> {
     let mut all = Vec::new();
-    for part in shell::parts(command) {
-        let script = match &part {
-            Part::Command(words) => shell::invocation(words)
-                .and_then(|call| shell::shell_script(&call).map(str::to_owned)),
-            _ => None,
-        };
-        match script {
-            Some(script) => {
-                all.push(Part::Enter);
-                all.extend(all_parts(&script));
-                all.push(Part::Leave);
-            }
-            None => all.push(part),
+    let child = |all: &mut Vec<Part>, script: &shell::Line| {
+        all.push(Part::Enter);
+        all.extend(all_parts(script));
+        all.push(Part::Leave);
+    };
+    for (at, part) in line.parts.iter().enumerate() {
+        for script in line.scripts(at) {
+            child(&mut all, script);
+        }
+        match line.script_text(at) {
+            Some(script) => child(&mut all, &shell::line(script)),
+            None => all.push(part.clone()),
         }
     }
     all
