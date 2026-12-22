@@ -17,9 +17,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
-use factory_adapters::adb::{Adb, AdbCli, AdbTrack};
-use factory_adapters::docker::{Containers, Docker};
-use factory_adapters::emulator::{EmulatorSpec, Emulators};
+use factory_adapters::adb::{AdbCli, AdbTrack};
+use factory_adapters::docker::Docker;
+use factory_adapters::emulator::EmulatorSpec;
 use factory_core::admission::Peaks;
 use factory_core::admission::admits;
 use factory_core::event::Fields;
@@ -235,8 +235,7 @@ type Answer<T> = Result<T, ErrorBody>;
 
 impl Lab {
     pub fn open(path: &Path, ledger: Arc<Ledger>) -> Result<Lab, String> {
-        let store =
-            Store::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+        let store = Store::open(path)?;
         let read_only = store::Reader::open(path)
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         // The ledger's thread, on its own connection: it appends what the lab's transactions
@@ -2440,7 +2439,7 @@ impl Lab {
     }
 
     /// Stops the emulator at `idx`, whose boot began and won't finish, without saving a snapshot,
-    /// then forgets it ([`Emulators::discard`]). While its unit runs on after a discard that
+    /// then forgets it ([`SystemdEmulators::discard`]). While its unit runs on after a discard that
     /// failed, its row stays booting, so no grant starts that unit again, and a thread tries the
     /// discard again every [`DISCARD_RETRY`] until the unit has ended (#309). Blocks.
     fn discard(self: &Arc<Self>, idx: u32) {

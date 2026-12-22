@@ -9,7 +9,7 @@
 
 use std::path::Path;
 
-use factory_adapters::git::{Build, GitRepo, Repo};
+use factory_adapters::git::{GitRepo, Repo};
 
 /// What the binary is built from, relative to this crate: the dirty flag reads these, and the
 /// build reruns when any of them changes.

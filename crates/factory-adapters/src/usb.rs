@@ -11,12 +11,6 @@ use factory_core::lab::usb::UsbDevice;
 /// The variable that moves sysfs's root.
 pub const ROOT_VAR: &str = "FACTORY_SYSFS_ROOT";
 
-pub trait Usb: Send + Sync {
-    /// Every USB device on the bus that has a vendor id and a serial, or why the bus can't be
-    /// read: an unreadable bus is never an empty one.
-    fn devices(&self) -> Result<Vec<UsbDevice>, String>;
-}
-
 /// Sysfs under a root.
 pub struct Sysfs {
     root: PathBuf,
@@ -43,8 +37,10 @@ fn attribute(device: &Path, name: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
 }
 
-impl Usb for Sysfs {
-    fn devices(&self) -> Result<Vec<UsbDevice>, String> {
+impl Sysfs {
+    /// Every USB device on the bus that has a vendor id and a serial, or why the bus can't be
+    /// read: an unreadable bus is never an empty one.
+    pub fn devices(&self) -> Result<Vec<UsbDevice>, String> {
         let bus = self.root.join("bus/usb/devices");
         let entries = std::fs::read_dir(&bus).map_err(|e| format!("{}: {e}", bus.display()))?;
         let mut found: Vec<(String, UsbDevice)> = entries
@@ -61,14 +57,5 @@ impl Usb for Sysfs {
             .collect();
         found.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(found.into_iter().map(|(_, device)| device).collect())
-    }
-}
-
-/// A bus that shows what it is given, or fails with it.
-pub struct FakeUsb(pub Result<Vec<UsbDevice>, String>);
-
-impl Usb for FakeUsb {
-    fn devices(&self) -> Result<Vec<UsbDevice>, String> {
-        self.0.clone()
     }
 }

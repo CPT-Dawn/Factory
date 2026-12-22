@@ -288,8 +288,11 @@ fn is_exists_probe(f: &Failed) -> bool {
         && number("limit") == Some(1)
 }
 
-/// Digests one session log.
-pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
+/// Digests one session log, line by line, so a log of tens of megabytes need not be held whole.
+pub fn parse_session<L: AsRef<str>>(
+    lines: impl IntoIterator<Item = L>,
+    meta: &SessionMeta,
+) -> Parsed {
     let kind = if meta.parent.is_some() {
         "subagent"
     } else {
@@ -319,7 +322,8 @@ pub fn parse_session(text: &str, meta: &SessionMeta) -> Parsed {
     let mut batch = 0u64;
     let mut refused_in: Option<(u64, Option<i64>)> = None;
 
-    for line in text.split('\n') {
+    for line in lines {
+        let line = line.as_ref();
         if line.is_empty() {
             continue;
         }

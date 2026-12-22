@@ -12,8 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_adapters::adb::{Adb, AdbCli};
-use factory_adapters::emulator::Emulators;
+use factory_adapters::adb::AdbCli;
 use factory_core::lab::devices::{Attached, Mode, RESTORE_POWER};
 use factory_core::lab::emulator::{State, unit_name};
 use factory_core::lab::events as event;

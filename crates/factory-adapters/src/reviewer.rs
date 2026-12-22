@@ -921,38 +921,6 @@ fn top_level_string(toml: &str, key: &str) -> Option<String> {
         })
 }
 
-/// A backend that writes a scripted report, for tests of code that runs reviews.
-#[derive(Clone, Debug, Default)]
-pub struct FakeReviewer {
-    pub report: String,
-}
-
-impl Reviewer for FakeReviewer {
-    fn name(&self) -> &str {
-        "fake"
-    }
-
-    fn model(&self) -> Option<&str> {
-        None
-    }
-
-    fn effort(&self) -> Option<&str> {
-        None
-    }
-
-    fn opening(&self, base: &str) -> String {
-        format!("Review the changes since {base}.")
-    }
-
-    fn stream_extension(&self) -> &str {
-        "fake.jsonl"
-    }
-
-    fn review(&self, job: &Job) -> Result<(), ReviewerError> {
-        fs::write(&job.report, &self.report).map_err(ReviewerError::Files)
-    }
-}
-
 impl fmt::Display for ReviewerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

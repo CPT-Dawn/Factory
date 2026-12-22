@@ -6,7 +6,7 @@ use std::fs;
 use std::path::Path;
 
 use factory_adapters::git::{GitRepo, Repo};
-use factory_adapters::setup::{SetupShell, Sh};
+use factory_adapters::setup::Sh;
 use factory_core::exit::Exit;
 use factory_core::setup::{SETUP_TIMEOUT, setup_command};
 use serde::Serialize;
@@ -35,7 +35,7 @@ pub fn setup(path: &Path) -> Result<Done, Failure> {
     let repo = git.name().map_err(|e| not_worktree(&e))?;
     let log = git.git_dir().map_err(|e| not_worktree(&e))?.join(SETUP_LOG);
     let configured = config::worktree_setup(&paths)?.get(&repo).cloned();
-    let report = ready(&Sh, &worktree, configured.as_deref(), &log);
+    let report = ready(&worktree, configured.as_deref(), &log);
     let shown = worktree.display();
     let body = json!({"worktree": shown.to_string(), "repo": repo, "setup": report});
     let Some(report) = report else {
@@ -98,19 +98,14 @@ fn fitted(command: &str, line: impl Fn(&str) -> String) -> Option<String> {
 /// What `factory worktree setup` names its log in the worktree's git dir.
 const SETUP_LOG: &str = "factory-setup.log";
 
-/// Runs the setup `worktree` needs through `shell`; none when it needs none.
-fn ready(
-    shell: &impl SetupShell,
-    worktree: &Path,
-    configured: Option<&str>,
-    log: &Path,
-) -> Option<SetupReport> {
+/// Runs the setup `worktree` needs; none when it needs none.
+fn ready(worktree: &Path, configured: Option<&str>, log: &Path) -> Option<SetupReport> {
     let Some(command) = setup_command(configured, worktree.join("bun.lock").is_file()) else {
         // A log left by an earlier setup would read as this one's.
         let _ = fs::remove_file(log);
         return None;
     };
-    let ran = shell.run(worktree, &command, log, SETUP_TIMEOUT);
+    let ran = Sh.run(worktree, &command, log, SETUP_TIMEOUT);
     Some(SetupReport {
         command,
         outcome: String::from(if ran.is_ok() { "ok" } else { "failed" }),

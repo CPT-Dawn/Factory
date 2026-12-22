@@ -1,7 +1,6 @@
 //! adb: the devices it lists, a device's shell, its reverse ports, and the stream of device
 //! lists `adb track-devices -l` writes each time one changes.
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::CommandExt;
@@ -51,11 +50,11 @@ pub fn android_home() -> PathBuf {
         )
 }
 
-/// The signals [`Adb::hand_over`] passes on to the adb it runs: those a caller or a test
+/// The signals [`AdbCli::hand_over`] passes on to the adb it runs: those a caller or a test
 /// runner's timeout sends to stop a process, or to have it do something.
 const PASSED_ON: [i32; 6] = [SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGUSR1, SIGUSR2];
 
-/// Runs the first `adb` on PATH that isn't this binary; see [`Adb::hand_over`]. One thread
+/// Runs the first `adb` on PATH that isn't this binary; see [`AdbCli::hand_over`]. One thread
 /// both passes signals on and waits: adb is reaped only here, once SIGCHLD says it may have
 /// ended, so its pid stays its own for every signal passed on before.
 fn hand_over_on_path(args: &[OsString]) -> std::io::Result<ExitStatus> {
@@ -97,27 +96,6 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-pub trait Adb: Send + Sync {
-    /// `adb -s <serial> shell <cmd>`: what it printed, or none when adb failed.
-    fn shell(&self, serial: &str, cmd: &str) -> Option<String>;
-    /// `adb -s <serial> reverse tcp:<device> tcp:<host>`; whether it worked.
-    fn reverse(&self, serial: &str, device_port: u32, host_port: u32) -> bool;
-    /// `adb -s <serial> reverse --remove tcp:<device>`; whether it worked.
-    fn unreverse(&self, serial: &str, device_port: u32) -> bool;
-    /// `adb -s <serial> reverse --remove-all`; whether it worked.
-    fn unreverse_all(&self, serial: &str) -> bool;
-    /// `adb -s <serial> emu kill`: an emulator saves its quick-boot snapshot and exits.
-    fn emu_kill(&self, serial: &str);
-    /// Runs adb with `args`, the first on PATH that isn't this binary, to its end: a lease's
-    /// command's own adb call, which the factory's `adb` on the command's PATH hands on (#180).
-    /// adb is this process's child, in the command's process group as this process is, so that
-    /// a terminal's `adb shell` keeps its terminal and a stop of the command's group stops it
-    /// too. The signals a caller sends this process to stop it (TERM, INT, HUP, QUIT, USR1,
-    /// USR2) are passed on to adb. No timeout applies: an `adb logcat` runs as long as the
-    /// command wants (#201). How adb ended; `NotFound` when no other adb is on PATH.
-    fn hand_over(&self, args: &[OsString]) -> std::io::Result<ExitStatus>;
-}
-
 /// The adb of the Android SDK, else of PATH.
 pub struct AdbCli;
 
@@ -133,16 +111,25 @@ fn adb(args: &[&str], timeout: Duration) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-impl Adb for AdbCli {
-    fn hand_over(&self, args: &[OsString]) -> std::io::Result<ExitStatus> {
+impl AdbCli {
+    /// Runs adb with `args`, the first on PATH that isn't this binary, to its end: a lease's
+    /// command's own adb call, which the factory's `adb` on the command's PATH hands on (#180).
+    /// adb is this process's child, in the command's process group as this process is, so that
+    /// a terminal's `adb shell` keeps its terminal and a stop of the command's group stops it
+    /// too. The signals a caller sends this process to stop it (TERM, INT, HUP, QUIT, USR1,
+    /// USR2) are passed on to adb. No timeout applies: an `adb logcat` runs as long as the
+    /// command wants (#201). How adb ended; `NotFound` when no other adb is on PATH.
+    pub fn hand_over(&self, args: &[OsString]) -> std::io::Result<ExitStatus> {
         hand_over_on_path(args)
     }
 
-    fn shell(&self, serial: &str, cmd: &str) -> Option<String> {
+    /// `adb -s <serial> shell <cmd>`: what it printed, or none when adb failed.
+    pub fn shell(&self, serial: &str, cmd: &str) -> Option<String> {
         adb(&["-s", serial, "shell", cmd], TIMEOUT)
     }
 
-    fn reverse(&self, serial: &str, device_port: u32, host_port: u32) -> bool {
+    /// `adb -s <serial> reverse tcp:<device> tcp:<host>`; whether it worked.
+    pub fn reverse(&self, serial: &str, device_port: u32, host_port: u32) -> bool {
         adb(
             &[
                 "-s",
@@ -156,7 +143,8 @@ impl Adb for AdbCli {
         .is_some()
     }
 
-    fn unreverse(&self, serial: &str, device_port: u32) -> bool {
+    /// `adb -s <serial> reverse --remove tcp:<device>`; whether it worked.
+    pub fn unreverse(&self, serial: &str, device_port: u32) -> bool {
         let port = format!("tcp:{device_port}");
         adb(
             &["-s", serial, "reverse", "--remove", &port],
@@ -165,7 +153,8 @@ impl Adb for AdbCli {
         .is_some()
     }
 
-    fn unreverse_all(&self, serial: &str) -> bool {
+    /// `adb -s <serial> reverse --remove-all`; whether it worked.
+    pub fn unreverse_all(&self, serial: &str) -> bool {
         adb(
             &["-s", serial, "reverse", "--remove-all"],
             Duration::from_secs(5),
@@ -173,17 +162,10 @@ impl Adb for AdbCli {
         .is_some()
     }
 
-    fn emu_kill(&self, serial: &str) {
+    /// `adb -s <serial> emu kill`: an emulator saves its quick-boot snapshot and exits.
+    pub fn emu_kill(&self, serial: &str) {
         let _ = adb(&["-s", serial, "emu", "kill"], Duration::from_secs(10));
     }
-}
-
-/// A source of `adb track-devices -l` streams.
-pub trait TrackDevices: Send + Sync {
-    /// A new stream: four hex digits of length, then that many bytes of `adb devices -l`
-    /// lines, once now and once each time the list changes. A stream that was cut off because
-    /// adb stopped answering ends with an error that says so.
-    fn start(&self) -> std::io::Result<Box<dyn Read + Send>>;
 }
 
 /// How long the device stream's watch lets things take, and how long it waits to restart one.
@@ -526,10 +508,11 @@ impl AdbTrack {
             pace: Pace::from_env(),
         }
     }
-}
 
-impl TrackDevices for AdbTrack {
-    fn start(&self) -> std::io::Result<Box<dyn Read + Send>> {
+    /// A new stream: four hex digits of length, then that many bytes of `adb devices -l`
+    /// lines, once now and once each time the list changes. A stream that was cut off because
+    /// adb stopped answering ends with an error that says so.
+    pub fn start(&self) -> std::io::Result<Box<dyn Read + Send>> {
         let adb = Tethered::start(&["track-devices", "-l"], Stdio::piped(), Stdio::null())?;
         let pid = adb.child.id();
         let shared: Shared = Arc::new((
@@ -547,60 +530,6 @@ impl TrackDevices for AdbTrack {
         };
         watch_stream(pid, shared, self.pace)?;
         Ok(Box::new(stream))
-    }
-}
-
-/// An adb whose shells answer from a map of command to output (a command not in it fails), and
-/// that records every call.
-#[derive(Debug, Default)]
-pub struct FakeAdb {
-    pub answers: BTreeMap<String, String>,
-    pub calls: Mutex<Vec<String>>,
-}
-
-impl FakeAdb {
-    fn record(&self, call: String) {
-        self.calls
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(call);
-    }
-}
-
-impl Adb for FakeAdb {
-    fn hand_over(&self, args: &[OsString]) -> std::io::Result<ExitStatus> {
-        let args: Vec<String> = args
-            .iter()
-            .map(|a| a.to_string_lossy().into_owned())
-            .collect();
-        self.record(format!("hand-over {}", args.join(" ")));
-        Err(std::io::Error::other("the fake adb hands over to nothing"))
-    }
-
-    fn shell(&self, serial: &str, cmd: &str) -> Option<String> {
-        self.record(format!("-s {serial} shell {cmd}"));
-        self.answers.get(cmd).cloned()
-    }
-
-    fn reverse(&self, serial: &str, device_port: u32, host_port: u32) -> bool {
-        self.record(format!(
-            "-s {serial} reverse tcp:{device_port} tcp:{host_port}"
-        ));
-        true
-    }
-
-    fn unreverse(&self, serial: &str, device_port: u32) -> bool {
-        self.record(format!("-s {serial} reverse --remove tcp:{device_port}"));
-        true
-    }
-
-    fn unreverse_all(&self, serial: &str) -> bool {
-        self.record(format!("-s {serial} reverse --remove-all"));
-        true
-    }
-
-    fn emu_kill(&self, serial: &str) {
-        self.record(format!("-s {serial} emu kill"));
     }
 }
 
@@ -691,18 +620,6 @@ impl FakeAdbServer {
 impl AdbServer for FakeAdbServer {
     fn port(&self) -> u16 {
         self.listener.local_addr().map_or(0, |a| a.port())
-    }
-}
-
-/// A stream that plays back the bytes it was given, then ends.
-#[derive(Debug, Default, Clone)]
-pub struct FakeTrack {
-    pub bytes: Vec<u8>,
-}
-
-impl TrackDevices for FakeTrack {
-    fn start(&self) -> std::io::Result<Box<dyn Read + Send>> {
-        Ok(Box::new(std::io::Cursor::new(self.bytes.clone())))
     }
 }
 

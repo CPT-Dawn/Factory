@@ -8,8 +8,8 @@ use std::fs;
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 
-use factory_adapters::desktop::Desktop;
-use factory_adapters::stats::History;
+use factory_adapters::desktop::NotifySend;
+use factory_adapters::stats::GitHistory;
 use factory_core::stats::git as stats_git;
 use factory_core::stats::js;
 use factory_core::stats::report::{
@@ -50,14 +50,13 @@ impl From<crate::cli::StatsWindow> for WindowArgs {
     }
 }
 
-/// What the report commands read the clock, the zone and git through.
-pub struct Context<'a> {
+/// What the report commands read the clock, the zone and DotFiles through.
+pub struct Context {
     pub now_ms: i64,
-    pub history: &'a dyn History,
     pub dotfiles: PathBuf,
 }
 
-impl Context<'_> {
+impl Context {
     fn now(&self) -> i64 {
         self.now_ms.div_euclid(1000)
     }
@@ -104,7 +103,7 @@ impl Context<'_> {
                 return Ok(t);
             }
         }
-        self.history
+        GitHistory
             .commit_time(&self.dotfiles, s)
             .ok_or_else(|| Failure::usage(format!("not a time, date or DotFiles commit: {s}")))
     }
@@ -344,23 +343,20 @@ fn load(
 /// The store and the harness commits and tags, read for a report.
 fn open(paths: &Paths, ctx: &Context) -> Result<Store, Failure> {
     let metrics = Metrics::open(&paths.metrics()).map_err(cannot(paths))?;
-    let harness = ctx
-        .history
+    let harness = GitHistory
         .harness_log(&ctx.dotfiles)
         .map(|log| stats_git::harness_commits(&log))
         .unwrap_or_default();
-    let tags = ctx
-        .history
+    let tags = GitHistory
         .harness_tags(&ctx.dotfiles)
         .map(|refs| stats_git::harness_tags(&refs))
         .unwrap_or_default();
     load(&metrics, harness, tags).map_err(cannot(paths))
 }
 
-pub(crate) fn context<'a>(paths: &Paths, history: &'a dyn History) -> Result<Context<'a>, Failure> {
+pub(crate) fn context(paths: &Paths) -> Result<Context, Failure> {
     Ok(Context {
         now_ms: clock::now().unix_millis(),
-        history,
         dotfiles: config::stats_sources(paths)?.dotfiles,
     })
 }
@@ -368,7 +364,7 @@ pub(crate) fn context<'a>(paths: &Paths, history: &'a dyn History) -> Result<Con
 /// `factory stats report`: the window against the one before; with `--json`, the measures.
 pub fn report(args: &WindowArgs, json: bool) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    let ctx = context(&paths, &factory_adapters::stats::GitHistory)?;
+    let ctx = context(&paths)?;
     let w = ctx.window(args)?;
     let store = open(&paths, &ctx)?;
     let report = Report {
@@ -504,14 +500,14 @@ pub struct ScorecardArgs {
 /// `factory stats scorecard`.
 pub fn scorecard(args: &ScorecardArgs) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    let ctx = context(&paths, &factory_adapters::stats::GitHistory)?;
-    write_scorecard(&paths, &ctx, args, &factory_adapters::desktop::NotifySend)
+    let ctx = context(&paths)?;
+    write_scorecard(&paths, &ctx, args)
 }
 
 /// The daemon's scorecard: the last finished week's, written once, with a notification; none
 /// where there is no DotFiles checkout to write it to.
 pub fn weekly(paths: &Paths) -> Result<(), Failure> {
-    let ctx = context(paths, &factory_adapters::stats::GitHistory)?;
+    let ctx = context(paths)?;
     if !ctx.dotfiles.is_dir() {
         return Ok(());
     }
@@ -519,7 +515,7 @@ pub fn weekly(paths: &Paths) -> Result<(), Failure> {
         notify: true,
         ..ScorecardArgs::default()
     };
-    write_scorecard(paths, &ctx, &args, &factory_adapters::desktop::NotifySend).map(|_| ())
+    write_scorecard(paths, &ctx, &args).map(|_| ())
 }
 
 /// Writes a scorecard into DotFiles' `harness/scorecards`, unless one of its name is there.
@@ -527,7 +523,6 @@ pub fn write_scorecard(
     paths: &Paths,
     ctx: &Context,
     args: &ScorecardArgs,
-    desktop: &dyn Desktop,
 ) -> Result<Done, Failure> {
     let windowed = args.window.since.is_some()
         || args.window.until.is_some()
@@ -590,7 +585,7 @@ pub fn write_scorecard(
     if args.notify {
         let body = format!("{}\n{}", report.headline(&w).join("\n"), path.display());
         // A desktop with no notifications still has the scorecard.
-        let _ = desktop.post(
+        let _ = NotifySend.post(
             "factory",
             "normal",
             &format!("Harness scorecard {name}"),
@@ -647,7 +642,7 @@ fn span(w: &Window) -> String {
 /// `factory stats errors`: the window's harness failures, newest first, in a file its line names.
 pub fn errors(args: &ErrorsArgs) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    let ctx = context(&paths, &factory_adapters::stats::GitHistory)?;
+    let ctx = context(&paths)?;
     let w = ctx.window(&args.window)?;
     let store = open(&paths, &ctx)?;
     let report = Report {
@@ -676,7 +671,7 @@ pub fn errors(args: &ErrorsArgs) -> Result<Done, Failure> {
 /// `factory stats sessions`: the window's sessions with their cost and failures, in a file.
 pub fn sessions(args: &WindowArgs) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    let ctx = context(&paths, &factory_adapters::stats::GitHistory)?;
+    let ctx = context(&paths)?;
     let w = ctx.window(args)?;
     let store = open(&paths, &ctx)?;
     let report = Report {

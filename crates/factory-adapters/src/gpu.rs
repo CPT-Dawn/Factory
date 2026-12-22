@@ -16,31 +16,17 @@ const HARDWARE_DRIVERS: [&str; 4] = ["i915", "xe", "amdgpu", "nvidia"];
 /// How long `nvidia-smi` may take to list the GPUs.
 const NVIDIA_SMI_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub trait HostGpu: Send + Sync {
-    /// Whether this host has a GPU `-gpu host` can render on.
-    fn works(&self) -> bool;
-}
-
 /// The host's `/dev/dri`, sysfs and `nvidia-smi`.
 pub struct SysfsHostGpu;
 
-impl HostGpu for SysfsHostGpu {
-    fn works(&self) -> bool {
+impl SysfsHostGpu {
+    /// Whether this host has a GPU `-gpu host` can render on.
+    pub fn works(&self) -> bool {
         works_in(
             Path::new("/dev/dri"),
             Path::new("/sys/class/drm"),
             nvidia_smi_answers,
         )
-    }
-}
-
-/// A host whose GPU works or not, as its field says.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct FakeHostGpu(pub bool);
-
-impl HostGpu for FakeHostGpu {
-    fn works(&self) -> bool {
-        self.0
     }
 }
 

@@ -15,8 +15,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use factory_adapters::git::{GitRepo, Repo as _};
 use factory_adapters::process;
-use factory_adapters::stats::{GitHistory, History};
-use factory_adapters::upkeep::{GitUpkeep, Upkeep};
+use factory_adapters::stats::GitHistory;
+use factory_adapters::upkeep::GitUpkeep;
 use factory_core::doctor::{
     self, Branch, Daemon, Diagnosis, Doc, Facts, Files, Read, Replies, Repo, Skill, Used, Worktree,
     quoted_paths,
@@ -553,16 +553,25 @@ fn used(metrics: &Read<Metrics>, now: i64) -> Read<Vec<Used>> {
 
 /// How many `dialog` events the ledger has from `since` on; a machine with no ledger had none.
 fn dialogs(ledger: &Path, since: i64) -> Read<usize> {
-    let text = written(ledger, fs::read(ledger))?;
-    let counts = |line: &&[u8]| {
-        let event: Value = serde_json::from_slice(line).unwrap_or_default();
+    let counts = |line: &str| {
+        let event: Value = serde_json::from_str(line).unwrap_or_default();
         event["type"] == "dialog"
             && event["ts"]
                 .as_str()
                 .and_then(Timestamp::parse)
                 .is_some_and(|at| at.unix_millis() >= since)
     };
-    Ok(text.split(|b| *b == b'\n').filter(counts).count())
+    let mut found = 0;
+    each_line(ledger, |line| found += usize::from(counts(line)))?;
+    Ok(found)
+}
+
+/// Hands each line of `path` to `feed`, one in memory at a time; a file not there has none.
+fn each_line(path: &Path, mut feed: impl FnMut(&str)) -> Read<()> {
+    let fed = fs::File::open(path).and_then(|file| {
+        stats::lossy_lines(file).try_for_each(|line| line.map(|line| feed(&line)))
+    });
+    written(path, fed)
 }
 
 /// The older model each session or subagent fell back to in a reply from `since` on.
@@ -574,11 +583,8 @@ fn fallbacks(projects: &Path, since: i64) -> Read<Vec<String>> {
         .collect();
     logs.retain(|log| changed(log).is_ok_and(|at| at >= since));
     let older = each(&logs, |log| -> Read<Option<String>> {
-        let bytes = written(log, fs::read(log))?;
         let mut replies = Replies::new(since);
-        for line in bytes.split(|b| *b == b'\n') {
-            replies.feed(&String::from_utf8_lossy(line));
-        }
+        each_line(log, |line| replies.feed(line))?;
         Ok(replies.older())
     });
     let older: Read<Vec<Option<String>>> = older.into_iter().collect();

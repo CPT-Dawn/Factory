@@ -95,7 +95,6 @@ fn the_docket_counts_the_owners_open_work_by_the_rules_and_names_no_title_or_aut
             pull(8, true),
         ],
     );
-    github.pulls(&[(7, "fix-typo"), (8, "wip")]);
     github.issues_open("notes", None, &[issue(3, &["ready-for-human"])]);
     github.issues_open("old", None, &[issue(9, &[])]);
     github.issues_open("forked", None, &[issue(10, &[])]);

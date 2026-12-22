@@ -5,8 +5,8 @@
 use std::io::Read;
 use std::time::{Duration, Instant};
 
-use factory_adapters::adb::{Adb, Pace, TrackDevices};
-use factory_adapters::emulator::{EmulatorSpec, Emulators, SystemdEmulators};
+use factory_adapters::adb::{AdbCli, AdbTrack, Pace};
+use factory_adapters::emulator::{EmulatorSpec, SystemdEmulators};
 use factory_core::lab::devices::{
     Attached, LOCK_PROBE, parse_track, prep_command, prep_warning, restart_delay,
 };
@@ -29,7 +29,7 @@ pub fn emulators() -> SystemdEmulators {
 /// doubles with each stream in a row that did not get going, from `pace.restart_base` to
 /// `pace.restart_cap`; `log` is told one line before each wait.
 pub fn track_forever(
-    source: &dyn TrackDevices,
+    source: &AdbTrack,
     pace: Pace,
     frame: &dyn Fn(Vec<Attached>),
     lost: &dyn Fn(),
@@ -90,7 +90,7 @@ fn show_wait(wait: Duration) -> String {
 /// Readies a device for unattended runs; a warning when its lock screen stays up or adb can't
 /// reach it.
 pub fn prep(
-    adb: &dyn Adb,
+    adb: &AdbCli,
     serial: &str,
     stay_awake: bool,
     animations_off: bool,
@@ -102,7 +102,7 @@ pub fn prep(
 }
 
 /// The device's ABI, as `DEVLAB_ABIS` shows it; none when adb can't tell.
-pub fn abi(adb: &dyn Adb, serial: &str) -> Option<String> {
+pub fn abi(adb: &AdbCli, serial: &str) -> Option<String> {
     adb.shell(serial, "getprop ro.product.cpu.abi")
         .map(|out| out.trim().to_owned())
         .filter(|abi| !abi.is_empty())
@@ -124,8 +124,8 @@ pub fn spec(idx: u32, ask: &DeviceAsk) -> EmulatorSpec {
 
 /// How a booting emulator is doing: its unit, whether adb lists it, whether it finished booting.
 pub fn look(
-    emus: &dyn Emulators,
-    adb: &dyn Adb,
+    emus: &SystemdEmulators,
+    adb: &AdbCli,
     spec: &EmulatorSpec,
     attached: &[Attached],
     elapsed_sec: u64,

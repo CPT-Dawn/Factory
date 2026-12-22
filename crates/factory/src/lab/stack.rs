@@ -7,8 +7,8 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use factory_adapters::docker::{Containers, Docker, container_cgroups};
-use factory_adapters::supabase::{Stacks, SupabaseCli};
+use factory_adapters::docker::{Docker, container_cgroups};
+use factory_adapters::supabase::SupabaseCli;
 use factory_core::exit::Exit;
 use factory_core::lab::config::ProjectConfig;
 use factory_core::lab::slots::{
