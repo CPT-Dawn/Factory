@@ -254,6 +254,7 @@ fn reviewer(
 }
 
 /// The step that runs (or last ran) the review, as its event names it.
+#[derive(Clone)]
 struct Chosen {
     pool: String,
     cli: Cli,
@@ -268,6 +269,11 @@ struct LastFailure {
     failure: Failure,
     /// The model refused the review.
     refused: bool,
+    /// The step that failed, and what its run left, which a harness tried after it replaces.
+    chosen: Option<Chosen>,
+    tokens: Option<u64>,
+    report: String,
+    stream: String,
 }
 
 /// What a run learned on its way, for its event. The report, stream and findings ledger are
@@ -416,6 +422,10 @@ fn review(
                 run.notes.remove(at);
             }
             run.refused = last.refused;
+            run.chosen = last.chosen;
+            run.tokens = last.tokens;
+            run.report = last.report;
+            run.stream = last.stream;
             return Err(last.failure);
         }
         if pools.is_empty() && !run.skipped.is_empty() {
@@ -860,6 +870,10 @@ fn failed(run: &mut Run, backend: &str, failure: Failure) {
         note,
         failure,
         refused: false,
+        chosen: run.chosen.clone(),
+        tokens: run.tokens,
+        report: run.report.clone(),
+        stream: run.stream.clone(),
     });
 }
 

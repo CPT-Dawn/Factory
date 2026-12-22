@@ -1582,3 +1582,41 @@ fn a_pool_granted_again_with_every_step_spent_cools_down_again() {
     );
     assert_eq!(out.code, 75, "{out:?}");
 }
+
+#[test]
+fn a_failed_reviews_event_names_the_harness_that_failed_not_one_passed_over_after_it() {
+    let lab = Lab::new("code", 0.9, 1.0, &["fail"]);
+    lab.configure("[review.chains]\nhard = [\"codex:gpt-6.2-sol:high\", \"agy-gemini:gemini-4-neon-high:high\"]\n");
+    lab.usage_is(&json!({}));
+
+    let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["codex"]);
+    let event = lab.last_event();
+    for (key, expected) in [
+        ("outcome", "error"),
+        ("reviewer", "codex"),
+        ("pool", "codex"),
+        ("model", "gpt-6.2-sol"),
+        ("failed", "codex"),
+        ("skipped", "agy-gemini"),
+    ] {
+        assert_eq!(event[key], expected, "{key} in {event}");
+    }
+}
+
+#[test]
+fn a_failed_reviews_event_names_its_own_stream_when_a_later_harness_ran_out_of_quota() {
+    let lab = Lab::new("code", 0.9, 1.0, &["fail", "quota"]);
+    lab.configure("[review.chains]\nhard = [\"codex:gpt-6.2-sol:high\", \"agy-gemini:gemini-4-neon-high:high\"]\n");
+
+    let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+
+    assert_eq!(out.code, 3, "{out:?}");
+    assert_eq!(lab.who(), ["codex", "agy gemini-4-neon-high"]);
+    let event = lab.last_event();
+    assert_eq!(event["reviewer"], "codex", "{event}");
+    let stream = event["stream"].as_str().unwrap_or_default();
+    assert!(stream.ends_with("t1-r1.jsonl"), "{event}");
+}
