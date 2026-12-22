@@ -1111,6 +1111,61 @@ fn a_repo_cloned_while_the_daemon_runs_is_watched_without_a_restart() {
 }
 
 #[test]
+fn a_checkouts_remotes_are_asked_of_git_again_only_once_its_config_changes() {
+    let sandbox = watching(2);
+    let _github = FakeGitHub::install(&sandbox);
+    let shop = sandbox.path("home/Kode/shop");
+    let main = sandbox.kode_repo("cart", "https://github.com/CPT-Dawn/cart.git");
+    // A linked worktree's config is the one of the checkout it hangs off.
+    sandbox.git(&main, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let hung = sandbox.path("home/Kode/cart-fix");
+    let hung = hung.to_str().unwrap();
+    sandbox.git(&main, &["worktree", "add", "-q", "-b", "fix", hung]);
+    let real = sandbox.git(&main, &["--exec-path"]);
+    sandbox.fake(
+        "git",
+        &format!("PATH='{}':/usr/bin:/bin\nexec git \"$@\"", real.trim()),
+    );
+    // The watcher looks at ~/Kode again each time a wait wakes it.
+    let look = || {
+        sandbox.factory(&["wait", "ci", "12", "--timeout", "1s"]);
+    };
+    let asked = || {
+        let calls = sandbox.calls("git");
+        calls
+            .iter()
+            .filter(|call| call.ends_with(&["remote".to_owned(), "-v".to_owned()]))
+            .count()
+    };
+    assert_eq!(watched(&sandbox), ["CPT-Dawn/cart", "CPT-Dawn/shop"]);
+    look();
+    // The start's prune, which keeps nothing, asks each of the three checkouts once too.
+    assert!(poll_until(|| asked() == 6), "{}", asked());
+    let first = asked();
+
+    look();
+    look();
+    assert_eq!(asked(), first, "nothing changed");
+
+    sandbox.git(
+        &shop,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "https://github.com/CPT-Dawn/till.git",
+        ],
+    );
+    look();
+    assert!(
+        poll_until(|| watched(&sandbox) == ["CPT-Dawn/cart", "CPT-Dawn/till"]),
+        "{:?}",
+        watched(&sandbox)
+    );
+    assert_eq!(asked(), first + 1, "only the changed checkout");
+}
+
+#[test]
 fn a_repo_with_no_ci_run_on_main_at_start_shows_no_ci_row_and_no_unknown_chip() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);

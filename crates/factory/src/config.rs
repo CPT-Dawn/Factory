@@ -162,6 +162,7 @@ use factory_core::quota::WhenBusy;
 use factory_core::tier::Tier;
 use serde::Deserialize;
 
+use crate::fleet::Checkouts;
 use crate::output::Failure;
 use crate::paths::Paths;
 use crate::protocol::CodexParams;
@@ -406,10 +407,10 @@ pub struct CiWatch {
     pub vps_runners: Vec<String>,
 }
 
-/// The repos to watch: those of [`watched_checkouts`].
-pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
-    let (_, file) = load_config(paths)?;
-    let repos = watched_checkouts(paths)?;
+/// The repos to watch: those of [`watched_checkouts`], as `checkouts` finds them.
+pub fn ci_watch(paths: &Paths, checkouts: &Checkouts) -> Result<CiWatch, Failure> {
+    let (path, file) = load_config(paths)?;
+    let repos = watched(paths, &path, &file, checkouts)?;
     Ok(CiWatch {
         repos: repos.into_iter().map(|(repo, _)| repo).collect(),
         expected: file.ci.expected.unwrap_or(0),
@@ -418,17 +419,27 @@ pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
 }
 
 /// The watched repos, each with its folder: `~/Kode`'s checkouts
-/// ([`crate::fleet::kode_checkouts`]) that `[ci] repos` doesn't name, in any case.
+/// ([`Checkouts::find`]) that `[ci] repos` doesn't name, in any case.
 pub fn watched_checkouts(paths: &Paths) -> Result<Vec<(String, PathBuf)>, Failure> {
     let (path, file) = load_config(paths)?;
-    let excluded = file.ci.repos;
+    watched(paths, &path, &file, &Checkouts::default())
+}
+
+/// [`watched_checkouts`] by the config `file` read at `path`, as `checkouts` finds them.
+fn watched(
+    paths: &Paths,
+    path: &Path,
+    file: &ConfigFile,
+    checkouts: &Checkouts,
+) -> Result<Vec<(String, PathBuf)>, Failure> {
+    let excluded = &file.ci.repos;
     if let Some(repo) = excluded.iter().find(|r| !factory_core::fleet::is_repo(r)) {
         return Err(Failure::precondition(format!(
             "{}: ci.repos: {repo:?} is not owner/name; fix the config",
             path.display()
         )));
     }
-    let mut repos = crate::fleet::kode_checkouts(&factory_adapters::git::Git, &paths.kode);
+    let mut repos = checkouts.find(&factory_adapters::git::Git, &paths.kode);
     repos.retain(|(repo, _)| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)));
     Ok(repos)
 }

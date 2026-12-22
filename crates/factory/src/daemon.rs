@@ -36,7 +36,7 @@ use listenfd::ListenFd;
 
 use crate::clock;
 use crate::docket::DocketKeeper;
-use crate::fleet::Fleet;
+use crate::fleet::{Checkouts, Fleet};
 use crate::lab::host;
 use crate::lab::service::{self, Lab};
 use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
@@ -109,8 +109,9 @@ pub fn run(json: bool) -> Result<(), Failure> {
         .with_agy_guard(guard_problem)
         .with_agy_cache(paths.state.join("agy-usage.json")),
     );
+    let checkouts = Checkouts::default();
     let fleet = Arc::new(Fleet::open(
-        crate::config::ci_watch(&paths),
+        crate::config::ci_watch(&paths, &checkouts),
         Store::open(&paths.database())?,
     ));
     let prune_store = Store::open(&paths.database())?;
@@ -183,7 +184,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
-            Arc::new(move || crate::config::ci_watch(&kode)),
+            Arc::new(move || crate::config::ci_watch(&kode, &checkouts)),
         ));
         let lab = Arc::new(lab);
         let (watcher, needs) = (Arc::clone(&fleet), lab.needs());
