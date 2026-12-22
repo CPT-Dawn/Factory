@@ -44,10 +44,6 @@ CREATE TABLE IF NOT EXISTS slot_schemas (
   head TEXT,
   PRIMARY KEY (project, slot)
 );
--- A stack an earlier daemon started and has not stopped ran its last worktree's schema. A
--- stack this daemon starts is recorded as it starts, so this adds nothing once a record exists.
-INSERT OR IGNORE INTO slot_schemas (project, slot, worktree)
-  SELECT project, slot, last_worktree FROM slots WHERE stack_ours = 1 AND last_worktree IS NOT NULL;
 CREATE TABLE IF NOT EXISTS stoppers (
   project TEXT NOT NULL,
   slot INTEGER NOT NULL,
