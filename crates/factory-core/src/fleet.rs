@@ -529,14 +529,14 @@ impl Ci {
     }
 
     /// Whether self-hosted runners are watched: the config expects some (`[ci] expected`), or a
-    /// job of the watched repos, waiting, running or finished, asked for one.
+    /// job of the watched repos, waiting, running or finished, asked for one and isn't on the VPS.
     pub fn self_hosted_watched(&self) -> bool {
         self.expected > 0
             || self
                 .repos
                 .iter()
                 .flat_map(|repo| repo.jobs.iter().chain(&repo.finished))
-                .any(|job| !job.on_github_runners())
+                .any(|job| !job.on_github_runners() && !self.on_vps(job))
     }
 
     /// Whether self-hosted runners are watched while the machine config names no CI slice: their
