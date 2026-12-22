@@ -108,6 +108,23 @@ interrupts and skills. Each writes the bun tool's lines to `<state>/stats/errors
 `sessions_…` and names the file. The report's hint, "drill in with `factory stats errors`", names
 this command where the bun tool's named its own.
 
+## CI jobs
+
+`factory stats jobs --repo PeekaBus --since 2026-12-15` lists the CI jobs queued in the window, oldest
+first, and asks GitHub nothing: they are the ones the daemon's CI watcher kept in `factory.db`. The
+file, `<state>/stats/jobs_…`, is tab-separated: `repo`, `run`, `job`, `branch`, `name`, `runner`,
+`queued`, `started`, `finished`, `status` and `conclusion`, with times in UTC and `-` for what is not
+known. `--json` prints the rows instead of writing the file, with `repos`: when the watcher last
+read each of them. `--repo` takes `PeekaBus` or `CPT-Dawn/PeekaBus`, and without it every watched
+repo is listed.
+
+- A completed job is kept for 30 days, and each repo's latest 10 for longer.
+- The watcher reads a repo while its CI runs, or when a `factory wait ci` wakes it. The next read
+  after a quiet time catches up on the latest thousand runs, so the list is as old as `read` says.
+- The branch comes from the metrics store, by run. A run that no `factory stats collect` has listed
+  yet has none.
+- The workflow's name and the run's attempt are not kept with a job.
+
 ## Prices
 
 Costs come from one table, `PRICES` in `crates/factory-core/src/stats/prices.rs`: Anthropic's list

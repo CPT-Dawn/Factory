@@ -1018,6 +1018,63 @@ fn a_repo_left_out_of_a_read_keeps_its_etags_for_the_next_read_of_every_repo() {
 }
 
 #[test]
+fn stats_jobs_lists_a_repos_ci_jobs_from_the_database_and_asks_github_nothing() {
+    let sandbox = watching(0);
+    let github = FakeGitHub::install(&sandbox);
+    let at = |mins: i64| {
+        let at = jiff::Timestamp::from_second(in_secs(-mins * 60)).unwrap();
+        at.to_string()
+    };
+    let (queued, started, finished) = (at(30), at(20), at(10));
+    github.latest_runs(&[(7, &finished)]);
+    let done = Job {
+        id: 71,
+        name: "e2e web",
+        status: "completed",
+        conclusion: Some("failure"),
+        created: &queued,
+        started: Some(&started),
+        completed: Some(&finished),
+        runner: Some("ci-1"),
+        labels: &["self-hosted"],
+    };
+    github.jobs(7, &[done]);
+    shop_when(&sandbox, |shop| shop["finished"] != json!([]));
+    let collected = sandbox.factory(&["stats", "collect"]);
+    assert_eq!(collected.code, 0, "{collected:?}");
+    stop_daemon(&sandbox);
+    let asked = sandbox.calls("gh").len();
+
+    let out = sandbox.factory(&["stats", "jobs", "--repo", "shop", "--since", "1d"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let (line, path) = out.stdout.trim_end().split_once(" → /").unwrap();
+    assert!(line.starts_with("stats jobs "), "{line}");
+    let (_, path) = path.rsplit_once(" → /").unwrap_or(("", path));
+    let text = std::fs::read_to_string(format!("/{path}")).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "repo\trun\tjob\tbranch\tname\trunner\tqueued\tstarted\tfinished\tstatus\tconclusion\n\
+             CPT-Dawn/shop\t7\t71\tfix/till\te2e web\tci-1\t{queued}\t{started}\t{finished}\tcompleted\tfailure\n"
+        )
+    );
+    assert!(out.stdout.contains(": 1 jobs of 1 runs → "), "{out:?}");
+
+    let json = sandbox.factory(&["stats", "jobs", "--repo", "CPT-Dawn/shop", "--json"]);
+    let json: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(json["runs"], 1, "{json}");
+    assert_eq!(json["jobs"][0]["branch"], "fix/till", "{json}");
+    assert_eq!(json["jobs"][0]["queued"], *queued, "{json}");
+
+    let before = sandbox.factory(&["stats", "jobs", "--until", "1h", "--since", "2h"]);
+    assert!(before.stdout.contains(": 0 jobs of 0 runs"), "{before:?}");
+    let unknown = sandbox.factory(&["stats", "jobs", "--repo", "till"]);
+    assert_eq!(unknown.code, 2, "{unknown:?}");
+    assert_eq!(sandbox.calls("gh").len(), asked, "asked GitHub");
+}
+
+#[test]
 fn a_gh_timeout_keeps_the_last_good_answer_marked_stale() {
     stale_after(TIMED_OUT, "Timeout");
 }

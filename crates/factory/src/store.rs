@@ -897,6 +897,24 @@ impl Store {
         })
     }
 
+    /// The jobs of `repo` queued at or after `from` and before `to` (milliseconds since the
+    /// epoch), oldest first.
+    pub fn ci_jobs_queued(&self, repo: &str, from: i64, to: i64) -> rusqlite::Result<Vec<Job>> {
+        self.ci_jobs(
+            repo,
+            &format!("queued_ms >= {from} AND queued_ms < {to} ORDER BY queued_ms, id"),
+            u32::MAX,
+        )
+    }
+
+    /// Each repo the CI watcher ever read, as `owner/name`, and when it last did.
+    pub fn ci_repos(&self) -> rusqlite::Result<Vec<(String, i64)>> {
+        self.db
+            .prepare("SELECT repo, seen_ms FROM ci_seen ORDER BY repo")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
+    }
+
     /// At most `limit` of `repo`'s jobs, those `filter` (a SQL condition and order) picks.
     fn ci_jobs(&self, repo: &str, filter: &str, limit: u32) -> rusqlite::Result<Vec<Job>> {
         let mut jobs = self.db.prepare(&format!(

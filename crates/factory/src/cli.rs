@@ -226,6 +226,11 @@ pub enum StatsCommand {
         #[command(flatten)]
         window: StatsWindow,
     },
+    /// The CI jobs of the watched repos as the daemon saw them (30 days), in a file, asking GitHub nothing: repo, run, branch, name, runner, queued, started, finished, conclusion; --json for the rows
+    Jobs {
+        #[command(flatten)]
+        window: StatsWindow,
+    },
     /// One session log and its subagents' boiled down for a retro, in a file its line names: tokens, prompts, calls, errors, subagents
     Digest {
         /// A session id, an id prefix or a log's path; default: the newest session of the working directory

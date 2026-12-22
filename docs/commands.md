@@ -13,6 +13,7 @@ One binary, `factory`:
   - Items wait for their turn as long as another item of the run holds a lease, such as when memory has room for one stack. `--wait` counts only while none does: when it runs out, or when the options can serve no item, the rest are not run. A signal ends every item and its lease, and so does the end of `devlab each` itself.
 - `factory review`: routes a code review to the first reviewer with quota left (Antigravity, then Codex, then Claude). The rules it judges by are the base commit's, not the change's own. The Claude stand-in only reads: it runs on its reviewer instructions, with none of the user's settings, hooks or CLAUDE.md. `--eval` tries a reviewer out: the same review, outside every round and cap, which `factory stats` counts nowhere. Arguments, files and the event: [review-shim.md](review-shim.md).
 - `factory wait ci|review|claude|lease`: blocks on the daemon, silently, until a PR's checks finish (or main's latest head's, with `wait ci main`), a review ends, the Claude plan has room again, or a lab lease is held no more, then prints one line.
+- `factory stats jobs --repo <repo> --since <date>`: the CI jobs of the last 30 days from the daemon's database, in a file, with no call to GitHub ([stats.md](stats.md#ci-jobs)).
 - `factory prune [--dry-run]`: runs the daily prune of the state folder and of finished branches now, or says what it would remove.
 - `factory doctor`: checks the setup agents run on and says how to fix what it finds.
 - `factory log`, `factory hook`, `factory status`. `factory worktree setup <path>` readies a worktree before an agent starts in it, such as a ticket's that `implement` or `implement-spec` cut. It runs the command `[worktree.setup]` names for the repo (`PeekaBus = "bun install --frozen-lockfile && bun run gen"`; `""` turns it off), else `bun install --frozen-lockfile` when the worktree has a `bun.lock`. The command runs with `sh` in the worktree for up to ten minutes, without the daemon, its output in `factory-setup.log` in that worktree's own git dir (`git rev-parse --git-dir`). It exits 10 naming that log when the setup fails, and 0 when it ran or there was nothing to run.
@@ -72,7 +73,7 @@ The daemon runs the checks once a day after 09:00 local time, appends a `doctor`
 
 Every command prints one line by default, `--json` on request, and uses fixed exit codes. `factory recall` and `factory hook after-compact` print the lines described above.
 
-Status: every command above but `factory hook`, `factory recall`, `factory worktree setup`, `factory doctor` and `factory prune --dry-run` works through the daemon, which `factory install` sets up as a systemd user socket. `factory review` tries its backends in the order `~/.config/factory/config.toml` gives them. The spec is issue #1.
+Status: every command above but `factory hook`, `factory recall`, `factory worktree setup`, `factory stats jobs`, `factory doctor` and `factory prune --dry-run` works through the daemon, which `factory install` sets up as a systemd user socket. `factory review` tries its backends in the order `~/.config/factory/config.toml` gives them. The spec is issue #1.
 
 ## GitHub's rate limit
 

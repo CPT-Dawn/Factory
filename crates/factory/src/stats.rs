@@ -31,6 +31,7 @@ use crate::output::{Done, Failure};
 use crate::paths::{Paths, file_name, look_every};
 
 pub mod digest;
+pub mod jobs;
 pub mod report;
 
 const SCHEMA: &str = "
@@ -204,6 +205,16 @@ impl Metrics {
             pulls.ended = pulls.ended.take().max(at.zip(head));
         }
         Ok(branches)
+    }
+
+    /// The branch of each CI run the passes read, by its id, which is GitHub's alone.
+    pub fn run_branches(&self) -> rusqlite::Result<HashMap<u64, String>> {
+        self.db
+            .prepare("SELECT id, branch FROM ci_runs WHERE branch IS NOT NULL")?
+            .query_map([], |row| {
+                Ok((row.get::<_, i64>(0)?.unsigned_abs(), row.get(1)?))
+            })?
+            .collect()
     }
 
     /// The Claude sessions that ended from `since` on, in unix seconds, each with its model.
