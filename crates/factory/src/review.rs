@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 
 use factory_adapters::gh::Gh;
 use factory_adapters::git::{GitError, GitRepo, Repo};
+use factory_adapters::process;
 use factory_adapters::reviewer::{
     Agy, AgyModelsCli, Claude, Codex, Job, Reviewer, ReviewerError, home_of,
 };
@@ -136,6 +137,9 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         })
         .transpose()?;
     let paths = Paths::from_env()?;
+    // The daemon frees the slot of a review that is gone, so its reviewer must be gone too.
+    process::end_with_this_process()
+        .map_err(|e| Failure::precondition(format!("cannot watch for signals: {e}; retry")))?;
     let started = Instant::now();
     let mut run = Run::default();
     let result = begin(args, &paths, &mut run).and_then(|(checkout, daemon)| {

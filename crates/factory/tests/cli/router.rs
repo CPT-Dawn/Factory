@@ -5,7 +5,7 @@ use std::fs;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use factory_core::timestamp::Timestamp;
-use rustix::process::Signal;
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 
 use crate::support::{self, Sandbox, world};
@@ -1092,4 +1092,62 @@ fn quota_of(sandbox: &Sandbox, name: &str) -> Option<String> {
     let pools = status["review"].as_array()?;
     let pool = pools.iter().find(|pool| pool["name"] == name)?;
     pool["quota"].as_str().map(str::to_owned)
+}
+
+#[test]
+fn a_signal_to_the_review_alone_ends_its_reviewer_too() {
+    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo();
+        configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
+        sandbox.fake("codex", "echo $$ > \"$0.pid\"\nexec sleep 60");
+        let mut review = sandbox.factory_command(&["review", "--standalone", "main", "t1"]);
+        review.current_dir(&repo);
+        let review = support::spawn(review);
+        let pid = world::wait_until(&sandbox.path("bin/codex.pid"), |pid| pid.ends_with('\n'));
+
+        signal_alone(&review, signal);
+        let review = support::finish(review);
+
+        assert_ne!(review.code, 0, "{signal:?}: {review:?}");
+        assert!(
+            crate::agy::died(pid.trim()),
+            "{signal:?}: codex {} still runs",
+            pid.trim()
+        );
+    }
+}
+
+#[test]
+fn a_review_started_to_ignore_a_hangup_outlives_one() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(&sandbox, "[[review.backend]]\ncli = \"codex\"\n");
+    let gate = gate(&sandbox);
+    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+    // As nohup starts it.
+    let factory = sandbox.factory_command(&[]);
+    let mut review = sandbox.command("/bin/sh", &["-c", "trap '' HUP; exec \"$@\"", "sh"]);
+    review
+        .arg(factory.get_program())
+        .args(["review", "--standalone", "main", "t1"])
+        .current_dir(&repo);
+    let review = support::spawn(review);
+    assert!(
+        world::poll_until(|| codex_log(&sandbox).len() == 1),
+        "codex never started"
+    );
+
+    signal_alone(&review, Signal::HUP);
+    open(&gate);
+    let review = support::finish(review);
+
+    assert_eq!(review.code, 0, "{review:?}");
+}
+
+/// Sends `signal` to the process `child` and to nothing else of its group.
+fn signal_alone(child: &std::process::Child, signal: Signal) {
+    let pid = i32::try_from(child.id()).ok().and_then(Pid::from_raw);
+    let sent = pid.map(|pid| kill_process(pid, signal));
+    assert!(matches!(sent, Some(Ok(()))), "{signal:?}: {sent:?}");
 }

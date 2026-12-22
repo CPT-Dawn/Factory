@@ -1321,7 +1321,7 @@ fn a_cached_usage_whose_empty_bucket_has_reset_is_asked_again() {
 }
 
 /// Whether the process `pid` has died (a zombie has), within a deadline.
-fn died(pid: &str) -> bool {
+pub(crate) fn died(pid: &str) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
