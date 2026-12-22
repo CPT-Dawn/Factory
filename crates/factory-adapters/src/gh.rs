@@ -558,15 +558,6 @@ pub(crate) fn failed(stderr: &[u8]) -> GhError {
 /// The host the CI watcher reads its repos on.
 pub const HOST: &str = "github.com";
 
-/// An open pull request: its number, branch, head commit and where a person reads it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OpenPull {
-    pub number: u64,
-    pub branch: String,
-    pub head: String,
-    pub url: String,
-}
-
 /// One of the owner's repos as GitHub lists them, for the Docket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedRepo {
@@ -592,7 +583,6 @@ pub struct GhActions {
     runs: Cache<Page<RunTimes>>,
     head_runs: Cache<Page<WorkflowRun>>,
     jobs: Cache<Page<Job>>,
-    pulls: Cache<Page<OpenPull>>,
     checks: Cache<Page<CheckRun>>,
     repos: Cache<Page<OwnedRepo>>,
     issues: Cache<Page<Found>>,
@@ -745,11 +735,6 @@ impl GhActions {
         list(&self.jobs, &path, "jobs", |value| job(value, run))
     }
 
-    pub fn open_pulls(&self, repo: &str) -> Result<Vec<OpenPull>, GhError> {
-        let path = format!("repos/{repo}/pulls?state=open&per_page={PAGE}");
-        list(&self.pulls, &path, "", open_pull)
-    }
-
     /// The latest head commit of `branch`; none when the repo has no such branch.
     pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
         let path = format!("repos/{repo}/branches/{branch}");
@@ -867,7 +852,6 @@ impl GhActions {
         self.runs.sweep();
         self.head_runs.sweep();
         self.jobs.sweep();
-        self.pulls.sweep();
         self.checks.sweep();
         self.repos.sweep();
         self.issues.sweep();
@@ -1007,14 +991,4 @@ fn job(value: &Value, run: u64) -> Option<Job> {
         job.finished = None;
     }
     Some(job)
-}
-
-/// One entry of a `pulls` response; none when it lacks a field.
-fn open_pull(value: &Value) -> Option<OpenPull> {
-    Some(OpenPull {
-        number: value["number"].as_u64()?,
-        branch: value["head"]["ref"].as_str()?.to_owned(),
-        head: value["head"]["sha"].as_str()?.to_owned(),
-        url: value["html_url"].as_str()?.to_owned(),
-    })
 }

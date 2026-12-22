@@ -34,7 +34,7 @@
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
 //! and which repos the daemon leaves out of the CI it watches for the status screen and the cockpit:
-//! it watches the runner fleets, jobs and open `factory/*` pull requests of every git checkout
+//! it watches the runner fleets, the jobs and main of every git checkout
 //! directly in `~/Kode` with a remote on a `CPT-Dawn` repo on github.com, looked for again (with
 //! this table) every minute, so a repo cloned meanwhile is watched without a restart.
 //! Its `[codex]` table's `enabled = false` (default true) turns Codex off: no pool or chain step runs

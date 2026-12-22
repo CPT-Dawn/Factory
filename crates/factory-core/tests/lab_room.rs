@@ -86,24 +86,6 @@ fn parts_past_the_range_leave_the_least_room_not_a_wrapped_one() {
 }
 
 #[test]
-fn kvm_jobs_are_the_queued_and_running_jobs_that_ask_for_kvm() {
-    let ci = ci(vec![
-        job(1, "queued", &["self-hosted", "kvm"]),
-        job(2, "in_progress", &["self-hosted", "KVM"]),
-        job(3, "completed", &["self-hosted", "kvm"]),
-        job(4, "queued", &["self-hosted", "small"]),
-        job(5, "waiting", &["self-hosted", "kvm"]),
-        // A self-hosted job that leaves out the "self-hosted" label still runs here.
-        job(6, "queued", &["kvm"]),
-        // One on GitHub's own runners takes nothing from this PC.
-        job(7, "queued", &["ubuntu-latest"]),
-    ]);
-
-    assert_eq!(ci.kvm_jobs(), 4);
-    assert_eq!(Ci::default().kvm_jobs(), 0);
-}
-
-#[test]
 fn a_stack_is_to_start_for_each_held_slot_not_seen_running() {
     // Held slots: one running, one stopped, one the sweep has yet to look at, of projects whose
     // stacks need 1 GB, 1 GB and 2 GB.

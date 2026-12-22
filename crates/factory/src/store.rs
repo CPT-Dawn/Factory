@@ -11,7 +11,7 @@ use std::path::Path;
 
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
-use factory_core::fleet::{Job, Main, Pull, PullState, RepoCi, Runner, RunnerState};
+use factory_core::fleet::{Job, Main, PullState, RepoCi, Runner, RunnerState};
 use factory_core::history::{self, HistoryRow};
 use factory_core::quota::Quota;
 use factory_core::status::QueuedReview;
@@ -187,15 +187,6 @@ impl Store {
              );
              CREATE INDEX IF NOT EXISTS ci_job_finished
                  ON ci_job (repo, status, finished_ms DESC, id DESC);
-             CREATE TABLE IF NOT EXISTS ci_pull (
-                 repo TEXT NOT NULL,
-                 number INTEGER NOT NULL,
-                 branch TEXT NOT NULL,
-                 url TEXT NOT NULL,
-                 state TEXT NOT NULL,
-                 seen_ms INTEGER NOT NULL,
-                 PRIMARY KEY (repo, number)
-             );
              CREATE TABLE IF NOT EXISTS ci_main (
                  repo TEXT PRIMARY KEY,
                  sha TEXT NOT NULL,
@@ -765,8 +756,8 @@ impl Store {
         )
     }
 
-    /// Records a repo's CI as GitHub just answered it: its runners and open factory pull
-    /// requests replace the last ones, and every job read keeps the times it had.
+    /// Records a repo's CI as GitHub just answered it: its runners replace the
+    /// last ones, and every job read keeps the times it had.
     pub fn record_ci(&mut self, ci: &RepoCi, read: &[Job]) -> rusqlite::Result<()> {
         let seen = ci.seen.unwrap_or_default();
         let tx = self.db.transaction()?;
@@ -803,21 +794,6 @@ impl Store {
                 ],
             )?;
         }
-        tx.execute("DELETE FROM ci_pull WHERE repo = ?1", params![ci.repo])?;
-        for pull in &ci.pulls {
-            tx.execute(
-                "INSERT INTO ci_pull (repo, number, branch, url, state, seen_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    ci.repo,
-                    sql(pull.number),
-                    pull.branch,
-                    pull.url,
-                    pull.state.word(),
-                    seen
-                ],
-            )?;
-        }
         tx.execute("DELETE FROM ci_main WHERE repo = ?1", params![ci.repo])?;
         if let Some(main) = &ci.main {
             tx.execute(
@@ -834,9 +810,8 @@ impl Store {
         tx.commit()
     }
 
-    /// A repo's CI as last recorded: its runners, its jobs not yet completed, its open factory
-    /// pull requests, its main's latest head and its latest completed jobs; nothing, and never seen, before the first
-    /// answer.
+    /// A repo's CI as last recorded: its runners, its jobs not yet completed, its main's
+    /// latest head and its latest completed jobs; nothing, and never seen, before the first answer.
     pub fn ci(&self, repo: &str) -> rusqlite::Result<RepoCi> {
         let seen = self
             .db
@@ -865,20 +840,6 @@ impl Store {
             "status = 'completed' ORDER BY finished_ms DESC, id DESC",
             FINISHED_KEPT,
         )?;
-        let mut pulls = self.db.prepare(
-            "SELECT number, branch, url, state FROM ci_pull WHERE repo = ?1 ORDER BY number",
-        )?;
-        let pulls = pulls
-            .query_map(params![repo], |row| {
-                let state: String = row.get(3)?;
-                Ok(Pull {
-                    number: unsql(row.get(0)?),
-                    branch: row.get(1)?,
-                    url: row.get(2)?,
-                    state: PullState::parse(&state),
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
         let main = self
             .db
             .query_row(
@@ -900,7 +861,6 @@ impl Store {
             error: None,
             runners,
             jobs,
-            pulls,
             finished,
             main,
         })

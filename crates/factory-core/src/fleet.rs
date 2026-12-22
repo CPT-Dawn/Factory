@@ -1,19 +1,15 @@
 //! The CI the factory watches (spec #67, stories 25 to 29 and 42): for each configured repo, its
 //! self-hosted runner fleet, its queued and running workflow jobs, and the latest check state of
-//! each open `factory/*` pull request and of main's latest head.
+//! main's latest head.
 //!
-//! A repo needs watching while its last answer showed an open factory pull request, a job not
-//! yet completed or an unfinished workflow run on main's head. A read that fails keeps the last
-//! good answer, marked with why, so a network blip shows as old numbers rather than as no
-//! runners.
+//! A repo needs watching while its last answer showed a job not yet completed or an unfinished
+//! workflow run on main's head. A read that fails keeps the last good answer, marked with why, so
+//! a network blip shows as old numbers rather than as no runners.
 
 use serde::{Deserialize, Serialize};
 
 use crate::ci::{self, CheckRun, Verdict, WorkflowRun};
 use crate::exit::Exit;
-
-/// The branches whose pull requests the factory opened.
-pub const BRANCH_PREFIX: &str = "factory/";
 
 /// The runner label of a job that runs an emulator: the kvm runners take it only with their host
 /// floor of memory free (#166).
@@ -119,8 +115,6 @@ pub struct RepoCi {
     pub runners: Vec<Runner>,
     /// The jobs not yet completed.
     pub jobs: Vec<Job>,
-    /// The open pull requests from `factory/*` branches.
-    pub pulls: Vec<Pull>,
     /// The latest completed jobs, newest first, with the times the database keeps.
     #[serde(default)]
     pub finished: Vec<Job>,
@@ -277,15 +271,7 @@ impl Job {
     }
 }
 
-/// An open pull request from a `factory/*` branch, and where its head's checks stand.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pull {
-    pub number: u64,
-    pub branch: String,
-    pub url: String,
-    pub state: PullState,
-}
-
+/// Where a head's checks stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PullState {
@@ -338,11 +324,6 @@ impl PullState {
     }
 }
 
-/// Whether `branch` is one the factory works on.
-pub fn is_factory_branch(branch: &str) -> bool {
-    branch.starts_with(BRANCH_PREFIX)
-}
-
 /// The `owner/name` a git remote's URL names on github.com, in any way git writes one
 /// (`git@github.com:o/n.git`, `https://github.com/o/n`, `ssh://git@github.com/o/n.git`);
 /// none for a remote elsewhere, or one that names no repo.
@@ -379,11 +360,10 @@ pub fn is_repo(repo: &str) -> bool {
 }
 
 impl RepoCi {
-    /// An open factory pull request, a job not yet completed or an unfinished workflow run on
-    /// main's head, as its last answer showed.
+    /// A job not yet completed or an unfinished workflow run on main's head, as its last answer
+    /// showed.
     pub fn needs_watching(&self) -> bool {
-        !self.pulls.is_empty()
-            || self.jobs.iter().any(|job| !job.completed())
+        self.jobs.iter().any(|job| !job.completed())
             || self.main.as_ref().is_some_and(|main| main.unfinished)
     }
 
@@ -411,28 +391,6 @@ pub struct Tally {
     pub oldest: Option<i64>,
     /// Jobs on a runner now.
     pub running: usize,
-    pub failing: usize,
-    pub pending: usize,
-    /// Repos whose main's latest head failed.
-    pub main_failing: usize,
-    /// Repos whose main's latest head is still checked.
-    pub main_pending: usize,
-}
-
-/// Where the watched CI stands, as the bar's chip shows it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark {
-    /// No repo has answered yet.
-    Unknown,
-    /// A repo's main failed on its latest head: louder than a pull request, as everything
-    /// merged after it lands on red.
-    MainFailing,
-    /// An open factory pull request has a failed check.
-    Failing,
-    /// A pull request's or main's checks or a job are still going.
-    Busy,
-    /// Nothing failing and nothing going.
-    Passing,
 }
 
 impl Tally {
@@ -462,18 +420,6 @@ impl Tally {
 }
 
 impl Ci {
-    /// The jobs waiting or running, across the repos, that ask for a self-hosted kvm runner
-    /// ([`KVM_LABEL`]), as the last answers showed them.
-    pub fn kvm_jobs(&self) -> u32 {
-        let jobs = self
-            .repos
-            .iter()
-            .flat_map(|repo| &repo.jobs)
-            .filter(|job| !job.completed() && !job.on_github_runners() && job.asks_for(KVM_LABEL))
-            .count();
-        u32::try_from(jobs).unwrap_or(u32::MAX)
-    }
-
     /// What CI books, in MB (#176): the class booking of each job waiting or running across
     /// the repos, so idle CI books nothing and holds no memory against stacks and leads.
     /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
@@ -527,22 +473,6 @@ impl Ci {
         self.repos.iter().any(|repo| repo.seen.is_some())
     }
 
-    pub fn mark(&self) -> Mark {
-        if !self.answered() {
-            return Mark::Unknown;
-        }
-        let tally = self.tally();
-        if tally.main_failing > 0 {
-            Mark::MainFailing
-        } else if tally.failing > 0 {
-            Mark::Failing
-        } else if tally.pending + tally.main_pending + tally.queued + tally.running > 0 {
-            Mark::Busy
-        } else {
-            Mark::Passing
-        }
-    }
-
     /// Since when the numbers are old: the last good answer of the oldest repo whose latest
     /// read failed; none while every repo that answered answers still.
     pub fn stale_since(&self) -> Option<i64> {
@@ -571,10 +501,9 @@ impl Ci {
         !self.repos.is_empty() || self.error.is_some()
     }
 
-    /// `stale 4m · main red shop@42fdcd8 · PRs 1 failing, 1 pending · main green web@0b1c2d3 ·
-    /// 2/7 busy, 1 offline · 3 queued, oldest 12m`: how old the numbers are while a read
-    /// fails, each red main, the open factory pull requests, each other main, the runners and
-    /// the queue, the least needed last where a screen cuts it.
+    /// `stale 4m · main red shop@42fdcd8 · main green web@0b1c2d3 · 2/7 busy, 1 offline ·
+    /// 3 queued, oldest 12m`: how old the numbers are while a read fails, each red main, each other
+    /// main, the runners and the queue, the least needed last where a screen cuts it.
     pub fn summary(&self, now: i64) -> String {
         if !self.answered() {
             return match self.error() {
@@ -599,22 +528,6 @@ impl Ci {
             })
         };
         parts.extend(mains(true));
-        let pulls: usize = self.repos.iter().map(|repo| repo.pulls.len()).sum();
-        let passing = pulls - tally.failing - tally.pending;
-        let states: Vec<String> = [
-            (tally.failing, PullState::Failing),
-            (tally.pending, PullState::Pending),
-            (passing, PullState::Passing),
-        ]
-        .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, state)| format!("{count} {}", state.word()))
-        .collect();
-        parts.push(if states.is_empty() {
-            "no open PRs".to_owned()
-        } else {
-            format!("PRs {}", states.join(", "))
-        });
         parts.extend(mains(false));
         parts.push(tally.runners_text());
         parts.push(tally.queue_text(now));
@@ -641,18 +554,6 @@ impl Ci {
                 } else {
                     tally.running += 1;
                 }
-            }
-            for pull in &repo.pulls {
-                match pull.state {
-                    PullState::Failing => tally.failing += 1,
-                    PullState::Pending => tally.pending += 1,
-                    PullState::Passing => {}
-                }
-            }
-            match repo.main.as_ref().map(|main| main.state) {
-                Some(PullState::Failing) => tally.main_failing += 1,
-                Some(PullState::Pending) => tally.main_pending += 1,
-                Some(PullState::Passing) | None => {}
             }
         }
         let listed = tally.busy + tally.idle + tally.offline;
