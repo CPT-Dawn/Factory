@@ -362,7 +362,7 @@ fn device_views(
         .iter()
         .flat_map(|l| {
             let busy = waiters.iter().any(|w| {
-                w.lease == Some(l.id) || (w.owner == l.owner_key() && w.worktree == l.worktree)
+                w.lease == Some(l.id) || (!w.own && store::finds(l, &w.worktree, &w.owner, None))
             });
             l.devices
                 .iter()

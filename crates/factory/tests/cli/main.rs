@@ -50,6 +50,8 @@ mod lab_guards;
 #[cfg(test)]
 mod lab_named;
 #[cfg(test)]
+mod lab_own;
+#[cfg(test)]
 mod lab_phones;
 mod lab_ready;
 #[cfg(test)]

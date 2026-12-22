@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 
 use super::devices::Mode;
 use super::queue::{
-    Counts, DeviceNeed, Holding, QueueEntry, held_by, live_queue, phones_held_by, queue_turn,
+    Counts, DeviceNeed, Holding, QueueEntry, held_by, live_queue, past_slot_cap, phones_held_by,
+    queue_turn,
 };
 use super::slots::{SlotView, pick_slot};
 use crate::admission::admits;
@@ -41,6 +42,8 @@ pub struct Ask {
     /// Why the devices it asks for are not to be had now, when they are not: it waits once its
     /// turn in the queue comes, before any slot is looked at.
     pub devices_wait: Option<String>,
+    /// Free phones serve it: it then waits for no waiter that can take only an emulator.
+    pub on_phones: bool,
 }
 
 /// The board as the request sees it.
@@ -122,13 +125,20 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             if e.id != ask.waiter {
                 return e;
             }
-            QueueEntry {
+            let mut mine = QueueEntry {
                 project: ask.project.as_ref().map(|p| p.name.clone()),
                 cap: request_cap(ask.project.as_ref(), ask.existing.is_some()),
                 max_slots: ask.project.as_ref().map_or(0, |p| p.max_slots),
-                devices: ask.devices,
+                devices: ask.devices.map(|d| DeviceNeed {
+                    mode: if ask.on_phones { Mode::Phone } else { d.mode },
+                    ..d
+                }),
                 ..e
+            };
+            if past_slot_cap(&mine) {
+                mine.cap = None;
             }
+            mine
         })
         .collect();
     let (slots, phones) = (held_by(&board.leases), phones_held_by(&board.leases));
@@ -248,6 +258,7 @@ mod tests {
             max_slots,
             devices: None,
             named: None,
+            own: false,
         }
     }
 
@@ -261,6 +272,7 @@ mod tests {
             worktree: format!("wt{wt}"),
             owner: owner(o),
             owner_label: format!("claude:{o}"),
+            own: false,
         }
     }
 
@@ -278,6 +290,7 @@ mod tests {
             devices: None,
             most_phones: 2,
             devices_wait: None,
+            on_phones: false,
         }
     }
 
@@ -500,6 +513,7 @@ mod tests {
             devices: None,
             most_phones: 2,
             devices_wait: None,
+            on_phones: false,
         };
         assert_eq!(
             decide(&no_project, &b, 0),
@@ -552,6 +566,7 @@ mod tests {
             devices,
             most_phones: 2,
             devices_wait: None,
+            on_phones: false,
         }
     }
 
@@ -651,6 +666,7 @@ mod tests {
             worktree: format!("wt{id}"),
             owner: owner(o),
             owner_label: format!("claude:{o}"),
+            own: false,
         }
     }
 

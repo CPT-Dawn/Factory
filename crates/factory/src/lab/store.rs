@@ -124,7 +124,20 @@ CREATE TABLE IF NOT EXISTS adb_proxies (
   lease INTEGER PRIMARY KEY,
   port INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS own_leases (
+  lease INTEGER PRIMARY KEY,
+  pid INTEGER,
+  start TEXT
+);
+CREATE TABLE IF NOT EXISTS own_waiters (
+  waiter INTEGER PRIMARY KEY
+);
 ";
+
+/// Every waiter, and whether it asks for a lease of its own: a row for [`waiter_row`].
+const WAITERS: &str =
+    "SELECT *, EXISTS (SELECT 1 FROM own_waiters o WHERE o.waiter = waiters.id) AS own
+     FROM waiters";
 
 /// Keeps the port lease `lease`'s adb proxy listens on, so a daemon that starts after this one
 /// listens there again for the lease's command (#200).
@@ -269,6 +282,7 @@ fn lease_row(row: &Row<'_>) -> rusqlite::Result<Lease> {
         touched: row.get("touched")?,
         devices: Vec::new(),
         reclaimed: Vec::new(),
+        own: false,
     })
 }
 
@@ -276,6 +290,11 @@ fn lease_row(row: &Row<'_>) -> rusqlite::Result<Lease> {
 fn with_devices(c: &Connection, mut lease: Lease) -> rusqlite::Result<Lease> {
     lease.devices = lease_devices(c, lease.id)?;
     lease.reclaimed = activity::reclaimed(c, lease.id)?;
+    lease.own = c.query_row(
+        "SELECT EXISTS (SELECT 1 FROM own_leases WHERE lease = ?1)",
+        [lease.id],
+        |row| row.get(0),
+    )?;
     Ok(lease)
 }
 
@@ -496,7 +515,7 @@ pub fn slots(c: &Connection) -> rusqlite::Result<Vec<SlotRow>> {
 
 /// The requests still waiting, oldest first; not those granted and not yet answered.
 pub fn waiters(c: &Connection) -> rusqlite::Result<Vec<Waiter>> {
-    let mut q = c.prepare("SELECT * FROM waiters WHERE granted IS NULL ORDER BY id")?;
+    let mut q = c.prepare(&format!("{WAITERS} WHERE granted IS NULL ORDER BY id"))?;
     q.query_map([], waiter_row)?.collect()
 }
 
@@ -517,6 +536,7 @@ fn waiter_row(row: &Row<'_>) -> rusqlite::Result<Waiter> {
         client_start: row.get("client_start")?,
         reservation: row.get("reservation")?,
         reserve_slots: row.get("reserve_slots")?,
+        own: row.get("own")?,
     })
 }
 
@@ -541,12 +561,14 @@ pub fn place(c: &Connection, p: &AcquireParams) -> rusqlite::Result<Option<Place
     };
     let found = match (p.resume, &p.client) {
         (Some(id), _) => c
-            .query_row("SELECT * FROM waiters WHERE id = ?1", [id], row)
+            .query_row(&format!("{WAITERS} WHERE id = ?1"), [id], row)
             .optional()?,
         (None, Some(client)) => c
             .query_row(
-                "SELECT * FROM waiters WHERE client_pid = ?1 AND client_start = ?2
-                 ORDER BY id DESC LIMIT 1",
+                &format!(
+                    "{WAITERS} WHERE client_pid = ?1 AND client_start = ?2
+                     ORDER BY id DESC LIMIT 1"
+                ),
                 params![client.pid, client.start],
                 row,
             )
@@ -615,12 +637,46 @@ pub fn find_lease(
 
 /// Whether `lease` is the one a call from `worktree` by the owner keyed `owner`
 /// ([`Owner::key`]) finds: the lease `forced` (`DEVLAB_LEASE`) names, 0 naming none, else
-/// that owner's in that worktree.
+/// that owner's in that worktree, but for a lease of its own (`--own`): a worktree may have
+/// several, and none is picked at random.
 pub fn finds(lease: &Lease, worktree: &str, owner: &str, forced: Option<i64>) -> bool {
     match forced.filter(|id| *id != 0) {
         Some(id) => lease.id == id,
-        None => lease.worktree == worktree && lease.owner_key() == owner,
+        None => !lease.own && lease.worktree == worktree && lease.owner_key() == owner,
     }
+}
+
+/// The lease of its own that a call under the processes `within` (nearest first) runs in: the
+/// one of the nearest `devlab run --own` or `devlab exec` among them.
+pub fn own_lease_above(c: &Connection, within: &[Process]) -> rusqlite::Result<Option<i64>> {
+    let mut q = c.prepare(
+        "SELECT lease FROM own_leases WHERE pid = ?1 AND start = ?2
+         UNION SELECT e.lease FROM execs e JOIN own_leases o ON o.lease = e.lease
+               WHERE e.pid = ?1 AND e.start = ?2",
+    )?;
+    for p in within {
+        let found = q
+            .query_row(params![p.pid, p.start], |row| row.get(0))
+            .optional()?;
+        if found.is_some() {
+            return Ok(found);
+        }
+    }
+    Ok(None)
+}
+
+/// Makes `lease` one of its own, asked for by the devlab call `client`.
+pub fn make_own(
+    c: &Connection,
+    lease: &mut Lease,
+    client: Option<&Process>,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO own_leases (lease, pid, start) VALUES (?1, ?2, ?3)",
+        params![lease.id, client.map(|p| p.pid), client.map(|p| &p.start)],
+    )?;
+    lease.own = true;
+    Ok(())
 }
 
 /// Forgets a lease; its slot and its emulators start idling, its phones are free. A lease whose
@@ -674,6 +730,7 @@ pub fn drop_lease(
     c.execute("DELETE FROM run_leases WHERE lease = ?1", [lease.id])?;
     c.execute("DELETE FROM lease_stacks WHERE lease = ?1", [lease.id])?;
     c.execute("DELETE FROM adb_proxies WHERE lease = ?1", [lease.id])?;
+    c.execute("DELETE FROM own_leases WHERE lease = ?1", [lease.id])?;
     activity::forget_lease(c, lease.id)?;
     if let Some(from) = &from {
         reservations::restore(c, from, now)?;
@@ -790,7 +847,11 @@ pub fn insert_waiter(c: &Connection, w: &Waiter) -> rusqlite::Result<i64> {
             w.reserve_slots
         ],
     )?;
-    Ok(c.last_insert_rowid())
+    let id = c.last_insert_rowid();
+    if w.own {
+        c.execute("INSERT INTO own_waiters (waiter) VALUES (?1)", [id])?;
+    }
+    Ok(id)
 }
 
 /// Drops the waiters no caller is attached to that can't come back: their devlab call exited
@@ -803,7 +864,7 @@ pub fn prune_waiters(
     attached: &dyn Fn(i64) -> bool,
     alive: &dyn Fn(i64, &str) -> bool,
 ) -> rusqlite::Result<usize> {
-    let mut q = c.prepare("SELECT * FROM waiters ORDER BY id")?;
+    let mut q = c.prepare(&format!("{WAITERS} ORDER BY id"))?;
     let rows: Vec<(Waiter, Option<i64>)> = q
         .query_map([], |row| Ok((waiter_row(row)?, row.get("granted")?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -832,6 +893,7 @@ pub fn prune_waiters(
 pub fn delete_waiter(c: &Connection, id: i64) -> rusqlite::Result<bool> {
     // What it last waited for goes with it.
     c.execute("DELETE FROM wait_reasons WHERE waiter = ?1", [id])?;
+    c.execute("DELETE FROM own_waiters WHERE waiter = ?1", [id])?;
     Ok(c.execute("DELETE FROM waiters WHERE id = ?1", [id])? > 0)
 }
 
@@ -861,6 +923,7 @@ pub fn insert_lease(
         touched: now,
         devices: Vec::new(),
         reclaimed: Vec::new(),
+        own: false,
     })
 }
 

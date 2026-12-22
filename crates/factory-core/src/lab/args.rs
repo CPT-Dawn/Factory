@@ -44,6 +44,8 @@ pub struct Opts {
     pub stack: bool,
     /// How long to queue; none takes the machine's default.
     pub wait_sec: Option<f64>,
+    /// A lease of its own (`--own`), whatever this worktree and owner hold.
+    pub own: bool,
 }
 
 impl Default for Opts {
@@ -55,6 +57,7 @@ impl Default for Opts {
             api: None,
             stack: false,
             wait_sec: None,
+            own: false,
         }
     }
 }
@@ -119,6 +122,7 @@ pub fn parse_opts(args: &[String]) -> Result<(Opts, &[String], Vec<String>), Str
                     Some(wait_arg(args.get(i))?)
                 };
             }
+            "--own" => opts.own = true,
             // Flags the caller reads itself: --keep is run's (#53).
             flag @ ("--quiet" | "--keep") => flags.push(flag.to_owned()),
             flag if flag.len() > 1 && flag.starts_with('-') => {

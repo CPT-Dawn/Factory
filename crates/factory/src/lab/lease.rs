@@ -80,10 +80,17 @@ pub fn ask(
         None => None,
     };
     let wait_sec = opts.wait_sec.unwrap_or(ctx.cfg.wait_sec);
+    let lease = super::context::forced_lease().filter(|_| !opts.own);
     let params = AcquireParams {
         worktree: ctx.worktree.clone(),
         owner: ctx.owner.clone(),
-        lease: super::context::forced_lease(),
+        lease,
+        own: opts.own,
+        within: if opts.own {
+            Vec::new()
+        } else {
+            ctx.within(lease)
+        },
         project: project.clone(),
         wait_sec,
         devices: (opts.want > 0).then(|| device_ask(&ctx.cfg, ctx.project.as_ref(), opts)),
@@ -113,6 +120,12 @@ pub fn take(
     warn: &mut dyn FnMut(&str),
 ) -> Result<Lease, Failure> {
     let lease = granted.lease;
+    if opts.own && !lease.own {
+        return Err(Failure::precondition(format!(
+            "the running daemon is older than --own and granted lease {} as a shared one: run factory install, then retry",
+            lease.id
+        )));
+    }
     if let (Some(p), Some(slot)) = (&ctx.project, lease.slot) {
         stack::prepare_workdir(p, &ctx.worktree, slot)?;
         let info = stack::info(p, &ctx.worktree, slot)?;
