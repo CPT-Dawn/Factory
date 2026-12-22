@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-22: install::install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next, install::with_the_units_installed_the_first_log_starts_the_daemon_through_the_socket, install::restarting_the_daemon_mid_run_loses_no_ledger_line
+
+- **Symptom**: a full run at 64 test threads, after 09:00 local time, failed at `install.rs:363` with 3 ledger lines for 2.
+- **Cause**: the tests, for the reason of the next entry: a daemon started from the installed copy logs its `doctor` run. These three read the whole ledger before that line usually lands. 40 of 96 runs of the three failed, 24 at a time.
+- **Fix**: they read the `review` events they sent. 0 of 96 failed under the same load.
+
 ## 2026-12-22: install::an_upgrade_while_the_socket_listens_keeps_the_socket
 
 - **Symptom**: every run on the PC after 09:00 local time failed at `install.rs:448` with 3 ledger lines for 2, main (6965e5c) included. CI had passed at 01:40 UTC.

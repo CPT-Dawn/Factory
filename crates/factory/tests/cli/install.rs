@@ -173,7 +173,8 @@ fn with_the_units_installed_the_first_log_starts_the_daemon_through_the_socket()
     let out = sandbox.factory(&["log", "review", "repo=X"]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    assert_eq!(sandbox.ledger_lines().len(), 1);
+    // The installed binary heeds no test switch, so its daemon logs a doctor run after 09:00.
+    assert_eq!(sandbox.events("review").len(), 1);
     assert_eq!(socket.activations(), 1);
 }
 
@@ -220,10 +221,9 @@ fn restarting_the_daemon_mid_run_loses_no_ledger_line() {
     });
 
     let mut landed: Vec<(usize, usize)> = sandbox
-        .ledger_lines()
+        .events("review")
         .iter()
-        .map(|line| {
-            let event: Value = serde_json::from_str(line).unwrap();
+        .map(|event| {
             let field = |key: &str| event[key].as_str().unwrap().parse::<usize>().unwrap();
             (field("w"), field("n"))
         })
@@ -360,7 +360,7 @@ fn install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next() {
     let out = sandbox.factory(&["log", "review", "n=2"]);
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(socket.activations(), 1);
-    assert_eq!(sandbox.ledger_lines().len(), 2);
+    assert_eq!(sandbox.events("review").len(), 2);
 }
 
 #[test]
