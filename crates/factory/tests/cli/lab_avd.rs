@@ -2,16 +2,11 @@
 //! image it is made from at its next start, never while its emulator runs or is leased.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::lab::{owned, write_machine_config};
-use super::lab_api::{given, granted, with_images};
+use super::lab_api::{given, granted, install, run_on, with_images};
 use crate::support::Sandbox;
-
-fn install(sandbox: &Sandbox, image: &str) {
-    fs::create_dir_all(sandbox.path(format!("home/Android/Sdk/system-images/{image}/x86_64")))
-        .expect("install a system image");
-}
 
 fn avd(sandbox: &Sandbox, name: &str) -> PathBuf {
     sandbox.path(format!("home/.android/avd/{name}.avd"))
@@ -26,11 +21,6 @@ fn put_data(sandbox: &Sandbox, name: &str) -> PathBuf {
     let data = avd(sandbox, name).join("userdata-qemu.img");
     fs::write(&data, "an app and its login").expect("write the AVD's data");
     data
-}
-
-fn run_on(sandbox: &Sandbox, wt: &Path, api: &[&str]) {
-    let args = [&["run", "--quiet", "--emulator"], api, &["--", "printenv"]].concat();
-    granted(&owned(sandbox, wt, &args));
 }
 
 #[test]

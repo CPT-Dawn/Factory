@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::lab::{
-    Agent, Caller, await_waiter, devlab, for_owner, hold_call, lab, owned, probe_lock, reverses,
+    Agent, Caller, await_waiter, board, devlab, for_owner, hold_call, lab, owned, probe_lock,
+    queued_on, reverses,
 };
 use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, finish, run, spawn};
@@ -176,9 +177,12 @@ fn two_phones_of_one_lease_are_readied_at_once() {
     let (sandbox, _world, wt) = phones(3);
     let holds = hold_call(&sandbox, "adb", "*ro.product.cpu.abi*", 2);
 
-    let mut cmd = devlab(&sandbox, &wt, &["acquire", "--devices", "2", "--phone"]);
-    cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
-    let asking = spawn(cmd);
+    let asking = spawn(for_owner(
+        &sandbox,
+        &wt,
+        std::process::id(),
+        &["acquire", "--devices", "2", "--phone"],
+    ));
     let both = poll_until(|| holds.began(2));
     holds.open(1);
     holds.open(2);
@@ -194,9 +198,7 @@ fn a_release_whose_phone_answers_slowly_leaves_adb_s_list_followed() {
     let held = owned(&sandbox, &wt, &["acquire", "--phone", "--quiet"]);
     assert_eq!(held.code, 0, "{held:?}");
     let holds = hold_call(&sandbox, "adb", "*deviceidle*", 1);
-    let mut cmd = devlab(&sandbox, &wt, &["release"]);
-    cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
-    let releasing = spawn(cmd);
+    let releasing = spawn(for_owner(&sandbox, &wt, std::process::id(), &["release"]));
     assert!(poll_until(|| holds.began(1)), "no clean-up ran");
 
     world
@@ -302,11 +304,7 @@ fn a_request_still_at_its_first_look_already_has_a_phone_left_to_it() {
     assert!(poll_until(|| holds.began(1)), "nothing looked at it");
 
     let theirs = spawn(for_owner(&sandbox, &d, other.pid(), &ask));
-    let queued = poll_until(|| {
-        let status = sandbox.factory(&["status", "--json"]);
-        let status: serde_json::Value = serde_json::from_str(&status.stdout).unwrap_or_default();
-        status["lab"]["queue"].as_array().map(Vec::len) == Some(2)
-    });
+    let queued = poll_until(|| queued_on(&board(&sandbox)).len() == 2);
     holds.open(1);
 
     assert!(queued, "the second request never queued");
@@ -328,9 +326,8 @@ fn a_leased_command_is_told_when_it_started_unless_its_caller_says() {
     for verb in [&["run", "--no-device", "--quiet"][..], &["exec"][..]] {
         let args = [verb, &print].concat();
         let told = |set: &str| -> Vec<String> {
-            let mut cmd = devlab(&sandbox, &wt, &args);
-            cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string())
-                .env("DEVLAB_COMMAND_START", set);
+            let mut cmd = for_owner(&sandbox, &wt, std::process::id(), &args);
+            cmd.env("DEVLAB_COMMAND_START", set);
             let out = run(cmd);
             assert_eq!(out.code, 0, "{out:?}");
             out.stdout.lines().map(str::to_owned).collect()

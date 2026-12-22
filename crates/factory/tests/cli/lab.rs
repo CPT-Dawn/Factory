@@ -1942,16 +1942,13 @@ fn a_client_killed_while_queued_is_recorded_as_lost_and_leaves_the_queue() {
 }
 
 /// The lab's leases, queue and reservations, as `factory status --json` shows them.
-fn board(sandbox: &Sandbox) -> serde_json::Value {
+pub(super) fn board(sandbox: &Sandbox) -> serde_json::Value {
     one_json(&sandbox.factory(&["status", "--json"]))["lab"].clone()
 }
 
 /// The commands the leases run, as `devlab status --json` shows them.
 fn running(sandbox: &Sandbox, dir: &Path) -> Vec<String> {
-    let status = run(devlab(sandbox, dir, &["status", "--json"]));
-    let report: serde_json::Value =
-        serde_json::from_str(&status.stdout).unwrap_or_else(|e| panic!("{e}: {status:?}"));
-    report["leases"]
+    crate::lab_own::board(sandbox, dir)["leases"]
         .as_array()
         .into_iter()
         .flatten()
@@ -1960,7 +1957,7 @@ fn running(sandbox: &Sandbox, dir: &Path) -> Vec<String> {
 }
 
 /// The requests in the board's queue, oldest first: their ids and labels.
-fn queued_on(board: &serde_json::Value) -> Vec<(i64, String)> {
+pub(super) fn queued_on(board: &serde_json::Value) -> Vec<(i64, String)> {
     board["queue"]
         .as_array()
         .into_iter()

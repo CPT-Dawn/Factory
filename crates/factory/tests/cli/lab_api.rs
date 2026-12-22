@@ -2,8 +2,9 @@
 //! installed system image, within `maxEmulators`; a level with no image fails at once.
 
 use std::fs;
+use std::path::Path;
 
-use super::lab::{devlab, lab, owned};
+use super::lab::{for_owner, lab, owned};
 use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, finish, run, spawn};
 
@@ -12,10 +13,21 @@ use crate::support::{Run, Sandbox, finish, run, spawn};
 pub(crate) fn with_images() -> (Sandbox, World) {
     let (sandbox, world) = lab();
     for image in ["android-34/google_apis", "android-35/google_apis"] {
-        fs::create_dir_all(sandbox.path(format!("home/Android/Sdk/system-images/{image}/x86_64")))
-            .expect("install a system image");
+        install(&sandbox, image);
     }
     (sandbox, world)
+}
+
+/// Installs system image `image`, as `<level>/<tag>`.
+pub(crate) fn install(sandbox: &Sandbox, image: &str) {
+    fs::create_dir_all(sandbox.path(format!("home/Android/Sdk/system-images/{image}/x86_64")))
+        .expect("install a system image");
+}
+
+/// Runs a command on an emulator from `wt`, with `api` as its further options.
+pub(crate) fn run_on(sandbox: &Sandbox, wt: &Path, api: &[&str]) {
+    let args = [&["run", "--quiet", "--emulator"], api, &["--", "printenv"]].concat();
+    granted(&owned(sandbox, wt, &args));
 }
 
 /// What each call of `tool` was given for `flag`, in order.
@@ -42,18 +54,14 @@ pub(crate) fn granted(out: &Run) {
 fn a_level_gets_an_avd_of_its_own_kept_for_the_next_request_within_the_one_slot() {
     let (sandbox, world) = with_images();
     let wt = world.worktree("plain-a");
-    let run_on = |api: &[&str]| {
-        let args = [&["run", "--quiet", "--emulator"], api, &["--", "printenv"]].concat();
-        granted(&owned(&sandbox, &wt, &args));
-    };
-    run_on(&[]);
+    run_on(&sandbox, &wt, &[]);
     // The idle emulator is of the machine's level: it stops for one of level 34, in its slot.
-    run_on(&["--api", "34"]);
+    run_on(&sandbox, &wt, &["--api", "34"]);
     // One of the level runs: it is taken as it is.
-    run_on(&["--api", "34"]);
+    run_on(&sandbox, &wt, &["--api", "34"]);
     // Any emulator is the machine's own again, and so is one of the machine's level.
-    run_on(&[]);
-    run_on(&["--api", "35"]);
+    run_on(&sandbox, &wt, &[]);
+    run_on(&sandbox, &wt, &["--api", "35"]);
 
     assert_eq!(
         given(&sandbox, "systemd-run", "-avd"),
@@ -137,9 +145,12 @@ fn a_failed_boot_of_a_level_loses_that_avds_snapshot_and_boots_cold_again() {
     assert!(snapshot("devlab-0-api34"), "the first boot saved none");
 
     world.apply("stall emulator-5580").unwrap();
-    let mut cmd = devlab(&sandbox, &wt, &["acquire", "--api", "34"]);
-    cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
-    let child = spawn(cmd);
+    let child = spawn(for_owner(
+        &sandbox,
+        &wt,
+        std::process::id(),
+        &["acquire", "--api", "34"],
+    ));
     let booting = poll_until(|| world.read("boots").lines().count() == 3);
     assert!(booting, "{}", world.read("boots"));
     let died = run(sandbox.command("systemctl", &["--user", "stop", "devlab-emu-0"]));

@@ -7,8 +7,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::lab::{
-    FullDemo, SLOTS_HELD, await_lease_on, devlab, lab, lease_id, owned, queued_acquire,
-    write_machine_config,
+    FullDemo, SLOTS_HELD, await_lease_on, board, devlab, lab, lease_id, owned, queued_acquire,
+    queued_on, write_machine_config,
 };
 use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, run, stop_daemon};
@@ -314,17 +314,13 @@ fn a_grant_handed_over_after_a_restart_says_the_last_reason_its_wait_had() {
 
 /// The id of the one request waiting in `wt`, as `factory status --json` shows it.
 fn waiting_in(sandbox: &Sandbox, wt: &Path) -> i64 {
-    let out = sandbox.factory(&["status", "--json"]);
-    let status: Value =
-        serde_json::from_str(&out.stdout).unwrap_or_else(|e| panic!("{e}: {out:?}"));
+    let queued = queued_on(&board(sandbox));
     let mine = format!(" @ {}", factory_core::lab::base_name(&wt.to_string_lossy()));
-    let ids: Vec<i64> = status["lab"]["queue"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|w| w["label"].as_str().is_some_and(|l| l.ends_with(&mine)))
-        .filter_map(|w| w["id"].as_i64())
+    let ids: Vec<i64> = queued
+        .iter()
+        .filter(|(_, label)| label.ends_with(&mine))
+        .map(|(id, _)| *id)
         .collect();
-    assert_eq!(ids.len(), 1, "{status}");
+    assert_eq!(ids.len(), 1, "{queued:?}");
     ids[0]
 }
