@@ -15,7 +15,7 @@ use factory_core::stats::js;
 use factory_core::stats::report::{
     CiRun, Commit, Event, Pr, Report, Session, Store, ToolError, Window,
 };
-use jiff::civil::{Date, DateTime};
+use jiff::civil::{Date, DateTime, ISOWeekDate, Weekday};
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
@@ -117,6 +117,11 @@ impl Context {
             Some(s) => self.parse_time(s)?,
             None => to.saturating_sub(7 * DAY),
         };
+        if from >= to {
+            return Err(Failure::usage(
+                "empty window: --since must name a moment before --until (now, if not given)",
+            ));
+        }
         let repo = args.repo.clone().filter(|r| !r.is_empty());
         if let Some(r) = repo.as_ref().filter(|r| r.chars().any(char::is_control)) {
             return Err(Failure::usage(format!(
@@ -185,15 +190,13 @@ fn iso_week(name: &str) -> Result<(i64, i64), Failure> {
     {
         return Err(bad());
     }
-    let (year, week): (i16, i64) = (
+    let (year, week): (i16, i8) = (
         year.parse().map_err(|_| bad())?,
         week.parse().map_err(|_| bad())?,
     );
-    let jan4 = Date::new(year, 1, 4).map_err(|_| bad())?;
-    let back = i64::from(jan4.weekday().to_monday_zero_offset());
-    let monday = jan4
-        .checked_add(jiff::Span::new().days(-back + (week - 1) * 7))
-        .map_err(|_| bad())?;
+    let monday = ISOWeekDate::new(year, week, Weekday::Monday)
+        .map_err(|_| Failure::usage(format!("no such ISO week: {name}")))?
+        .date();
     let next = monday
         .checked_add(jiff::Span::new().days(7))
         .map_err(|_| bad())?;
