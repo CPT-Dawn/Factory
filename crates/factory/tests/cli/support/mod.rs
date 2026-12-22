@@ -233,6 +233,11 @@ impl Sandbox {
             // No Docket search, which reads GitHub as the daemon starts, unless a test asks for
             // it (`FACTORY_DOCKET_SEARCHES=on`).
             .env("FACTORY_DOCKET_SEARCHES", "off")
+            // A disk with room, read by the test build only: the machine's own is never judged.
+            .env("FACTORY_DISK_PERCENT", "10")
+            // No daily doctor run, whose event would join the ledger's, unless a test asks for it
+            // (`FACTORY_DOCTOR_RUNS=on`).
+            .env("FACTORY_DOCTOR_RUNS", "off")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.dir.path())
             .stdin(Stdio::null());

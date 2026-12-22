@@ -13,6 +13,7 @@ mod codex;
 mod config;
 mod daemon;
 mod docket;
+mod doctor;
 mod fleet;
 mod history;
 mod hook;
@@ -95,6 +96,7 @@ fn run(command: Command, json: bool) -> ExitCode {
         }
         Command::Log { kind, pairs } => log::run(&kind, &pairs),
         Command::Status => status::run(),
+        Command::Doctor => doctor::run(),
         Command::Prune { dry_run } => prune::command(dry_run),
         Command::Quota {
             command: QuotaCommand::Claude,

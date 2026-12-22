@@ -9,6 +9,12 @@
 //! devlab's watcher did (#18) is the daemon's keeper now: it frees an exited owner's leases and
 //! stops idle emulators and stacks. Reservations (#17) build on these modules beside them.
 
+/// Every command `devlab` and `factory lab` take ([`cli`] and [`native`] answer them).
+pub const COMMANDS: [&str; 13] = [
+    "acquire", "check", "env", "exec", "gc", "help", "prep", "release", "reserve", "run", "stack",
+    "status", "watch",
+];
+
 mod activity;
 pub mod adb;
 mod android;

@@ -19,7 +19,7 @@ use factory_core::stats::git::{self as stats_git, HarnessCommit};
 use factory_core::stats::ledger::event_row;
 use factory_core::stats::review::{ReviewMeta, Reviewer};
 use factory_core::stats::session::{Parsed, SessionMeta, parse_session};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Value, json};
 
 use crate::clock;
@@ -134,15 +134,74 @@ impl Metrics {
         Ok(Metrics { db })
     }
 
+    /// The store at `path` as it is: nothing is made, brought up to date or written.
+    pub fn read_only(path: &Path) -> rusqlite::Result<Metrics> {
+        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(BUSY)?;
+        Ok(Metrics { db })
+    }
+
+    /// The CI runs of pushes to a repo's main or master, each repo by its folder's name.
+    pub fn main_runs(&self) -> rusqlite::Result<Vec<factory_core::doctor::Run>> {
+        self.db
+            .prepare(
+                "SELECT repo, workflow, sha, conclusion, ts FROM ci_runs
+                 WHERE event = 'push' AND branch IN ('main', 'master')
+                     AND workflow IS NOT NULL AND sha IS NOT NULL",
+            )?
+            .query_map([], |r| {
+                Ok(factory_core::doctor::Run {
+                    repo: r.get(0)?,
+                    workflow: r.get(1)?,
+                    sha: r.get(2)?,
+                    conclusion: r.get(3)?,
+                    at: r.get::<_, i64>(4)? * 1000,
+                })
+            })?
+            .collect()
+    }
+
+    /// When the last pull request of each branch was merged, in unix seconds, by its repo's
+    /// folder name and its branch.
+    pub fn merged_branches(&self) -> rusqlite::Result<HashMap<(String, String), i64>> {
+        self.db
+            .prepare(
+                "SELECT repo, branch, MAX(merged) FROM prs
+                 WHERE merged IS NOT NULL AND branch IS NOT NULL GROUP BY repo, branch",
+            )?
+            .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
+            .collect()
+    }
+
+    /// The Claude sessions that ended from `since` on, in unix seconds, each with its model.
+    pub fn models_used(&self, since: i64) -> rusqlite::Result<Vec<factory_core::doctor::Used>> {
+        self.db
+            .prepare(
+                "SELECT model, ended FROM sessions WHERE model LIKE 'claude-%' AND ended >= ?1",
+            )?
+            .query_map([since], |r| {
+                Ok(factory_core::doctor::Used {
+                    model: r.get(0)?,
+                    ended: r.get::<_, i64>(1)? * 1000,
+                })
+            })?
+            .collect()
+    }
+
     /// When the last pass ended, in unix seconds; None before the first.
     pub fn last_collect(&self) -> rusqlite::Result<Option<i64>> {
+        self.moment("last_collect")
+    }
+
+    /// When the CI runs of `checkout` were last read, in unix seconds; None before the first.
+    pub fn ci_read(&self, checkout: &Path) -> rusqlite::Result<Option<i64>> {
+        self.moment(&ci_read_key(checkout))
+    }
+
+    fn moment(&self, key: &str) -> rusqlite::Result<Option<i64>> {
         let value: Option<String> = self
             .db
-            .query_row(
-                "SELECT value FROM meta WHERE key = 'last_collect'",
-                [],
-                |r| r.get(0),
-            )
+            .query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0))
             .optional()?;
         Ok(value.and_then(|v| v.parse().ok()))
     }
@@ -410,7 +469,7 @@ fn names(dir: &Path) -> Option<Vec<String>> {
 
 /// The session logs under Claude's projects dir: each top-level log, and each subagent's under
 /// `<session>/subagents/`.
-fn log_files(dir: &Path) -> Vec<(PathBuf, String, Option<String>)> {
+pub(crate) fn log_files(dir: &Path) -> Vec<(PathBuf, String, Option<String>)> {
     let mut found = Vec::new();
     for slug in names(dir).unwrap_or_default() {
         let project = dir.join(&slug);
@@ -759,6 +818,11 @@ fn changed_pages(
     Ok(Some(changed))
 }
 
+/// The meta key that keeps when a checkout's CI runs were last read, changed or not.
+fn ci_read_key(checkout: &Path) -> String {
+    format!("ci_read:{}", checkout.display())
+}
+
 /// CI runs and PRs from GitHub, each page read only when it changed since the last pass read
 /// it: its ETag is kept in the store's meta, and GitHub answers an unchanged page with a 304
 /// that costs no rate limit. The counts are of the rows the changed pages held; None when the
@@ -790,6 +854,10 @@ fn ingest_github(
     .unwrap_or_default();
     let tx = metrics.db.transaction()?;
     let (mut run_count, mut pr_count) = (0, 0);
+    tx.execute(
+        "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+        params![ci_read_key(path), now.to_string()],
+    )?;
     for (_, _, value) in &runs {
         let (rows, _) = stats_git::run_rows(value, now);
         for r in &rows {

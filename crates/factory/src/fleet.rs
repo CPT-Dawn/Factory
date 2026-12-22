@@ -401,10 +401,14 @@ fn read<A: Actions>(
     ))
 }
 
-/// The repos (`owner/name`, as a remote names it) of the git checkouts directly in `kode`
-/// that have a remote on one of [`OWNER`]'s repos on github.com, as `git` opens them: in the
-/// order of their folder names, each once. Asks git only; none when `kode` can't be listed.
-pub fn kode_repos(git: &dyn Repos, kode: &std::path::Path) -> Vec<String> {
+/// The git checkouts directly in `kode` that have a remote on one of [`OWNER`]'s repos on
+/// github.com, as `git` opens them: each repo (`owner/name`, as the remote names it) with its
+/// folder, in the order of their folder names, each repo once. Asks git only; none when `kode`
+/// can't be listed.
+pub fn kode_checkouts(
+    git: &dyn Repos,
+    kode: &std::path::Path,
+) -> Vec<(String, std::path::PathBuf)> {
     let Ok(entries) = std::fs::read_dir(kode) else {
         return Vec::new();
     };
@@ -414,15 +418,15 @@ pub fn kode_repos(git: &dyn Repos, kode: &std::path::Path) -> Vec<String> {
         .filter(|dir| dir.join(".git").exists())
         .collect();
     checkouts.sort();
-    let mut repos: Vec<String> = Vec::new();
+    let mut repos: Vec<(String, std::path::PathBuf)> = Vec::new();
     for dir in checkouts {
         let urls = git.at(&dir).remote_urls().unwrap_or_default();
         for repo in urls.iter().filter_map(|url| github_repo(url)) {
             let of_owner = repo
                 .split_once('/')
                 .is_some_and(|(owner, _)| owner.eq_ignore_ascii_case(OWNER));
-            if of_owner && !repos.iter().any(|r| r.eq_ignore_ascii_case(&repo)) {
-                repos.push(repo);
+            if of_owner && !repos.iter().any(|(r, _)| r.eq_ignore_ascii_case(&repo)) {
+                repos.push((repo, dir.clone()));
             }
         }
     }

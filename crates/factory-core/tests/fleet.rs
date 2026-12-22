@@ -371,6 +371,7 @@ fn the_status_screen_sums_the_ci_in_one_line() {
     repo.pulls = vec![pull(12, PullState::Failing), pull(13, PullState::Passing)];
     repo.error = Some("timeout".to_owned());
     let status = Status {
+        doctor: None,
         host: Default::default(),
         now: now(),
         lab: status::Lab::default(),

@@ -37,7 +37,7 @@ pub fn run() -> Result<Done, Failure> {
     let claude_hold_at = config::claude_hold_at(&paths)?;
     let codex = config::codex_params(&paths)?;
     let agy_hold_at = config::agy_hold_at(&paths)?;
-    let status: Status = client::call(
+    let mut status: Status = client::call(
         &paths,
         STATUS,
         &StatusParams {
@@ -47,6 +47,7 @@ pub fn run() -> Result<Done, Failure> {
             agy_hold_at,
         },
     )?;
+    status.doctor = crate::doctor::last(&paths);
     let mut rows = status::screen(&status).into_iter();
     let mut done = Done::new(
         rows.next().unwrap_or_default(),
@@ -95,6 +96,8 @@ pub async fn gather(
         waits: waits.registered(),
         ci,
         host: host(),
+        // The CLI reads it from the report's own file.
+        doctor: None,
     })
 }
 
