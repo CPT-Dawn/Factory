@@ -1620,3 +1620,18 @@ fn a_failed_reviews_event_names_its_own_stream_when_a_later_harness_ran_out_of_q
     let stream = event["stream"].as_str().unwrap_or_default();
     assert!(stream.ends_with("t1-r1.jsonl"), "{event}");
 }
+
+#[test]
+fn a_usage_answer_that_cannot_be_read_is_asked_again_by_the_next_review() {
+    let lab = Lab::new("code", 0.9, 1.0, &["ok", "ok"]);
+    lab.configure(AGY_FIRST_HARD);
+    lab.usage_is(&json!({}));
+    let first = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+    assert_eq!(first.code, 0, "{first:?}");
+    lab.usage(0.9, 1.0);
+
+    let second = lab.review(&["--tier", "hard", "base", "t2-r1"]);
+
+    assert_eq!(second.code, 0, "{second:?}");
+    assert_eq!(lab.who(), ["codex", "agy gemini-4-neon-high"], "{second:?}");
+}

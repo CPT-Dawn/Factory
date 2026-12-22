@@ -9,14 +9,13 @@
 //! itself, at most once in [`AGY_DISPLAY_FRESH_MS`]: what status, the cockpit and `factory quota
 //! agy` show is one reading, however often they look.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use factory_adapters::codex::CodexUsage;
-use factory_adapters::reviewer::AgyUsage;
+use factory_adapters::reviewer::{AgyUsage, keep_agy_usage};
 use factory_core::claude::{ClaudeQuota, Verdict};
 use factory_core::codex::{self, CodexQuota};
 use factory_core::exit::Exit;
@@ -376,7 +375,7 @@ impl QuotaKeeper {
             .await
             .unwrap_or_else(|e| Err(format!("failed: {e}")));
         if let (Ok(answer), Some(cache)) = (&answer, &self.agy_cache) {
-            write_agy_cache(cache, answer);
+            keep_agy_usage(cache, answer);
         }
         let reading = Agy::read(answer, clock::lab_now_ms());
         {
@@ -579,22 +578,6 @@ impl QuotaKeeper {
 fn millis_until(until: Timestamp, now: Timestamp) -> Duration {
     let millis = until.unix_millis().saturating_sub(now.unix_millis());
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
-}
-
-/// Writes agy's usage `answer`, its Gemini groups only (ADR 0007), to `cache` whole: a review
-/// reading it alongside never sees half an answer. One that can't be read is not written, and a
-/// write that fails costs a review only a query of its own.
-fn write_agy_cache(cache: &Path, answer: &str) {
-    if factory_core::quota::agy_groups(answer).is_err() {
-        return;
-    }
-    let mut fresh = cache.as_os_str().to_owned();
-    fresh.push(format!(".{}", std::process::id()));
-    if fs::write(&fresh, factory_core::quota::agy_gemini_only(answer)).is_ok()
-        && fs::rename(&fresh, cache).is_err()
-    {
-        let _ = fs::remove_file(&fresh);
-    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
