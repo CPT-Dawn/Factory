@@ -370,6 +370,10 @@ fn workflow_run(run: &Value) -> Option<WorkflowRun> {
         name: run["name"].as_str().unwrap_or_default().to_owned(),
         status: run["status"].as_str()?.to_owned(),
         suite: run["check_suite_id"].as_u64(),
+        started: run["run_started_at"]
+            .as_str()
+            .and_then(Timestamp::parse)
+            .map(Timestamp::unix_millis),
     })
 }
 

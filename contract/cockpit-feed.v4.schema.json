@@ -21,7 +21,7 @@
       "format": "date-time"
     },
     "glance": {
-      "description": "The chips, at most one per section other than the Docket, with the section's id. A section that is fine shows as its chip's one tone. Each chip's text has its section's own form: systems \"all up\", \"daemon down\" or \"<n> down\"; queue \"<n> waiting\" or \"empty\"; harnesses \"<n>%\"; lab \"<n>/<n>\"; ci \"all green\", \"<n> red\" or \"unknown\". The Docket has no chip: a pile of work never raises an Alert.",
+      "description": "The chips, at most one per section other than the Docket, with the section's id. A section that is fine shows as its chip's one tone. Each chip's text has its section's own form: systems \"all up\", \"daemon down\" or \"<n> down\"; queue \"<n> waiting\" or \"empty\"; harnesses \"<n>%\"; lab \"<n>/<n>\"; ci \"all green\", \"<n> red\", \"<n> audit\", \"<n> running\" or \"unknown\". The Docket has no chip: a pile of work never raises an Alert.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/chip",
@@ -77,7 +77,7 @@
               },
               "text": {
                 "type": "string",
-                "pattern": "^(all green|(0|[1-9][0-9]*) red|unknown)$"
+                "pattern": "^(all green|(0|[1-9][0-9]*) (red|audit|running)|unknown)$"
               }
             }
           }
@@ -609,7 +609,7 @@
       }
     },
     "ci": {
-      "description": "Main's CI for the watched repos: a row for each repo whose main is red, and for each whose read fails (unknown), labelled owner/name; the green ones only as a count, never as rows. A section read whole carries its green count. One that could not be read carries an error, and either its last known rows and green count together with stale_since, or neither. Its jobs and runners are counts of the same read, so they come only with the green count.",
+      "description": "Main's CI for the watched repos: a row for each repo whose main is red, has only a security check failing (audit) or is still being checked (running), and for each whose read fails (unknown), labelled owner/name; the green ones only as a count, never as rows. A section read whole carries its green count. One that could not be read carries an error, and either its last known rows and green count together with stale_since, or neither. Its jobs and runners are counts of the same read, so they come only with the green count.",
       "type": "object",
       "required": [
         "id",
@@ -721,6 +721,28 @@
                       "warn",
                       "critical"
                     ]
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "text": {
+                    "const": "audit"
+                  },
+                  "tone": {
+                    "const": "warn"
+                  }
+                }
+              },
+              {
+                "properties": {
+                  "text": {
+                    "description": "How long main's head has been checked, in whole minutes at least, and how the last finished check of main ended; each only when known, and no age in the first minute. Such as \"running\", \"running 12m\" or \"running 2h 5m, was green\".",
+                    "type": "string",
+                    "pattern": "^running( [1-9][0-9]*[mhd]( [1-9][0-9]*[mh])?)?(, was (green|audit|red))?$"
+                  },
+                  "tone": {
+                    "const": "busy"
                   }
                 }
               },

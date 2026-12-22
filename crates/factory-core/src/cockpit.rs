@@ -715,8 +715,20 @@ pub fn github_repo(repo: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
-/// A row for each watched repo whose main is red, or unknown while its read fails or its head is
-/// checked; the green ones only as a count. While GitHub can't be read at all, each repo shows
+/// The tone of a main's row and of the chip that counts it.
+fn main_tone(main: MainState) -> Tone {
+    match main {
+        MainState::Passing => Tone::Ok,
+        MainState::Failing => Tone::Critical,
+        MainState::Audit => Tone::Warn,
+        MainState::Pending => Tone::Busy,
+    }
+}
+
+/// A row for each watched repo whose main is not green: red, audit while only a security check
+/// failed, running while its head is checked, or unknown while its read fails or before it ever
+/// answered; the green ones only as a count. The chip counts the red ones, or else the audit ones,
+/// or else the running ones. While GitHub can't be read at all, each repo shows
 /// its last known main, stale since the oldest read. A repo that answered with no CI run on main
 /// is fine, and shows nothing: no row, no green count, and no say in the chip, which no repo has
 /// once none has CI. Nor does one whose name is no GitHub repo's, which the feed can't name.
@@ -729,10 +741,10 @@ fn ci(snapshot: &Snapshot) -> Part {
         };
     }
     let unreachable = github(ci) == Some(State::Down);
-    let state = |repo: &RepoCi| match (repo.error.is_none() || unreachable, &repo.main) {
-        (true, Some(main)) if main.state == MainState::Passing => ("green", Tone::Ok),
-        (true, Some(main)) if main.state == MainState::Failing => ("red", Tone::Critical),
-        _ => ("unknown", Tone::Muted),
+    let state = |repo: &RepoCi| {
+        let main = repo.main.as_ref();
+        main.filter(|_| repo.error.is_none() || unreachable)
+            .map(|main| main.state)
     };
     let repos: Vec<&RepoCi> = ci
         .repos
@@ -741,17 +753,33 @@ fn ci(snapshot: &Snapshot) -> Part {
         .collect();
     let rows: Vec<Row> = repos
         .iter()
-        .map(|repo| (repo, state(repo)))
-        .filter(|(_, (word, _))| *word != "green")
-        .map(|(repo, (word, tone))| text(&repo.repo, word, tone))
+        .filter_map(|repo| {
+            let main = state(repo);
+            let word = match main {
+                Some(MainState::Passing) => return None,
+                Some(MainState::Pending) => {
+                    let (running, was) = repo.running(snapshot.now);
+                    running + &was
+                }
+                Some(main) => main.shown().to_owned(),
+                None => "unknown".to_owned(),
+            };
+            Some(text(&repo.repo, &word, main.map_or(Tone::Muted, main_tone)))
+        })
         .collect();
-    let red = repos.iter().filter(|r| state(r).0 == "red").count();
-    let green = repos.iter().filter(|r| state(r).0 == "green").count();
+    let counted = |main: MainState| repos.iter().filter(|r| state(r) == Some(main)).count();
+    let green = counted(MainState::Passing);
     let tally = ci.tally();
+    let loudest = [MainState::Failing, MainState::Audit, MainState::Pending]
+        .into_iter()
+        .find(|main| counted(*main) > 0);
     let chip = if repos.is_empty() {
         None
-    } else if red > 0 {
-        Some((format!("{red} red"), Tone::Critical))
+    } else if let Some(main) = loudest {
+        Some((
+            format!("{} {}", counted(main), main.shown()),
+            main_tone(main),
+        ))
     } else if green == repos.len() {
         Some(("all green".to_owned(), Tone::Ok))
     } else {

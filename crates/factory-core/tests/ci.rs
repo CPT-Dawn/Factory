@@ -272,6 +272,7 @@ fn workflow(id: u64, status: &str) -> WorkflowRun {
         name: "check".to_owned(),
         status: status.to_owned(),
         suite: Some(id * 10),
+        started: None,
     }
 }
 

@@ -117,6 +117,17 @@ impl FakeGitHub {
         );
     }
 
+    /// Sets the one workflow run on the head `sha`: `id` in `status`, its latest attempt started
+    /// at `started`.
+    pub fn head_workflow_run_started(&self, sha: &str, id: u64, status: &str, started: &str) {
+        self.put(
+            &format!("head-runs-{sha}.json"),
+            &json!({"total_count": 1, "workflow_runs": [
+                {"id": id, "status": status, "name": "check", "head_sha": sha,
+                 "check_suite_id": id * 10, "run_started_at": started}]}),
+        );
+    }
+
     /// Sets the repo's self-hosted runners, each `(id, name, status, busy)`.
     pub fn runners(&self, runners: &[(u64, &str, &str, bool)]) {
         let runners: Vec<Value> = runners

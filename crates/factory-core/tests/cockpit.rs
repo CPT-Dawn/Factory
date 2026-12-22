@@ -185,6 +185,8 @@ fn repo(name: &str, error: Option<&str>, main: Option<MainState>) -> RepoCi {
             sha: "42fdcd84aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d".to_owned(),
             state,
             unfinished: false,
+            since: None,
+            last: None,
         }),
         ..RepoCi::default()
     }
@@ -248,7 +250,7 @@ fn a_repo_whose_read_failed_still_shows_unknown_and_none_with_ci_is_no_chip() {
 }
 
 #[test]
-fn green_repos_are_only_a_count_and_red_and_unknown_ones_keep_their_rows() {
+fn green_repos_are_only_a_count_and_every_other_one_keeps_its_row() {
     let mut snapshot = snapshot();
     snapshot.ci = Ci {
         repos: vec![
@@ -256,6 +258,7 @@ fn green_repos_are_only_a_count_and_red_and_unknown_ones_keep_their_rows() {
             repo("CPT-Dawn/blog", None, Some(MainState::Passing)),
             repo("CPT-Dawn/cart", None, Some(MainState::Failing)),
             repo("CPT-Dawn/pay", None, Some(MainState::Pending)),
+            repo("CPT-Dawn/news", None, Some(MainState::Audit)),
             repo("CPT-Dawn/mail", Some("HTTP 502"), None),
         ],
         ..Ci::default()
@@ -277,7 +280,8 @@ fn green_repos_are_only_a_count_and_red_and_unknown_ones_keep_their_rows() {
         rows,
         [
             ("CPT-Dawn/cart".to_owned(), "red".to_owned(), Tone::Critical),
-            ("CPT-Dawn/pay".to_owned(), "unknown".to_owned(), Tone::Muted),
+            ("CPT-Dawn/pay".to_owned(), "running".to_owned(), Tone::Busy),
+            ("CPT-Dawn/news".to_owned(), "audit".to_owned(), Tone::Warn),
             (
                 "CPT-Dawn/mail".to_owned(),
                 "unknown".to_owned(),
@@ -289,6 +293,75 @@ fn green_repos_are_only_a_count_and_red_and_unknown_ones_keep_their_rows() {
         chip(&feed, "ci"),
         Some(("1 red".to_owned(), Tone::Critical))
     );
+}
+
+#[test]
+fn the_chip_counts_red_mains_then_audits_then_running_ones() {
+    let mut snapshot = snapshot();
+    snapshot.ci = Ci {
+        repos: vec![
+            repo("CPT-Dawn/cart", None, Some(MainState::Failing)),
+            repo("CPT-Dawn/news", None, Some(MainState::Audit)),
+            repo("CPT-Dawn/pay", None, Some(MainState::Pending)),
+            repo("CPT-Dawn/mail", Some("HTTP 502"), None),
+            repo("CPT-Dawn/shop", None, Some(MainState::Passing)),
+        ],
+        ..Ci::default()
+    };
+
+    for (text, tone) in [
+        ("1 red", Tone::Critical),
+        ("1 audit", Tone::Warn),
+        ("1 running", Tone::Busy),
+        ("unknown", Tone::Muted),
+        ("all green", Tone::Ok),
+    ] {
+        let feed = cockpit::feed(&snapshot);
+        assert_eq!(chip(&feed, "ci"), Some((text.to_owned(), tone)));
+        snapshot.ci.repos.remove(0);
+    }
+}
+
+#[test]
+fn a_running_main_says_how_long_and_how_the_last_one_ended_when_known() {
+    const MINUTE: i64 = 60_000;
+    let mut snapshot = snapshot();
+    let now = snapshot.now;
+    let cases = [
+        (None, None, None, "running"),
+        (Some(now - MINUTE + 1), None, None, "running"),
+        (Some(now - 12 * MINUTE - 1), None, None, "running 12m"),
+        (
+            Some(now - 125 * MINUTE),
+            Some(MainState::Passing),
+            None,
+            "running 2h 5m, was green",
+        ),
+        (None, Some(MainState::Failing), None, "running, was red"),
+        // GitHub went away 10 minutes ago: nobody knows whether it still runs.
+        (
+            Some(now - 12 * MINUTE),
+            Some(MainState::Audit),
+            Some(now - 10 * MINUTE),
+            "running 2m, was audit",
+        ),
+    ];
+    for (since, last, unreachable, text) in cases {
+        let mut pay = repo("CPT-Dawn/pay", None, Some(MainState::Pending));
+        if let Some(seen) = unreachable {
+            pay.error = Some("unreachable".to_owned());
+            pay.seen = Some(seen);
+        }
+        if let Some(main) = pay.main.as_mut() {
+            (main.since, main.last) = (since, last);
+        }
+        snapshot.ci = Ci {
+            repos: vec![pay],
+            ..Ci::default()
+        };
+        let feed = cockpit::feed(&snapshot);
+        assert_eq!(texts(&feed, "ci"), pairs(&[("CPT-Dawn/pay", text)]));
+    }
 }
 
 #[test]
