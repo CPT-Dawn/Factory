@@ -440,6 +440,17 @@ mod doctor {
         one("hooks", Level::Failure, "lets a call through", |f| {
             edit(f, r#", "onFailure": "block""#, "");
         });
+        // Beside a group that blocks, one that doesn't lets its tools' calls through.
+        one("hooks", Level::Failure, "lets a call through", |f| {
+            edit(
+                f,
+                r#""PreToolUse": [{"#,
+                r#""PreToolUse": [{"matcher": "Bash", "hooks": [
+                    {"type": "command", "command": "factory hook pre-tool", "onFailure": "block"}]},
+                    {"matcher": "Monitor", "hooks": [
+                    {"type": "command", "command": "factory hook pre-tool"}]}, {"#,
+            );
+        });
         one("hooks", Level::Failure, "/h/gone.sh", |f| {
             edit(f, "/h/state.sh", "/h/gone.sh")
         });
