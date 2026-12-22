@@ -134,7 +134,7 @@ fn parse_pairs<S: AsRef<str>>(pairs: &[S]) -> Result<Fields, EventError> {
 /// (`round`, `duration_s`, `tokens` and the finding counts) and the other counts its lines
 /// have always held as numbers. Every other field keeps the text it was given, so a sha of
 /// digits like `0475004` stays a sha.
-pub const NUMERIC_FIELDS: [&str; 42] = [
+pub const NUMERIC_FIELDS: [&str; 41] = [
     "round",
     "duration_s",
     "tokens",
@@ -178,7 +178,6 @@ pub const NUMERIC_FIELDS: [&str; 42] = [
     // A stray adb server's port (#214).
     "port",
     // What a prune pass removed, which `factory prune` sends through the daemon.
-    "count",
     "bytes",
     "big_files",
     "big_bytes",
