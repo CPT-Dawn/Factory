@@ -14,8 +14,10 @@ pub(crate) mod shell;
 pub use harness::{Places, harness_write, unattended_op, worktree_ssh};
 pub use kill::{Process, Processes, SUB_UID_FLOOR, guarded_kill};
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 
 use serde_json::Value;
 
@@ -960,15 +962,24 @@ fn matches_full_command_line(args: &[String]) -> bool {
     false
 }
 
-/// The words of every simple command in a command line, those inside `bash -c '…'` included.
-fn commands(command: &str) -> Vec<shell::Words> {
-    all_parts(command)
-        .into_iter()
-        .filter_map(|part| match part {
-            Part::Command(words) => Some(words),
-            _ => None,
-        })
-        .collect()
+thread_local! {
+    /// The last line [`commands`] read, with its commands: the rules one hook call asks each read
+    /// the same line.
+    static LAST_READ: RefCell<(String, Rc<[shell::Words]>)> =
+        RefCell::new((String::new(), Rc::new([])));
+}
+
+/// The words of every simple command a command line runs, those inside `bash -c '…'`, a quoted
+/// `"$(…)"` and a here-document a shell runs included.
+fn commands(command: &str) -> Rc<[shell::Words]> {
+    LAST_READ.with_borrow_mut(|(line, read)| {
+        if line != command {
+            let mut all = Vec::new();
+            shell::line(command).commands(&mut all);
+            (*line, *read) = (command.to_owned(), all.into());
+        }
+        Rc::clone(read)
+    })
 }
 
 fn manager_in(words: &[String]) -> Option<&'static str> {

@@ -21,10 +21,6 @@ impl Values {
         name == "HOME" || self.given.contains(name)
     }
 
-    pub fn forget(&mut self, name: &str) {
-        self.given.remove(name);
-    }
-
     /// Takes in the `NAME=value` words among `words`; an empty value is none.
     fn assign<'a>(&mut self, words: impl Iterator<Item = &'a str>) {
         for (name, value) in words
@@ -39,20 +35,15 @@ impl Values {
         }
     }
 
-    /// What a program these values' shell runs as `words` sees: what is exported, unless sudo or
-    /// `env -i` clears it, and the assignments in front of the program.
-    pub fn seen_by(&self, words: &[String], call: &Invocation<'_>) -> Values {
-        let before = &words[..words.len() - call.args.len()];
-        let says = |options: &[&str]| before.iter().any(|w| options.contains(&w.as_str()));
-        let keeps = before
-            .iter()
-            .any(|w| w == "-E" || w.starts_with("--preserve-env"));
-        let cleared = says(&["-i", "--ignore-environment"]) || (says(&["sudo", "doas"]) && !keeps);
+    /// What the program `call` runs sees when these values' shell runs it: what is exported and the
+    /// assignments in front of the program, less those sudo or `env -i` drops.
+    pub fn seen_by(&self, call: &Invocation<'_>) -> Values {
         let mut seen = Values::default();
-        if !cleared {
+        if call.cleared.is_none() {
             seen.given = self.given.intersection(&self.exported).cloned().collect();
         }
-        seen.assign(call.assignments.iter().copied());
+        let kept = call.assignments.iter().skip(call.cleared.unwrap_or(0));
+        seen.assign(kept.copied());
         seen.exported = seen.given.clone();
         seen
     }

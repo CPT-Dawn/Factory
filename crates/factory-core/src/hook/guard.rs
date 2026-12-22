@@ -52,29 +52,25 @@ fn command_trap(line: &Line, at: usize, words: &[String], values: &Values) -> Op
     }
     let call = shell::invocation(words)?;
     let first = words.len() - call.args.len();
-    if let Some(arg) = shell::script_arg(&call) {
-        // What this shell expands in the script has this shell's values; the rest, the child's.
-        let (script, empty) =
-            line.expanded(at, first + arg, &call.args[arg], |name| values.has(name));
-        let mut seen = values.seen_by(words, &call);
-        empty.iter().for_each(|name| seen.forget(name));
-        return trap_in(&shell::line(&script), seen);
+    // What this shell expands in the script has this shell's values; the rest, the child's.
+    if let Some(script) = line.child_script(at, |name| values.has(name)) {
+        return trap_in(&script, values.seen_by(&call));
     }
     if let Some(what) = burner(&call, backgrounded(&line.parts, at)) {
         return Some(burns(what));
     }
-    let name = rm_under_variable(&call, |i| line.variable_root(at, first + i), values)?;
+    let name = rm_under_variable(&call, |i| {
+        line.empty_root(at, first + i, &call.args[i], |name| values.has(name))
+    })?;
     Some(format!(
         "A recursive rm on ${name}/ starts at / when {name} is empty: write ${{{name}:?}}/, which stops there instead, or give {name} its value earlier in the same command."
     ))
 }
 
-/// The variable a recursive `rm` starts a path at that has no value in `values`. `root` says it of
-/// an argument.
+/// The variable without a value a recursive `rm` starts a path at. `root` says it of an argument.
 fn rm_under_variable<'a>(
     call: &Invocation<'_>,
     root: impl Fn(usize) -> Option<&'a str>,
-    values: &Values,
 ) -> Option<&'a str> {
     if call.program != "rm" || !recursive(call.args) {
         return None;
@@ -82,8 +78,7 @@ fn rm_under_variable<'a>(
     (0..call.args.len())
         // The word after a redirection is a file the shell opens, not one rm removes.
         .filter(|i| *i == 0 || !call.args[i - 1].ends_with(['>', '<']))
-        .filter_map(root)
-        .find(|name| !values.has(name))
+        .find_map(root)
 }
 
 /// Whether an rm's options say `-r`, `-R` or `--recursive`, which GNU rm also takes cut short.

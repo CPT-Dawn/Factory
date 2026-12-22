@@ -51,6 +51,26 @@ fn pre_tool_blocks_a_js_package_manager_as_the_command_word() {
 }
 
 #[test]
+fn a_package_manager_behind_a_wrapper_named_by_its_path_is_refused() {
+    for command in [
+        "/usr/bin/env npm install",
+        "/usr/bin/sudo -u me npm ci",
+        "/usr/bin/timeout 60 npm test",
+        "exec -c npm test",
+    ] {
+        assert!(blocked(&bash(command), false).is_some(), "{command:?}");
+    }
+    for command in [
+        // A shell's own words have no path: this is a script of the repo's.
+        "./do npm install",
+        // The file flock locks is not a wrapper.
+        "flock /tmp/timeout echo npm",
+    ] {
+        assert_eq!(blocked(&bash(command), false), None, "{command:?}");
+    }
+}
+
+#[test]
 fn pre_tool_lets_everything_else_through() {
     for command in [
         "bun install",
@@ -75,6 +95,28 @@ fn pre_tool_lets_everything_else_through() {
             ),
             "{command:?} should pass"
         );
+    }
+}
+
+#[test]
+fn a_package_manager_in_a_quoted_command_substitution_is_refused() {
+    for command in [
+        "echo \"$(npm view x)\"",
+        "echo \"`npm bin`\"",
+        "bash -c 'V=\"$(npm view x version)\"'",
+        "cat <<EOF\n$(npm bin)\nEOF",
+    ] {
+        assert!(blocked(&bash(command), false).is_some(), "{command:?}");
+    }
+    for command in [
+        "echo '$(npm view x)'",
+        "echo \"\\$(npm view x)\"",
+        "git commit -m \"$(cat <<'EOF'\nfix: no \"$(npm view x)\"\nnpm install\nEOF\n)\"",
+        "echo \"$(FACTORY_ALLOW_NPM=1 npm view x)\"",
+        // It only looks for npm.
+        "NPM=\"$(command -v npm)\"",
+    ] {
+        assert_eq!(blocked(&bash(command), false), None, "{command:?}");
     }
 }
 
@@ -148,6 +190,23 @@ fn pre_tool_blocks_a_machine_wide_kill_wherever_it_sits() {
             blocked(&bash(command), true).is_some(),
             "{command:?} with the escape"
         );
+    }
+}
+
+#[test]
+fn a_machine_wide_kill_in_a_quoted_command_substitution_is_refused() {
+    for command in [
+        "echo \"$(killall node)\"",
+        "OUT=\"$(pkill -f y 2>&1)\"",
+        "bash -s <<EOF\nkillall node\nEOF",
+    ] {
+        assert!(blocked(&bash(command), false).is_some(), "{command:?}");
+    }
+    for command in [
+        "echo '$(killall node)'",
+        "git commit -m \"$(cat <<'EOF'\nfix: no more \"$(killall node)\"\nEOF\n)\"",
+    ] {
+        assert_eq!(blocked(&bash(command), false), None, "{command:?}");
     }
 }
 
@@ -1018,6 +1077,12 @@ fn a_heredoc_body_is_text_not_commands() {
         PreTool::Allow
     ));
     assert!(blocked(&bash("cat <<'EOF'\nnpm i\nEOF\nnpm i"), false).is_some());
+    // Unless the command it feeds is a shell, which runs it.
+    assert!(blocked(&bash("bash <<'EOF'\nnpm i\nEOF"), false).is_some());
+    // The line that ends it is no command of its script.
+    for command in ["bash <<npm\nls\nnpm", "bash <<-'npm'\n\tls\n\tnpm\nls"] {
+        assert_eq!(blocked(&bash(command), false), None, "{command:?}");
+    }
     assert!(git("cat <<EOF\ngit push\nEOF").is_empty());
 }
 

@@ -525,6 +525,7 @@ const OP: &[&str] = &[
     "cat > .env <<EOF\nKEY=$(op read op://dev/key/password)\nEOF",
     "cat <<-EOF\n\tit's `op read op://dev/key/password`\n\tEOF",
     "cat <<<\"x\"\nop read op://dev/key/password",
+    "bash <<'EOF'\nop read op://dev/key/password\nEOF",
     // The help asked for is the command's that op runs, not op's own.
     "op run -- bun --help",
 ];
@@ -537,6 +538,7 @@ const NOT_OP: &[&str] = &[
     "/usr/bin/op --help",
     "env op --version 2>/dev/null",
     "command -v op",
+    "/usr/bin/command -v op",
     "command -v op >/dev/null && echo y",
     "which op",
     "rg op src",
@@ -574,6 +576,16 @@ fn op_is_refused_from_a_worktree_and_from_a_subagent_anywhere() {
             assert_op_refused(&by_agent(bash_in(Some(ELSEWHERE), command), field));
             assert_op_refused(&by_agent(bash_in(None, command), field));
         }
+    }
+}
+
+#[test]
+fn op_behind_a_wrapper_named_by_its_path_is_refused() {
+    for command in [
+        "/usr/bin/env op read op://dev/key/password",
+        "/usr/bin/sudo op read op://dev/key/password",
+    ] {
+        assert_op_refused(&by_agent(bash_in(Some(ELSEWHERE), command), "agent_id"));
     }
 }
 
