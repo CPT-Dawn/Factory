@@ -444,7 +444,8 @@ pub async fn keep(paths: Arc<Paths>) {
 /// that can't be read is due, so the pass says why.
 fn due(paths: &Paths) -> bool {
     let now = clock::now().unix_millis().div_euclid(1000);
-    let Ok(metrics) = Metrics::open(&paths.metrics()) else {
+    // Asked every few seconds, so nothing is made or brought up to date: the pass does that.
+    let Ok(metrics) = Metrics::read_only(&paths.metrics()) else {
         return true;
     };
     metrics
