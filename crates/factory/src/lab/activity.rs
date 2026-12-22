@@ -113,7 +113,8 @@ pub fn set_named(
     waiter: i64,
     serials: &BTreeSet<String>,
 ) -> rusqlite::Result<bool> {
-    if named(c)?.get(&waiter) == Some(serials) {
+    // No row stands for no serials: a look that finds none again changed nothing.
+    if named(c)?.remove(&waiter).unwrap_or_default() == *serials {
         return Ok(false);
     }
     c.execute("DELETE FROM waiter_named WHERE waiter = ?1", [waiter])?;

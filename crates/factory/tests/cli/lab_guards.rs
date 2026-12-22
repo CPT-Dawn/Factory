@@ -65,6 +65,24 @@ fn a_device_acquire_during_an_adb_restart_waits_and_says_why() {
 }
 
 #[test]
+fn a_request_that_names_its_phone_looks_no_more_often_while_adb_restarts() {
+    for pick in [["--serial", "PHONEA01"], ["--model", "pixel"]] {
+        let down = stream_down("20000");
+        // Each look at a request of a project with a stack asks docker about it once.
+        let looks = || down.sandbox.calls("docker").len();
+        let before = looks();
+
+        let ask = [&["acquire", "--wait", "2"], &pick[..]].concat();
+        let out = owned(&down.sandbox, &down.project, &ask);
+
+        assert_eq!(out.code, 75, "{out:?}");
+        assert!(out.stderr.contains("adb is restarting"), "{out:?}");
+        let looked = looks() - before;
+        assert!((1..10).contains(&looked), "{pick:?}: {looked} looks in 2 s");
+    }
+}
+
+#[test]
 fn a_device_acquire_is_granted_once_the_stream_shows_a_list_again() {
     let down = stream_down("2500");
 
