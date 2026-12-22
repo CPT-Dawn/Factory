@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::adb::{AdbCli, android_home, tool};
 use crate::process;
 use factory_core::lab::emulator::{
-    api_level, arg_of_exec_start, avd_name, image_of_config, image_of_level, level_avd_name,
+    arg_of_exec_start, avd_name, image_of_config, image_of_level, level_avd_name, level_of_image,
     newest_image, ram_of_config, slot_of_avd,
 };
 use factory_core::lab::slots::shq;
@@ -196,10 +196,6 @@ pub fn serves(idx: u32, avd: &str, api: Option<u32>) -> bool {
 /// The API level of the AVD whose config.ini is `ini`: that of its system image.
 fn avd_level(ini: &Path) -> Option<u32> {
     level_of_image(&image_of_config(&fs::read_to_string(ini).ok()?)?)
-}
-
-fn level_of_image(image: &str) -> Option<u32> {
-    api_level(image.split(';').nth(1)?)
 }
 
 /// The newest x86_64 system image installed ([`newest_image`]).

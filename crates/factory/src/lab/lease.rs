@@ -242,15 +242,7 @@ pub fn apply_reverses(
         return Ok(());
     };
     let ports = reverse_ports(p, &lease_env(lease, Some(p))?);
-    let failed = at_once(&lease.devices, |d| -> Vec<(u32, u32)> {
-        let named = ports
-            .iter()
-            .filter(|(on_device, on_host)| *on_device > 0 && *on_host > 0);
-        named
-            .filter(|(on_device, on_host)| !AdbCli.reverse(&d.serial, *on_device, *on_host))
-            .copied()
-            .collect()
-    });
+    let failed = at_once(&lease.devices, |d| map_ports(&d.serial, &ports));
     for (d, failed) in lease.devices.iter().zip(failed) {
         for (on_device, on_host) in failed {
             warn(&format!(
@@ -261,6 +253,16 @@ pub fn apply_reverses(
         }
     }
     Ok(())
+}
+
+/// Maps `ports` ([`reverse_ports`]) onto device `serial`, and gives those adb failed to map.
+pub fn map_ports(serial: &str, ports: &[(u32, u32)]) -> Vec<(u32, u32)> {
+    ports
+        .iter()
+        .filter(|(on_device, on_host)| *on_device > 0 && *on_host > 0)
+        .filter(|(on_device, on_host)| !AdbCli.reverse(serial, *on_device, *on_host))
+        .copied()
+        .collect()
 }
 
 /// Wakes each device the lease holds and lifts a non-secure keyguard.

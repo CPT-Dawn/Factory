@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use factory_adapters::emulator::serves;
 use factory_core::exit::Exit;
-use factory_core::lab::base_name;
 use factory_core::lab::devices::{
     Attached, PhonePick, Standing, kind_of, named_phone_wait, unknown_phone,
 };
@@ -133,12 +132,7 @@ pub(super) fn why_waits(
                 .find(|l| l.devices.iter().any(|d| d.serial == *serial));
             let attached = sight.seen.iter().find(|a| a.serial == *serial);
             let standing = match (holder, attached) {
-                (Some(l), _) => Standing::Leased(format!(
-                    "lease {} {} ({})",
-                    l.id,
-                    base_name(&l.worktree),
-                    l.owner_label
-                )),
+                (Some(l), _) => Standing::Leased(l.as_holder()),
                 (None, None) => Standing::Unplugged,
                 (None, Some(a)) => match grant_readiness(sight.probes, sight.since, a, sight.now) {
                     // Not looked at for this request: the one it is promised to does that.

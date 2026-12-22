@@ -625,11 +625,7 @@ impl Lab {
         };
         let serial = serial.to_owned();
         on_thread("lab-reverse", move || {
-            for (on_device, on_host) in reverses(&lease) {
-                if on_device > 0 && on_host > 0 {
-                    AdbCli.reverse(&serial, on_device, on_host);
-                }
-            }
+            lease::map_ports(&serial, &reverses(&lease));
             drop(mapping);
         });
     }

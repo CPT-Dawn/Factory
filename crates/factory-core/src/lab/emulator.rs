@@ -77,6 +77,11 @@ fn part(image: &str, n: usize) -> &str {
     image.split(';').nth(n).unwrap_or_default()
 }
 
+/// The API level of system image `image`.
+pub fn level_of_image(image: &str) -> Option<u32> {
+    api_level(part(image, 1))
+}
+
 /// How well an image of `tag` serves a phone app's tests, best first: with Google's services, then
 /// with 4 KB memory pages, since Android 15's 16 KB images crash in ART (PeekaBus#2415). A Play
 /// Store image comes after a google_apis one, which is a debug build.
@@ -131,10 +136,9 @@ pub fn newest_image(installed: &[String]) -> Option<String> {
 /// serves best ([tag_rank]), and a whole release before a minor one. Else why there is none, and how
 /// to install one.
 pub fn image_of_level(installed: &[String], api: u32, tag: Option<&str>) -> Result<String, String> {
-    let level = |image: &String| api_level(part(image, 1));
     installed
         .iter()
-        .filter(|image| level(image) == Some(api))
+        .filter(|image| level_of_image(image) == Some(api))
         .min_by_key(|image| {
             let of = part(image, 2);
             (
@@ -147,7 +151,7 @@ pub fn image_of_level(installed: &[String], api: u32, tag: Option<&str>) -> Resu
         .cloned()
         .ok_or_else(|| {
             let levels: std::collections::BTreeSet<u32> =
-                installed.iter().filter_map(level).collect();
+                installed.iter().filter_map(|image| level_of_image(image)).collect();
             let levels: Vec<String> = levels.iter().map(u32::to_string).collect();
             let have = if levels.is_empty() {
                 "none is".to_owned()

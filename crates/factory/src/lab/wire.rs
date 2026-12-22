@@ -1,6 +1,7 @@
 //! The lab's daemon methods and what they carry. The CLI reads configs, finds the owner and runs
 //! stacks; the daemon keeps the lease store and decides grants.
 
+use factory_core::lab::base_name;
 use factory_core::lab::config::EMULATOR_GUEST_MB;
 use factory_core::lab::devices::{Held, PhonePick, Reclaimed, lost, reclaimed_lost};
 use factory_core::lab::queue::{Holding, QueueEntry};
@@ -454,6 +455,16 @@ pub struct ReclaimedDevice {
 }
 
 impl Lease {
+    /// The lease as a request or a check that wants its device names it.
+    pub fn as_holder(&self) -> String {
+        format!(
+            "lease {} {} ({})",
+            self.id,
+            base_name(&self.worktree),
+            self.owner_label
+        )
+    }
+
     /// Why the lease can't be used because a waiter took one of its devices, or a device it
     /// holds is gone or not usable, by the states its devices were filled with; none when
     /// nothing was taken and each is attached as `device`.

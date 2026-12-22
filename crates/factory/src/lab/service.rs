@@ -1187,12 +1187,7 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
                     serial: d.serial.clone(),
                     kind: d.kind.clone(),
                     model: d.model.clone(),
-                    holder: format!(
-                        "lease {} {} ({})",
-                        l.id,
-                        base_name(&l.worktree),
-                        l.owner_label
-                    ),
+                    holder: l.as_holder(),
                 })
             })
             .collect();
