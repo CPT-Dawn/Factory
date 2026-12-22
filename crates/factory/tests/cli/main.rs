@@ -109,5 +109,7 @@ mod hook;
 #[cfg(test)]
 mod review;
 #[cfg(test)]
+mod review_eval;
+#[cfg(test)]
 mod support;
 mod tiers;

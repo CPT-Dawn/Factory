@@ -302,6 +302,25 @@ fn run(branch: &str, conclusion: &str, ts: i64) -> CiRun {
 }
 
 #[test]
+fn a_review_the_model_refused_counts_as_one_that_failed_to_run() {
+    let at = |ts: i64, data: Value| Event { ts, ..review(data) };
+    let store = Store {
+        events: vec![
+            at(FROM + 10, json!({"outcome": "ok", "round": 1})),
+            at(
+                FROM + 20,
+                json!({"outcome": "refused", "round": 1, "pool": "claude", "duration_s": 1}),
+            ),
+        ],
+        ..Store::default()
+    };
+    let failed = measured(&store, "reviewErr");
+    assert_eq!((failed.v, failed.n), (Some(0.5), 2.0));
+    let turned_away = measured(&store, "reviewRefused");
+    assert_eq!((turned_away.v, turned_away.n), (Some(0.0), 2.0));
+}
+
+#[test]
 fn dependabot_branches_are_measured_apart_from_the_factorys_pushes() {
     let store = Store {
         ci_runs: vec![

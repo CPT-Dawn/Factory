@@ -39,6 +39,8 @@ pub struct Job {
     /// Where the backend's event stream goes.
     pub stream: PathBuf,
     pub timeout: Duration,
+    /// The backend keeps no session of its own of the run, which factory-stats would count.
+    pub unsaved: bool,
 }
 
 #[derive(Debug)]
@@ -825,10 +827,16 @@ impl Reviewer for Claude {
             .args(["--permission-mode", "dontAsk"])
             .args(["--tools", CLAUDE_TOOLS])
             .args(["--allowedTools", CLAUDE_ALLOWED])
-            .args(["--system-prompt", &review::standin_prompt(self.rules.as_deref())]);
+            .args([
+                "--system-prompt",
+                &review::standin_prompt(self.rules.as_deref()),
+            ]);
         // The bundle's folder, outside the checkout, so `sed -n` reads it as Read does.
         if let Some(dir) = job.prompt.parent() {
             cmd.arg("--add-dir").arg(dir);
+        }
+        if job.unsaved {
+            cmd.arg("--no-session-persistence");
         }
         cmd.env_remove("CLAUDE_CODE_PLUGIN_DIRS")
             .current_dir(&job.cwd)
@@ -1017,6 +1025,7 @@ mod seams {
             report: dir.join("report"),
             stream: dir.join("stream"),
             timeout: Duration::from_secs(1),
+            unsaved: false,
         };
         fs::create_dir_all(dir.join(format!("repo-{}", std::process::id())).join("app")).unwrap();
         let (checkout, within) = agy.checkout(&job).unwrap();

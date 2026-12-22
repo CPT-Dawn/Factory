@@ -25,7 +25,10 @@ fn commit(sandbox: &Sandbox, repo: &Path, files: &[(&str, &str)]) {
         fs::write(repo.join(name), text).unwrap();
     }
     sandbox.git(repo, &["add", "-A"]);
-    sandbox.git(repo, &["commit", "-q", "--allow-empty", "-m", "docs: rules"]);
+    sandbox.git(
+        repo,
+        &["commit", "-q", "--allow-empty", "-m", "docs: rules"],
+    );
 }
 
 /// The "Coding standards" section of the bundle a review of `repo` since main makes.

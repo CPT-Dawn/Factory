@@ -182,9 +182,9 @@ fn a_run_claude_refuses_is_logged_as_refused_whatever_it_exits_with() {
         let waited = sandbox.factory_in(&repo, &["wait", "review", label]);
         assert_eq!(waited.code, 10, "{waited:?}");
         assert!(
-            waited
-                .stdout
-                .starts_with(&format!("review {label}: refused (claude refused the review")),
+            waited.stdout.starts_with(&format!(
+                "review {label}: refused (claude refused the review"
+            )),
             "{waited:?}"
         );
     }

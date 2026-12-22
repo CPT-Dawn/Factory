@@ -114,12 +114,14 @@ pub struct Asked<'a> {
     pub escalation: bool,
     /// A review outside a ticket's rounds (a retro's), whose label names no round.
     pub standalone: bool,
+    /// A review that tries a reviewer out, outside every round and cap.
+    pub eval: bool,
     /// The follow-up issue a new round 1 reviews work for, past another prefix's cap.
     pub follow_up: Option<&'a str>,
 }
 
 /// Holds a label to the round cap: a label names its round (`<prefix>-rN` or
-/// `<prefix>-rN-light`) unless the review is standalone; rounds 1 to `CAP` always, the two
+/// `<prefix>-rN-light`) unless the review is standalone or an eval; rounds 1 to `CAP` always, the two
 /// after only for an escalation, the light review only after round `CAP` or
 /// `ESCALATION_CAP`. A refusal is the one line that says so and what to do instead.
 pub fn admit(label: &str, asked: &Asked<'_>) -> Result<(), String> {
@@ -127,9 +129,14 @@ pub fn admit(label: &str, asked: &Asked<'_>) -> Result<(), String> {
     let escalation = asked.escalation;
     let place = Place::of(label);
     match place {
-        Place::Single if !asked.standalone => {
+        Place::Single if !asked.standalone && !asked.eval => {
             return Err(format!(
                 "{label} names no review round: label a ticket's review <prefix>-rN (<prefix>-rN-light after the last round), or pass --standalone for a review outside a ticket, such as a retro's"
+            ));
+        }
+        Place::Round { .. } | Place::Light { .. } if asked.eval => {
+            return Err(format!(
+                "--eval takes no round: give it a label with no -rN, not {label}"
             ));
         }
         Place::Round { .. } | Place::Light { .. } if asked.standalone => {
@@ -1220,6 +1227,8 @@ pub struct Record<'a> {
     /// When the daemon noted the run's start: a wait on the label tells this run's event from
     /// an overlapping run's by it.
     pub began: Option<Timestamp>,
+    /// The review tries a reviewer out, logged as `eval=true`, which factory-stats leaves out.
+    pub eval: bool,
     /// The run failed because the model refused the review, logged as `outcome=refused`.
     pub refused: bool,
     /// What the report says, or why the run failed.
@@ -1270,6 +1279,7 @@ impl Record<'_> {
             format!("skipped={}", self.skipped),
             format!("failed={}", self.failed),
             format!("same_vendor={}", if self.same_vendor { "true" } else { "" }),
+            format!("eval={}", if self.eval { "true" } else { "" }),
             format!("model={}", self.model.unwrap_or_default()),
             format!("effort={}", self.effort.unwrap_or_default()),
             format!("report={}", self.report),
@@ -2212,6 +2222,7 @@ diff --git a/README.md b/README.md
             build: "ed05528-dirty",
             follow_up: "",
             began: Some(Timestamp::from_unix_millis(1_000)),
+            eval: false,
             refused: false,
             result,
         }

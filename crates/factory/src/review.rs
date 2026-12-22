@@ -102,6 +102,8 @@ pub struct Args {
     pub escalation: bool,
     /// The review is outside a ticket's rounds, its label naming none.
     pub standalone: bool,
+    /// The review tries a reviewer out: no round, no cap, and measured nowhere.
+    pub eval: bool,
     /// The follow-up issue a new round 1 reviews, past another prefix's cap.
     pub follow_up: Option<String>,
 }
@@ -111,6 +113,7 @@ impl Args {
         Asked {
             escalation: self.escalation,
             standalone: self.standalone,
+            eval: self.eval,
             follow_up: self.follow_up.as_deref(),
         }
     }
@@ -185,6 +188,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         build: buildinfo::BUILD,
         follow_up: &run.follow_up,
         began: run.began,
+        eval: args.eval,
         refused: run.refused,
         result: match (&run.reading, &failed) {
             (Some(reading), None) => Ok(reading),
@@ -353,9 +357,13 @@ fn review(
 ) -> Result<Done, Failure> {
     bounded(args.timeout, &setup.backends)?;
     let Checkout { cwd, repo } = checkout;
-    let files = Files::new(paths, &run.repo, &args.label)?;
+    let files = Files::new(paths, &run.repo, args)?;
     let followed = follow_up(args)?;
-    let mut escalate = held(repo, args, &run.repo, &files.events, followed.as_ref())?;
+    let mut escalate = if args.eval {
+        None
+    } else {
+        held(repo, args, &run.repo, &files.events, followed.as_ref())?
+    };
     run.follow_up = followed.map(|(issue, _)| issue).unwrap_or_default();
     let previous = previous_report(args, &files)?;
     let inputs = Inputs::gather(repo, args, previous.as_deref(), &files)?;
@@ -564,6 +572,7 @@ fn review(
             report: files.report.clone(),
             stream: stream.clone(),
             timeout: args.timeout.unwrap_or(backend.timeout),
+            unsaved: args.eval,
         };
         files.clear_outputs(&stream)?;
         // Every refusal, preflight and setup is behind it: the reviewer starts the round, which
@@ -741,6 +750,7 @@ fn review(
             "skipped": skipped,
             "failed": failed,
             "same_vendor": same_vendor,
+            "eval": args.eval,
             "verdict": reading.verdict.to_string(),
             "blocking": reading.counts.blocking,
             "advisory": reading.counts.advisory,
@@ -1534,7 +1544,7 @@ fn short(sha: &str) -> &str {
     &sha[..sha.len().min(8)]
 }
 
-/// The files of one review, in `<state>/reviews/<repo>/`.
+/// The files of one review, in `<state>/reviews/<repo>/`, an eval's in its `eval/`.
 struct Files {
     bundle: PathBuf,
     /// An issue ref's spec, as fetched.
@@ -1554,8 +1564,13 @@ struct Files {
 }
 
 impl Files {
-    fn new(paths: &Paths, repo: &str, label: &str) -> Result<Files, Failure> {
-        let dir = paths.state.join("reviews").join(repo);
+    fn new(paths: &Paths, repo: &str, args: &Args) -> Result<Files, Failure> {
+        let label = &args.label;
+        let mut dir = paths.state.join("reviews").join(repo);
+        if args.eval {
+            // A folder down, where factory-stats takes no run record for a session.
+            dir.push("eval");
+        }
         fs::create_dir_all(&dir).map_err(|e| {
             Failure::precondition(format!(
                 "cannot create {}: {e}; check FACTORY_STATE",
