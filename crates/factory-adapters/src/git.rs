@@ -296,11 +296,11 @@ impl Drop for Checkout {
 /// The path, from the top of the tree, that the link at `path` to `target` names; none when it
 /// leaves the tree.
 fn linked(path: &str, target: &str) -> Option<String> {
-    let mut names: Vec<&str> = path.split('/').collect();
-    names.pop();
     if target.starts_with('/') {
         return None;
     }
+    let mut names: Vec<&str> = path.split('/').collect();
+    names.pop();
     for name in target.split('/') {
         match name {
             "" | "." => {}

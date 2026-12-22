@@ -4,7 +4,7 @@
 //!
 //! The label's round is held to the cap (docs/adr/0002): rounds 1 and 2, 3 and 4 for an
 //! escalation (which logs its `escalation` event unless the lead did), then one light review (`-rN-light`); a label with no round runs
-//! only `--standalone`, and work a prefix reviewed to its cap gets a new round 1 only for a
+//! only `--standalone` or `--eval` (a reviewer tried out, held to no cap), and work a prefix reviewed to its cap gets a new round 1 only for a
 //! `--follow-up` issue. A later round finds the round before it among this repo's reviews when
 //! the caller names no previous report.
 //!
@@ -20,7 +20,11 @@
 //! next pool too, without a cooldown; one with findings is the verdict and never moves on. A
 //! review Claude ran is same-vendor: its event and report say so (spec #215, ADR 0007).
 //!
-//! Every file of a review is kept in `<state>/reviews/<repo>/`, named by its label: the
+//! The standards the bundle carries are the base commit's, so a change can't edit the rules that
+//! judge it.
+//!
+//! Every file of a review is kept in `<state>/reviews/<repo>/` (an eval's in `eval/` under it, where
+//! factory-stats reads none), named by its label: the
 //! bundle (`.bundle.md`), the prompt (`.prompt`), the report (`.md`), the reviewer's run record
 //! (Codex `.jsonl`, agy `.agy.json`, Claude `.claude.json`, which factory-stats reads), the spec an
 //! issue ref names (`.spec.md`), the builder's evidence (`.evidence.md`), review.sh's ledger of the

@@ -39,7 +39,7 @@ pub struct Job {
     /// Where the backend's event stream goes.
     pub stream: PathBuf,
     pub timeout: Duration,
-    /// The backend keeps no session of its own of the run, which factory-stats would count.
+    /// Claude saves no session log of the run, which factory-stats would count.
     pub unsaved: bool,
 }
 
