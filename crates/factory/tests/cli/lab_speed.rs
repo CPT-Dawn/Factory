@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::lab::{
-    Agent, await_waiter, devlab, for_owner, hold_call, lab, owned, probe_lock, reverses,
+    Agent, Caller, await_waiter, devlab, for_owner, hold_call, lab, owned, probe_lock, reverses,
 };
 use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, finish, run, spawn};
@@ -99,6 +99,56 @@ fn a_request_for_one_phone_looks_at_the_one_it_takes_and_a_fresh_look_spares_the
     assert!(asked[0][0].contains("dumpsys power"), "{asked:?}");
     assert!(!asked[0][0].contains("settings put"), "{asked:?}");
     assert!(asked[1].is_empty() && asked[2].is_empty(), "{asked:?}");
+}
+
+#[test]
+fn a_request_that_names_its_phone_looks_at_no_other() {
+    let (sandbox, _world, wt) = phones(3);
+    for _ in 0..3 {
+        use_a_phone(&sandbox, &wt);
+    }
+    let others = || ["FAKEPHONE01", "FAKEPHONE03"].map(|s| shells(&sandbox, s).len());
+    let before = others();
+
+    let named = ["acquire", "--serial", "FAKEPHONE02", "--quiet"];
+    let held = owned(&sandbox, &wt, &named);
+
+    assert_eq!(phone_of(&held), "FAKEPHONE02", "{held:?}");
+    assert_eq!(others(), before);
+}
+
+#[test]
+fn a_lease_of_its_own_looks_at_a_phone_though_the_worktree_holds_one() {
+    let (sandbox, _world, wt) = phones(2);
+    for _ in 0..2 {
+        use_a_phone(&sandbox, &wt);
+    }
+    let plain = owned(&sandbox, &wt, &["acquire", "--phone", "--quiet"]);
+    assert_eq!(phone_of(&plain), "FAKEPHONE01", "{plain:?}");
+
+    let own = ["acquire", "--own", "--phone", "--quiet", "--wait", "5"];
+    let own = owned(&sandbox, &wt, &own);
+
+    assert_eq!(phone_of(&own), "FAKEPHONE02", "{own:?}");
+}
+
+#[test]
+fn a_phone_plugged_a_moment_ago_is_waited_for_not_ruled_out() {
+    let (sandbox, world, wt) = phones(1);
+    let look = "*'FAKEPHONE02 shell '*'dumpsys power'*";
+    let holds = hold_call(&sandbox, "adb", look, 1);
+    world
+        .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_2")
+        .unwrap();
+    assert!(poll_until(|| holds.began(1)), "nothing looked at it");
+
+    let ask = ["acquire", "--devices", "2", "--phone", "--quiet"];
+    let asking = Caller::spawn(for_owner(&sandbox, &wt, std::process::id(), &ask));
+    asking.await_said("waiting: ");
+    holds.open(1);
+
+    let held = asking.finish();
+    assert_eq!(held.code, 0, "{held:?}");
 }
 
 #[test]

@@ -1718,6 +1718,12 @@ pub(super) fn grant_readiness(
     }
 }
 
+/// Whether phone `a` is there for adb, and no look at it since it was plugged has ended yet.
+fn unlooked(probes: &Probes, since: &BTreeMap<String, i64>, a: &Attached) -> bool {
+    let mark = probes.marks.get(&a.serial);
+    a.state == "device" && mark.map(|m| &m.attachment) != since.get(&a.serial)
+}
+
 /// Whether phone `a` is one a grant could take ([`grant_readiness`]): ready, or ready when last
 /// probed too long ago, which the grant probes again before it believes.
 pub(super) fn grantable(
@@ -2249,7 +2255,20 @@ fn try_grant(
         let contested = phones_contested(&queue, &p.owner.key());
         let configured = p.devices.as_ref().and_then(|ask| ask.max_per_owner);
         let cap = phone_cap(sharable, configured, contested);
-        let most_phones = phone_cap(sharable, configured, false);
+        // Never served is said on what is known: a phone plugged a moment ago, or not looked at
+        // for a while, may turn out ready.
+        let unknown = attached.iter().flatten().filter(|a| {
+            a.kind == "phone"
+                && !taken.contains(&a.serial)
+                && (unlooked(&probes, &since, a)
+                    || grant_readiness(&probes, &since, a, probed_by).is_none())
+        });
+        let unknown = u32::try_from(unknown.count()).unwrap_or(u32::MAX);
+        let most_phones = phone_cap(
+            sharable.map(|n| n.saturating_add(unknown)),
+            configured,
+            false,
+        );
         let promised = match &p.devices {
             Some(_) => promised(&queue, waiter, &held),
             None => BTreeSet::new(),
