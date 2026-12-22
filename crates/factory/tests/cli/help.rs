@@ -13,7 +13,8 @@ fn help_fits_in_about_thirty_lines_and_names_the_exit_codes() {
     assert!(out.stdout.contains("log"), "{}", out.stdout);
     assert!(out.stdout.contains("--json"), "{}", out.stdout);
     assert!(
-        out.stdout.contains("0 ok, 2 usage, 3 precondition"),
+        out.stdout
+            .contains("0 ok, 1 no match, 2 usage, 3 precondition"),
         "{}",
         out.stdout
     );

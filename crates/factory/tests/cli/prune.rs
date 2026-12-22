@@ -380,3 +380,165 @@ fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
     assert_eq!(fs::read_to_string(&log).unwrap(), "new");
     assert!(sandbox.events("prune").is_empty());
 }
+
+/// Writes a file of `len` bytes at `rel` in the state folder, last changed `days` days ago.
+fn aged_file(sandbox: &Sandbox, rel: &str, len: usize, days: u64) -> PathBuf {
+    let path = put(sandbox, &state(rel), &"x".repeat(len));
+    age(&path, days);
+    path
+}
+
+/// One byte more than the big-file rule leaves be.
+const BIG: usize = 1_000_001;
+
+/// Fills a young entry of each folder with what the big-file rule takes and what it leaves:
+/// (the files that go, the files that stay).
+fn big_and_small(sandbox: &Sandbox) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut gone: Vec<PathBuf> = ["txt", "log", "jsonl", "apk", "aab", "mp4", "png"]
+        .iter()
+        .map(|ext| aged_file(sandbox, &format!("notes/App/t1/old.{ext}"), BIG, 8))
+        .collect();
+    gone.push(aged_file(
+        sandbox,
+        "scratch/App/deep/er/device-logcat.txt",
+        3,
+        8,
+    ));
+    gone.push(aged_file(sandbox, "scratch/App/build.log", BIG, 8));
+    let kept = vec![
+        aged_file(sandbox, "notes/App/t1/young.log", BIG, 6),
+        aged_file(sandbox, "notes/App/t1/small.log", BIG - 1, 8),
+        aged_file(sandbox, "notes/App/t1/old.bin", BIG, 8),
+        aged_file(sandbox, "reviews/App/t1/old.log", BIG, 8),
+        aged_file(sandbox, "leads/App/t1/device-logcat.txt", BIG, 8),
+    ];
+    (gone, kept)
+}
+
+fn assert_went_and_stayed(gone: &[PathBuf], kept: &[PathBuf]) {
+    for path in gone {
+        assert!(!path.exists(), "{} stayed", path.display());
+    }
+    for path in kept {
+        assert!(path.exists(), "{} went", path.display());
+    }
+}
+
+#[test]
+fn a_big_file_unchanged_for_a_week_goes_from_a_young_entry_of_notes_and_scratch() {
+    let sandbox = Sandbox::new();
+    let (gone, kept) = big_and_small(&sandbox);
+    // A link with a big file's name, to a big old file outside.
+    let outside = put(&sandbox, "elsewhere/dir/a.log", &"x".repeat(BIG));
+    age(&sandbox.path("elsewhere"), 400);
+    std::os::unix::fs::symlink(&outside, sandbox.path(state("notes/App/t1/link.log"))).unwrap();
+    std::os::unix::fs::symlink(
+        sandbox.path("elsewhere/dir"),
+        sandbox.path(state("notes/App/t1/linked")),
+    )
+    .unwrap();
+
+    start(&sandbox);
+    let event = prunes(&sandbox, 1).remove(0);
+
+    assert_went_and_stayed(&gone, &kept);
+    assert!(outside.exists());
+    assert!(sandbox.path(state("notes/App/t1/link.log")).is_symlink());
+    assert_eq!(event["big_files"], gone.len(), "{event}");
+    assert_eq!(event["big_bytes"], 8 * BIG + 3, "{event}");
+    assert_eq!(event["count"], 0, "{event}");
+    assert_eq!(event["bytes"], 0, "{event}");
+    assert_eq!(event["removed"], json!([]), "{event}");
+}
+
+#[test]
+fn taking_a_big_file_does_not_make_its_folder_look_changed() {
+    let sandbox = Sandbox::new();
+    aged_file(&sandbox, "notes/App/t1/deep/big.log", BIG, 8);
+    aged_file(&sandbox, "notes/App/t1/small.log", 1, 8);
+    age(&sandbox.path(state("notes/App/t1")), 20);
+    let changed = |rel: &str| {
+        let meta = fs::metadata(sandbox.path(state(rel))).unwrap();
+        meta.modified().unwrap()
+    };
+    let before = [changed("notes/App/t1"), changed("notes/App/t1/deep")];
+
+    start(&sandbox);
+    prunes(&sandbox, 1);
+
+    let after = [changed("notes/App/t1"), changed("notes/App/t1/deep")];
+    assert_eq!(after, before);
+}
+
+#[test]
+fn big_file_days_is_two_at_least() {
+    for (days, gone, kept) in [(1, 3, 1), (10, 11, 9)] {
+        let sandbox = Sandbox::new();
+        put(
+            &sandbox,
+            "config/factory/config.toml",
+            &format!("[prune]\nbig_file_days = {days}\n"),
+        );
+        let gone = aged_file(&sandbox, "notes/App/t1/gone.log", BIG, gone);
+        let kept = aged_file(&sandbox, "notes/App/t1/kept.log", BIG, kept);
+
+        start(&sandbox);
+        prunes(&sandbox, 1);
+
+        assert_went_and_stayed(&[gone], &[kept]);
+    }
+}
+
+#[test]
+fn a_dry_run_says_what_a_pass_would_remove_and_removes_nothing() {
+    let sandbox = Sandbox::new();
+    start(&sandbox);
+    stop_daemon(&sandbox);
+    let (gone, kept) = big_and_small(&sandbox);
+    let stale = put(&sandbox, &state("leads/App/old/a.md"), "12345");
+    age(&sandbox.path(state("leads/App/old")), 31);
+
+    let out = sandbox.factory(&["prune", "--dry-run"]);
+
+    let list = sandbox.path(state("prune-dry-run.txt"));
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!(
+            "would remove 1 entry (5 bytes) and {} big files ({} bytes) → {}\n",
+            gone.len(),
+            8 * BIG + 3,
+            list.display()
+        )
+    );
+    assert_went_and_stayed(&[], &gone);
+    assert_went_and_stayed(&[], &kept);
+    assert!(stale.exists());
+    let listed = fs::read_to_string(&list).unwrap();
+    assert_eq!(listed.lines().count(), gone.len() + 1, "{listed}");
+    for path in &gone {
+        assert!(listed.contains(path.to_str().unwrap()), "{listed}");
+    }
+}
+
+#[test]
+fn factory_prune_runs_a_pass_now() {
+    let sandbox = Sandbox::new();
+    // The daemon's pass of the day takes this, so the pass below is the command's.
+    put(&sandbox, &state("notes/App/old/a.log"), "1");
+    age(&sandbox.path(state("notes/App/old")), 31);
+    start(&sandbox);
+    prunes(&sandbox, 1);
+    let big = aged_file(&sandbox, "scratch/App/build.log", BIG, 8);
+
+    let out = sandbox.factory(&["prune"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(
+        out.stdout,
+        format!("removed 0 entries (0 bytes) and 1 big file ({BIG} bytes)\n")
+    );
+    assert_eq!(out.stderr, "");
+    assert!(!big.exists());
+    assert_eq!(prunes(&sandbox, 2)[1]["big_files"], 1);
+}
