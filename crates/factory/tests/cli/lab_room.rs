@@ -264,21 +264,14 @@ fn needs_learned_under_a_name_written_as_a_number_show_under_that_name() {
     for args in [
         &["log", "lead-end", "repo=2048", "peak_mb=3000"][..],
         &["log", "stack-end", "project=7", "slot=0", "peak_mb=1500"],
-        &[
-            "log",
-            "ci-job-end",
-            "repo=9",
-            "class=web",
-            "job=1",
-            "held_mb=5000",
-        ],
+        &["log", "ci-job-end", "repo=9", "job=11", "held_mb=5000"],
         // An earlier factory's measure counted page cache: it teaches nothing.
         &[
             "log",
             "ci-job-end",
             "repo=9",
             "class=web",
-            "job=2",
+            "job=11",
             "peak_mb=9000",
         ],
     ] {
@@ -298,6 +291,12 @@ fn needs_learned_under_a_name_written_as_a_number_show_under_that_name() {
     assert_eq!(need("2048"), None, "{needs}");
     assert_eq!(need("7"), Some(json!(1500)), "{needs}");
     assert_eq!(need("9"), Some(json!(5000)), "{needs}");
+    assert!(
+        needs
+            .as_array()
+            .is_some_and(|all| all.iter().any(|n| n["job"] == "11")),
+        "{needs}"
+    );
 }
 
 #[test]

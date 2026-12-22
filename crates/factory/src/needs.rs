@@ -1,21 +1,21 @@
-//! Learned needs (ADR 0006, #226): what a stack or a CI job of each class needs, from the peaks
+//! Learned needs (ADR 0006, #226): what a stack or a CI job needs, from the peaks
 //! their measured claims left in the ledger. A stack's peak lands with a `stack-end` once the
-//! stack sweep sees it stop, a CI job's with a `ci-job-end` once the CI meter saw it run alone
-//! ([`factory_core::ci_meter`]). The `lead-end`s an earlier factory logged teach nothing (ADR 0008).
+//! stack sweep sees it stop, a CI job's with a `ci-job-end`, which the CI runner logs
+//! as the job's container exits. The `lead-end`s an earlier factory logged teach nothing (ADR 0008).
 
 use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use factory_core::admission::Peaks;
-use factory_core::ci_meter::Running;
 
 use crate::ledger::Ledger;
 
 /// The ledger event a stopped stack's peak lands with: `project`, `slot`, `peak_mb`.
 pub const STACK_END: &str = "stack-end";
 
-/// The ledger event a measured CI job lands with: `repo`, `class`, `job`, `held_mb`.
+/// The ledger event a measured CI job lands with: `repo` (GitHub `owner/name`), `job` (its name on
+/// GitHub) and `held_mb`, the most anonymous and shared memory it held.
 pub const CI_JOB_END: &str = "ci-job-end";
 
 /// The ledger file as last read.
@@ -32,8 +32,6 @@ struct Read {
 pub struct Needs {
     ledger: Arc<Ledger>,
     read: Mutex<Option<Read>>,
-    /// The CI job the CI meter is measuring now ([`crate::ci_meter`]).
-    measuring: Mutex<Option<Running>>,
 }
 
 impl Needs {
@@ -41,24 +39,7 @@ impl Needs {
         Needs {
             ledger,
             read: Mutex::new(None),
-            measuring: Mutex::new(None),
         }
-    }
-
-    /// The CI job being measured now, as the CI meter last said.
-    pub fn measuring(&self) -> Option<Running> {
-        self.measuring
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-
-    /// Keeps which CI job the CI meter is measuring now, for `factory status`.
-    pub fn set_measuring(&self, run: Option<Running>) {
-        *self
-            .measuring
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = run;
     }
 
     /// The peaks now. A ledger that can't be read gives those read before, so a claim never

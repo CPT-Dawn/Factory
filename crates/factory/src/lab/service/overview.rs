@@ -2,7 +2,6 @@
 //! room for one more claim from the host's memory, the stack sweep's last look and each project's
 //! `devlab.json`. Unlike the lab's own status table it never asks adb, so a call runs no command.
 
-use factory_core::admission::LearnedNeeds;
 use factory_core::status::{self, Queued};
 
 use super::{Answer, Lab, store};
@@ -91,10 +90,7 @@ impl Lab {
                 queue,
                 mem_after_ci_mb: Some(memory.free_mb()),
                 room: Some(room),
-                needs: Some(LearnedNeeds {
-                    measuring: self.needs.measuring(),
-                    ..peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)
-                }),
+                needs: Some(peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)),
                 stacks_checking: self.stacks_checking(),
             };
             Ok(lab)

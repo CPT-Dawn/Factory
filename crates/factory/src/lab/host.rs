@@ -112,17 +112,12 @@ pub fn mem_available_mb() -> i64 {
 /// The host's memory for a grant: `MemAvailable`, and what the CI slice `ci_slice` (a systemd
 /// user slice under this user's manager; none for an empty name) holds and may still grow by.
 pub fn memory(ci_slice: &str) -> Memory {
-    let held_mb = ci_held_mb(ci_slice);
+    let held_mb = ci_file(ci_slice, "memory.stat").and_then(|stat| held_mb(&stat));
     Memory {
         available_mb: mem_available_mb(),
         ci_headroom_mb: ci_headroom_mb(ci_file(ci_slice, "memory.max").as_deref(), held_mb),
         ci_held_mb: held_mb.unwrap_or(0),
     }
-}
-
-/// What the CI slice `ci_slice` holds and can't give back, in MB; none when it doesn't exist.
-pub fn ci_held_mb(ci_slice: &str) -> Option<i64> {
-    held_mb(&ci_file(ci_slice, "memory.stat")?)
 }
 
 /// The CI booking the daemon's watched CI holds now, in MB, for a devlab command to count the

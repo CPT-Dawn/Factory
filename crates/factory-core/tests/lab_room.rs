@@ -248,7 +248,7 @@ fn ci_not_known_keeps_the_slices_whole_headroom() {
 }
 
 #[test]
-fn each_job_books_its_repos_learned_need_for_its_class_and_a_kvm_job_counts_once() {
+fn each_job_books_the_learned_need_of_its_name_in_its_repo_and_a_kvm_job_counts_once() {
     let mut ci = answered(vec![
         job(1, "in_progress", &["self-hosted", "kvm"]),
         job(2, "queued", &["self-hosted", "web"]),
@@ -262,10 +262,11 @@ fn each_job_books_its_repos_learned_need_for_its_class_and_a_kvm_job_counts_once
         jobs: vec![job(6, "queued", &["self-hosted", "kvm"])],
         ..RepoCi::default()
     });
-    // acme/shop's kvm jobs were measured at 5 GB; every other need is its class's booking.
-    let need = |repo: &str, class: JobClass| match (repo, class) {
-        ("acme/shop", JobClass::Kvm) => 5_120,
-        (_, class) => class.booking_mb(),
+    ci.repos[0].jobs[0].name = "smoke".to_owned();
+    // acme/shop's smoke was measured at 5 GB; every other need is its class's booking.
+    let need = |repo: &str, name: &str, class: JobClass| match (repo, name) {
+        ("acme/shop", "smoke") => 5_120,
+        _ => class.booking_mb(),
     };
 
     assert_eq!(
@@ -288,6 +289,4 @@ fn each_class_books_ci_guards_peak_until_measured() {
         [8_192, 6_144, 2_560]
     );
     assert_eq!(JobClass::ALL.map(JobClass::word), ["kvm", "web", "small"]);
-    assert_eq!(JobClass::from_word("web"), Some(JobClass::Web));
-    assert_eq!(JobClass::from_word("gpu"), None);
 }

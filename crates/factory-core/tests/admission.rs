@@ -80,15 +80,18 @@ fn a_stack_needs_the_configured_stack_ram_until_its_project_has_a_measured_stack
 }
 
 #[test]
-fn a_ci_job_needs_its_classs_booking_until_its_repos_class_has_a_measured_job() {
+fn a_ci_job_needs_its_classs_booking_until_one_of_its_name_is_measured_in_its_repo() {
     let mut peaks = Peaks::default();
-    assert_eq!(peaks.ci_need_mb("acme/shop", JobClass::Kvm), 8_192);
-    peaks
-        .ci
-        .insert(("acme/shop".to_owned(), JobClass::Kvm), vec![5_000, 5_500]);
-    assert_eq!(peaks.ci_need_mb("acme/shop", JobClass::Kvm), 5_500);
-    assert_eq!(peaks.ci_need_mb("acme/shop", JobClass::Web), 6_144);
-    assert_eq!(peaks.ci_need_mb("acme/other", JobClass::Kvm), 8_192);
+    let need = |peaks: &Peaks, repo: &str, name: &str| peaks.ci_need_mb(repo, name, JobClass::Kvm);
+    assert_eq!(need(&peaks, "acme/shop", "smoke"), 8_192);
+    peaks.ci.insert(
+        ("acme/shop".to_owned(), "smoke".to_owned()),
+        vec![5_000, 5_500],
+    );
+    assert_eq!(need(&peaks, "acme/shop", "smoke"), 5_500);
+    // Another job of its class, and its namesake in another repo, were not measured.
+    assert_eq!(need(&peaks, "acme/shop", "e2e"), 8_192);
+    assert_eq!(need(&peaks, "acme/other", "smoke"), 8_192);
 }
 
 #[test]
@@ -97,17 +100,17 @@ fn the_learned_needs_name_each_measured_kind_and_the_defaults_and_floor() {
     peaks.stacks.insert("shop".to_owned(), vec![1_500; 25]);
     peaks
         .ci
-        .insert(("acme/shop".to_owned(), JobClass::Small), vec![900]);
+        .insert(("acme/shop".to_owned(), "gate".to_owned()), vec![900]);
 
     let learned = peaks.learned(2_048, 1_024);
 
     assert_eq!(learned.floor_mb, 2_048);
     assert_eq!(learned.defaults.stack_mb, 1_024);
     assert_eq!(learned.defaults.ci["kvm"], 8_192);
-    let need = |kind: &str, of: &str, class: Option<&str>, need_mb: i64, measured: usize| Need {
+    let need = |kind: &str, of: &str, job: Option<&str>, need_mb: i64, measured: usize| Need {
         kind: kind.to_owned(),
         of: of.to_owned(),
-        class: class.map(str::to_owned),
+        job: job.map(str::to_owned),
         need_mb,
         measured,
     };
@@ -115,7 +118,7 @@ fn the_learned_needs_name_each_measured_kind_and_the_defaults_and_floor() {
         learned.needs,
         [
             need("stack", "shop", None, 1_500, 20),
-            need("ci", "acme/shop", Some("small"), 900, 1),
+            need("ci", "acme/shop", Some("gate"), 900, 1),
         ]
     );
 }
