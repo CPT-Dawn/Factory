@@ -12,10 +12,12 @@ if [ "$1" = --user ]; then
       echo "Failed to connect to bus: No medium found" >&2
       exit 1
     fi
-    if [ "$3" = --quiet ]; then grep -qxF "$4" "$w/units"; exit $(( $? ? 3 : 0 )); fi
+    if [ "$3" = --quiet ]; then grep -qxF "$4" "$w/units"; exit $(( $? ? 4 : 0 )); fi
     if grep -qxF "$3" "$w/units"; then echo active; exit 0; fi
+    # systemd 262 says 4, no such unit, of one that --collect took away as it ended, where older
+    # ones say 3.
     echo inactive
-    exit 3 ;;
+    exit 4 ;;
   reset-failed)
     exit 0 ;;
   show)

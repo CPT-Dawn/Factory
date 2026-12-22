@@ -85,11 +85,12 @@ fn runs_as(unit: &str, avd: &str, gpu: &str) -> bool {
 }
 
 /// What `systemctl is-active`'s exit says of a unit: 0 that it runs, 3 (systemd's "program is
-/// not running") that it does not. Any other exit, or none, says nothing of it.
+/// not running") and 4 ("no such unit", newer systemd's word for one that ended and was
+/// collected) that it does not. Any other exit, or none, says nothing of it.
 fn is_active_answer(exit: Option<i32>) -> Option<bool> {
     match exit {
         Some(0) => Some(true),
-        Some(3) => Some(false),
+        Some(3 | 4) => Some(false),
         _ => None,
     }
 }
