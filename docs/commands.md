@@ -71,7 +71,7 @@ The same pass fetches each repo the doctor reads (every checkout of the owner's 
 
 The daemon runs the checks once a day after 09:00 local time, appends a `doctor` event (`ok`, `warnings`, `failures`, and `failed`, the names) to the ledger, and sends one desktop notification that names the checks which failed and passed the day before. `factory status` ends with the last result, whoever ran it.
 
-Every command prints one line by default, `--json` on request, and uses fixed exit codes. `factory recall` and `factory hook after-compact` print the lines described above.
+Every command prints one line by default, `--json` on request, and uses fixed exit codes. `devlab each`, `factory recall` and `factory hook after-compact` print the lines described above.
 
 Status: every command above but `factory hook`, `factory recall`, `factory worktree setup`, `factory stats jobs`, `factory doctor` and `factory prune --dry-run` works through the daemon, which `factory install` sets up as a systemd user socket. `factory review` tries its backends in the order `~/.config/factory/config.toml` gives them. The spec is issue #1.
 

@@ -44,8 +44,8 @@ pub const WEB_BOOKING_MB: i64 = 6144;
 /// What any other self-hosted job books, in MB: ci-guard's `SMALL_PEAK_MB`.
 pub const SMALL_BOOKING_MB: i64 = 2560;
 
-/// A class of job on the owner's runners: each books its own learned need (ADR 0006), measured
-/// from the CI slice's peaks while one of its jobs ran alone, its booking below until measured.
+/// A class of job on the owner's runners: it gives what a job books until one of its name in its
+/// repo is measured (ADR 0006).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JobClass {
