@@ -739,11 +739,16 @@ impl GitDir {
     /// The git dir of the checkout whose top folder is `top`; None when it is no checkout's.
     pub fn of(top: &Path) -> Option<GitDir> {
         let git = top.join(".git");
-        if git.is_dir() {
+        let kind = fs::metadata(&git).ok()?;
+        if kind.is_dir() {
             return Some(GitDir {
                 path: git,
                 linked: false,
             });
+        }
+        // A pipe would block the hook.
+        if !kind.is_file() {
+            return None;
         }
         // A worktree's `.git` names its git dir, whose `commondir` leads to the main repo's.
         let link = fs::read_to_string(&git).ok()?;

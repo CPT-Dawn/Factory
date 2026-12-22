@@ -619,3 +619,33 @@ fn a_list_that_is_no_plain_file_refuses_the_commit_and_does_not_block_it() {
 
     assert!(reason.contains("not a plain file"), "{reason}");
 }
+
+#[test]
+fn a_pipe_named_as_a_repositorys_git_dir_does_not_block_the_hook() {
+    let (sandbox, _) = guarded();
+    let folder = sandbox.path("piped");
+    fs::create_dir(&folder).unwrap();
+    fifo(&folder.join(".git"));
+
+    let out = pre_tool(&sandbox, &bash_in(&folder, COMMIT));
+
+    assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{out:?}");
+}
+
+#[test]
+fn pipes_and_sockets_in_the_working_tree_do_not_block_the_hook() {
+    let (sandbox, repo) = guarded();
+    fifo(&repo.join("pipe"));
+    let _socket = std::os::unix::net::UnixListener::bind(repo.join("socket")).unwrap();
+    for (link, to) in [("to-pipe", "pipe"), ("to-zero", "/dev/zero")] {
+        std::os::unix::fs::symlink(to, repo.join(link)).unwrap();
+    }
+
+    passes(&sandbox, &repo, "git add -A && git commit -m x");
+    passes(&sandbox, &repo, "git add -f . && git commit -m x");
+    passes(&sandbox, &repo, "git commit -m x -F pipe");
+    // git itself refuses a tracked file that became a pipe.
+    fs::remove_file(repo.join("a.txt")).unwrap();
+    fifo(&repo.join("a.txt"));
+    refused(&sandbox, &repo, "git commit -am x");
+}
