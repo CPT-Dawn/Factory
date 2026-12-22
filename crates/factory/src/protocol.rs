@@ -129,9 +129,6 @@ pub struct LogResult {
     pub ledger: String,
     /// The line as it landed, or for an event logged once that was there already, that line.
     pub event: Fields,
-    /// The event was there already, so none was appended.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub repeat: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

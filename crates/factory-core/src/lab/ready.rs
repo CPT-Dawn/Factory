@@ -21,13 +21,6 @@ pub const USB_DEBUGGING_OFF_WORDS: &str = "turn on USB debugging";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EpochMs(pub i64);
 
-impl EpochMs {
-    /// How many ms after `earlier` this is; negative when it is before.
-    pub fn since(self, earlier: EpochMs) -> i64 {
-        self.0.saturating_sub(earlier.0)
-    }
-}
-
 /// How old, in ms, a probe of a ready phone may be for a grant to rest on it.
 pub const GRANT_FRESH_MS: i64 = 10_000;
 

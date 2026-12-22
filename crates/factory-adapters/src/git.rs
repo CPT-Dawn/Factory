@@ -117,8 +117,6 @@ pub struct GitRepo {
     /// `GIT_DIR` and `GIT_WORK_TREE` for every call, when the repository is not found from `dir`.
     git_dir: Option<PathBuf>,
     work_tree: Option<PathBuf>,
-    /// The most any call that has no longer timeout of its own is given, when under the usual.
-    patience: Option<Duration>,
     /// Whether the repository is found from `dir` whatever this process inherited: none of the
     /// variables that say where a repository is ([`factory_core::git_env`]) reach git.
     from_dir: bool,
@@ -130,7 +128,6 @@ impl GitRepo {
             dir: dir.to_owned(),
             git_dir: None,
             work_tree: None,
-            patience: None,
             from_dir: false,
         }
     }
@@ -144,12 +141,6 @@ impl GitRepo {
         self
     }
 
-    /// The same repository, each call it makes with the usual timeout given at most `patience`.
-    pub fn within(mut self, patience: Duration) -> GitRepo {
-        self.patience = Some(patience);
-        self
-    }
-
     /// The repository at `git_dir` and the working tree at `work_tree`, as git's `--git-dir`
     /// and `--work-tree` set them, each when given.
     pub fn pointed_at(mut self, git_dir: Option<PathBuf>, work_tree: Option<PathBuf>) -> GitRepo {
@@ -160,10 +151,7 @@ impl GitRepo {
 
     /// Runs git to its end, whatever its exit status.
     fn output(&self, args: &[&str]) -> Result<Output, GitError> {
-        let timeout = self
-            .patience
-            .map_or(TIMEOUT, |patience| patience.min(TIMEOUT));
-        self.output_within(args, timeout)
+        self.output_within(args, TIMEOUT)
     }
 
     /// git with `args`, run in this repository, its stdout and stderr piped.

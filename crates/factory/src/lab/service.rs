@@ -323,7 +323,7 @@ impl Lab {
     }
 
     /// Has the lab count CI's part of the host's memory as `booked` says (#176): the watched
-    /// CI's jobs queued or running, so idle CI holds nothing against stacks and leads. Until
+    /// CI's jobs queued or running, so idle CI holds nothing against stacks. Until
     /// then, and while `booked` can't say, the CI slice keeps its whole headroom.
     pub fn book_ci_from(&self, booked: CiBooked) {
         let _ = self.ci.set(booked);

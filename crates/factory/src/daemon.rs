@@ -918,11 +918,9 @@ fn log(params: Value, ledger: &Ledger) -> Outcome {
     };
     match appended {
         Ok(landed) => {
-            let repeat = landed.is_err();
             let result = LogResult {
                 ledger: ledger.path.to_string_lossy().into_owned(),
                 event: landed.unwrap_or_else(|found| found),
-                repeat,
             };
             Outcome::Result(serde_json::to_value(result).unwrap_or(Value::Null))
         }

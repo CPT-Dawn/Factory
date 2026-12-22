@@ -155,11 +155,6 @@ impl Main {
     pub fn short(&self) -> &str {
         self.sha.get(..7).unwrap_or(&self.sha)
     }
-
-    /// Where a person reads the head of `repo` (`owner/name`).
-    pub fn url(&self, repo: &str) -> String {
-        format!("https://github.com/{repo}/commit/{}", self.sha)
-    }
 }
 
 /// One self-hosted runner.
@@ -257,12 +252,6 @@ impl Job {
         } else {
             Some(JobClass::Small)
         }
-    }
-
-    /// The memory, in MB, the job's class books by default while it waits or runs: its class's
-    /// [`JobClass::booking_mb`], nothing for a job on GitHub's own runners.
-    pub fn booking_mb(&self) -> i64 {
-        self.class().map_or(0, JobClass::booking_mb)
     }
 
     /// Waiting for a runner: neither running nor completed.
@@ -416,7 +405,7 @@ impl Tally {
 
 impl Ci {
     /// What CI books, in MB (#176): the class booking of each job waiting or running across
-    /// the repos, so idle CI books nothing and holds no memory against stacks and leads.
+    /// the repos, so idle CI books nothing and holds no memory against stacks.
     /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
     /// has never answered or its latest read failed. Then the CI slice keeps its whole headroom.
     pub fn ci_booked_mb(&self) -> Option<i64> {

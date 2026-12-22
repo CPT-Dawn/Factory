@@ -57,13 +57,6 @@ pub enum State {
 }
 
 impl State {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            State::Booting => "booting",
-            State::Ready => "ready",
-        }
-    }
-
     pub fn from_word(word: &str) -> State {
         if word == "ready" {
             State::Ready
