@@ -916,6 +916,12 @@ fn a_queued_request_whose_caller_died_while_the_daemon_was_down_is_pruned() {
 fn a_lease_granted_after_its_caller_left_is_given_back() {
     let (sandbox, world) = lab();
     let wt = world.worktree("demo-gone");
+    // The daemon asks docker once as it starts: the call held is the request's.
+    assert_eq!(run(devlab(&sandbox, &wt, &["status"])).code, 0);
+    assert!(
+        poll_until(|| sandbox.calls("docker").len() == 1),
+        "the daemon's first look at the stacks never began"
+    );
     let holds = hold(&sandbox, "docker", "ps", 1);
     let agent = Agent::start();
     let asking = spawn(for_owner(
@@ -930,13 +936,15 @@ fn a_lease_granted_after_its_caller_left_is_given_back() {
     let _ = finish(asking);
     holds.open(1);
 
+    let mut last = String::new();
     let given_back = poll_until(|| {
         let out = run(devlab(&sandbox, &wt, &["status", "--json"]));
         let report: serde_json::Value = serde_json::from_str(&out.stdout).unwrap_or_default();
         let slots = report["slots"].as_array().cloned().unwrap_or_default();
+        last = out.stdout;
         !slots.is_empty() && slots.iter().all(|s| s["holder"] == "free")
     });
-    assert!(given_back, "the lease outlived its caller");
+    assert!(given_back, "the lease outlived its caller: {last}");
     assert_eq!(waiting(&sandbox, &wt), Vec::<String>::new());
 }
 

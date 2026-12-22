@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::lab::{Agent, for_owner, hold_call, lab, lab_in, owned, waiting, write_machine_config};
 use crate::lab_own::{all_free, board, slots};
-use crate::lab_share::phones;
+use crate::lab_share::{phones, ready_phones};
 use crate::support::world::poll_until;
 use crate::support::{Run, Sandbox, finish, run, spawn};
 
@@ -318,7 +318,7 @@ fn a_second_owner_who_waits_gets_the_next_phone_given_back() {
 
 #[test]
 fn items_that_start_stacks_take_turns_when_memory_has_room_for_one() {
-    let (sandbox, world) = phones(3);
+    let (sandbox, world) = ready_phones(3);
     write_machine_config(&sandbox, r#""hostFloorMB": 2048, "stackRamMB": 1024"#);
     let (lead, wt) = (Agent::start(), world.worktree("demo-stacks"));
     slots(&wt, 4, 4);
@@ -367,7 +367,7 @@ fn items_that_start_stacks_take_turns_when_memory_has_room_for_one() {
 
 #[test]
 fn a_phone_still_being_readied_keeps_the_others_waiting() {
-    let (sandbox, world) = phones(2);
+    let (sandbox, world) = ready_phones(2);
     let (lead, other) = (Agent::start(), Agent::start());
     let (wt, theirs) = (world.worktree("plain-lead"), world.worktree("plain-other"));
     let take = ["acquire", "--serial", "FAKEPHONE02"];
@@ -398,7 +398,8 @@ fn an_item_granted_after_a_wait_waits_no_more_while_its_phone_is_readied() {
     let (sandbox, world) = phones(1);
     let (lead, other) = (Agent::start(), Agent::start());
     let (wt, theirs) = (world.worktree("plain-lead"), world.worktree("plain-other"));
-    let held = run(for_owner(&sandbox, &theirs, other.pid(), &["acquire"]));
+    let phone = ["acquire", "--phone"];
+    let held = run(for_owner(&sandbox, &theirs, other.pid(), &phone));
     assert_eq!(held.code, 0, "{held:?}");
     // What the phone's next look finds has it readied again.
     world

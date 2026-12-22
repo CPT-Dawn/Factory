@@ -7,7 +7,7 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use super::lab::{Agent, for_owner, lab, waiting, write_machine_config};
+use super::lab::{Agent, devlab, for_owner, lab, waiting, write_machine_config};
 use crate::support::world::{World, poll_until};
 use crate::support::{Sandbox, finish, run, spawn};
 
@@ -21,6 +21,22 @@ pub(crate) fn phones(n: u32) -> (Sandbox, World) {
             ))
             .unwrap();
     }
+    (sandbox, world)
+}
+
+/// [`phones`], once the first look at each has found it ready: a request that does not wait gives
+/// a look 1.2 s, which a loaded machine may need more than.
+pub(crate) fn ready_phones(n: u32) -> (Sandbox, World) {
+    let (sandbox, world) = phones(n);
+    let wt = world.worktree("plain-check");
+    let mut last = None;
+    let ready = poll_until(|| {
+        let check = run(devlab(&sandbox, &wt, &["check"]));
+        let found = check.code == 0 && check.stdout.lines().count() == n as usize;
+        last = Some(check);
+        found
+    });
+    assert!(ready, "{last:?}");
     (sandbox, world)
 }
 
@@ -133,7 +149,7 @@ fn held(sandbox: &Sandbox, dir: &std::path::Path, owner: &Agent, args: &[&str]) 
 #[test]
 fn an_owner_holding_an_emulator_takes_a_free_phone_at_once() {
     // One phone: a cap of one phone per owner.
-    let (sandbox, world) = phones(1);
+    let (sandbox, world) = ready_phones(1);
     let lead = Agent::start();
     let [a, b] = ["plain-a", "plain-b"].map(|n| world.worktree(n));
     held(&sandbox, &a, &lead, &["acquire", "--emulator", "--quiet"]);
@@ -225,7 +241,7 @@ fn a_waiter_for_any_device_at_its_phone_cap_lets_another_owner_take_a_free_phone
 #[test]
 fn a_request_for_more_devices_than_the_phone_cap_takes_emulators_for_the_rest() {
     // One phone: a cap of one phone per owner.
-    let (sandbox, world) = phones(1);
+    let (sandbox, world) = ready_phones(1);
     write_machine_config(&sandbox, r#""maxEmulators": 3"#);
     let lead = Agent::start();
     let [a, b] = ["plain-a", "plain-b"].map(|n| world.worktree(n));

@@ -2,6 +2,24 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-23: lab_each::items_that_start_stacks_take_turns_when_memory_has_room_for_one
+
+- **Symptom**: 1 of 6 runs under load, and 1 of 90 with 30 copies at once: two items started a stack where memory had room for one.
+- **Cause**: the code. A grant read the host's memory, then asked docker which stacks run. A stack that came up in between was seen running, so room booked nothing for it, while the memory read was still the one from before it.
+- **Fix**: the memory is read after docker has answered. `lab_room::a_stack_that_comes_up_during_a_look_is_counted_once_not_never` holds docker's answer, and failed before.
+
+## 2026-12-23: lab_share::a_request_for_more_devices_than_the_phone_cap_takes_emulators_for_the_rest
+
+- **Symptom**: 1 of 30 runs in a 200% CPU scope was refused with "no free phone (0 phone(s) busy, 1 offline)".
+- **Cause**: the test. It asked with `--wait 0` right after the phone was plugged in. Such a request gives the phone's first look 1.2 s, and that look took longer.
+- **Fix**: the test asks once `devlab check` finds the phone ready, and so do the three beside it that asked the same way.
+
+## 2026-12-23: lab::a_lease_granted_after_its_caller_left_is_given_back
+
+- **Symptom**: "the lease outlived its caller", once in a full run and in 3 of 12 runs under load. The lab had no lease and no slot then, so none was kept.
+- **Cause**: the test. It held the first `docker ps`, which could be the daemon's own as it starts. The caller was then killed before its request was looked at, and the slot the test waits for was never made.
+- **Fix**: the test waits for the daemon's own call before it holds the next. 96 of 96 runs passed with 24 copies at once.
+
 ## 2026-12-23: lab::runs_queued_across_a_daemon_restart_keep_their_places_and_are_granted_in_turn
 
 - **Symptom**: 1 of 6 full runs at 48 test threads on a loaded PC failed with `the second run went before the first`.
