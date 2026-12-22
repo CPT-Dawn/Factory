@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 
 use crate::clock;
 use crate::config::{self, StatsSources};
+use crate::doctor::file_name;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
 
@@ -457,12 +458,12 @@ fn due(paths: &Paths) -> bool {
 
 /// `[stats] repos`, else every git repo directly under `kode_dir`.
 fn repos(sources: &StatsSources) -> Vec<(String, PathBuf)> {
-    let name = |p: &Path| {
-        p.file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-    };
     if !sources.repos.is_empty() {
-        return sources.repos.iter().map(|p| (name(p), p.clone())).collect();
+        return sources
+            .repos
+            .iter()
+            .map(|p| (file_name(p), p.clone()))
+            .collect();
     }
     let Ok(entries) = fs::read_dir(&sources.kode_dir) else {
         return Vec::new();
@@ -471,7 +472,7 @@ fn repos(sources: &StatsSources) -> Vec<(String, PathBuf)> {
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| p.join(".git").exists())
-        .map(|p| (name(&p), p))
+        .map(|p| (file_name(&p), p))
         .collect()
 }
 
@@ -545,11 +546,6 @@ fn agent_type(file: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn base(p: &Path) -> String {
-    p.file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-}
-
 /// The repo a directory belongs to (a worktree names its main repo); None when git can't say,
 /// as once the directory is gone.
 fn repo_of(cwd: &str, cache: &mut HashMap<String, Option<String>>) -> Option<String> {
@@ -557,7 +553,7 @@ fn repo_of(cwd: &str, cache: &mut HashMap<String, Option<String>>) -> Option<Str
         .entry(cwd.to_owned())
         .or_insert_with(|| {
             let common = GitHistory.common_dir(Path::new(cwd))?;
-            Some(common.parent().map_or_else(String::new, base))
+            Some(common.parent().map_or_else(String::new, file_name))
         })
         .clone()
 }
@@ -587,7 +583,9 @@ fn gone_repo(db: &Connection, id: &str, cwd: &str) -> rusqlite::Result<String> {
             r.get(0)
         })
         .optional()?;
-    Ok(stored.flatten().unwrap_or_else(|| base(Path::new(cwd))))
+    Ok(stored
+        .flatten()
+        .unwrap_or_else(|| file_name(Path::new(cwd))))
 }
 
 /// Reads every session log whose size or mtime changed since the pass that read it.

@@ -35,6 +35,7 @@ use crate::protocol::{
     ClaudeLimitParams, ClaudeVerdict, ClaudeWindowParams, CodexParams, CodexVerdict, HistoryParams,
     HistoryRows, WaitClaudeParams,
 };
+use crate::router;
 use crate::store::Store;
 
 /// How often the keeper looks whether the history is due a prune.
@@ -572,13 +573,8 @@ impl QuotaKeeper {
                     ),
                 ));
             }
-            let reset = Instant::now() + millis_until(until, now);
+            let reset = Instant::now() + router::until(until, now);
             let _ = tokio::time::timeout_at(reset.min(deadline), changed).await;
         }
     }
-}
-
-fn millis_until(until: Timestamp, now: Timestamp) -> Duration {
-    let millis = until.unix_millis().saturating_sub(now.unix_millis());
-    Duration::from_millis(u64::try_from(millis).unwrap_or(0))
 }

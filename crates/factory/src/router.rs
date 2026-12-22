@@ -893,7 +893,7 @@ fn out_of_quota(
 }
 
 /// How long from `now` to `reset`.
-fn until(reset: Timestamp, now: Timestamp) -> Duration {
+pub(crate) fn until(reset: Timestamp, now: Timestamp) -> Duration {
     let millis = reset.unix_millis().saturating_sub(now.unix_millis());
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
 }

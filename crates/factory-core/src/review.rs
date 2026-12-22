@@ -596,7 +596,6 @@ impl Bundle<'_> {
     /// The bundle as one Markdown file, review.sh's sections in its order, each text fenced so
     /// nothing inside it reads as structure.
     pub fn render(&self) -> String {
-        let short = |sha: &str| sha[..sha.len().min(8)].to_owned();
         let mut out = format!(
             "# Review bundle: {}\n\nRepo {}, round {}, tier {}. Reviewed head {}.\n",
             self.label, self.repo, self.round, self.tier, self.head
@@ -1313,7 +1312,7 @@ impl Record<'_> {
 }
 
 /// A commit as the ledger names it: its first 8 characters, as review.sh logged them.
-fn short(sha: &str) -> &str {
+pub fn short(sha: &str) -> &str {
     &sha[..sha.len().min(8)]
 }
 

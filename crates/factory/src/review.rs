@@ -48,7 +48,7 @@ use factory_core::exit::Exit;
 use factory_core::quota::Reset;
 use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
-    Standing, Tie, Verdict,
+    Standing, Tie, Verdict, short,
 };
 use factory_core::tier::{self, Tier};
 use factory_core::timestamp::Timestamp;
@@ -1533,10 +1533,6 @@ fn fix_start(
 struct Continued {
     head: Option<String>,
     open: Option<Vec<Finding>>,
-}
-
-fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(8)]
 }
 
 /// The files of one review, in `<state>/reviews/<repo>/`, an eval's in its `eval/`.
