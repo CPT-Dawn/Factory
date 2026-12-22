@@ -68,6 +68,7 @@ fn an_exit_1_that_says_no_is_noise() {
         "! git diff --quiet HEAD",
         "command -v shellcheck",
         "command -v shellcheck;\n",
+        "case $1 in a) x=1 ;; esac; test -d $(bun run path)",
     ] {
         assert_eq!(
             verdict(command, "Exit code 1\nsome earlier output"),
@@ -83,6 +84,10 @@ fn an_exit_1_another_command_may_have_made_is_no_answer() {
         ("test -f x && bun test", "Exit code 1\n1 fail"),
         ("bun test && git diff --quiet", "Exit code 1\n1 fail"),
         ("(bun test) && git diff --quiet", "Exit code 1\n1 fail"),
+        (
+            "(bun test) && git merge-base --is-ancestor a $(git rev-parse b)",
+            "Exit code 1\n1 fail",
+        ),
         ("x=$(bun test) && test -n \"$x\"", "Exit code 1\n1 fail"),
         ("set -e; bun test; git diff --quiet", "Exit code 1\n1 fail"),
         (

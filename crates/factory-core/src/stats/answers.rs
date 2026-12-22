@@ -22,7 +22,7 @@ enum Step {
 /// earlier (`set -e`, `pipefail`, `exit`) says nothing.
 pub fn ends_in_answer(text: &str) -> bool {
     let parts = shell::parts(text);
-    let mut depth = 0;
+    let mut depth = 0_usize;
     let mut list: Vec<Step> = Vec::new();
     let mut ended = false;
     for part in &parts {
@@ -35,14 +35,14 @@ pub fn ends_in_answer(text: &str) -> bool {
                 }
                 depth += 1;
             }
-            Part::Leave => depth -= 1,
+            // A `)` that closes nothing ends a pattern of `case`.
+            Part::Leave => depth = depth.saturating_sub(1),
             _ if depth > 0 => {}
             Part::Command(words) => {
                 start(&mut list, &mut ended);
-                if words.iter().any(|w| w.contains(SUBSTITUTION)) {
-                    while list.last() == Some(&Step::Child) {
-                        list.pop();
-                    }
+                // Its own substitutions alone: a subshell before them may be what exited 1.
+                for _ in words.iter().flat_map(|w| w.matches(SUBSTITUTION)) {
+                    list.pop_if(|step| *step == Step::Child);
                 }
                 list.push(step(words));
             }
