@@ -65,11 +65,11 @@ fn acquire_and_run_are_never_granted_a_reserved_device_though_it_is_the_only_one
     world.apply(PLUG_TABLET).unwrap();
     let wt = world.worktree("plain-reserved");
 
-    let acquired = owned(&sandbox, &wt, &["acquire", "--phone", "--wait", "2"]);
+    let acquired = owned(&sandbox, &wt, &["acquire", "--phone", "--wait", "1"]);
     let ran = owned(
         &sandbox,
         &wt,
-        &["run", "--phone", "--wait", "2", "--", "true"],
+        &["run", "--phone", "--wait", "1", "--", "true"],
     );
 
     assert_eq!(acquired.code, 75, "{acquired:?}");

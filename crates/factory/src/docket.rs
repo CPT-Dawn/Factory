@@ -17,6 +17,7 @@ use factory_core::fleet::OWNER;
 
 use crate::clock;
 use crate::lock;
+use crate::paths::look_every;
 
 /// How often the keeper looks at the clock.
 const TICK: Duration = Duration::from_secs(1);
@@ -61,7 +62,7 @@ impl DocketKeeper {
                 let keeper = Arc::clone(&self);
                 let _ = tokio::task::spawn_blocking(move || keeper.read()).await;
             }
-            tokio::time::sleep(TICK).await;
+            tokio::time::sleep(look_every(TICK)).await;
         }
     }
 

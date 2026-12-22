@@ -24,6 +24,7 @@ use rusqlite::{
 
 use crate::lab::wire::Process;
 use crate::output::Failure;
+use crate::paths::busy_timeout;
 
 /// A review waiting for a slot, at place `id`, and its process, which may ask again for the
 /// place under the next daemon.
@@ -121,6 +122,7 @@ impl Store {
             )));
         }
         refuse_older(&db, path, version, VERSION)?;
+        db.busy_timeout(busy_timeout()).map_err(cannot)?;
         // Private to its owner, as the rest of the state is; SQLite gives its WAL files the
         // database's mode.
         fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {

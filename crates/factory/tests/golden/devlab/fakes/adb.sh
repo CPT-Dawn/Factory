@@ -13,7 +13,7 @@ yank() {
     flock 9
     awk -v s="$1" '$1 != s' "$w/devices" > "$w/devices.new"; mv "$w/devices.new" "$w/devices"
   ) 9> "$w/devices.lock"
-  streamed "$1" || { echo "fake adb: an adb track stream never showed $1 gone within 10 s" >&2; exit 1; }
+  streamed "$1" || { echo "fake adb: an adb track stream never showed $1 gone in time" >&2; exit 1; }
   echo "adb: device '$1' not found" >&2
 }
 case "$1" in
@@ -27,25 +27,37 @@ start-server)
 track-devices)
   # One frame now and one each time the device list changes: 4 hex digits of length, then the
   # list: "serial<TAB>state" lines, or with -l whole "serial state props..." lines. With -l it
-  # also writes how many times it has polled to world/polled.<pid>, 0 before its first frame, and
-  # the list it streamed last to world/tracked.<pid> once the frame is out, each renamed whole
-  # into place, and appends to world/shown.<pid> a line for each frame: the poll it went out on
-  # (counted from 0) and the serials it listed. So the harness and the fakes can wait until a
-  # stream has shown a change. It ends with the process that started it.
+  # also appends how many times it has polled to world/polled.<pid>, a line a poll and 0 before
+  # its first frame, writes the list it streamed last to world/tracked.<pid> once the frame is
+  # out, renamed whole into place, and appends to world/shown.<pid> a line for each frame: the
+  # poll it went out on (counted from 0) and the serials it listed. So the harness and the fakes
+  # can wait until a stream has shown a change. It ends with the process that started it.
+  # A poll that finds nothing new starts no process but its sleep: every lab test runs a stream.
   long=
   [ "$2" = -l ] && long=1
-  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$" "$w/polled.$$" "$w/.polled.$$" "$w/shown.$$"' EXIT
+  [ -n "$long" ] && trap 'rm -f "$w/tracked.$$" "$w/.tracked.$$" "$w/polled.$$" "$w/shown.$$"' EXIT
   last=x polls=0
-  [ -n "$long" ] && printf 0 > "$w/.polled.$$" && mv -f "$w/.polled.$$" "$w/polled.$$"
+  [ -n "$long" ] && echo 0 > "$w/polled.$$"
+  # broken <operation>: whether world/broken names it.
+  broken() {
+    while IFS= read -r line; do [ "$line" = "$1" ] && return 0; done < "$w/broken"
+    return 1
+  }
   while kill -0 "$PPID" 2>/dev/null; do
-    if [ -n "$long" ]; then now=$(cat "$w/devices"); else now=$(frame); fi
+    if [ -n "$long" ]; then
+      now=
+      while IFS= read -r line; do now="$now${now:+
+}$line"; done < "$w/devices"
+    else
+      now=$(frame)
+    fi
     if [ "$now" != "$last" ]; then
       body=$(printf '%s' "$now" | awk 'NF { print }')
       [ -n "$body" ] && body="$body
 "
       printf '%04x%s' "$(printf '%s' "$body" | wc -c)" "$body"
       # While world/broken says so, a stream stops itself between its first frame and noting it.
-      if [ -n "$long" ] && [ "$last" = x ] && grep -sqxF "track-devices first-frame" "$w/broken"; then
+      if [ -n "$long" ] && [ "$last" = x ] && broken "track-devices first-frame"; then
         kill -STOP $$
       fi
       if [ -n "$long" ]; then
@@ -56,11 +68,11 @@ track-devices)
     fi
     if [ -n "$long" ]; then
       # While world/broken says so, a stream stops itself between a look and counting it.
-      grep -sqxF "track-devices poll" "$w/broken" && kill -STOP $$
+      broken "track-devices poll" && kill -STOP $$
       polls=$((polls + 1))
-      printf '%s' "$polls" > "$w/.polled.$$" && mv -f "$w/.polled.$$" "$w/polled.$$"
+      echo "$polls" >> "$w/polled.$$"
     fi
-    sleep 0.05
+    sleep 0.02
   done
   exit 0 ;;
 -s)
@@ -150,7 +162,7 @@ track-devices)
         awk -v s="$serial" '$1 != s' "$w/devices" > "$w/devices.new"
         mv "$w/devices.new" "$w/devices"
       ) 9> "$w/devices.lock"
-      streamed "$serial" || { echo "fake adb: an adb track stream never showed $serial gone within 10 s" >&2; exit 1; }
+      streamed "$serial" || { echo "fake adb: an adb track stream never showed $serial gone in time" >&2; exit 1; }
       if [ -n "$unit" ]; then
         avd=$(awk -v u="$unit" '$1 == u { sub(/^[^ ]* /, ""); print }' "$w/unit-avds" | tail -1)
         [ -n "$avd" ] && mkdir -p "$avd/snapshots/default_boot"

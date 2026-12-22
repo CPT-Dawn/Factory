@@ -32,6 +32,7 @@ use crate::clock;
 use crate::config::CiWatch;
 use crate::lock;
 use crate::output::Failure;
+use crate::paths::look_every;
 use crate::store::Store;
 
 /// How long the watcher leaves between reads, on the lab's clock.
@@ -206,7 +207,7 @@ impl Fleet {
                 self.ci().next = next.flatten();
                 continue;
             }
-            let wait = if wanted { TICK } else { LOOK_EVERY };
+            let wait = if wanted { look_every(TICK) } else { LOOK_EVERY };
             tokio::select! {
                 () = tokio::time::sleep(wait) => {}
                 mut heard = watched.recv() => loop {

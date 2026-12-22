@@ -19,7 +19,7 @@ fn watching() -> (Sandbox, World, PathBuf) {
 
 /// [`watching`] in `sandbox`.
 fn watching_in(sandbox: Sandbox) -> (Sandbox, World, PathBuf) {
-    let (sandbox, world) = lab_in(sandbox);
+    let (sandbox, world) = lab_in(sandbox.env("FACTORY_FOLD_MS", "2000"));
     write_machine_config(&sandbox, r#""notify": true, "readinessCheckSec": 0.1"#);
     let wt = world.worktree("plain-ready");
     let status = run(devlab(&sandbox, &wt, &["status"]));
@@ -366,7 +366,7 @@ fn an_unplug_adb_shows_offline_first_is_said_once_by_model_with_no_offline() {
         summaries(&sandbox)
     );
     // Past the time an offline is held back: nothing more is said.
-    probed_more(&sandbox, 40);
+    probed_more(&sandbox, 25);
     assert_eq!(
         summaries(&sandbox),
         ["Pixel 8 ready", "Pixel 8 unplugged", "Pixel 8 ready"]
@@ -483,7 +483,10 @@ fn two_phones_of_one_model_are_told_apart_by_the_end_of_their_serials() {
 fn a_wall_clock_stepped_back_does_not_make_an_old_ready_probe_count() {
     let (sandbox, world) = lab();
     let skew = sandbox.path("clock-skew");
-    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let sandbox = sandbox
+        .env("FACTORY_CLOCK_SKEW_FILE", &skew)
+        // Young for 1.5 s more: a grant believes a ready probe for 10 s.
+        .env("FACTORY_PROBE_AGED_MS", "8500");
     // Probed as it is plugged in, and not again on its own for a minute.
     write_machine_config(&sandbox, r#""notify": true, "readinessCheckSec": 60"#);
     let wt = world.worktree("plain-ready");

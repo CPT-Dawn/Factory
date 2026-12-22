@@ -311,15 +311,15 @@ fn items_that_start_stacks_take_turns_when_memory_has_room_for_one() {
     slots(&wt, 4, 4);
     // Room for one stack; the stack that starts takes it.
     sandbox.mem_available_mb(3072);
-    let real = sandbox.path("bin/supabase-real");
-    fs::rename(sandbox.path("bin/supabase"), &real).expect("keep the fake supabase");
+    let real = sandbox.path("scripts/supabase-real");
+    fs::rename(sandbox.path("scripts/supabase"), &real).expect("keep the fake supabase");
     sandbox.fake(
         "supabase",
         &format!(
             "if [ \"$1\" = start ]; then\n\
              printf 'MemTotal: 67108864 kB\\nMemAvailable: %s kB\\n' $((2048 * 1024)) > {0}.low\n\
              mv {0}.low {0}; fi\n\
-             exec {1} \"$@\"",
+             . {1}",
             sandbox.path("meminfo").display(),
             real.display()
         ),

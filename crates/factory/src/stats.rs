@@ -29,7 +29,7 @@ use crate::clock;
 use crate::config::{self, StatsSources};
 use crate::doctor::file_name;
 use crate::output::{Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, look_every};
 
 pub mod digest;
 pub mod report;
@@ -437,7 +437,7 @@ pub async fn keep(paths: Arc<Paths>) {
             }
             failing = passed.is_err();
         }
-        tokio::time::sleep(LOOK).await;
+        tokio::time::sleep(look_every(LOOK)).await;
     }
 }
 

@@ -14,22 +14,62 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  gate:
-    name: fmt, clippy, test
+  # The three run side by side: each has a cache and 4 cores of its own.
+  lint:
+    name: fmt and clippy
     timeout-minutes: 25
     runs-on: ubuntu-latest
-    env:
-      # The runner has 4 cores, and most tests wait more than they work.
-      RUST_TEST_THREADS: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fmt --check
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
-      # The one test the local gate leaves out: it builds the binary a second time.
+
+  # The one test the local gate leaves out: it builds the binary a second time.
+  installed:
+    name: installed build
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --test installed_hook -- --ignored
+
+  tests:
+    name: tests
+    timeout-minutes: 25
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test
+        env:
+          # The runner has 4 cores, and most tests wait more than they work. Set here, not on the
+          # job: rust-cache keys its cache on every RUST* variable it sees.
+          RUST_TEST_THREADS: 8
+
+  # The check main requires. It always runs: GitHub skips a job whose needs failed, and takes a
+  # skipped check for a passed one.
+  gate:
+    name: fmt, clippy, test
+    if: always()
+    needs: [lint, installed, tests]
+    timeout-minutes: 5
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - run: test "$LINT $INSTALLED $TESTS" = "success success success"
+        env:
+          LINT: ${{ needs.lint.result }}
+          INSTALLED: ${{ needs.installed.result }}
+          TESTS: ${{ needs.tests.result }}

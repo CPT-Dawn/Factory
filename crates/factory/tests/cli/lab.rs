@@ -388,11 +388,12 @@ pub(crate) fn boot_in_background(sandbox: &Sandbox, dir: &Path, ask: &str) -> st
     let mut cmd = devlab(sandbox, dir, &["acquire", ask]);
     cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
     let child = spawn(cmd);
-    // Booting shows from the grant; the emulator's unit starts a moment later.
-    let unit_ports = sandbox.path("world/unit-ports");
+    // Booting shows from the grant; the emulator's unit starts a moment later, and adb lists it
+    // last: a test that ends the unit before that would have it listed for good.
+    let devices = sandbox.path("world/devices");
     let booting = poll_until(|| {
         status(sandbox, dir).contains(" booting ")
-            && fs::read_to_string(&unit_ports).is_ok_and(|u| u.contains("devlab-emu-0"))
+            && fs::read_to_string(&devices).is_ok_and(|d| d.contains("emulator-5580"))
     });
     assert!(
         booting,
@@ -437,6 +438,7 @@ fn a_phone_plugged_or_unplugged_is_known_from_one_stream_without_polling_adb() {
 #[test]
 fn an_emulator_whose_unit_ends_while_it_boots_is_never_ready_and_is_forgotten() {
     let (sandbox, world) = lab();
+    let sandbox = sandbox.env("FACTORY_LOOK_MS", "200");
     let wt = world.worktree("plain-a");
     world.apply("stall emulator-5580").unwrap();
     let child = boot_in_background(&sandbox, &wt, "--emulator");
@@ -464,7 +466,9 @@ fn an_emulator_whose_unit_ends_while_it_boots_is_never_ready_and_is_forgotten() 
 fn an_emulator_a_dead_daemon_left_booting_is_stopped_and_forgotten_never_ready() {
     let (sandbox, world) = lab();
     // The boot under way outlasts any drain.
-    let sandbox = sandbox.env("FACTORY_DRAIN_MS", "500");
+    let sandbox = sandbox
+        .env("FACTORY_DRAIN_MS", "500")
+        .env("FACTORY_LOOK_MS", "200");
     let wt = world.worktree("plain-a");
     world.apply("stall emulator-5580").unwrap();
     let child = boot_in_background(&sandbox, &wt, "--emulator");
@@ -508,6 +512,7 @@ fn an_emulator_a_dead_daemon_left_booting_is_stopped_and_forgotten_never_ready()
 fn an_emulator_boots_on_through_looks_whose_systemctl_gave_no_answer() {
     for unanswered in ["systemctl is-active", "systemctl bus"] {
         let (sandbox, world) = lab();
+        let sandbox = sandbox.env("FACTORY_LOOK_MS", "200");
         let wt = world.worktree("plain-a");
         world.apply("stall emulator-5580").unwrap();
         let child = boot_in_background(&sandbox, &wt, "--emulator");
@@ -611,6 +616,7 @@ fn a_top_up_whose_emulator_fails_to_boot_gives_the_whole_lease_back() {
 #[test]
 fn a_phone_unplugged_while_its_pair_boots_gives_the_acquire_exit_76() {
     let (sandbox, world) = lab();
+    let sandbox = sandbox.env("FACTORY_LOOK_MS", "200");
     let wt = world.worktree("plain-a");
     world
         .apply("plug FAKEPHONE01 device usb:1-1 model:Pixel_8")
@@ -1057,6 +1063,7 @@ fn factory_lab_reserve_help_is_there_where_its_refusal_points() {
 #[test]
 fn a_failed_boot_takes_back_nothing_another_lease_was_granted_since() {
     let (sandbox, world) = lab();
+    let sandbox = sandbox.env("FACTORY_LOOK_MS", "200");
     let (a, b) = (world.worktree("plain-a"), world.worktree("plain-b"));
     world
         .apply("plug FAKEPHONE01 device usb:1-1 model:Pixel_8")

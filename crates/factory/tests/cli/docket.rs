@@ -6,17 +6,20 @@
 use serde_json::{Value, json};
 
 use crate::cockpit::{feed, feed_until, section};
-use crate::support::Sandbox;
 use crate::support::github::{FORBIDDEN, FakeGitHub};
 use crate::support::world::poll_until;
+use crate::support::{Sandbox, zone_at_ten};
 
-/// A sandbox whose daemon reads for the Docket, on a clock a test moves with [`move_clock`].
+/// A sandbox whose daemon reads for the Docket, on a clock a test moves with [`move_clock`]. The
+/// day turns under none of them: a new day asks GitHub for the issues since another midnight.
 fn sandbox() -> Sandbox {
     let sandbox = Sandbox::new();
     let skew = sandbox.path("clock-skew");
     sandbox
         .env("FACTORY_CLOCK_SKEW_FILE", &skew)
+        .env("TZ", zone_at_ten())
         .env("FACTORY_DOCKET_SEARCHES", "on")
+        .env("FACTORY_LOOK_MS", "200")
 }
 
 /// Moves the lab's clock `secs` past the real one.

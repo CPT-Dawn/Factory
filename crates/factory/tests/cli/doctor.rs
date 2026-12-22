@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::claude;
 use crate::support::world::poll_until;
-use crate::support::{Run, Sandbox, seed, stop_daemon};
+use crate::support::{Run, Sandbox, seed, stop_daemon, zone_at_ten};
 
 const DAY: u64 = 86_400;
 
@@ -901,20 +901,14 @@ fn daily(home: &Home, n: usize) -> Vec<Value> {
 
 #[test]
 fn the_daemon_runs_it_once_a_day_after_9_and_notifies_of_a_check_that_newly_fails() {
-    // The zone puts the machine at 10:00 now, so the first run is due as the daemon starts.
-    let hour = i64::from(TimeZone::UTC.to_datetime(Timestamp::now()).hour());
-    let west = (hour - 10).rem_euclid(24);
-    let zone = if west <= 12 {
-        format!("<TST>{west}")
-    } else {
-        format!("<TST>-{}", 24 - west)
-    };
     let sandbox = Sandbox::new();
     let skew = sandbox.path("clock-skew");
     let sandbox = sandbox
         .env("FACTORY_CLOCK_SKEW_FILE", &skew)
-        .env("TZ", zone)
-        .env("FACTORY_DOCTOR_RUNS", "on");
+        // At 10:00, so the first run is due as the daemon starts.
+        .env("TZ", zone_at_ten())
+        .env("FACTORY_DOCTOR_RUNS", "on")
+        .env("FACTORY_LOOK_MS", "200");
     sandbox.fake("notify-send", "exit 0");
     let home = Home::of(sandbox);
     // The home was still being laid out as the daemon started: what this run found is not told.

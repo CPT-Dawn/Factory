@@ -519,7 +519,9 @@ fn the_daemon_collects_once_it_starts_and_again_an_hour_on() {
     let skew = PathBuf::from("clock-skew");
     let sandbox = Sandbox::new().env("FACTORY_STATS_PASSES", "on");
     let skew = sandbox.path(&skew);
-    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let sandbox = sandbox
+        .env("FACTORY_CLOCK_SKEW_FILE", &skew)
+        .env("FACTORY_LOOK_MS", "200");
     machine(&sandbox);
 
     let out = sandbox.factory(&["status"]);

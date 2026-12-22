@@ -29,7 +29,7 @@ use super::super::readiness::{self, ReadyRow};
 use super::super::{context, events, store};
 use super::{Answer, Lab, Mark, failed, now_ms};
 use crate::lock;
-use crate::paths::drop_grace;
+use crate::paths::{drop_grace, offline_fold};
 
 /// How old a probe `devlab check` answers from may be.
 const FRESH_MS: i64 = 10_000;
@@ -43,9 +43,6 @@ const CHECK_LOOKS: Duration = Duration::from_secs(8);
 /// How long a look takes before the phone counts as hanging: about ten times what one takes. A
 /// grant waits for such a phone no longer, and does not take it before it answers again.
 const OVERDUE: Duration = Duration::from_secs(2);
-/// How long an offline is held back at least: a phone being unplugged goes offline first, and its
-/// unplug within this is said alone.
-const FOLD: Duration = Duration::from_secs(3);
 
 /// The phones with USB debugging off at the watcher's last sweep of the USB bus that could read
 /// it, and when it was made, in ms since the epoch; and why the last sweep could not read the
@@ -483,12 +480,12 @@ impl Watcher {
     }
 
     /// Says `n`: phone `serial` is now `what`, unless that was the last thing said of it. An
-    /// offline or an unplug is held back for [`drop_grace`], an offline for [`FOLD`] at least:
+    /// offline or an unplug is held back for [`drop_grace`], an offline for [`offline_fold`] at least:
     /// what follows within it is said in its place, so a loose cable that drops the phone for a
     /// few seconds says nothing.
     fn say(&mut self, serial: &str, what: Said, n: Notice) {
         let hold = match what {
-            Said::Is(Readiness::Offline) => drop_grace().max(FOLD),
+            Said::Is(Readiness::Offline) => drop_grace().max(offline_fold()),
             Said::Unplugged => drop_grace(),
             Said::Is(_) => {
                 self.held.remove(serial);

@@ -9,6 +9,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use super::lab::{devlab, write_machine_config};
 use super::lab_reclaim::{Owner, one_phone, owned_by, spawned_by};
@@ -142,8 +143,8 @@ fn adb_by_full_path_keeps_its_phone_while_connected_and_is_refused_once_it_is_re
 fn a_connection_that_closed_between_looks_keeps_its_phone_for_the_idle_timer_from_its_close() {
     let server = AdbServer::start();
     let (sandbox, world) = one_phone_on(&server);
-    // 6 s: a phone idles only that long after its last use.
-    write_machine_config(&sandbox, r#""deviceIdleMin": 0.1"#);
+    // 1.8 s: a phone idles only that long after its last use.
+    write_machine_config(&sandbox, r#""deviceIdleMin": 0.03"#);
     let (a, b) = (Owner::new(), Owner::new());
     let (wt_a, wt_b) = (world.worktree("plain-a"), world.worktree("plain-b"));
     let [first, close, closed, go] = ["first", "close", "closed", "go"].map(|f| sandbox.path(f));
@@ -169,20 +170,36 @@ fn a_connection_that_closed_between_looks_keeps_its_phone_for_the_idle_timer_fro
         "the run's connection was never answered"
     );
     // The connection outlasts the timer: a waiter gives up on the phone meanwhile.
-    let outlasted = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "7"]);
+    let outlasted = owned_by(
+        &sandbox,
+        &wt_b,
+        &b,
+        &["acquire", "--phone", "--wait", "2.3"],
+    );
+    let closing = Instant::now();
     fs::write(&close, "").expect("close the connection");
     assert!(
         poll_until(|| closed.exists()),
         "the run's connection never closed"
     );
 
-    let kept = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "1"]);
+    let kept = owned_by(
+        &sandbox,
+        &wt_b,
+        &b,
+        &["acquire", "--phone", "--wait", "0.3"],
+    );
+    let kept_by = closing.elapsed();
     let taken = owned_by(&sandbox, &wt_b, &b, &["acquire", "--phone", "--wait", "20"]);
     fs::write(&go, "").expect("let the run end");
     let ran = finish(run);
 
     assert_eq!(outlasted.code, 75, "{outlasted:?}");
-    assert_eq!(kept.code, 75, "{kept:?}");
+    // A machine so slow that the timer ran out meanwhile gives the phone up by right.
+    assert!(
+        kept.code == 75 || kept_by > Duration::from_millis(1800),
+        "{kept:?}, {kept_by:?} after the close"
+    );
     assert!(
         taken.stdout.contains("ANDROID_SERIAL=FAKEPHONE01"),
         "{taken:?}"

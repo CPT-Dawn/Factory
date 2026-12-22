@@ -15,7 +15,9 @@ use crate::support::{Sandbox, finish, spawn, stop_daemon};
 fn watching(expected: u32) -> Sandbox {
     let sandbox = Sandbox::new();
     let skew = sandbox.path("clock-skew");
-    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &skew);
+    let sandbox = sandbox
+        .env("FACTORY_CLOCK_SKEW_FILE", &skew)
+        .env("FACTORY_LOOK_MS", "200");
     let config = sandbox.path("config/factory");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(

@@ -9,18 +9,25 @@
 # from then on, so a later change (the serial back on a new device) can't undo it; and one
 # that never showed the serial gone, the serial back before it looked again, never is. A stream
 # counts from polled.<pid>, which it writes before its first frame. Each look that finds a
-# stream behind is counted in world/stop-looks.<pid>, for the harness. It fails after 10 s.
+# stream behind is counted in world/stop-looks.<pid>, for the harness. It fails after 10 s, or
+# after as many looks, each 0.05 s, as a test sets in FAKE_STREAM_LOOKS.
+# polled <file>: the last count of a polled.<pid>, which grows by a line a poll; 0 when it is gone.
+polled() {
+  polls=0
+  [ -e "$1" ] || return 0
+  while read -r poll; do polls=$poll; done < "$1"
+}
 streamed() {
   began=' ' done=' '
-  for f in "$w"/polled.*; do [ -e "$f" ] && began="$began${f##*.}:$(cat "$f") "; done
+  for f in "$w"/polled.*; do [ -e "$f" ] && polled "$f" && began="$began${f##*.}:$polls "; done
   n=0
-  while [ "$n" -lt 200 ]; do
+  while [ "$n" -lt "${FAKE_STREAM_LOOKS:-200}" ]; do
     shown=1
     for f in "$w"/polled.*; do
       pid=${f##*.}
       [ -e "$f" ] && kill -0 "$pid" 2>/dev/null || continue
       case "$done" in *" $pid "*) continue ;; esac
-      polls=$(cat "$f" 2>/dev/null || echo 0)
+      polled "$f" 2>/dev/null
       from=${began#* $pid:}
       if [ "$from" = "$began" ]; then from=0; else from=${from%% *}; fi
       if [ "$polls" -ge $((from + 2)) ] && {
