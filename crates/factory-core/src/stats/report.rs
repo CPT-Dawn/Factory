@@ -711,7 +711,6 @@ fn builders<'s>(all: &[&'s Session]) -> Vec<&'s Session> {
         .collect()
 }
 
-/// A review the factory CLI turned away: an error at once, with no reviewer behind it.
 /// What `factory review` says when it refuses a review before any reviewer sees it, after reading
 /// git, so it can take longer than a second: a fix round with no commit since the last round's
 /// head, and a base that names no commit.
