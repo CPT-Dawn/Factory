@@ -405,12 +405,11 @@ pub const COMMITTER: [&str; 4] = [
     "user.email=test@example.invalid",
 ];
 
-/// Writes the executable `path`, whole, with `text` as its contents, so that it can be run at
-/// once. This process writes the text beside `path`, a child `cp` copies it to a new file there,
-/// and this process renames that over `path`: a test thread that
-/// forks while this process holds a file open for writing hands its child that descriptor until
-/// the child execs, and an exec of the file meanwhile fails with ETXTBSY, "Text file busy"
-/// (docs/flakes.md). No run sees half of it.
+/// Writes the executable `path`, whole, with `text` as its contents, so that it can be run at once.
+/// This process writes the text beside `path`, a child `cp` copies it to a new file there, and this
+/// process renames that over `path`: a test thread that forks while this process holds a file open
+/// for writing hands its child that descriptor until the child execs, and an exec of the file
+/// meanwhile fails with ETXTBSY, "Text file busy" (docs/flakes.md). No run sees half of it.
 pub fn write_executable(path: &Path, text: impl AsRef<[u8]>) {
     let beside = |suffix: &str| {
         let mut beside = path.as_os_str().to_owned();

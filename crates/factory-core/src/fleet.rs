@@ -411,8 +411,8 @@ impl Ci {
         self.ci_booked_mb_by(|_, _, class| class.booking_mb())
     }
 
-    /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running
-    /// at `need` of its repo, name and class: its learned need (ADR 0006). A kvm job is counted here
+    /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running at
+    /// `need` of its repo, name and class: its learned need (ADR 0006). A kvm job is counted here
     /// once, at its need, with no floor beside it. A job running on the VPS takes nothing here.
     pub fn ci_booked_mb_by(&self, need: impl Fn(&str, &str, JobClass) -> i64) -> Option<i64> {
         let unknown = self.error.is_some()

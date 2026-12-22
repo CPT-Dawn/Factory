@@ -1,9 +1,9 @@
 //! The daemon's Docket (CPT-Dawn/CockPit#52, #265): it reads the owner's repos on GitHub as the
 //! daemon starts and every 5 minutes after, on the lab's clock: which repos are neither archived
-//! nor forks, and, in one list each for all repos, the open issues and PRs and those changed
-//! since local midnight. Every read is conditional, so an unchanged list costs no rate limit. A cockpit run reads what the
-//! keeper holds and never reads GitHub; a read that fails keeps the last good lists, marked with
-//! why and since when.
+//! nor forks, and, in one list each for all repos, the open issues and PRs and those changed since
+//! local midnight. Every read is conditional, so an unchanged list costs no rate limit. A cockpit
+//! run reads what the keeper holds and never reads GitHub; a read that fails keeps the last good
+//! lists, marked with why and since when.
 //!
 //! The counts are worked out from those lists as each cockpit run asks.
 

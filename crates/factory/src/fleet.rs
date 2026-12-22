@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use factory_adapters::gh::{CiReads, GhError, HOST};
-use factory_adapters::git::{GitRepo, Repo};
+use factory_adapters::git::{GitDir, GitRepo, Repo};
 use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{Ci, Job, MAIN, Main, MainState, OWNER, RepoCi, github_repo};
 use tokio::sync::broadcast::{
@@ -399,19 +399,9 @@ struct Remotes {
     of: HashMap<PathBuf, (ConfigStamp, Vec<String>)>,
 }
 
-/// The stamp of the config git reads for the checkout at `dir`: a linked worktree's or a
-/// submodule's `.git` is a file that names its git dir, and a worktree's names the shared one in
-/// turn. None when it can't be found.
+/// The stamp of the config git reads for the checkout at `dir`. None when it can't be found.
 fn config_stamp(dir: &Path) -> Option<ConfigStamp> {
-    let mut git = dir.join(".git");
-    if git.is_file() {
-        let text = std::fs::read_to_string(&git).ok()?;
-        git = dir.join(text.strip_prefix("gitdir:")?.trim());
-        if let Ok(common) = std::fs::read_to_string(git.join("commondir")) {
-            git = git.join(common.trim());
-        }
-    }
-    let config = std::fs::metadata(git.join("config")).ok()?;
+    let config = std::fs::metadata(GitDir::of(dir)?.path.join("config")).ok()?;
     Some((
         config.ino(),
         config.len(),

@@ -123,7 +123,7 @@ fn find<'a>(feed: &'a Value, list: &str, id: &str) -> &'a Value {
 }
 
 #[test]
-fn a_pull_request_fails_as_soon_as_one_check_failed_even_while_others_run() {
+fn main_fails_as_soon_as_one_check_failed_even_while_others_run() {
     let cases: [(&[CheckRun], MainState); 5] = [
         (&[], MainState::Pending),
         (&[run("lint", "in_progress", None)], MainState::Pending),
@@ -152,7 +152,7 @@ fn a_pull_request_fails_as_soon_as_one_check_failed_even_while_others_run() {
 }
 
 #[test]
-fn a_pull_request_whose_failed_runs_were_rerun_is_read_by_the_reruns() {
+fn main_whose_failed_runs_were_rerun_is_read_by_the_reruns() {
     let numbered = |id, conclusion| CheckRun {
         id,
         ..run("test", "completed", Some(conclusion))

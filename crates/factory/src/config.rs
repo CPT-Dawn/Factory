@@ -671,18 +671,17 @@ pub fn codex_params(paths: &Paths) -> Result<CodexParams, Failure> {
     })
 }
 
-/// The review backends and each tier's chain over them, as the config
-/// file says, without asking agy which models it lists: what `factory status` shows.
+/// The review backends and each tier's chain over them, as the config file says, without asking agy
+/// which models it lists: what `factory status` shows.
 pub fn review_setup(paths: &Paths) -> Result<ReviewSetup, Failure> {
     setup(paths, None)
 }
 
-/// The review backends and chains a review runs, checked against the models agy lists
-/// (`agy models`): a model the config
-/// names for agy that agy doesn't list is refused here, before any review runs (#174). The
-/// default chains leave out the agy models agy doesn't list, and the trivial chain leads with
-/// the light Gemini model agy lists ([`factory_core::agy::light`]). Where agy gives no listing,
-/// nothing is checked and the trivial chain starts at its next step.
+/// The review backends and chains a review runs, checked against the models `agy models` lists: a
+/// model the config names for agy that agy doesn't list is refused here, before any review runs
+/// (#174). The default chains leave out the agy models agy doesn't list, and the trivial chain
+/// leads with the light Gemini model agy lists ([`factory_core::agy::light`]). Where agy gives no
+/// listing, nothing is checked and the trivial chain starts at its next step.
 pub fn review_setup_checked(paths: &Paths, agy: &dyn AgyModels) -> Result<ReviewSetup, Failure> {
     setup(paths, Some(agy))
 }

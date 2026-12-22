@@ -33,7 +33,7 @@ use crate::config::{self, Cli};
 use crate::lab;
 use crate::lock;
 use crate::output::Failure;
-use crate::paths::{self, Paths};
+use crate::paths::{self, Paths, file_name};
 use crate::stats::{self, Metrics, Pulls};
 use crate::store::Store;
 
@@ -263,13 +263,6 @@ fn written<T: Default>(path: &Path, read: io::Result<T>) -> Read<T> {
 
 fn has_ending(path: &Path, ending: &str) -> bool {
     path.extension().is_some_and(|e| e == ending)
-}
-
-pub fn file_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned()
 }
 
 /// The texts of the files in `dir` with this `ending`.

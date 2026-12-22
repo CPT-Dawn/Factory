@@ -1,5 +1,5 @@
 //! The cgroup v2 tree, under `/sys/fs/cgroup` or `DEVLAB_CGROUP_ROOT`, where tests keep fake
-//! files: where the lab and the CI meter read what a stack or a CI job holds.
+//! files: where the lab reads what a stack or the CI slice holds.
 
 use std::path::PathBuf;
 

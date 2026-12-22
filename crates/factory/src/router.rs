@@ -8,8 +8,7 @@
 //! review's process: a daemon that stops leaves it there, and the next one holds it for that
 //! process until it exits (#197). So is each review's place in the queue, with when it first
 //! asked and its process: the daemon tells a review that waits its place, and one that waits as
-//! the daemon stops asks the next one again for that place, by its id; its step-over runs on
-//! from that first ask (#189, #209).
+//! the daemon stops asks the next one again for that place, by its id (#189, #209).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

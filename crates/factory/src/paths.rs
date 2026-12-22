@@ -47,6 +47,14 @@ pub struct Paths {
     pub kode: PathBuf,
 }
 
+/// The last part of `path`; empty when it has none.
+pub fn file_name(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
 /// `path` with a leading `~` as the home directory, as a shell reads it: what a command line or
 /// the config names.
 pub fn expand_home(path: &str) -> PathBuf {
@@ -160,9 +168,9 @@ pub fn look_every(usual: Duration) -> Duration {
     test_wait("FACTORY_LOOK_MS", usual).min(usual)
 }
 
-/// How long a phone's offline is held back: a phone being unplugged goes offline first, and its
-/// unplug within this is said alone. 3 seconds, but in the test build as long as
-/// `$FACTORY_FOLD_MS` says.
+/// The least a phone's offline is held back, however short [`drop_grace`] is: a phone being
+/// unplugged goes offline first, and its unplug within this is said alone. 3 seconds, but in the
+/// test build as long as `$FACTORY_FOLD_MS` says.
 pub fn offline_fold() -> Duration {
     test_wait("FACTORY_FOLD_MS", Duration::from_secs(3))
 }

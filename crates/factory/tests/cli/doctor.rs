@@ -12,6 +12,7 @@ use jiff::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::claude;
+use crate::hook::{address_list, private_addresses};
 use crate::support::world::poll_until;
 use crate::support::{Run, Sandbox, seed, stop_daemon, zone_at_ten};
 
@@ -308,10 +309,12 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
 
 /// Writes the owner's list of private addresses, with the given mode.
 fn private_list(home: &Home, text: &str, mode: u32) {
-    let list = home.path("home/.local/share/factory/private-addresses");
-    fs::create_dir_all(list.parent().unwrap()).unwrap();
-    fs::write(&list, text).unwrap();
-    fs::set_permissions(&list, fs::Permissions::from_mode(mode)).unwrap();
+    private_addresses(&home.sandbox, text);
+    fs::set_permissions(
+        address_list(&home.sandbox),
+        fs::Permissions::from_mode(mode),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -353,7 +356,7 @@ fn a_list_of_private_addresses_others_can_read_or_nobody_can_warns() {
     );
     home.only("private-addresses", "warning", "line 2");
     // A folder where the file belongs: not even root reads it as a list.
-    let list = home.path("home/.local/share/factory/private-addresses");
+    let list = address_list(&home.sandbox);
     fs::remove_file(&list).unwrap();
     fs::create_dir(&list).unwrap();
     home.only("private-addresses", "warning", "can't tell");

@@ -354,7 +354,7 @@ struct Head {
 struct Reader {
     paths: Paths,
     pr: Watched,
-    actions: CiReads,
+    reads: CiReads,
     /// What the last read that worked in full saw; none before it, and none to have the next
     /// read published whatever it sees.
     last: Option<Head>,
@@ -364,7 +364,7 @@ impl Reader {
     fn new(paths: Paths, pr: Watched) -> Reader {
         Reader {
             paths,
-            actions: CiReads::on(pr.host()),
+            reads: CiReads::on(pr.host()),
             pr,
             last: None,
         }
@@ -374,13 +374,13 @@ impl Reader {
     /// last read that worked in full, failures' file and all, so what a failed read saw is
     /// still news to the next.
     fn read(&mut self) -> Result<Option<Seen>, String> {
-        let sha = self.actions.head(&self.pr).map_err(|e| e.0)?;
+        let sha = self.reads.head(&self.pr).map_err(|e| e.0)?;
         let repo = format!("{}/{}", self.pr.owner(), self.pr.repo());
         // The workflow runs are read first: a run seen completed has already created all its
         // check runs, so the reads after it see them final. A run queued behind its concurrency
         // group has no check runs yet: only the run itself says the head is not done.
-        let workflows = self.actions.head_runs(&repo, &sha).map_err(|e| e.0)?;
-        let checks = self.actions.checks(&repo, &sha).map_err(|e| e.0)?;
+        let workflows = self.reads.head_runs(&repo, &sha).map_err(|e| e.0)?;
+        let checks = self.reads.checks(&repo, &sha).map_err(|e| e.0)?;
         let head = Head {
             sha,
             checks,
@@ -392,7 +392,7 @@ impl Reader {
             // A head that moved on is read whole at the next poll.
             self.last = seen.is_some().then_some(head);
         }
-        self.actions.sweep();
+        self.reads.sweep();
         Ok(seen)
     }
 
@@ -410,7 +410,7 @@ impl Reader {
         // A pull request's head, which the checks were read for, stays its head until the next
         // read. The read costs no rate limit while the head stays put.
         if matches!(self.pr, Watched::Branch(_))
-            && self.actions.head(&self.pr).map_err(|e| e.0)? != head.sha
+            && self.reads.head(&self.pr).map_err(|e| e.0)? != head.sha
         {
             return Ok(None);
         }

@@ -323,7 +323,7 @@ pub enum WaitCommand {
     },
     /// Until a lab lease is held no more: released, its owner exited, or expired (exit 0)
     Lease {
-        /// The lease's id, as factory lab acquire and status name it
+        /// The lease's id, as devlab acquire and status name it
         lease: u32,
         /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
         #[arg(long, default_value = "9m", value_parser = wait_duration)]

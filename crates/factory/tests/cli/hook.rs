@@ -532,7 +532,7 @@ fn a_broken_config_fails_open_with_the_file_and_the_line() {
 pub(crate) const OWNER: &str = "owner@example.invalid";
 
 /// The owner's list, where the factory reads it: in its data directory, not in the config.
-fn address_list(sandbox: &Sandbox) -> std::path::PathBuf {
+pub(crate) fn address_list(sandbox: &Sandbox) -> std::path::PathBuf {
     sandbox.path("home/.local/share/factory/private-addresses")
 }
 
