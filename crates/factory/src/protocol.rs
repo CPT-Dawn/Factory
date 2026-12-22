@@ -11,6 +11,7 @@ use factory_core::quota::Quota;
 use factory_core::timestamp::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::io::{AsyncWrite, AsyncWriteExt};
 
 /// What to do when the CLI and the daemon don't speak the same protocol.
 pub const MISMATCH: &str = "the daemon may be older than this factory: restart it";
@@ -100,6 +101,20 @@ pub enum Outcome {
 pub struct ErrorBody {
     pub code: u8,
     pub message: String,
+}
+
+/// Writes the line that answers request `id`, or one that comes before its answer; false when
+/// the CLI is gone.
+pub async fn send<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    id: Option<u64>,
+    outcome: Outcome,
+) -> bool {
+    let Ok(mut line) = serde_json::to_string(&Response { id, outcome }) else {
+        return false;
+    };
+    line.push('\n');
+    writer.write_all(line.as_bytes()).await.is_ok()
 }
 
 impl Outcome {

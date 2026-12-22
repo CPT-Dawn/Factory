@@ -13,6 +13,7 @@ use crate::process;
 use factory_core::lab::emulator::{
     api_level, arg_of_exec_start, avd_name, image_of_level, level_avd_name,
 };
+use factory_core::lab::slots::shq;
 
 /// How long `systemctl` and `systemd-run` may take.
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -300,7 +301,7 @@ impl SystemdEmulators {
                     "could not start {}: could not write {}: {e}; run: chmod u+w {}",
                     spec.unit,
                     mark.display(),
-                    sh(&dir.to_string_lossy())
+                    shq(&dir.to_string_lossy())
                 )
             })?;
         }
@@ -387,7 +388,7 @@ impl SystemdEmulators {
         if !self.await_end(unit) {
             why.push(format!(
                 "{unit} would not stop; run: systemctl --user kill --signal=SIGKILL {}",
-                sh(unit)
+                shq(unit)
             ));
         }
         if let Some(dir) = avd_dir(avd) {
@@ -434,8 +435,8 @@ fn remove_snapshot(dir: &Path) -> Result<(), String> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
             "could not remove {}: {e}; run: chmod -R u+w {} && rm -r {}",
             dir.display(),
-            sh(&dir.parent().unwrap_or(dir).to_string_lossy()),
-            sh(&dir.to_string_lossy())
+            shq(&dir.parent().unwrap_or(dir).to_string_lossy()),
+            shq(&dir.to_string_lossy())
         )),
         _ => Ok(()),
     }
@@ -448,21 +449,10 @@ fn remove_mark(avd: &Path) -> Result<(), String> {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!(
             "could not remove {}: {e}; run: chmod u+w {} && rm {}",
             mark.display(),
-            sh(&avd.to_string_lossy()),
-            sh(&mark.to_string_lossy())
+            shq(&avd.to_string_lossy()),
+            shq(&mark.to_string_lossy())
         )),
         _ => Ok(()),
-    }
-}
-
-/// `word` as one shell word: bare when it holds only characters no shell reads specially,
-/// else in single quotes.
-fn sh(word: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./=+:,@%".contains(c);
-    if !word.is_empty() && word.chars().all(plain) {
-        word.to_owned()
-    } else {
-        format!("'{}'", word.replace('\'', r"'\''"))
     }
 }
 

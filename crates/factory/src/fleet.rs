@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use factory_adapters::gh::{CiReads, GhError, HOST};
-use factory_adapters::git::Repos;
+use factory_adapters::git::{GitRepo, Repo};
 use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{Ci, Job, MAIN, Main, MainState, OWNER, RepoCi, github_repo};
 use tokio::sync::broadcast::{
@@ -30,6 +30,7 @@ use tokio::sync::broadcast::{
 
 use crate::clock;
 use crate::config::CiWatch;
+use crate::lock;
 use crate::output::Failure;
 use crate::store::Store;
 
@@ -109,10 +110,7 @@ impl Fleet {
 
     /// `repo`'s CI as the database kept it.
     fn kept(&self, repo: &str) -> RepoCi {
-        let store = self
-            .store
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let store = lock(&self.store);
         // The next good read replaces what couldn't be read.
         store.ci(repo).unwrap_or_else(|e| RepoCi {
             repo: repo.to_owned(),
@@ -137,9 +135,7 @@ impl Fleet {
     }
 
     fn ci(&self) -> MutexGuard<'_, Ci> {
-        self.ci
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.ci)
     }
 
     /// Whether `pr` is in one of the watched repos.
@@ -267,10 +263,7 @@ impl Fleet {
             let after = match read {
                 Ok((mut after, jobs)) => {
                     after.seen = Some(clock::now().unix_millis());
-                    let mut store = self
-                        .store
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let mut store = lock(&self.store);
                     let kept = store
                         .record_ci(&after, &jobs)
                         .and_then(|()| store.ci(&after.repo));
@@ -428,10 +421,9 @@ fn config_stamp(dir: &Path) -> Option<ConfigStamp> {
 
 impl Checkouts {
     /// The git checkouts directly in `kode` that have a remote on one of [`OWNER`]'s repos on
-    /// github.com, as `git` opens them: each repo (`owner/name`, as the remote names it) with its
-    /// folder, in the order of their folder names, each repo once. Asks git only; none when `kode`
-    /// can't be listed.
-    pub fn find(&self, git: &dyn Repos, kode: &Path) -> Vec<(String, PathBuf)> {
+    /// github.com: each repo (`owner/name`, as the remote names it) with its folder, in the order
+    /// of their folder names, each repo once. Asks git only; none when `kode` can't be listed.
+    pub fn find(&self, kode: &Path) -> Vec<(String, PathBuf)> {
         let Ok(entries) = std::fs::read_dir(kode) else {
             return Vec::new();
         };
@@ -441,10 +433,7 @@ impl Checkouts {
             .filter(|dir| dir.join(".git").exists())
             .collect();
         checkouts.sort();
-        let mut kept = self
-            .kept
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut kept = lock(&self.kept);
         if kept.since.is_none_or(|at| at.elapsed() >= REMOTES_KEPT) {
             *kept = Remotes {
                 since: Some(Instant::now()),
@@ -462,7 +451,8 @@ impl Checkouts {
                 .filter(|(at, _)| Some(*at) == stamp)
                 .map(|(_, urls)| urls.clone());
             let urls = known.unwrap_or_else(|| {
-                let read = git.at(&dir).remote_urls();
+                // The daemon may have inherited a git hook's GIT_DIR.
+                let read = GitRepo::at(&dir).found_from_dir().remote_urls();
                 if let (Some(stamp), Ok(urls)) = (stamp, &read) {
                     kept.of.insert(dir.clone(), (stamp, urls.clone()));
                 }

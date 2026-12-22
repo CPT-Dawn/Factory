@@ -223,7 +223,7 @@ fn roots(checkout: &Path, home: Option<&Path>) -> Vec<Root> {
 }
 
 /// `~` and `~/x` against the home directory; any other path as it is.
-fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
+pub fn expand_tilde(path: &str, home: Option<&Path>) -> PathBuf {
     match (path, path.strip_prefix("~/"), home) {
         ("~", _, Some(home)) => home.to_path_buf(),
         (_, Some(rest), Some(home)) => home.join(rest),

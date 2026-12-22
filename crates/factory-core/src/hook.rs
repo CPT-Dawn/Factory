@@ -12,7 +12,7 @@ mod private;
 mod scope;
 pub(crate) mod shell;
 
-pub use harness::{Places, harness_write, unattended_op, worktree_ssh};
+pub use harness::{Places, expand_tilde, harness_write, unattended_op, worktree_ssh};
 pub use kill::{Process, Processes, guarded_kill};
 pub use private::{
     AddressList, Changes, Patch, Sent, Staged, Tag, address_list, mentions_private,

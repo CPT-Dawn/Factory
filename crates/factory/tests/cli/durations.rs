@@ -69,6 +69,27 @@ fn a_bare_number_is_a_timeout_in_seconds() {
 }
 
 #[test]
+fn a_wait_of_more_than_ten_years_is_refused_not_a_crash() {
+    let sandbox = Sandbox::new();
+
+    // `review`, the last of them, has its own limit of a week.
+    for args in TIMED.iter().filter(|args| args[0] == "wait") {
+        let mut args = args.to_vec();
+        args.push("--timeout=9999999999999999999");
+
+        let out = sandbox.factory(&args);
+
+        assert_eq!(
+            (out.code, out.stdout.as_str()),
+            (2, ""),
+            "{args:?}: {out:?}"
+        );
+        assert_eq!(out.stderr_lines().len(), 1, "{args:?}: {out:?}");
+        assert!(out.stderr.contains("87600h"), "{args:?}: {out:?}");
+    }
+}
+
+#[test]
 fn a_malformed_duration_is_refused_in_one_line_naming_the_flag() {
     let sandbox = Sandbox::new();
 

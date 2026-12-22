@@ -20,6 +20,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - Room counts CI's memory once, in what jobs can't give back. A CI job's need no longer includes its page cache, a job on the VPS (`[ci] vps_runners`) books nothing on this PC, and what running jobs hold already is not set aside again. A need is learned by job name, not by class, from the `ci-job-end` events the CI runner logs: `factory log ci-job-end repo=<owner/name> job=<name> held_mb=<MB>`. The daemon no longer measures jobs itself, `factory status --json` drops `lab.needs.measuring`, and a CI need names its `job`, not its `class`.
 - One owner may lease every phone while no other owner waits for one. Set `maxDevicesPerOwner` to keep a fixed cap.
 - `devlab` no longer queues for memory when the stack it asks for runs already.
+- A review no longer writes `<label>.ledger.json`, review.sh's ledger of the run. A fix round reads the previous head from `.findings.json`, and still reads an old `.ledger.json`.
 - The Docket is read in three GitHub calls a round, however many repos you have. It took one for each repo before, and another for each with open issues.
 
 ### Removed
@@ -42,6 +43,9 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - The event of a failed review names the reviewer that failed, not one passed over after it.
 - An agy usage answer that can't be read is asked again by the next review.
 - SIGTERM, SIGINT or SIGHUP to `factory review` ends its reviewer too.
+- A stats pass and the CI watcher read each checkout's own repository when they inherited a git hook's `GIT_DIR`.
+- `factory wait` refuses a `--timeout` over ten years. A huge one used to crash it.
+- A bare `~` as a `[stats]` path in the config means the home directory, as `~/` does.
 
 ## 1.1.0, 2026-12-22
 

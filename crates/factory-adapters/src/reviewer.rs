@@ -236,9 +236,10 @@ fn agy_command() -> Command {
     cmd
 }
 
-fn agy_usage_query() -> Result<String, String> {
+/// What `agy <args>` prints when it exits 0, or why there is no answer.
+fn agy_answer(args: &[&str]) -> Result<String, String> {
     let mut cmd = agy_command();
-    cmd.args(["-p", "/usage", "--output-format", "json"])
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -252,10 +253,13 @@ fn agy_usage_query() -> Result<String, String> {
                 .map_or("by a signal".to_owned(), |code| code.to_string())
         ));
     }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn agy_usage_query() -> Result<String, String> {
     // Only the Gemini groups: nothing that reads or caches the answer sees another vendor's.
-    Ok(quota::agy_gemini_only(&String::from_utf8_lossy(
-        &output.stdout,
-    )))
+    agy_answer(&["-p", "/usage", "--output-format", "json"])
+        .map(|answer| quota::agy_gemini_only(&answer))
 }
 
 /// Writes agy's usage `answer`, its Gemini groups only (ADR 0007), to `cache` whole: a review
@@ -283,22 +287,7 @@ pub struct AgyModelsCli;
 
 impl AgyModels for AgyModelsCli {
     fn list(&self) -> Result<String, String> {
-        let mut cmd = agy_command();
-        cmd.arg("models")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let output = process::run(cmd, AGY_CHECK_TIMEOUT).map_err(|e| e.to_string())?;
-        if !output.status.success() {
-            return Err(format!(
-                "exited {}",
-                output
-                    .status
-                    .code()
-                    .map_or("by a signal".to_owned(), |code| code.to_string())
-            ));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        agy_answer(&["models"])
     }
 }
 

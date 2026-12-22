@@ -28,6 +28,7 @@ use serde_json::Value;
 
 use crate::cli;
 use crate::config::{self, Cli};
+use crate::lock;
 use crate::output::Failure;
 use crate::paths::{self, Paths};
 use crate::stats::{self, Metrics, Pulls};
@@ -154,7 +155,7 @@ pub fn each<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R>
             scope.spawn(|| {
                 while let Some(item) = items.get(next.fetch_add(1, Ordering::Relaxed)) {
                     let result = f(item);
-                    done.lock().unwrap_or_else(|p| p.into_inner()).push(result);
+                    lock(&done).push(result);
                 }
             });
         }
@@ -522,7 +523,7 @@ fn disk_bytes(top: &Path) -> Read<u64> {
                 folders.push(entry.path());
             } else if meta.nlink() > 1 {
                 let id = (meta.dev(), meta.ino());
-                if !linked.lock().unwrap_or_else(|p| p.into_inner()).insert(id) {
+                if !lock(&linked).insert(id) {
                     continue;
                 }
             }

@@ -304,7 +304,7 @@ pub enum WaitCommand {
         #[arg(long)]
         branch: Option<String>,
         /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
-        #[arg(long, default_value = "9m", value_parser = duration)]
+        #[arg(long, default_value = "9m", value_parser = wait_duration)]
         timeout: Duration,
     },
     /// Until the review of a label has ended: clean (exit 0), with findings or failed (exit 10)
@@ -312,13 +312,13 @@ pub enum WaitCommand {
         /// The review's label, as factory review was given it
         label: String,
         /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
-        #[arg(long, default_value = "9m", value_parser = duration)]
+        #[arg(long, default_value = "9m", value_parser = wait_duration)]
         timeout: Duration,
     },
     /// Until a session may dispatch on the Claude plan again: both windows have room (exit 0)
     Claude {
         /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
-        #[arg(long, default_value = "9m", value_parser = duration)]
+        #[arg(long, default_value = "9m", value_parser = wait_duration)]
         timeout: Duration,
     },
     /// Until a lab lease is held no more: released, its owner exited, or expired (exit 0)
@@ -326,13 +326,23 @@ pub enum WaitCommand {
         /// The lease's id, as factory lab acquire and status name it
         lease: u32,
         /// Give up after this long with exit 124: seconds, or 90s, 9m or 1h
-        #[arg(long, default_value = "9m", value_parser = duration)]
+        #[arg(long, default_value = "9m", value_parser = wait_duration)]
         timeout: Duration,
     },
 }
 
 fn duration(text: &str) -> Result<Duration, String> {
     factory_core::duration::parse(text).map_err(|e| e.to_string())
+}
+
+/// A wait's `--timeout`, up to ten years: a longer one is more than a deadline can be added to.
+/// `factory review` has its own, shorter limit.
+fn wait_duration(text: &str) -> Result<Duration, String> {
+    let limit = duration(text)?;
+    if limit > Duration::from_secs(10 * 365 * 86400) {
+        return Err("it is over ten years, so give at most 87600h".to_owned());
+    }
+    Ok(limit)
 }
 
 pub fn parse(args: Vec<OsString>) -> Result<Cli, clap::Error> {

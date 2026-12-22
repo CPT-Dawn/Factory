@@ -135,10 +135,9 @@ factory-stats' classifier matches; it stays.
 In `<state>/reviews/<repo>/`, by label, as review.sh kept them: the bundle (`.bundle.md`: commits, diff stat,
 diff, spec, previous review, touched docs, coding standards, evidence), the prompt (`.prompt`), the report
 (`.md`), the reviewer's run record (Codex `.jsonl`, agy `.agy.json`, Claude `.claude.json`, which factory-stats
-reads), `.ledger.json` (review.sh's: `label round base from head tier pool model effort verdict report
-findings`, the head a fix round diffs from) and factory's `.findings.json`. A fix round finds the previous
-head in `.findings.json`, else `.ledger.json`, else the last ok `review` event naming that report. A previous
-head that is not on the branch (an escalation on a new branch) makes the round review the whole diff, with a line
+reads) and factory's `.findings.json`. A fix round finds the previous head in `.findings.json`, else in the
+`.ledger.json` that review.sh or an earlier factory left, else in the last ok `review` event naming that report. A
+previous head that is not on the branch (an escalation on a new branch) makes the round review the whole diff, with a line
 on stderr, but the previous round's open findings still go to the reviewer and its ledger marks them.
 
 Every run, failed ones too, logs one `review` event with review.sh's fields: `repo label round base from head

@@ -146,7 +146,7 @@ use serde::de::IgnoredAny;
 
 use crate::fleet::Checkouts;
 use crate::output::Failure;
-use crate::paths::{self, Paths};
+use crate::paths::{self, Paths, expand_home};
 use crate::protocol::CodexParams;
 
 const DEFAULT_TIMEOUT_S: u64 = 1800;
@@ -407,7 +407,7 @@ fn watched(
             path.display()
         )));
     }
-    let mut repos = checkouts.find(&factory_adapters::git::Git, &paths.kode);
+    let mut repos = checkouts.find(&paths.kode);
     repos.retain(|(repo, _)| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)));
     Ok(repos)
 }
@@ -859,17 +859,6 @@ fn parse_step(step: &str, backends: &[Backend]) -> Result<Step, String> {
         model,
         effort,
     })
-}
-
-/// A path the config names, with a leading `~/` as the home directory.
-fn expand_home(path: &str) -> PathBuf {
-    match path.strip_prefix("~/") {
-        Some(rest) => std::env::var_os("HOME").map_or_else(
-            || PathBuf::from(path),
-            |home| PathBuf::from(home).join(rest),
-        ),
-        None => PathBuf::from(path),
-    }
 }
 
 /// Reads the config file at `path`; an absent file is an empty config.

@@ -281,13 +281,7 @@ impl Session {
         method: &str,
         params: &P,
     ) -> Result<R, Failure> {
-        self.exchange(
-            method,
-            params,
-            Some(answer_timeout()),
-            Exit::Precondition,
-            &mut |_| {},
-        )
+        self.call_streaming(method, params, Some(answer_timeout()), &mut |_| {})
     }
 
     /// [`call_streaming`] on this session's connection.
@@ -298,7 +292,17 @@ impl Session {
         read_timeout: Option<Duration>,
         on_note: &mut dyn FnMut(&str),
     ) -> Result<R, Failure> {
-        self.exchange(method, params, read_timeout, Exit::Precondition, on_note)
+        self.exchange_raw(
+            method,
+            params,
+            read_timeout,
+            Exit::Precondition,
+            on_note,
+            &mut |_| {},
+        )
+        .map_err(|ended| match ended {
+            Ended::Refused(failure) | Ended::Silent(failure) | Ended::Lost(failure) => failure,
+        })
     }
 
     /// The connection's reader, to read what the daemon sends unasked.
@@ -352,23 +356,8 @@ impl Session {
     }
 
     /// Sends a request and reads its answer, giving up with `impatient` once `patience` (if
-    /// any) has passed without one.
-    fn exchange<P: Serialize, R: DeserializeOwned>(
-        &mut self,
-        method: &str,
-        params: &P,
-        patience: Option<Duration>,
-        impatient: Exit,
-        on_note: &mut dyn FnMut(&str),
-    ) -> Result<R, Failure> {
-        self.exchange_raw(method, params, patience, impatient, on_note, &mut |_| {})
-            .map_err(|ended| match ended {
-                Ended::Refused(failure) | Ended::Silent(failure) | Ended::Lost(failure) => failure,
-            })
-    }
-
-    /// [`Session::exchange`], telling a broken connection apart and handing the place a queued
-    /// request was given to `on_queued`.
+    /// any) has passed without one. A broken connection is told apart, and the place a queued
+    /// request was given goes to `on_queued`.
     fn exchange_raw<P: Serialize, R: DeserializeOwned>(
         &mut self,
         method: &str,

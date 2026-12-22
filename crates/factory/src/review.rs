@@ -27,10 +27,9 @@
 //! factory-stats reads none), named by its label: the
 //! bundle (`.bundle.md`), the prompt (`.prompt`), the report (`.md`), the reviewer's run record
 //! (Codex `.jsonl`, agy `.agy.json`, Claude `.claude.json`, which factory-stats reads), the spec an
-//! issue ref names (`.spec.md`), the builder's evidence (`.evidence.md`), review.sh's ledger of the
-//! run (`.ledger.json`) and the findings ledger read from the report (`.findings.json`, not
-//! `.jsonl`, which factory-stats would read as a stream). Each run lands one `review` event in the
-//! ledger, with review.sh's fields.
+//! issue ref names (`.spec.md`), the builder's evidence (`.evidence.md`) and the findings ledger
+//! read from the report (`.findings.json`, not `.jsonl`, which factory-stats would read as a
+//! stream). Each run lands one `review` event in the ledger, with review.sh's fields.
 
 use std::cell::{Cell, RefCell};
 use std::env;
@@ -49,7 +48,7 @@ use factory_core::exit::Exit;
 use factory_core::quota::Reset;
 use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
-    Standing, Tie, Verdict,
+    Standing, Tie, Verdict, short,
 };
 use factory_core::tier::{self, Tier};
 use factory_core::timestamp::Timestamp;
@@ -124,7 +123,7 @@ impl Args {
 }
 
 pub fn run(args: &Args) -> Result<Done, Failure> {
-    review::check_label(&args.label).map_err(|e| Failure::usage(e.to_string()))?;
+    review::check_label(&args.label).map_err(Failure::usage)?;
     review::admit(&args.label, &args.asked()).map_err(Failure::usage)?;
     let caller = args
         .tier
@@ -383,12 +382,7 @@ fn review(
     let (tier, source) = tier::tier(&args.label, caller, &inputs.whole);
     run.tier = Some(tier);
     run.tier_source = source.as_str();
-    run.files = inputs
-        .whole
-        .iter()
-        .map(|change| change.path.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    run.files = file_list(&inputs.whole);
     run.head = inputs.head.clone();
     run.notes.extend(inputs.notes.iter().cloned());
     run.from = inputs.from.clone().unwrap_or_default();
@@ -501,11 +495,8 @@ fn review(
             .find(|&at| chain[at].backend == index && !spent[at])
             .or_else(|| (0..chain.len()).find(|&at| chain[at].backend == index))
             .unwrap_or_default();
-        let step = chain.get(at).cloned().unwrap_or(Step {
-            backend: index,
-            model: None,
-            effort: None,
-        });
+        // The daemon grants a pool of the chain, so the chain has a step.
+        let step = chain[at].clone();
         let reviewer = reviewer(
             backend,
             &step,
@@ -641,10 +632,10 @@ fn review(
         // A report with no verdict is a failed run too; one with findings is the review's
         // verdict, which no other harness is asked to better.
         let reading = match Reading::of(&text) {
-            Ok(reading) => reading,
-            Err(e) => {
+            Some(reading) => reading,
+            None => {
                 let failure = Failure::precondition(format!(
-                    "{e}: {}; read it there",
+                    "the report has no findings ledger and no VERDICT line: {}; read it there",
                     files.report.display()
                 ));
                 failed(run, &backend.name, failure);
@@ -676,22 +667,6 @@ fn review(
         None => reading,
     };
     let round = review::round(&args.label, args.previous.is_some());
-    // review.sh's ledger of the run, which a fix round reads its head from.
-    let run_ledger = json!({
-        "label": args.label,
-        "round": round,
-        "base": args.base,
-        "from": run.from,
-        "head": inputs.head,
-        "tier": tier.as_str(),
-        "pool": pool,
-        "model": chosen.model.clone().unwrap_or_default(),
-        "effort": chosen.effort.clone().unwrap_or_default(),
-        "verdict": reading.verdict.to_string(),
-        "report": run.report,
-        "findings": reading.tallies.join(" "),
-    });
-    write(&files.ledger, &format!("{run_ledger:#}\n"))?;
     let mut ledger = json!({
         "label": args.label,
         "round": round,
@@ -1100,6 +1075,8 @@ struct Logged {
     base_commit: String,
     head: String,
     branch: String,
+    /// The files its diff changed, as the event lists them.
+    files: String,
     /// The path of its report.
     report: String,
     /// The issues it was for: its spec's, its follow-up's, and the spec it saved (an event
@@ -1137,6 +1114,15 @@ fn escalated(label: &str, paths: &Paths, repo: &str, prefix: &str) -> Result<(),
                 ),
             )
         })
+}
+
+/// The paths of `changes` as a review's event lists them.
+fn file_list(changes: &[tier::Change]) -> String {
+    changes
+        .iter()
+        .map(|change| change.path.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Holds the review to what the event ledger says of this repo's reviews: a round past the
@@ -1203,6 +1189,7 @@ fn held(
                         base_commit,
                         head,
                         branch: field(&event, "branch").unwrap_or_default(),
+                        files: field(&event, "files").unwrap_or_default(),
                         report: field(&event, "report").unwrap_or_default(),
                         issues: [spec_issue, follow_up, spec],
                     });
@@ -1222,6 +1209,7 @@ fn held(
                 base_commit: &logged.base_commit,
                 head: &logged.head,
                 branch: &logged.branch,
+                files: &logged.files,
             })
             .collect(),
         escalated: escalated.iter().map(String::as_str).collect(),
@@ -1230,6 +1218,7 @@ fn held(
     let tree = repo.tree("HEAD").map_err(git_failed)?;
     let base = repo.commit(&args.base).map_err(git_failed)?;
     let patch: RefCell<Option<String>> = RefCell::new(None);
+    let changed: RefCell<Option<String>> = RefCell::new(None);
     // A lookup git fails (a timeout) refuses the review: it cannot tell new work from capped.
     let lost = Cell::new(false);
     let lookup = |found: Result<Option<String>, GitError>| {
@@ -1262,6 +1251,18 @@ fn held(
         };
         if past_base == *base && tree.is_some() && lookup(repo.tree(&past_head))? == tree {
             return Ok(true);
+        }
+        // A patch names the files it changes, so a review that logged other files cannot have
+        // seen this one, and its diff need not be run. That takes an event whose files are
+        // those of `base_commit...head`, and none quoted, as factory once logged some names.
+        if !past.base_commit.is_empty() && !past.files.is_empty() && !past.files.contains('"') {
+            if changed.borrow().is_none() {
+                let numstat = lookup(repo.numstat(base, "HEAD").map(Some))?;
+                *changed.borrow_mut() = numstat.map(|text| file_list(&tier::numstat(&text)));
+            }
+            if changed.borrow().as_deref() != Some(past.files) {
+                return Ok(false);
+            }
         }
         if patch.borrow().is_none() {
             let current = lookup(repo.patch(base, "HEAD").map(Some))?;
@@ -1471,8 +1472,9 @@ fn previous_report(args: &Args, files: &Files) -> Result<Option<PathBuf>, Failur
 
 /// Where a fix round's diff starts: the head the previous round reviewed, when that is on
 /// this branch, and the open findings it carries. Its findings ledger (`.findings.json`) names it with the open findings;
-/// review.sh's ledger (`.ledger.json`) or the last ok `review` event of that report name
-/// it alone. Otherwise the round reviews the whole diff, and says why in `notes`.
+/// review.sh's ledger (`.ledger.json`, which only reviews of an earlier factory left) or the
+/// last ok `review` event of that report name it alone. Otherwise the round reviews the whole
+/// diff, and says why in `notes`.
 fn fix_start(
     repo: &impl Repo,
     args: &Args,
@@ -1534,10 +1536,6 @@ struct Continued {
     open: Option<Vec<Finding>>,
 }
 
-fn short(sha: &str) -> &str {
-    &sha[..sha.len().min(8)]
-}
-
 /// The files of one review, in `<state>/reviews/<repo>/`, an eval's in its `eval/`.
 struct Files {
     bundle: PathBuf,
@@ -1547,8 +1545,6 @@ struct Files {
     report: PathBuf,
     /// The findings ledger read from the report.
     findings: PathBuf,
-    /// review.sh's ledger of the run: label, heads, tier, pool, verdict and FINDINGS words.
-    ledger: PathBuf,
     /// The builder's evidence, as the bundle carried it.
     evidence: PathBuf,
     /// The event ledger, where a fix round may find the head its previous round reviewed.
@@ -1578,7 +1574,6 @@ impl Files {
             prompt: file("prompt"),
             report: file("md"),
             findings: file("findings.json"),
-            ledger: file("ledger.json"),
             evidence: file("evidence.md"),
             events: paths.state.join("events.jsonl"),
             dir: dir.clone(),
@@ -1595,7 +1590,9 @@ impl Files {
     /// Removes what an earlier run under the same label left in the report, the findings
     /// ledger and this backend's `stream`, so nothing stale is read.
     fn clear_outputs(&self, stream: &Path) -> Result<(), Failure> {
-        for path in [&self.report, stream, &self.findings, &self.ledger] {
+        // review.sh's ledger of an earlier run would name its head to the next fix round.
+        let old = self.report.with_extension("ledger.json");
+        for path in [&self.report, stream, &self.findings, &old] {
             match fs::remove_file(path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => {
                     return Err(Failure::precondition(format!(

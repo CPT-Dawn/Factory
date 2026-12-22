@@ -85,7 +85,6 @@ pub fn request_cap(project: Option<&ProjectAsk>, existing: bool) -> Option<u32> 
     }
 }
 
-/// Serves `ask` now, or says why it waits. `now` is seconds since the epoch.
 /// Why a stack is too big for room `room_mb`, which must be at least `at_least` for it.
 fn too_little(room_mb: i64, at_least: i64, ci_headroom_mb: i64) -> String {
     format!(
@@ -107,6 +106,7 @@ pub fn held_stack_wait(
     (!running && room_mb < at_least).then(|| too_little(room_mb, at_least, ci_headroom_mb))
 }
 
+/// Serves `ask` now, or says why it waits. `now` is seconds since the epoch.
 pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
     if let Some(d) = &ask.devices
         && d.mode == Mode::Phone
