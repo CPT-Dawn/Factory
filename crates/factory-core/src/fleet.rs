@@ -68,17 +68,13 @@ impl JobClass {
         }
     }
 
-    /// The class as the ledger and `factory status` name it.
+    /// The class as `factory status` names it.
     pub fn word(self) -> &'static str {
         match self {
             JobClass::Kvm => "kvm",
             JobClass::Web => "web",
             JobClass::Small => "small",
         }
-    }
-
-    pub fn from_word(word: &str) -> Option<JobClass> {
-        JobClass::ALL.into_iter().find(|class| class.word() == word)
     }
 }
 
@@ -412,13 +408,13 @@ impl Ci {
     /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
     /// has never answered or its latest read failed. Then the CI slice keeps its whole headroom.
     pub fn ci_booked_mb(&self) -> Option<i64> {
-        self.ci_booked_mb_by(|_, class| class.booking_mb())
+        self.ci_booked_mb_by(|_, _, class| class.booking_mb())
     }
 
     /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running
-    /// at `need` of its repo and class: its learned need (ADR 0006). A kvm job is counted here
+    /// at `need` of its repo, name and class: its learned need (ADR 0006). A kvm job is counted here
     /// once, at its need, with no floor beside it. A job running on the VPS takes nothing here.
-    pub fn ci_booked_mb_by(&self, need: impl Fn(&str, JobClass) -> i64) -> Option<i64> {
+    pub fn ci_booked_mb_by(&self, need: impl Fn(&str, &str, JobClass) -> i64) -> Option<i64> {
         let unknown = self.error.is_some()
             || self.repos.is_empty()
             || self
@@ -433,7 +429,7 @@ impl Ci {
                 .iter()
                 .flat_map(|repo| repo.jobs.iter().map(move |job| (repo, job)))
                 .filter(|(_, job)| !job.completed() && !self.on_vps(job))
-                .filter_map(|(repo, job)| Some(need(&repo.repo, job.class()?).max(0)))
+                .filter_map(|(repo, job)| Some(need(&repo.repo, &job.name, job.class()?).max(0)))
                 .fold(0, i64::saturating_add),
         )
     }

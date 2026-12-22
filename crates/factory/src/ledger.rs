@@ -8,7 +8,6 @@ use std::sync::Mutex;
 
 use factory_core::admission::Peaks;
 use factory_core::event::{Event, Fields};
-use factory_core::fleet::JobClass;
 use serde_json::Value;
 
 use crate::clock;
@@ -80,9 +79,9 @@ fn measured(line: &str, peaks: &mut Peaks) {
             }
         }
         Some(CI_JOB_END) => {
-            let class = text("class").and_then(|word| JobClass::from_word(&word));
-            if let (Some(repo), Some(class), Some(held)) = (text("repo"), class, mb("held_mb")) {
-                peaks.ci.entry((repo, class)).or_default().push(held);
+            if let (Some(repo), Some(job), Some(held)) = (text("repo"), text("job"), mb("held_mb"))
+            {
+                peaks.ci.entry((repo, job)).or_default().push(held);
             }
         }
         _ => {}
@@ -100,8 +99,8 @@ pub struct Ledger {
 impl Ledger {
     /// Adds to `peaks` what each measured claim past byte `from` left, in MB, oldest first
     /// (#226): each `stack-end`'s peak by its project, and what each `ci-job-end`'s job held by
-    /// its repo and class. Gives where the last whole line ends, to read on from. An event with no
-    /// such number, or a class the factory doesn't know, is left out, and so are a `lead-end`'s,
+    /// its repo and name. Gives where the last whole line ends, to read on from. An event with no
+    /// such number is left out, and so are a `lead-end`'s,
     /// which only the retired lead layer wrote (ADR 0008), and the `peak_mb` of an earlier
     /// `ci-job-end`, which counted the job's page cache.
     pub fn peaks_past(&self, from: u64, peaks: &mut Peaks) -> io::Result<u64> {

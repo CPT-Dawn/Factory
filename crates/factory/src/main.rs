@@ -3,7 +3,6 @@
 mod agy;
 mod buildinfo;
 mod ci;
-mod ci_meter;
 mod claude;
 mod cli;
 mod client;

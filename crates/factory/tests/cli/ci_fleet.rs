@@ -406,14 +406,14 @@ fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
 }
 
 #[test]
-fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_books_what_it_held() {
+fn a_ci_job_books_what_the_runner_said_its_namesakes_held() {
     let sandbox = watching(2);
     crate::lab::ci_slice(&sandbox, 21 * 1024, 0);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
-    let mobile = Job {
+    let smoke = Job {
         id: 71,
-        name: "e2e-mobile",
+        name: "smoke (driver)",
         status: "queued",
         conclusion: None,
         created: "2026-01-01T10:00:00Z",
@@ -422,87 +422,40 @@ fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_book
         runner: None,
         labels: &["self-hosted", "kvm"],
     };
+    let never_measured = Job {
+        id: 72,
+        name: "check",
+        labels: &["self-hosted", "small"],
+        ..smoke
+    };
     github.workflow_runs("queued", &[7]);
-    github.jobs(7, &[mobile]);
+    github.jobs(7, &[smoke, never_measured]);
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     shop(&sandbox);
 
-    // It runs, alone on the runners, and comes to hold 6 GB in the slice.
-    github.workflow_runs("queued", &[]);
-    github.workflow_runs("in_progress", &[7]);
-    let running = Job {
-        status: "in_progress",
-        started: Some("2026-01-01T10:02:00Z"),
-        runner: Some("ci-1"),
-        ..mobile
-    };
-    github.jobs(7, &[running]);
-    reads_again_after(&github, &sandbox, 61, 2);
-    shop_when(&sandbox, |shop| shop["jobs"][0]["status"] == "in_progress");
-    // The meter has seen the job begin, alone, once status names it as measured.
-    assert!(
-        poll_until(|| status(&sandbox)["lab"]["needs"]["measuring"]["job"] == 71),
-        "{}",
-        status(&sandbox)["lab"]["needs"]
-    );
-    crate::lab::ci_slice(&sandbox, 21 * 1024, 6 * 1024);
+    // As the runner logs it when the job's container exits.
+    let logged = sandbox.factory(&[
+        "log",
+        "ci-job-end",
+        "repo=CPT-Dawn/shop",
+        "job=smoke (driver)",
+        "held_mb=6144",
+    ]);
+    assert_eq!(logged.code, 0, "{logged:?}");
 
-    // It ends, and the run's next kvm job queues.
-    github.workflow_runs("in_progress", &[]);
-    github.workflow_runs("queued", &[7]);
-    let next = Job {
-        id: 81,
-        created: "2026-01-01T10:07:00Z",
-        ..mobile
-    };
-    github.jobs(
-        7,
-        &[
-            Job {
-                status: "completed",
-                conclusion: Some("success"),
-                completed: Some("2026-01-01T10:07:00Z"),
-                ..running
-            },
-            next,
-        ],
-    );
-    move_clock(&sandbox, 122);
-    shop_when(&sandbox, |shop| {
-        shop["jobs"].as_array().is_some_and(|jobs| {
-            jobs.len() == 1 && jobs[0]["id"] == 81 && jobs[0]["status"] == "queued"
-        })
-    });
-    let measured = |line: &String| {
-        serde_json::from_str::<Value>(line).is_ok_and(|e| {
-            e["type"] == "ci-job-end"
-                && e["repo"] == "CPT-Dawn/shop"
-                && e["class"] == "kvm"
-                && e["held_mb"] == 6 * 1024
-        })
-    };
-    assert!(
-        poll_until(|| sandbox.ledger_lines().iter().any(measured)),
-        "{:?}",
-        sandbox.ledger_lines()
-    );
     let needs = status(&sandbox)["lab"]["needs"]["needs"].clone();
     assert_eq!(
         needs,
-        json!([{"kind": "ci", "of": "CPT-Dawn/shop", "class": "kvm", "need_mb": 6144, "measured": 1}]),
+        json!([{"kind": "ci", "of": "CPT-Dawn/shop", "job": "smoke (driver)", "need_mb": 6144, "measured": 1}]),
         "{needs}"
     );
-
-    // The next kvm job of CPT-Dawn/shop books that need, not the 8 GB default, less what the
-    // slice holds already.
+    // The smoke at what was measured and check at its class's default, less what the slice
+    // holds already.
     let queued = room(&sandbox);
-    assert_eq!(queued["ci_headroom_mb"], 0, "{queued}");
+    assert_eq!(queued["ci_headroom_mb"], 6144 + 2560, "{queued}");
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let queued = room(&sandbox);
-    assert_eq!(queued["ci_headroom_mb"], 5 * 1024, "{queued}");
-    crate::lab::ci_slice(&sandbox, 21 * 1024, 0);
-    let queued = room(&sandbox);
-    assert_eq!(queued["ci_headroom_mb"], 6144, "{queued}");
+    assert_eq!(queued["ci_headroom_mb"], 5 * 1024 + 2560, "{queued}");
 }
 
 #[test]
