@@ -522,6 +522,7 @@ fn a_store_from_an_older_factory_is_refused_with_one_line_and_left_as_it_was() {
                 "CREATE TABLE wait (id INTEGER PRIMARY KEY); PRAGMA user_version = {version};"
             ),
         );
+        let left = std::fs::read(&path).expect("read the older store");
 
         let out = quota(&sandbox);
 
@@ -532,11 +533,8 @@ fn a_store_from_an_older_factory_is_refused_with_one_line_and_left_as_it_was() {
         );
         assert!(out.stderr.contains(&why), "{out:?}");
         assert_eq!(out.stderr.lines().count(), 1, "{out:?}");
-        let tables: i64 = rusqlite::Connection::open(&path)
-            .unwrap()
-            .query_row("SELECT COUNT(*) FROM sqlite_master", [], |row| row.get(0))
-            .unwrap();
-        assert_eq!(tables, 1, "{db}");
+        let now = std::fs::read(&path).expect("read the refused store");
+        assert!(now == left, "{db} changed on disk");
     }
 }
 

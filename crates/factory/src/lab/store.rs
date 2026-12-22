@@ -184,12 +184,13 @@ impl Store {
         let cannot = |e| format!("cannot open {}: {e}", path.display());
         let mut conn = Connection::open(path).map_err(cannot)?;
         conn.busy_timeout(Duration::from_secs(15)).map_err(cannot)?;
-        conn.pragma_update(None, "journal_mode", "WAL")
-            .map_err(cannot)?;
+        // Read before anything is set, so a store this build refuses stays as it was.
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(cannot)?;
         crate::store::refuse_older(&conn, path, version, VERSION).map_err(|f| f.message)?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(cannot)?;
         Store::make(&mut conn, version).map_err(cannot)?;
         Ok(Store { conn })
     }
