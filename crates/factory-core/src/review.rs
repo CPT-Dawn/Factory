@@ -197,6 +197,9 @@ pub struct Past<'a> {
     pub head: &'a str,
     /// The branch it ran on, empty when detached or in an event older than the field.
     pub branch: &'a str,
+    /// The files its diff from the base changed, joined by commas, as the event lists them;
+    /// empty in an event that lists none.
+    pub files: &'a str,
 }
 
 /// What the event ledger says about one repo's reviews: those that ran, and the prefixes a
@@ -1481,6 +1484,7 @@ mod tests {
             base_commit: "",
             head,
             branch: "",
+            files: "",
         }
     }
 

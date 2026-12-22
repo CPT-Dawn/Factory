@@ -383,12 +383,7 @@ fn review(
     let (tier, source) = tier::tier(&args.label, caller, &inputs.whole);
     run.tier = Some(tier);
     run.tier_source = source.as_str();
-    run.files = inputs
-        .whole
-        .iter()
-        .map(|change| change.path.as_str())
-        .collect::<Vec<_>>()
-        .join(",");
+    run.files = file_list(&inputs.whole);
     run.head = inputs.head.clone();
     run.notes.extend(inputs.notes.iter().cloned());
     run.from = inputs.from.clone().unwrap_or_default();
@@ -1100,6 +1095,8 @@ struct Logged {
     base_commit: String,
     head: String,
     branch: String,
+    /// The files its diff changed, as the event lists them.
+    files: String,
     /// The path of its report.
     report: String,
     /// The issues it was for: its spec's, its follow-up's, and the spec it saved (an event
@@ -1137,6 +1134,15 @@ fn escalated(label: &str, paths: &Paths, repo: &str, prefix: &str) -> Result<(),
                 ),
             )
         })
+}
+
+/// The paths of `changes` as a review's event lists them.
+fn file_list(changes: &[tier::Change]) -> String {
+    changes
+        .iter()
+        .map(|change| change.path.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Holds the review to what the event ledger says of this repo's reviews: a round past the
@@ -1203,6 +1209,7 @@ fn held(
                         base_commit,
                         head,
                         branch: field(&event, "branch").unwrap_or_default(),
+                        files: field(&event, "files").unwrap_or_default(),
                         report: field(&event, "report").unwrap_or_default(),
                         issues: [spec_issue, follow_up, spec],
                     });
@@ -1222,6 +1229,7 @@ fn held(
                 base_commit: &logged.base_commit,
                 head: &logged.head,
                 branch: &logged.branch,
+                files: &logged.files,
             })
             .collect(),
         escalated: escalated.iter().map(String::as_str).collect(),
@@ -1230,6 +1238,7 @@ fn held(
     let tree = repo.tree("HEAD").map_err(git_failed)?;
     let base = repo.commit(&args.base).map_err(git_failed)?;
     let patch: RefCell<Option<String>> = RefCell::new(None);
+    let changed: RefCell<Option<String>> = RefCell::new(None);
     // A lookup git fails (a timeout) refuses the review: it cannot tell new work from capped.
     let lost = Cell::new(false);
     let lookup = |found: Result<Option<String>, GitError>| {
@@ -1262,6 +1271,18 @@ fn held(
         };
         if past_base == *base && tree.is_some() && lookup(repo.tree(&past_head))? == tree {
             return Ok(true);
+        }
+        // A patch names the files it changes, so a review that logged other files cannot have
+        // seen this one, and its diff need not be run. That takes an event whose files are
+        // those of `base_commit...head`, and none quoted, as factory once logged some names.
+        if !past.base_commit.is_empty() && !past.files.is_empty() && !past.files.contains('"') {
+            if changed.borrow().is_none() {
+                let numstat = lookup(repo.numstat(base, "HEAD").map(Some))?;
+                *changed.borrow_mut() = numstat.map(|text| file_list(&tier::numstat(&text)));
+            }
+            if changed.borrow().as_deref() != Some(past.files) {
+                return Ok(false);
+            }
         }
         if patch.borrow().is_none() {
             let current = lookup(repo.patch(base, "HEAD").map(Some))?;
