@@ -82,6 +82,17 @@ fn a_level_gets_an_avd_of_its_own_kept_for_the_next_request_within_the_one_slot(
 }
 
 #[test]
+fn another_level_waits_for_the_slots_last_emulator_to_end() {
+    let (sandbox, world) = with_images();
+    let wt = world.worktree("plain-a");
+    run_on(&sandbox, &wt, &[]);
+    // systemd says the old emulator is not active, but still holds its unit's name.
+    world.apply("break systemd-run ending").unwrap();
+    run_on(&sandbox, &wt, &["--api", "34"]);
+    assert_eq!(world.read("boots").lines().count(), 2);
+}
+
+#[test]
 fn a_level_with_no_image_fails_at_once_with_the_levels_there_are_and_the_command() {
     let (sandbox, world) = with_images();
     let wt = world.worktree("plain-a");

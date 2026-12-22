@@ -22,6 +22,8 @@ const TIMEOUT: Duration = Duration::from_secs(30);
 const AVD_TIMEOUT: Duration = Duration::from_secs(120);
 /// How long `systemctl stop` may take on an emulator.
 const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+/// How many more times a start is tried while a unit of its name still ends.
+const NAME_TRIES: u32 = 3;
 /// The file in an AVD's folder that says its emulator's last boot began and neither finished
 /// nor was discarded: the next start discards it first (#309).
 const DISCARD_PENDING: &str = "devlab-discard-pending";
@@ -93,6 +95,11 @@ fn is_active_answer(exit: Option<i32>) -> Option<bool> {
         Some(3 | 4) => Some(false),
         _ => None,
     }
+}
+
+/// Whether systemd-run was refused because a unit of the name is still loaded.
+fn name_taken(out: &std::process::Output) -> bool {
+    !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("already loaded")
 }
 
 /// Where avdmanager writes AVDs: `ANDROID_AVD_HOME`, else `ANDROID_USER_HOME/avd`, else
@@ -424,33 +431,47 @@ impl SystemdEmulators {
             .and_then(|dir| dir.parent().map(Path::to_path_buf))
             .map(|dir| dir.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let mut cmd = Command::new("systemd-run");
-        cmd.args([
-            "--user".to_owned(),
-            "--quiet".to_owned(),
-            "--collect".to_owned(),
-            format!("--unit={}", spec.unit),
-            format!("--description=devlab emulator {}", spec.idx),
-            format!("--setenv=ANDROID_HOME={sdk}"),
-            format!("--setenv=ANDROID_SDK_ROOT={sdk}"),
-            format!("--setenv=ANDROID_AVD_HOME={avd_home}"),
-        ])
-        .arg(tool("emulator"))
-        .args([
-            "-avd".to_owned(),
-            spec.avd.clone(),
-            "-port".to_owned(),
-            spec.port.to_string(),
-            "-no-window".to_owned(),
-            "-no-audio".to_owned(),
-            "-no-boot-anim".to_owned(),
-            "-gpu".to_owned(),
-            spec.gpu.clone(),
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-        match process::run(cmd, TIMEOUT) {
+        let run = || {
+            let mut cmd = Command::new("systemd-run");
+            cmd.args([
+                "--user".to_owned(),
+                "--quiet".to_owned(),
+                "--collect".to_owned(),
+                format!("--unit={}", spec.unit),
+                format!("--description=devlab emulator {}", spec.idx),
+                format!("--setenv=ANDROID_HOME={sdk}"),
+                format!("--setenv=ANDROID_SDK_ROOT={sdk}"),
+                format!("--setenv=ANDROID_AVD_HOME={avd_home}"),
+            ])
+            .arg(tool("emulator"))
+            .args([
+                "-avd".to_owned(),
+                spec.avd.clone(),
+                "-port".to_owned(),
+                spec.port.to_string(),
+                "-no-window".to_owned(),
+                "-no-audio".to_owned(),
+                "-no-boot-anim".to_owned(),
+                "-gpu".to_owned(),
+                spec.gpu.clone(),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+            process::run(cmd, TIMEOUT)
+        };
+        // `is-active` says no of a unit that is still ending, and systemd keeps its name until it
+        // has ended. `stop` waits for that.
+        let mut ran = run();
+        for _ in 0..NAME_TRIES {
+            if !ran.as_ref().is_ok_and(name_taken) {
+                break;
+            }
+            systemctl(&["stop", &spec.unit], STOP_TIMEOUT);
+            std::thread::sleep(self.look_every);
+            ran = run();
+        }
+        match ran {
             Ok(out) if out.status.success() => Ok(()),
             Ok(out) => {
                 // systemd-run said no: the boot never began, so its snapshot stays. A mark left
