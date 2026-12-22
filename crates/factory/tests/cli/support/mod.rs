@@ -108,13 +108,30 @@ impl Sandbox {
             .mode(0o700)
             .create(sandbox.path("run"))
             .expect("create the runtime dir");
-        for tool in FAKED_TOOLS.iter().chain(&[APP_SERVER]) {
-            sandbox.fake(
-                tool,
-                &format!("echo \"fake {tool}: no script for: $*\" >&2\nexit 127"),
-            );
-        }
+        sandbox.fake_every_tool();
         sandbox
+    }
+
+    /// Gives every tool a fake that no test has scripted yet, and that says so. One child copies
+    /// them all into the empty `bin`, for the reason [`write_executable`] gives: a child for each
+    /// took most of a small test's time.
+    fn fake_every_tool(&self) {
+        let texts = self.path("texts");
+        fs::create_dir(&texts).expect("create the fakes' texts dir");
+        for tool in FAKED_TOOLS.iter().chain(&[APP_SERVER]) {
+            let body = format!("echo \"fake {tool}: no script for: $*\" >&2\nexit 127");
+            fs::write(texts.join(tool), self.script(tool, &body)).expect("write a fake's text");
+        }
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args([
+            "-c",
+            "cp \"$1\"/* \"$2\" && chmod 755 \"$2\"/* && rm -r \"$1\"",
+            "sh",
+        ])
+        .args([&texts, &self.path("bin")])
+        .stdin(Stdio::null());
+        let wrote = run(cmd);
+        assert_eq!(wrote.code, 0, "write the fakes: {wrote:?}");
     }
 
     /// Gives the sandbox's host `mb` of `MemAvailable`, in the meminfo `FACTORY_MEMINFO` names.
@@ -179,6 +196,11 @@ impl Sandbox {
     /// The fake `codex` hands `codex app-server` (the daemon's reading of the plan's windows) on
     /// to the fake [`APP_SERVER`], so what a test scripts for reviews never sees it.
     pub fn fake(&self, tool: &str, body: &str) {
+        write_executable(&self.path("bin").join(tool), self.script(tool, body));
+    }
+
+    /// The fake `tool`'s text: it records the call, then runs `body`.
+    fn script(&self, tool: &str, body: &str) -> String {
         let calls = self.path("calls").join(tool);
         let hand_on = if tool == "codex" {
             format!(
@@ -188,15 +210,14 @@ impl Sandbox {
         } else {
             String::new()
         };
-        let script = format!(
+        format!(
             "#!/bin/sh\n# Fake {tool}, written by the factory test harness.\n\
              {hand_on}\
              us=$(printf '\\037'); call=''; for a in \"$@\"; do call=\"$call$a$us\"; done\n\
              printf '%s\\036' \"$call\" >> '{calls}'\n\
              {body}\n",
             calls = calls.display()
-        );
-        write_executable(&self.path("bin").join(tool), script);
+        )
     }
 
     /// Every call the fake `tool` received, oldest first, as its arguments.
