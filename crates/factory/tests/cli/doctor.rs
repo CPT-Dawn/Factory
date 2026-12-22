@@ -846,7 +846,8 @@ fn the_daemon_runs_it_once_a_day_after_9_and_notifies_of_a_check_that_newly_fail
     let sandbox = sandbox
         .env("FACTORY_CLOCK_SKEW_FILE", &skew)
         .env("TZ", zone)
-        .env("FACTORY_DOCTOR_RUNS", "on");
+        .env("FACTORY_DOCTOR_RUNS", "on")
+        .env("FACTORY_LOOK_MS", "200");
     sandbox.fake("notify-send", "exit 0");
     let home = Home::of(sandbox);
     // The home was still being laid out as the daemon started: what this run found is not told.

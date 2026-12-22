@@ -42,7 +42,7 @@ fn one_owner_gets_two_of_three_phones_waits_naming_the_cap_and_another_owner_get
         &sandbox,
         &a3,
         lead.pid(),
-        &["acquire", "--phone", "--wait", "8"],
+        &["acquire", "--phone", "--wait", "4"],
     ));
     assert!(poll_until(|| waiting(&sandbox, &a1) == ["plain-a3"]));
 
@@ -212,7 +212,7 @@ fn a_waiter_for_any_device_at_its_phone_cap_lets_another_owner_take_a_free_phone
         &sandbox,
         &a2,
         lead.pid(),
-        &["acquire", "--wait", "8"],
+        &["acquire", "--wait", "4"],
     ));
     assert!(poll_until(|| waiting(&sandbox, &a) == ["plain-a2"]));
 
@@ -220,7 +220,7 @@ fn a_waiter_for_any_device_at_its_phone_cap_lets_another_owner_take_a_free_phone
         &sandbox,
         &b,
         other.pid(),
-        &["acquire", "--phone", "--wait", "4"],
+        &["acquire", "--phone", "--wait", "2"],
     ));
     let any = finish(any);
 
@@ -287,7 +287,7 @@ fn a_waiter_short_of_a_phone_lets_a_request_for_no_device_have_its_slot() {
         &sandbox,
         &b,
         phone_waiter.pid(),
-        &["acquire", "--phone", "--wait", "8"],
+        &["acquire", "--phone", "--wait", "4"],
     ));
     assert!(poll_until(|| waiting(&sandbox, &a) == ["plain-b"]));
 
@@ -295,7 +295,7 @@ fn a_waiter_short_of_a_phone_lets_a_request_for_no_device_have_its_slot() {
         &sandbox,
         &c,
         slot_waiter.pid(),
-        &["acquire", "--no-device", "--wait", "5"],
+        &["acquire", "--no-device", "--wait", "2"],
     ));
     let short = finish(short);
 

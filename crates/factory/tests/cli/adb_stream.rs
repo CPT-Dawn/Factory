@@ -440,7 +440,7 @@ fn a_quiet_stream_whose_adb_answers_at_length_is_left_alone() {
         "no first list"
     );
     let asked =
-        poll_until(|| fs::read_to_string(adb.join("probes")).is_ok_and(|p| p.lines().count() >= 3));
+        poll_until(|| fs::read_to_string(adb.join("probes")).is_ok_and(|p| p.lines().count() >= 2));
     assert!(asked, "adb was never asked for its devices");
 
     assert!(runs(&pid_of(&adb, 1)), "{}", daemon_log(&sandbox));

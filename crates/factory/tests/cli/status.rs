@@ -460,7 +460,7 @@ fn a_phone_acquire_queued_on_a_lease_with_no_slot_sets_no_stack_aside() {
             "2",
             "--quiet",
             "--wait",
-            "8",
+            "4",
         ],
     );
     ask.env("DEVLAB_LEASE", "1");

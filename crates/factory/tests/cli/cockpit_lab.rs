@@ -18,6 +18,7 @@ const PIXEL: &str = "plug FAKEPHONE01 device usb:1-1 model:Pixel_8";
 /// The golden world with phones and stacks re-checked ten times a second, its daemon running.
 fn watching() -> (Sandbox, World) {
     let (sandbox, world) = lab();
+    let sandbox = sandbox.env("FACTORY_ADB_BACKOFF_MS", "1000");
     write_machine_config(&sandbox, r#""readinessCheckSec": 0.1"#);
     let wt = world.worktree("plain-bar");
     let status = run(crate::lab::devlab(&sandbox, &wt, &["status"]));

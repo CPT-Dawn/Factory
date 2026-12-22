@@ -14,8 +14,8 @@ fn daemon_log(sandbox: &Sandbox) -> String {
     fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default()
 }
 
-/// A sandbox whose adb shows one phone, ends its track stream and waits 6 s to restart it, so
-/// the daemon's device list is stale from the moment it logs the restart; and a worktree
+/// A sandbox whose adb shows one phone, ends its track stream and waits `restart_ms` to restart
+/// it, so the daemon's device list is stale from the moment it logs the restart; and a worktree
 /// without a project and one with one.
 struct Down {
     sandbox: Sandbox,
@@ -23,8 +23,8 @@ struct Down {
     project: PathBuf,
 }
 
-fn stream_down() -> Down {
-    let sandbox = Sandbox::new().env("FACTORY_ADB_BACKOFF_MS", "6000");
+fn stream_down(restart_ms: &str) -> Down {
+    let sandbox = Sandbox::new().env("FACTORY_ADB_BACKOFF_MS", restart_ms);
     let world = World::install(&sandbox);
     std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_factory"), sandbox.path("bin/devlab"))
         .expect("link devlab");
@@ -51,7 +51,7 @@ fn stream_down() -> Down {
 
 #[test]
 fn a_device_acquire_during_an_adb_restart_waits_and_says_why() {
-    let down = stream_down();
+    let down = stream_down("6000");
 
     let out = owned(
         &down.sandbox,
@@ -66,7 +66,7 @@ fn a_device_acquire_during_an_adb_restart_waits_and_says_why() {
 
 #[test]
 fn a_device_acquire_is_granted_once_the_stream_shows_a_list_again() {
-    let down = stream_down();
+    let down = stream_down("2500");
 
     let out = owned(
         &down.sandbox,
@@ -80,7 +80,7 @@ fn a_device_acquire_is_granted_once_the_stream_shows_a_list_again() {
 
 #[test]
 fn an_acquire_for_no_device_goes_on_during_an_adb_restart() {
-    let down = stream_down();
+    let down = stream_down("6000");
 
     let out = owned(&down.sandbox, &down.project, &["acquire", "--no-device"]);
 

@@ -18,6 +18,7 @@ const PIXEL_3: &str =
 /// The phones `locked` name are locked before they are plugged in.
 fn plugged(locked: &[&str], plugs: &[&str]) -> (Sandbox, World, PathBuf) {
     let (sandbox, world) = lab();
+    let sandbox = sandbox.env("FACTORY_ADB_BACKOFF_MS", "1000");
     let wt = world.worktree("plain-phones");
     for serial in locked {
         world.apply(&format!("lock {serial}")).unwrap();

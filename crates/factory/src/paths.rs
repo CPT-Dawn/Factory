@@ -128,6 +128,33 @@ pub fn unit_look_every() -> Duration {
     test_wait("FACTORY_UNIT_LOOK_MS", Duration::from_secs(1))
 }
 
+/// How often the daemon looks at something that tells it of no change, such as whether a day has
+/// passed, an emulator has booted or a pull request's checks have finished: as often as `usual`,
+/// but in the test build every `$FACTORY_LOOK_MS` when that is sooner. A test sets it only where
+/// the look itself is what it waits for: set everywhere, it would hide a change that wakes nobody.
+pub fn look_every(usual: Duration) -> Duration {
+    test_wait("FACTORY_LOOK_MS", usual).min(usual)
+}
+
+/// How long a phone's offline is held back: a phone being unplugged goes offline first, and its
+/// unplug within this is said alone. 3 seconds, but in the test build as long as
+/// `$FACTORY_FOLD_MS` says.
+pub fn offline_fold() -> Duration {
+    test_wait("FACTORY_FOLD_MS", Duration::from_secs(3))
+}
+
+/// How much older than it is a probe of a phone is taken to be: no older, but in the test build
+/// by `$FACTORY_PROBE_AGED_MS`, so a test need not wait out the 10 seconds one is believed.
+pub fn probe_aged() -> Duration {
+    test_wait("FACTORY_PROBE_AGED_MS", Duration::ZERO)
+}
+
+/// How long the daemon waits for another writer to let go of its database: 5 seconds, but in the
+/// test build as long as `$FACTORY_BUSY_MS` says.
+pub fn busy_timeout() -> Duration {
+    test_wait("FACTORY_BUSY_MS", Duration::from_secs(5))
+}
+
 /// The milliseconds the tests give in `var` in place of `usual`, read as [`test_path`] reads one.
 fn test_wait(var: &str, usual: Duration) -> Duration {
     test_path(var)

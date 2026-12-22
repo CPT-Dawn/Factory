@@ -29,7 +29,7 @@ use tokio::time::Instant;
 
 use crate::clock;
 use crate::output::Failure;
-use crate::paths::codex_patience;
+use crate::paths::{codex_patience, look_every};
 use crate::protocol::{
     ClaudeLimitParams, ClaudeVerdict, ClaudeWindowParams, CodexParams, CodexVerdict, HistoryParams,
     HistoryRows, WaitClaudeParams,
@@ -517,7 +517,7 @@ impl QuotaKeeper {
     pub async fn keep(self: Arc<Self>) {
         let mut failing = false;
         loop {
-            tokio::time::sleep(PRUNE_LOOK).await;
+            tokio::time::sleep(look_every(PRUNE_LOOK)).await;
             // The daemon's log hears of a failure once, not at every look until it is mended.
             let pruned = self.prune_if_due(clock::now());
             if let (Err(failure), false) = (&pruned, failing) {

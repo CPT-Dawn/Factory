@@ -34,7 +34,7 @@ use crate::config::{self, PruneDays};
 use crate::doctor;
 use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, look_every};
 use crate::protocol::{LOG, LogParams, LogResult};
 use crate::stats::Metrics;
 use crate::store::Store;
@@ -205,7 +205,7 @@ pub fn keep(paths: Paths, ledger: Arc<Ledger>, store: Store) {
                     Err(_) => {}
                 }
             }
-            std::thread::sleep(LOOK);
+            std::thread::sleep(look_every(LOOK));
         }
     });
 }

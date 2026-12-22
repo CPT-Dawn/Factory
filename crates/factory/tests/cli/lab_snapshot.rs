@@ -20,7 +20,11 @@ const AVDS: &str = "home/Android AVDs";
 fn lab() -> (Sandbox, World) {
     let sandbox = Sandbox::new();
     let avds = sandbox.path(AVDS);
-    lab_in(sandbox.env("ANDROID_AVD_HOME", avds))
+    lab_in(
+        sandbox
+            .env("ANDROID_AVD_HOME", avds)
+            .env("FACTORY_LOOK_MS", "200"),
+    )
 }
 
 /// AVD `devlab-0`'s folder.
@@ -224,7 +228,8 @@ fn an_emulator_that_would_not_stop_holds_its_place_until_a_later_try_stops_it() 
     // The boot under way outlasts any drain, and the unit any wait for its end.
     let sandbox = sandbox
         .env("FACTORY_DRAIN_MS", "500")
-        .env("FACTORY_UNIT_LOOK_MS", "100");
+        .env("FACTORY_UNIT_LOOK_MS", "100")
+        .env("FACTORY_LOOK_MS", "1000");
     seed_snapshot(&sandbox);
     let wt = world.worktree("plain-a");
     world.apply("stall emulator-5580").unwrap();

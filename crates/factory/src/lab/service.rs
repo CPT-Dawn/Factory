@@ -69,6 +69,7 @@ use super::{android, context, host};
 use crate::ledger::Ledger;
 use crate::needs::Needs;
 use crate::output::Failure;
+use crate::paths::{look_every, probe_aged};
 use crate::protocol::{ErrorBody, Outcome, Request, Response, WaitLeaseParams, WaitLeaseResult};
 use factory_core::lab::base_name;
 
@@ -201,7 +202,8 @@ pub(super) struct Mark {
 impl Mark {
     /// How many ms before `now` the probe began.
     pub fn age_ms(self, now: std::time::Instant) -> i64 {
-        i64::try_from(now.saturating_duration_since(self.at).as_millis()).unwrap_or(i64::MAX)
+        let age = now.saturating_duration_since(self.at) + probe_aged();
+        i64::try_from(age.as_millis()).unwrap_or(i64::MAX)
     }
 }
 
@@ -2351,7 +2353,7 @@ async fn boot(lab: &Arc<Lab>, ask: &DeviceAsk, lease: i64, idxs: &[u32]) -> Resu
         pending = waiting;
         tokio::select! {
             _ = changed.changed() => {}
-            () = tokio::time::sleep(BOOT_LOOK) => {}
+            () = tokio::time::sleep(look_every(BOOT_LOOK)) => {}
         }
     }
 }
@@ -2466,7 +2468,7 @@ impl Lab {
             .name("lab-discard".to_owned())
             .spawn(move || {
                 loop {
-                    std::thread::sleep(DISCARD_RETRY);
+                    std::thread::sleep(look_every(DISCARD_RETRY));
                     if ended(&unit, &avd) {
                         break;
                     }

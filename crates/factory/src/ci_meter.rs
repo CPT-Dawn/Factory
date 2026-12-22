@@ -16,6 +16,7 @@ use factory_core::lab::memory::slice_path;
 use crate::fleet::Fleet;
 use crate::ledger::Ledger;
 use crate::needs::{CI_JOB_END, Needs};
+use crate::paths::look_every;
 
 /// How often the meter looks.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
@@ -24,7 +25,7 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 /// and telling `needs` which job it is measuring.
 pub async fn run(fleet: Arc<Fleet>, ledger: Arc<Ledger>, needs: Arc<Needs>) {
     let mut meter = CiMeter::default();
-    let mut every = tokio::time::interval(LOOK_EVERY);
+    let mut every = tokio::time::interval(look_every(LOOK_EVERY));
     every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         every.tick().await;

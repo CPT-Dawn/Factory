@@ -42,7 +42,7 @@ use crate::lab::service::{self, Lab};
 use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
 use crate::ledger::Ledger;
 use crate::output::{self, Done, Failure};
-use crate::paths::{Paths, drain_timeout};
+use crate::paths::{Paths, drain_timeout, look_every};
 use crate::pollers::Pollers;
 use crate::protocol::{
     AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
@@ -850,7 +850,7 @@ async fn wait_ci(
     deadline: tokio::time::Instant,
     limit: Duration,
 ) -> Result<WaitCiResult, Failure> {
-    let poll = Duration::from_secs(params.poll_secs.max(1));
+    let poll = look_every(Duration::from_secs(params.poll_secs.max(1)));
     let found = daemon
         .pollers
         .watch(&params.pr, PathBuf::from(&params.cwd), poll);

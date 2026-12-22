@@ -28,6 +28,7 @@ use super::super::check::PhoneCheck;
 use super::super::readiness::{self, ReadyRow};
 use super::super::{context, events, store};
 use super::{Answer, Lab, Mark, failed, lock_ignoring_poison, now_ms};
+use crate::paths::offline_fold;
 
 /// How old a probe `devlab check` answers from may be.
 const FRESH_MS: i64 = 10_000;
@@ -35,9 +36,6 @@ const FRESH_MS: i64 = 10_000;
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long `devlab check` waits for the watcher's answer.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long an offline is held back: a phone being unplugged goes offline first, and its unplug
-/// within this is said alone.
-const FOLD: Duration = Duration::from_secs(3);
 
 /// The phones with USB debugging off at the watcher's last sweep of the USB bus that could read
 /// it, and when it was made, in ms since the epoch; and why the last sweep could not read the
@@ -414,13 +412,13 @@ impl Watcher {
     }
 
     /// Says `n`: phone `serial` is now `what`, unless that was the last thing said of it. An
-    /// offline is held back for [`FOLD`]: an unplug that follows is said in its place, and any
-    /// other change has the offline said first.
+    /// offline is held back for [`offline_fold`]: an unplug that follows is said in its place, and
+    /// any other change has the offline said first.
     fn say(&mut self, serial: &str, what: Said, n: Notice) {
         if what == Said::Is(Readiness::Offline) {
             if self.said.get(serial) != Some(&what) && !self.held.contains_key(serial) {
                 self.held
-                    .insert(serial.to_owned(), (n, Instant::now() + FOLD));
+                    .insert(serial.to_owned(), (n, Instant::now() + offline_fold()));
             }
             return;
         }
@@ -438,7 +436,7 @@ impl Watcher {
         self.post(&n);
     }
 
-    /// Says each offline held back for [`FOLD`] that nothing followed.
+    /// Says each offline held back for [`offline_fold`] that nothing followed.
     fn say_held(&mut self) {
         let now = Instant::now();
         let due: Vec<String> = self

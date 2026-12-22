@@ -17,6 +17,7 @@ fn sandbox() -> Sandbox {
     sandbox
         .env("FACTORY_CLOCK_SKEW_FILE", &skew)
         .env("FACTORY_DOCKET_SEARCHES", "on")
+        .env("FACTORY_LOOK_MS", "200")
 }
 
 /// Moves the lab's clock `secs` past the real one.

@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::clock;
 use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, look_every};
 use crate::store::Store;
 use crate::whole;
 
@@ -94,7 +94,7 @@ pub fn keep(paths: Paths, ledger: Arc<Ledger>, store: Store) {
                     said = true;
                 }
             }
-            std::thread::sleep(LOOK);
+            std::thread::sleep(look_every(LOOK));
         }
     });
 }
