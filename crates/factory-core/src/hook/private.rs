@@ -264,8 +264,8 @@ pub fn mentions_private(text: &str, addresses: &[String]) -> bool {
     Needles::of(addresses).is_some_and(|needles| needles.within(text))
 }
 
-/// The addresses as they are looked for, whatever their case. The search allocates nothing: a
-/// diff can be megabytes, and the hook has 50 ms.
+/// The addresses as they are looked for, whatever their case. The search copies only
+/// a text with NUL bytes: a diff can be megabytes, and the hook has 50 ms.
 struct Needles {
     /// Any of them, to pass over a text that has none in one go.
     any: Regex,
@@ -297,14 +297,19 @@ impl Needles {
         })
     }
 
-    /// Whether `text` has one of them anywhere.
+    /// Whether `text` has one of them anywhere, in UTF-16 too.
     fn within(&self, text: &str) -> bool {
-        self.any.is_match(text)
+        self.any.is_match(text) || narrow(text).is_some_and(|text| self.any.is_match(&text))
     }
 
-    /// Whether `text` holds one of them as an address of its own, not as part of a longer one.
+    /// Whether `text` holds one of them as an address of its own, not as part of a longer one, in
+    /// UTF-16 too.
     fn hold(&self, text: &str) -> bool {
-        self.within(text)
+        self.whole(text) || narrow(text).is_some_and(|text| self.whole(&text))
+    }
+
+    fn whole(&self, text: &str) -> bool {
+        self.any.is_match(text)
             && self.each.iter().any(|(address, pattern)| {
                 pattern.find_iter(text).any(|found| {
                     starts_there(&text[..found.start()], address)
@@ -312,6 +317,11 @@ impl Needles {
                 })
             })
     }
+}
+
+/// `text` without its NUL bytes, which leaves the ASCII of a UTF-16 text; none when it has none.
+fn narrow(text: &str) -> Option<String> {
+    text.contains('\0').then(|| text.replace('\0', ""))
 }
 
 #[allow(clippy::unwrap_used)] // escaped literals always compile

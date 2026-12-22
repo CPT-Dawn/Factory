@@ -746,3 +746,37 @@ fn a_log_encoding_the_config_sets_hides_no_message() {
 
     assert!(refused(&sandbox, &repo, "git push origin work").contains("message"));
 }
+
+#[test]
+fn an_address_in_utf_16_text_is_found() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let text = format!("one\n{OWNER}\n");
+    for (order, bytes) in [
+        (
+            "little",
+            text.encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<u8>>(),
+        ),
+        (
+            "big",
+            text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        ),
+    ] {
+        put(&repo, "notes.txt", bytes);
+        let found = |command: &str| {
+            let reason = refused(&sandbox, &repo, command);
+            assert!(
+                reason.contains("notes.txt:2"),
+                "{order} {command}: {reason}"
+            );
+        };
+
+        found("git add notes.txt && git commit -m x");
+        sandbox.git(&repo, &["add", "notes.txt"]);
+        found(COMMIT);
+        sandbox.git(&repo, &["commit", "-q", "-m", "x"]);
+        found("git push origin work");
+        sandbox.git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+    }
+}
