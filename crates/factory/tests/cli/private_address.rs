@@ -580,3 +580,42 @@ fn a_path_the_hook_cannot_resolve_is_not_named_when_it_has_the_address() {
         assert!(out.stderr.contains("git -C"), "{command}: {}", out.stderr);
     }
 }
+
+#[test]
+fn a_list_that_is_a_link_to_nothing_refuses_the_commit() {
+    let (sandbox, repo) = guarded();
+    let list = sandbox.path("home/.local/share/factory/private-addresses");
+    fs::remove_file(&list).unwrap();
+    std::os::unix::fs::symlink(sandbox.path("gone"), &list).unwrap();
+
+    let reason = refused(&sandbox, &repo, COMMIT);
+    assert!(
+        reason.contains("private-addresses") && reason.contains("link"),
+        "{reason}"
+    );
+
+    // The folder it is in can be such a link too.
+    let folder = list.parent().unwrap();
+    fs::remove_dir_all(folder).unwrap();
+    std::os::unix::fs::symlink(sandbox.path("gone"), folder).unwrap();
+    refused(&sandbox, &repo, COMMIT);
+}
+
+fn fifo(at: &Path) {
+    let made = std::process::Command::new("mkfifo").arg(at).status();
+    assert!(made.unwrap().success());
+}
+
+#[test]
+fn a_list_that_is_no_plain_file_refuses_the_commit_and_does_not_block_it() {
+    let (sandbox, repo) = guarded();
+    let list = sandbox.path("home/.local/share/factory/private-addresses");
+    let pipe = sandbox.path("pipe");
+    fifo(&pipe);
+    fs::remove_file(&list).unwrap();
+    std::os::unix::fs::symlink(&pipe, &list).unwrap();
+
+    let reason = refused(&sandbox, &repo, COMMIT);
+
+    assert!(reason.contains("not a plain file"), "{reason}");
+}

@@ -362,6 +362,9 @@ fn a_list_of_private_addresses_others_can_read_or_nobody_can_warns() {
     home.only("private-addresses", "warning", "can't tell");
     let said = home.sandbox.factory(&["doctor", "--json"]).stdout;
     assert!(!said.contains("example.invalid"), "{said}");
+    fs::remove_dir(&list).unwrap();
+    std::os::unix::fs::symlink(home.path("gone"), &list).unwrap();
+    home.only("private-addresses", "warning", "a link to nothing");
 }
 
 #[test]

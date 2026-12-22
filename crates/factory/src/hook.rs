@@ -414,14 +414,31 @@ fn commit_words(dir: &Path, commit: &Commit) -> Vec<String> {
 /// is there and cannot be read refuses the call, as a clean commit cannot be told from a leak.
 fn private_addresses() -> Result<Vec<String>, Failure> {
     let path = paths::private_addresses();
-    match fs::read_to_string(&path) {
-        Ok(text) => Ok(hook::address_list(&text).addresses),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(Failure::precondition(format!(
-            "The hook could not read the private-address list {} ({}): make it a file that you alone can read (chmod 600), then try again.",
-            path.display(),
-            e.kind()
-        ))),
+    let text = private_list(&path).map_err(|e| {
+        Failure::precondition(format!(
+            "The hook could not read the private-address list {} ({e}): make it a file that you alone can read (chmod 600), then try again.",
+            path.display()
+        ))
+    })?;
+    Ok(text.map_or_else(Vec::new, |text| hook::address_list(&text).addresses))
+}
+
+/// The text of the private-address list at `path`; none when nothing is there. A link to nothing,
+/// at `path` or at a folder it is in, is a list that cannot be read.
+pub(crate) fn private_list(path: &Path) -> io::Result<Option<String>> {
+    match fs::metadata(path) {
+        Ok(meta) if meta.is_file() => fs::read_to_string(path).map(Some),
+        // A pipe would block the hook.
+        Ok(_) => Err(io::Error::other("not a plain file")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let dangling = path.ancestors().any(|at| at.is_symlink() && !at.exists());
+            if dangling {
+                Err(io::Error::other("a link to nothing"))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(e) => Err(e),
     }
 }
 
