@@ -632,6 +632,80 @@ fn a_store_an_older_parser_wrote_has_its_claude_sessions_read_again_once() {
     assert_eq!(parser, "7");
 }
 
+/// A session log `id` under the sandbox's projects, started in `cwd`, with one prompt for each
+/// time it is written to.
+fn log_in(sandbox: &Sandbox, id: &str, cwd: &str) {
+    let dir = sandbox.path("home/.claude/projects/p");
+    fs::create_dir_all(&dir).unwrap();
+    let line = json!({"type": "user", "cwd": cwd, "timestamp": "2026-11-20T10:00:00Z",
+                      "message": {"role": "user", "content": "go"}});
+    let file = dir.join(format!("{id}.jsonl"));
+    let before = fs::read_to_string(&file).unwrap_or_default();
+    fs::write(file, format!("{before}{line}\n")).unwrap();
+}
+
+#[test]
+fn a_session_keeps_its_repo_once_its_worktree_is_gone() {
+    let sandbox = Sandbox::new();
+    let root = root(&sandbox);
+    let bundle = fixtures().join("App.bundle");
+    sandbox.git(
+        &sandbox.path(""),
+        &["clone", "-q", bundle.to_str().unwrap(), "App"],
+    );
+    // A worktree whose path names no repo, and two whose path does, gone before any pass.
+    let away = format!("{root}/away/scratch");
+    sandbox.git(
+        &sandbox.path("App"),
+        &["worktree", "add", "-q", "-b", "away", &away],
+    );
+    let claude = format!("{root}/Demo/.claude/worktrees/agent-1");
+    let herdr = format!("{root}/.herdr/worktrees/Demo/t9/src");
+    let plain = format!("{root}/gone/plain");
+    let logs = [
+        ("away", &away),
+        ("claude", &claude),
+        ("herdr", &herdr),
+        ("plain", &plain),
+    ];
+    let pass = || {
+        let out = sandbox.factory(&["stats", "collect", "--no-gh"]);
+        assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
+        let db = Connection::open(metrics(&sandbox)).unwrap();
+        let mut stmt = db
+            .prepare("SELECT id, repo FROM sessions ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect::<Vec<(String, String)>>()
+    };
+    let want = [
+        ("away", "App"),
+        ("claude", "Demo"),
+        ("herdr", "Demo"),
+        ("plain", "plain"),
+    ]
+    .map(|(id, repo)| (id.to_owned(), repo.to_owned()));
+
+    for (id, cwd) in logs {
+        log_in(&sandbox, id, cwd);
+    }
+    assert_eq!(pass(), want);
+
+    sandbox.git(&sandbox.path("App"), &["worktree", "remove", &away]);
+    // Stands in for a pass of an earlier factory, which stored the gone folder's name.
+    seed::write_with(
+        &metrics(&sandbox),
+        "UPDATE sessions SET repo = 'agent-1' WHERE id = 'claude'",
+        [],
+    );
+    for (id, cwd) in logs {
+        log_in(&sandbox, id, cwd);
+    }
+    assert_eq!(pass(), want);
+}
+
 #[test]
 fn a_store_that_cannot_be_written_fails_with_the_store_named() {
     let sandbox = Sandbox::new();

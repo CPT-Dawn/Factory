@@ -27,6 +27,11 @@ both noise (#331):
   `diff -q` or `command -v`. It stays a failure when another command of that list may have exited
   1 (`test -f x && bun test`).
 
+A session belongs to the repo of the directory it started in, and a worktree's to its main repo.
+Once git can't read that directory, the repo is the one its path names
+(`.herdr/worktrees/<repo>/…` or `<repo>/.claude/worktrees/…`), else the one an earlier pass
+stored, else the directory's name.
+
 A session's tokens are kept as totals and, in `sessions.usage`, by model, with prompts over 100K
 tokens apart and 5-minute cache writes apart from 1-hour ones. When the parser or the classifier
 reads an unchanged log differently, `PARSER` in `crates/factory/src/stats.rs` goes up by one and the
@@ -72,8 +77,11 @@ bun tool's keys).
 The header names the harness version the window ran on: the newest `harness-v*` tag in DotFiles
 made before the window ends.
 
-Four measures part from the bun tool's:
+Five measures part from the bun tool's:
 
+- **Phone time not ready.** A stretch that began before the window counts from the window's
+  start when the phone's next event shows it stayed plugged in: an unplug logs no readiness event,
+  and what follows one says `from=none`.
 - **Outcomes a week back.** A fix within 7 days can only be counted once the 7 days have passed, so
   rework (feat commits followed by a fix to the same files) and each reviewer row's "fixed within
   7 days" measure the same window a week earlier. Read at the end of a window, they then have their

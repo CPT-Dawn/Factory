@@ -375,6 +375,46 @@ fn sessions_lists_the_bun_tools_table() {
 }
 
 #[test]
+fn a_window_that_does_not_end_after_it_starts_is_a_usage_error() {
+    let sandbox = store();
+    for args in [
+        ["report", "--since", "1d", "--until", "7d"],
+        ["errors", "--since", "2026-11-23", "--until", "2026-11-23"],
+    ] {
+        let run = sandbox.factory(&[&["stats"][..], &args[..]].concat());
+        assert_eq!(
+            (run.code, run.stderr.as_str()),
+            (
+                2,
+                "factory: empty window: --since must name a moment before --until (now, if not given)\n"
+            ),
+            "{run:?}"
+        );
+        assert!(run.stdout.is_empty(), "{run:?}");
+    }
+}
+
+#[test]
+fn a_week_the_year_does_not_have_is_a_usage_error() {
+    let sandbox = store();
+    // 2025 has 52 ISO weeks, 2026 has 53.
+    for week in ["2025-W53", "2026-W00"] {
+        let run = sandbox.factory(&["stats", "scorecard", "--week", week]);
+        assert_eq!(
+            (run.code, run.stderr.as_str()),
+            (2, format!("factory: no such ISO week: {week}\n").as_str()),
+            "{run:?}"
+        );
+    }
+    let run = sandbox.factory(&["stats", "scorecard", "--week", "2026-W53"]);
+    assert_eq!(
+        (run.code, run.stdout.as_str()),
+        (0, "no sessions in 2026-W53; nothing written\n"),
+        "{run:?}"
+    );
+}
+
+#[test]
 fn an_age_past_any_moment_is_a_usage_error() {
     let sandbox = store();
     let run = sandbox.factory(&["stats", "report", "--since", "9223372036854775807d"]);
