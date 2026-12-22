@@ -4,9 +4,9 @@
 //! `[prune] keep_days` (30, the least it can be), and the agents' loose logs beside the herdr
 //! worktrees by the same rule. Inside a younger entry of notes or scratch it removes each big log,
 //! recording or build unchanged for `[prune] big_file_days`. In each watched repo it deletes the
-//! local branches that `origin/main` has and nobody used for a day. It follows no link and removes
-//! nothing else: not the worktrees, the wiki, the ledger, the metrics store or the databases. Each
-//! pass that removes anything says so in one `prune` event (the whole entries and their bytes, the
+//! local branches that `origin/main` has and nobody used for a day, and its fetch drops the
+//! remote-tracking branches that origin no longer has. It follows no link and removes nothing
+//! else: not the worktrees, the wiki, the ledger, the metrics store or the databases. Each pass that removes anything says so in one `prune` event (the whole entries and their bytes, the
 //! big files' count and bytes, and each branch with its commit), and the daemon's log has a line for each thing removed, with its size.
 //! `factory prune` runs a pass now; with `--dry-run` it only says what one would remove.
 
