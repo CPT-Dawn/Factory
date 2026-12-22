@@ -45,16 +45,23 @@ CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, ts INTEGER NOT NULL, typ
 CREATE INDEX IF NOT EXISTS events_type_ts ON events(type, ts);
 CREATE TABLE IF NOT EXISTS commits (repo TEXT NOT NULL, sha TEXT NOT NULL, ts INTEGER NOT NULL, subject TEXT NOT NULL, type TEXT, files TEXT NOT NULL, PRIMARY KEY (repo, sha));
 CREATE TABLE IF NOT EXISTS ci_runs (repo TEXT NOT NULL, id INTEGER NOT NULL, branch TEXT, sha TEXT, workflow TEXT, event TEXT, conclusion TEXT, attempt INTEGER, ts INTEGER NOT NULL, PRIMARY KEY (repo, id));
-CREATE TABLE IF NOT EXISTS prs (repo TEXT NOT NULL, number INTEGER NOT NULL, branch TEXT, state TEXT, created INTEGER NOT NULL, merged INTEGER, closed INTEGER, PRIMARY KEY (repo, number));
+CREATE TABLE IF NOT EXISTS prs (repo TEXT NOT NULL, number INTEGER NOT NULL, branch TEXT, state TEXT, created INTEGER NOT NULL, merged INTEGER, closed INTEGER, head TEXT, PRIMARY KEY (repo, number));
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 ";
 
-/// Columns added since the first schema. A store that lacks one gains it, and its Claude
-/// session logs are read again on the next pass (a size of -1 never matches).
-const ADDED: [(&str, &str); 3] = [
-    ("sessions", "agent"),
-    ("sessions", "reviews"),
-    ("sessions", "usage"),
+/// Has the Claude session logs read again on the next pass: a size of -1 never matches.
+const REREAD_SESSIONS: &str = "UPDATE sessions SET size = -1 WHERE kind NOT IN ('codex', 'agy')";
+/// Has the pull requests read again on the next pass: GitHub can't call a page unchanged that no
+/// ETag was sent for.
+const REREAD_PULLS: &str = "DELETE FROM meta WHERE key LIKE 'etag:%:pulls:%'";
+
+/// Columns added since the first schema, each with what has its rows read again. A store that
+/// lacks one gains it.
+const ADDED: [(&str, &str, &str); 4] = [
+    ("sessions", "agent", REREAD_SESSIONS),
+    ("sessions", "reviews", REREAD_SESSIONS),
+    ("sessions", "usage", REREAD_SESSIONS),
+    ("prs", "head", REREAD_PULLS),
 ];
 
 /// The parser's version, counted on from the bun tool's `PARSER`: a store an older parser wrote
@@ -108,6 +115,18 @@ fn busy(e: &rusqlite::Error) -> bool {
         e.sqlite_error_code(),
         Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
     )
+}
+
+/// What a branch's pull requests came to.
+#[derive(Clone, Debug, Default)]
+pub struct Pulls {
+    /// Whether one is open.
+    pub open: bool,
+    /// When the last of them was merged, in unix seconds.
+    pub merged: Option<i64>,
+    /// When the last of them was merged or closed, in unix seconds, and the last commit it had.
+    /// A fork's is left out: its branch is another of the same name.
+    pub ended: Option<(i64, String)>,
 }
 
 /// The metrics store, open.
@@ -168,16 +187,22 @@ impl Metrics {
             .collect()
     }
 
-    /// When the last pull request of each branch was merged, in unix seconds, by its repo's
-    /// folder name and its branch.
-    pub fn merged_branches(&self) -> rusqlite::Result<HashMap<(String, String), i64>> {
-        self.db
-            .prepare(
-                "SELECT repo, branch, MAX(merged) FROM prs
-                 WHERE merged IS NOT NULL AND branch IS NOT NULL GROUP BY repo, branch",
-            )?
-            .query_map([], |r| Ok(((r.get(0)?, r.get(1)?), r.get(2)?)))?
-            .collect()
+    /// What the pull requests of each branch came to, by its repo's folder name and its branch.
+    pub fn branch_pulls(&self) -> rusqlite::Result<HashMap<(String, String), Pulls>> {
+        let mut branches: HashMap<(String, String), Pulls> = HashMap::new();
+        let mut stmt = self.db.prepare(
+            "SELECT repo, branch, COALESCE(state, '') = 'OPEN', merged, COALESCE(merged, closed), head
+             FROM prs WHERE branch IS NOT NULL",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(r) = rows.next()? {
+            let pulls = branches.entry((r.get(0)?, r.get(1)?)).or_default();
+            pulls.open |= r.get::<_, bool>(2)?;
+            pulls.merged = pulls.merged.max(r.get(3)?);
+            let (at, head): (Option<i64>, Option<String>) = (r.get(4)?, r.get(5)?);
+            pulls.ended = pulls.ended.take().max(at.zip(head));
+        }
+        Ok(branches)
     }
 
     /// The Claude sessions that ended from `since` on, in unix seconds, each with its model.
@@ -205,6 +230,11 @@ impl Metrics {
         self.moment(&ci_read_key(checkout))
     }
 
+    /// When the pull requests of `checkout` were last read, in unix seconds; None before the first.
+    pub fn pulls_read(&self, checkout: &Path) -> rusqlite::Result<Option<i64>> {
+        self.moment(&pulls_read_key(checkout))
+    }
+
     fn moment(&self, key: &str) -> rusqlite::Result<Option<i64>> {
         let value: Option<String> = self
             .db
@@ -221,13 +251,12 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
         return Ok(());
     }
     let tx = Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-    let reread = "UPDATE sessions SET size = -1 WHERE kind NOT IN ('codex', 'agy')";
-    for (table, column) in missing_columns(&tx)? {
+    for (table, column, reread) in missing_columns(&tx)? {
         tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
         tx.execute(reread, [])?;
     }
     if stale(&tx)? {
-        tx.execute(reread, [])?;
+        tx.execute(REREAD_SESSIONS, [])?;
         tx.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('parser', ?1)",
             [PARSER.to_string()],
@@ -237,9 +266,11 @@ fn migrate(db: &Connection) -> rusqlite::Result<()> {
 }
 
 /// The columns of [`ADDED`] the store lacks.
-fn missing_columns(db: &Connection) -> rusqlite::Result<Vec<(&'static str, &'static str)>> {
+fn missing_columns(
+    db: &Connection,
+) -> rusqlite::Result<Vec<(&'static str, &'static str, &'static str)>> {
     let mut missing = Vec::new();
-    for (table, column) in ADDED {
+    for (table, column, reread) in ADDED {
         let mut stmt = db.prepare(&format!("PRAGMA table_info({table})"))?;
         let has = stmt
             .query_map([], |r| r.get::<_, String>(1))?
@@ -247,7 +278,7 @@ fn missing_columns(db: &Connection) -> rusqlite::Result<Vec<(&'static str, &'sta
             .iter()
             .any(|c| c == column);
         if !has {
-            missing.push((table, column));
+            missing.push((table, column, reread));
         }
     }
     Ok(missing)
@@ -799,16 +830,23 @@ fn etag_key(checkout: &Path, listing: Listing, page: usize) -> String {
 /// A page of a listing that changed: its number, the ETag GitHub gave it, and what it holds.
 type Page = (usize, Option<String>, Value);
 
+/// The pages of a listing that changed, and whether every page asked for was answered.
+struct Changed {
+    pages: Vec<Page>,
+    whole: bool,
+}
+
 /// The pages of a listing that changed since the last pass read them, each with its ETag:
 /// page 1 always asked, each page after it while the one before was full, or unchanged with a
-/// next page on record. None when page 1 can't be read (no GitHub remote, gh failing).
+/// next page on record. None when page 1 can't be read (no GitHub remote, gh failing). When a
+/// later page can't, the one before it goes without its ETag, so the next pass reads both again.
 fn changed_pages(
     db: &Connection,
     listings: &dyn Listings,
     path: &Path,
     listing: Listing,
     pages: usize,
-) -> rusqlite::Result<Option<Vec<Page>>> {
+) -> rusqlite::Result<Option<Changed>> {
     let etag = |page: usize| -> rusqlite::Result<Option<String>> {
         db.query_row(
             "SELECT value FROM meta WHERE key = ?1",
@@ -817,12 +855,19 @@ fn changed_pages(
         )
         .optional()
     };
-    let mut changed = Vec::new();
+    let mut changed: Vec<Page> = Vec::new();
+    let mut whole = true;
     for page in 1..=pages {
         let sent = etag(page)?;
         match listings.page(path, listing, page, sent.as_deref()) {
             Err(_) if page == 1 => return Ok(None),
-            Err(_) => break,
+            Err(_) => {
+                whole = false;
+                if let Some((_, etag, _)) = changed.last_mut() {
+                    *etag = None;
+                }
+                break;
+            }
             Ok(Fetched::NotModified) => {
                 if etag(page + 1)?.is_none() {
                     break;
@@ -840,12 +885,20 @@ fn changed_pages(
             }
         }
     }
-    Ok(Some(changed))
+    Ok(Some(Changed {
+        pages: changed,
+        whole,
+    }))
 }
 
 /// The meta key that keeps when a checkout's CI runs were last read, changed or not.
 fn ci_read_key(checkout: &Path) -> String {
     format!("ci_read:{}", checkout.display())
+}
+
+/// The meta key that keeps when a checkout's pull requests were last read whole, changed or not.
+fn pulls_read_key(checkout: &Path) -> String {
+    format!("pulls_read:{}", checkout.display())
 }
 
 /// CI runs and PRs from GitHub, each page read only when it changed since the last pass read
@@ -875,14 +928,21 @@ fn ingest_github(
         path,
         Listing::Pulls,
         stats_git::PR_PAGES,
-    )?
-    .unwrap_or_default();
+    )?;
+    let pulls_whole = pulls.as_ref().is_some_and(|pulls| pulls.whole);
+    let (runs, pulls) = (runs.pages, pulls.map_or_else(Vec::new, |pulls| pulls.pages));
     let tx = metrics.db.transaction()?;
     let (mut run_count, mut pr_count) = (0, 0);
     tx.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
         params![ci_read_key(path), now.to_string()],
     )?;
+    if pulls_whole {
+        tx.execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+            params![pulls_read_key(path), now.to_string()],
+        )?;
+    }
     for (_, _, value) in &runs {
         let (rows, _) = stats_git::run_rows(value, now);
         for r in &rows {
@@ -897,8 +957,8 @@ fn ingest_github(
         let rows = stats_git::pr_rows(value, now);
         for p in &rows {
             tx.execute(
-                "INSERT OR REPLACE INTO prs (repo, number, branch, state, created, merged, closed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![repo, sql(&p.number), p.branch, p.state, p.created, p.merged, p.closed],
+                "INSERT OR REPLACE INTO prs (repo, number, branch, state, created, merged, closed, head) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![repo, sql(&p.number), p.branch, p.state, p.created, p.merged, p.closed, p.head],
             )?;
         }
         pr_count += rows.len();

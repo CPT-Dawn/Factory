@@ -1,3 +1,7 @@
+---
+status: superseded by ADR-0008
+---
+
 # Closing a worktree accepts the window between its scan and git's removal
 
 When the daemon closes a merged lead, it looks for a repository in the worktree's ignored folders right before it asks `git worktree remove`, and keeps the worktree if it finds one. A repository made there after that look, before git removes the folder, goes with the worktree. That window is accepted: the close does not try to close it (Factory#107, left from #105).

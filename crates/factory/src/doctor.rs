@@ -23,6 +23,8 @@ use crate::whole;
 
 mod facts;
 
+pub use facts::{each, file_name};
+
 /// `factory doctor`.
 pub fn run() -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
