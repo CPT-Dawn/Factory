@@ -1809,6 +1809,7 @@ enum Queued {
 /// else the one its devlab call holds, so a caller that never heard of its place keeps it too.
 /// The caller counts as attached from here.
 fn enqueue(lab: &Lab, p: &AcquireParams) -> Answer<(Queued, Option<RunRow>)> {
+    let seen = lab.attached.borrow().shown.clone();
     lab.write(|c, now| {
         let kept = store::place(c, p)?;
         let queued = match kept {
@@ -1826,6 +1827,12 @@ fn enqueue(lab: &Lab, p: &AcquireParams) -> Answer<(Queued, Option<RunRow>)> {
             },
             None => {
                 let (id, deadline_ms) = insert(c, p, now)?;
+                // Another owner leaves it a phone from now on, however long its first look takes.
+                if let Some(ask) = &p.devices {
+                    let lease = serving(c, p)?;
+                    let need = device_need(ask, lease.as_ref(), seen.as_deref(), u32::MAX, false);
+                    activity::set_ask(c, id, Some(need))?;
+                }
                 Queued::Waiting {
                     id,
                     deadline_ms,

@@ -282,6 +282,42 @@ fn a_waiter_gets_the_phone_only_once_the_last_lease_is_cleaned_off_it() {
     );
 }
 
+/// Both owners' looks wait for the same look at the freed phone. The owner that holds a phone
+/// asked first, but the other one waits for one too, and gets it.
+#[test]
+fn a_request_still_at_its_first_look_already_has_a_phone_left_to_it() {
+    let (sandbox, world, _) = phones(2);
+    let (lead, third, other) = (Agent::start(), Agent::start(), Agent::start());
+    let [a, b, c, d] = ["plain-a", "plain-b", "plain-c", "plain-d"].map(|n| world.worktree(n));
+    let ask = ["acquire", "--phone", "--quiet", "--wait", "20"];
+    let first = run(for_owner(&sandbox, &a, lead.pid(), &ask));
+    assert_eq!(first.code, 0, "{first:?}");
+    let freed = run(for_owner(&sandbox, &c, third.pid(), &ask));
+    assert_eq!(phone_of(&freed), "FAKEPHONE02", "{freed:?}");
+    let more = spawn(for_owner(&sandbox, &b, lead.pid(), &ask));
+    await_waiter(&sandbox, &b);
+    let look = "*'FAKEPHONE02 shell '*'dumpsys power'*";
+    let holds = hold_call(&sandbox, "adb", look, 1);
+    let releasing = spawn(for_owner(&sandbox, &c, third.pid(), &["release"]));
+    assert!(poll_until(|| holds.began(1)), "nothing looked at it");
+
+    let theirs = spawn(for_owner(&sandbox, &d, other.pid(), &ask));
+    let queued = poll_until(|| {
+        let status = sandbox.factory(&["status", "--json"]);
+        let status: serde_json::Value = serde_json::from_str(&status.stdout).unwrap_or_default();
+        status["lab"]["queue"].as_array().map(Vec::len) == Some(2)
+    });
+    holds.open(1);
+
+    assert!(queued, "the second request never queued");
+    assert_eq!(finish(releasing).code, 0);
+    let served = finish(theirs);
+    assert_eq!(phone_of(&served), "FAKEPHONE02", "{served:?}");
+    let released = run(for_owner(&sandbox, &a, lead.pid(), &["release"]));
+    assert_eq!(released.code, 0, "{released:?}");
+    assert_eq!(phone_of(&finish(more)), "FAKEPHONE01");
+}
+
 #[test]
 fn a_leased_command_is_told_when_it_started_unless_its_caller_says() {
     let (sandbox, world) = lab();

@@ -142,3 +142,9 @@ Each test that failed once and passed again, and what made it.
 - **Symptom**: 2 of 14 full runs under load refused with "at most 1" for the whole poll.
 - **Cause**: not reproduced in 96 runs under load, before the fix or after. The refusal counted a phone whose look had not ended, or was over 10 s old, as no phone at all. A user met that too: `devlab run --devices 2` right after a plug was refused.
 - **Fix**: such a phone counts toward the cap until a look says what it is, and the request waits. `lab_speed::a_phone_plugged_a_moment_ago_is_waited_for_not_ruled_out` holds the look to see it.
+
+## 2026-12-23: lab_each::a_second_owner_who_waits_gets_the_next_phone_given_back
+
+- **Symptom**: "outlived 30s", once in three full runs on the merge of the lease speed work, then 2 of 96 runs under load. The branch it was merged from passed 96 of 96.
+- **Cause**: the code. A request counted as waiting for a phone only once its first look had ended, and that look waits for the look at a phone just given back. Meanwhile the owner that already held phones took that one too, as if nobody else waited.
+- **Fix**: what a request asks for is recorded as it queues. `lab_speed::a_request_still_at_its_first_look_already_has_a_phone_left_to_it` holds the look, and failed 3 of 3 times before.
