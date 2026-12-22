@@ -81,7 +81,7 @@ const EVIDENCE: &str = "factory-evidence.md";
 /// The longest a review may run, in seconds: a week.
 const MAX_TIMEOUT_S: u64 = 7 * 24 * 60 * 60;
 /// A touched doc larger than this is named in the bundle, not carried.
-const DOC_BYTES: u64 = 12 * 1024;
+const DOC_BYTES: usize = 12 * 1024;
 /// The reviewer skill a prompt carries when neither the caller nor the config names one.
 const DEFAULT_SKILL: &str = ".agents/skills/code-review/SKILL.md";
 /// The reviewer rules the Claude stand-in's prompt carries when the config names none: the file
@@ -975,19 +975,14 @@ impl Inputs {
             Some(spec) => fetch_spec(spec, &files.spec, &mut notes)?,
             None => None,
         };
-        let top = repo.toplevel().map_err(git_failed)?;
-        let docs = touched
-            .iter()
-            .filter(|change| change.path.ends_with(".md"))
-            .filter_map(|change| {
-                let path = top.join(&change.path);
-                let meta = fs::metadata(&path).ok().filter(|meta| meta.is_file())?;
-                let text = (meta.len() < DOC_BYTES)
-                    .then(|| fs::read_to_string(&path).ok())
-                    .flatten();
-                Some((change.path.clone(), text))
-            })
-            .collect();
+        let mut docs = Vec::new();
+        for change in touched.iter().filter(|c| c.path.ends_with(".md")) {
+            // None is a doc the change deletes.
+            if let Some(text) = repo.text(&head, &change.path).map_err(git_failed)? {
+                let short = text.len() < DOC_BYTES;
+                docs.push((change.path.clone(), short.then_some(text)));
+            }
+        }
         let standards = standards(repo, &base_commit, &head)?;
         let evidence = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
         let evidence = fs::read_to_string(&evidence)

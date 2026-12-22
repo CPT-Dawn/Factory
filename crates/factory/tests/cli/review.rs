@@ -2157,3 +2157,28 @@ fn a_fix_round_keeps_a_finding_on_a_file_with_a_non_ascii_name_whatever_gits_pre
         );
     }
 }
+
+#[test]
+fn a_touched_doc_is_carried_as_committed_not_as_the_working_tree_has_it() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    codex_only(&sandbox);
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    for (name, text) in [("edited.md", "as committed\n"), ("removed.md", "kept\n")] {
+        fs::write(repo.join(name), text).unwrap();
+    }
+    sandbox.git(&repo, &["add", "."]);
+    sandbox.git(&repo, &["commit", "-q", "-m", "docs: write"]);
+    fs::write(repo.join("edited.md"), "a scribble\n").unwrap();
+    fs::remove_file(repo.join("removed.md")).unwrap();
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let bundle = fs::read_to_string(sandbox.reviews().join("t1-r1.bundle.md")).unwrap();
+    assert!(!bundle.contains("a scribble"), "{bundle}");
+    for line in ["as committed", "kept"] {
+        // Once in the diff, with its plus sign, and once in the doc itself.
+        assert!(bundle.lines().any(|l| l == line), "{line}: {bundle}");
+    }
+}
