@@ -72,14 +72,21 @@ pub enum Cooled {
     Unshown,
 }
 
-/// Refuses the database at `path` when an older factory made it: it holds tables at a schema
-/// `version` below `current`, and nothing here moves it on. One with no table is new.
-pub fn refuse_older(
+/// Refuses the database at `path` when another factory made it: a newer one, at a schema
+/// `version` past `current`, or an older one, which left tables at a version below it that nothing
+/// here moves on. One with no table is new.
+pub fn refuse_other(
     db: &Connection,
     path: &Path,
     version: i64,
     current: i64,
 ) -> Result<(), Failure> {
+    if version > current {
+        return Err(Failure::precondition(format!(
+            "the database {} is from a newer factory (schema {version}); upgrade factory",
+            path.display()
+        )));
+    }
     let made: bool = db
         .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master)", [], |row| {
             row.get(0)
@@ -116,13 +123,7 @@ impl Store {
         let version: i64 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(cannot)?;
-        if version > VERSION {
-            return Err(Failure::precondition(format!(
-                "the database {} is from a newer factory (schema {version}); upgrade factory",
-                path.display()
-            )));
-        }
-        refuse_older(&db, path, version, VERSION)?;
+        refuse_other(&db, path, version, VERSION)?;
         db.busy_timeout(busy_timeout()).map_err(cannot)?;
         // Private to its owner, as the rest of the state is; SQLite gives its WAL files the
         // database's mode.

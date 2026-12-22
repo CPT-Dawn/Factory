@@ -204,7 +204,7 @@ impl Store {
         let version: i64 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(cannot)?;
-        crate::store::refuse_older(&conn, path, version, VERSION).map_err(|f| f.message)?;
+        crate::store::refuse_other(&conn, path, version, VERSION).map_err(|f| f.message)?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(cannot)?;
         Store::make(&mut conn, version).map_err(cannot)?;
