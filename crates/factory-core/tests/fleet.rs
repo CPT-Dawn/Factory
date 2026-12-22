@@ -5,7 +5,7 @@
 use factory_core::ci::{CheckRun, WorkflowRun};
 use factory_core::cockpit::{self, Snapshot};
 use factory_core::fleet::{
-    Ci, Job, Main, PullState, RepoCi, Runner, RunnerState, github_repo, is_repo,
+    Ci, Job, Main, MainState, RepoCi, Runner, RunnerState, github_repo, is_repo,
 };
 use factory_core::status::{self, Claude, Status};
 use factory_core::timestamp::Timestamp;
@@ -123,30 +123,30 @@ fn find<'a>(feed: &'a Value, list: &str, id: &str) -> &'a Value {
 
 #[test]
 fn a_pull_request_fails_as_soon_as_one_check_failed_even_while_others_run() {
-    let cases: [(&[CheckRun], PullState); 5] = [
-        (&[], PullState::Pending),
-        (&[run("lint", "in_progress", None)], PullState::Pending),
+    let cases: [(&[CheckRun], MainState); 5] = [
+        (&[], MainState::Pending),
+        (&[run("lint", "in_progress", None)], MainState::Pending),
         (
             &[
                 run("lint", "in_progress", None),
                 run("test", "completed", Some("failure")),
             ],
-            PullState::Failing,
+            MainState::Failing,
         ),
         (
             &[
                 run("lint", "completed", Some("success")),
                 run("docs", "completed", Some("skipped")),
             ],
-            PullState::Passing,
+            MainState::Passing,
         ),
         (
             &[run("test", "completed", Some("cancelled"))],
-            PullState::Failing,
+            MainState::Failing,
         ),
     ];
     for (runs, state) in cases {
-        assert_eq!(PullState::of(runs), state, "{runs:?}");
+        assert_eq!(MainState::of(runs, &[]), state, "{runs:?}");
     }
 }
 
@@ -157,9 +157,9 @@ fn a_pull_request_whose_failed_runs_were_rerun_is_read_by_the_reruns() {
         ..run("test", "completed", Some(conclusion))
     };
     let rerun = [numbered(1, "failure"), numbered(2, "success")];
-    assert_eq!(PullState::of(&rerun), PullState::Passing);
+    assert_eq!(MainState::of(&rerun, &[]), MainState::Passing);
     let superseded = [numbered(3, "cancelled"), numbered(4, "success")];
-    assert_eq!(PullState::of(&superseded), PullState::Passing);
+    assert_eq!(MainState::of(&superseded, &[]), MainState::Passing);
 }
 
 #[test]
@@ -182,12 +182,12 @@ fn each_watched_repo_with_ci_on_main_is_a_red_or_unknown_row_or_a_green_count() 
     let repos = vec![
         RepoCi {
             repo: "acme/web".to_owned(),
-            ..shop_main(PullState::Passing)
+            ..shop_main(MainState::Passing)
         },
-        shop_main(PullState::Failing),
+        shop_main(MainState::Failing),
         RepoCi {
             repo: "acme/api".to_owned(),
-            ..shop_main(PullState::Pending)
+            ..shop_main(MainState::Pending)
         },
         RepoCi {
             repo: "acme/docs".to_owned(),
@@ -222,7 +222,7 @@ fn each_watched_repo_with_ci_on_main_is_a_red_or_unknown_row_or_a_green_count() 
 
 #[test]
 fn the_chip_is_all_green_once_every_main_is() {
-    let snapshot = snapshot(ci(shop_main(PullState::Passing)));
+    let snapshot = snapshot(ci(shop_main(MainState::Passing)));
     let feed = cockpit::feed(&snapshot);
     let chip = feed.glance.iter().find(|chip| chip.id == "ci");
     assert_eq!(chip.map(|chip| chip.text.as_str()), Some("all green"));
@@ -244,7 +244,7 @@ fn without_watched_repos_the_ci_section_is_empty_and_has_no_chip() {
 
 #[test]
 fn a_failed_read_keeps_the_last_counts_stale_since_the_last_good_answer_and_github_unreachable() {
-    let mut repo = shop_main(PullState::Passing);
+    let mut repo = shop_main(MainState::Passing);
     repo.error = Some("gh: API rate limit exceeded (HTTP 403)".to_owned());
     let feed = feed(ci(repo));
     let card = find(&feed, "sections", "ci");
@@ -402,7 +402,7 @@ fn a_remote_on_github_names_its_repo_in_each_way_git_writes_one() {
 }
 
 /// acme/shop with main's latest head at `42fdcd84…` in `state`.
-fn shop_main(state: PullState) -> RepoCi {
+fn shop_main(state: MainState) -> RepoCi {
     RepoCi {
         main: Some(Main {
             sha: "42fdcd84aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d".to_owned(),
@@ -415,7 +415,7 @@ fn shop_main(state: PullState) -> RepoCi {
 
 #[test]
 fn a_red_main_is_loud_on_the_chip_the_row_the_line_and_the_status_screen() {
-    let snapshot = snapshot(ci(shop_main(PullState::Failing)));
+    let snapshot = snapshot(ci(shop_main(MainState::Failing)));
     let built = cockpit::feed(&snapshot);
     let feed = serde_json::to_value(&built).unwrap_or(Value::Null);
 
@@ -433,12 +433,12 @@ fn a_red_main_is_loud_on_the_chip_the_row_the_line_and_the_status_screen() {
 
 #[test]
 fn a_green_or_pending_main_shows_its_sha_before_the_runners() {
-    let green = ci(shop_main(PullState::Passing));
+    let green = ci(shop_main(MainState::Passing));
     assert_eq!(
         green.summary(now()),
         "main green shop@42fdcd8 · 2/4 busy, 1 offline, 1 missing · none queued"
     );
-    let pending = ci(shop_main(PullState::Pending));
+    let pending = ci(shop_main(MainState::Pending));
     assert!(
         pending
             .summary(now())
@@ -464,21 +464,21 @@ fn a_head_with_an_unfinished_workflow_run_is_pending_unless_a_check_failed_alrea
     let cases = [
         (
             run("lint", "completed", Some("success")),
-            PullState::Pending,
+            MainState::Pending,
         ),
         // A cancelled run alone may yet be superseded by the queued one.
         (
             run("lint", "completed", Some("cancelled")),
-            PullState::Pending,
+            MainState::Pending,
         ),
         (
             run("lint", "completed", Some("failure")),
-            PullState::Failing,
+            MainState::Failing,
         ),
     ];
     for (check, state) in cases {
         let runs = std::slice::from_ref(&check);
-        assert_eq!(PullState::of_head(runs, &queued), state, "{check:?}");
+        assert_eq!(MainState::of(runs, &queued), state, "{check:?}");
     }
 }
 
@@ -486,7 +486,7 @@ fn a_head_with_an_unfinished_workflow_run_is_pending_unless_a_check_failed_alrea
 fn a_repo_needs_watching_while_mains_head_has_an_unfinished_workflow_run() {
     let quiet = RepoCi {
         jobs: Vec::new(),
-        ..shop_main(PullState::Pending)
+        ..shop_main(MainState::Pending)
     };
     // Pending with no run to wait on, as a repo without CI reads, is nothing to watch.
     assert!(!quiet.needs_watching());

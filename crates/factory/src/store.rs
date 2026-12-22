@@ -11,7 +11,7 @@ use std::path::Path;
 
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
-use factory_core::fleet::{Job, Main, PullState, RepoCi, Runner, RunnerState};
+use factory_core::fleet::{Job, Main, MainState, RepoCi, Runner, RunnerState};
 use factory_core::history::{self, HistoryRow};
 use factory_core::quota::Quota;
 use factory_core::status::QueuedReview;
@@ -853,7 +853,7 @@ impl Store {
                     let state: String = row.get(1)?;
                     Ok(Main {
                         sha: row.get(0)?,
-                        state: PullState::parse(&state),
+                        state: MainState::parse(&state),
                         unfinished: row.get(2)?,
                     })
                 },

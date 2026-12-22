@@ -133,7 +133,7 @@ pub const MAIN: &str = "main";
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Main {
     pub sha: String,
-    pub state: PullState,
+    pub state: MainState,
     /// Whether a workflow run on that head is still to run or running, whatever `state` says:
     /// one queued behind its concurrency group has no job yet, so only this keeps the repo
     /// watched until it ends.
@@ -145,9 +145,9 @@ impl Main {
     /// `red`, `green` or `pending`.
     pub fn word(&self) -> &'static str {
         match self.state {
-            PullState::Failing => "red",
-            PullState::Passing => "green",
-            PullState::Pending => "pending",
+            MainState::Failing => "red",
+            MainState::Passing => "green",
+            MainState::Pending => "pending",
         }
     }
 
@@ -271,10 +271,10 @@ impl Job {
     }
 }
 
-/// Where a head's checks stand.
+/// Where the checks of main's head stand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum PullState {
+pub enum MainState {
     /// Every check finished and none failed.
     Passing,
     /// Some check finished and failed.
@@ -283,44 +283,39 @@ pub enum PullState {
     Pending,
 }
 
-impl PullState {
+impl MainState {
     /// Where a head's runs stand, by the newest run of each check: failing as soon as one
-    /// failed, even while others run, and once all finished with one cancelled.
-    pub fn of(runs: &[CheckRun]) -> PullState {
-        PullState::of_head(runs, &[])
-    }
-
-    /// [`PullState::of`] for a head whose workflow runs were read too: it is not passing,
-    /// nor failing on a cancelled run alone, while one is still to run or running
-    /// ([`ci::head_verdict`]).
-    pub fn of_head(runs: &[CheckRun], workflows: &[WorkflowRun]) -> PullState {
+    /// failed, even while others run, and once all finished with one cancelled. It is not
+    /// passing, nor failing on a cancelled run alone, while one of its `workflows` is still to
+    /// run or running ([`ci::head_verdict`]).
+    pub fn of(runs: &[CheckRun], workflows: &[WorkflowRun]) -> MainState {
         if ci::latest(runs)
             .iter()
             .any(|run| run.bucket() == ci::Bucket::Failed)
         {
-            return PullState::Failing;
+            return MainState::Failing;
         }
         match ci::head_verdict(runs, workflows) {
-            Verdict::Pending { .. } | Verdict::Between => PullState::Pending,
-            Verdict::Finished(tally) if tally.exit() == Exit::Ok => PullState::Passing,
-            Verdict::Finished(_) => PullState::Failing,
+            Verdict::Pending { .. } | Verdict::Between => MainState::Pending,
+            Verdict::Finished(tally) if tally.exit() == Exit::Ok => MainState::Passing,
+            Verdict::Finished(_) => MainState::Failing,
         }
     }
 
     pub fn word(self) -> &'static str {
         match self {
-            PullState::Passing => "passing",
-            PullState::Failing => "failing",
-            PullState::Pending => "pending",
+            MainState::Passing => "passing",
+            MainState::Failing => "failing",
+            MainState::Pending => "pending",
         }
     }
 
-    /// The state [`PullState::word`] names; pending for a word it never gives.
-    pub fn parse(word: &str) -> PullState {
-        [PullState::Passing, PullState::Failing]
+    /// The state [`MainState::word`] names; pending for a word it never gives.
+    pub fn parse(word: &str) -> MainState {
+        [MainState::Passing, MainState::Failing]
             .into_iter()
             .find(|state| state.word() == word)
-            .unwrap_or(PullState::Pending)
+            .unwrap_or(MainState::Pending)
     }
 }
 
@@ -523,7 +518,7 @@ impl Ci {
             self.repos.iter().filter_map(move |repo| {
                 let main = repo.main.as_ref()?;
                 let name = repo.repo.rsplit('/').next().unwrap_or(&repo.repo);
-                ((main.state == PullState::Failing) == red)
+                ((main.state == MainState::Failing) == red)
                     .then(|| format!("main {} {name}@{}", main.word(), main.short()))
             })
         };
