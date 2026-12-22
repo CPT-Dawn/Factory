@@ -27,9 +27,8 @@ use serde_json::{Value, json};
 
 use crate::clock;
 use crate::config::{self, StatsSources};
-use crate::doctor::file_name;
 use crate::output::{Done, Failure};
-use crate::paths::{Paths, look_every};
+use crate::paths::{Paths, file_name, look_every};
 
 pub mod digest;
 pub mod report;

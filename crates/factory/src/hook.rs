@@ -20,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use factory_adapters::git::{GitRepo, Repo, TOO_MUCH};
+use factory_adapters::git::{GitDir, GitRepo, Repo, TOO_MUCH};
 use factory_adapters::procfs::ProcFs;
 use factory_core::exit::Exit;
 use factory_core::hook::{self, Commit, GitAction, PreTool};
@@ -31,7 +31,7 @@ use crate::client;
 use crate::config;
 use crate::log;
 use crate::output::{self, Failure};
-use crate::paths::{self, Paths, expand_home};
+use crate::paths::{self, Paths, expand_home, file_name};
 
 pub fn run(command: &HookCommand, json: bool) -> ExitCode {
     // Its input is the status line's, not a hook call's, and it fails in silence.
@@ -151,30 +151,18 @@ fn log_dialog(input: &Value, dialog: hook::Dialog) -> Result<(), Failure> {
 }
 
 /// The repo a directory belongs to, a worktree's its main repo; the folder's name outside one.
-/// Read from the `.git` git itself reads, as a git process would spend a good part of the hook's
-/// time budget.
 pub(crate) fn repo_name(dir: &Path) -> String {
     let main = dir.ancestors().find_map(|top| {
-        let git = top.join(".git");
-        if git.is_dir() {
+        let git = GitDir::of(top)?;
+        if !git.linked {
             return Some(top.to_path_buf());
         }
-        // A worktree's `.git` names its git dir, whose `commondir` leads to the main repo's.
-        let link = fs::read_to_string(&git).ok()?;
-        let own = top.join(link.strip_prefix("gitdir:")?.trim());
-        match fs::read_to_string(own.join("commondir")) {
-            Ok(common) => fs::canonicalize(own.join(common.trim()))
-                .ok()?
-                .parent()
-                .map(Path::to_path_buf),
-            // A submodule's git dir has none: it is a repo of its own.
-            Err(_) => Some(top.to_path_buf()),
-        }
+        fs::canonicalize(git.path)
+            .ok()?
+            .parent()
+            .map(Path::to_path_buf)
     });
-    main.as_deref()
-        .unwrap_or(dir)
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+    file_name(main.as_deref().unwrap_or(dir))
 }
 
 /// The directory a call runs in: the one its input names, or else the hook's own.

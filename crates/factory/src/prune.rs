@@ -34,7 +34,7 @@ use crate::config::{self, PruneDays};
 use crate::doctor;
 use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
-use crate::paths::{Paths, look_every};
+use crate::paths::{Paths, file_name, look_every};
 use crate::protocol::{LOG, LogParams, LogResult};
 use crate::stats::Metrics;
 use crate::store::Store;
@@ -337,7 +337,7 @@ impl Pass {
         });
         fetched.sort_by(|(a, ..), (b, ..)| a.cmp(b));
         for (dir, fetch, finished) in fetched {
-            let repo = doctor::file_name(&dir);
+            let repo = file_name(&dir);
             if let Err(e) = fetch {
                 self.unfetched
                     .push(format!("{repo}: {e}; run `git fetch` in it to see why"));
@@ -362,7 +362,7 @@ impl Pass {
         if finished.is_empty() {
             return Ok(());
         }
-        let repo = doctor::file_name(dir);
+        let repo = file_name(dir);
         let metrics = Metrics::read_only(&paths.metrics());
         let pulls = metrics.and_then(|m| Ok((m.pulls_read(dir)?, m.branch_pulls()?)));
         let (read, pulls) =

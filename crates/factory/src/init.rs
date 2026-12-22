@@ -15,9 +15,8 @@ use factory_core::lab::config::project_config;
 use rustix::fs::{AtFlags, CWD, FileType, Mode, OFlags, openat, renameat, statat, unlinkat};
 use serde_json::{Map, Value, json};
 
-use crate::doctor::file_name;
 use crate::output::{Done, Failure};
-use crate::paths;
+use crate::paths::{self, file_name};
 
 /// What `factory init` was asked to write.
 #[derive(Debug, Default)]

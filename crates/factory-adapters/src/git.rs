@@ -201,8 +201,7 @@ impl GitRepo {
         args: &[&str],
         timeout: Duration,
     ) -> Result<Output, GitError> {
-        process::run(self.command(args), timeout)
-            .map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
+        ended(self.command(args), args, timeout)
     }
 
     /// The object `rev` names, full; none when it names none.
@@ -291,6 +290,11 @@ fn linked(path: &str, target: &str) -> Option<String> {
         }
     }
     (!names.is_empty()).then(|| names.join("/"))
+}
+
+/// Runs `command`, git with `args`, to its end, whatever its exit status.
+fn ended(command: Command, args: &[&str], timeout: Duration) -> Result<Output, GitError> {
+    process::run(command, timeout).map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
 }
 
 /// The error a git command that exited non-zero is: its first stderr line.
@@ -714,6 +718,41 @@ fn names(listing: &str) -> Vec<String> {
 const COMMIT_MARK: &str = "\u{1}\u{1}commit ";
 const PATCH_MARK: &str = "\u{1}\u{1}patch";
 
+/// The git dir that holds a checkout's config and refs, read from its files: a git process would
+/// cost a hook a good part of its time budget.
+pub struct GitDir {
+    pub path: PathBuf,
+    /// Whether the checkout is a linked worktree, so that `path` is its main repo's.
+    pub linked: bool,
+}
+
+impl GitDir {
+    /// The git dir of the checkout whose top folder is `top`; None when it is no checkout's.
+    pub fn of(top: &Path) -> Option<GitDir> {
+        let git = top.join(".git");
+        if git.is_dir() {
+            return Some(GitDir {
+                path: git,
+                linked: false,
+            });
+        }
+        // A worktree's `.git` names its git dir, whose `commondir` leads to the main repo's.
+        let link = fs::read_to_string(&git).ok()?;
+        let own = top.join(link.strip_prefix("gitdir:")?.trim());
+        Some(match fs::read_to_string(own.join("commondir")) {
+            Ok(common) => GitDir {
+                path: own.join(common.trim()),
+                linked: true,
+            },
+            // A submodule's git dir has none: it is a repo of its own.
+            Err(_) => GitDir {
+                path: own,
+                linked: false,
+            },
+        })
+    }
+}
+
 impl GitRepo {
     /// Runs each git command to its end, side by side, in order of `jobs`, with `variables` set.
     fn all(
@@ -729,8 +768,7 @@ impl GitRepo {
                         let args = as_strs(args);
                         let mut command = self.command(&args);
                         command.envs(variables.iter().map(|(name, value)| (name, value)));
-                        process::run(command, TIMEOUT)
-                            .map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
+                        ended(command, &args, TIMEOUT)
                     })
                 })
                 .collect();
