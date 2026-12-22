@@ -14,6 +14,10 @@ pub const LEAST_BIG_FILE_DAYS: u32 = 2;
 /// How many days a finished branch may go unused before it goes.
 pub const BRANCH_DAYS: u32 = 1;
 
+/// How many days a completed CI job stays in the daemon's database: its readers want only each
+/// repo's latest few, which stay however old they are.
+const CI_JOB_DAYS: i64 = 7;
+
 /// The bytes a file must be larger than to count as big.
 const BIG_FILE_BYTES: u64 = 1_000_000;
 
@@ -50,6 +54,11 @@ pub fn is_stale(newest_ms: i64, now_ms: i64, keep_days: u32) -> bool {
 /// after that.
 pub fn is_due(last_ms: Option<i64>, now_ms: i64) -> bool {
     last_ms.is_none_or(|last| now_ms.saturating_sub(last) >= PERIOD_MS)
+}
+
+/// When a completed CI job must have ended, at `now_ms`, to stay.
+pub fn ci_job_cutoff(now_ms: i64) -> i64 {
+    now_ms.saturating_sub(CI_JOB_DAYS * DAY_MS)
 }
 
 #[cfg(test)]

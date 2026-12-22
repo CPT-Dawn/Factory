@@ -638,6 +638,50 @@ fn a_run_that_queued_and_completed_between_two_reads_keeps_its_jobs_times() {
 }
 
 #[test]
+fn the_daily_prune_forgets_old_completed_jobs_but_each_repos_latest_ten() {
+    let recent = (jiff::Timestamp::now() - jiff::SignedDuration::from_mins(10)).to_string();
+    // Eleven recent jobs: both old ones go. Two recent: the latest eight old ones stay.
+    for recents in [11, 2] {
+        let sandbox = watching(0);
+        let github = FakeGitHub::install(&sandbox);
+        let old = 13 - recents;
+        let jobs: Vec<Job> = (1..=13)
+            .map(|id| {
+                let at = if id <= old {
+                    "2026-01-01T10:00:00Z"
+                } else {
+                    &recent
+                };
+                Job {
+                    id,
+                    name: "gate",
+                    status: "completed",
+                    conclusion: Some("success"),
+                    created: at,
+                    started: Some(at),
+                    completed: Some(at),
+                    runner: None,
+                    labels: &[],
+                }
+            })
+            .collect();
+        github.latest_runs(&[(7, &recent)]);
+        github.jobs(7, &jobs);
+
+        let latest = shop_when(&sandbox, |shop| shop["finished"] != json!([]))["finished"].clone();
+        assert_eq!(latest.as_array().unwrap().len(), 10, "{latest}");
+        move_clock(&sandbox, 86_460);
+
+        let gone = if recents == 11 { 2 } else { 3 };
+        let line = format!("factory: prune: forgot {gone} completed CI jobs");
+        let log =
+            || std::fs::read_to_string(sandbox.path("run/factory/daemon.log")).unwrap_or_default();
+        assert!(poll_until(|| log().contains(&line)), "{line}: {}", log());
+        assert_eq!(status(&sandbox)["ci"]["repos"][0]["finished"], latest);
+    }
+}
+
+#[test]
 fn a_run_past_the_first_page_of_runs_updated_since_the_last_read_keeps_its_jobs_times() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);

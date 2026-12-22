@@ -185,6 +185,8 @@ impl Store {
                  labels TEXT,
                  PRIMARY KEY (repo, id)
              );
+             CREATE INDEX IF NOT EXISTS ci_job_finished
+                 ON ci_job (repo, status, finished_ms DESC, id DESC);
              CREATE TABLE IF NOT EXISTS ci_pull (
                  repo TEXT NOT NULL,
                  number INTEGER NOT NULL,
@@ -757,6 +759,21 @@ impl Store {
             params![before],
         )
     }
+
+    /// Drops the completed CI jobs that ended before `before` (in milliseconds since the epoch),
+    /// but for the latest of each repo that [`Store::ci`] reads; how many went.
+    pub fn prune_ci_jobs(&self, before: i64) -> rusqlite::Result<usize> {
+        self.db.execute(
+            "DELETE FROM ci_job
+             WHERE status = 'completed' AND COALESCE(finished_ms, started_ms, queued_ms, 0) < ?1
+                 AND id NOT IN (
+                     SELECT id FROM ci_job AS kept
+                     WHERE kept.repo = ci_job.repo AND kept.status = 'completed'
+                     ORDER BY kept.finished_ms DESC, kept.id DESC LIMIT ?2)",
+            params![before, FINISHED_KEPT],
+        )
+    }
+
     /// Records a repo's CI as GitHub just answered it: its runners and open factory pull
     /// requests replace the last ones, and every job read keeps the times it had.
     pub fn record_ci(&mut self, ci: &RepoCi, read: &[Job]) -> rusqlite::Result<()> {
