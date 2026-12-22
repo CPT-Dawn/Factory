@@ -42,7 +42,7 @@
 //! [ci]
 //! poll = "30s"             # a duration: 90s, 9m, 2h
 //! repos = ["owner/name"]   # on github.com, left unwatched; the rest are read once when found, then
-//!                          # every 60s while something needs watching
+//!                          # every 60s while something needs watching, else once an hour
 //! expected = 7             # self-hosted runners the owner runs across the watched repos
 //! vps_runners = ["ci-v"]   # name prefixes of the self-hosted runners on the VPS, whose jobs take nothing here
 //!
