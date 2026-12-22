@@ -9,29 +9,15 @@ use serde_json::Value;
 
 use crate::timestamp::Timestamp;
 
-/// A label that would not make a safe file name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BadLabel(pub String);
-
-impl fmt::Display for BadLabel {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "label may only use letters, digits, _ and -, got: {:?}",
-            self.0
-        )
-    }
-}
-
-impl std::error::Error for BadLabel {}
-
 /// Checks that a review label names its files safely: `^[A-Za-z0-9_-]+$`.
-pub fn check_label(label: &str) -> Result<(), BadLabel> {
+pub fn check_label(label: &str) -> Result<(), String> {
     let safe = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
     if !label.is_empty() && label.chars().all(safe) {
         Ok(())
     } else {
-        Err(BadLabel(label.to_owned()))
+        Err(format!(
+            "label may only use letters, digits, _ and -, got: {label:?}"
+        ))
     }
 }
 
@@ -1020,33 +1006,16 @@ pub struct Reading {
     pub tallies: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReportError {
-    /// Neither a findings ledger nor a VERDICT line.
-    NoVerdict,
-}
-
-impl fmt::Display for ReportError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            ReportError::NoVerdict => {
-                f.write_str("the report has no findings ledger and no VERDICT line")
-            }
-        }
-    }
-}
-
-impl std::error::Error for ReportError {}
-
 impl Reading {
     /// Reads a report. Its findings ledger, the last fenced `json` block, decides the verdict
-    /// and the counts; without one, its VERDICT and FINDINGS lines do.
-    pub fn of(report: &str) -> Result<Reading, ReportError> {
+    /// and the counts; without one, its VERDICT and FINDINGS lines do. None when it has
+    /// neither.
+    pub fn of(report: &str) -> Option<Reading> {
         let tallies = findings_line(report);
         if let Some(findings) = ledger(report) {
-            return Ok(Reading::counted(findings, Vec::new(), tallies));
+            return Some(Reading::counted(findings, Vec::new(), tallies));
         }
-        let verdict = verdict_line(report).ok_or(ReportError::NoVerdict)?;
+        let verdict = verdict_line(report)?;
         let tally = |keys: &[&str]| {
             keys.iter()
                 .filter_map(|key| {
@@ -1062,7 +1031,7 @@ impl Reading {
             advisory: tally(&["standards_judgement", "spec_advisory"]),
             question: tally(&["questions"]),
         };
-        Ok(Reading {
+        Some(Reading {
             verdict,
             counts,
             findings: None,
@@ -1850,7 +1819,8 @@ mod tests {
             assert_eq!(check_label(good), Ok(()), "{good}");
         }
         for bad in ["", "t1/r1", "../x", "t 1", "t1.r1", "é"] {
-            assert_eq!(check_label(bad), Err(BadLabel(bad.to_owned())), "{bad}");
+            let refused = check_label(bad).unwrap_err();
+            assert!(refused.ends_with(&format!("got: {bad:?}")), "{refused}");
         }
     }
 
@@ -1997,7 +1967,7 @@ mod tests {
             assert_eq!(reading.findings, None, "{report}");
         }
         for report in ["", "prose\n", "VERDICT: maybe\n"] {
-            assert_eq!(Reading::of(report), Err(ReportError::NoVerdict), "{report}");
+            assert_eq!(Reading::of(report), None, "{report}");
         }
     }
 

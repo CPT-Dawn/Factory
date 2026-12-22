@@ -124,7 +124,7 @@ impl Args {
 }
 
 pub fn run(args: &Args) -> Result<Done, Failure> {
-    review::check_label(&args.label).map_err(|e| Failure::usage(e.to_string()))?;
+    review::check_label(&args.label).map_err(Failure::usage)?;
     review::admit(&args.label, &args.asked()).map_err(Failure::usage)?;
     let caller = args
         .tier
@@ -633,10 +633,10 @@ fn review(
         // A report with no verdict is a failed run too; one with findings is the review's
         // verdict, which no other harness is asked to better.
         let reading = match Reading::of(&text) {
-            Ok(reading) => reading,
-            Err(e) => {
+            Some(reading) => reading,
+            None => {
                 let failure = Failure::precondition(format!(
-                    "{e}: {}; read it there",
+                    "the report has no findings ledger and no VERDICT line: {}; read it there",
                     files.report.display()
                 ));
                 failed(run, &backend.name, failure);

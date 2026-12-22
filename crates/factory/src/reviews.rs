@@ -30,7 +30,7 @@ use crate::store::Store;
 use factory_core::event::Fields;
 
 pub fn wait(label: &str, timeout: Duration) -> Result<Done, Failure> {
-    check_label(label).map_err(|e| Failure::usage(e.to_string()))?;
+    check_label(label).map_err(Failure::usage)?;
     let paths = Paths::from_env()?;
     // The repo the review ran in, as the review named it; a directory that is no repo waits
     // for the label in any.
