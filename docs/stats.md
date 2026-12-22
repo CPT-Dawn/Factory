@@ -77,8 +77,11 @@ bun tool's keys).
 The header names the harness version the window ran on: the newest `harness-v*` tag in DotFiles
 made before the window ends.
 
-Four measures part from the bun tool's:
+Five measures part from the bun tool's:
 
+- **Phone time not ready.** A stretch that began before the window counts from the window's
+  start when the phone's next event shows it stayed plugged in: an unplug logs no readiness event,
+  and what follows one says `from=none`.
 - **Outcomes a week back.** A fix within 7 days can only be counted once the 7 days have passed, so
   rework (feat commits followed by a fix to the same files) and each reviewer row's "fixed within
   7 days" measure the same window a week earlier. Read at the end of a window, they then have their
