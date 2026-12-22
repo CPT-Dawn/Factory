@@ -220,6 +220,7 @@ fn each_protected_root_is_refused_and_its_neighbours_are_not() {
         "/sandbox/home/.config/systemd/user/factory.service",
         "/sandbox/home/.config/environment.d/10-path.conf",
         "/sandbox/home/.local/bin/factory",
+        "/sandbox/home/.local/share/factory/private-addresses",
     ]
     .iter()
     .map(|target| write_from(WORKTREE, target))
@@ -232,6 +233,7 @@ fn each_protected_root_is_refused_and_its_neighbours_are_not() {
         "/sandbox/home/.gemini/tmp/x",
         "/sandbox/home/.config/fish/config.fish",
         "/sandbox/home/.local/share/x",
+        "/sandbox/home/.local/share/factory/wiki/shop/index.md",
         "/sandbox/home/Kode/DotFilesOld/x",
         "/sandbox/home/.herdr/worktrees/DotFiles/dotfiles-t3/claude/.claude/settings.json",
         "/sandbox/home/.herdr/worktrees/Shop/shop-t1/src/main.rs",
