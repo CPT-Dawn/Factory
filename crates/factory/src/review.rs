@@ -525,7 +525,7 @@ fn review(
             Ok(()) => {}
             // A preflight reads the quota from the harness's usage.
             Err(ReviewerError::OutOfQuota(reset)) => {
-                cool(&mut daemon, run, &backend.name, reset, true)?;
+                cool(paths, run, &backend.name, reset, true)?;
                 continue;
             }
             Err(ReviewerError::NoSandbox(why)) => {
@@ -548,7 +548,7 @@ fn review(
                     },
                 };
                 // The review goes on whether or not this lands.
-                let _: Result<QuotaParams, _> = daemon.call(REVIEW_QUOTA, &unknown);
+                let _: Result<QuotaParams, _> = client::call(paths, REVIEW_QUOTA, &unknown);
                 run.skipped.push((backend.name.clone(), why));
                 continue;
             }
@@ -607,13 +607,7 @@ fn review(
                 }
                 // Codex's and Claude's limits are their plans' windows; agy's errors name limits
                 // its usage query does not show.
-                cool(
-                    &mut daemon,
-                    run,
-                    &backend.name,
-                    reset,
-                    backend.cli != Cli::Agy,
-                )?;
+                cool(paths, run, &backend.name, reset, backend.cli != Cli::Agy)?;
                 continue;
             }
             // Its review ran without the sandbox, so it is not kept: the next backend reviews.
@@ -664,7 +658,7 @@ fn review(
         };
         // The review is done whether or not this lands; the next run that cools it down
         // records its quota again. The daemon keeps a cooldown another review hit meanwhile.
-        let _: Result<QuotaParams, _> = daemon.call(REVIEW_QUOTA, &available);
+        let _: Result<QuotaParams, _> = client::call(paths, REVIEW_QUOTA, &available);
         break (text, reading);
     };
     let Some(chosen) = run.chosen.as_ref() else {
@@ -870,9 +864,10 @@ fn failed(run: &mut Run, backend: &str, failure: Failure) {
 }
 
 /// Cools `backend` down until its `reset`, in the daemon and in the run's record: a limit
-/// `shown_in_usage` lifts once the harness's usage reads room again.
+/// `shown_in_usage` lifts once the harness's usage reads room again. It asks on a connection of
+/// its own, as the daemon that granted the slot may have stopped while the reviewer ran.
 fn cool(
-    daemon: &mut client::Session,
+    paths: &Paths,
     run: &mut Run,
     backend: &str,
     reset: Reset,
@@ -887,7 +882,7 @@ fn cool(
             shown_in_usage,
         },
     };
-    let _: QuotaParams = daemon.call(REVIEW_QUOTA, &cooling)?;
+    let _: QuotaParams = client::call(paths, REVIEW_QUOTA, &cooling)?;
     run.cooled.push((backend.to_owned(), until));
     Ok(())
 }

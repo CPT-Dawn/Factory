@@ -1015,3 +1015,81 @@ fn a_cooled_claude_pool_is_lifted_once_its_status_line_reads_room_again() {
 
     assert_ne!(pool_quota(&sandbox, "claude"), "cooling");
 }
+
+#[test]
+fn a_codex_limit_hit_after_a_daemon_restart_passes_the_review_on() {
+    for signal in [Signal::TERM, Signal::KILL] {
+        let sandbox = Sandbox::new().env("TZ", "UTC");
+        let repo = sandbox.repo();
+        configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+        let gate = gate(&sandbox);
+        let (reset, _) = reset_in_two_hours();
+        let limit = codex_out_of_quota(&reset);
+        sandbox.fake(
+            "codex",
+            &format!(
+                "echo start >> \"$0.log\"\nread go < '{}'\n{limit}",
+                gate.display()
+            ),
+        );
+        sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
+        let mut review =
+            sandbox.factory_command(&["review", "--standalone", "main", "t1", "--json"]);
+        review.current_dir(&repo);
+        let review = support::spawn(review);
+        assert!(
+            world::poll_until(|| codex_log(&sandbox).len() == 1),
+            "codex never started"
+        );
+
+        support::end_daemon(&sandbox, signal);
+        open(&gate);
+        let review = support::finish(review);
+
+        assert_eq!(review.code, 0, "{signal:?}: {review:?}");
+        let shown: Value = serde_json::from_str(&review.stdout).unwrap();
+        assert_eq!(shown["backend"], "claude", "{signal:?}: {shown}");
+        assert_eq!(
+            shown["cooled"][0]["backend"], "codex",
+            "{signal:?}: {shown}"
+        );
+        assert_eq!(
+            quota_of(&sandbox, "codex").as_deref(),
+            Some("cooling"),
+            "{signal:?}"
+        );
+    }
+}
+
+#[test]
+fn a_review_that_ends_after_a_daemon_restart_still_reports_its_quota() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    configure(&sandbox, &ONE_CODEX_THEN_CLAUDE.replace("WHEN", "next"));
+    let gate = gate(&sandbox);
+    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+    let mut review = sandbox.factory_command(&["review", "--standalone", "main", "t1"]);
+    review.current_dir(&repo);
+    let review = support::spawn(review);
+    assert!(
+        world::poll_until(|| codex_log(&sandbox).len() == 1),
+        "codex never started"
+    );
+    assert_eq!(quota_of(&sandbox, "codex").as_deref(), Some("unknown"));
+
+    support::stop_daemon(&sandbox);
+    open(&gate);
+    let review = support::finish(review);
+
+    assert_eq!(review.code, 0, "{review:?}");
+    assert_eq!(quota_of(&sandbox, "codex").as_deref(), Some("available"));
+}
+
+/// What `factory status` says of the quota of the pool `name`.
+fn quota_of(sandbox: &Sandbox, name: &str) -> Option<String> {
+    let status = sandbox.factory(&["status", "--json"]);
+    let status: Value = serde_json::from_str(&status.stdout).ok()?;
+    let pools = status["review"].as_array()?;
+    let pool = pools.iter().find(|pool| pool["name"] == name)?;
+    pool["quota"].as_str().map(str::to_owned)
+}
