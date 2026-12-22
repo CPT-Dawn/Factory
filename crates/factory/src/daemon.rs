@@ -25,7 +25,7 @@ use factory_core::wait::WaitOn;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, BufReader, Lines};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
@@ -46,11 +46,11 @@ use crate::paths::{Paths, drain_timeout};
 use crate::pollers::Pollers;
 use crate::protocol::{
     AGY_QUOTA, CLAUDE_LIMIT, CLAUDE_QUOTA, CLAUDE_WINDOW, COCKPIT, CODEX_QUOTA, ClaudeLimitParams,
-    ClaudeQuotaParams, ClaudeWindowParams, CockpitParams, CodexQuotaParams, ErrorBody,
-    HistoryParams, LOG, LogParams, LogResult, MISMATCH, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE,
-    REVIEW_BEGIN, REVIEW_QUOTA, Request, Response, ReviewBegun, ReviewRef, STATUS, StatusParams,
-    WAIT_CI, WAIT_CLAUDE, WAIT_LEASE, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams,
-    WaitLeaseParams, WaitReviewParams,
+    ClaudeQuotaParams, ClaudeWindowParams, CockpitParams, CodexQuotaParams, HistoryParams, LOG,
+    LogParams, LogResult, MISMATCH, Outcome, QUOTA_HISTORY, REVIEW_ACQUIRE, REVIEW_BEGIN,
+    REVIEW_QUOTA, Request, Response, ReviewBegun, ReviewRef, STATUS, StatusParams, WAIT_CI,
+    WAIT_CLAUDE, WAIT_LEASE, WAIT_REVIEW, WaitCiParams, WaitCiResult, WaitClaudeParams,
+    WaitLeaseParams, WaitReviewParams, send,
 };
 use crate::quotas::QuotaKeeper;
 use crate::reviews::Reviews;
@@ -367,10 +367,9 @@ async fn answer(stream: UnixStream, daemon: Arc<Daemon>, stop: Stop) {
         });
     let mut held = None;
     converse(stream, &daemon, &stop, caller.as_ref(), &mut held).await;
-    // Hung up by the stop, the review still runs: the next daemon holds its slot for it.
-    if stop.is_stopping() {
-        daemon.router.leave(&mut held);
-    } else {
+    // Hung up by the stop, the review still runs: its slot stays in the database, and the next
+    // daemon holds it until the review's process exits.
+    if !stop.is_stopping() {
         daemon.router.release(&mut held);
     }
 }
@@ -449,11 +448,7 @@ async fn converse(
             response = respond(request, daemon) => response,
             _ = lines.next_line() => return,
         };
-        let Ok(mut out) = serde_json::to_string(&response) else {
-            return;
-        };
-        out.push('\n');
-        if writer.write_all(out.as_bytes()).await.is_err() {
+        if !send(&mut writer, response.id, response.outcome).await {
             return;
         }
     }
@@ -468,10 +463,10 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
         Err(e) => {
             return Response {
                 id: None,
-                outcome: Outcome::Error(refusal(
+                outcome: Outcome::refused(
                     Exit::Usage,
                     format!("unreadable request: {e}; send one JSON request per line"),
-                )),
+                ),
             };
         }
     };
@@ -542,18 +537,15 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
             let params = request.params;
             match tokio::task::spawn_blocking(move || router.record(params)).await {
                 Ok(outcome) => outcome,
-                Err(e) => Outcome::Error(refusal(
+                Err(e) => Outcome::refused(
                     Exit::Precondition,
                     format!("recording a quota failed in the daemon: {e}; retry"),
-                )),
+                ),
             }
         }
         other => match service::respond(&daemon.lab, other, request.params).await {
             Some(outcome) => outcome,
-            None => Outcome::Error(refusal(
-                Exit::Usage,
-                format!("unknown method {other:?}; {MISMATCH}"),
-            )),
+            None => Outcome::refused(Exit::Usage, format!("unknown method {other:?}; {MISMATCH}")),
         },
     };
     Response {
@@ -689,7 +681,7 @@ where
             return false;
         }
     }
-    let sent = send(writer, &Response { id, outcome }).await;
+    let sent = send(writer, id, outcome).await;
     daemon.router.settled(waits_at);
     sent
 }
@@ -703,11 +695,7 @@ async fn tell_place<W: AsyncWrite + Unpin>(
     id: Option<u64>,
     place: i64,
 ) -> bool {
-    let queued = Response {
-        id,
-        outcome: Outcome::Queued(place),
-    };
-    if !send(writer, &queued).await {
+    if !send(writer, id, Outcome::Queued(place)).await {
         return false;
     }
     daemon.router.told(place);
@@ -736,11 +724,11 @@ where
     let id = Some(request.id);
     let asked = match Asked::read(&request.method, request.params) {
         Ok(asked) => asked,
-        Err(outcome) => return send(writer, &Response { id, outcome }).await,
+        Err(outcome) => return send(writer, id, outcome).await,
     };
     let held = match block_in_place(|| hold(daemon, &asked)) {
         Ok(held) => held,
-        Err(outcome) => return send(writer, &Response { id, outcome }).await,
+        Err(outcome) => return send(writer, id, outcome).await,
     };
     let Held {
         mut registered,
@@ -748,11 +736,7 @@ where
         limit,
         since,
     } = held;
-    let queued = Response {
-        id,
-        outcome: Outcome::Queued(registered.row()),
-    };
-    if !send(writer, &queued).await {
+    if !send(writer, id, Outcome::Queued(registered.row())).await {
         return false;
     }
     let waited = async {
@@ -777,7 +761,7 @@ where
         _ = lines.next_line() => return false,
     };
     registered.answered();
-    send(writer, &Response { id, outcome }).await
+    send(writer, id, outcome).await
 }
 
 /// Keeps the wait `asked` names, or picks up the one it resumes; the refusal when it can't.
@@ -785,10 +769,10 @@ fn hold(daemon: &Daemon, asked: &Asked) -> Result<Held, Outcome> {
     let (waiter, on, timeout_secs, resume) = asked.wait();
     if let Some(row) = resume {
         let Some((registered, kept)) = daemon.waits.resume(row) else {
-            return Err(Outcome::Error(refusal(
+            return Err(Outcome::refused(
                 Exit::Precondition,
                 format!("the daemon restarted and no longer holds wait {row}; run the wait again"),
-            )));
+            ));
         };
         let left = kept
             .deadline_ms
@@ -832,15 +816,6 @@ fn hold(daemon: &Daemon, asked: &Asked) -> Result<Held, Outcome> {
         limit,
         since,
     })
-}
-
-/// Writes one response line; false when the CLI is gone.
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, response: &Response) -> bool {
-    let Ok(mut out) = serde_json::to_string(response) else {
-        return false;
-    };
-    out.push('\n');
-    writer.write_all(out.as_bytes()).await.is_ok()
 }
 
 /// Joins the pull request's poller, then registers the wait as on the pull request it found
@@ -897,10 +872,10 @@ async fn log_landing(mut params: Value, daemon: &Daemon) -> Outcome {
             }
             outcome
         }
-        Err(e) => Outcome::Error(refusal(
+        Err(e) => Outcome::refused(
             Exit::Precondition,
             format!("log failed in the daemon: {e}; retry"),
-        )),
+        ),
     }
 }
 
@@ -911,7 +886,7 @@ fn log(params: Value, ledger: &Ledger) -> Outcome {
     };
     let event = match Event::from_fields(&params.kind, params.fields) {
         Ok(event) => event,
-        Err(e) => return Outcome::Error(refusal(Exit::Usage, e.to_string())),
+        Err(e) => return Outcome::refused(Exit::Usage, e.to_string()),
     };
     let appended = if params.once_by.is_empty() {
         ledger.append(&event).map(Ok)
@@ -926,36 +901,25 @@ fn log(params: Value, ledger: &Ledger) -> Outcome {
             };
             Outcome::Result(serde_json::to_value(result).unwrap_or(Value::Null))
         }
-        Err(e) => Outcome::Error(refusal(
+        Err(e) => Outcome::refused(
             Exit::Precondition,
             format!(
                 "cannot append to {}: {e}; check the disk and FACTORY_STATE, then retry",
                 ledger.path.display()
             ),
-        )),
+        ),
     }
 }
 
 /// The params of a `method` request, or the refusal of params that don't fit it.
 fn params<P: DeserializeOwned>(method: &str, params: Value) -> Result<P, Outcome> {
-    serde_json::from_value(params).map_err(|e| {
-        Outcome::Error(refusal(
-            Exit::Usage,
-            format!("bad {method} params: {e}; {MISMATCH}"),
-        ))
-    })
+    serde_json::from_value(params)
+        .map_err(|e| Outcome::refused(Exit::Usage, format!("bad {method} params: {e}; {MISMATCH}")))
 }
 
 fn answered<R: Serialize>(outcome: Result<R, Failure>) -> Outcome {
     match outcome {
         Ok(result) => Outcome::Result(serde_json::to_value(result).unwrap_or(Value::Null)),
-        Err(failure) => Outcome::Error(refusal(failure.exit, failure.message)),
-    }
-}
-
-fn refusal(exit: Exit, message: String) -> ErrorBody {
-    ErrorBody {
-        code: exit.code(),
-        message,
+        Err(failure) => Outcome::refused(failure.exit, failure.message),
     }
 }

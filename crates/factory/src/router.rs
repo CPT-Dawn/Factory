@@ -313,7 +313,12 @@ impl Router {
         self.release(held);
         let params: AcquireParams = match serde_json::from_value(params) {
             Ok(params) => params,
-            Err(e) => return refuse(Exit::Usage, format!("bad acquire params: {e}; {MISMATCH}")),
+            Err(e) => {
+                return Outcome::refused(
+                    Exit::Usage,
+                    format!("bad acquire params: {e}; {MISMATCH}"),
+                );
+            }
         };
         // A process that asks for a slot holds none: one it was granted under an earlier
         // daemon, which went before it could answer, is given back first.
@@ -435,7 +440,7 @@ impl Router {
                         let slot = match lock(&self.store).take_review_slot(&name, tier, review) {
                             Ok(slot) => slot,
                             Err(e) => {
-                                return refuse(
+                                return Outcome::refused(
                                     Exit::Precondition,
                                     format!(
                                         "cannot record the review slot on {name}: {e}; check the disk and FACTORY_STATE"
@@ -481,7 +486,7 @@ impl Router {
                 let id = match lock(&self.store).queue_review(&queued, review) {
                     Ok(id) => id,
                     Err(e) => {
-                        return refuse(
+                        return Outcome::refused(
                             Exit::Precondition,
                             format!(
                                 "cannot record the review's place in the queue: {e}; check the disk and FACTORY_STATE"
@@ -660,12 +665,6 @@ impl Router {
         self.changed.notify_waiters();
     }
 
-    /// Lets go of the slot `held` names, if any, as the daemon stops: the database keeps it for
-    /// its review, whose process holds it under the next daemon until it exits.
-    pub fn leave(&self, held: &mut Option<Held>) {
-        held.take();
-    }
-
     /// Gives slot `id` back, unless it is already, once its review has exited (or the daemon
     /// can't tell its review), and wakes the reviews waiting for one. Freed in memory whatever
     /// the database says: the next daemon drops a row whose review is gone.
@@ -689,7 +688,9 @@ impl Router {
     pub fn record(&self, params: Value) -> Outcome {
         let params: QuotaParams = match serde_json::from_value(params) {
             Ok(params) => params,
-            Err(e) => return refuse(Exit::Usage, format!("bad quota params: {e}; {MISMATCH}")),
+            Err(e) => {
+                return Outcome::refused(Exit::Usage, format!("bad quota params: {e}; {MISMATCH}"));
+            }
         };
         let mut state = lock(&self.state);
         let known = state
@@ -713,7 +714,7 @@ impl Router {
             _ => None,
         };
         if let Err(e) = lock(&self.store).set_quota(&params.backend, quota, cooled) {
-            return refuse(
+            return Outcome::refused(
                 Exit::Precondition,
                 format!(
                     "cannot record {}'s quota: {e}; check the disk and FACTORY_STATE",
@@ -872,7 +873,7 @@ fn out_of_quota(
     hold: Option<&Hold>,
 ) -> Outcome {
     let Some(first) = first else {
-        return refuse(
+        return Outcome::refused(
             Exit::Precondition,
             "no review backend is configured; add a [[review.backend]] to the config".to_owned(),
         );
@@ -888,7 +889,7 @@ fn out_of_quota(
             _ => None,
         })
         .collect();
-    refuse(
+    Outcome::refused(
         Exit::Busy,
         format!(
             "every review backend is out of quota ({}); retry after {first}",
@@ -901,10 +902,6 @@ fn out_of_quota(
 fn until(reset: Timestamp, now: Timestamp) -> Duration {
     let millis = reset.unix_millis().saturating_sub(now.unix_millis());
     Duration::from_millis(u64::try_from(millis).unwrap_or(0))
-}
-
-fn refuse(exit: Exit, message: String) -> Outcome {
-    Outcome::refused(exit, message)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
