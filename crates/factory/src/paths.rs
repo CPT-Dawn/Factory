@@ -160,6 +160,12 @@ pub fn drop_grace() -> Duration {
     test_wait("FACTORY_DROP_MS", Duration::from_secs(10))
 }
 
+/// How long a look at a phone runs before the phone counts as hanging: 2 seconds, about ten times
+/// what one takes, but in the test build as long as `$FACTORY_HANG_MS` says.
+pub fn hang_after() -> Duration {
+    test_wait("FACTORY_HANG_MS", Duration::from_secs(2))
+}
+
 /// How often the daemon looks at something that tells it of no change, such as whether a day has
 /// passed, an emulator has booted or a pull request's checks have finished: as often as `usual`,
 /// but in the test build every `$FACTORY_LOOK_MS` when that is sooner. A test sets it only where

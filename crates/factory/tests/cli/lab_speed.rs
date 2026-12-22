@@ -5,15 +5,19 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use super::lab::{
-    Agent, Caller, await_waiter, board, devlab, for_owner, hold_call, lab, owned, probe_lock,
-    queued_on, reverses,
+    Agent, Caller, await_waiter, board, devlab, for_owner, hold_call, lab, lab_in, owned,
+    probe_lock, queued_on, reverses,
 };
 use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox, finish, run, spawn};
 
 /// A lab whose daemon has found the phones FAKEPHONE01 to FAKEPHONE0`n` ready.
 fn phones(n: usize) -> (Sandbox, World, PathBuf) {
-    let (sandbox, world) = lab();
+    phones_in(Sandbox::new(), n)
+}
+
+fn phones_in(sandbox: Sandbox, n: usize) -> (Sandbox, World, PathBuf) {
+    let (sandbox, world) = lab_in(sandbox);
     let wt = world.worktree("plain-speed");
     for i in 1..=n {
         world
@@ -78,6 +82,41 @@ fn a_phone_that_hangs_holds_up_no_grant_of_the_ready_one_beside_it() {
 
     assert_eq!(phone_of(&held), "FAKEPHONE02", "{held:?}");
     assert!(took < Duration::from_millis(5500), "took {took:?}");
+}
+
+#[test]
+fn a_request_that_does_not_wait_gets_the_ready_phone_beside_one_that_hangs() {
+    let (sandbox, world, wt) = phones(2);
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE01");
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE02");
+    world.apply("slow FAKEPHONE01").unwrap();
+
+    let ask = ["acquire", "--phone", "--quiet", "--wait", "0"];
+    let held = owned(&sandbox, &wt, &ask);
+
+    assert_eq!(phone_of(&held), "FAKEPHONE02", "{held:?}");
+}
+
+#[test]
+fn a_ready_phone_is_granted_before_the_one_beside_it_counts_as_hanging() {
+    // A look counts as hanging only long after the grant should be there.
+    let sandbox = Sandbox::new().env("FACTORY_HANG_MS", "25000");
+    let (sandbox, _world, wt) = phones_in(sandbox, 2);
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE01");
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE02");
+    let look = "*'FAKEPHONE01 shell '*'dumpsys power'*";
+    let holds = hold_call(&sandbox, "adb", look, 1);
+
+    let asked = Instant::now();
+    let ask = ["acquire", "--phone", "--quiet", "--wait", "40"];
+    let held = owned(&sandbox, &wt, &ask);
+    let took = asked.elapsed();
+    let looked = holds.began(1);
+    holds.open(1);
+
+    assert_eq!(phone_of(&held), "FAKEPHONE02", "{held:?}");
+    assert!(looked, "the phone that hangs was never looked at");
+    assert!(took < Duration::from_secs(15), "took {took:?}");
 }
 
 #[test]

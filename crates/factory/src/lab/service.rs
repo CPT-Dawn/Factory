@@ -82,9 +82,12 @@ const RECHECK: Duration = Duration::from_secs(3);
 /// How many times one look at a request has phones probed again whose ready probe it found
 /// too old: a probe that ages past 10 s again as soon as it is made is not believed.
 const REPROBES: u32 = 3;
-/// How long the one look of a request that does not wait gives its phones' probes: a few times what
-/// one takes, and less than one that hangs is given.
-const FIRST_PROBES: Duration = Duration::from_millis(800);
+/// How long the one look of a request that does not wait gives its phones' probes: [`HEAD_START`]
+/// for the phone it would take and a few times what a probe takes for the others.
+const FIRST_PROBES: Duration = Duration::from_millis(1200);
+/// How long a request for one phone waits for the probe of the one whose turn it is before another
+/// will do: twice what one takes.
+const HEAD_START: Duration = Duration::from_millis(400);
 /// Why a device request waits while adb's track stream is down.
 const ADB_RESTARTING: &str = "adb is restarting";
 /// How long a call that needs the device list waits for adb's first one.
@@ -105,6 +108,7 @@ mod phones;
 mod proxy;
 mod reserve;
 mod strays;
+use phones::Freshen;
 pub use reserve::reserve;
 
 pub struct Lab {
@@ -1358,8 +1362,9 @@ fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
 
 /// For a request that takes a phone, has the phone watcher bring up to date the readiness of the
 /// free phones it may take ([`Lookable`]), waiting for it until `by`: it looks again at one it has
-/// not looked at lately. The grant reads the store's rows. Not in a transaction: the watcher
-/// writes the store.
+/// not looked at lately. The grant reads the store's rows. A request for one phone has the one it
+/// would take looked at alone first, for [`HEAD_START`]: past that the first ready phone will do, so
+/// one that hangs holds up no other. Not in a transaction: the watcher writes the store.
 fn refresh_phones(lab: &Lab, p: &AcquireParams, waiter: i64, by: Instant) {
     let lookable = || {
         let (Some(seen), since) = ({
@@ -1381,7 +1386,11 @@ fn refresh_phones(lab: &Lab, p: &AcquireParams, waiter: i64, by: Instant) {
     };
     let before = lookable();
     if let Some((next, _)) = &before.next {
-        lab.refresh_phones(vec![next.clone()], by.into_std());
+        let wanted = Freshen {
+            serials: vec![next.clone()],
+            any: true,
+        };
+        lab.refresh_phones(wanted, by.min(Instant::now() + HEAD_START).into_std());
         if lookable()
             .next
             .is_some_and(|(serial, ready)| ready && serial == *next)
@@ -1390,7 +1399,11 @@ fn refresh_phones(lab: &Lab, p: &AcquireParams, waiter: i64, by: Instant) {
         }
     }
     if !before.free.is_empty() {
-        lab.refresh_phones(before.free, by.into_std());
+        let wanted = Freshen {
+            serials: before.free,
+            any: before.one,
+        };
+        lab.refresh_phones(wanted, by.into_std());
     }
 }
 
@@ -1402,10 +1415,13 @@ struct Lookable {
     free: Vec<String>,
     /// Those whose ready probe is too old to grant on.
     lapsed: Vec<String>,
-    /// For a request that takes its owner's only phone: the one it would get, and whether that
-    /// one's ready probe is fresh. The others' readiness changes nothing for it while this one is
-    /// ready, since an owner may always have one.
+    /// The request takes its owner's only phone. The others' readiness changes nothing for it once
+    /// one is ready, since an owner may always have one.
+    one: bool,
+    /// For such a request: the phone whose turn it is, and whether that one's ready probe is fresh.
     next: Option<(String, bool)>,
+    /// Such a request has a phone whose ready probe is fresh.
+    served: bool,
 }
 
 /// The phones a grant to waiter `waiter`'s request `p` may need looked at, as `sight` has them.
@@ -1463,12 +1479,14 @@ fn lookable(
     let lapsed = serials(&|r| r.is_none());
     let mut takes = serials(&|r| matches!(r, None | Some(Readiness::Ready)));
     rotate_phones(&mut takes, &store::phone_grants(c)?);
-    let only = lacks == 1 && phones_held_by(&holdings)(&p.owner.key()) == 0;
+    let one = lacks == 1 && phones_held_by(&holdings)(&p.owner.key()) == 0;
     Ok(Lookable {
+        one,
+        served: one && takes.iter().any(|serial| !lapsed.contains(serial)),
         next: takes
             .into_iter()
             .next()
-            .filter(|_| only)
+            .filter(|_| one)
             .map(|serial| (serial.clone(), !lapsed.contains(&serial))),
         free: serials(&|_| true),
         lapsed,
@@ -1745,7 +1763,7 @@ enum Refused {
     Wait(String),
     /// These free phones' ready probes are more than 10 s old, or from before a lease held them:
     /// have them probed again, and look again. Nothing is granted.
-    Reprobe(Vec<String>),
+    Reprobe(Freshen),
     /// It is never served, for this: it gives up at once, with this exit.
     Never(Exit, String),
     /// Its wait was over by the time its look would have granted: the deadline wins over a
@@ -2111,17 +2129,15 @@ fn try_grant(
                 now: probed_by,
             };
             let look = lookable(c, p, waiter, &sight)?;
-            let lapsed = match look.next {
-                Some((_, true)) => Vec::new(),
-                Some((next, false)) => vec![next],
-                None => look.lapsed,
-            };
-            if !lapsed.is_empty() {
+            if !look.served && !look.lapsed.is_empty() {
                 // The look that follows finds the names as they are, so it wakes nobody.
                 if renamed {
                     lab.notify_waiters();
                 }
-                return Ok(Err(Refused::Reprobe(lapsed)));
+                return Ok(Err(Refused::Reprobe(Freshen {
+                    serials: look.lapsed,
+                    any: look.one,
+                })));
             }
         }
         // What a device grant writes from here is undone when it turns out to come too late, or
@@ -2981,9 +2997,9 @@ pub async fn acquire<W, R, S>(
                     // times at most; past that, the phone is not known to be ready.
                     let reprobe = reprobes < REPROBES && Instant::now() < deadline;
                     match try_grant(&lab, &p, waiter, &facts, reprobe, by)? {
-                        Err(Refused::Reprobe(phones)) => {
+                        Err(Refused::Reprobe(wanted)) => {
                             reprobes += 1;
-                            lab.refresh_phones(phones, deadline.into_std());
+                            lab.refresh_phones(wanted, deadline.into_std());
                         }
                         tried => return Ok(Some(tried)),
                     }

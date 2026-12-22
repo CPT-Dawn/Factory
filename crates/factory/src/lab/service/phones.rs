@@ -27,9 +27,9 @@ use factory_core::lab::usb::{HiddenPhone, hidden_phones, vendor_name};
 use super::super::check::PhoneCheck;
 use super::super::readiness::{self, ReadyRow};
 use super::super::{context, events, store};
-use super::{Answer, Lab, Mark, failed, now_ms};
+use super::{Answer, HEAD_START, Lab, Mark, failed, now_ms};
 use crate::lock;
-use crate::paths::{drop_grace, offline_fold};
+use crate::paths::{drop_grace, hang_after, offline_fold};
 
 /// How old a probe `devlab check` answers from may be.
 const FRESH_MS: i64 = 10_000;
@@ -40,9 +40,6 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long the watcher waits for a look a `devlab check` wants, which then says the phone is
 /// offline: less than the 10 s its caller waits for the daemon's answer.
 const CHECK_LOOKS: Duration = Duration::from_secs(8);
-/// How long a look takes before the phone counts as hanging: about ten times what one takes. A
-/// grant waits for such a phone no longer, and does not take it before it answers again.
-const OVERDUE: Duration = Duration::from_secs(2);
 
 /// The phones with USB debugging off at the watcher's last sweep of the USB bus that could read
 /// it, and when it was made, in ms since the epoch; and why the last sweep could not read the
@@ -67,9 +64,16 @@ pub enum Job {
     Check(Vec<String>, bool, mpsc::Sender<Vec<PhoneCheck>>),
     /// A grant: bring these phones' readiness up to date, then answer on the sender.
     /// It is wanted by the instant given, and no look starts after it.
-    Refresh(Vec<String>, Instant, mpsc::Sender<()>),
+    Refresh(Freshen, Instant, mpsc::Sender<()>),
     /// Look number so-and-so at this phone ended: what its shell printed, none when adb failed.
     Looked(String, u64, Option<String>),
+}
+
+/// The phones a grant wants looked at.
+pub struct Freshen {
+    pub serials: Vec<String>,
+    /// One ready phone is enough: past [`HEAD_START`] the grant waits for no look at the others.
+    pub any: bool,
 }
 
 impl Lab {
@@ -165,18 +169,18 @@ impl Lab {
             .map_err(|e| failed(&format!("the phone watcher did not answer: {e}")))
     }
 
-    /// Has the watcher bring the readiness of the phones `serials` up to date for a grant: a
+    /// Has the watcher bring the readiness of the phones `wanted` names up to date for a grant: a
     /// probe that found the phone ready is kept while it is at most 8 s old ([`refresh_again`]),
     /// any other is made again. The grant then reads the store. It waits until `by` at most,
     /// and never more than 10 s: a watcher that is gone or slow leaves the rows as they are,
     /// which the grant trusts only while they are fresh.
-    pub(super) fn refresh_phones(&self, serials: Vec<String>, by: Instant) {
+    pub(super) fn refresh_phones(&self, wanted: Freshen, by: Instant) {
         let (reply, answer) = mpsc::channel();
         let Some(tx) = self.phones.get() else {
             return;
         };
         let within = by.saturating_duration_since(Instant::now());
-        if tx.send(Job::Refresh(serials, by, reply)).is_ok() {
+        if tx.send(Job::Refresh(wanted, by, reply)).is_ok() {
             let _ = answer.recv_timeout(within.min(REFRESH_TIMEOUT));
         }
     }
@@ -193,7 +197,8 @@ struct Running {
     begun: Instant,
     /// The phone was just plugged in: this look also prepped it.
     plugged: bool,
-    /// It has run for [`OVERDUE`].
+    /// It has run for [`hang_after`]: no grant waits for the phone any longer, nor takes it before
+    /// it answers again.
     overdue: bool,
 }
 
@@ -208,9 +213,11 @@ struct Asked {
 }
 
 enum Wanted {
-    /// A grant, told only that the rows are up to date; `ready`, once one of its phones is ready.
+    /// A grant, told only that the rows are up to date; `ready`, once one of its phones is ready;
+    /// `any` as in [`Freshen`].
     Refresh {
         reply: mpsc::Sender<()>,
+        any: bool,
         ready: bool,
     },
     /// `devlab check` of these phones; `found`, what is known of each so far (none: it did not
@@ -292,7 +299,7 @@ impl Watcher {
                     self.looks
                         .values()
                         .filter(|look| !look.overdue)
-                        .map(|look| look.begun + OVERDUE),
+                        .map(|look| look.begun + hang_after()),
                 )
                 .fold(next, Instant::min);
             match jobs.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -316,7 +323,7 @@ impl Watcher {
                     self.following = false;
                 }
                 Ok(Job::Check(serials, fresh, reply)) => self.check(serials, fresh, reply),
-                Ok(Job::Refresh(serials, by, reply)) => self.refresh(&serials, by, reply),
+                Ok(Job::Refresh(wanted, by, reply)) => self.refresh(&wanted, by, reply),
                 Ok(Job::Looked(serial, id, out)) => self.look_ended(&serial, id, out.as_deref()),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -614,10 +621,10 @@ impl Watcher {
         self.tell(serial, None, row.as_ref());
     }
 
-    /// Marks each look that has run for [`OVERDUE`]: no grant takes the phone until it answers.
+    /// Marks each look that has run for [`hang_after`]: no grant takes the phone until it answers.
     fn note_overdue(&mut self) {
         for (serial, look) in &mut self.looks {
-            if !look.overdue && look.begun.elapsed() >= OVERDUE {
+            if !look.overdue && look.begun.elapsed() >= hang_after() {
                 look.overdue = true;
                 self.hung.insert(serial.clone());
                 if let Some(mark) = lock(&self.lab.marks).get_mut(serial) {
@@ -657,7 +664,7 @@ impl Watcher {
             }
             ask.waits.retain(|s| s != serial);
             match &mut ask.what {
-                Wanted::Refresh { ready: any, .. } => *any |= ready,
+                Wanted::Refresh { ready: found, .. } => *found |= ready,
                 Wanted::Check { found, .. } => {
                     found.insert(serial.to_owned(), row.cloned());
                 }
@@ -673,7 +680,18 @@ impl Watcher {
     fn answer_asks(&mut self) {
         let now = Instant::now();
         let asks = std::mem::take(&mut self.asks);
-        for ask in asks {
+        for mut ask in asks {
+            if let Wanted::Refresh {
+                any: true,
+                ready: true,
+                ..
+            } = ask.what
+            {
+                // The others still have their time to answer, for the one whose turn it is.
+                let looks = ask.waits.iter().filter_map(|s| self.looks.get(s));
+                let answered = looks.map(|look| look.begun + HEAD_START).max();
+                ask.by = ask.by.min(answered.unwrap_or(now));
+            }
             let hangs = |serial: &String| {
                 let overdue = self.looks.get(serial).is_none_or(|look| look.overdue);
                 let ready = matches!(ask.what, Wanted::Refresh { ready: true, .. });
@@ -893,9 +911,9 @@ impl Watcher {
         Some((row, age))
     }
 
-    /// Brings the rows of `serials` up to date for a grant that reads them right after, by `by` and
+    /// Brings the rows of `wanted` up to date for a grant that reads them right after, by `by` and
     /// within [REFRESH_TIMEOUT]. A phone leased meanwhile is its holder's, and left alone.
-    fn refresh(&mut self, serials: &[String], by: Instant, reply: mpsc::Sender<()>) {
+    fn refresh(&mut self, wanted: &Freshen, by: Instant, reply: mpsc::Sender<()>) {
         let now = Instant::now();
         if now >= by {
             let _ = reply.send(());
@@ -904,7 +922,7 @@ impl Watcher {
         let phones: Vec<Attached> = self
             .shown
             .iter()
-            .filter(|p| serials.contains(&p.serial) && self.free(&p.serial))
+            .filter(|p| wanted.serials.contains(&p.serial) && self.free(&p.serial))
             .cloned()
             .collect();
         let ask = Asked {
@@ -913,6 +931,7 @@ impl Watcher {
             waits: Vec::new(),
             what: Wanted::Refresh {
                 reply,
+                any: wanted.any,
                 ready: false,
             },
         };
