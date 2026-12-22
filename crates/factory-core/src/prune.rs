@@ -4,6 +4,16 @@
 /// How many days nothing in a folder may change before it goes, unless the config says otherwise.
 pub const KEEP_DAYS: u32 = 30;
 
+/// How many days a big file in notes or scratch may go unchanged before it goes, unless the
+/// config says otherwise.
+pub const BIG_FILE_DAYS: u32 = 7;
+
+/// The least the config can set [`BIG_FILE_DAYS`] to.
+pub const LEAST_BIG_FILE_DAYS: u32 = 2;
+
+/// The bytes a file must be larger than to count as big.
+const BIG_FILE_BYTES: u64 = 1_000_000;
+
 const DAY_MS: i64 = 86_400_000;
 
 /// How often a pass runs: once a day.
@@ -17,6 +27,14 @@ pub fn is_loose_log(name: &str) -> bool {
         |stem: &str, word: &str| stem.starts_with(word) || stem.ends_with(&format!("-{word}"));
     stem(".log").is_some_and(|stem| named(stem, "push") || stem.starts_with("chk-"))
         || stem(".wait").is_some_and(|stem| named(stem, "ci"))
+}
+
+/// Whether a file `name` of `bytes` goes by the big-file rule: a log, recording or build larger
+/// than 1 MB, or a phone's logcat of any size.
+pub fn is_big_file(name: &str, bytes: u64) -> bool {
+    const ENDINGS: [&str; 7] = [".txt", ".log", ".jsonl", ".apk", ".aab", ".mp4", ".png"];
+    name == "device-logcat.txt"
+        || bytes > BIG_FILE_BYTES && ENDINGS.iter().any(|ending| name.ends_with(ending))
 }
 
 /// Whether something last changed at `newest_ms` has gone unchanged for `keep_days` by `now_ms`.
@@ -72,6 +90,15 @@ mod tests {
         assert!(is_stale(now - 30 * DAY_MS, now, 30));
         assert!(!is_stale(now - 30 * DAY_MS + 1, now, 30));
         assert!(!is_stale(now + DAY_MS, now, 30));
+    }
+
+    #[test]
+    fn a_big_file_is_a_large_log_or_build_or_any_logcat() {
+        assert!(is_big_file("run.log", BIG_FILE_BYTES + 1));
+        assert!(!is_big_file("run.log", BIG_FILE_BYTES));
+        assert!(!is_big_file("factory.db", BIG_FILE_BYTES + 1));
+        assert!(!is_big_file("log", BIG_FILE_BYTES + 1));
+        assert!(is_big_file("device-logcat.txt", 0));
     }
 
     #[test]

@@ -138,6 +138,7 @@
 //! ```toml
 //! [prune]
 //! keep_days = 30   # days nothing in a folder may change before it goes; default and least: 30
+//! big_file_days = 7   # days a big log or build in notes or scratch may go unchanged; default: 7, least: 2
 //! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -254,15 +255,29 @@ struct ConfigFile {
 #[serde(deny_unknown_fields)]
 struct PruneSection {
     keep_days: Option<u32>,
+    big_file_days: Option<u32>,
 }
 
-/// How many days nothing in a folder of working state may change before the prune removes it:
-/// `[prune] keep_days`, 30 by default. It can keep things longer, never shorter: a smaller value
-/// counts as 30.
-pub fn prune_keep_days(paths: &Paths) -> Result<u32, Failure> {
+/// How long the prune leaves working state alone, from `[prune]`. Either can keep things longer
+/// than its least, never shorter: a smaller value counts as the least.
+pub struct PruneDays {
+    /// `keep_days`, 30 by default and at least: how long nothing in a folder may change before
+    /// it goes.
+    pub keep: u32,
+    /// `big_file_days`, 7 by default, 2 at least: how long a big file may go unchanged.
+    pub big_file: u32,
+}
+
+pub fn prune_days(paths: &Paths) -> Result<PruneDays, Failure> {
+    use factory_core::prune::{BIG_FILE_DAYS, KEEP_DAYS, LEAST_BIG_FILE_DAYS};
     let (_, file) = load_config(paths)?;
-    let least = factory_core::prune::KEEP_DAYS;
-    Ok(file.prune.keep_days.map_or(least, |days| days.max(least)))
+    Ok(PruneDays {
+        keep: file.prune.keep_days.map_or(KEEP_DAYS, |d| d.max(KEEP_DAYS)),
+        big_file: file
+            .prune
+            .big_file_days
+            .map_or(BIG_FILE_DAYS, |d| d.max(LEAST_BIG_FILE_DAYS)),
+    })
 }
 
 /// `[stats]`: where a stats pass looks, factory-stats' `config.json` moved into the factory's.
