@@ -22,3 +22,5 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # The one test the local gate leaves out: it builds the binary a second time.
+      - run: cargo test --test installed_hook -- --ignored

@@ -2,8 +2,9 @@
 //! process table, `$FACTORY_PROC_DIR`, is the `fake-proc` feature's, which only `cargo test`
 //! turns on; a build without it, as `cargo install` makes, must not read the fake.
 //!
-//! A test target of its own, so cargo runs it in a process by itself: it builds that binary
-//! first, into a target dir of its own, which would otherwise run beside the busy `tests/cli`.
+//! A test target of its own, so cargo runs it in a process by itself: the test CI alone runs
+//! builds that binary first, into a target dir of its own, which would otherwise run beside the
+//! busy `tests/cli`.
 
 // The sandbox the cli tests run in; this target uses a few of its helpers.
 #[cfg(test)]
@@ -122,6 +123,7 @@ mod installed {
     }
 
     #[test]
+    #[ignore = "builds the binary a second time; CI runs it: cargo test --test installed_hook -- --ignored"]
     fn a_build_without_the_test_feature_reads_only_the_real_proc() {
         let sandbox = Sandbox::new();
         let proc = fake_proc(&sandbox);
