@@ -16,9 +16,10 @@ use super::context::Ctx;
 use super::host::proc;
 use super::stack;
 use super::wire::{
-    ACQUIRE, AcquireParams, DeviceAsk, EXEC, EXEC_END, ExecEnd, ExecParams, GC, Granted, LEASE,
-    Lease, Process, ProjectAsk, RECEIVED, RELEASE, ReleaseParams, Released, RunAsk, SLOT,
-    STACK_ROOM, STOPPING, SlotParams, SlotSchema, StackAsk, StackRoomParams, StopParams, Stopping,
+    ACQUIRE, AcquireParams, DeviceAsk, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC,
+    Granted, LEASE, Lease, Process, ProjectAsk, RECEIVED, RELEASE, ReleaseParams, Released, RunAsk,
+    SLOT, STACK_ROOM, STOPPING, SlotParams, SlotSchema, StackAsk, StackRoomParams, StopParams,
+    Stopping,
 };
 use crate::client;
 use crate::output::Failure;
@@ -286,6 +287,16 @@ pub fn find(ctx: &Ctx) -> Result<Option<Lease>, Failure> {
 /// devices that are gone.
 pub fn live(ctx: &Ctx) -> Result<Lease, Failure> {
     usable(ctx, find(ctx)?)
+}
+
+/// Why held lease `lease` can't be used any more, when a device it was granted went away.
+pub fn lost(ctx: &Ctx, lease: &Lease) -> Option<String> {
+    let find = FindParams {
+        lease: Some(lease.id),
+        ..ctx.find()
+    };
+    let now: Option<Lease> = client::call(&paths().ok()?, LEASE, &find).ok()?;
+    now?.lost()
 }
 
 /// The caller's lease for `devlab exec` of `argv`, as [`live`] finds it. The daemon counts

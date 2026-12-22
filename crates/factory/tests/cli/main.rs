@@ -44,6 +44,8 @@ mod lab_adb_proxy;
 #[cfg(test)]
 mod lab_api;
 #[cfg(test)]
+mod lab_each;
+#[cfg(test)]
 mod lab_events;
 #[cfg(test)]
 mod lab_guards;

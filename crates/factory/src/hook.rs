@@ -153,7 +153,7 @@ fn log_dialog(input: &Value, dialog: hook::Dialog) -> Result<(), Failure> {
 /// The repo a directory belongs to, a worktree's its main repo; the folder's name outside one.
 /// Read from the `.git` git itself reads, as a git process would spend a good part of the hook's
 /// time budget.
-fn repo_name(dir: &Path) -> String {
+pub(crate) fn repo_name(dir: &Path) -> String {
     let main = dir.ancestors().find_map(|top| {
         let git = top.join(".git");
         if git.is_dir() {

@@ -24,6 +24,18 @@ _Avoid_: usage pool, limit, credits
 This PC's phones, emulators and local stack slots, which the factory lends to one holder at a time.
 _Avoid_: devices, devlab (that is the command)
 
+**Lease**:
+One holder's claim on devices, a stack slot or both, held until it is released or its holder exits. An agent's calls from one worktree share one.
+_Avoid_: lock, booking, reservation
+
+**Own lease**:
+A lease beside the one an agent's calls from a worktree share, made with `--own`. Only the calls that run inside it, or that name it by id, find it.
+_Avoid_: private lease, second lease, exclusive lease
+
+**Item**:
+One of the things `devlab each` runs its command for, such as one test flow, each on an own lease.
+_Avoid_: job (that is CI's), task, shard
+
 **Readiness**:
 Whether a plugged-in phone can run unattended: ready, locked, asleep, stay-awake off, battery faked (a test's `dumpsys battery` fake left on), unauthorized, offline, or USB debugging off.
 _Avoid_: phone state, health

@@ -11,7 +11,7 @@ use factory_core::lab::args::parse_opts;
 
 use super::lease::{self, Target};
 use super::wire::{Lease, Released, Stopping};
-use super::{android, check, reserve, run, stack, status};
+use super::{android, check, each, reserve, run, stack, status};
 use crate::output::Failure;
 use factory_adapters::adb::AdbCli;
 use factory_core::exit::Exit;
@@ -73,6 +73,7 @@ fn dispatch(argv: &[String]) -> Result<u8, Failure> {
             );
             Ok(0)
         }
+        "each" => each::each(args),
         "reserve" => reserve::main(args),
         "exec" => {
             let ctx = context()?;

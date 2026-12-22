@@ -4,6 +4,11 @@ What changes for whoever runs Factory, newest first. Versions follow [Semantic V
 
 ## Unreleased
 
+### New
+
+- `devlab each [options] [--jobs N] -- <cmd> ::: <item>...` runs a command once per item on every ready phone at once, each item on a device and slot of its own. It prints a line as each item ends and keeps each one's output in a log.
+- `devlab run --own` and `devlab acquire --own` take a new lease even when the worktree holds one.
+
 ### Changed
 
 - Room counts CI's memory once, in what jobs can't give back. A CI job's need no longer includes its page cache, a job on the VPS (`[ci] vps_runners`) books nothing on this PC, and what running jobs hold already is not set aside again. `ci-job-end` events carry `held_mb` in place of `peak_mb`, and each class starts again from its default need.
