@@ -481,6 +481,24 @@ fn a_ci_job_books_what_the_runner_said_its_namesakes_held() {
     crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
     let queued = room(&sandbox);
     assert_eq!(queued["ci_headroom_mb"], 5 * 1024 + 2560, "{queued}");
+
+    // GitHub takes a repo's name in any case, and so may the checkout's remote or the runner.
+    let logged = sandbox.factory(&[
+        "log",
+        "ci-job-end",
+        "repo=cpt-dawn/shop",
+        "job=smoke (driver)",
+        "held_mb=7168",
+    ]);
+    assert_eq!(logged.code, 0, "{logged:?}");
+    let needs = status(&sandbox)["lab"]["needs"]["needs"].clone();
+    assert_eq!(
+        needs,
+        json!([{"kind": "ci", "of": "CPT-Dawn/shop", "job": "smoke (driver)", "need_mb": 7168, "measured": 2}]),
+        "{needs}"
+    );
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 6 * 1024 + 2560, "{queued}");
 }
 
 #[test]
