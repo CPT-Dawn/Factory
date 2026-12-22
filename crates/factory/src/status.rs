@@ -92,6 +92,9 @@ pub async fn gather(
         agy,
         waits: waits.registered(),
         ci,
+        github: fleet
+            .github()
+            .shown(now.unix_millis(), crate::clock::utc_offset(now)),
         host: host(),
         // The CLI reads it from the report's own file.
         doctor: None,

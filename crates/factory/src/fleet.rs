@@ -11,7 +11,14 @@
 //! pull requests wakes it, and it reads a repo every minute while the last answer shows a job
 //! not yet completed or an unfinished workflow run on main's head.
 //! The repos to watch are looked for again every minute, with git only, so an idle factory
-//! costs GitHub nothing past that first read. A read that fails keeps the last good answer, marked with why, and every answer is kept in the database, so a restarted daemon resumes the watch.
+//! costs GitHub nothing past that first read.
+//!
+//! Once GitHub's budget is down to the reserve of the waits on CI, it leaves longer between two
+//! reads ([`Meter::pace`]). While a rate limit holds it reads nothing, and what the hold kept it
+//! from reading it reads after.
+//!
+//! A read that fails keeps the last good answer, marked with why, and every answer is kept in the
+//! database, so a restarted daemon resumes the watch.
 
 use std::collections::HashMap;
 use std::os::unix::fs::MetadataExt;
@@ -19,10 +26,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use factory_adapters::gh::{CiReads, GhError, HOST};
+use factory_adapters::gh::{CiReads, GhError, HOST, Meter};
 use factory_adapters::git::{GitDir, GitRepo, Repo};
 use factory_core::ci::Watched;
 use factory_core::fleet::{Ci, Job, MAIN, Main, OWNER, RepoCi, github_repo};
+use factory_core::github::Budget;
 use tokio::sync::broadcast::{
     self,
     error::{RecvError, TryRecvError},
@@ -55,6 +63,7 @@ const RETRY: &str =
     "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
 
 pub struct Fleet {
+    meter: Arc<Meter>,
     reads: CiReads,
     store: Mutex<Store>,
     ci: Mutex<Ci>,
@@ -63,9 +72,10 @@ pub struct Fleet {
 impl Fleet {
     /// The watcher of `watch`'s repos, from the answers the database kept; when the config
     /// can't be read (`watch` is that failure), one that watches nothing and says why.
-    pub fn open(watch: Result<CiWatch, Failure>, store: Store) -> Fleet {
+    pub fn open(watch: Result<CiWatch, Failure>, store: Store, meter: Arc<Meter>) -> Fleet {
         let fleet = Fleet {
-            reads: CiReads::on(HOST),
+            reads: CiReads::on(HOST, Arc::clone(&meter)),
+            meter,
             store: Mutex::new(store),
             ci: Mutex::new(Ci::default()),
         };
@@ -132,7 +142,16 @@ impl Fleet {
     pub fn snapshot(&self) -> Ci {
         let mut ci = self.ci().clone();
         ci.no_slice = crate::lab::ci_slice().is_empty();
+        ci.hold = self.meter.held();
+        if let (Some(next), Some(hold)) = (&mut ci.next, &ci.hold) {
+            *next = hold.until.max(*next);
+        }
         ci
+    }
+
+    /// What GitHub last said may still be asked.
+    pub fn github(&self) -> Budget {
+        self.meter.budget()
     }
 
     fn ci(&self) -> MutexGuard<'_, Ci> {
@@ -189,21 +208,26 @@ impl Fleet {
                 }
             }
             let wanted = asked || !fresh.is_empty() || self.needs_watching();
-            let due = last.is_none_or(|at| clock::lab_now_ms().saturating_sub(at) >= INTERVAL_MS);
-            if wanted && due {
+            let every = self.meter.pace(INTERVAL_MS);
+            let due = last.is_none_or(|at| clock::lab_now_ms().saturating_sub(at) >= every);
+            if wanted && due && self.meter.held().is_none() {
                 let all = std::mem::take(&mut asked);
-                let start = std::mem::take(&mut start);
-                let fresh = std::mem::take(&mut fresh);
-                let woken = std::mem::take(&mut woken);
+                let first = std::mem::take(&mut start);
+                let (new, woke) = (std::mem::take(&mut fresh), std::mem::take(&mut woken));
                 last = Some(clock::lab_now_ms());
                 let fleet = Arc::clone(&self);
-                let _ = tokio::task::spawn_blocking(move || {
-                    fleet.read_all(all, start, &fresh, &woken);
+                let (new, woke) = tokio::task::spawn_blocking(move || {
+                    fleet.read_all(all, first, &new, &woke);
+                    (new, woke)
                 })
-                .await;
-                let next = self
-                    .needs_watching()
-                    .then(|| last.map(|at| at + INTERVAL_MS));
+                .await
+                .unwrap_or_default();
+                if self.meter.held().is_some() {
+                    // The hold may have cut it short: it is made again, whole, after the hold,
+                    // when what it did read costs nothing.
+                    (asked, start, fresh, woken) = (all, first, new, woke);
+                }
+                let next = self.needs_watching().then(|| last.map(|at| at + every));
                 self.ci().next = next.flatten();
                 continue;
             }
@@ -286,8 +310,11 @@ impl Fleet {
                             ));
                         }
                     }
+                    self.reads.sweep(&after.repo);
                     after
                 }
+                // The hold says why, for every repo at once.
+                Err(_) if self.meter.held().is_some() => return,
                 Err(GhError(why)) => RepoCi {
                     error: Some(format!("{why}; {RETRY}")),
                     ..before
@@ -297,7 +324,6 @@ impl Fleet {
                 *slot = after;
             }
         }
-        self.reads.sweep();
     }
 }
 

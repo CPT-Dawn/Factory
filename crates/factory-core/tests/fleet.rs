@@ -80,6 +80,7 @@ fn ci(repo: RepoCi) -> Ci {
         repos: vec![repo],
         next: None,
         no_slice: false,
+        hold: None,
     }
 }
 
@@ -497,6 +498,7 @@ fn the_status_screen_sums_the_ci_in_one_line() {
         agy: Default::default(),
         waits: Vec::new(),
         ci: ci(repo),
+        github: Default::default(),
     };
     let screen = status::screen(&status);
     let at = screen

@@ -14,6 +14,7 @@ mod daemon;
 mod docket;
 mod doctor;
 mod fleet;
+mod github;
 mod history;
 mod hook;
 mod init;
@@ -150,6 +151,9 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Stats {
             command: StatsCommand::Sessions { window },
         } => stats::report::sessions(&window.into()),
+        Command::Stats {
+            command: StatsCommand::Jobs { window },
+        } => stats::jobs::run(&window.into(), json),
         Command::Stats {
             command:
                 StatsCommand::Digest {

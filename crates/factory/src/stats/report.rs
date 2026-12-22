@@ -108,7 +108,7 @@ impl Context {
             .ok_or_else(|| Failure::usage(format!("not a time, date or DotFiles commit: {s}")))
     }
 
-    fn window(&self, args: &WindowArgs) -> Result<Window, Failure> {
+    pub(super) fn window(&self, args: &WindowArgs) -> Result<Window, Failure> {
         let to = match &args.until {
             Some(u) => self.parse_time(u)?,
             None => self.now() + 1,
@@ -622,7 +622,7 @@ pub struct ErrorsArgs {
 }
 
 /// A listing too long for the line, in `<state>/stats/<kind>_<first day>_<last day>[_<repo>][_<class>].txt`.
-fn listing(
+pub(super) fn listing(
     paths: &Paths,
     kind: &str,
     w: &Window,
@@ -646,7 +646,7 @@ fn listing(
     Ok(dir.path.join(name))
 }
 
-fn span(w: &Window) -> String {
+pub(super) fn span(w: &Window) -> String {
     format!(
         "{} → {}{}",
         day(w.from),

@@ -4,12 +4,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use factory_core::ci::{CheckRun, PullRequest, Watched, WorkflowRun, in_url};
 use factory_core::docket::{Found, FoundPull};
 use factory_core::fleet::{Job, Runner, RunnerState};
+use factory_core::github::{Budget, Hold, SLOWER, Said};
 use factory_core::timestamp::Timestamp;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
@@ -43,8 +44,7 @@ const NO_BRANCH: &str = "Branch not found";
 
 /// GitHub's answer to one read, as `gh api -i` prints it, and what gh said beside it.
 pub(crate) struct Answer {
-    status: u16,
-    etag: Option<String>,
+    head: Head,
     body: String,
     stderr: Vec<u8>,
 }
@@ -57,14 +57,14 @@ impl Answer {
         path: &str,
         parse: impl FnOnce(&str) -> serde_json::Result<T>,
     ) -> Result<Fetched<T>, GhError> {
-        match self.status {
+        match self.head.status {
             304 => Ok(Fetched::NotModified),
             200..=299 => {
                 let value = parse(&self.body).map_err(|e| {
                     GhError(format!("GitHub answered {path} with unreadable JSON: {e}"))
                 })?;
                 Ok(Fetched::Fresh {
-                    etag: self.etag,
+                    etag: self.head.etag,
                     value,
                 })
             }
@@ -94,7 +94,7 @@ impl Answer {
     /// Whether GitHub answered that the repo has no such branch: a 404 whose body's message
     /// says so.
     fn no_branch(&self) -> bool {
-        self.status == 404
+        self.head.status == 404
             && serde_json::from_str::<Value>(&self.body)
                 .is_ok_and(|body| body["message"] == NO_BRANCH)
     }
@@ -150,12 +150,11 @@ pub(crate) fn answer(mut cmd: Command, path: &str, etag: Option<&str>) -> Result
         .stderr(Stdio::piped());
     let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
     let text = String::from_utf8_lossy(&output.stdout);
-    let Some((status, etag, body)) = http_response(&text) else {
+    let Some((head, body)) = http_response(&text) else {
         return Err(failed(&output.stderr));
     };
     Ok(Answer {
-        status,
-        etag,
+        head,
         body: body.to_owned(),
         stderr: output.stderr,
     })
@@ -216,14 +215,101 @@ impl Drop for Listener {
     }
 }
 
-impl Gh {
-    /// [`answer`] for `path` on the GitHub at `host`.
-    fn answer(&self, host: &str, path: &str, etag: Option<&str>) -> Result<Answer, GhError> {
-        let mut cmd = Command::new("gh");
-        cmd.args(["api", "--hostname", host, "-i"]);
-        answer(cmd, path, etag)
+/// What the daemon's reads of GitHub share: the budget as its answers told it. A read asked for
+/// while a rate limit holds fails at once and starts no gh.
+pub struct Meter {
+    budget: Mutex<Budget>,
+    /// The time, in milliseconds since the epoch.
+    now: fn() -> i64,
+    /// Told the budget each time a hold begins, moves or ends.
+    keep: Box<dyn Fn(&Budget) + Send + Sync>,
+}
+
+impl Meter {
+    pub fn new(
+        budget: Budget,
+        now: fn() -> i64,
+        keep: impl Fn(&Budget) + Send + Sync + 'static,
+    ) -> Meter {
+        Meter {
+            budget: Mutex::new(budget),
+            now,
+            keep: Box::new(keep),
+        }
     }
 
+    fn locked(&self) -> MutexGuard<'_, Budget> {
+        self.budget.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn budget(&self) -> Budget {
+        *self.locked()
+    }
+
+    /// The hold that stands now.
+    pub fn held(&self) -> Option<Hold> {
+        self.locked().held((self.now)())
+    }
+
+    /// How long to leave between two reads that no wait on CI needs, and that usually have `usual`
+    /// between them.
+    pub fn pace(&self, usual: i64) -> i64 {
+        if self.locked().low((self.now)()) {
+            usual.saturating_mul(SLOWER)
+        } else {
+            usual
+        }
+    }
+
+    fn may_ask(&self) -> Result<(), GhError> {
+        match self.held() {
+            Some(_) => Err(GhError("not asked: GitHub's rate limit holds".to_owned())),
+            None => Ok(()),
+        }
+    }
+
+    fn heard(&self, said: &Said) {
+        let mut budget = self.locked();
+        let before = budget.hold;
+        budget.heard(said, (self.now)());
+        if budget.hold != before {
+            (self.keep)(&budget);
+        }
+    }
+
+    /// Takes in the error of a call that printed no answer.
+    fn failed(&self, why: &str) {
+        self.heard(&Said {
+            message: why,
+            ..Said::default()
+        });
+    }
+}
+
+/// The GitHub at one host, asked within the budget of its [`Meter`].
+struct Asker {
+    host: String,
+    meter: Arc<Meter>,
+}
+
+impl Asker {
+    /// [`answer`] for `path`.
+    fn answer(&self, path: &str, etag: Option<&str>) -> Result<Answer, GhError> {
+        self.meter.may_ask()?;
+        let mut cmd = Command::new("gh");
+        cmd.args(["api", "--hostname", &self.host, "-i"]);
+        let answer = answer(cmd, path, etag);
+        match &answer {
+            Ok(answer) => self
+                .meter
+                .heard(&answer.head.said(&String::from_utf8_lossy(&answer.stderr))),
+            Err(GhError(why)) => self.meter.failed(why),
+        }
+        answer
+    }
+}
+
+impl Gh {
     /// The URL of the pull request `pr` names (a number, a URL or a branch), seen from `cwd`.
     pub fn url(&self, pr: &str, cwd: &Path) -> Result<String, GhError> {
         let mut cmd = Command::new("gh");
@@ -238,20 +324,6 @@ impl Gh {
         cmd.args(["repo", "view", "--json", "url", "--jq", ".url"])
             .current_dir(cwd);
         Ok(printed(cmd)?.trim().to_owned())
-    }
-
-    /// The log of a GitHub Actions job.
-    pub fn job_log(&self, on: &Watched, job: u64) -> Result<String, GhError> {
-        let mut cmd = Command::new("gh");
-        // A job's log is full of colour codes, which gh only passes through with the flag; the
-        // tail strips them.
-        cmd.args(["api", "--hostname", on.host(), "--allow-escape-sequences"])
-            .arg(format!(
-                "repos/{}/{}/actions/jobs/{job}/logs",
-                on.owner(),
-                on.repo()
-            ));
-        printed(cmd)
     }
 
     /// Starts listening for the pull request's check suites and head; call it inside the
@@ -322,9 +394,34 @@ impl Gh {
     }
 }
 
-/// The status, ETag and body of what `gh api -i` printed: a status line, headers, a blank
-/// line, then the body. None when it printed no response.
-fn http_response(text: &str) -> Option<(u16, Option<String>, &str)> {
+/// What is read of the status line and headers of an answer.
+struct Head {
+    status: u16,
+    etag: Option<String>,
+    /// `x-ratelimit-limit`, `-remaining` and `-reset`.
+    limit: Option<u32>,
+    remaining: Option<u32>,
+    reset: Option<i64>,
+    retry_after: Option<i64>,
+}
+
+impl Head {
+    /// What it says of GitHub's limits, with gh's `error` beside it.
+    fn said<'a>(&self, error: &'a str) -> Said<'a> {
+        Said {
+            status: Some(self.status),
+            limit: self.limit,
+            remaining: self.remaining,
+            reset: self.reset,
+            retry_after: self.retry_after,
+            message: error,
+        }
+    }
+}
+
+/// The head and body of what `gh api -i` printed: a status line, headers, a blank line, then
+/// the body. None when it printed no response.
+fn http_response(text: &str) -> Option<(Head, &str)> {
     let (head, body) = text
         .split_once("\r\n\r\n")
         .or_else(|| text.split_once("\n\n"))
@@ -337,13 +434,26 @@ fn http_response(text: &str) -> Option<(u16, Option<String>, &str)> {
         .nth(1)?
         .parse()
         .ok()?;
-    let etag = lines.find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case("etag")
-            .then(|| value.trim().to_owned())
-    });
-    Some((status, etag, body))
+    let mut head = Head {
+        status,
+        etag: None,
+        limit: None,
+        remaining: None,
+        reset: None,
+        retry_after: None,
+    };
+    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
+        let value = value.trim();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "etag" => head.etag = Some(value.to_owned()),
+            "x-ratelimit-limit" => head.limit = value.parse().ok(),
+            "x-ratelimit-remaining" => head.remaining = value.parse().ok(),
+            "x-ratelimit-reset" => head.reset = value.parse().ok(),
+            "retry-after" => head.retry_after = value.parse().ok(),
+            _ => {}
+        }
+    }
+    Some((head, body))
 }
 
 /// One entry of a `check-runs` response; none when it lacks a field.
@@ -426,7 +536,7 @@ pub struct OwnedRepo {
 /// Of each page only the fields read are kept: a page of 100 workflow runs is over a megabyte,
 /// and several times that once parsed.
 pub struct CiReads {
-    host: String,
+    asker: Asker,
     runners: Cache<Page<Runner>>,
     runs: Cache<Page<RunTimes>>,
     head_runs: Cache<Page<WorkflowRun>>,
@@ -438,8 +548,8 @@ pub struct CiReads {
 
 /// What the Docket reads (#265): the owner's repos on [`HOST`] with their issues and PRs,
 /// conditionally as [`CiReads`] does.
-#[derive(Default)]
 pub struct DocketReads {
+    asker: Asker,
     repos: Cache<Page<OwnedRepo>>,
     issues: Cache<Page<Found>>,
 }
@@ -526,17 +636,21 @@ impl<T: Clone> Cache<T> {
         }
     }
 
-    fn sweep(&self) {
+    /// Forgets the answers to the paths under `within` not read since the last sweep.
+    fn sweep(&self, within: &str) {
         self.entries()
-            .retain(|_, cached| std::mem::take(&mut cached.used));
+            .retain(|path, cached| !path.starts_with(within) || std::mem::take(&mut cached.used));
     }
 }
 
 impl CiReads {
-    /// The reads of `host`, none answered yet.
-    pub fn on(host: &str) -> CiReads {
+    /// The reads of `host`, none answered yet, within the budget of `meter`.
+    pub fn on(host: &str, meter: Arc<Meter>) -> CiReads {
         CiReads {
-            host: host.to_owned(),
+            asker: Asker {
+                host: host.to_owned(),
+                meter,
+            },
             runners: Cache::default(),
             runs: Cache::default(),
             head_runs: Cache::default(),
@@ -546,19 +660,38 @@ impl CiReads {
         }
     }
 
-    /// Called after each round of reads: forgets what that round didn't read again.
-    pub fn sweep(&self) {
-        self.runners.sweep();
-        self.runs.sweep();
-        self.head_runs.sweep();
-        self.jobs.sweep();
-        self.checks.sweep();
-        self.heads.sweep();
+    /// Called after each round of reads of `repo` that worked: forgets what that round didn't
+    /// read again. Another repo's answers stay, and so do those a failed round never reached, or
+    /// the next read of them would send no ETag and be charged in full.
+    pub fn sweep(&self, repo: &str) {
+        let within = format!("repos/{repo}/");
+        self.runners.sweep(&within);
+        self.runs.sweep(&within);
+        self.head_runs.sweep(&within);
+        self.jobs.sweep(&within);
+        self.checks.sweep(&within);
+        self.heads.sweep(&within);
+    }
+
+    /// The log of a GitHub Actions job.
+    pub fn job_log(&self, repo: &str, job: u64) -> Result<String, GhError> {
+        let Asker { host, meter } = &self.asker;
+        meter.may_ask()?;
+        let mut cmd = Command::new("gh");
+        // A job's log is full of colour codes, which gh only passes through with the flag; the
+        // tail strips them.
+        cmd.args(["api", "--hostname", host, "--allow-escape-sequences"])
+            .arg(format!("repos/{repo}/actions/jobs/{job}/logs"));
+        let log = printed(cmd);
+        if let Err(GhError(why)) = &log {
+            meter.failed(why);
+        }
+        log
     }
 
     pub fn runners(&self, repo: &str) -> Result<Vec<Runner>, GhError> {
         let path = format!("repos/{repo}/actions/runners?per_page={PAGE}");
-        list(&self.host, &self.runners, &path, "runners", runner)
+        list(&self.asker, &self.runners, &path, "runners", runner)
     }
 
     /// The ids of the workflow runs queued or in progress.
@@ -566,7 +699,7 @@ impl CiReads {
         let mut ids = Vec::new();
         for status in ["queued", "in_progress"] {
             let path = format!("repos/{repo}/actions/runs?status={status}&per_page={PAGE}");
-            let runs = list(&self.host, &self.runs, &path, "workflow_runs", run_times)?;
+            let runs = list(&self.asker, &self.runs, &path, "workflow_runs", run_times)?;
             ids.extend(runs.iter().map(|run| run.id));
         }
         ids.sort_unstable();
@@ -585,7 +718,7 @@ impl CiReads {
         let mut ids = Vec::new();
         for number in 1..=RUN_PAGES {
             let runs = page(
-                &self.host,
+                &self.asker,
                 &self.runs,
                 &path,
                 number,
@@ -616,7 +749,7 @@ impl CiReads {
     /// their times.
     pub fn jobs(&self, repo: &str, run: u64) -> Result<Vec<Job>, GhError> {
         let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=all&per_page={PAGE}");
-        list(&self.host, &self.jobs, &path, "jobs", |value| {
+        list(&self.asker, &self.jobs, &path, "jobs", |value| {
             job(value, run)
         })
     }
@@ -625,7 +758,7 @@ impl CiReads {
     pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
         let path = branch_path(repo, branch);
         self.heads.read(&path, |etag| {
-            let answer = Gh.answer(&self.host, &path, etag)?;
+            let answer = self.asker.answer(&path, etag)?;
             if answer.no_branch() {
                 return Ok(Fetched::Fresh {
                     etag: None,
@@ -646,7 +779,7 @@ impl CiReads {
         };
         self.heads
             .read(&path, |etag| {
-                Gh.answer(&self.host, &path, etag)?.head(&path, sha)
+                self.asker.answer(&path, etag)?.head(&path, sha)
             })?
             .ok_or_else(|| GhError(format!("GitHub's {path} names no head commit")))
     }
@@ -657,9 +790,9 @@ impl CiReads {
         named(repo)?;
         let runs = format!("repos/{repo}/commits/{head}/check-runs?per_page={PAGE}");
         let statuses = format!("repos/{repo}/commits/{head}/status?per_page={PAGE}");
-        let mut checks = list(&self.host, &self.checks, &runs, "check_runs", check_run)?;
+        let mut checks = list(&self.asker, &self.checks, &runs, "check_runs", check_run)?;
         checks.extend(list(
-            &self.host,
+            &self.asker,
             &self.checks,
             &statuses,
             "statuses",
@@ -674,7 +807,7 @@ impl CiReads {
         named(repo)?;
         let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page={PAGE}");
         list(
-            &self.host,
+            &self.asker,
             &self.head_runs,
             &path,
             "workflow_runs",
@@ -684,10 +817,22 @@ impl CiReads {
 }
 
 impl DocketReads {
+    /// None answered yet, within the budget of `meter`.
+    pub fn new(meter: Arc<Meter>) -> DocketReads {
+        DocketReads {
+            asker: Asker {
+                host: HOST.to_owned(),
+                meter,
+            },
+            repos: Cache::default(),
+            issues: Cache::default(),
+        }
+    }
+
     /// Called after each round of reads: forgets what that round didn't read again.
     pub fn sweep(&self) {
-        self.repos.sweep();
-        self.issues.sweep();
+        self.repos.sweep("");
+        self.issues.sweep("");
     }
 
     /// Every repo `owner` owns, private ones included, as gh's signed-in owner sees them.
@@ -695,7 +840,7 @@ impl DocketReads {
         // The signed-in owner's own repos, private ones too: `users/{owner}/repos` lists only
         // the public ones.
         let path = format!("user/repos?affiliation=owner&per_page={PAGE}");
-        let mut repos = list(HOST, &self.repos, &path, "", owned_repo)?;
+        let mut repos = list(&self.asker, &self.repos, &path, "", owned_repo)?;
         repos.retain(|repo| {
             repo.name
                 .split_once('/')
@@ -708,7 +853,7 @@ impl DocketReads {
     /// list, so a round costs one read however many repos there are.
     pub fn open_issues(&self) -> Result<Vec<Found>, GhError> {
         let path = format!("user/issues?filter=all&state=open&per_page={PAGE}");
-        list(HOST, &self.issues, &path, "", found_issue)
+        list(&self.asker, &self.issues, &path, "", found_issue)
     }
 
     /// Every issue and PR of those repos changed at or after `since` (milliseconds since the
@@ -717,7 +862,7 @@ impl DocketReads {
         let since = Timestamp::from_unix_millis(since.div_euclid(1000) * 1000).to_string();
         let since = since.replace(".000Z", "Z");
         let path = format!("user/issues?filter=all&state=all&since={since}&per_page={PAGE}");
-        list(HOST, &self.issues, &path, "", found_issue)
+        list(&self.asker, &self.issues, &path, "", found_issue)
     }
 }
 
@@ -763,7 +908,7 @@ fn found_issue(value: &Value) -> Option<Found> {
 /// Every entry `keep` reads of the list `list` in the pages at `path` (`?` and a query, without
 /// `page`), each page read on its own ETag; `""` for a page that is the list.
 fn list<T: Clone>(
-    host: &str,
+    asker: &Asker,
     cache: &Cache<Page<T>>,
     path: &str,
     list: &str,
@@ -771,7 +916,7 @@ fn list<T: Clone>(
 ) -> Result<Vec<T>, GhError> {
     let mut all = Vec::new();
     for number in 1.. {
-        let page = page(host, cache, path, number, list, &keep)?;
+        let page = page(asker, cache, path, number, list, &keep)?;
         all.extend(page.entries);
         if !page.full {
             break;
@@ -782,7 +927,7 @@ fn list<T: Clone>(
 
 /// Page `number` of the list at `path`, or the last answer while GitHub says it has not changed.
 fn page<T: Clone>(
-    host: &str,
+    asker: &Asker,
     cache: &Cache<Page<T>>,
     path: &str,
     number: usize,
@@ -795,7 +940,8 @@ fn page<T: Clone>(
         format!("{path}&page={number}")
     };
     cache.read(&path, |etag| {
-        Gh.answer(host, &path, etag)?
+        asker
+            .answer(&path, etag)?
             .parsed(&path, |body| kept(body, list, &keep))
     })
 }

@@ -4,9 +4,7 @@
 
 use serde_json::{Value, json};
 
-use crate::support::github::{
-    FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, RATE_LIMITED, TIMED_OUT,
-};
+use crate::support::github::{FORBIDDEN, FakeGitHub, HEAD, Job, MAIN_HEAD, TIMED_OUT, TOO_FAST};
 use crate::support::seed;
 use crate::support::world::poll_until;
 use crate::support::{Sandbox, finish, spawn, stop_daemon};
@@ -851,9 +849,230 @@ fn a_403_keeps_the_last_good_answer_marked_stale() {
     stale_after(FORBIDDEN, "HTTP 403");
 }
 
+/// Seconds since the epoch, `secs` from now.
+fn in_secs(secs: i64) -> i64 {
+    jiff::Timestamp::now().as_second() + secs
+}
+
+/// What `factory status --json` shows of GitHub's budget once its state is `state`.
+fn budget_when(sandbox: &Sandbox, state: &str) -> Value {
+    let mut github = Value::Null;
+    assert!(
+        poll_until(|| {
+            github = status(sandbox)["github"].clone();
+            github["state"] == state
+        }),
+        "never {state}: {github}"
+    );
+    github
+}
+
 #[test]
-fn a_spent_rate_limit_keeps_the_last_good_answer_marked_stale() {
-    stale_after(RATE_LIMITED, "rate limit");
+fn while_the_limit_holds_nothing_is_asked_and_the_feed_says_so_with_the_last_known_rows() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let good = idle(&sandbox)["repos"][0].clone();
+
+    let reset = in_secs(3600);
+    github.limit_until(reset);
+    move_clock(&sandbox, 61);
+    let wait = spawn(sandbox.factory_command(&["wait", "ci", "12", "--timeout", "3h"]));
+    let budget = budget_when(&sandbox, "used_up");
+    assert_eq!(budget["limit"], 5000, "{budget}");
+    assert_eq!(budget["remaining"], 0, "{budget}");
+    assert_eq!(budget["held_until"], reset * 1000, "{budget}");
+
+    let (chip, card) = bar_ci(&sandbox);
+    assert_eq!(card["error"], "github unreachable", "{card}");
+    assert!(card["stale_since"].is_string(), "{card}");
+    assert_eq!(card["green"], 1, "main's last known state: {card}");
+    assert_eq!(chip["text"], "all green", "{chip}");
+    assert_eq!(
+        card["runners"],
+        json!({"busy": 1, "idle": 1, "total": 2}),
+        "{card}"
+    );
+    let shop = status(&sandbox)["ci"]["repos"][0].clone();
+    assert_eq!(shop["seen"], good["seen"]);
+    assert_eq!(shop["error"], Value::Null, "the hold says why: {shop}");
+
+    // A restarted daemon reads every repo at start, but not before the reset.
+    stop_daemon(&sandbox);
+    let asked = sandbox.calls("gh").len();
+    move_clock(&sandbox, 1800);
+    let kept = budget_when(&sandbox, "used_up");
+    assert_eq!(kept["held_until"], budget["held_until"], "{kept}");
+    assert_eq!(bar_ci(&sandbox).1["error"], "github unreachable");
+    let since: Vec<_> = sandbox.calls("gh").split_off(asked);
+    assert!(
+        since.iter().all(|call| call[0] != "api"),
+        "asked during the hold: {since:?}"
+    );
+
+    github.lift_limit();
+    move_clock(&sandbox, 3602);
+    let out = finish(wait);
+    assert_eq!(out.code, 0, "{out:?}");
+    budget_when(&sandbox, "ok");
+    shop_when(&sandbox, |shop| shop["seen"] != good["seen"]);
+    let (_, card) = bar_ci(&sandbox);
+    assert!(card["error"].is_null(), "{card}");
+    assert!(card["stale_since"].is_null(), "{card}");
+}
+
+#[test]
+fn a_secondary_limit_is_held_for_the_time_github_names() {
+    let sandbox = watching(0);
+    let github = FakeGitHub::install(&sandbox);
+    github.limit(TOO_FAST);
+
+    let budget = budget_when(&sandbox, "slowed_down");
+
+    let held = budget["held_until"].as_i64().unwrap() - budget["seen"].as_i64().unwrap();
+    assert_eq!(held, 600_000, "{budget}");
+    let row = sandbox.factory(&["status"]).stdout;
+    assert!(
+        row.contains("\ngithub: asked to slow down, no calls until "),
+        "{row}"
+    );
+    github.lift_limit();
+    move_clock(&sandbox, 601);
+    shop(&sandbox);
+    budget_when(&sandbox, "ok");
+}
+
+#[test]
+fn on_the_reserve_the_watcher_leaves_six_times_as_long_between_reads() {
+    let sandbox = watching(0);
+    let github = FakeGitHub::install(&sandbox);
+    github.workflow_runs("in_progress", &[7]);
+    github.jobs(7, &[running_job()]);
+    let reset = in_secs(3000);
+    github.budget(1000, reset);
+    let ci = awaits_next_read(&sandbox);
+    let gap = |ci: &Value| ci["next"].as_i64().unwrap() - ci["repos"][0]["seen"].as_i64().unwrap();
+    assert!(gap(&ci) <= 60_000, "a thousand calls are enough: {ci}");
+    let quiet = sandbox.factory(&["status"]).stdout;
+    assert!(!quiet.contains("github:"), "{quiet}");
+
+    github.budget(999, reset);
+    reads_again_after(&github, &sandbox, 61, 2);
+    budget_when(&sandbox, "low");
+    let row = sandbox.factory(&["status"]).stdout;
+    assert!(
+        row.contains("\ngithub: 999 of 5000 calls left until "),
+        "{row}"
+    );
+    reads_again_after(&github, &sandbox, 422, 3);
+    let ci = awaits_next_read(&sandbox);
+    assert!(gap(&ci) > 300_000, "{ci}");
+}
+
+/// A job a runner works on.
+fn running_job() -> Job<'static> {
+    Job {
+        id: 71,
+        name: "test",
+        status: "in_progress",
+        conclusion: None,
+        created: "2026-11-23T04:00:00Z",
+        started: Some("2026-11-23T04:01:00Z"),
+        completed: None,
+        runner: Some("ci-1"),
+        labels: &["self-hosted"],
+    }
+}
+
+#[test]
+fn a_repo_left_out_of_a_read_keeps_its_etags_for_the_next_read_of_every_repo() {
+    let sandbox = watching(0);
+    sandbox.kode_repo("till", "https://github.com/CPT-Dawn/till.git");
+    let github = FakeGitHub::install(&sandbox);
+    github.idle_repo("till");
+    github.workflow_runs("in_progress", &[7]);
+    github.jobs(7, &[running_job()]);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    let runner_reads = |repo: &str| -> Vec<bool> {
+        let path = format!("repos/CPT-Dawn/{repo}/actions/runners?");
+        let calls = sandbox.calls("gh");
+        calls
+            .iter()
+            .filter(|call| call.iter().any(|arg| arg.starts_with(&path)))
+            .map(|call| call.iter().any(|arg| arg.starts_with("If-None-Match: ")))
+            .collect()
+    };
+    awaits_next_read(&sandbox);
+    reads_again_after(&github, &sandbox, 61, 3);
+    assert_eq!(runner_reads("shop"), [false, true]);
+    assert_eq!(runner_reads("till"), [false], "nothing to watch in till");
+
+    assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
+    move_clock(&sandbox, 122);
+    assert!(
+        poll_until(|| runner_reads("till").len() == 2),
+        "the wait wakes a read of every repo: {:?}",
+        runner_reads("till")
+    );
+    assert_eq!(runner_reads("till"), [false, true]);
+}
+
+#[test]
+fn stats_jobs_lists_a_repos_ci_jobs_from_the_database_and_asks_github_nothing() {
+    let sandbox = watching(0);
+    let github = FakeGitHub::install(&sandbox);
+    let at = |mins: i64| {
+        let at = jiff::Timestamp::from_second(in_secs(-mins * 60)).unwrap();
+        at.to_string()
+    };
+    let (queued, started, finished) = (at(30), at(20), at(10));
+    github.latest_runs(&[(7, &finished)]);
+    let done = Job {
+        id: 71,
+        name: "e2e web",
+        status: "completed",
+        conclusion: Some("failure"),
+        created: &queued,
+        started: Some(&started),
+        completed: Some(&finished),
+        runner: Some("ci-1"),
+        labels: &["self-hosted"],
+    };
+    github.jobs(7, &[done]);
+    shop_when(&sandbox, |shop| shop["finished"] != json!([]));
+    let collected = sandbox.factory(&["stats", "collect"]);
+    assert_eq!(collected.code, 0, "{collected:?}");
+    stop_daemon(&sandbox);
+    let asked = sandbox.calls("gh").len();
+
+    let out = sandbox.factory(&["stats", "jobs", "--repo", "shop", "--since", "1d"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let (line, path) = out.stdout.trim_end().split_once(" → /").unwrap();
+    assert!(line.starts_with("stats jobs "), "{line}");
+    let (_, path) = path.rsplit_once(" → /").unwrap_or(("", path));
+    let text = std::fs::read_to_string(format!("/{path}")).unwrap();
+    assert_eq!(
+        text,
+        format!(
+            "repo\trun\tjob\tbranch\tname\trunner\tqueued\tstarted\tfinished\tstatus\tconclusion\n\
+             CPT-Dawn/shop\t7\t71\tfix/till\te2e web\tci-1\t{queued}\t{started}\t{finished}\tcompleted\tfailure\n"
+        )
+    );
+    assert!(out.stdout.contains(": 1 jobs of 1 runs → "), "{out:?}");
+
+    let json = sandbox.factory(&["stats", "jobs", "--repo", "CPT-Dawn/shop", "--json"]);
+    let json: Value = serde_json::from_str(&json.stdout).unwrap();
+    assert_eq!(json["runs"], 1, "{json}");
+    assert_eq!(json["jobs"][0]["branch"], "fix/till", "{json}");
+    assert_eq!(json["jobs"][0]["queued"], *queued, "{json}");
+
+    let before = sandbox.factory(&["stats", "jobs", "--until", "1h", "--since", "2h"]);
+    assert!(before.stdout.contains(": 0 jobs of 0 runs"), "{before:?}");
+    let unknown = sandbox.factory(&["stats", "jobs", "--repo", "till"]);
+    assert_eq!(unknown.code, 2, "{unknown:?}");
+    assert_eq!(sandbox.calls("gh").len(), asked, "asked GitHub");
 }
 
 #[test]

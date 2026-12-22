@@ -786,6 +786,41 @@ fn a_failures_file_that_cannot_be_written_is_retried_on_the_next_read() {
     );
 }
 
+#[test]
+fn a_wait_whose_pull_request_lookup_meets_a_rate_limit_looks_again() {
+    let sandbox = polling();
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    github.limit_next_pr_view();
+
+    let out = sandbox.factory(&["wait", "ci", "12"]);
+
+    assert_eq!(
+        (out.code, out.stdout.as_str(), out.stderr.as_str()),
+        (0, "CPT-Dawn/shop#12: 1 passed, 0 failed\n", ""),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn a_wait_that_ends_while_the_limit_holds_exits_124_and_says_until_when() {
+    let sandbox = polling().env("TZ", "UTC");
+    let github = FakeGitHub::install(&sandbox);
+    let reset = jiff::Timestamp::now().as_second() / 60 * 60 + 3600;
+    github.limit_until(reset);
+
+    let out = sandbox.factory(&["wait", "ci", "12", "--timeout", "2s"]);
+
+    let until = factory_core::github::local_minute(reset * 1000, 0);
+    assert_eq!((out.code, out.stdout.as_str()), (124, ""), "{out:?}");
+    assert_eq!(
+        out.stderr,
+        format!(
+            "factory: CPT-Dawn/shop#12's checks are not known after 2s: GitHub's API limit is used up until {until}; wait again\n"
+        )
+    );
+}
+
 /// Whether the fake was asked for the check runs on main's head.
 fn read_main(sandbox: &Sandbox) -> bool {
     sandbox.calls("gh").iter().any(|call| {

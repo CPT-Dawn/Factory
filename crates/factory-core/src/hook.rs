@@ -193,6 +193,21 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
     }
 }
 
+/// The context for a call that asks GitHub for the jobs of many workflow runs, one call a run.
+pub const RUN_JOBS: &str = "one GitHub call per run can use up the hour's API limit for every agent; factory stats jobs --repo <repo> --since <date> lists the CI jobs the daemon already has (30 days: run, branch, name, runner, times, conclusion) and asks GitHub nothing.";
+
+/// Whether a call [`RUN_JOBS`] is for.
+pub fn run_jobs_loop(input: &Value) -> bool {
+    let (key, repl) = match input["tool_name"].as_str() {
+        Some("Bash" | "Monitor") => ("command", false),
+        Some("REPL") => ("code", true),
+        _ => return false,
+    };
+    input["tool_input"][key]
+        .as_str()
+        .is_some_and(|text| guard::run_jobs_loop(text, repl))
+}
+
 /// What the JavaScript REPL lacks, with the fix for each.
 const REPL_LACKS: &[(&str, &str)] = &[
     (

@@ -16,8 +16,13 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - The machine config's `emulatorGuestMB` sets the memory an emulator's guest has: 2560 by default, which is what every guest had, and 4096 for a 4 GB one.
 - `factory doctor` names each emulator AVD that no slot boots any more: one past `maxEmulators`, or one kept for an API level that went unused for 30 days. It gives the size and the command that deletes it, and deletes none itself.
 
+- `factory stats jobs --repo <repo> --since <date>` lists a repo's CI jobs of the last 30 days from the daemon's database, with run, branch, runner, times and conclusion, and asks GitHub nothing. The pre-tool hook names it once to an agent that asks GitHub for the jobs of one run after another.
+- `factory status` has a `github:` row while the owner's GitHub calls are low or used up, with the local time they come back. `--json` always has the figures, under `github`.
+
 ### Changed
 
+- The daemon asks GitHub nothing while a rate limit holds, across restarts too, and then goes on. A `factory wait ci` lives through it instead of failing after three reads. With under 1,000 of the hour's 5,000 calls left, only the waits on CI keep their pace.
+- Completed CI jobs are kept for 30 days instead of 7.
 - An emulator's AVD follows the machine config when it next starts. Another `emulatorGuestMB` keeps its data and costs one cold boot. **Another `emulatorImage` makes the AVD anew, and every app, login and file on it is gone.** An AVD kept for an API level is made anew the same way when a better image of its level is installed. Every AVD from before this version boots cold once.
 - Room books 4608 MB for an emulator that boots, its guest and 2048 MB on the host. It booked 3072 MB, and two emulators at once held 8.2 to 9.0 GB. An emulator now waits for 1536 MB more to be free. Set `emulatorRamMB` to book another amount, and remove it, or raise it, if you give the guest more memory.
 - The private-address guard reads its list from `~/.local/share/factory/private-addresses`, outside git, and `factory doctor` says how many addresses it holds. A session in a worktree can't edit that file.
@@ -39,6 +44,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 ### Fixed
 
+- The CI watcher sends every repo's ETags again. It forgot those of each repo a read left out, so a `factory wait ci`, which wakes a read of every repo, paid in full for at least four calls a repo.
 - An emulator that crashes or is stopped gives its place back at once, and one whose config changed starts again. Newer systemd (seen with 262) answers 4 for a unit that is gone, which the lab did not take for ended: the place stayed taken for up to 10 minutes, and a changed AVD failed with "would not stop".
 - A leased phone that a loose cable drops off adb keeps its lease when it is back within 10 s. Its reverses are put back, the run does not end in exit 76, and no notification is sent.
 - A phone whose shell hangs no longer holds up the lease of another phone.

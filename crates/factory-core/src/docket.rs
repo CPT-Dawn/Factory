@@ -53,9 +53,9 @@ pub struct Reading {
 }
 
 /// Whether the Docket is due a read at `now`, its last having been at `last` (none before the
-/// first): every [`REFRESH_MS`].
-pub fn due(last: Option<i64>, now: i64) -> bool {
-    last.is_none_or(|at| now.saturating_sub(at) >= REFRESH_MS)
+/// first): every `every` milliseconds.
+pub fn due(last: Option<i64>, now: i64, every: i64) -> bool {
+    last.is_none_or(|at| now.saturating_sub(at) >= every)
 }
 
 /// The local midnight that began the day of `now`, in a zone `utc_offset` seconds east of UTC.

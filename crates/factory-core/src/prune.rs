@@ -14,9 +14,9 @@ pub const LEAST_BIG_FILE_DAYS: u32 = 2;
 /// How many days a finished branch may go unused before it goes.
 pub const BRANCH_DAYS: u32 = 1;
 
-/// How many days a completed CI job stays in the daemon's database: its readers want only each
-/// repo's latest few, which stay however old they are.
-const CI_JOB_DAYS: i64 = 7;
+/// How many days a completed CI job stays in the daemon's database, for `factory stats jobs`. Each
+/// repo's latest few stay however old they are.
+pub const CI_JOB_DAYS: i64 = 30;
 
 /// The bytes a file must be larger than to count as big.
 const BIG_FILE_BYTES: u64 = 1_000_000;

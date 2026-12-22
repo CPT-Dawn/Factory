@@ -12,6 +12,7 @@ use std::path::Path;
 use factory_core::claude::{ClaudeQuota, Limit};
 use factory_core::codex::CodexQuota;
 use factory_core::fleet::{Job, Main, MainState, RepoCi, Runner, RunnerState};
+use factory_core::github::Budget;
 use factory_core::history::{self, HistoryRow};
 use factory_core::quota::Quota;
 use factory_core::status::QueuedReview;
@@ -225,6 +226,10 @@ impl Store {
              CREATE TABLE IF NOT EXISTS ci_seen (
                  repo TEXT PRIMARY KEY,
                  seen_ms INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS github_budget (
+                 id INTEGER PRIMARY KEY CHECK (id = 1),
+                 budget TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS review_slot (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -689,6 +694,29 @@ impl Store {
         )
     }
 
+    /// GitHub's budget as the last daemon knew it when a hold on its calls began or ended; an
+    /// unknown one before any did, or when a newer factory wrote what this one can't read.
+    pub fn github_budget(&self) -> rusqlite::Result<Budget> {
+        let kept: Option<String> = self
+            .db
+            .query_row("SELECT budget FROM github_budget WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(kept
+            .and_then(|kept| serde_json::from_str(&kept).ok())
+            .unwrap_or_default())
+    }
+
+    pub fn set_github_budget(&self, budget: &Budget) -> rusqlite::Result<()> {
+        self.db.execute(
+            "INSERT INTO github_budget (id, budget) VALUES (1, ?1)
+             ON CONFLICT (id) DO UPDATE SET budget = ?1",
+            params![serde_json::to_string(budget).unwrap_or_default()],
+        )?;
+        Ok(())
+    }
+
     /// When the last prune pass began (in milliseconds since the epoch); none before the first.
     pub fn last_prune(&self) -> rusqlite::Result<Option<i64>> {
         self.db
@@ -888,6 +916,24 @@ impl Store {
             finished,
             main,
         })
+    }
+
+    /// The jobs of `repo` queued at or after `from` and before `to` (milliseconds since the
+    /// epoch), oldest first.
+    pub fn ci_jobs_queued(&self, repo: &str, from: i64, to: i64) -> rusqlite::Result<Vec<Job>> {
+        self.ci_jobs(
+            repo,
+            &format!("queued_ms >= {from} AND queued_ms < {to} ORDER BY queued_ms, id"),
+            u32::MAX,
+        )
+    }
+
+    /// Each repo the CI watcher ever read, as `owner/name`, and when it last did.
+    pub fn ci_repos(&self) -> rusqlite::Result<Vec<(String, i64)>> {
+        self.db
+            .prepare("SELECT repo, seen_ms FROM ci_seen ORDER BY repo")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect()
     }
 
     /// At most `limit` of `repo`'s jobs, those `filter` (a SQL condition and order) picks.

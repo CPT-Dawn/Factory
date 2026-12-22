@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ci::{self, CheckRun, Verdict, WorkflowRun};
 use crate::exit::Exit;
+use crate::github::Hold;
 
 /// The runner label of a job that runs an emulator: the kvm runners take it only with their host
 /// floor of memory free (#166).
@@ -99,6 +100,10 @@ pub struct Ci {
     /// picture; false from a daemon from before it was said.
     #[serde(default)]
     pub no_slice: bool,
+    /// While the daemon asks GitHub nothing, as its rate limit wants: the numbers stay as they
+    /// were when the hold began.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<Hold>,
 }
 
 /// One repo's CI, as its last good answer showed it.
@@ -484,7 +489,8 @@ impl Ci {
     /// What CI books, in MB (#176): the class booking of each job waiting or running across
     /// the repos, so idle CI books nothing and holds no memory against stacks.
     /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
-    /// has never answered or its latest read failed. Then the CI slice keeps its whole headroom.
+    /// has never answered, its latest read failed, or it has work going on while GitHub may not be
+    /// asked. Then the CI slice keeps its whole headroom.
     pub fn ci_booked_mb(&self) -> Option<i64> {
         self.ci_booked_mb_by(|_, _, class| class.booking_mb())
     }
@@ -495,10 +501,11 @@ impl Ci {
     pub fn ci_booked_mb_by(&self, need: impl Fn(&str, &str, JobClass) -> i64) -> Option<i64> {
         let unknown = self.error.is_some()
             || self.repos.is_empty()
-            || self
-                .repos
-                .iter()
-                .any(|repo| repo.seen.is_none() || repo.error.is_some());
+            || self.repos.iter().any(|repo| {
+                repo.seen.is_none()
+                    || repo.error.is_some()
+                    || (self.hold.is_some() && repo.needs_watching())
+            });
         if unknown {
             return None;
         }
@@ -544,12 +551,14 @@ impl Ci {
     }
 
     /// Since when the numbers are old: the last good answer of the oldest repo whose latest
-    /// read failed; none while every repo that answered answers still.
+    /// read failed, or the start of the hold; none while every repo that answered answers still.
     pub fn stale_since(&self) -> Option<i64> {
+        let held = self.hold.filter(|_| self.answered()).map(|hold| hold.since);
         self.repos
             .iter()
             .filter(|repo| repo.error.is_some())
             .filter_map(|repo| repo.seen)
+            .chain(held)
             .min()
     }
 

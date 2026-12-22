@@ -92,7 +92,8 @@ pub fn run(json: bool) -> Result<(), Failure> {
     let ledger = Arc::new(Ledger::open(paths.ledger()));
     let _lock = take_daemon_lock(&paths)?;
     let waits = Registry::new(Store::open(&paths.database())?)?;
-    let pollers = Arc::new(Pollers::new(paths.clone()));
+    let github = crate::github::meter(Store::open(&paths.database())?);
+    let pollers = Arc::new(Pollers::new(paths.clone(), Arc::clone(&github)));
     let router = Router::open(Store::open(&paths.database())?)?;
     // Said once, here: without the guard's programs every agy review is skipped, and each skip
     // is only a line in that review's own result.
@@ -113,6 +114,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
     let fleet = Arc::new(Fleet::open(
         crate::config::ci_watch(&paths, &checkouts),
         Store::open(&paths.database())?,
+        Arc::clone(&github),
     ));
     let prune_store = Store::open(&paths.database())?;
     let doctor_store = Store::open(&paths.database())?;
@@ -166,13 +168,16 @@ pub fn run(json: bool) -> Result<(), Failure> {
         tokio::spawn(Arc::clone(&waits).forget_unclaimed());
         tokio::spawn(Arc::clone(&quotas).keep());
         if crate::paths::stats_passes() {
-            tokio::spawn(crate::stats::keep(Arc::new(paths.clone())));
+            tokio::spawn(crate::stats::keep(
+                Arc::new(paths.clone()),
+                Arc::clone(&github),
+            ));
         }
         crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
         if crate::paths::doctor_runs() {
             crate::doctor::keep(paths.clone(), Arc::clone(&ledger), doctor_store);
         }
-        let docket = Arc::new(DocketKeeper::default());
+        let docket = Arc::new(DocketKeeper::new(github));
         if crate::paths::docket_searches() {
             tokio::spawn(Arc::clone(&docket).run());
         }
