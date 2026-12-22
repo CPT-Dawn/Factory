@@ -208,7 +208,7 @@ fn an_emulator_unit_systemd_run_starts_is_active_and_attached() {
         listed.stdout.contains("\nemulator-5580          device "),
         "{listed:?}"
     );
-    assert_eq!((after.code, after.stdout.as_str()), (3, "inactive\n"));
+    assert_eq!((after.code, after.stdout.as_str()), (4, "inactive\n"));
 }
 
 #[test]
