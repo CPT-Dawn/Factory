@@ -121,8 +121,9 @@ pub struct Push {
     pub remote: Option<String>,
     /// What it sends; nothing for a push that only deletes.
     pub refs: Vec<PushRef>,
-    /// Whether the annotated tags of what it sends go too (`--follow-tags`).
-    pub follow_tags: bool,
+    /// Whether the annotated tags of what it sends go too: `--follow-tags` or
+    /// `--no-follow-tags`; none leaves it to the config.
+    pub follow_tags: Option<bool>,
 }
 
 /// One thing a push sends.
@@ -750,7 +751,7 @@ fn push_args(args: &[String]) -> Push {
     let mut remote = None;
     let mut specs: Vec<&str> = Vec::new();
     let (mut branches, mut tags, mut delete) = (false, false, false);
-    let mut follow_tags = false;
+    let mut follow_tags = None;
     let mut skip_next = false;
     let mut options_end = false;
     for (at, arg) in args.iter().enumerate() {
@@ -772,7 +773,8 @@ fn push_args(args: &[String]) -> Push {
             match name {
                 "all" | "branches" => branches = true,
                 "tags" => tags = true,
-                "follow-tags" => follow_tags = true,
+                "follow-tags" => follow_tags = Some(true),
+                "no-follow-tags" => follow_tags = Some(false),
                 "mirror" => (branches, tags) = (true, true),
                 "delete" => delete = true,
                 "repo" => {
@@ -810,14 +812,17 @@ fn push_args(args: &[String]) -> Push {
             if src.is_empty() {
                 // `:dst` deletes dst.
             } else if unknowable(src) {
-                // What it names is only known when the push runs: it could be any branch.
+                // What it names is only known when the push runs: it could be any branch or tag.
                 more(PushRef::Branches);
+                more(PushRef::Tags);
             } else if src.contains('*') {
-                more(if src.starts_with("refs/tags/") {
-                    PushRef::Tags
-                } else {
-                    PushRef::Branches
-                });
+                // `refs/*` takes both.
+                if !src.starts_with("refs/tags/") {
+                    more(PushRef::Branches);
+                }
+                if !src.starts_with("refs/heads/") {
+                    more(PushRef::Tags);
+                }
             } else {
                 more(PushRef::Ref {
                     src: src.to_owned(),

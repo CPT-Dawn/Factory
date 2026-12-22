@@ -455,11 +455,39 @@ fn an_annotated_tag_is_checked_for_its_message_and_tagger() {
     passes(&sandbox, &repo, "git push origin v3");
     passes(&sandbox, &repo, "git push origin work");
 
-    // `--follow-tags` sends the annotated tags of the commits it sends.
+    // `--follow-tags` sends the annotated tags its commits reach.
+    sandbox.git(&repo, &["tag", "-d", "v1", "v2"]);
     commit_file(&sandbox, &repo, "x.txt", "x\n");
     sandbox.git(&repo, &["tag", "-a", "-m", &message, "v4"]);
     let reason = refused(&sandbox, &repo, "git push --follow-tags origin work");
     assert!(reason.contains("v4"), "{reason}");
+}
+
+#[test]
+fn an_annotated_tag_of_a_commit_the_remote_has_is_checked_when_it_goes() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let message = format!("release, ask {OWNER}");
+    sandbox.git(&repo, &["push", "-q", "origin", "work"]);
+    sandbox.git(&repo, &["tag", "-a", "-m", &message, "v1"]);
+    let checked = |command: &str| {
+        let reason = refused(&sandbox, &repo, command);
+        assert!(reason.contains("tag v1 "), "{command}: {reason}");
+    };
+
+    checked("git push --follow-tags");
+    commit_file(&sandbox, &repo, "x.txt", "x\n");
+    checked("git push --follow-tags origin work");
+    // A tag the line names through a variable, by a pattern, or by a part of its name.
+    checked("TAG=v1; git push origin $TAG");
+    checked("git push origin 'refs/*:refs/*'");
+    checked("git push origin tags/v1");
+
+    passes(&sandbox, &repo, "git push origin work");
+    sandbox.git(&repo, &["config", "push.followTags", "true"]);
+    checked("git push origin work");
+    passes(&sandbox, &repo, "git push --no-follow-tags origin work");
+    // A tag that the pushed branch does not reach stays here.
+    passes(&sandbox, &repo, "git push origin main");
 }
 
 #[test]

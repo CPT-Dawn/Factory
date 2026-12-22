@@ -24,9 +24,14 @@ The private-address guard's list is the file `private-addresses` in the data dir
 An address matches whatever its case, and only as a whole: a longer address that contains a listed one passes. The guard looks at what a call adds:
 
 - A commit: the lines and new file names it takes, binary files included, what the command's own `git add` stages first, its message, trailers and `--author`, and the author and committer git would name, with the variables the command sets or exports. A `git add` or `git commit` with `--pathspec-from-file` could name any file, so every change is checked. A commit that concludes a merge is judged by what neither side has.
-- A push: each commit the remote lacks, judged by its remote-tracking refs here (every remote's, when that remote has none), with its author, committer and message, and the annotated tags it sends.
+- A push: each commit the remote lacks, judged by its remote-tracking refs here (every remote's, when that remote has none), with its author, committer and message, and the annotated tags it sends. With `--follow-tags`, or `push.followTags` in the config, those are all the annotated tags its commits reach, as nothing here says which of them the remote has. A branch or tag the line names through a variable could be any, so every branch and tag is checked.
 
 A refusal names the repo, the file and line or the commit, and never the address. The hook runs before the command, so it cannot see what the command itself writes, what `merge`, `rebase`, `cherry-pick`, `revert` or `am` commit (the push checks those), a git alias, or a push that another program makes, such as `gh pr create`.
+
+The guard stops an agent's mistake, not an attacker, so it leaves these rare shapes unread:
+
+- In a commit: an author or committer whose variable takes its value from another variable or a sourced file, stands in front of `bash -c`, or is set without `export` when the session exports it already. The push checks the commit.
+- In a push: what `push.default` or `remote.<name>.push` sends beyond the current branch, the matching refspec `:`, options given with `git -c` or through a variable, refs that are neither branches nor tags, such as notes, and a tag the same command makes.
 
 `factory hook permission-request` answers the approval dialogs Claude Code opens even with permission prompts off, such as for `rm -rf $(…)`, so that none stalls a session. It denies every `Bash` and `Monitor` request, and its message tells the agent to name the target as a literal absolute path or to fix the quoting. It prints nothing for any other tool, so AskUserQuestion still reaches the owner, and exits 3 on input it can't read. Each denial lands one `dialog` event in the ledger, with `repo`, `session`, `agent_type` when the call carries one, and `command`, its first 120 characters. A daemon that doesn't take the event within 3 seconds costs the event, not the denial.
 

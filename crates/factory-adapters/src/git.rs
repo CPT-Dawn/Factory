@@ -829,7 +829,7 @@ impl GitRepo {
         } else {
             format!("--remotes={remote}")
         };
-        let format = "--format=%x01%x01commit %h %H%n%an <%ae>%n%cn <%ce>%n%B%n%x01%x01patch";
+        let format = "--format=%x01%x01commit %h%n%an <%ae>%n%cn <%ce>%n%B%n%x01%x01patch";
         let mut args = [&PLAIN_PATHS[..], &["log"], &GUARD_DIFF].concat();
         args.extend([
             "--reverse",
@@ -839,16 +839,14 @@ impl GitRepo {
             "--no-show-signature",
             format,
         ]);
-        args.extend(tips);
+        args.extend(&tips);
         args.extend(["--not", &pushed, "--"]);
-        let mut full = Vec::new();
         for chunk in self.git(&args)?.split(COMMIT_MARK).skip(1) {
             let mut lines = chunk.splitn(4, '\n');
             let mut next = || lines.next().unwrap_or_default();
-            let (short, long) = next().split_once(' ').unwrap_or_default();
+            let short = next();
             let (author, committer, rest) = (next(), next(), next());
             let (message, diff) = rest.split_once(PATCH_MARK).unwrap_or((rest, ""));
-            full.push(long.to_owned());
             sent.commits.push(Patch {
                 commit: short.to_owned(),
                 author: author.to_owned(),
@@ -857,8 +855,20 @@ impl GitRepo {
                 diff: diff.to_owned(),
             });
         }
-        sent.tags = self.tags(push, &full)?;
+        sent.tags = self.tags(push, &tips)?;
         Ok(sent)
+    }
+
+    /// Whether the config has a push send the annotated tags its commits reach.
+    fn follows_tags(&self) -> Result<bool, GitError> {
+        let args = ["config", "--type=bool", "--get", "push.followTags"];
+        let output = self.output(&args)?;
+        match output.status.code() {
+            Some(0) => Ok(output.stdout.starts_with(b"true")),
+            // Not set.
+            Some(1) => Ok(false),
+            _ => Err(failed(&args, &output)),
+        }
     }
 
     /// Where a push of `branch`, or of the current one, goes when the line names no remote.
@@ -878,26 +888,45 @@ impl GitRepo {
             .unwrap_or_else(|| "origin".to_owned()))
     }
 
-    /// The annotated tags the push sends: those it names, all of them with `--tags`, and with
-    /// `--follow-tags` those of the `sent` commits.
-    fn tags(&self, push: &Push, sent: &[String]) -> Result<Vec<Tag>, GitError> {
+    /// The annotated tags the push of `tips` sends: those it names, all of them with `--tags`, and
+    /// with `--follow-tags` those the tips reach. Nothing here says which of these the remote has
+    /// already, so they are all given.
+    fn tags(&self, push: &Push, tips: &[&str]) -> Result<Vec<Tag>, GitError> {
+        let follow = match push.follow_tags {
+            Some(follow) => follow,
+            None => self.follows_tags()?,
+        };
         let named = |pushed: &PushRef| !matches!(pushed, PushRef::Current | PushRef::Branches);
-        if !push.follow_tags && !push.refs.iter().any(named) {
+        if !follow && !push.refs.iter().any(named) {
             return Ok(Vec::new());
         }
-        let format = "--format=%(refname)%00%(objecttype)%00%(*objectname)%00%(taggername) %(taggeremail)%00%(contents)%00";
+        let every = push.refs.contains(&PushRef::Tags)
+            || (follow && push.refs.contains(&PushRef::Branches));
+        let mut reached = Vec::new();
+        if follow && !every {
+            let merged: Vec<String> = tips.iter().map(|tip| format!("--merged={tip}")).collect();
+            let list = ["for-each-ref", "--format=%(refname)"];
+            let listing = self.git(&[&list[..], &as_strs(&merged), &["refs/tags"]].concat())?;
+            reached.extend(listing.lines().map(str::to_owned));
+        }
+        let format =
+            "--format=%(refname)%00%(objecttype)%00%(taggername) %(taggeremail)%00%(contents)%00";
         let listing = self.git(&["for-each-ref", format, "refs/tags"])?;
         let fields: Vec<&str> = listing.split('\0').collect();
         let mut tags = Vec::new();
-        for [name, kind, target, tagger, message] in fields.as_chunks::<5>().0 {
+        for [name, kind, tagger, message] in fields.as_chunks::<4>().0 {
             // A newline ends each tag's record.
             let name = name.trim_start();
             let short = name.strip_prefix("refs/tags/").unwrap_or(name);
-            let goes = push.refs.iter().any(|pushed| match pushed {
-                PushRef::Tags => true,
-                PushRef::Ref { src, .. } => src == name || src == short,
-                PushRef::Current | PushRef::Branches => false,
-            }) || (push.follow_tags && sent.iter().any(|commit| commit == target));
+            let goes = every
+                || reached.iter().any(|tag| tag == name)
+                || push.refs.iter().any(|pushed| match pushed {
+                    PushRef::Ref { src, .. } => {
+                        [name, short].contains(&src.as_str())
+                            || src.strip_prefix("tags/") == Some(short)
+                    }
+                    _ => false,
+                });
             if *kind == "tag" && goes {
                 tags.push(Tag {
                     name: short.to_owned(),

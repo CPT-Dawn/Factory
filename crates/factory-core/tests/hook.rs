@@ -672,7 +672,7 @@ fn a_repository_the_line_does_not_name_is_unresolved() {
 #[test]
 fn a_push_names_what_it_sends() {
     let push = |remote: Option<&str>, refs: Vec<PushRef>| Push {
-        follow_tags: false,
+        follow_tags: None,
         remote: remote.map(str::to_owned),
         refs,
     };
@@ -688,7 +688,14 @@ fn a_push_names_what_it_sends() {
         (
             "git push --follow-tags",
             vec![Push {
-                follow_tags: true,
+                follow_tags: Some(true),
+                ..current(None)
+            }],
+        ),
+        (
+            "git push --no-follow-tags",
+            vec![Push {
+                follow_tags: Some(false),
                 ..current(None)
             }],
         ),
@@ -736,14 +743,18 @@ fn a_push_names_what_it_sends() {
             "git push origin 'refs/heads/*:refs/heads/*' 'refs/tags/*'",
             vec![push(origin, vec![PushRef::Branches, PushRef::Tags])],
         ),
-        // A branch the line cannot name could be any of them.
+        (
+            "git push origin 'refs/*:refs/*'",
+            vec![push(origin, vec![PushRef::Branches, PushRef::Tags])],
+        ),
+        // What the line cannot name could be any branch or tag.
         (
             "git push -u origin \"$(git branch --show-current)\"",
-            vec![push(origin, vec![PushRef::Branches])],
+            vec![push(origin, vec![PushRef::Branches, PushRef::Tags])],
         ),
         (
             "git push origin $BRANCH:main",
-            vec![push(origin, vec![PushRef::Branches])],
+            vec![push(origin, vec![PushRef::Branches, PushRef::Tags])],
         ),
         // A deletion sends nothing.
         ("git push origin :gone", vec![push(origin, vec![])]),
