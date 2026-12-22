@@ -22,6 +22,9 @@ devlab reserve --release [<id>...] [--json]        # give this owner's reservati
   `devlab: owner <label> already holds 1 of 2 demo stack slots (cap 1); a slot of its own frees in ~30 min: release a lease or reservation, or retry then`.
   The ETA is the median of how long the project's last leases ran (30 min before any has), less how
   long the owner's oldest holding has run, never under a minute.
+- `devlab reserve --release` gives back every reservation of the owner that is left unused, and
+  `devlab reserve --release <id>...` only the named ones. An id that is not this owner's exits 2
+  naming it, and the other ids still go back.
 - When no slot is free the request waits (`--wait`, default as for acquire) and prints exactly two
   lines in total: `devlab: waiting: <why>` when it starts to wait, and its answer.
 - Reservations live in the daemon's `lab.db`, so a daemon restart keeps them. They go when their
@@ -37,19 +40,3 @@ a slot names (all of its `maxSlots`, so a stack the owner started by hand on a s
 took shows as theirs). A project the lab has never seen, with no lease, reservation or slot
 record, is out of its reach: its stacks are not counted, since nothing names the project
 or its slot ids without asking docker for every container on the machine.
-
-## The matching change for the harness repo (implement-spec)
-
-Not made here; the harness repo is edited by its owner.
-
-1. Where implement-spec dispatches an implementer for a ticket that needs a stack, the lead runs
-   `devlab reserve --slots <n>` first, with n the number of implementers it runs at once.
-2. It passes one printed id to each implementer as `DEVLAB_RESERVATION=<id>` in the implementer's
-   environment; the implementer's own `devlab acquire` then takes the reserved slot.
-3. An implementer dispatched without an id falls back to a plain `devlab acquire`, and so can
-   still wait for a slot when its lead is at its cap.
-4. On exit 75 from `reserve` the lead dispatches fewer implementers (or waits for one to finish);
-   it never retries in a loop.
-5. When the implementers are done, `devlab reserve --release` frees any reservation left unused.
-   `devlab reserve --release <id>...` frees only the named ones, say when one implementer finishes
-   early; an id that is not this owner's exits 2 naming it, and the other ids still go back.

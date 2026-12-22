@@ -13,12 +13,12 @@ What review checks that tooling does not. The rules under "Enforced by tooling" 
 
   A test that reaches into the daemon's tables or private types any other way is a finding, and so is a seed of state a command could make.
 - Settled, so review does not raise them again:
-  - The ledger is a public output (factory-stats reads it), and no command prints every event back, such as a `lead-end`. A test that reads it through `Sandbox::ledger` or `ledger_lines` is intended, as `spawn.rs` and `lead_close.rs` do. The daemon's SQLite tables are not.
-  - To see what a test did to the world, ask git as a command (`git worktree list`, `git status`) and herdr over its socket, as any client does (`FakeHerdr::listed_workspace_ids`). The fake's own bookkeeping and `Path::exists` are not enough where such a question can be asked. A file a command writes for the user, such as a lead's report, may be read as the output it is.
+  - The ledger is a public output (factory-stats reads it), and no command prints every event back, such as a `stack-end`. A test that reads it through `Sandbox::ledger`, `ledger_lines` or `events` is intended, as `lab_room.rs` and `log.rs` do. The daemon's SQLite tables are not.
+  - To see what a test did to the world, ask git as a command (`git worktree list`, `git status`), as `worktrees` and `status` in `agy.rs` do. A fake's own bookkeeping and `Path::exists` are not enough where such a question can be asked. A file a command writes for the user, such as a review's report, may be read as the output it is.
   - Another program's files that a command reads, such as the session logs under `~/.claude/projects`, are the world a test sets up, as its fakes are, not the daemon's persisted state.
   - A fault put where persisted state lives, such as a folder or `/dev/full` in the ledger's place, is the environment a test sets up, not seeded state.
   - A fake's own tests (`harness.rs`) run the fake script directly, as its users do; that is the seam for a fake, not a reach around the binary.
-  - A failure the binary can't be made to hit on purpose, such as a thread spawn that fails, is tested at the core seam through the pure function that decides the outcome (`wait::settled_or`), not left untested.
+  - A failure the binary can't be made to hit on purpose, such as a process that can't be watched, is tested at the core seam through the pure function that decides the outcome (`wait::until_exit`), not left untested.
   - devlab's `adb` (`Adb::hand_over`) runs the real adb as its child in the lease command's process group, with no timeout, and passes the signals that stop it on to adb (#201, the owner's ruling). It is the command's own adb, as `devlab run`'s command is the caller's: an `adb logcat` runs as long as the command wants, and an `adb shell` in a process group of its own would lose its terminal.
   - A reserved `.invalid` address (RFC 6761), such as `test@example.invalid` in `support::COMMITTER`, is a fixture and not an email identity leak. A real address in a test is.
 - A test waits on observable state with a deadline. A fixed sleep in a test is a finding.
