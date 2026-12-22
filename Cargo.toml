@@ -29,6 +29,10 @@ tempfile = "3"
 sha2 = "0.11"
 jsonschema = { version = "0.66", default-features = false }
 
+# Panics keep their file and line; no debugger reads the rest.
+[profile.dev]
+debug = "line-tables-only"
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
