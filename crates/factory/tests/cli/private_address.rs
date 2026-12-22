@@ -812,3 +812,18 @@ fn a_push_of_every_matching_branch_checks_each() {
     checked("git push origin :");
     checked("git push origin +:");
 }
+
+#[test]
+fn an_option_git_takes_in_short_is_read_in_full() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let message = format!("release, ask {OWNER}");
+    sandbox.git(&repo, &["tag", "-a", "-m", &message, "v1"]);
+    refused(&sandbox, &repo, "git push --tag origin");
+    refused(&sandbox, &repo, "git push --mirr origin");
+    refused(&sandbox, &repo, "git push --follow origin work");
+
+    put(&repo, "a.txt", format!("{OWNER}\n"));
+    refused(&sandbox, &repo, "git commit --al -m x");
+    refused(&sandbox, &repo, "git add --upd && git commit -m x");
+    refused(&sandbox, &repo, &format!("git commit --mess 'ask {OWNER}'"));
+}

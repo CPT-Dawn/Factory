@@ -579,6 +579,22 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
     actions
 }
 
+/// The long option of `lists` that git takes `name` for, as any start of one stands for it; `name`
+/// itself when it starts none or several.
+fn in_full<'a>(name: &'a str, lists: &[&[&'a str]]) -> &'a str {
+    let starts = || {
+        lists
+            .iter()
+            .copied()
+            .flatten()
+            .filter(|long| long.starts_with(name))
+    };
+    match starts().count() {
+        1 => starts().next().unwrap_or(&name),
+        _ => name,
+    }
+}
+
 /// Adds `paths` to what is staged, where no paths are all of them, and so is an empty list.
 fn stage_more(added: &mut Option<Vec<String>>, paths: Vec<String>) {
     match added {
@@ -596,6 +612,9 @@ struct AddArgs {
     paths: Vec<String>,
 }
 
+/// The long options of `git add` that say what it stages.
+const ADD_LONG: &[&str] = &["--all", "--update", "--force", "--pathspec-from-file"];
+
 fn add_args(args: &[String]) -> AddArgs {
     let (mut all, mut update, mut force) = (false, false, false);
     let mut paths = Vec::new();
@@ -611,11 +630,15 @@ fn add_args(args: &[String]) -> AddArgs {
         } else if arg == "--" {
             options_end = true;
         } else {
-            all |= arg == "--all" || is_short_flag(arg, 'A');
-            update |= arg == "--update" || is_short_flag(arg, 'u');
-            force |= arg == "--force" || is_short_flag(arg, 'f');
-            value_next = arg == "--pathspec-from-file";
-            from_file |= value_next || arg.starts_with("--pathspec-from-file=");
+            let (name, value) = arg
+                .split_once('=')
+                .map_or((arg.as_str(), None), |(n, v)| (n, Some(v)));
+            let name = in_full(name, &[ADD_LONG]);
+            all |= name == "--all" || is_short_flag(arg, 'A');
+            update |= name == "--update" || is_short_flag(arg, 'u');
+            force |= name == "--force" || is_short_flag(arg, 'f');
+            from_file |= name == "--pathspec-from-file";
+            value_next = name == "--pathspec-from-file" && value.is_none();
         }
     }
     if from_file {
@@ -668,6 +691,9 @@ const COMMIT_LONG_VALUES: &[&str] = &[
     "pathspec-from-file",
 ];
 
+/// Its other long options that say what it takes along.
+const COMMIT_LONG: &[&str] = &["all", "include", "amend", "reset-author"];
+
 impl CommitArgs {
     /// Takes the value of the option `name`, the long one or the short one's long name.
     fn value(&mut self, name: &str, value: &str) {
@@ -703,6 +729,7 @@ fn commit_args(args: &[String]) -> CommitArgs {
             let (name, value) = long
                 .split_once('=')
                 .map_or((long, None), |(n, v)| (n, Some(v)));
+            let name = in_full(name, &[COMMIT_LONG, COMMIT_LONG_VALUES]);
             said.all |= name == "all";
             said.include |= name == "include";
             amend |= name == "amend";
@@ -762,7 +789,17 @@ fn identity_variables(seen: &Values) -> Vec<(String, String)> {
 }
 
 /// The long options of `git push` that take the next word as their value when no `=` gives it.
-const PUSH_LONG_VALUES: &[&str] = &["--repo", "--push-option", "--receive-pack", "--exec"];
+const PUSH_LONG_VALUES: &[&str] = &["repo", "push-option", "receive-pack", "exec"];
+/// Its other long options that say what it sends.
+const PUSH_LONG: &[&str] = &[
+    "all",
+    "branches",
+    "tags",
+    "follow-tags",
+    "no-follow-tags",
+    "mirror",
+    "delete",
+];
 
 /// What `git push` was told to send: its remote, then its refspecs, and the options that send
 /// more or delete.
@@ -789,6 +826,7 @@ fn push_args(args: &[String]) -> Push {
             let (name, value) = long
                 .split_once('=')
                 .map_or((long, None), |(n, v)| (n, Some(v)));
+            let name = in_full(name, &[PUSH_LONG, PUSH_LONG_VALUES]);
             match name {
                 "all" | "branches" => branches = true,
                 "tags" => tags = true,
@@ -804,7 +842,7 @@ fn push_args(args: &[String]) -> Push {
                 }
                 _ => {}
             }
-            skip_next = value.is_none() && PUSH_LONG_VALUES.contains(&arg.as_str());
+            skip_next = value.is_none() && PUSH_LONG_VALUES.contains(&name);
         } else {
             for (at, flag) in arg.char_indices().skip(1) {
                 delete |= flag == 'd';
