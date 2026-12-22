@@ -4,8 +4,6 @@
 //! backslashes, and leaves expansions alone. That is enough for a hook that must tell
 //! `npm install` from `git commit -m "no npm here"`.
 
-use std::collections::BTreeMap;
-
 /// One simple command: its words, with quotes and escapes resolved.
 pub type Words = Vec<String>;
 
@@ -28,49 +26,10 @@ pub enum Part {
 /// What a word holds in place of a command substitution's output, which the line does not say.
 const SUBSTITUTION: &str = "$(…)";
 
-/// A command line read into its parts, with what the quoting of each word said.
-pub struct Line {
-    pub parts: Vec<Part>,
-    /// The marks of each word of a [`Part::Command`] that has any, by (part, word).
-    marks: BTreeMap<(usize, usize), Marks>,
-}
-
-/// What quoting says about a word, which its text after quote removal no longer does.
-#[derive(Clone, Copy, Default)]
-struct Marks {
-    /// It holds a `$` inside quotes, such as the anchor in `rg 'foo$'` or the `${X}` in
-    /// `rg "${X}"`.
-    quoted_dollar: bool,
-    /// The shell expands part of it: a variable, a command substitution or a glob outside quotes.
-    expands: bool,
-}
-
-impl Line {
-    /// Whether word `word` of the command at `part` holds a `$` inside quotes: any in single
-    /// quotes, and any in double quotes, whether or not it starts an expansion. One escaped with
-    /// a backslash is not counted.
-    pub fn quoted_dollar(&self, part: usize, word: usize) -> bool {
-        self.marks
-            .get(&(part, word))
-            .is_some_and(|m| m.quoted_dollar)
-    }
-
-    /// Whether the shell expands part of that word, so it is only known when it runs: a `$name`,
-    /// `${…}` or `$(…)` outside single quotes, a backquote, or a `*`, `?` or `[` outside quotes.
-    pub fn expands(&self, part: usize, word: usize) -> bool {
-        self.marks.get(&(part, word)).is_some_and(|m| m.expands)
-    }
-}
-
 /// The simple commands of `text`, in order, with where the children they run in start and end.
 /// A command substitution and a subshell hold commands of their own, and a here-document's body
 /// is text, not commands.
 pub fn parts(text: &str) -> Vec<Part> {
-    line(text).parts
-}
-
-/// [`parts`], with which words hold a quoted `$`.
-pub fn line(text: &str) -> Line {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Lexer::default();
     let mut in_backticks = false;
@@ -96,9 +55,6 @@ pub fn line(text: &str) -> Line {
             '\'' => {
                 out.open_word();
                 while at < chars.len() && chars[at] != '\'' {
-                    if chars[at] == '$' && !out.word.ends_with('\\') {
-                        out.word_marks.quoted_dollar = true;
-                    }
                     out.word.push(chars[at]);
                     at += 1;
                 }
@@ -110,19 +66,6 @@ pub fn line(text: &str) -> Line {
                     let c = chars[at];
                     at += 1;
                     if c != '\\' {
-                        match c {
-                            '$' if well_formed_expansion(&chars, at) => {
-                                out.word_marks.expands = true;
-                            }
-                            // A `$` that starts no well-formed expansion, such as the anchor
-                            // in `"foo$"` or the bad substitution `"${AARAV\|x"`.
-                            '$' if !out.word.ends_with('\\') => {
-                                out.word_marks.expands |= starts_expansion(chars.get(at));
-                                out.word_marks.quoted_dollar = true;
-                            }
-                            '`' => out.word_marks.expands = true,
-                            _ => {}
-                        }
                         out.word.push(c);
                         continue;
                     }
@@ -209,69 +152,11 @@ pub fn line(text: &str) -> Line {
                 at += 1;
                 out.substitute();
             }
-            c => {
-                let expands = match c {
-                    '*' | '?' | '[' => true,
-                    '$' => starts_expansion(chars.get(at)),
-                    _ => false,
-                };
-                out.push(c);
-                out.word_marks.expands |= expands;
-            }
+            c => out.push(c),
         }
     }
     out.end_command();
-    Line {
-        parts: out.parts,
-        marks: out.marks,
-    }
-}
-
-/// Whether a `$` before `next` starts an expansion: a name, `${`, `$(`, a
-/// positional or a special parameter.
-fn starts_expansion(next: Option<&char>) -> bool {
-    next.is_some_and(|c| c.is_alphanumeric() || "_{(?!#@*-$".contains(*c))
-}
-
-/// Whether the `$` before `chars[at]` starts a well-formed expansion: `$name`, a positional or
-/// special parameter, `$(`, or a `${…}` that names a parameter and closes before the double
-/// quote it is in.
-fn well_formed_expansion(chars: &[char], at: usize) -> bool {
-    match chars.get(at) {
-        Some('{') => braced_closes(chars, at + 1),
-        next => starts_expansion(next),
-    }
-}
-
-/// Whether a `${…}` whose body starts at `at` names a parameter and closes before the double
-/// quote it is in; a bad substitution such as `${AARAV\|x` does not.
-fn braced_closes(chars: &[char], at: usize) -> bool {
-    let is_name = |c: &char| c.is_alphanumeric() || *c == '_';
-    let mut at = at;
-    // `${#name}` and `${!name}`, but `${#}` and `${!}` are special parameters.
-    if matches!(chars.get(at), Some('#' | '!')) && chars.get(at + 1) != Some(&'}') {
-        at += 1;
-    }
-    match chars.get(at) {
-        Some(c) if c.is_alphabetic() || *c == '_' => {
-            while chars.get(at).is_some_and(is_name) {
-                at += 1;
-            }
-        }
-        Some(c) if c.is_ascii_digit() => {
-            while chars.get(at).is_some_and(char::is_ascii_digit) {
-                at += 1;
-            }
-        }
-        Some(c) if "@*#?$!-".contains(*c) => at += 1,
-        _ => return false,
-    }
-    let operator = |c: &char| "}:-=+?%/^,@[".contains(*c);
-    chars.get(at).is_some_and(operator)
-        && chars[at..]
-            .iter()
-            .find(|c| matches!(c, '}' | '"'))
-            .is_some_and(|c| *c == '}')
+    out.parts
 }
 
 /// Where a here-document's body that starts at `from` ends: after its delimiter line.
@@ -308,18 +193,12 @@ struct Lexer {
     /// What each open `(`, `$(` or backquote interrupted: for a command substitution, the
     /// command it is part of, which goes on once it closes; none for a subshell.
     open: Vec<Option<Interrupted>>,
-    /// The marks of the word being read, of each word of the command so far, and of the line.
-    word_marks: Marks,
-    words_marks: Vec<Marks>,
-    marks: BTreeMap<(usize, usize), Marks>,
 }
 
 /// The command a command substitution interrupted, with the word it is part of.
 struct Interrupted {
     words: Words,
-    words_marks: Vec<Marks>,
     word: String,
-    word_marks: Marks,
 }
 
 impl Lexer {
@@ -340,19 +219,12 @@ impl Lexer {
     fn end_word(&mut self) {
         if self.in_word {
             self.words.push(std::mem::take(&mut self.word));
-            self.words_marks.push(std::mem::take(&mut self.word_marks));
             self.in_word = false;
         }
     }
 
     fn end_command(&mut self) {
         self.end_word();
-        let part = self.parts.len();
-        for (word, marks) in self.words_marks.drain(..).enumerate() {
-            if marks.quoted_dollar || marks.expands {
-                self.marks.insert((part, word), marks);
-            }
-        }
         if !self.words.is_empty() {
             self.parts
                 .push(Part::Command(std::mem::take(&mut self.words)));
@@ -364,9 +236,7 @@ impl Lexer {
     fn substitute(&mut self) {
         let interrupted = Interrupted {
             words: std::mem::take(&mut self.words),
-            words_marks: std::mem::take(&mut self.words_marks),
             word: std::mem::take(&mut self.word),
-            word_marks: std::mem::take(&mut self.word_marks),
         };
         self.in_word = false;
         self.open.push(Some(interrupted));
@@ -378,10 +248,9 @@ impl Lexer {
     fn close(&mut self) {
         self.mark(Part::Leave);
         if let Some(Some(was)) = self.open.pop() {
-            (self.words, self.words_marks) = (was.words, was.words_marks);
-            (self.word, self.word_marks) = (was.word, was.word_marks);
+            self.words = was.words;
+            self.word = was.word;
             self.push_str(SUBSTITUTION);
-            self.word_marks.expands = true;
         }
     }
 

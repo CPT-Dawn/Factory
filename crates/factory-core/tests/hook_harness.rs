@@ -1,18 +1,19 @@
 //! The live harness guards (#276): a session outside the harness checkout may not write the
-//! files the harness runs from, and a lead in a herdr worktree may not reach another host.
+//! files the harness runs from, a session in a herdr worktree
+//! may not reach another host, and `op` never runs where nobody can answer its prompt.
 //!
 //! The rules are pure; where a path leads comes from [`Places`]. The fake here stands in for the
 //! file system: a home, a harness checkout, and the symlinks a test names.
 
 use std::path::{Component, Path, PathBuf};
 
-use factory_core::hook::{Places, harness_write, lead_ssh};
+use factory_core::hook::{Places, harness_write, unattended_op, worktree_ssh};
 use serde_json::{Value, json};
 
 const HOME: &str = "/sandbox/home";
 const HARNESS: &str = "/sandbox/home/Kode/DotFiles";
-/// A lead's worktree of some other repo.
-const LEAD: &str = "/sandbox/home/.herdr/worktrees/Shop/shop-t1";
+/// A herdr worktree of some other repo, where an agent's session runs.
+const WORKTREE: &str = "/sandbox/home/.herdr/worktrees/Shop/shop-t1";
 /// The owner's checkout of some other repo.
 const ELSEWHERE: &str = "/sandbox/home/Kode/Shop";
 
@@ -114,7 +115,11 @@ fn assert_write_refused(disk: &Disk, calls: &[Value]) {
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("{call} names no target"));
         assert!(reason.contains(target), "{call}: {reason}");
-        assert!(reason.contains("lead report"), "{call}: {reason}");
+        assert!(
+            reason.contains("a session in a worktree"),
+            "{call}: {reason}"
+        );
+        assert!(reason.contains("in your report"), "{call}: {reason}");
         assert!(!reason.contains('\n'), "{reason}");
     }
 }
@@ -126,17 +131,17 @@ fn assert_write_allowed(disk: &Disk, calls: &[Value]) {
 }
 
 #[test]
-fn every_write_tool_on_a_protected_file_is_refused_from_a_lead() {
+fn every_write_tool_on_a_protected_file_is_refused_from_a_worktree() {
     let disk = Disk::new();
     let target = "/sandbox/home/.claude/settings.json";
     assert_write_refused(
         &disk,
         &[
-            write_call("Edit", Some(LEAD), target),
-            write_call("Write", Some(LEAD), target),
+            write_call("Edit", Some(WORKTREE), target),
+            write_call("Write", Some(WORKTREE), target),
             write_call(
                 "NotebookEdit",
-                Some(LEAD),
+                Some(WORKTREE),
                 "/sandbox/home/.claude/skills/x.ipynb",
             ),
         ],
@@ -184,8 +189,8 @@ fn an_attended_session_writing_a_protected_file_passes() {
 }
 
 #[test]
-fn a_write_from_a_session_reached_through_a_symlink_into_the_worktrees_root_is_a_leads() {
-    let disk = Disk::new().link("/sandbox/wt", LEAD);
+fn a_write_from_a_session_reached_through_a_symlink_into_the_worktrees_root_is_refused() {
+    let disk = Disk::new().link("/sandbox/wt", WORKTREE);
     assert_write_refused(
         &disk,
         &[write_from("/sandbox/wt/src", "/sandbox/home/.ssh/config")],
@@ -217,7 +222,7 @@ fn each_protected_root_is_refused_and_its_neighbours_are_not() {
         "/sandbox/home/.local/bin/factory",
     ]
     .iter()
-    .map(|target| write_from(LEAD, target))
+    .map(|target| write_from(WORKTREE, target))
     .collect();
     assert_write_refused(&disk, &refused);
     let allowed: Vec<Value> = [
@@ -232,7 +237,7 @@ fn each_protected_root_is_refused_and_its_neighbours_are_not() {
         "/sandbox/home/.herdr/worktrees/Shop/shop-t1/src/main.rs",
     ]
     .iter()
-    .map(|target| write_from(LEAD, target))
+    .map(|target| write_from(WORKTREE, target))
     .collect();
     assert_write_allowed(&disk, &allowed);
 }
@@ -249,8 +254,8 @@ fn a_target_reached_through_a_symlink_into_the_harness_is_refused() {
     assert_write_refused(
         &disk,
         &[
-            write_from(LEAD, "/sandbox/home/.claude/settings.json"),
-            write_from(LEAD, "/sandbox/tmp/dots/claude/.claude/CLAUDE.md"),
+            write_from(WORKTREE, "/sandbox/home/.claude/settings.json"),
+            write_from(WORKTREE, "/sandbox/tmp/dots/claude/.claude/CLAUDE.md"),
         ],
     );
 }
@@ -261,12 +266,12 @@ fn a_relative_target_that_resolves_into_a_protected_root_is_refused() {
     assert_write_refused(
         &disk,
         &[
-            write_from(LEAD, "../../../../.ssh/authorized_keys"),
-            write_from(LEAD, "../../../../Kode/DotFiles/claude/x.md"),
-            write_from(LEAD, "../../../../.config/factory/config.toml"),
+            write_from(WORKTREE, "../../../../.ssh/authorized_keys"),
+            write_from(WORKTREE, "../../../../Kode/DotFiles/claude/x.md"),
+            write_from(WORKTREE, "../../../../.config/factory/config.toml"),
         ],
     );
-    assert_write_allowed(&disk, &[write_from(LEAD, "src/.ssh/fixture")]);
+    assert_write_allowed(&disk, &[write_from(WORKTREE, "src/.ssh/fixture")]);
 }
 
 /// The Edit and Write tools tidy a path by text before they write, so a `..` after a folder that
@@ -290,21 +295,21 @@ fn a_target_whose_tidied_text_lands_in_a_protected_root_is_refused() {
     assert_write_refused(
         &disk,
         &[
-            write_from(LEAD, "/sandbox/home/nope/../.claude/settings.json"),
-            write_from(LEAD, "a/../../../../../.claude/settings.json"),
-            write_from(LEAD, "a/../../../../../.ssh/config"),
-            write_from(LEAD, "/sandbox/home/Kode/elsewhere/../../.ssh/config"),
-            write_from(LEAD, "/sandbox/home/Kode/elsewhere/../DotFiles/x.md"),
-            write_from(LEAD, "/sandbox/home/nope/../.zshrc"),
-            write_from(LEAD, "/sandbox/home/Kode/elsewhere/../../.zshrc"),
-            write_from(LEAD, "a/../../../../../.zshrc"),
+            write_from(WORKTREE, "/sandbox/home/nope/../.claude/settings.json"),
+            write_from(WORKTREE, "a/../../../../../.claude/settings.json"),
+            write_from(WORKTREE, "a/../../../../../.ssh/config"),
+            write_from(WORKTREE, "/sandbox/home/Kode/elsewhere/../../.ssh/config"),
+            write_from(WORKTREE, "/sandbox/home/Kode/elsewhere/../DotFiles/x.md"),
+            write_from(WORKTREE, "/sandbox/home/nope/../.zshrc"),
+            write_from(WORKTREE, "/sandbox/home/Kode/elsewhere/../../.zshrc"),
+            write_from(WORKTREE, "a/../../../../../.zshrc"),
         ],
     );
     assert_write_allowed(
         &disk,
         &[
-            write_from(LEAD, "/sandbox/home/nope/../notes.md"),
-            write_from(LEAD, "a/../src/main.rs"),
+            write_from(WORKTREE, "/sandbox/home/nope/../notes.md"),
+            write_from(WORKTREE, "a/../src/main.rs"),
         ],
     );
 }
@@ -312,23 +317,26 @@ fn a_target_whose_tidied_text_lands_in_a_protected_root_is_refused() {
 #[test]
 fn a_tilde_target_is_read_against_home() {
     let disk = Disk::new();
-    assert_write_refused(&disk, &[write_from(LEAD, "~/.ssh/config")]);
-    assert_write_allowed(&disk, &[write_from(LEAD, "~/.claude/projects/x.md")]);
+    assert_write_refused(&disk, &[write_from(WORKTREE, "~/.ssh/config")]);
+    assert_write_allowed(&disk, &[write_from(WORKTREE, "~/.claude/projects/x.md")]);
 }
 
 #[test]
 fn the_harness_checkout_is_the_one_the_config_names() {
     let mut disk = Disk::new();
     disk.harness = PathBuf::from("/sandbox/dots");
-    assert_write_refused(&disk, &[write_from(LEAD, "/sandbox/dots/README.md")]);
+    assert_write_refused(&disk, &[write_from(WORKTREE, "/sandbox/dots/README.md")]);
     assert_write_allowed(
         &disk,
-        &[write_from(LEAD, "/sandbox/home/Kode/DotFiles/README.md")],
+        &[write_from(
+            WORKTREE,
+            "/sandbox/home/Kode/DotFiles/README.md",
+        )],
     );
 }
 
-/// With no cwd, or one the file system cannot resolve, the hook cannot tell the session is a
-/// lead's: every write passes, as ssh does.
+/// With no cwd, or one the file system cannot resolve, the hook cannot tell the session is
+/// in a worktree: every write passes, as ssh does.
 #[test]
 fn with_no_cwd_or_an_unresolvable_one_every_write_passes() {
     let mut disk = Disk::new();
@@ -340,8 +348,8 @@ fn with_no_cwd_or_an_unresolvable_one_every_write_passes() {
             write_call("Edit", None, ".claude/settings.json"),
         ],
     );
-    disk.unresolvable.push(PathBuf::from(LEAD));
-    assert_write_allowed(&disk, &[write_from(LEAD, "/sandbox/home/.ssh/config")]);
+    disk.unresolvable.push(PathBuf::from(WORKTREE));
+    assert_write_allowed(&disk, &[write_from(WORKTREE, "/sandbox/home/.ssh/config")]);
 }
 
 /// A target the file system cannot resolve is still judged by its tidied text.
@@ -350,17 +358,17 @@ fn a_target_that_cannot_be_resolved_is_judged_by_its_tidied_text() {
     let mut disk = Disk::new();
     disk.unresolvable.push(PathBuf::from("/sandbox/home/.ssh"));
     disk.unresolvable.push(PathBuf::from("/sandbox/home/notes"));
-    assert_write_refused(&disk, &[write_from(LEAD, "/sandbox/home/.ssh/config")]);
-    assert_write_allowed(&disk, &[write_from(LEAD, "/sandbox/home/notes/x.md")]);
+    assert_write_refused(&disk, &[write_from(WORKTREE, "/sandbox/home/.ssh/config")]);
+    assert_write_allowed(&disk, &[write_from(WORKTREE, "/sandbox/home/notes/x.md")]);
 }
 
 #[test]
 fn other_tools_are_not_this_rules_to_answer() {
     let disk = Disk::new();
     for call in [
-        json!({"tool_name": "Read", "cwd": LEAD, "tool_input": {"file_path": "/sandbox/home/.ssh/config"}}),
-        json!({"tool_name": "Bash", "cwd": LEAD, "tool_input": {"command": "cat ~/.ssh/config"}}),
-        json!({"tool_name": "Write", "cwd": LEAD, "tool_input": {}}),
+        json!({"tool_name": "Read", "cwd": WORKTREE, "tool_input": {"file_path": "/sandbox/home/.ssh/config"}}),
+        json!({"tool_name": "Bash", "cwd": WORKTREE, "tool_input": {"command": "cat ~/.ssh/config"}}),
+        json!({"tool_name": "Write", "cwd": WORKTREE, "tool_input": {}}),
     ] {
         assert_eq!(harness_write(&call, &disk), None, "{call}");
     }
@@ -405,23 +413,27 @@ const NOT_REMOTE: &[&str] = &[
 ];
 
 #[test]
-fn ssh_scp_and_sftp_are_refused_in_a_leads_worktree() {
+fn ssh_scp_and_sftp_are_refused_in_a_worktree() {
     let disk = Disk::new();
     for command in REMOTE {
-        let reason = lead_ssh(&bash_in(Some(LEAD), command), &disk)
+        let reason = worktree_ssh(&bash_in(Some(WORKTREE), command), &disk)
             .unwrap_or_else(|| panic!("{command:?} should be refused"));
         let program = ["ssh", "scp", "sftp"]
             .into_iter()
             .find(|p| command.contains(p))
             .unwrap();
         assert!(reason.starts_with(program), "{command:?}: {reason}");
+        assert!(
+            reason.contains("a session in a worktree"),
+            "{command:?}: {reason}"
+        );
         assert!(reason.contains("git"), "{command:?}: {reason}");
         assert!(!reason.contains('\n'), "{reason}");
     }
 }
 
 #[test]
-fn ssh_in_a_repl_template_is_refused_in_a_leads_worktree() {
+fn ssh_in_a_repl_template_is_refused_in_a_worktree() {
     let disk = Disk::new();
     for code in [
         "await $`ssh host`",
@@ -429,13 +441,16 @@ fn ssh_in_a_repl_template_is_refused_in_a_leads_worktree() {
         "await $('sftp host')",
         "const a = 1;\nawait $`echo x | ssh host cat`",
     ] {
-        let reason = lead_ssh(&repl_in(LEAD, code), &disk)
+        let reason = worktree_ssh(&repl_in(WORKTREE, code), &disk)
             .unwrap_or_else(|| panic!("{code:?} should be refused"));
         assert!(reason.starts_with("REPL line"), "{code:?}: {reason}");
     }
-    assert_eq!(lead_ssh(&repl_in(LEAD, "await $`git push`"), &disk), None);
     assert_eq!(
-        lead_ssh(&repl_in(LEAD, "const s = 'ssh host'"), &disk),
+        worktree_ssh(&repl_in(WORKTREE, "await $`git push`"), &disk),
+        None
+    );
+    assert_eq!(
+        worktree_ssh(&repl_in(WORKTREE, "const s = 'ssh host'"), &disk),
         None
     );
 }
@@ -443,10 +458,10 @@ fn ssh_in_a_repl_template_is_refused_in_a_leads_worktree() {
 #[test]
 fn git_and_mentions_of_ssh_pass_everywhere() {
     let disk = Disk::new();
-    for cwd in [LEAD, ELSEWHERE] {
+    for cwd in [WORKTREE, ELSEWHERE] {
         for command in NOT_REMOTE {
             assert_eq!(
-                lead_ssh(&bash_in(Some(cwd), command), &disk),
+                worktree_ssh(&bash_in(Some(cwd), command), &disk),
                 None,
                 "{command:?} in {cwd}"
             );
@@ -465,7 +480,7 @@ fn ssh_outside_the_worktrees_root_passes() {
     ] {
         for command in REMOTE {
             assert_eq!(
-                lead_ssh(&bash_in(Some(cwd), command), &disk),
+                worktree_ssh(&bash_in(Some(cwd), command), &disk),
                 None,
                 "{command:?} in {cwd}"
             );
@@ -474,9 +489,9 @@ fn ssh_outside_the_worktrees_root_passes() {
 }
 
 #[test]
-fn a_session_reached_through_a_symlink_into_the_worktrees_root_is_a_leads() {
-    let disk = Disk::new().link("/sandbox/wt", LEAD);
-    assert!(lead_ssh(&bash_in(Some("/sandbox/wt/src"), "ssh host"), &disk).is_some());
+fn ssh_from_a_session_reached_through_a_symlink_into_the_worktrees_root_is_refused() {
+    let disk = Disk::new().link("/sandbox/wt", WORKTREE);
+    assert!(worktree_ssh(&bash_in(Some("/sandbox/wt/src"), "ssh host"), &disk).is_some());
 }
 
 /// With no cwd, or one the file system cannot resolve, the hook cannot place the session: ssh
@@ -484,7 +499,104 @@ fn a_session_reached_through_a_symlink_into_the_worktrees_root_is_a_leads() {
 #[test]
 fn ssh_with_no_cwd_or_an_unresolvable_one_passes() {
     let mut disk = Disk::new();
-    assert_eq!(lead_ssh(&bash_in(None, "ssh host"), &disk), None);
-    disk.unresolvable.push(PathBuf::from(LEAD));
-    assert_eq!(lead_ssh(&bash_in(Some(LEAD), "ssh host"), &disk), None);
+    assert_eq!(worktree_ssh(&bash_in(None, "ssh host"), &disk), None);
+    disk.unresolvable.push(PathBuf::from(WORKTREE));
+    assert_eq!(
+        worktree_ssh(&bash_in(Some(WORKTREE), "ssh host"), &disk),
+        None
+    );
+}
+
+const OP: &[&str] = &[
+    "op read op://dev/key/password",
+    "op whoami",
+    "/usr/bin/op read op://dev/key/password",
+    "command op read op://dev/key/password",
+    "env op read op://dev/key/password",
+    "env -u X KEY=1 op item get key",
+    "sudo -u me op read op://dev/key/password",
+    "cd x && op run -- bun test",
+    "KEY=$(op read op://dev/key/password) bun test",
+    "bash -c 'op read op://dev/key/password'",
+    // The help asked for is the command's that op runs, not op's own.
+    "op run -- bun --help",
+];
+
+const NOT_OP: &[&str] = &[
+    "op --version",
+    "op --help",
+    "op read --help",
+    "op item create --help",
+    "/usr/bin/op --help",
+    "env op --version 2>/dev/null",
+    "command -v op",
+    "command -v op >/dev/null && echo y",
+    "which op",
+    "rg op src",
+    "echo op read op://dev/key/password",
+    "git commit -m 'op read'",
+    "bun run op",
+];
+
+/// The call as a subagent's: Claude Code names its agent in the hook's input.
+fn by_agent(mut call: Value, field: &str) -> Value {
+    call[field] = json!("implementer");
+    call
+}
+
+fn assert_op_refused(call: &Value) {
+    let reason =
+        unattended_op(call, &Disk::new()).unwrap_or_else(|| panic!("{call} should be refused"));
+    assert!(reason.contains("only the owner can answer"), "{reason}");
+    assert!(reason.contains("dots secrets pull"), "{reason}");
+    assert!(!reason.contains('\n'), "{reason}");
+}
+
+#[test]
+fn op_is_refused_from_a_worktree_and_from_a_subagent_anywhere() {
+    for command in OP {
+        assert_op_refused(&bash_in(Some(WORKTREE), command));
+        for field in ["agent_id", "agent_type"] {
+            assert_op_refused(&by_agent(bash_in(Some(ELSEWHERE), command), field));
+            assert_op_refused(&by_agent(bash_in(None, command), field));
+        }
+    }
+}
+
+#[test]
+fn op_in_a_repl_shell_call_is_refused_naming_its_line() {
+    let code = "const a = 1;\nconst key = await $`op read ${ref}`.text();";
+    for call in [
+        repl_in(WORKTREE, code),
+        by_agent(repl_in(ELSEWHERE, code), "agent_id"),
+        repl_in(WORKTREE, "\nawait $('op whoami')"),
+    ] {
+        assert_op_refused(&call);
+        let reason = unattended_op(&call, &Disk::new()).unwrap();
+        assert!(reason.starts_with("REPL line 2: op "), "{reason}");
+    }
+    let mention = repl_in(WORKTREE, "const s = 'op read op://dev/key/password'");
+    assert_eq!(unattended_op(&mention, &Disk::new()), None);
+}
+
+#[test]
+fn op_in_an_attended_session_passes() {
+    for cwd in [Some(ELSEWHERE), Some(HARNESS), None] {
+        for command in OP {
+            let call = bash_in(cwd, command);
+            assert_eq!(unattended_op(&call, &Disk::new()), None, "{call}");
+        }
+    }
+}
+
+#[test]
+fn op_asked_about_itself_and_mentions_of_it_pass_everywhere() {
+    for command in NOT_OP {
+        for call in [
+            bash_in(Some(WORKTREE), command),
+            by_agent(bash_in(Some(ELSEWHERE), command), "agent_id"),
+        ] {
+            assert_eq!(unattended_op(&call, &Disk::new()), None, "{call}");
+        }
+    }
 }

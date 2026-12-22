@@ -1,11 +1,12 @@
-//! `factory hook pre-tool|post-tool|subagent-stop|stop-failure`: Claude Code's hook JSON on stdin,
-//! answered in its hook protocol on stdout. `factory hook statusline` is the status line's
-//! hand-off, not a hook call: see [`crate::claude::statusline_hook`].
+//! `factory hook pre-tool|permission-request|post-tool|subagent-stop|stop-failure`: Claude Code's
+//! hook JSON on stdin, answered in its hook protocol on stdout. `factory hook statusline` is the
+//! status line's hand-off, not a hook call: see [`crate::claude::statusline_hook`].
 //!
 //! A hook runs on every tool call, so it never talks to the daemon and reads no more than it
-//! must; only stop-failure, which runs when a turn ends on an API error, tells the daemon. It
-//! prints nothing and exits 0 to let a call through, and one JSON line to refuse it, or
-//! (post-tool) to add a note beside the result.
+//! must. Two rare ones tell the daemon: stop-failure, when a turn ends on an API error, and
+//! permission-request, when a command would open an approval dialog. A hook prints nothing and
+//! exits 0 to let a call through, and one JSON line to refuse it, or (post-tool) to add a note
+//! beside the result.
 //! A hook that cannot read its input exits 3: Claude Code shows that line and carries on, where
 //! exit 2 would block the call. A commit or push in a repository the hook cannot work out exits
 //! 2: it cannot be checked, so it must not run.
@@ -16,6 +17,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use factory_adapters::git::{GitRepo, Repo};
 use factory_adapters::procfs::ProcFs;
@@ -24,9 +26,11 @@ use factory_core::hook::{self, GitAction, PreTool};
 use serde_json::{Value, json};
 
 use crate::cli::HookCommand;
+use crate::client;
 use crate::config;
+use crate::log;
 use crate::output::{self, Failure};
-use crate::paths;
+use crate::paths::{self, Paths};
 
 pub fn run(command: &HookCommand, json: bool) -> ExitCode {
     // Its input is the status line's, not a hook call's, and it fails in silence.
@@ -60,8 +64,9 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
         let machine = Machine {
             config_dir: paths::config_dir(),
         };
-        if let Some(reason) =
-            hook::harness_write(&input, &machine).or_else(|| hook::lead_ssh(&input, &machine))
+        if let Some(reason) = hook::harness_write(&input, &machine)
+            .or_else(|| hook::worktree_ssh(&input, &machine))
+            .or_else(|| hook::unattended_op(&input, &machine))
         {
             return Ok(Some(deny(&reason)));
         }
@@ -84,6 +89,19 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
                 }
             }
         },
+        HookCommand::PermissionRequest => hook::dialog(&input).map(|dialog| {
+            if let Err(failure) = log_dialog(&input, dialog) {
+                let _ = writeln!(
+                    io::stderr(),
+                    "factory: dialog event not logged: {}",
+                    failure.message
+                );
+            }
+            json!({"hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {"behavior": "deny", "message": hook::UNCHECKED},
+            }})
+        }),
         // Context for the model beside the result. A "block" decision would show the user a
         // "PostToolUse hook blocking error" on every large but legitimate read.
         HookCommand::PostTool => hook::post_tool(&input).map(|line| {
@@ -100,6 +118,53 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
                 .map(|line| json!({"decision": "block", "reason": line}))
         }
     })
+}
+
+/// How long the permission-request hook gives git to name the repo, and the daemon to log the
+/// event: past its own timeout Claude Code drops a hook's answer, and the dialog would open.
+const GIT_PATIENCE: Duration = Duration::from_secs(1);
+const LOG_PATIENCE: Duration = Duration::from_secs(3);
+
+/// Lands the `dialog` event of a denied command in the ledger.
+fn log_dialog(input: &Value, dialog: hook::Dialog) -> Result<(), Failure> {
+    let paths = Paths::from_env()?;
+    let repo = call_dir(input).map_or_else(String::new, |dir| repo_name(&dir));
+    let pairs = [
+        format!("repo={repo}"),
+        format!("session={}", dialog.session),
+        format!("agent_type={}", dialog.agent_type),
+        format!("command={}", dialog.command),
+    ];
+    client::within(LOG_PATIENCE, move || log::land(&paths, "dialog", &pairs)).unwrap_or_else(
+        || {
+            Err(Failure::precondition(format!(
+                "the daemon did not answer within {}s",
+                LOG_PATIENCE.as_secs()
+            )))
+        },
+    )?;
+    Ok(())
+}
+
+/// The repo a directory belongs to, a worktree's its main repo; the folder's name when git can't
+/// say.
+fn repo_name(dir: &Path) -> String {
+    GitRepo::at(dir)
+        .found_from_dir()
+        .within(GIT_PATIENCE)
+        .name()
+        .unwrap_or_else(|_| {
+            dir.file_name()
+                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+        })
+}
+
+/// The directory a call runs in: the one its input names, or else the hook's own.
+fn call_dir(input: &Value) -> Option<PathBuf> {
+    match input.get("cwd").and_then(Value::as_str) {
+        Some(cwd) => Some(PathBuf::from(cwd)),
+        None => env::current_dir().ok(),
+    }
 }
 
 /// The subagent-stop rule, with a mark in the runtime dir for each agent this hook sent back, so
@@ -232,10 +297,7 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
     if addresses.is_empty() {
         return Ok(None);
     }
-    let cwd = match input.get("cwd").and_then(Value::as_str) {
-        Some(cwd) => Some(PathBuf::from(cwd)),
-        None => env::current_dir().ok(),
-    };
+    let cwd = call_dir(input);
     for action in actions {
         let verb = if action.push.is_some() {
             "push"

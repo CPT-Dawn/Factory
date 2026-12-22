@@ -10,7 +10,7 @@ mod js;
 mod kill;
 mod shell;
 
-pub use harness::{Places, harness_write, lead_ssh};
+pub use harness::{Places, harness_write, unattended_op, worktree_ssh};
 pub use kill::{Process, Processes, SUB_UID_FLOOR, guarded_kill};
 
 use std::collections::BTreeMap;
@@ -178,6 +178,38 @@ pub fn repl_misuse(code: &str) -> Option<String> {
         "REPL line {}: {} does not exist here; {fix}.",
         found.line, found.name
     ))
+}
+
+/// Why the permission-request hook denies a command, and how to write it so that no dialog opens.
+pub const UNCHECKED: &str = "Claude Code could not check what this command removes or runs, and nobody answers its approval dialog: name the target as a literal absolute path, or fix the quoting, then run it again.";
+
+/// The most characters of a command a `dialog` event keeps.
+const DIALOG_COMMAND_CHARS: usize = 120;
+
+/// An approval dialog the permission-request hook answers, as its `dialog` event tells it. A
+/// field the input lacks is empty.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Dialog {
+    pub session: String,
+    pub agent_type: String,
+    /// The start of the command.
+    pub command: String,
+}
+
+/// The permission-request rule over Claude Code's hook input: the dialog a shell command would
+/// open, which the hook denies with [`UNCHECKED`]. None for any other tool, such as
+/// AskUserQuestion: its dialog is for the owner.
+pub fn dialog(input: &Value) -> Option<Dialog> {
+    let text = |value: Option<&Value>| value.and_then(Value::as_str).unwrap_or("").to_owned();
+    if !matches!(input.get("tool_name")?.as_str()?, "Bash" | "Monitor") {
+        return None;
+    }
+    let command = text(input.get("tool_input").and_then(|i| i.get("command")));
+    Some(Dialog {
+        session: text(input.get("session_id")),
+        agent_type: text(input.get("agent_type")),
+        command: command.chars().take(DIALOG_COMMAND_CHARS).collect(),
+    })
 }
 
 /// The most characters of a tool result the post-tool hook lets pass without a word. The REPL

@@ -218,14 +218,16 @@ fn pre_tool_lets_npm_through_when_the_escape_variable_is_set() {
 fn a_hook_that_cannot_read_its_input_fails_open_with_one_line() {
     let sandbox = Sandbox::new();
 
-    for input in ["", "not json", "[1]"] {
-        let out = sandbox.factory_stdin(&["hook", "pre-tool"], input);
+    for hook in ["pre-tool", "permission-request"] {
+        for input in ["", "not json", "[1]"] {
+            let out = sandbox.factory_stdin(&["hook", hook], input);
 
-        // Exit 2 would block the tool call; 3 only shows the line.
-        assert_eq!(out.code, 3, "{input:?}: {out:?}");
-        assert_eq!(out.stdout, "", "{input:?}");
-        assert_eq!(out.stderr_lines().len(), 1, "{input:?}: {out:?}");
-        assert!(out.stderr.starts_with("factory: hook input"), "{out:?}");
+            // Exit 2 would block the tool call; 3 only shows the line.
+            assert_eq!(out.code, 3, "{hook} {input:?}: {out:?}");
+            assert_eq!(out.stdout, "", "{hook} {input:?}");
+            assert_eq!(out.stderr_lines().len(), 1, "{hook} {input:?}: {out:?}");
+            assert!(out.stderr.starts_with("factory: hook input"), "{out:?}");
+        }
     }
 }
 
@@ -350,7 +352,7 @@ fn pre_tool_denies_a_repl_wait_loop_and_a_bash_burner() {
     for (call, fix) in [
         (
             repl("for (const pr of prs) await $`factory wait ci ${pr}`;"),
-            "factory wait lead --any",
+            "one wait per REPL call.",
         ),
         (bash("while :; do :; done"), "CPUQuota=200%"),
     ] {
@@ -1210,13 +1212,13 @@ fn a_check_that_cannot_finish_says_why_when_no_address_is_in_the_why() {
 }
 
 /// A sandbox home as stow leaves it: the harness checkout at `~/Kode/DotFiles`, the live
-/// `~/.claude/settings.json` a link into it, a lead's worktree of another repo under
+/// `~/.claude/settings.json` a link into it, an agent's worktree of another repo under
 /// `~/.herdr/worktrees`, a worktree of the harness repo beside it, and the owner's checkout of
 /// another repo. Each is returned by name.
 struct Harness {
     home: std::path::PathBuf,
     checkout: std::path::PathBuf,
-    lead: std::path::PathBuf,
+    worktree: std::path::PathBuf,
     harness_worktree: std::path::PathBuf,
     elsewhere: std::path::PathBuf,
 }
@@ -1224,13 +1226,13 @@ struct Harness {
 fn harness_home(sandbox: &Sandbox) -> Harness {
     let home = sandbox.path("home");
     let checkout = home.join("Kode/DotFiles");
-    let lead = home.join(".herdr/worktrees/Shop/shop-t1");
+    let worktree = home.join(".herdr/worktrees/Shop/shop-t1");
     let harness_worktree = home.join(".herdr/worktrees/DotFiles/dotfiles-t3");
     let elsewhere = home.join("Kode/Shop");
     for dir in [
         checkout.join("claude/.claude"),
         home.join(".claude/projects"),
-        lead.clone(),
+        worktree.clone(),
         harness_worktree.join("claude/.claude"),
         elsewhere.clone(),
     ] {
@@ -1242,7 +1244,7 @@ fn harness_home(sandbox: &Sandbox) -> Harness {
     Harness {
         home,
         checkout,
-        lead,
+        worktree,
         harness_worktree,
         elsewhere,
     }
@@ -1268,25 +1270,31 @@ fn write_call(tool: &str, cwd: Option<&std::path::Path>, target: &str) -> Value 
 /// The refusal of a write to the live harness, which says what to do instead.
 fn harness_refusal(out: &Run) -> String {
     let reason = reason_of(out);
-    assert!(reason.contains("lead report"), "{reason}");
+    assert!(
+        reason.contains("Name the change in your report"),
+        "{reason}"
+    );
     reason
 }
 
 #[test]
-fn pre_tool_refuses_a_leads_write_through_a_stow_link_into_the_harness() {
+fn pre_tool_refuses_a_worktree_sessions_write_through_a_stow_link_into_the_harness() {
     let sandbox = Sandbox::new();
     let at = harness_home(&sandbox);
     let live = at.home.join(".claude/settings.json");
     let live = live.to_str().unwrap();
 
     for tool in ["Edit", "Write", "NotebookEdit"] {
-        let reason = harness_refusal(&pre_tool(&sandbox, &write_call(tool, Some(&at.lead), live)));
+        let reason = harness_refusal(&pre_tool(
+            &sandbox,
+            &write_call(tool, Some(&at.worktree), live),
+        ));
         assert!(reason.starts_with(tool), "{reason}");
     }
 }
 
 /// An attended session in another repo edits the harness on purpose, as a retro started there
-/// does: only a lead, under the worktrees root, is refused.
+/// does: only a session under the worktrees root is refused.
 #[test]
 fn pre_tool_lets_an_attended_session_in_another_repo_write_the_harness() {
     let sandbox = Sandbox::new();
@@ -1308,14 +1316,14 @@ fn pre_tool_lets_an_attended_session_in_another_repo_write_the_harness() {
     }
     harness_refusal(&pre_tool(
         &sandbox,
-        &write_call("Write", Some(&at.lead), experiments.to_str().unwrap()),
+        &write_call("Write", Some(&at.worktree), experiments.to_str().unwrap()),
     ));
 }
 
 /// A dangling link, such as a stow link whose file left the checkout, is judged where it points:
 /// a write through it would make that file.
 #[test]
-fn pre_tool_refuses_a_leads_write_through_a_dangling_link_into_the_harness() {
+fn pre_tool_refuses_a_worktree_sessions_write_through_a_dangling_link_into_the_harness() {
     let sandbox = Sandbox::new();
     let at = harness_home(&sandbox);
     std::fs::create_dir_all(at.checkout.join("zsh")).unwrap();
@@ -1328,7 +1336,7 @@ fn pre_tool_refuses_a_leads_write_through_a_dangling_link_into_the_harness() {
             &sandbox,
             &write_call(
                 "Write",
-                Some(&at.lead),
+                Some(&at.worktree),
                 at.home.join(name).to_str().unwrap(),
             ),
         ));
@@ -1340,7 +1348,7 @@ fn pre_tool_refuses_a_leads_write_through_a_dangling_link_into_the_harness() {
             &sandbox,
             &write_call(
                 "Write",
-                Some(&at.lead),
+                Some(&at.worktree),
                 at.home.join(name).to_str().unwrap(),
             ),
         ));
@@ -1355,19 +1363,19 @@ fn pre_tool_refuses_a_new_file_under_a_protected_dir_and_a_relative_target_into_
 
     harness_refusal(&pre_tool(
         &sandbox,
-        &write_call("Write", Some(&at.lead), new_key.to_str().unwrap()),
+        &write_call("Write", Some(&at.worktree), new_key.to_str().unwrap()),
     ));
     harness_refusal(&pre_tool(
         &sandbox,
         &write_call(
             "Edit",
-            Some(&at.lead),
+            Some(&at.worktree),
             "../../../../.config/factory/config.toml",
         ),
     ));
     harness_refusal(&pre_tool(
         &sandbox,
-        &write_call("Edit", Some(&at.lead), "~/.local/bin/factory"),
+        &write_call("Edit", Some(&at.worktree), "~/.local/bin/factory"),
     ));
 }
 
@@ -1387,15 +1395,18 @@ fn pre_tool_refuses_a_target_whose_tidied_text_lands_in_the_harness() {
     let home = at.home.to_str().unwrap();
 
     for (cwd, target) in [
-        (&at.lead, format!("{home}/nope/../.claude/settings.json")),
         (
-            &at.lead,
+            &at.worktree,
+            format!("{home}/nope/../.claude/settings.json"),
+        ),
+        (
+            &at.worktree,
             "a/../../../../../.claude/settings.json".to_owned(),
         ),
-        (&at.lead, "a/../../../../../.ssh/config".to_owned()),
-        (&at.lead, format!("{home}/elsewhere/../.ssh/config")),
-        (&at.lead, format!("{home}/nope/../.zshrc")),
-        (&at.lead, format!("{home}/elsewhere/../.zshrc")),
+        (&at.worktree, "a/../../../../../.ssh/config".to_owned()),
+        (&at.worktree, format!("{home}/elsewhere/../.ssh/config")),
+        (&at.worktree, format!("{home}/nope/../.zshrc")),
+        (&at.worktree, format!("{home}/elsewhere/../.zshrc")),
     ] {
         harness_refusal(&pre_tool(
             &sandbox,
@@ -1404,7 +1415,11 @@ fn pre_tool_refuses_a_target_whose_tidied_text_lands_in_the_harness() {
     }
     allowed(&pre_tool(
         &sandbox,
-        &write_call("Write", Some(&at.lead), &format!("{home}/nope/../notes.md")),
+        &write_call(
+            "Write",
+            Some(&at.worktree),
+            &format!("{home}/nope/../notes.md"),
+        ),
     ));
 }
 
@@ -1417,7 +1432,7 @@ fn pre_tool_lets_a_write_to_memory_or_a_harness_worktree_through() {
 
     allowed(&pre_tool(
         &sandbox,
-        &write_call("Write", Some(&at.lead), memory.to_str().unwrap()),
+        &write_call("Write", Some(&at.worktree), memory.to_str().unwrap()),
     ));
     allowed(&pre_tool(
         &sandbox,
@@ -1425,7 +1440,7 @@ fn pre_tool_lets_a_write_to_memory_or_a_harness_worktree_through() {
     ));
     allowed(&pre_tool(
         &sandbox,
-        &write_call("Write", Some(&at.lead), "src/main.rs"),
+        &write_call("Write", Some(&at.worktree), "src/main.rs"),
     ));
 }
 
@@ -1443,7 +1458,7 @@ fn pre_tool_guards_the_harness_checkout_the_config_names() {
 
     harness_refusal(&pre_tool(
         &sandbox,
-        &write_call("Write", Some(&at.lead), readme.to_str().unwrap()),
+        &write_call("Write", Some(&at.worktree), readme.to_str().unwrap()),
     ));
     allowed(&pre_tool(
         &sandbox,
@@ -1452,11 +1467,11 @@ fn pre_tool_guards_the_harness_checkout_the_config_names() {
     let other = at.checkout.join("README.md");
     allowed(&pre_tool(
         &sandbox,
-        &write_call("Write", Some(&at.lead), other.to_str().unwrap()),
+        &write_call("Write", Some(&at.worktree), other.to_str().unwrap()),
     ));
 }
 
-/// With no cwd the hook cannot tell the session is a lead's: the write passes.
+/// With no cwd the hook cannot tell the session is in a worktree: the write passes.
 #[test]
 fn pre_tool_with_no_cwd_lets_a_write_through() {
     let sandbox = Sandbox::new();
@@ -1474,7 +1489,7 @@ fn pre_tool_with_no_cwd_lets_a_write_through() {
 }
 
 #[test]
-fn pre_tool_refuses_ssh_in_a_leads_worktree_and_nowhere_else() {
+fn pre_tool_refuses_ssh_in_a_worktree_and_nowhere_else() {
     let sandbox = Sandbox::new();
     let at = harness_home(&sandbox);
     let shell = |cwd: &std::path::Path, command: &str| {
@@ -1485,22 +1500,162 @@ fn pre_tool_refuses_ssh_in_a_leads_worktree_and_nowhere_else() {
             "tool_input": {"command": command},
         })
     };
-    let lead_src = at.lead.join("src");
-    std::fs::create_dir_all(&lead_src).unwrap();
+    let src = at.worktree.join("src");
+    std::fs::create_dir_all(&src).unwrap();
 
     for command in ["ssh host", "cd src && scp a host:b", "echo x | sftp host"] {
-        let reason = reason_of(&pre_tool(&sandbox, &shell(&lead_src, command)));
+        let reason = reason_of(&pre_tool(&sandbox, &shell(&src, command)));
         assert!(reason.contains("git push and fetch still work"), "{reason}");
     }
     let mut script = repl("await $`ssh host uptime`");
-    script["cwd"] = json!(at.lead);
+    script["cwd"] = json!(at.worktree);
     let reason = reason_of(&pre_tool(&sandbox, &script));
     assert!(reason.starts_with("REPL line 1: ssh"), "{reason}");
 
     allowed(&pre_tool(&sandbox, &shell(&at.elsewhere, "ssh host")));
-    allowed(&pre_tool(&sandbox, &shell(&at.lead, "rg ssh")));
+    allowed(&pre_tool(&sandbox, &shell(&at.worktree, "rg ssh")));
     allowed(&pre_tool(
         &sandbox,
         &json!({"tool_name": "Bash", "tool_input": {"command": "ssh host"}}),
     ));
+}
+
+#[test]
+fn pre_tool_refuses_op_from_a_subagent_and_a_worktree_and_lets_an_attended_session_run_it() {
+    let sandbox = Sandbox::new();
+    let at = harness_home(&sandbox);
+    let read = "op read op://dev/key/password";
+    let mut by_agent = bash_in(&at.elsewhere, read);
+    by_agent["agent_id"] = json!("agent-1");
+
+    for call in [bash_in(&at.worktree, read), by_agent] {
+        let reason = reason_of(&pre_tool(&sandbox, &call));
+        assert!(reason.contains("only the owner can answer"), "{reason}");
+    }
+    allowed(&pre_tool(&sandbox, &bash_in(&at.elsewhere, read)));
+    allowed(&pre_tool(&sandbox, &bash_in(&at.worktree, "op --help")));
+}
+
+/// The request Claude Code sends before it opens an approval dialog.
+fn permission_request(dir: &std::path::Path, tool: &str, input: &Value) -> Value {
+    json!({
+        "session_id": "session-1",
+        "transcript_path": "/dev/null",
+        "cwd": dir,
+        "permission_mode": "bypassPermissions",
+        "hook_event_name": "PermissionRequest",
+        "tool_name": tool,
+        "tool_input": input,
+    })
+}
+
+fn ask(sandbox: &Sandbox, request: &Value) -> Run {
+    sandbox.factory_stdin(&["hook", "permission-request"], &request.to_string())
+}
+
+/// The ledger's events, each without its moment.
+fn logged(sandbox: &Sandbox) -> Vec<Value> {
+    sandbox
+        .ledger_lines()
+        .iter()
+        .map(|line| {
+            let mut event: Value = serde_json::from_str(line).unwrap();
+            event.as_object_mut().unwrap().remove("ts").unwrap();
+            event
+        })
+        .collect()
+}
+
+#[test]
+fn permission_request_denies_a_command_and_logs_one_dialog() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let command = json!({"command": "rm -rf $(pwd)", "description": "Clean up"});
+
+    let out = ask(&sandbox, &permission_request(&repo, "Bash", &command));
+
+    let said = answer(&out);
+    let said = &said["hookSpecificOutput"];
+    assert_eq!(said["hookEventName"], "PermissionRequest", "{out:?}");
+    assert_eq!(said["decision"]["behavior"], "deny", "{out:?}");
+    let message = said["decision"]["message"].as_str().unwrap();
+    for part in [
+        "could not check what this command removes or runs",
+        "literal absolute path",
+        "fix the quoting",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    assert_eq!(
+        logged(&sandbox),
+        [json!({
+            "type": "dialog",
+            "repo": "repo",
+            "session": "session-1",
+            "command": "rm -rf $(pwd)",
+        })]
+    );
+}
+
+#[test]
+fn a_dialog_names_its_agent_and_the_main_repo_and_keeps_120_characters_of_the_command() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let worktree = sandbox.path("t1");
+    sandbox.git(
+        &repo,
+        &["worktree", "add", "-q", worktree.to_str().unwrap()],
+    );
+    let src = worktree.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let long = format!("rm -rf $(cat é.txt) k=v\n{}", "x".repeat(200));
+    let mut request = permission_request(&src, "Monitor", &json!({"command": long}));
+    request["agent_id"] = json!("agent-1");
+    request["agent_type"] = json!("implementer");
+
+    let out = ask(&sandbox, &request);
+
+    assert_eq!(
+        answer(&out)["hookSpecificOutput"]["decision"]["behavior"],
+        "deny"
+    );
+    let kept = format!("rm -rf $(cat é.txt) k=v\n{}", "x".repeat(96));
+    assert_eq!(kept.chars().count(), 120);
+    assert_eq!(
+        logged(&sandbox),
+        [json!({
+            "type": "dialog",
+            "repo": "repo",
+            "session": "session-1",
+            "agent_type": "implementer",
+            "command": kept,
+        })]
+    );
+}
+
+#[test]
+fn permission_request_leaves_every_other_tool_to_the_owner() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    for tool in ["AskUserQuestion", "Edit", "ExitPlanMode", "mcp__x__bash"] {
+        allowed(&ask(&sandbox, &permission_request(&repo, tool, &json!({}))));
+    }
+    assert!(!sandbox.ledger().exists());
+}
+
+/// The answer never waits on the ledger: a dialog that can't be logged is denied all the same.
+#[test]
+fn permission_request_denies_when_the_event_cannot_be_logged() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    std::fs::create_dir_all(sandbox.ledger()).unwrap();
+    let command = json!({"command": "rm -rf $(pwd)"});
+
+    let out = ask(&sandbox, &permission_request(&repo, "Bash", &command));
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let said: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(said["hookSpecificOutput"]["decision"]["behavior"], "deny");
+    assert_eq!(out.stderr_lines().len(), 1, "{out:?}");
+    assert!(out.stderr.contains("dialog event not logged"), "{out:?}");
 }
