@@ -152,6 +152,142 @@ fn main_fails_as_soon_as_one_check_failed_even_while_others_run() {
     }
 }
 
+/// Workflow run 7, whose check suite is 70.
+fn workflow(name: &str, status: &str) -> WorkflowRun {
+    WorkflowRun {
+        id: 7,
+        name: name.to_owned(),
+        status: status.to_owned(),
+        suite: Some(70),
+        started: None,
+    }
+}
+
+#[test]
+fn main_is_an_audit_only_while_nothing_but_security_checks_failed() {
+    let failed = |name| run(name, "completed", Some("failure"));
+    let cancelled = |name| run(name, "completed", Some("cancelled"));
+    let green = run("test", "completed", Some("success"));
+    let going = run("test", "in_progress", None);
+    for name in ["audit", "bun audit", "cargo-deny advisories"] {
+        for runs in [
+            vec![failed(name), green.clone()],
+            vec![failed(name), going.clone()],
+            vec![cancelled(name), green.clone()],
+        ] {
+            assert_eq!(MainState::of(&runs, &[]), MainState::Audit, "{runs:?}");
+        }
+        for runs in [
+            vec![failed(name), failed("test")],
+            vec![failed(name), failed("test"), run("lint", "queued", None)],
+            vec![failed(name), cancelled("test")],
+        ] {
+            assert_eq!(MainState::of(&runs, &[]), MainState::Failing, "{runs:?}");
+        }
+        assert_eq!(
+            MainState::of(&[cancelled(name), going.clone()], &[]),
+            MainState::Pending,
+            "a cancelled run alone may yet be superseded"
+        );
+    }
+    // Close is not enough: a name this build does not know is a build or a test.
+    for name in [
+        "Audit",
+        "a11y audit",
+        "audit / build",
+        "cargo-deny bans licenses sources",
+        "gitleaks",
+    ] {
+        assert_eq!(
+            MainState::of(&[failed(name)], &[]),
+            MainState::Failing,
+            "{name}"
+        );
+    }
+    let status = CheckRun {
+        app: None,
+        ..failed("audit")
+    };
+    assert_eq!(MainState::of(&[status], &[]), MainState::Failing);
+}
+
+#[test]
+fn every_job_of_the_bun_audit_workflow_is_a_security_check() {
+    let fix = CheckRun {
+        suite: Some(70),
+        ..run("Open the fix PR", "completed", Some("failure"))
+    };
+    let of = |check: &CheckRun, name| {
+        MainState::of(std::slice::from_ref(check), &[workflow(name, "completed")])
+    };
+    assert_eq!(of(&fix, "bun audit"), MainState::Audit);
+    // A workflow named audit may hold a build, so there only the job's own name counts.
+    assert_eq!(of(&fix, "audit"), MainState::Failing);
+    let elsewhere = CheckRun {
+        suite: Some(80),
+        ..fix.clone()
+    };
+    assert_eq!(of(&elsewhere, "bun audit"), MainState::Failing);
+    let unlinked = CheckRun { suite: None, ..fix };
+    assert_eq!(of(&unlinked, "bun audit"), MainState::Failing);
+}
+
+#[test]
+fn a_main_still_checked_keeps_how_the_last_finished_one_ended() {
+    let queued = WorkflowRun {
+        started: Some(2_000),
+        ..workflow("check", "queued")
+    };
+    let earlier = WorkflowRun {
+        started: Some(1_000),
+        ..workflow("check", "in_progress")
+    };
+    let read = |checks: &[CheckRun], workflows: &[WorkflowRun], before: Option<&Main>| {
+        Main::read("42fdcd8".to_owned(), checks, workflows, before)
+    };
+    let going = [run("test", "in_progress", None)];
+    let red = read(&[run("test", "completed", Some("failure"))], &[], None);
+    assert_eq!(
+        (red.state, red.since, red.last),
+        (MainState::Failing, None, None)
+    );
+
+    let running = read(&going, &[queued.clone(), earlier], Some(&red));
+    assert_eq!(
+        (
+            running.state,
+            running.unfinished,
+            running.since,
+            running.last
+        ),
+        (
+            MainState::Pending,
+            true,
+            Some(1_000),
+            Some(MainState::Failing)
+        )
+    );
+    // An audit that failed before the builds ended says nothing of them.
+    let audit = read(
+        &[going[0].clone(), run("audit", "completed", Some("failure"))],
+        std::slice::from_ref(&queued),
+        Some(&running),
+    );
+    assert_eq!(audit.state, MainState::Audit);
+    let next = read(&going, std::slice::from_ref(&queued), Some(&audit));
+    assert_eq!(next.last, Some(MainState::Failing));
+
+    let green = read(
+        &[run("test", "completed", Some("success"))],
+        &[],
+        Some(&next),
+    );
+    assert_eq!((green.state, green.last), (MainState::Passing, None));
+    let again = read(&going, &[queued], Some(&green));
+    assert_eq!(again.last, Some(MainState::Passing));
+    assert_eq!(read(&going, &[], None).last, None, "never seen finished");
+}
+
 #[test]
 fn main_whose_failed_runs_were_rerun_is_read_by_the_reruns() {
     let numbered = |id, conclusion| CheckRun {
@@ -180,7 +316,7 @@ fn only_an_owner_and_a_name_make_a_repo() {
 }
 
 #[test]
-fn each_watched_repo_with_ci_on_main_is_a_red_or_unknown_row_or_a_green_count() {
+fn each_watched_repo_with_ci_on_main_is_a_row_or_a_green_count() {
     let repos = vec![
         RepoCi {
             repo: "acme/web".to_owned(),
@@ -205,7 +341,7 @@ fn each_watched_repo_with_ci_on_main_is_a_red_or_unknown_row_or_a_green_count() 
         rows(&feed, "ci"),
         json!([
             {"kind": "text", "label": "acme/shop", "text": "red", "tone": "critical"},
-            {"kind": "text", "label": "acme/api", "text": "unknown", "tone": "muted"},
+            {"kind": "text", "label": "acme/api", "text": "running", "tone": "busy"},
         ]),
         "acme/docs answered with no CI on main, and is fine: {feed}"
     );
@@ -411,6 +547,8 @@ fn shop_main(state: MainState) -> RepoCi {
             sha: "42fdcd84aa0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d".to_owned(),
             state,
             unfinished: false,
+            since: None,
+            last: None,
         }),
         ..shop()
     }
@@ -435,19 +573,29 @@ fn a_red_main_is_loud_on_the_chip_the_row_the_line_and_the_status_screen() {
 }
 
 #[test]
-fn a_green_or_pending_main_shows_its_sha_before_the_runners() {
+fn a_main_that_is_not_red_shows_its_sha_before_the_runners() {
     let green = ci(shop_main(MainState::Passing));
     assert_eq!(
         green.summary(now()),
         "main green shop@42fdcd8 · 2/4 busy, 1 offline, 1 missing · none queued"
     );
-    let pending = ci(shop_main(MainState::Pending));
+    let mut running = shop_main(MainState::Pending);
+    if let Some(main) = running.main.as_mut() {
+        main.since = Some(minutes_ago(12));
+        main.last = Some(MainState::Failing);
+    }
+    let audit = RepoCi {
+        repo: "acme/web".to_owned(),
+        ..shop_main(MainState::Audit)
+    };
+    let both = Ci {
+        repos: vec![running, audit],
+        ..Ci::default()
+    }
+    .summary(now());
     assert!(
-        pending
-            .summary(now())
-            .starts_with("main pending shop@42fdcd8 · "),
-        "{}",
-        pending.summary(now())
+        both.starts_with("main audit web@42fdcd8 · main running 12m shop@42fdcd8, was red · "),
+        "{both}"
     );
     assert_eq!(
         ci(shop()).summary(now()),
@@ -458,12 +606,7 @@ fn a_green_or_pending_main_shows_its_sha_before_the_runners() {
 
 #[test]
 fn a_head_with_an_unfinished_workflow_run_is_pending_unless_a_check_failed_already() {
-    let queued = [WorkflowRun {
-        id: 7,
-        name: "check".to_owned(),
-        status: "queued".to_owned(),
-        suite: Some(70),
-    }];
+    let queued = [workflow("check", "queued")];
     let cases = [
         (
             run("lint", "completed", Some("success")),

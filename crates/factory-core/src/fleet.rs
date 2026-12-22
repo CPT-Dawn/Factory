@@ -143,15 +143,54 @@ pub struct Main {
     /// watched until it ends.
     #[serde(default)]
     pub unfinished: bool,
+    /// Since when that head is checked: when the earliest of its workflow runs still to run or
+    /// running started, in milliseconds since the epoch. None once none is, or when GitHub
+    /// gave no start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    /// How the last finished check of main ended, while this one has not; none when not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<MainState>,
 }
 
 impl Main {
-    /// `red`, `green` or `pending`.
-    pub fn word(&self) -> &'static str {
+    /// Main at `sha` by its `checks` and `workflows`, after `before`.
+    pub fn read(
+        sha: String,
+        checks: &[CheckRun],
+        workflows: &[WorkflowRun],
+        before: Option<&Main>,
+    ) -> Main {
+        let active = || workflows.iter().filter(|run| run.active());
+        let main = Main {
+            sha,
+            state: MainState::of(checks, workflows),
+            unfinished: active().next().is_some(),
+            since: active().filter_map(|run| run.started).min(),
+            last: None,
+        };
+        Main {
+            last: (!main.settled()).then(|| before?.outcome()).flatten(),
+            ..main
+        }
+    }
+
+    /// Whether `state` is how the head's check ends: one failed build or test settles it, while
+    /// an audit alone leaves the builds still running to say.
+    fn settled(&self) -> bool {
         match self.state {
-            MainState::Failing => "red",
-            MainState::Passing => "green",
-            MainState::Pending => "pending",
+            MainState::Passing | MainState::Failing => true,
+            MainState::Audit => !self.unfinished,
+            MainState::Pending => false,
+        }
+    }
+
+    /// How the last finished check of main ended, this one if it has.
+    fn outcome(&self) -> Option<MainState> {
+        if self.settled() {
+            Some(self.state)
+        } else {
+            self.last
         }
     }
 
@@ -270,9 +309,11 @@ impl Job {
 pub enum MainState {
     /// Every check finished and none failed.
     Passing,
-    /// Some check finished and failed.
+    /// Some check that is no security check finished and failed.
     Failing,
-    /// Some check is still going, or none has reported yet.
+    /// Only security checks failed ([`ci::is_security`]).
+    Audit,
+    /// None failed, and some check is still going or none has reported yet.
     Pending,
 }
 
@@ -280,18 +321,23 @@ impl MainState {
     /// Where a head's runs stand, by the newest run of each check: failing as soon as one
     /// failed, even while others run, and once all finished with one cancelled. It is not
     /// passing, nor failing on a cancelled run alone, while one of its `workflows` is still to
-    /// run or running ([`ci::head_verdict`]).
+    /// run or running ([`ci::head_verdict`]). Where every such run is a security check
+    /// ([`ci::is_security`]), it is an audit and not failing.
     pub fn of(runs: &[CheckRun], workflows: &[WorkflowRun]) -> MainState {
-        if ci::latest(runs)
-            .iter()
-            .any(|run| run.bucket() == ci::Bucket::Failed)
-        {
-            return MainState::Failing;
-        }
+        let broken = |bad: &[CheckRun]| {
+            if bad.iter().all(|run| ci::is_security(run, workflows)) {
+                MainState::Audit
+            } else {
+                MainState::Failing
+            }
+        };
+        let mut failed = ci::latest(runs);
+        failed.retain(|run| run.bucket() == ci::Bucket::Failed);
         match ci::head_verdict(runs, workflows) {
-            Verdict::Pending { .. } | Verdict::Between => MainState::Pending,
             Verdict::Finished(tally) if tally.exit() == Exit::Ok => MainState::Passing,
-            Verdict::Finished(_) => MainState::Failing,
+            Verdict::Finished(tally) => broken(&[tally.failed, tally.cancelled].concat()),
+            _ if failed.is_empty() => MainState::Pending,
+            _ => broken(&failed),
         }
     }
 
@@ -299,13 +345,25 @@ impl MainState {
         match self {
             MainState::Passing => "passing",
             MainState::Failing => "failing",
+            MainState::Audit => "audit",
             MainState::Pending => "pending",
+        }
+    }
+
+    /// The owner's word for it, as the cockpit and `factory status` show it: `green`, `red`,
+    /// `audit` or `running`.
+    pub fn shown(self) -> &'static str {
+        match self {
+            MainState::Passing => "green",
+            MainState::Failing => "red",
+            MainState::Audit => "audit",
+            MainState::Pending => "running",
         }
     }
 
     /// The state [`MainState::word`] names; pending for a word it never gives.
     pub fn parse(word: &str) -> MainState {
-        [MainState::Passing, MainState::Failing]
+        [MainState::Passing, MainState::Failing, MainState::Audit]
             .into_iter()
             .find(|state| state.word() == word)
             .unwrap_or(MainState::Pending)
@@ -353,6 +411,26 @@ impl RepoCi {
     pub fn needs_watching(&self) -> bool {
         self.jobs.iter().any(|job| !job.completed())
             || self.main.as_ref().is_some_and(|main| main.unfinished)
+    }
+
+    /// `running 2h 5m` and `, was green` for a main still checked at `now`: how long its head has
+    /// been, in whole minutes, and how the last finished check of main ended. The age is counted
+    /// to the last good answer while its read fails, and left out in the first minute or when
+    /// the start is not known; the second part is empty when the last end is not.
+    pub fn running(&self, now: i64) -> (String, String) {
+        let main = self.main.as_ref();
+        let until = self.error.as_ref().and(self.seen).unwrap_or(now);
+        let minutes = main
+            .and_then(|main| main.since)
+            .map_or(0, |since| (until - since) / 60_000);
+        let mut running = MainState::Pending.shown().to_owned();
+        if minutes > 0 {
+            running.push_str(&format!(" {}", crate::cockpit::age(minutes * 60_000)));
+        }
+        let was = main
+            .and_then(|main| main.last)
+            .map_or_else(String::new, |last| format!(", was {}", last.shown()));
+        (running, was)
     }
 
     /// Whether it answered with no CI run on [`MAIN`]: nothing of its CI to show. While GitHub
@@ -502,9 +580,10 @@ impl Ci {
         !self.repos.is_empty() || self.error.is_some()
     }
 
-    /// `stale 4m · main red shop@42fdcd8 · main green web@0b1c2d3 · 2/7 busy, 1 offline ·
-    /// 3 queued, oldest 12m`: how old the numbers are while a read fails, each red main, each other
-    /// main, the runners and the queue, the least needed last where a screen cuts it.
+    /// `stale 4m · main red shop@42fdcd8 · main running 12m web@0b1c2d3, was green · 2/7 busy,
+    /// 1 offline · 3 queued, oldest 12m`: how old the numbers are while a read fails, each red
+    /// main, each with only an audit failing, each other main, the runners and the queue, the
+    /// least needed last where a screen cuts it.
     pub fn summary(&self, now: i64) -> String {
         if !self.answered() {
             return match self.error() {
@@ -520,16 +599,26 @@ impl Ci {
                 crate::lab::ago(now / 1000, since / 1000)
             ));
         }
-        let mains = |red: bool| {
-            self.repos.iter().filter_map(move |repo| {
-                let main = repo.main.as_ref()?;
-                let name = repo.repo.rsplit('/').next().unwrap_or(&repo.repo);
-                ((main.state == MainState::Failing) == red)
-                    .then(|| format!("main {} {name}@{}", main.word(), main.short()))
-            })
-        };
-        parts.extend(mains(true));
-        parts.extend(mains(false));
+        let mut mains: Vec<(&RepoCi, &Main)> = self
+            .repos
+            .iter()
+            .filter_map(|repo| Some((repo, repo.main.as_ref()?)))
+            .collect();
+        mains.sort_by_key(|(_, main)| match main.state {
+            MainState::Failing => 0,
+            MainState::Audit => 1,
+            MainState::Passing | MainState::Pending => 2,
+        });
+        parts.extend(mains.into_iter().map(|(repo, main)| {
+            let name = repo.repo.rsplit('/').next().unwrap_or(&repo.repo);
+            let at = format!("{name}@{}", main.short());
+            if main.state == MainState::Pending {
+                let (running, was) = repo.running(now);
+                format!("main {running} {at}{was}")
+            } else {
+                format!("main {} {at}", main.state.shown())
+            }
+        }));
         parts.push(tally.runners_text());
         parts.push(tally.queue_text(now));
         parts.join(" · ")
