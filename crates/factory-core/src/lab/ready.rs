@@ -387,6 +387,23 @@ pub fn check_line(
     format!("{name}: {what}")
 }
 
+/// The shell line that says whether a phone has a secure lock: `secure=true` or `secure=false`.
+pub const SECURE_LOCK_PROBE: &str = "dumpsys window policy | grep -E '^ *secure=' | head -1";
+
+/// Whether the phone whose [SECURE_LOCK_PROBE] printed `out` has a PIN, pattern or password;
+/// none when it didn't say.
+pub fn secure_lock(out: Option<&str>) -> Option<bool> {
+    match out?.trim() {
+        "secure=true" => Some(true),
+        "secure=false" => Some(false),
+        _ => None,
+    }
+}
+
+/// What `devlab check` adds for a phone with a secure lock.
+pub const SECURE_LOCK_NOTE: &str =
+    "secure lock: once it reboots or locks, the lab loses it until a person unlocks it";
+
 /// The warning for a phone whose [AUTH_TIMEOUT_PROBE] printed `out`: adb's authorization
 /// still times out (the prep turns it off where the phone lets it), so the phone will ask to
 /// allow USB debugging again.

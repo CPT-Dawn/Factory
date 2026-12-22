@@ -41,7 +41,7 @@ use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
     DeviceNeed, Holding, QueueEntry, over_device_cap, phones_held_by, takes,
 };
-use factory_core::lab::ready::{Readiness, for_grant};
+use factory_core::lab::ready::{Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock};
 use factory_core::lab::room::Room;
 use factory_core::lab::run::{End, Phase};
 use factory_core::lab::slots::{SlotView, slot_host_ports, slot_project_id};
@@ -54,7 +54,7 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, Lines};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use super::check::{CHECK, CheckParams};
+use super::check::{CHECK, CheckParams, PhoneCheck};
 use super::store::{self, RunRow, Store};
 use super::wire::{
     ADB, ADB_PORT, AcquireParams, AdbParams, AdbPortParams, Board, CI_BOOKED, DeviceAsk,
@@ -795,7 +795,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         SLOT => |lab, p, _| reply(slot(lab, parse(p)?)),
         UNRESERVE => |lab, p, _| reply(reserve::unreserve(lab, parse(p)?)),
         UNRESERVE_IDS => |lab, p, _| reply(reserve::unreserve_ids(lab, parse(p)?)),
-        CHECK => |lab, p, _| reply(lab.check_phones(parse::<CheckParams>(p)?.serials)),
+        CHECK => |lab, p, _| reply(check(lab, parse::<CheckParams>(p)?.serials)),
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         STACK_ROOM => |lab, p, _| reply(lab.stack_room(&parse(p)?)),
         _ => return None,
@@ -820,6 +820,23 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         Ok(value) => Outcome::Result(value),
         Err(body) => Outcome::Error(body),
     })
+}
+
+/// `devlab check`: each phone's readiness, and whether each adb can use has a secure lock. Only a
+/// check asks for the lock: it changes no grant, so no probe of the watcher's pays for it.
+fn check(lab: &Lab, serials: Vec<String>) -> Answer<Vec<PhoneCheck>> {
+    let mut phones = lab.check_phones(serials)?;
+    for phone in &mut phones {
+        let reachable = !matches!(
+            phone.readiness,
+            None | Some(Readiness::Offline | Readiness::Unauthorized | Readiness::UsbDebuggingOff)
+        );
+        if reachable {
+            phone.secure_lock =
+                secure_lock(AdbCli.shell(&phone.serial, SECURE_LOCK_PROBE).as_deref());
+        }
+    }
+    Ok(phones)
 }
 
 fn parse<T: DeserializeOwned>(params: Value) -> Answer<T> {

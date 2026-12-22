@@ -19,7 +19,8 @@ $ a@plain-a devlab
 1>                                   a lead at the end of its run: give back every lease of yours
 1>                                   (leases also end when the agent exits)
 1>   devlab status [--json]          devices, holders, stack slots, queue, memory
-1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10)
+1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10);
+1>                                   names a secure lock, which only a person can open again
 1>
 1> Options for run/acquire:
 1>   --devices N    devices to hold (default 1); --pair is 2; --no-device holds only a stack slot
@@ -69,7 +70,8 @@ $ a@plain-a devlab help
 1>                                   a lead at the end of its run: give back every lease of yours
 1>                                   (leases also end when the agent exits)
 1>   devlab status [--json]          devices, holders, stack slots, queue, memory
-1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10)
+1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10);
+1>                                   names a secure lock, which only a person can open again
 1>
 1> Options for run/acquire:
 1>   --devices N    devices to hold (default 1); --pair is 2; --no-device holds only a stack slot
