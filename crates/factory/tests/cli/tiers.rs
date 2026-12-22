@@ -1548,3 +1548,37 @@ fn a_bad_label_an_unknown_tier_or_a_missing_previous_report_exits_2() {
     assert_eq!(previous.code, 2, "{previous:?}");
     assert!(lab.runs().is_empty());
 }
+
+#[test]
+fn a_pool_granted_again_with_every_step_spent_cools_down_again() {
+    let sandbox = Sandbox::new();
+    let clock = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("FACTORY_CLOCK_SKEW_FILE", &clock);
+    let lab = Lab::in_sandbox(sandbox, "code", 0.9, 1.0, &["quota"; 8]);
+    lab.configure("[review.chains]\nhard = [\"agy-gemini:gemini-4-neon-high:high\", \"agy-gemini:gemini-4-neon-medium:high\", \"codex:gpt-6.2-sol:high\"]\n");
+    // agy's quota resets in 2 h, and Codex runs for 3 before it hits a limit of its own.
+    let (reset, _) = crate::router::reset_in_two_hours();
+    lab.sandbox.fake(
+        "codex",
+        &format!(
+            "echo codex >> '{}'\necho 10800 > '{}'\n{}",
+            lab.file("runs").display(),
+            clock.display(),
+            crate::router::codex_out_of_quota(&reset)
+        ),
+    );
+
+    let out = lab.review(&["--tier", "hard", "base", "t1-r1"]);
+
+    assert_eq!(
+        lab.who(),
+        [
+            "agy gemini-4-neon-high",
+            "agy gemini-4-neon-medium",
+            "codex",
+            "agy gemini-4-neon-high"
+        ],
+        "{out:?}"
+    );
+    assert_eq!(out.code, 75, "{out:?}");
+}

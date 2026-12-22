@@ -602,7 +602,7 @@ fn review(
                 spent[at] = true;
                 // agy's quota can be one model's: the chain's next model in this pool gets its
                 // try before the pool cools.
-                if chain.get(at + 1).is_some_and(|next| next.backend == index) {
+                if chain.get(at + 1).is_some_and(|next| next.backend == index) && !spent[at + 1] {
                     continue;
                 }
                 // Codex's and Claude's limits are their plans' windows; agy's errors name limits
