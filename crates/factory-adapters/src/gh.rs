@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use factory_core::ci::{CheckRun, PullRequest, Watched, WorkflowRun};
+use factory_core::ci::{CheckRun, PullRequest, Watched, WorkflowRun, in_url};
 use factory_core::docket::{Found, FoundPull};
 use factory_core::fleet::{Job, Runner, RunnerState};
 use factory_core::timestamp::Timestamp;
@@ -50,13 +50,8 @@ struct Answer {
 }
 
 impl Answer {
-    /// The body of a 2xx as JSON with its ETag, or [`Fetched::NotModified`] on a 304; gh's
-    /// error on any other status.
-    fn fetched(self, path: &str) -> Result<Fetched<Value>, GhError> {
-        self.parsed(path, |body| serde_json::from_str(body))
-    }
-
-    /// [`Answer::fetched`] with the body read by `parse`.
+    /// The body of a 2xx as `parse` reads it, with its ETag, or [`Fetched::NotModified`] on a
+    /// 304; gh's error on any other status.
     fn parsed<T>(
         self,
         path: &str,
@@ -75,6 +70,25 @@ impl Answer {
             }
             _ => Err(failed(&self.stderr)),
         }
+    }
+
+    /// The commit the JSON pointer `sha` finds in the body.
+    fn head(self, path: &str, sha: &str) -> Result<Fetched<Option<String>>, GhError> {
+        Ok(
+            match self.parsed(path, |body| serde_json::from_str::<Value>(body))? {
+                Fetched::NotModified => Fetched::NotModified,
+                Fetched::Fresh { etag, value } => {
+                    let head = value
+                        .pointer(sha)
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| GhError(format!("GitHub's {path} names no head commit")))?;
+                    Fetched::Fresh {
+                        etag,
+                        value: Some(head.to_owned()),
+                    }
+                }
+            },
+        )
     }
 
     /// Whether GitHub answered that the repo has no such branch: a 404 whose body's message
@@ -208,53 +222,6 @@ impl Gh {
         })
     }
 
-    /// [`Gh::answer`] read as JSON: [`Fetched::NotModified`] on a 304, an error on any status
-    /// but a 2xx.
-    fn conditional(
-        &self,
-        host: &str,
-        path: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Value>, GhError> {
-        self.answer(host, path, etag)?.fetched(path)
-    }
-
-    /// Every entry of the list `list` in a paged response at `path` (which has a query
-    /// already): page 1 sent with `etag`, then the pages after it that `total_count` says
-    /// exist. A list on more than one page comes without an ETag, so the next read fetches it
-    /// whole.
-    fn paged(
-        &self,
-        host: &str,
-        path: &str,
-        list: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<Value>>, GhError> {
-        let (mut etag, page) = match self.conditional(host, path, etag)? {
-            Fetched::NotModified => return Ok(Fetched::NotModified),
-            Fetched::Fresh { etag, value } => (etag, value),
-        };
-        let total = page["total_count"]
-            .as_u64()
-            .and_then(|total| usize::try_from(total).ok())
-            .unwrap_or(0);
-        let mut all = entries(&page, list);
-        let mut number = 1;
-        while all.len() < total {
-            number += 1;
-            etag = None;
-            let more = match self.conditional(host, &format!("{path}&page={number}"), None)? {
-                Fetched::Fresh { value, .. } => entries(&value, list),
-                Fetched::NotModified => Vec::new(),
-            };
-            if more.is_empty() {
-                break;
-            }
-            all.extend(more);
-        }
-        Ok(Fetched::Fresh { etag, value: all })
-    }
-
     /// The URL of the pull request `pr` names (a number, a URL or a branch), seen from `cwd`.
     pub fn url(&self, pr: &str, cwd: &Path) -> Result<String, GhError> {
         let mut cmd = Command::new("gh");
@@ -283,103 +250,6 @@ impl Gh {
             return Err(failed(&output.stderr));
         }
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    }
-
-    /// The head commit of the pull request, or the branch's latest, unless it has not changed
-    /// since `etag`.
-    pub fn head(&self, on: &Watched, etag: Option<&str>) -> Result<Fetched<String>, GhError> {
-        let (path, sha) = match on {
-            Watched::Pull(pr) => (
-                format!("repos/{}/{}/pulls/{}", pr.owner, pr.repo, pr.number),
-                "/head/sha",
-            ),
-            Watched::Branch(branch) => (
-                format!(
-                    "repos/{}/{}/branches/{}",
-                    branch.owner, branch.repo, branch.name
-                ),
-                "/commit/sha",
-            ),
-        };
-        match self.conditional(on.host(), &path, etag)? {
-            Fetched::NotModified => Ok(Fetched::NotModified),
-            Fetched::Fresh { etag, value } => {
-                let head = value
-                    .pointer(sha)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| GhError(format!("GitHub's {path} names no head commit")))?;
-                Ok(Fetched::Fresh {
-                    etag,
-                    value: head.to_owned(),
-                })
-            }
-        }
-    }
-
-    /// The check runs on `head`, every page of them, unless they have not changed since `etag`.
-    /// Only a single page carries an ETag: one of page 1 says nothing of page 2.
-    pub fn check_runs(
-        &self,
-        on: &Watched,
-        head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<CheckRun>>, GhError> {
-        let path = format!(
-            "repos/{}/{}/commits/{head}/check-runs?per_page={PAGE}",
-            on.owner(),
-            on.repo()
-        );
-        Ok(match self.paged(on.host(), &path, "check_runs", etag)? {
-            Fetched::NotModified => Fetched::NotModified,
-            Fetched::Fresh { etag, value } => Fetched::Fresh {
-                etag,
-                value: value.iter().filter_map(check_run).collect(),
-            },
-        })
-    }
-
-    /// The commit statuses on `head`, the latest of each context, as runs: unless they have not
-    /// changed since `etag`.
-    pub fn statuses(
-        &self,
-        on: &Watched,
-        head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<CheckRun>>, GhError> {
-        let path = format!(
-            "repos/{}/{}/commits/{head}/status?per_page={PAGE}",
-            on.owner(),
-            on.repo()
-        );
-        Ok(match self.paged(on.host(), &path, "statuses", etag)? {
-            Fetched::NotModified => Fetched::NotModified,
-            Fetched::Fresh { etag, value } => Fetched::Fresh {
-                etag,
-                value: value.iter().filter_map(status).collect(),
-            },
-        })
-    }
-
-    /// The GitHub Actions workflow runs on `head`, every page of them, unless they have not
-    /// changed since `etag`: a run queued behind its concurrency group has no check runs yet.
-    pub fn workflow_runs(
-        &self,
-        on: &Watched,
-        head: &str,
-        etag: Option<&str>,
-    ) -> Result<Fetched<Vec<WorkflowRun>>, GhError> {
-        let path = format!(
-            "repos/{}/{}/actions/runs?head_sha={head}&per_page={PAGE}",
-            on.owner(),
-            on.repo()
-        );
-        Ok(match self.paged(on.host(), &path, "workflow_runs", etag)? {
-            Fetched::NotModified => Fetched::NotModified,
-            Fetched::Fresh { etag, value } => Fetched::Fresh {
-                etag,
-                value: value.iter().filter_map(workflow_run).collect(),
-            },
-        })
     }
 
     /// The log of a GitHub Actions job.
@@ -538,11 +408,6 @@ fn status(status: &Value) -> Option<CheckRun> {
     })
 }
 
-/// The entries of the list `list` in one page of a response.
-fn entries(page: &Value, list: &str) -> Vec<Value> {
-    page[list].as_array().cloned().unwrap_or_default()
-}
-
 /// gh's first line on stderr.
 pub(crate) fn failed(stderr: &[u8]) -> GhError {
     GhError(
@@ -569,16 +434,16 @@ pub struct OwnedRepo {
     pub open: u64,
 }
 
-/// What the CI watcher reads of a repo (`owner/name` on [`HOST`]), its runners, workflow runs, jobs
-/// and checks, and what the Docket reads (#265), the owner's repos and each one's issues and PRs.
-/// Each read is conditional: every page sends back the ETag of the
-/// last answer to the same path, and GitHub answers an unchanged one with a `304 Not Modified`
-/// that costs no rate limit.
+/// What the daemon reads again and again of one GitHub host: for the CI watcher, a repo's
+/// (`owner/name`) runners, workflow runs, jobs and checks; for a wait on CI, a head and its checks;
+/// for the Docket (#265), the owner's repos with their issues and PRs. Each read is conditional:
+/// every page sends back the ETag of the last answer to the same path, and GitHub answers an
+/// unchanged one with a `304 Not Modified` that costs no rate limit.
 ///
 /// Of each page only the fields read are kept: a page of 100 workflow runs is over a megabyte,
 /// and several times that once parsed.
-#[derive(Default)]
 pub struct GhActions {
+    host: String,
     runners: Cache<Page<Runner>>,
     runs: Cache<Page<RunTimes>>,
     head_runs: Cache<Page<WorkflowRun>>,
@@ -679,9 +544,24 @@ impl<T: Clone> Cache<T> {
 }
 
 impl GhActions {
+    /// The reads of `host`, none answered yet.
+    pub fn on(host: &str) -> GhActions {
+        GhActions {
+            host: host.to_owned(),
+            runners: Cache::default(),
+            runs: Cache::default(),
+            head_runs: Cache::default(),
+            jobs: Cache::default(),
+            checks: Cache::default(),
+            repos: Cache::default(),
+            issues: Cache::default(),
+            heads: Cache::default(),
+        }
+    }
+
     pub fn runners(&self, repo: &str) -> Result<Vec<Runner>, GhError> {
         let path = format!("repos/{repo}/actions/runners?per_page={PAGE}");
-        list(&self.runners, &path, "runners", runner)
+        list(&self.host, &self.runners, &path, "runners", runner)
     }
 
     /// The ids of the workflow runs queued or in progress.
@@ -689,7 +569,7 @@ impl GhActions {
         let mut ids = Vec::new();
         for status in ["queued", "in_progress"] {
             let path = format!("repos/{repo}/actions/runs?status={status}&per_page={PAGE}");
-            let runs = list(&self.runs, &path, "workflow_runs", run_times)?;
+            let runs = list(&self.host, &self.runs, &path, "workflow_runs", run_times)?;
             ids.extend(runs.iter().map(|run| run.id));
         }
         ids.sort_unstable();
@@ -707,7 +587,14 @@ impl GhActions {
         let path = format!("repos/{repo}/actions/runs?per_page={PAGE}");
         let mut ids = Vec::new();
         for number in 1..=RUN_PAGES {
-            let runs = page(&self.runs, &path, number, "workflow_runs", run_times)?;
+            let runs = page(
+                &self.host,
+                &self.runs,
+                &path,
+                number,
+                "workflow_runs",
+                run_times,
+            )?;
             ids.extend(
                 runs.entries
                     .iter()
@@ -732,35 +619,39 @@ impl GhActions {
     /// their times.
     pub fn jobs(&self, repo: &str, run: u64) -> Result<Vec<Job>, GhError> {
         let path = format!("repos/{repo}/actions/runs/{run}/jobs?filter=all&per_page={PAGE}");
-        list(&self.jobs, &path, "jobs", |value| job(value, run))
+        list(&self.host, &self.jobs, &path, "jobs", |value| {
+            job(value, run)
+        })
     }
 
     /// The latest head commit of `branch`; none when the repo has no such branch.
     pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<String>, GhError> {
-        let path = format!("repos/{repo}/branches/{branch}");
+        let path = branch_path(repo, branch);
         self.heads.read(&path, |etag| {
-            let answer = Gh.answer(HOST, &path, etag)?;
+            let answer = Gh.answer(&self.host, &path, etag)?;
             if answer.no_branch() {
                 return Ok(Fetched::Fresh {
                     etag: None,
                     value: None,
                 });
             }
-            Ok(match answer.fetched(&path)? {
-                Fetched::NotModified => Fetched::NotModified,
-                Fetched::Fresh { etag, value } => Fetched::Fresh {
-                    etag,
-                    value: Some(
-                        value["commit"]["sha"]
-                            .as_str()
-                            .ok_or_else(|| {
-                                GhError(format!("GitHub's {path} names no head commit"))
-                            })?
-                            .to_owned(),
-                    ),
-                },
-            })
+            answer.head(&path, BRANCH_SHA)
         })
+    }
+
+    /// The head commit of the pull request, or the branch's latest; a branch the repo doesn't
+    /// have is an error.
+    pub fn head(&self, on: &Watched) -> Result<String, GhError> {
+        let repo = format!("{}/{}", on.owner(), on.repo());
+        let (path, sha) = match on {
+            Watched::Pull(pr) => (format!("repos/{repo}/pulls/{}", pr.number), "/head/sha"),
+            Watched::Branch(branch) => (branch_path(&repo, &branch.name), BRANCH_SHA),
+        };
+        self.heads
+            .read(&path, |etag| {
+                Gh.answer(&self.host, &path, etag)?.head(&path, sha)
+            })?
+            .ok_or_else(|| GhError(format!("GitHub's {path} names no head commit")))
     }
 
     /// The check runs and commit statuses on the commit `head`: a pull request's head, or a
@@ -769,8 +660,14 @@ impl GhActions {
         named(repo)?;
         let runs = format!("repos/{repo}/commits/{head}/check-runs?per_page={PAGE}");
         let statuses = format!("repos/{repo}/commits/{head}/status?per_page={PAGE}");
-        let mut checks = list(&self.checks, &runs, "check_runs", check_run)?;
-        checks.extend(list(&self.checks, &statuses, "statuses", status)?);
+        let mut checks = list(&self.host, &self.checks, &runs, "check_runs", check_run)?;
+        checks.extend(list(
+            &self.host,
+            &self.checks,
+            &statuses,
+            "statuses",
+            status,
+        )?);
         Ok(checks)
     }
 
@@ -779,7 +676,13 @@ impl GhActions {
     pub fn head_runs(&self, repo: &str, head: &str) -> Result<Vec<WorkflowRun>, GhError> {
         named(repo)?;
         let path = format!("repos/{repo}/actions/runs?head_sha={head}&per_page={PAGE}");
-        list(&self.head_runs, &path, "workflow_runs", workflow_run)
+        list(
+            &self.host,
+            &self.head_runs,
+            &path,
+            "workflow_runs",
+            workflow_run,
+        )
     }
 
     /// Every repo `owner` owns, private ones included, as gh's signed-in owner sees them.
@@ -787,7 +690,7 @@ impl GhActions {
         // The signed-in owner's own repos, private ones too: `users/{owner}/repos` lists only
         // the public ones.
         let path = format!("user/repos?affiliation=owner&per_page={PAGE}");
-        let mut repos = list(&self.repos, &path, "", owned_repo)?;
+        let mut repos = list(&self.host, &self.repos, &path, "", owned_repo)?;
         repos.retain(|repo| {
             repo.name
                 .split_once('/')
@@ -800,7 +703,9 @@ impl GhActions {
     pub fn open_issues(&self, repo: &str) -> Result<Vec<Found>, GhError> {
         named(repo)?;
         let path = format!("repos/{repo}/issues?state=open&per_page={PAGE}");
-        list(&self.issues, &path, "", |item| found_issue(repo, item))
+        list(&self.host, &self.issues, &path, "", |item| {
+            found_issue(repo, item)
+        })
     }
 
     /// Every issue and PR of `repo` changed at or after `since` (milliseconds since the epoch),
@@ -810,8 +715,19 @@ impl GhActions {
         let since = Timestamp::from_unix_millis(since.div_euclid(1000) * 1000).to_string();
         let since = since.replace(".000Z", "Z");
         let path = format!("repos/{repo}/issues?state=all&since={since}&per_page={PAGE}");
-        list(&self.issues, &path, "", |item| found_issue(repo, item))
+        list(&self.host, &self.issues, &path, "", |item| {
+            found_issue(repo, item)
+        })
     }
+}
+
+/// Where a branch's answer names its latest commit.
+const BRANCH_SHA: &str = "/commit/sha";
+
+/// The API path of `branch` of `repo`: with a raw `#` in it, gh would drop the rest of the name
+/// and answer for another branch.
+fn branch_path(repo: &str, branch: &str) -> String {
+    format!("repos/{repo}/branches/{}", in_url(branch))
 }
 
 /// One repo of a repos listing; none when it lacks a field.
@@ -862,6 +778,7 @@ impl GhActions {
 /// Every entry `keep` reads of the list `list` in the pages at `path` (`?` and a query, without
 /// `page`), each page read on its own ETag; `""` for a page that is the list.
 fn list<T: Clone>(
+    host: &str,
     cache: &Cache<Page<T>>,
     path: &str,
     list: &str,
@@ -869,7 +786,7 @@ fn list<T: Clone>(
 ) -> Result<Vec<T>, GhError> {
     let mut all = Vec::new();
     for number in 1.. {
-        let page = page(cache, path, number, list, &keep)?;
+        let page = page(host, cache, path, number, list, &keep)?;
         all.extend(page.entries);
         if !page.full {
             break;
@@ -880,6 +797,7 @@ fn list<T: Clone>(
 
 /// Page `number` of the list at `path`, or the last answer while GitHub says it has not changed.
 fn page<T: Clone>(
+    host: &str,
     cache: &Cache<Page<T>>,
     path: &str,
     number: usize,
@@ -892,7 +810,7 @@ fn page<T: Clone>(
         format!("{path}&page={number}")
     };
     cache.read(&path, |etag| {
-        Gh.answer(HOST, &path, etag)?
+        Gh.answer(host, &path, etag)?
             .parsed(&path, |body| kept(body, list, &keep))
     })
 }

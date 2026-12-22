@@ -63,7 +63,7 @@ impl Fleet {
     /// can't be read (`watch` is that failure), one that watches nothing and says why.
     pub fn open(watch: Result<CiWatch, Failure>, store: Store) -> Fleet {
         let fleet = Fleet {
-            actions: GhActions::default(),
+            actions: GhActions::on(HOST),
             store: Mutex::new(store),
             ci: Mutex::new(Ci::default()),
         };

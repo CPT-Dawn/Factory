@@ -247,7 +247,13 @@ fn a_watched_branch_or_pull_request_reads_back_from_its_url_alone() {
     let main = Branch::of_repo("https://github.com/acme/shop", "main").unwrap();
     assert_eq!(main.url(), "https://github.com/acme/shop/tree/main");
     let nested = Branch::of_repo("https://github.com/acme/shop/", "release/2.x").unwrap();
-    for branch in [main, nested] {
+    // Raw, the `#` would end the URL's path, and the `%` would start an escape.
+    let odd = Branch::of_repo("https://github.com/acme/shop", "fix#12/100%25").unwrap();
+    assert_eq!(
+        odd.url(),
+        "https://github.com/acme/shop/tree/fix%2312/100%2525"
+    );
+    for branch in [main, nested, odd] {
         let watched = Watched::Branch(branch.clone());
         assert_eq!(Watched::from_url(&watched.url()), Some(watched));
         assert_eq!(Branch::from_url(&branch.url()), Some(branch));

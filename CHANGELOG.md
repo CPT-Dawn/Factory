@@ -10,6 +10,10 @@ What changes for whoever runs Factory, newest first. Versions follow [Semantic V
 - One owner may lease every phone while no other owner waits for one. Set `maxDevicesPerOwner` to keep a fixed cap.
 - `devlab` no longer queues for memory when the stack it asks for runs already.
 
+### Fixed
+
+- `factory wait ci --branch` waits on the right branch when its name has a `#`. It answered for the branch named by the part before the `#`.
+
 ## 1.1.0, 2026-12-22
 
 Run `factory install`, then add `Monitor` to the `PreToolUse` matcher in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit`. `factory doctor` says so when a tool is missing from it.

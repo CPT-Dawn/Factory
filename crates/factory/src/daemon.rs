@@ -177,7 +177,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
             Arc::clone(&ledger),
             lab.needs(),
         ));
-        let docket = Arc::new(DocketKeeper::default());
+        let docket = Arc::new(DocketKeeper::new());
         if crate::paths::docket_searches() {
             tokio::spawn(Arc::clone(&docket).run());
         }

@@ -10,7 +10,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use factory_adapters::gh::{GhActions, GhError};
+use factory_adapters::gh::{GhActions, GhError, HOST};
 use factory_core::docket::{self, Found, Reading};
 use factory_core::fleet::OWNER;
 
@@ -19,7 +19,6 @@ use crate::clock;
 /// How often the keeper looks at the clock.
 const TICK: Duration = Duration::from_secs(1);
 
-#[derive(Default)]
 pub struct DocketKeeper {
     reads: GhActions,
     kept: Mutex<Kept>,
@@ -36,6 +35,13 @@ struct Kept {
 }
 
 impl DocketKeeper {
+    pub fn new() -> DocketKeeper {
+        DocketKeeper {
+            reads: GhActions::on(HOST),
+            kept: Mutex::default(),
+        }
+    }
+
     /// The Docket from the last good read's lists.
     pub fn snapshot(&self) -> Reading {
         let kept = lock(&self.kept);

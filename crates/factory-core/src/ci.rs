@@ -100,8 +100,8 @@ impl Branch {
         })
     }
 
-    /// The branch a URL like `https://<host>/<owner>/<repo>/tree/<name>` (its [`url`]) names;
-    /// none for any other URL.
+    /// The branch a URL like `https://<host>/<owner>/<repo>/tree/<name>` (its [`url`]) names,
+    /// its name's percent escapes read; none for any other URL.
     ///
     /// [`url`]: Branch::url
     pub fn from_url(url: &str) -> Option<Branch> {
@@ -122,16 +122,47 @@ impl Branch {
             host: host.to_owned(),
             owner: owner.to_owned(),
             repo: repo.to_owned(),
-            name: name.to_owned(),
+            name: unescaped(name),
         })
     }
 
     pub fn url(&self) -> String {
         format!(
             "https://{}/{}/{}/tree/{}",
-            self.host, self.owner, self.repo, self.name
+            self.host,
+            self.owner,
+            self.repo,
+            in_url(&self.name)
         )
     }
+}
+
+/// A branch's name as a URL's path holds it: the characters git allows in it that would end the
+/// path or start an escape there are escaped, and its slashes stay.
+pub fn in_url(name: &str) -> String {
+    name.replace('%', "%25")
+        .replace('#', "%23")
+        .replace('?', "%3F")
+}
+
+/// `text` with each `%` and two hex digits read as the byte they stand for; as it is when that
+/// makes no UTF-8.
+fn unescaped(text: &str) -> String {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&first, after)) = rest.split_first() {
+        let escaped = after
+            .get(..2)
+            .filter(|hex| first == b'%' && hex.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|hex| u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok());
+        bytes.push(escaped.unwrap_or(first));
+        rest = if escaped.is_some() {
+            &after[2..]
+        } else {
+            after
+        };
+    }
+    String::from_utf8(bytes).unwrap_or_else(|_| text.to_owned())
 }
 
 /// `<owner>/<repo>@<branch>`.
