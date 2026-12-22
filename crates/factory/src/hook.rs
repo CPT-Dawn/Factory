@@ -330,6 +330,8 @@ fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure>
             "commit"
         };
         if let Some(path) = action.unresolved() {
+            let path = redacted(path, &addresses);
+            let path = if path.is_empty() { "its path" } else { &path };
             return Err(Failure::usage(format!(
                 "the hook cannot tell which repository this git {verb} is in, as {path} is only known when it runs: name it as it is, as in git -C <path> {verb}, then run it again."
             )));

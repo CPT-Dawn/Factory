@@ -565,3 +565,18 @@ fn a_worktree_named_with_dash_c_is_checked_for_commit_and_push() {
     );
     passes(&sandbox, &repo, "git push origin work");
 }
+
+#[test]
+fn a_path_the_hook_cannot_resolve_is_not_named_when_it_has_the_address() {
+    let (sandbox, repo) = guarded();
+    for command in [
+        format!("cd $ROOT/{OWNER} && git commit -m x"),
+        format!("git --git-dir=$ROOT/{OWNER} commit -m x"),
+    ] {
+        let out = pre_tool(&sandbox, &bash_in(&repo, &command));
+
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{out:?}");
+        assert!(!out.stderr.contains(OWNER), "{command}: {}", out.stderr);
+        assert!(out.stderr.contains("git -C"), "{command}: {}", out.stderr);
+    }
+}
