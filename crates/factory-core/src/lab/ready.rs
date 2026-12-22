@@ -1,17 +1,83 @@
 //! Whether a phone can run unattended (#55): its **readiness**, judged from what adb's probes
 //! print, and the one desktop notification each change of it earns.
 
-/// The shell line that prints the phone's `stay_on_while_plugged_in` setting: a bit per power
-/// source the screen stays on for (1 AC, 2 USB, 4 wireless, 8 dock).
-pub const STAY_ON_PROBE: &str = "settings get global stay_on_while_plugged_in";
+use super::devices::{LOCK_PROBE, PREP_KEYS, STAY_ON, prep_settings};
+use super::shell::{answers, side_by_side};
+
 /// The shell line that prints which power sources the phone is on.
 /// It ends in `head` so that naming no source is an answer, not a failure.
 /// A battery a test faked (`dumpsys battery unplug`, `set`) shows `UPDATES STOPPED` first (#84).
 pub const BATTERY_PROBE: &str = "dumpsys battery | grep -E 'powered: |UPDATES STOPPED' | head -8";
 /// The shell line that prints whether the screen is awake.
 pub const POWER_PROBE: &str = "dumpsys power | grep -E 'mWakefulness=' | head -1";
-/// The shell line that prints adb's authorization timeout; `0` when it is off.
-pub const AUTH_TIMEOUT_PROBE: &str = "settings get global adb_allowed_connection_time";
+
+/// The shell line that prints each of the phone's global settings a prep sets, a `key=value` line
+/// each, none for one that was never set. It fails when the settings can't be read, and only then.
+fn settings_probe() -> String {
+    format!(
+        "s=$(settings list global) && {{ echo \"$s\" | grep -E '^({})='; true; }}",
+        PREP_KEYS.join("|")
+    )
+}
+
+/// The shell line of one look at a phone: all a [`Look`] holds, in one `adb shell`.
+pub fn look_command() -> String {
+    let settings = settings_probe();
+    side_by_side(&[&settings, BATTERY_PROBE, POWER_PROBE, LOCK_PROBE])
+}
+
+/// What one [`look_command`] said of a phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Look {
+    pub probe: Probe,
+    /// The settings a prep sets, as the phone has them now; none when they could not be read.
+    settings: Option<String>,
+}
+
+impl Look {
+    /// The look whose shell printed `out` (none: adb failed) at a phone adb lists as `state`.
+    pub fn read(state: &str, out: Option<&str>) -> Look {
+        let mut parts = answers(out, 4).into_iter();
+        let mut next = || parts.next().flatten();
+        let settings = next();
+        Look {
+            probe: Probe {
+                state: state.to_owned(),
+                stay_on: settings
+                    .as_deref()
+                    .map(|s| setting(s, STAY_ON).unwrap_or("null").to_owned()),
+                battery: next(),
+                power: next(),
+                lock: next(),
+            },
+            settings,
+        }
+    }
+
+    /// What `devlab check` warns of a ready phone: adb's authorization still times out (the prep
+    /// turns it off where the phone lets it), so the phone will ask to allow USB debugging again.
+    pub fn warning(&self) -> Option<&'static str> {
+        let settings = self.settings.as_deref().unwrap_or_default();
+        auth_timeout_warning(setting(settings, "adb_allowed_connection_time"))
+    }
+
+    /// Whether a prep with these choices would change nothing: the look found the phone ready (its
+    /// own battery, awake, unlocked) with every setting the prep puts as it puts it.
+    pub fn prepped(&self, stay_awake: bool, animations_off: bool) -> bool {
+        let settings = self.settings.as_deref().unwrap_or_default();
+        judge(&self.probe) == Readiness::Ready
+            && prep_settings(stay_awake, animations_off)
+                .iter()
+                .all(|(key, value)| setting(settings, key) == Some(value))
+    }
+}
+
+/// The value of `key` in `settings`, `key=value` lines.
+fn setting<'a>(settings: &'a str, key: &str) -> Option<&'a str> {
+    settings
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(key)?.strip_prefix('='))
+}
 
 /// What a phone with USB debugging off asks of the owner, on the bar and in `devlab status`.
 pub const USB_DEBUGGING_OFF_WORDS: &str = "turn on USB debugging";
@@ -37,6 +103,11 @@ pub const GRANT_FRESH_MS: i64 = 10_000;
 pub fn probe_again(was: Readiness, age_ms: i64) -> bool {
     was != Readiness::Ready || age_ms > GRANT_FRESH_MS
 }
+
+/// How old, in ms, a look that found a phone prepped may be for a grant to hand the phone over
+/// without a prep of its own: the time a look made for that very grant takes to reach it. Someone
+/// can lock a phone by hand between looks, so an older one is not enough.
+pub const PREPPED_FRESH_MS: i64 = 3_000;
 
 /// How long before its [GRANT_FRESH_MS] are up a grant's refresh probes a ready phone again,
 /// so that the probe is still fresh when the grant reads it.
@@ -133,7 +204,8 @@ impl Readiness {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Probe {
     pub state: String,
-    /// [STAY_ON_PROBE]'s output.
+    /// Its `stay_on_while_plugged_in` setting: a bit per power source the screen stays on for (1
+    /// AC, 2 USB, 4 wireless, 8 dock).
     pub stay_on: Option<String>,
     /// [BATTERY_PROBE]'s output.
     pub battery: Option<String>,
@@ -387,7 +459,7 @@ pub fn check_line(
     format!("{name}: {what}")
 }
 
-/// The warning for a phone whose [AUTH_TIMEOUT_PROBE] printed `out`: adb's authorization
+/// The warning for a phone whose `adb_allowed_connection_time` setting is `out`: adb's authorization
 /// still times out (the prep turns it off where the phone lets it), so the phone will ask to
 /// allow USB debugging again.
 pub fn auth_timeout_warning(out: Option<&str>) -> Option<&'static str> {

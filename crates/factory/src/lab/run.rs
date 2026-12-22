@@ -138,6 +138,7 @@ pub fn run_to(
         },
         &mut |session| watch.lock().link = session.notifier().ok(),
     );
+    let mut granted_at = Instant::now();
     let taken = asked.and_then(|(granted, session)| {
         watch.lock().reason = format!("lease {} granted, not started yet", granted.lease.id);
         watch.follow(session, paths);
@@ -147,10 +148,11 @@ pub fn run_to(
             ran.output = Some(path);
         }
         ran.lease = Some(granted.lease.id);
+        granted_at = Instant::now();
         lease::take(ctx, opts, granted, &mut |why| say.line(why))
     });
-    let lease = match taken {
-        Ok(lease) => lease,
+    let (lease, up) = match taken {
+        Ok(taken) => taken,
         Err(failure) => {
             if let Some(signal) = watch.lock().stopped {
                 watch.settle();
@@ -162,10 +164,12 @@ pub fn run_to(
         }
     };
     if let Out::Caller { quiet: false } = out {
-        note(&lease::summary(&lease, ctx.project.as_ref())?);
+        note(&lease::summary(&lease, ctx.project.as_ref(), up)?);
     }
-    wake(&lease);
-    apply_reverses(&lease, ctx.project.as_ref(), &mut |why| say.line(why))?;
+    // The grant found its devices awake, and `take` mapped their reverses.
+    if granted_at.elapsed() >= AWAKE {
+        wake(&lease);
+    }
     let env = super::adb::on_path(lease_env(&lease, ctx.project.as_ref())?)?;
     let child = {
         let mut state = watch.lock();
@@ -330,6 +334,10 @@ impl Say {
         }
     }
 }
+
+/// How long after its grant a device is still taken to be awake: less than any screen timeout. A
+/// run that starts its stack first takes longer.
+const AWAKE: Duration = Duration::from_secs(5);
 
 /// Starts `argv` with `env` on top of this process's, its stdout and stderr in `log` if given.
 fn spawn(argv: &[String], env: &[(String, String)], log: Option<&File>) -> std::io::Result<Child> {

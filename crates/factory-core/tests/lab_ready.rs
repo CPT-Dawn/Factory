@@ -2,8 +2,8 @@
 //! notification each change of that earns.
 
 use factory_core::lab::ready::{
-    EpochMs, Probe, Readiness, Urgency, after, auth_timeout_warning, check_line, for_grant, judge,
-    notice, probe_again, refresh_again, unplugged,
+    EpochMs, Look, Probe, Readiness, Urgency, after, auth_timeout_warning, check_line, for_grant,
+    judge, notice, probe_again, refresh_again, unplugged,
 };
 
 /// An instant a probe could be made at: 2026-11-24, in ms since the epoch.
@@ -345,4 +345,39 @@ fn a_grant_s_refresh_probes_a_ready_phone_again_2_s_before_its_probe_is_too_old(
     assert!(!refresh_again(Readiness::Ready, 8_000));
     assert!(refresh_again(Readiness::Ready, 8_001));
     assert!(refresh_again(Readiness::Locked, 0));
+}
+
+/// What a look's shell prints of a ready phone on which a prep put `settings`.
+fn look_with(settings: &str) -> Look {
+    let out = format!(
+        "@@devlab 1 0|  USB powered: true\n@@devlab 3 0|\n@@devlab 0 0|{settings}\n@@devlab 2 0|  mWakefulness=Awake\n"
+    );
+    Look::read("device", Some(&out))
+}
+
+#[test]
+fn a_look_says_whether_a_prep_would_change_anything() {
+    let kept_on =
+        "stay_on_while_plugged_in=7|adb_allowed_connection_time=0|verifier_verify_adb_installs=0";
+    let look = look_with(kept_on);
+    assert_eq!(judge(&look.probe), Readiness::Ready);
+    assert_eq!(look.warning(), None);
+    assert!(look.prepped(true, false));
+    // Its animations are not off, which this prep would see to.
+    assert!(!look.prepped(true, true));
+
+    let scanned = look_with("stay_on_while_plugged_in=7|adb_allowed_connection_time=0");
+    assert_eq!(judge(&scanned.probe), Readiness::Ready);
+    assert!(!scanned.prepped(true, false));
+
+    let timing_out = look_with("stay_on_while_plugged_in=7");
+    assert!(timing_out.warning().is_some());
+    // No setting is an answer; a settings service that doesn't answer is none.
+    assert_eq!(judge(&look_with("").probe), Readiness::StayAwakeOff);
+    let silent = Look::read(
+        "device",
+        Some("@@devlab 0 1|\n@@devlab 1 0|\n@@devlab 2 0|\n@@devlab 3 0|\n"),
+    );
+    assert_eq!(judge(&silent.probe), Readiness::Offline);
+    assert_eq!(judge(&Look::read("device", None).probe), Readiness::Offline);
 }

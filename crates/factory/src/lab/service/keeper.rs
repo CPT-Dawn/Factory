@@ -19,7 +19,9 @@ use factory_core::lab::events as event;
 use factory_core::lab::idle::{self, IdleDevice, IdleEmulator, IdleSlot, Need, Timers};
 use factory_core::lab::js_number;
 
+use super::super::at_once;
 use super::super::{activity, android, context, events, host, lease, stack};
+use super::cleanup::Cleanup;
 use super::{Lab, Lease, grantable, lock_ignoring_poison, now_ms, reservations, store};
 use crate::lab::wire::{Process, SlotRow};
 
@@ -261,16 +263,18 @@ impl Lab {
                 stopping
                     .slots
                     .extend(slots.iter().map(|s| (s.project.clone(), s.slot)));
-                Ok((emulators, slots, reclaimed, due.next))
+                let cleanup = self.cleanups.begin(&reclaimed);
+                Ok((emulators, slots, (reclaimed, cleanup), due.next))
             })
             .map_err(|e| e.message)?;
-        let (emulators, slots, reclaimed, next) = claimed;
+        let (emulators, slots, (reclaimed, cleanup), next) = claimed;
         if !reclaimed.is_empty() {
             self.notify();
             take_back_reverses_on_thread(
                 self.attached.borrow().shown.clone(),
                 reclaimed,
                 Power::Leave,
+                cleanup,
             );
         }
         for row in emulators {
@@ -519,12 +523,14 @@ pub fn take_back_reverses_on_thread(
     attached: Option<Vec<Attached>>,
     leases: Vec<Lease>,
     power: Power,
+    cleanup: Cleanup,
 ) {
     if leases.iter().all(|l| l.devices.is_empty()) {
         return;
     }
     on_thread("lab-unreverse", move || {
         take_back_reverses(attached.as_deref(), &leases, power);
+        drop(cleanup);
     });
 }
 
@@ -533,18 +539,12 @@ pub fn take_back_reverses_on_thread(
 /// undoes what a battery-measuring run faked on them (#84).
 pub fn take_back_reverses(attached: Option<&[Attached]>, leases: &[Lease], power: Power) {
     for lease in leases.iter().filter(|l| !l.devices.is_empty()) {
-        let ports: Vec<u32> = match context::project_config(&lease.worktree) {
-            Ok(Some(p)) => {
-                let env = lease::lease_env(lease, Some(&p)).unwrap_or_default();
-                lease::reverse_ports(&p, &env)
-                    .into_iter()
-                    .map(|(on_device, _)| on_device)
-                    .filter(|port| *port > 0)
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
-        for d in &lease.devices {
+        let ports: Vec<u32> = reverses(lease)
+            .into_iter()
+            .map(|(on_device, _)| on_device)
+            .filter(|port| *port > 0)
+            .collect();
+        at_once(&lease.devices, |d| {
             let usable = attached.is_none_or(|list| {
                 list.iter()
                     .any(|a| a.serial == d.serial && a.state == "device")
@@ -557,7 +557,18 @@ pub fn take_back_reverses(attached: Option<&[Attached]>, leases: &[Lease], power
                     restore_power(&d.serial);
                 }
             }
+        });
+    }
+}
+
+/// The reverses of `lease`'s project, as (device port, host port); 0 for a port that names nothing.
+fn reverses(lease: &Lease) -> Vec<(u32, u32)> {
+    match context::project_config(&lease.worktree) {
+        Ok(Some(p)) => {
+            let env = lease::lease_env(lease, Some(&p)).unwrap_or_default();
+            lease::reverse_ports(&p, &env)
         }
+        _ => Vec::new(),
     }
 }
 

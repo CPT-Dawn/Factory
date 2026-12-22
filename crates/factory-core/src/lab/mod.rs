@@ -8,6 +8,7 @@
 //! - [`devices`] reads adb's device lists and plans which phones and emulators a request gets.
 //! - [`emulator`] is the life of an emulator the daemon boots.
 //! - [`run`] says how a `devlab run` ended.
+//! - [`shell`] asks a device several things in one `adb shell`.
 //! - [`idle`] says which idle emulators and stacks to stop, and when to look again.
 //! - [`reserve`] sets slots aside for a lead's implementers.
 //! - [`ready`] says whether a phone can run unattended, and what to tell the owner.
@@ -31,6 +32,7 @@ pub mod ready;
 pub mod reserve;
 pub mod room;
 pub mod run;
+pub mod shell;
 pub mod slots;
 pub mod sweep;
 pub mod usb;

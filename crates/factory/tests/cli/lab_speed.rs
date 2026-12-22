@@ -1,0 +1,233 @@
+//! A lease adds little to the command it is for: phones are looked at, readied and cleaned up side
+//! by side, only where a request needs it, and one that hangs holds up no other.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use super::lab::{
+    Agent, await_waiter, devlab, for_owner, hold_call, lab, owned, probe_lock, reverses,
+};
+use crate::support::world::{World, poll_until};
+use crate::support::{Run, Sandbox, finish, run, spawn};
+
+/// A lab whose daemon has found the phones FAKEPHONE01 to FAKEPHONE0`n` ready.
+fn phones(n: usize) -> (Sandbox, World, PathBuf) {
+    let (sandbox, world) = lab();
+    let wt = world.worktree("plain-speed");
+    for i in 1..=n {
+        world
+            .apply(&format!(
+                "plug FAKEPHONE0{i} device usb:1-{i} model:Pixel_{i}"
+            ))
+            .unwrap();
+    }
+    let mut last = None;
+    let ready = poll_until(|| {
+        let check = run(devlab(&sandbox, &wt, &["check"]));
+        let found = check.code == 0 && check.stdout.lines().count() == n;
+        last = Some(check);
+        found
+    });
+    assert!(ready, "{last:?}");
+    (sandbox, world, wt)
+}
+
+/// The phone a lease was granted.
+fn phone_of(out: &Run) -> &str {
+    assert_eq!(out.code, 0, "{out:?}");
+    out.stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("export ANDROID_SERIAL="))
+        .unwrap_or_default()
+}
+
+/// The shell lines adb ran on `serial` so far.
+fn shells(sandbox: &Sandbox, serial: &str) -> Vec<String> {
+    sandbox
+        .calls("adb")
+        .into_iter()
+        .filter(|c| c.len() == 4 && c[1] == serial && c[2] == "shell")
+        .map(|c| c[3].clone())
+        .collect()
+}
+
+/// Leases a phone and releases it, so that the next grant must look at it again; which it was.
+fn use_a_phone(sandbox: &Sandbox, wt: &std::path::Path) -> String {
+    let held = owned(sandbox, wt, &["acquire", "--phone", "--quiet"]);
+    let serial = phone_of(&held).to_owned();
+    assert_eq!(owned(sandbox, wt, &["release"]).code, 0);
+    serial
+}
+
+#[test]
+fn a_phone_that_hangs_holds_up_no_grant_of_the_ready_one_beside_it() {
+    let (sandbox, world, wt) = phones(2);
+    // Used in this order, so the next grant would take FAKEPHONE01, which now hangs for 6 s.
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE01");
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE02");
+    world.apply("slow FAKEPHONE01").unwrap();
+
+    let asked = Instant::now();
+    let held = owned(
+        &sandbox,
+        &wt,
+        &["acquire", "--phone", "--quiet", "--wait", "30"],
+    );
+    let took = asked.elapsed();
+
+    assert_eq!(phone_of(&held), "FAKEPHONE02", "{held:?}");
+    assert!(took < Duration::from_millis(5500), "took {took:?}");
+}
+
+#[test]
+fn a_request_for_one_phone_looks_at_the_one_it_takes_and_a_fresh_look_spares_the_prep() {
+    let (sandbox, _world, wt) = phones(3);
+    for _ in 0..3 {
+        use_a_phone(&sandbox, &wt);
+    }
+    let before = ["FAKEPHONE01", "FAKEPHONE02", "FAKEPHONE03"].map(|s| shells(&sandbox, s).len());
+
+    let held = owned(&sandbox, &wt, &["acquire", "--phone", "--quiet"]);
+
+    assert_eq!(phone_of(&held), "FAKEPHONE01", "{held:?}");
+    let asked: Vec<Vec<String>> = ["FAKEPHONE01", "FAKEPHONE02", "FAKEPHONE03"]
+        .iter()
+        .zip(before)
+        .map(|(s, n)| shells(&sandbox, s).split_off(n))
+        .collect();
+    assert_eq!(asked[0].len(), 1, "{asked:?}");
+    assert!(asked[0][0].contains("dumpsys power"), "{asked:?}");
+    assert!(!asked[0][0].contains("settings put"), "{asked:?}");
+    assert!(asked[1].is_empty() && asked[2].is_empty(), "{asked:?}");
+}
+
+#[test]
+fn a_phone_whose_setting_a_run_changed_is_prepped_for_the_next_lease() {
+    let (sandbox, world, wt) = phones(1);
+    let held = owned(&sandbox, &wt, &["acquire", "--phone", "--quiet"]);
+    assert_eq!(phone_of(&held), "FAKEPHONE01");
+    world
+        .apply("setting FAKEPHONE01 verifier_verify_adb_installs 1")
+        .unwrap();
+    assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+
+    let again = owned(&sandbox, &wt, &["acquire", "--phone", "--quiet"]);
+
+    assert_eq!(phone_of(&again), "FAKEPHONE01");
+    let settings = world.read("settings");
+    assert!(
+        settings.contains("FAKEPHONE01 verifier_verify_adb_installs 0"),
+        "{settings}"
+    );
+}
+
+#[test]
+fn two_phones_of_one_lease_are_readied_at_once() {
+    let (sandbox, _world, wt) = phones(3);
+    let holds = hold_call(&sandbox, "adb", "*ro.product.cpu.abi*", 2);
+
+    let mut cmd = devlab(&sandbox, &wt, &["acquire", "--devices", "2", "--phone"]);
+    cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
+    let asking = spawn(cmd);
+    let both = poll_until(|| holds.began(2));
+    holds.open(1);
+    holds.open(2);
+
+    let held = finish(asking);
+    assert!(both, "the second phone waited for the first");
+    assert_eq!(held.code, 0, "{held:?}");
+}
+
+#[test]
+fn a_release_whose_phone_answers_slowly_leaves_adb_s_list_followed() {
+    let (sandbox, world, wt) = phones(1);
+    let held = owned(&sandbox, &wt, &["acquire", "--phone", "--quiet"]);
+    assert_eq!(held.code, 0, "{held:?}");
+    let holds = hold_call(&sandbox, "adb", "*deviceidle*", 1);
+    let mut cmd = devlab(&sandbox, &wt, &["release"]);
+    cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
+    let releasing = spawn(cmd);
+    assert!(poll_until(|| holds.began(1)), "no clean-up ran");
+
+    world
+        .apply("plug FAKEPHONE02 device usb:1-2 model:Pixel_9")
+        .unwrap();
+    let listed = poll_until(|| {
+        owned(&sandbox, &wt, &["status"])
+            .stdout
+            .contains("FAKEPHONE02")
+    });
+    let still = releasing.id();
+    let running = std::path::Path::new(&format!("/proc/{still}")).exists();
+    holds.open(1);
+
+    assert_eq!(finish(releasing).code, 0);
+    assert!(listed && running, "listed {listed}, releasing {running}");
+}
+
+#[test]
+fn adb_runs_while_the_store_is_unlocked() {
+    let (sandbox, world, _) = phones(2);
+    let wt = world.worktree("demo-unlocked");
+    let probes = sandbox.path("probes");
+    probe_lock(&sandbox, "adb", &probes);
+
+    for args in [
+        &["acquire", "--devices", "1", "--phone"][..],
+        &["status"][..],
+        &["prep"][..],
+        &["release"][..],
+        &["run", "--phone", "--", "true"][..],
+    ] {
+        let out = owned(&sandbox, &wt, args);
+        assert_eq!(out.code, 0, "{args:?}: {out:?}");
+    }
+
+    let seen = std::fs::read_to_string(&probes).unwrap_or_default();
+    assert!(seen.contains("adb free"), "adb never ran: {seen}");
+    assert!(!seen.contains("held"), "{seen}");
+}
+
+/// The clean-up of an ended lease comes before the next lease's look at the phone: the battery it
+/// faked is real again by then, and its reverses go before the next lease maps its own.
+#[test]
+fn a_waiter_gets_the_phone_only_once_the_last_lease_is_cleaned_off_it() {
+    let (sandbox, world, _) = phones(1);
+    let (a, b) = (Agent::start(), Agent::start());
+    let [wa, wb] = ["demo-a", "demo-b"].map(|n| world.worktree(n));
+    let ask = ["acquire", "--phone", "--quiet", "--wait", "30"];
+    let first = run(for_owner(&sandbox, &wa, a.pid(), &ask));
+    assert_eq!(first.code, 0, "{first:?}");
+    let waiting = spawn(for_owner(&sandbox, &wb, b.pid(), &ask));
+    await_waiter(&sandbox, &wb);
+    world.apply("fake-battery FAKEPHONE01").unwrap();
+    let holds = hold_call(&sandbox, "adb", "*deviceidle*", 1);
+    let looks = || {
+        let shells = shells(&sandbox, "FAKEPHONE01");
+        shells
+            .iter()
+            .filter(|s| s.contains("dumpsys power"))
+            .count()
+    };
+    let before = looks();
+
+    let releasing = spawn(for_owner(&sandbox, &wa, a.pid(), &["release"]));
+    assert!(poll_until(|| holds.began(1)), "no clean-up ran");
+    // The waiter was woken by the release: the daemon has answered another request since.
+    assert_eq!(owned(&sandbox, &wa, &["gc"]).code, 0);
+    let early = looks() - before;
+    holds.open(1);
+
+    let second = finish(waiting);
+    assert_eq!(finish(releasing).code, 0);
+    assert_eq!(phone_of(&second), "FAKEPHONE01", "{second:?}");
+    assert_eq!(
+        early, 0,
+        "the phone was looked at before its clean-up ended"
+    );
+    assert!(
+        reverses(&sandbox, "FAKEPHONE01").contains("tcp:8787"),
+        "{}",
+        reverses(&sandbox, "FAKEPHONE01")
+    );
+}

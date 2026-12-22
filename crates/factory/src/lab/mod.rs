@@ -37,6 +37,28 @@ mod store;
 mod wait;
 pub mod wire;
 
+/// What `f` makes of each of `items`, in their order, all at once: each on a thread of its own, and
+/// a lone one on this thread. For calls to devices, which wait on the device and not on this PC.
+fn at_once<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    if let [item] = items {
+        return vec![f(item)];
+    }
+    std::thread::scope(|scope| {
+        let f = &f;
+        let running: Vec<_> = items
+            .iter()
+            .map(|item| scope.spawn(move || f(item)))
+            .collect();
+        running
+            .into_iter()
+            .map(|run| {
+                run.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
 pub use cli::main;
 pub use context::ci_slice;
 pub use native::main as native;

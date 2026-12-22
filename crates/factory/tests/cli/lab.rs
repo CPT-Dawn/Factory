@@ -2332,11 +2332,13 @@ fn runs_queued_across_a_daemon_restart_keep_their_places_and_are_granted_in_turn
     let (sandbox, world) = lab();
     hold_the_owners_slot(&sandbox, &world);
     let (first, second) = (world.worktree("demo-first"), world.worktree("demo-second"));
-    let a = spawn_run(&sandbox, &first, "echo ran > ran");
+    let order = sandbox.path("order");
+    let note = |name: &str| format!("echo {name} >> '{}'", order.display());
+    let a = spawn_run(&sandbox, &first, &note("first"));
     assert!(poll_until(
         || waiters_on(&board(&sandbox, &first)).len() == 1
     ));
-    let b = spawn_run(&sandbox, &second, "echo ran > ran");
+    let b = spawn_run(&sandbox, &second, &note("second"));
     assert!(poll_until(
         || waiters_on(&board(&sandbox, &first)).len() == 2
     ));
@@ -2347,14 +2349,14 @@ fn runs_queued_across_a_daemon_restart_keep_their_places_and_are_granted_in_turn
     let holder = world.worktree("demo-holder");
     assert_eq!(owned(&sandbox, &holder, &["release"]).code, 0);
     let out_a = finish(a);
-    let second_waited = !second.join("ran").exists();
     assert_eq!(owned(&sandbox, &first, &["release"]).code, 0);
     let out_b = finish(b);
 
     assert_eq!(requeued, queued);
     assert_eq!(out_a.code, 0, "{out_a:?}");
-    assert!(second_waited, "the second run went before the first");
     assert_eq!(out_b.code, 0, "{out_b:?}");
+    let ran = fs::read_to_string(&order).unwrap_or_default();
+    assert_eq!(ran, "first\nsecond\n");
     assert!(poll_until(|| lab_runs(&sandbox).len() == 2));
     for event in lab_runs(&sandbox) {
         assert_eq!(event["outcome"], "exit 0", "{event}");

@@ -3,8 +3,9 @@
 //! minutes unless set, #72; a leased one is its holder's and isn't), and its readiness is kept
 //! in the store. Each change of it posts one desktop notification saying what to do: one per
 //! change of a phone, told by its serial and named the same way each time, and an offline that its unplug soon follows is said as the unplug alone (#63). One
-//! thread does it all, so the probes, the store's rows and the notifications follow the stream's
-//! order; `devlab check` is answered on it too.
+//! thread decides it all, so the store's rows and the notifications follow the stream's order, and
+//! `devlab check` is answered on it too. It waits on no phone: each look at one runs on a thread of
+//! its own, so the phones are looked at side by side and one that hangs holds up no other.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -15,12 +16,11 @@ use factory_adapters::adb::AdbCli;
 use factory_adapters::desktop::{NotifySend, PostError};
 use factory_adapters::usb::Sysfs;
 use factory_core::lab::config::MachineConfig;
-use factory_core::lab::devices::{Attached, LOCK_PROBE, prep_command};
+use factory_core::lab::devices::{Attached, prep_command};
 use factory_core::lab::events as event;
 use factory_core::lab::ready::{
-    AUTH_TIMEOUT_PROBE, BATTERY_PROBE, EpochMs, Known, Notice, POWER_PROBE, Probe, Readiness,
-    STAY_ON_PROBE, after, auth_timeout_warning, judge, notice, phone_name, refresh_again,
-    unplugged,
+    EpochMs, Known, Look, Notice, Probe, Readiness, after, judge, look_command, notice, phone_name,
+    refresh_again, unplugged,
 };
 use factory_core::lab::usb::{HiddenPhone, hidden_phones, vendor_name};
 
@@ -35,6 +35,12 @@ const FRESH_MS: i64 = 10_000;
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long `devlab check` waits for the watcher's answer.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the watcher waits for a look a `devlab check` wants, which then says the phone is
+/// offline: less than the 10 s its caller waits for the daemon's answer.
+const CHECK_LOOKS: Duration = Duration::from_secs(8);
+/// How long a look takes before the phone counts as hanging: about ten times what one takes. A
+/// grant waits for such a phone no longer, and does not take it before it answers again.
+const OVERDUE: Duration = Duration::from_secs(2);
 /// How long an offline is held back: a phone being unplugged goes offline first, and its unplug
 /// within this is said alone.
 const FOLD: Duration = Duration::from_secs(3);
@@ -61,8 +67,10 @@ pub enum Job {
     /// `fresh`, each phone adb can use is probed now, whatever its last probe found.
     Check(Vec<String>, bool, mpsc::Sender<Vec<PhoneCheck>>),
     /// A grant: bring these phones' readiness up to date, then answer on the sender.
-    /// It is wanted by the instant given, and nothing is probed after it.
+    /// It is wanted by the instant given, and no look starts after it.
     Refresh(Vec<String>, Instant, mpsc::Sender<()>),
+    /// Look number so-and-so at this phone ended: what its shell printed, none when adb failed.
+    Looked(String, u64, Option<String>),
 }
 
 impl Lab {
@@ -70,13 +78,17 @@ impl Lab {
     /// plugged in, before any call needs the list.
     pub fn watch_phones(self: &Arc<Self>) {
         let (tx, rx) = mpsc::channel();
-        let lab = Arc::clone(self);
+        let (lab, jobs) = (Arc::clone(self), tx.clone());
         let spawned = std::thread::Builder::new()
             .name("lab-phones".to_owned())
             .spawn(move || {
                 Watcher {
                     lab,
-                    adb: AdbCli,
+                    jobs,
+                    looks: HashMap::new(),
+                    looked: 0,
+                    hung: HashSet::new(),
+                    asks: Vec::new(),
                     desktop: NotifySend,
                     usb: Sysfs::from_env(),
                     following: false,
@@ -171,9 +183,58 @@ impl Lab {
     }
 }
 
+/// A look at a phone that runs on a thread of its own.
+struct Running {
+    /// Its number: an earlier one's answer is about the phone before its last plug-in.
+    id: u64,
+    phone: Attached,
+    mark: Option<Mark>,
+    /// When it began, in ms since the epoch and on the monotonic clock.
+    at: i64,
+    begun: Instant,
+    /// The phone was just plugged in: this look also prepped it.
+    plugged: bool,
+    /// It has run for [`OVERDUE`].
+    overdue: bool,
+}
+
+/// A caller the watcher answers once the looks it wants have ended.
+struct Asked {
+    at: Instant,
+    /// When it is answered whatever still runs.
+    by: Instant,
+    /// The phones whose look it waits for.
+    waits: Vec<String>,
+    what: Wanted,
+}
+
+enum Wanted {
+    /// A grant, told only that the rows are up to date; `ready`, once one of its phones is ready.
+    Refresh {
+        reply: mpsc::Sender<()>,
+        ready: bool,
+    },
+    /// `devlab check` of these phones; `found`, what is known of each so far (none: it did not
+    /// answer). With `fresh`, only a look begun after the call counts.
+    Check {
+        serials: Vec<String>,
+        fresh: bool,
+        found: HashMap<String, Option<ReadyRow>>,
+        reply: mpsc::Sender<Vec<PhoneCheck>>,
+    },
+}
+
 struct Watcher {
     lab: Arc<Lab>,
-    adb: AdbCli,
+    /// The watcher's own queue, on which each look's thread says it ended.
+    jobs: mpsc::Sender<Job>,
+    /// The look that runs of each phone, by serial: one at a time.
+    looks: HashMap<String, Running>,
+    /// How many looks have begun.
+    looked: u64,
+    /// The phones whose last look was overdue and that have not answered since.
+    hung: HashSet<String>,
+    asks: Vec<Asked>,
     desktop: NotifySend,
     /// The USB bus, swept for phones adb doesn't list.
     usb: Sysfs,
@@ -221,10 +282,19 @@ impl Watcher {
                 self.recheck();
                 next = Instant::now() + config().readiness_every();
             }
+            self.note_overdue();
+            self.answer_asks();
             let until = self
                 .held
                 .values()
                 .map(|(_, at)| *at)
+                .chain(self.asks.iter().map(|ask| ask.by))
+                .chain(
+                    self.looks
+                        .values()
+                        .filter(|look| !look.overdue)
+                        .map(|look| look.begun + OVERDUE),
+                )
                 .fold(next, Instant::min);
             match jobs.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(Job::Frame(list, since)) => {
@@ -232,7 +302,8 @@ impl Watcher {
                     self.following = true;
                     self.frame(list);
                     self.sweep_usb();
-                    // Its probes are written: a request waiting for a phone looks again.
+                    // A request waiting for a phone looks again, and does once more when each
+                    // new phone's look ends.
                     self.lab.notify_waiters();
                 }
                 // The next list's phones are all new to it: each free one is prepped and probed
@@ -245,23 +316,18 @@ impl Watcher {
                     self.since.clear();
                     self.following = false;
                 }
-                Ok(Job::Check(serials, fresh, reply)) => {
-                    let _ = reply.send(self.check(&serials, fresh));
-                }
-                Ok(Job::Refresh(serials, by, reply)) => {
-                    self.refresh(&serials, by);
-                    let _ = reply.send(());
-                }
+                Ok(Job::Check(serials, fresh, reply)) => self.check(serials, fresh, reply),
+                Ok(Job::Refresh(serials, by, reply)) => self.refresh(&serials, by, reply),
+                Ok(Job::Looked(serial, id, out)) => self.look_ended(&serial, id, out.as_deref()),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
         }
     }
 
-    /// Probes each free phone adb can use. A leased phone is its holder's, whose run the
-    /// watcher leaves alone: no re-check probes it while a lease holds it (#72); only a replug
-    /// readies it again, as any phone is (#55). Whether one does is read right before each probe, so a lease granted during
-    /// the round is seen by the next phone's.
+    /// Looks at each free phone adb can use. A leased phone is its holder's, whose run the
+    /// watcher leaves alone: no re-check looks at it while a lease holds it (#72); only a replug
+    /// readies it again, as any phone is (#55). Whether one does is read right before each look.
     fn recheck(&mut self) {
         // One reserved since adb's last list is let go first, and probed by no round (#212).
         self.lab.let_go_of_reserved();
@@ -269,7 +335,7 @@ impl Watcher {
         self.shown.retain(|a| !reserved.contains(&a.serial));
         for phone in self.shown.clone() {
             if phone.state == "device" && self.free(&phone.serial) {
-                self.probe(&phone);
+                self.look(&phone);
             }
         }
         self.sweep_usb();
@@ -355,6 +421,7 @@ impl Watcher {
             });
             // Named as it was while attached: the list it was on is still the one shown.
             let name = self.name_of(&gone.serial);
+            self.forget_look(&gone.serial, None);
             let said = unplugged(&name, holder.ok().flatten().as_deref());
             self.say(&gone.serial, Said::Unplugged, said);
         }
@@ -379,14 +446,11 @@ impl Watcher {
                     continue;
                 }
                 let cfg = config();
-                let _ = self.adb.shell(
-                    &phone.serial,
-                    &prep_command(cfg.prep_stay_awake, cfg.prep_animations_off),
-                );
-                self.probe(phone);
+                let prep = prep_command(cfg.prep_stay_awake, cfg.prep_animations_off);
+                self.begin_look(phone, Some(&prep));
             } else {
-                let mark = self.mark(&phone.serial);
-                self.record(phone, judge(&unprobed(phone)), None, now_ms(), mark);
+                let row = self.record_unusable(phone);
+                self.forget_look(&phone.serial, row);
             }
         }
     }
@@ -394,10 +458,9 @@ impl Watcher {
     /// Of a probe of phone `serial` that begins now: its [`Mark`], of the attachment the last
     /// list shows.
     fn mark(&self, serial: &str) -> Option<Mark> {
-        self.since.get(serial).map(|&attachment| Mark {
-            attachment,
-            at: Instant::now(),
-        })
+        self.since
+            .get(serial)
+            .map(|&attachment| Mark::new(attachment))
     }
 
     /// The name notifications give phone `serial`: its model, with the last 4 of its serial once
@@ -455,23 +518,73 @@ impl Watcher {
         }
     }
 
-    /// Probes `phone` and records what it found.
-    fn probe(&mut self, phone: &Attached) -> Option<ReadyRow> {
-        // A probe is as old as its start: one begun before the phone was plugged in again is
+    /// Looks at `phone`, unless a look at it runs already.
+    fn look(&mut self, phone: &Attached) {
+        if !self.looks.contains_key(&phone.serial) {
+            self.begin_look(phone, None);
+        }
+    }
+
+    /// Looks at `phone` on a thread of its own, once `prep` ran on it, if given. The answer comes
+    /// as a [`Job::Looked`]; that of a look at it that runs already no longer counts.
+    fn begin_look(&mut self, phone: &Attached, prep: Option<&str>) {
+        self.looked += 1;
+        let id = self.looked;
+        // A look is as old as its start: one begun before the phone was plugged in again is
         // not about it.
-        let at = now_ms();
-        let mark = self.mark(&phone.serial);
-        let shell = |cmd: &str| self.adb.shell(&phone.serial, cmd);
-        let probe = Probe {
-            state: phone.state.clone(),
-            stay_on: shell(STAY_ON_PROBE),
-            battery: shell(BATTERY_PROBE),
-            power: shell(POWER_PROBE),
-            lock: shell(LOCK_PROBE),
+        let look = Running {
+            id,
+            phone: phone.clone(),
+            mark: self.mark(&phone.serial),
+            at: now_ms(),
+            begun: Instant::now(),
+            plugged: prep.is_some(),
+            overdue: false,
         };
-        let readiness = judge(&probe);
+        self.looks.insert(phone.serial.clone(), look);
+        let line = match prep {
+            Some(prep) => format!("{prep}; {}", look_command()),
+            None => look_command(),
+        };
+        let (jobs, serial) = (self.jobs.clone(), phone.serial.clone());
+        let cleanups = Arc::clone(&self.lab.cleanups);
+        let spawned = std::thread::Builder::new()
+            .name("lab-look".to_owned())
+            .spawn(move || {
+                cleanups.wait_for(&serial);
+                let out = AdbCli.shell(&serial, &line);
+                let _ = jobs.send(Job::Looked(serial, id, out));
+            });
+        if spawned.is_err() {
+            let _ = self.jobs.send(Job::Looked(phone.serial.clone(), id, None));
+        }
+    }
+
+    /// Look `id` at phone `serial` ended with `out`: records what it found, and tells those who
+    /// waited for it.
+    fn look_ended(&mut self, serial: &str, id: u64, out: Option<&str>) {
+        if self.looks.get(serial).is_none_or(|look| look.id != id) {
+            return;
+        }
+        let Some(look) = self.looks.remove(serial) else {
+            return;
+        };
+        let row = self.read_look(&look, out);
+        // A request waiting for a phone looks again, now that its look is written.
+        let back = out.is_some() && self.hung.remove(serial);
+        if look.plugged || back {
+            self.lab.notify_waiters();
+        }
+        self.tell(serial, Some(&look), row.as_ref());
+    }
+
+    /// Records what `look`, whose shell printed `out`, found. None: the phone did not answer.
+    fn read_look(&mut self, look: &Running, out: Option<&str>) -> Option<ReadyRow> {
+        let phone = &look.phone;
+        let found = Look::read(&phone.state, out);
+        let readiness = judge(&found.probe);
         // A phone that stops answering is most often one being unplugged, which the next list
-        // tells: only a second probe in a row with no answer, of a phone adb still lists, finds
+        // tells: only a second look in a row with no answer, at a phone adb still lists, finds
         // it offline.
         if readiness == Readiness::Offline
             && (!self.still_listed(&phone.serial) || self.doubted.insert(phone.serial.clone()))
@@ -479,12 +592,143 @@ impl Watcher {
             return None;
         }
         self.doubted.remove(&phone.serial);
-        let warning = if readiness == Readiness::Ready {
-            auth_timeout_warning(shell(AUTH_TIMEOUT_PROBE).as_deref())
-        } else {
-            None
+        let warning = (readiness == Readiness::Ready)
+            .then(|| found.warning())
+            .flatten();
+        let mark = look.mark.clone().map(|mark| Mark {
+            look: Some(found),
+            ..mark
+        });
+        self.record(phone, readiness, warning, look.at, mark)
+    }
+
+    /// Phone `serial` is one no look can be made at now: the look at it that runs, if any, counts
+    /// no more, and those who waited for it are told `row`.
+    fn forget_look(&mut self, serial: &str, row: Option<ReadyRow>) {
+        self.looks.remove(serial);
+        self.hung.remove(serial);
+        self.tell(serial, None, row.as_ref());
+    }
+
+    /// Marks each look that has run for [`OVERDUE`]: no grant takes the phone until it answers.
+    fn note_overdue(&mut self) {
+        for (serial, look) in &mut self.looks {
+            if !look.overdue && look.begun.elapsed() >= OVERDUE {
+                look.overdue = true;
+                self.hung.insert(serial.clone());
+                if let Some(mark) = lock_ignoring_poison(&self.lab.marks).get_mut(serial) {
+                    mark.overdue = true;
+                }
+            }
+        }
+    }
+
+    /// Tells each caller that waits for phone `serial` what became of its look: `row`, none when
+    /// it did not answer, found by `look`, none when it was given up. One that needs a later look
+    /// has it begun, and waits on.
+    fn tell(&mut self, serial: &str, look: Option<&Running>, row: Option<&ReadyRow>) {
+        let mut again = false;
+        let now = Instant::now();
+        // None once adb's stream ended: no look at it begins before the next list.
+        let shown = self.shown.iter().find(|p| p.serial == serial).cloned();
+        let ready = row.is_some_and(|r| r.known.readiness == Readiness::Ready);
+        // A ready look that took so long that a grant would soon find it too old.
+        let lapsing = ready && self.free(serial) && {
+            let age = self.kept(serial, true).map_or(i64::MAX, |(_, age)| age);
+            refresh_again(Readiness::Ready, age)
         };
-        self.record(phone, readiness, warning, at, mark)
+        for ask in &mut self.asks {
+            if !ask.waits.iter().any(|s| s == serial) {
+                continue;
+            }
+            let wants_later = match &ask.what {
+                Wanted::Refresh { .. } => lapsing,
+                Wanted::Check { fresh, .. } => {
+                    *fresh && look.is_some_and(|look| look.begun < ask.at && !look.overdue)
+                }
+            };
+            if wants_later && shown.is_some() && now < ask.by {
+                again = true;
+                continue;
+            }
+            ask.waits.retain(|s| s != serial);
+            match &mut ask.what {
+                Wanted::Refresh { ready: any, .. } => *any |= ready,
+                Wanted::Check { found, .. } => {
+                    found.insert(serial.to_owned(), row.cloned());
+                }
+            }
+        }
+        if again && let Some(phone) = shown {
+            self.look(&phone);
+        }
+    }
+
+    /// Answers each caller whose looks have all ended, or whose time is up. A grant that has a
+    /// ready phone waits for none that hangs, and one that has none waits until each is overdue.
+    fn answer_asks(&mut self) {
+        let now = Instant::now();
+        let asks = std::mem::take(&mut self.asks);
+        for ask in asks {
+            let hangs = |serial: &String| {
+                let overdue = self.looks.get(serial).is_none_or(|look| look.overdue);
+                let ready = matches!(ask.what, Wanted::Refresh { ready: true, .. });
+                overdue || (ready && self.hung.contains(serial))
+            };
+            let over = match &ask.what {
+                Wanted::Refresh { .. } => ask.waits.iter().all(hangs),
+                Wanted::Check { .. } => ask.waits.is_empty(),
+            };
+            if !over && now < ask.by {
+                self.asks.push(ask);
+                continue;
+            }
+            match ask.what {
+                Wanted::Refresh { reply, .. } => {
+                    let _ = reply.send(());
+                }
+                Wanted::Check {
+                    serials,
+                    mut found,
+                    reply,
+                    ..
+                } => {
+                    let checks = serials.into_iter().map(|serial| {
+                        let row = found.remove(&serial);
+                        self.checked(serial, row.flatten())
+                    });
+                    let _ = reply.send(checks.collect());
+                }
+            }
+        }
+    }
+
+    /// What `devlab check` says of phone `serial`, found as `row` says (none: no answer).
+    fn checked(&self, serial: String, row: Option<ReadyRow>) -> PhoneCheck {
+        let shown = self.shown.iter().find(|p| p.serial == serial);
+        match (shown, row) {
+            (_, Some(row)) => PhoneCheck {
+                serial,
+                model: row.model,
+                readiness: Some(row.known.readiness),
+                warning: row.warning,
+                probed_ms: Some(row.probed_ms.0),
+            },
+            (Some(phone), None) => PhoneCheck {
+                serial,
+                model: phone.model.clone(),
+                readiness: Some(Readiness::Offline),
+                warning: None,
+                probed_ms: None,
+            },
+            (None, None) => PhoneCheck {
+                serial,
+                model: String::new(),
+                readiness: None,
+                warning: None,
+                probed_ms: None,
+            },
+        }
     }
 
     /// Whether adb's latest list still shows `serial` as `device`.
@@ -527,9 +771,20 @@ impl Watcher {
                 probed_ms: EpochMs(at),
             };
             readiness::put(c, &row)?;
+            let leased = store::taken(c)?.contains(&phone.serial);
             let mut marks = lock_ignoring_poison(&self.lab.marks);
-            match mark {
-                Some(mark) => marks.insert(phone.serial.clone(), mark),
+            match mark.clone() {
+                Some(mark) => {
+                    // One made while a lease held the phone, or begun before it did, does not
+                    // say what the lease left.
+                    let used = if leased {
+                        Some(Instant::now())
+                    } else {
+                        let used = marks.get(&phone.serial).and_then(|last| last.used);
+                        used.filter(|used| *used >= mark.at)
+                    };
+                    marks.insert(phone.serial.clone(), Mark { used, ..mark })
+                }
                 None => marks.remove(&phone.serial),
             };
             drop(marks);
@@ -583,125 +838,115 @@ impl Watcher {
         }
     }
 
-    /// `phone`'s row: the kept one unless `stale` says, of its readiness and its age in ms, that
-    /// it is, else what a new probe finds. None: a phone that did not answer.
-    fn current(&mut self, phone: &Attached, stale: fn(Readiness, i64) -> bool) -> Option<ReadyRow> {
-        let kept = self
-            .kept(&phone.serial)
-            .filter(|(r, age)| !stale(r.known.readiness, *age))
-            .map(|(r, _)| r);
-        match kept {
-            Some(row) => Some(row),
-            None if phone.state == "device" => self.probe(phone),
-            None => {
-                let mark = self.mark(&phone.serial);
-                self.record(phone, judge(&unprobed(phone)), None, now_ms(), mark)
+    /// Has `ask` told of each of `phones`: at once when its row is one `stale` (its readiness and
+    /// its age in ms) does not say to make again, or when adb can't use it; else once a look ends.
+    fn ask(&mut self, mut ask: Asked, phones: &[Attached], stale: impl Fn(Readiness, i64) -> bool) {
+        let to_grant = matches!(ask.what, Wanted::Refresh { .. });
+        for phone in phones {
+            let kept = self
+                .kept(&phone.serial, to_grant)
+                .filter(|(r, age)| !stale(r.known.readiness, *age))
+                .map(|(r, _)| r);
+            let row = match kept {
+                Some(row) => Some(row),
+                None if phone.state == "device" => {
+                    self.look(phone);
+                    ask.waits.push(phone.serial.clone());
+                    continue;
+                }
+                None => self.record_unusable(phone),
+            };
+            match &mut ask.what {
+                Wanted::Refresh { ready, .. } => {
+                    *ready |= row.is_some_and(|r| r.known.readiness == Readiness::Ready);
+                }
+                Wanted::Check { found, .. } => {
+                    found.insert(phone.serial.clone(), row);
+                }
             }
         }
+        self.asks.push(ask);
+    }
+
+    /// Records `phone`, which adb lists but can't use, as adb says it is.
+    fn record_unusable(&mut self, phone: &Attached) -> Option<ReadyRow> {
+        let mark = self.mark(&phone.serial);
+        self.record(phone, judge(&unprobed(phone)), None, now_ms(), mark)
     }
 
     /// Phone `serial`'s row, and how many ms ago its probe began on the monotonic clock; as old
-    /// as can be when that probe was of an earlier attachment of it, or of none known.
-    fn kept(&self, serial: &str) -> Option<(ReadyRow, i64)> {
+    /// as can be when that probe was of an earlier attachment of it, or of none known, or, to a
+    /// grant, when a lease has held the phone since.
+    fn kept(&self, serial: &str, to_grant: bool) -> Option<(ReadyRow, i64)> {
         let attachment = self.since.get(serial).copied();
         let (row, mark) = self
             .lab
             .write(|c, _| {
-                let mark = lock_ignoring_poison(&self.lab.marks).get(serial).copied();
+                let mark = lock_ignoring_poison(&self.lab.marks).get(serial).cloned();
                 Ok(readiness::get(c, serial)?.map(|row| (row, mark)))
             })
             .ok()
             .flatten()?;
         let age = mark
             .filter(|m| Some(m.attachment) == attachment)
+            .filter(|m| !to_grant || m.used.is_none())
             .map_or(i64::MAX, |m| m.age_ms(Instant::now()));
         Some((row, age))
     }
 
-    /// Brings the rows of `serials` up to date for a grant that reads them right after, by
-    /// `by` and within [REFRESH_TIMEOUT]: no probe starts after.
-    fn refresh(&mut self, serials: &[String], by: Instant) {
-        let by = by.min(Instant::now() + REFRESH_TIMEOUT);
-        let phones: Vec<Attached> = serials
+    /// Brings the rows of `serials` up to date for a grant that reads them right after, by `by` and
+    /// within [REFRESH_TIMEOUT]. A phone leased meanwhile is its holder's, and left alone.
+    fn refresh(&mut self, serials: &[String], by: Instant, reply: mpsc::Sender<()>) {
+        let now = Instant::now();
+        if now >= by {
+            let _ = reply.send(());
+            return;
+        }
+        let phones: Vec<Attached> = self
+            .shown
             .iter()
-            .filter_map(|s| self.shown.iter().find(|p| &p.serial == s).cloned())
+            .filter(|p| serials.contains(&p.serial) && self.free(&p.serial))
+            .cloned()
             .collect();
-        for phone in &phones {
-            if Instant::now() >= by {
-                return;
-            }
-            self.current(phone, refresh_again);
-        }
-        // Probing one phone can take long enough for another's ready probe to come due: it is
-        // made again too, while there is time.
-        loop {
-            let mut probed = false;
-            for phone in &phones {
-                if Instant::now() >= by {
-                    return;
-                }
-                if self.lapsing(phone) {
-                    self.probe(phone);
-                    probed = true;
-                }
-            }
-            if !probed {
-                return;
-            }
-        }
+        let ask = Asked {
+            at: now,
+            by: by.min(now + REFRESH_TIMEOUT),
+            waits: Vec::new(),
+            what: Wanted::Refresh {
+                reply,
+                ready: false,
+            },
+        };
+        self.ask(ask, &phones, refresh_again);
     }
 
-    /// Whether `phone`, as adb can use it, has a ready probe a grant will soon find too old.
-    fn lapsing(&self, phone: &Attached) -> bool {
-        phone.state == "device"
-            && self.kept(&phone.serial).is_some_and(|(r, age)| {
-                r.known.readiness == Readiness::Ready && refresh_again(r.known.readiness, age)
-            })
-    }
-
-    /// `devlab check`: each phone from a probe at most [`FRESH_MS`] old, probed again when
-    /// it is older, or with `fresh` always.
-    fn check(&mut self, serials: &[String], fresh: bool) -> Vec<PhoneCheck> {
-        let wanted: Vec<String> = if serials.is_empty() {
+    /// `devlab check`: each phone from a look at most [`FRESH_MS`] old, made again when it is
+    /// older, or with `fresh` always.
+    fn check(&mut self, serials: Vec<String>, fresh: bool, reply: mpsc::Sender<Vec<PhoneCheck>>) {
+        let serials = if serials.is_empty() {
             self.shown.iter().map(|p| p.serial.clone()).collect()
         } else {
-            serials.to_vec()
+            serials
         };
-        wanted
-            .into_iter()
-            .map(|serial| {
-                let Some(phone) = self.shown.iter().find(|p| p.serial == serial).cloned() else {
-                    return PhoneCheck {
-                        serial,
-                        model: String::new(),
-                        readiness: None,
-                        warning: None,
-                        probed_ms: None,
-                    };
-                };
-                let stale: fn(Readiness, i64) -> bool = if fresh {
-                    |_, _| true
-                } else {
-                    |_, age| age > FRESH_MS
-                };
-                match self.current(&phone, stale) {
-                    Some(row) => PhoneCheck {
-                        serial,
-                        model: row.model,
-                        readiness: Some(row.known.readiness),
-                        warning: row.warning,
-                        probed_ms: Some(row.probed_ms.0),
-                    },
-                    None => PhoneCheck {
-                        serial,
-                        model: phone.model,
-                        readiness: Some(Readiness::Offline),
-                        warning: None,
-                        probed_ms: None,
-                    },
-                }
-            })
-            .collect()
+        let phones: Vec<Attached> = self
+            .shown
+            .iter()
+            .filter(|p| serials.contains(&p.serial))
+            .cloned()
+            .collect();
+        let now = Instant::now();
+        let ask = Asked {
+            at: now,
+            by: now + CHECK_LOOKS,
+            waits: Vec::new(),
+            what: Wanted::Check {
+                serials,
+                fresh,
+                found: HashMap::new(),
+                reply,
+            },
+        };
+        self.ask(ask, &phones, |_, age| fresh || age > FRESH_MS);
     }
 }
 

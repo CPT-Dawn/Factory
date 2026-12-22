@@ -248,7 +248,7 @@ fn an_error_elsewhere_in_the_machine_config_keeps_the_reservation() {
             .count()
     };
     assert!(
-        poll_until(|| pixel_calls() > 3),
+        poll_until(|| pixel_calls() > 0),
         "the Pixel was never probed"
     );
     assert_no_adb_call_to_the_tablet(&sandbox);

@@ -11,6 +11,7 @@ use factory_core::lab::devices::{
     Attached, LOCK_PROBE, parse_track, prep_command, prep_warning, restart_delay,
 };
 use factory_core::lab::emulator::{Look, avd_name, port_of, serial_of, unit_name};
+use factory_core::lab::shell::{answers, side_by_side};
 
 use super::wire::DeviceAsk;
 use crate::paths::unit_look_every;
@@ -87,25 +88,27 @@ fn show_wait(wait: Duration) -> String {
     }
 }
 
-/// Readies a device for unattended runs; a warning when its lock screen stays up or adb can't
-/// reach it.
+/// Readies a device for unattended runs, in one `adb shell`: a warning when its lock screen stays
+/// up or adb can't reach it, and its ABI, as `DEVLAB_ABIS` shows it; none when adb can't tell.
 pub fn prep(
     adb: &AdbCli,
     serial: &str,
     stay_awake: bool,
     animations_off: bool,
-) -> Option<&'static str> {
-    let prepped = adb
-        .shell(serial, &prep_command(stay_awake, animations_off))
-        .is_some();
-    prep_warning(prepped, adb.shell(serial, LOCK_PROBE).as_deref())
-}
-
-/// The device's ABI, as `DEVLAB_ABIS` shows it; none when adb can't tell.
-pub fn abi(adb: &AdbCli, serial: &str) -> Option<String> {
-    adb.shell(serial, "getprop ro.product.cpu.abi")
-        .map(|out| out.trim().to_owned())
-        .filter(|abi| !abi.is_empty())
+) -> (Option<&'static str>, Option<String>) {
+    let line = format!(
+        "{}; {}",
+        prep_command(stay_awake, animations_off),
+        side_by_side(&[LOCK_PROBE, "getprop ro.product.cpu.abi"])
+    );
+    let out = adb.shell(serial, &line);
+    let mut found = answers(out.as_deref(), 2).into_iter();
+    let mut next = || found.next().flatten();
+    let warning = prep_warning(out.is_some(), next().as_deref());
+    let abi = next()
+        .map(|abi| abi.trim().to_owned())
+        .filter(|abi| !abi.is_empty());
+    (warning, abi)
 }
 
 /// Emulator `idx` as the ask's machine runs it.

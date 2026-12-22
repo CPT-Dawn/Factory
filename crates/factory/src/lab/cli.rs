@@ -11,7 +11,7 @@ use factory_core::lab::args::parse_opts;
 
 use super::lease::{self, Target};
 use super::wire::{Lease, Released, Stopping};
-use super::{android, check, reserve, run, stack, status};
+use super::{android, at_once, check, reserve, run, stack, status};
 use crate::output::Failure;
 use factory_adapters::adb::AdbCli;
 use factory_core::exit::Exit;
@@ -65,7 +65,7 @@ fn dispatch(argv: &[String]) -> Result<u8, Failure> {
             }
             let granted = lease::acquire(&ctx, &opts, &mut |why| note(why), &mut |w| note(w))?;
             if !quiet {
-                note(&lease::summary(&granted, ctx.project.as_ref())?);
+                note(&lease::summary(&granted, ctx.project.as_ref(), None)?);
             }
             println!(
                 "{}",
@@ -178,22 +178,20 @@ pub(super) fn prep(
     } else {
         serials.to_vec()
     };
-    Ok(serials
-        .into_iter()
-        .map(|serial| {
-            // A reserved device is no part of the lab, even named (#212).
-            if ctx.cfg.is_reserved(&serial) {
-                return (serial, Some("reserved: devlab leaves it alone"));
-            }
-            let warning = android::prep(
-                &AdbCli,
-                &serial,
-                ctx.cfg.prep_stay_awake,
-                ctx.cfg.prep_animations_off,
-            );
-            (serial, warning)
-        })
-        .collect())
+    let warnings = at_once(&serials, |serial| {
+        // A reserved device is no part of the lab, even named (#212).
+        if ctx.cfg.is_reserved(serial) {
+            return Some("reserved: devlab leaves it alone");
+        }
+        android::prep(
+            &AdbCli,
+            serial,
+            ctx.cfg.prep_stay_awake,
+            ctx.cfg.prep_animations_off,
+        )
+        .0
+    });
+    Ok(serials.into_iter().zip(warnings).collect())
 }
 
 /// What `release` ends, from its arguments: `--lease <id>`, `--all-mine` (with

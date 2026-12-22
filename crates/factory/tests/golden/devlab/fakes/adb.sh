@@ -71,26 +71,37 @@ track-devices)
   if [ "$state" != device ]; then echo "adb: device $state" >&2; exit 1; fi
   case "$1" in
   shell)
-    # adb runs its arguments as one command line, whether they come as one or several; each
-    # command of a "a; b" line plays on its own. A phone's global settings are world/settings
-    # ("serial key value" lines), its screen sleeps while world/asleep names it and wakes on
+    # The device's shell runs the line, however its commands are joined ("a; b", "a & b", "$(a)");
+    # its tools are the functions below. A phone's global settings are world/settings ("serial
+    # key value" lines), its screen sleeps while world/asleep names it and wakes on
     # KEYCODE_WAKEUP, and it is on the power world/power names (USB when none). A phone
     # world/slow names takes 6 s to answer whether its lock screen shows.
     shift
     case "$*" in *ro.product.cpu.abi*) yank "$serial" && exit 1 ;; esac
-    printf '%s\n' "$*" | tr ';' '\n' | while IFS= read -r cmd; do
-      case "$cmd" in
-      *ro.product.cpu.abi*) case "$serial" in emulator-*) echo x86_64 ;; *) echo arm64-v8a ;; esac ;;
-      *sys.boot_completed*) grep -qxF "$serial" "$w/stalled" || echo 1 ;;
-      *dumpsys\ window*)
+    # drop <file>: takes the phone out of a list, one call at a time, as parts run side by side.
+    drop() {
+      (
+        flock 9
+        grep -vxF "$serial" "$w/$1" > "$w/$1.new"
+        mv "$w/$1.new" "$w/$1"
+      ) 9> "$w/$1.lock"
+    }
+    getprop() {
+      case "$1" in
+      ro.product.cpu.abi) case "$serial" in emulator-*) echo x86_64 ;; *) echo arm64-v8a ;; esac ;;
+      sys.boot_completed) grep -qxF "$serial" "$w/stalled" || echo 1 ;;
+      esac
+    }
+    dumpsys() {
+      case "$*" in
+      window)
         if grep -qxF "$serial" "$w/slow"; then sleep 6; fi
-        grep -qxF "$serial" "$w/locked" && echo "  mDreamingLockscreen=true" ;;
-      *dumpsys\ power*)
+        if grep -qxF "$serial" "$w/locked"; then echo "  mDreamingLockscreen=true"; fi ;;
+      power)
         if grep -qxF "$serial" "$w/asleep"; then echo "  mWakefulness=Asleep"; else echo "  mWakefulness=Awake"; fi ;;
-      *dumpsys\ battery\ reset*)
-        # A battery world/faked names reads as real again.
-        grep -vxF "$serial" "$w/faked" > "$w/faked.new.$$"; mv "$w/faked.new.$$" "$w/faked" ;;
-      *dumpsys\ battery*)
+      # A battery world/faked names reads as real again.
+      "battery reset") drop faked ;;
+      battery)
         if grep -qxF "$serial" "$w/faked"; then
           echo "  (UPDATES STOPPED -- use 'reset' to restart)"
           for p in AC USB Wireless; do echo "  $p powered: false"; done
@@ -100,24 +111,27 @@ track-devices)
             if [ "$p" = "$on" ]; then echo "  $p powered: true"; else echo "  $p powered: false"; fi
           done
         fi ;;
-      *settings\ put\ global\ *)
+      esac
+    }
+    settings() {
+      case "$1" in
+      put)
         # The daemon readies a phone as it is plugged in while a grant readies it too: one
         # put at a time, so neither loses the other's.
-        set -- $cmd
         (
           flock 9
-          awk -v s="$serial" -v k="$4" '!($1 == s && $2 == k)' "$w/settings" > "$w/settings.new"
-          echo "$serial $4 $5" >> "$w/settings.new"
+          awk -v s="$serial" -v k="$3" '!($1 == s && $2 == k)' "$w/settings" > "$w/settings.new"
+          echo "$serial $3 $4" >> "$w/settings.new"
           mv "$w/settings.new" "$w/settings"
         ) 9> "$w/settings.lock" ;;
-      *settings\ get\ global\ *)
-        set -- $cmd
-        awk -v s="$serial" -v k="$4" '$1 == s && $2 == k { v = $3 } END { print (v == "" ? "null" : v) }' "$w/settings" ;;
-      *KEYCODE_WAKEUP*)
-        grep -vxF "$serial" "$w/asleep" > "$w/asleep.new"
-        mv "$w/asleep.new" "$w/asleep" ;;
+      get)
+        awk -v s="$serial" -v k="$3" '$1 == s && $2 == k { v = $3 } END { print (v == "" ? "null" : v) }' "$w/settings" ;;
+      list) awk -v s="$serial" '$1 == s { print $2 "=" $3 }' "$w/settings" ;;
       esac
-    done
+    }
+    input() { if [ "$2" = KEYCODE_WAKEUP ]; then drop asleep; fi; }
+    wm() { :; }
+    eval "$*"
     exit 0 ;;
   emu)
     # emu kill: the emulator saves its quick-boot snapshot and exits, and its unit with it. Adb forgets

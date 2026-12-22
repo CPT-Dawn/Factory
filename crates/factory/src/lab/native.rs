@@ -267,7 +267,7 @@ fn lease_done(ctx: &Ctx, lease: &Lease, warnings: &[String]) -> Result<Done, Fai
     };
     let line = format!(
         "{}{warned}; env in {}",
-        lease::summary(lease, project)?,
+        lease::summary(lease, project, None)?,
         shown(&file)
     );
     let vars: Map<String, Value> = env.into_iter().map(|(k, v)| (k, json!(v))).collect();

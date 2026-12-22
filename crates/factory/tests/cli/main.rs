@@ -59,6 +59,8 @@ mod lab_share;
 #[cfg(test)]
 mod lab_snapshot;
 #[cfg(test)]
+mod lab_speed;
+#[cfg(test)]
 mod lab_usb;
 mod log;
 #[cfg(test)]

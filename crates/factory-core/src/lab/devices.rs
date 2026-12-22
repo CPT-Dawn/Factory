@@ -418,27 +418,42 @@ pub fn lost(held: &[Held]) -> Option<String> {
     (!gone.is_empty()).then(|| format!("{}: run devlab acquire to replace it", gone.join("; ")))
 }
 
-/// The shell line that readies a device for unattended runs: the screen stays on while it has
-/// power, animations off when asked, adb's authorization timeout off where the phone allows
-/// it, then it is woken and a non-secure keyguard lifted. Nothing in it turns a screen off.
+/// The setting that keeps the screen on, by power source.
+pub const STAY_ON: &str = "stay_on_while_plugged_in";
+
+/// Every global setting a prep may put ([`prep_settings`]).
+pub const PREP_KEYS: [&str; 6] = [
+    STAY_ON,
+    "window_animation_scale",
+    "transition_animation_scale",
+    "animator_duration_scale",
+    "adb_allowed_connection_time",
+    "verifier_verify_adb_installs",
+];
+
+/// The global settings a prep puts, and to what: the screen stays on while the device has power,
+/// animations off when asked, adb's authorization timeout off where the phone allows it, and Play
+/// Protect's scan of what adb installs off (it adds about 15 s to an install on some phones).
+pub fn prep_settings(stay_awake: bool, animations_off: bool) -> Vec<(&'static str, &'static str)> {
+    PREP_KEYS
+        .into_iter()
+        .filter(|key| match *key {
+            STAY_ON => stay_awake,
+            key => animations_off || !key.contains("anim"),
+        })
+        .map(|key| (key, if key == STAY_ON { "7" } else { "0" }))
+        .collect()
+}
+
+/// The shell line that readies a device for unattended runs: its [`prep_settings`], its own
+/// battery again where a test faked it (#84), and its screen woken with a non-secure keyguard
+/// lifted, side by side since none needs another. Nothing in it turns a screen off.
 pub fn prep_command(stay_awake: bool, animations_off: bool) -> String {
-    // A battery a test faked says the phone is on no power: real power first (#84).
-    let mut cmds: Vec<String> = vec!["dumpsys battery reset".to_owned()];
-    if stay_awake {
-        cmds.push("settings put global stay_on_while_plugged_in 7".to_owned());
+    let mut line = "dumpsys battery reset & ".to_owned();
+    for (key, value) in prep_settings(stay_awake, animations_off) {
+        line.push_str(&format!("settings put global {key} {value} & "));
     }
-    if animations_off {
-        for key in [
-            "window_animation_scale",
-            "transition_animation_scale",
-            "animator_duration_scale",
-        ] {
-            cmds.push(format!("settings put global {key} 0"));
-        }
-    }
-    cmds.push("settings put global adb_allowed_connection_time 0".to_owned());
-    cmds.push(WAKE.to_owned());
-    cmds.join("; ")
+    line + "(" + WAKE + ") & wait"
 }
 
 /// The shell line that undoes what a battery-measuring run faked, as a lease ends: the real
@@ -972,12 +987,12 @@ mod tests {
     fn prep_lifts_the_keyguard_and_reads_the_lock_screen() {
         assert_eq!(
             prep_command(true, false),
-            "dumpsys battery reset; settings put global stay_on_while_plugged_in 7; settings put global adb_allowed_connection_time 0; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard"
+            "dumpsys battery reset & settings put global stay_on_while_plugged_in 7 & settings put global adb_allowed_connection_time 0 & settings put global verifier_verify_adb_installs 0 & (input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard) & wait"
         );
         // adb's authorization timeout goes off whether or not the screen is kept on.
         assert_eq!(
             prep_command(false, false),
-            "dumpsys battery reset; settings put global adb_allowed_connection_time 0; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard"
+            "dumpsys battery reset & settings put global adb_allowed_connection_time 0 & settings put global verifier_verify_adb_installs 0 & (input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard) & wait"
         );
         assert!(!prep_command(true, true).contains("KEYCODE_POWER"));
         assert_eq!(lock_warning("\n"), None);
