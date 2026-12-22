@@ -52,7 +52,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, Lines};
+use tokio::io::{AsyncBufRead, AsyncWrite, Lines};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
@@ -72,7 +72,7 @@ use crate::ledger::Ledger;
 use crate::needs::Needs;
 use crate::output::Failure;
 use crate::paths::drop_grace;
-use crate::protocol::{ErrorBody, Outcome, Request, Response, WaitLeaseParams, WaitLeaseResult};
+use crate::protocol::{ErrorBody, Outcome, Request, WaitLeaseParams, WaitLeaseResult, send};
 use factory_core::lab::base_name;
 
 /// How often a waiting acquire looks again without a change to the board: a port that freed
@@ -2530,7 +2530,7 @@ async fn settle<W: AsyncWrite + Unpin>(
     };
     if !taken.boots.is_empty() {
         let note = Outcome::Note(booting_note(taken.boots.len()));
-        send(writer, Response { id, outcome: note }).await;
+        send(writer, id, note).await;
         if let Err(why) = boot(lab, &ask, lease_id, &taken.boots).await {
             let lab = Arc::clone(lab);
             let (phones, reused) = (taken.phones.clone(), taken.reused.clone());
@@ -2576,14 +2576,7 @@ async fn settle<W: AsyncWrite + Unpin>(
         .await?
     };
     for warning in warnings {
-        send(
-            writer,
-            Response {
-                id,
-                outcome: Outcome::Note(warning),
-            },
-        )
-        .await;
+        send(writer, id, Outcome::Note(warning)).await;
     }
     let lease = lab.write(|c, _| store::lease(c, lease_id))?;
     let held = lease.iter().flat_map(|l| &l.devices);
@@ -2859,14 +2852,7 @@ pub async fn acquire<W, R, S>(
     let mut p: AcquireParams = match parse(request.params) {
         Ok(p) => p,
         Err(body) => {
-            send(
-                writer,
-                Response {
-                    id,
-                    outcome: Outcome::Error(body),
-                },
-            )
-            .await;
+            send(writer, id, Outcome::Error(body)).await;
             return;
         }
     };
@@ -2940,33 +2926,17 @@ pub async fn acquire<W, R, S>(
             return;
         }
         Err(body) => {
-            if let Some(run) = &run {
-                run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
-                    .await;
-            }
-            send(
-                writer,
-                Response {
-                    id,
-                    outcome: Outcome::Error(body),
-                },
-            )
-            .await;
+            fail(run.as_ref(), writer, id, body).await;
             return;
         }
     };
     let _attached = Present(Arc::clone(&lab), waiter);
     // A request queued makes no slot, so the stacks have nothing new to show: waiters look again.
     lab.notify_waiters();
-    let place = Response {
-        id,
-        outcome: Outcome::Queued(waiter),
-    };
-    if !send(writer, place).await {
+    let place = Outcome::Queued(waiter);
+    if !send(writer, id, place).await {
         lab.remove_waiter(waiter);
-        if let Some(run) = &run {
-            run.record(End::Lost.outcome(), Phase::Queued.word()).await;
-        }
+        lose(run.as_ref()).await;
         return;
     }
     // A wait that ran out while the daemon was away takes nothing that came free meanwhile.
@@ -2979,18 +2949,7 @@ pub async fn acquire<W, R, S>(
                 js_number(p.wait_sec)
             ),
         };
-        if let Some(run) = &run {
-            run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
-                .await;
-        }
-        send(
-            writer,
-            Response {
-                id,
-                outcome: Outcome::Error(body),
-            },
-        )
-        .await;
+        fail(run.as_ref(), writer, id, body).await;
         return;
     }
     let now = Instant::now();
@@ -3108,7 +3067,7 @@ pub async fn acquire<W, R, S>(
                             }
                         }
                         let outcome = Outcome::Error(body);
-                        let answered = send(writer, Response { id, outcome }).await;
+                        let answered = send(writer, id, outcome).await;
                         if !given_back {
                             let _ = lab.settle(waiter, (!answered && fresh).then_some(&lease));
                         }
@@ -3130,18 +3089,7 @@ pub async fn acquire<W, R, S>(
             Ok(Some(Err(refused))) => refused.why(),
             Err(body) => {
                 lab.remove_waiter(waiter);
-                if let Some(run) = &run {
-                    run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
-                        .await;
-                }
-                send(
-                    writer,
-                    Response {
-                        id,
-                        outcome: Outcome::Error(body),
-                    },
-                )
-                .await;
+                fail(run.as_ref(), writer, id, body).await;
                 return;
             }
         };
@@ -3151,30 +3099,14 @@ pub async fn acquire<W, R, S>(
                 code: Exit::Busy.code(),
                 message: format!("gave up after {} s: {why}", js_number(p.wait_sec)),
             };
-            if let Some(run) = &run {
-                run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
-                    .await;
-            }
-            send(
-                writer,
-                Response {
-                    id,
-                    outcome: Outcome::Error(body),
-                },
-            )
-            .await;
+            fail(run.as_ref(), writer, id, body).await;
             return;
         }
         if why != said {
-            let note = Response {
-                id,
-                outcome: Outcome::Note(format!("waiting: {why}")),
-            };
-            if !send(writer, note).await {
+            let note = Outcome::Note(format!("waiting: {why}"));
+            if !send(writer, id, note).await {
                 lab.remove_waiter(waiter);
-                if let Some(run) = &run {
-                    run.record(End::Lost.outcome(), Phase::Queued.word()).await;
-                }
+                lose(run.as_ref()).await;
                 return;
             }
             said = why;
@@ -3189,9 +3121,7 @@ pub async fn acquire<W, R, S>(
             line = lines.next_line() => {
                 let Ok(Some(line)) = line else {
                     lab.remove_waiter(waiter);
-                    if let Some(run) = &run {
-                        run.record(End::Lost.outcome(), Phase::Queued.word()).await;
-                    }
+                    lose(run.as_ref()).await;
                     return;
                 };
                 if let Some(run) = &mut run
@@ -3203,13 +3133,7 @@ pub async fn acquire<W, R, S>(
                         code: Exit::Precondition.code(),
                         message: "the run was stopped while queued".to_owned(),
                     };
-                    send(
-                        writer,
-                        Response {
-                            id,
-                            outcome: Outcome::Error(body),
-                        },
-                    )
+                    send(writer, id, Outcome::Error(body))
                     .await;
                     return;
                 }
@@ -3297,14 +3221,7 @@ where
         Receipt::Gone { end }
     };
     let value = serde_json::to_value(granted).unwrap_or(Value::Null);
-    let sent = send(
-        writer,
-        Response {
-            id,
-            outcome: Outcome::Result(value),
-        },
-    )
-    .await;
+    let sent = send(writer, id, Outcome::Result(value)).await;
     if !sent {
         return give_back(None);
     }
@@ -3321,14 +3238,7 @@ where
                 Ok(()) => Outcome::Result(Value::Bool(true)),
                 Err(body) => Outcome::Error(body),
             };
-            send(
-                writer,
-                Response {
-                    id: Some(said.id),
-                    outcome,
-                },
-            )
-            .await;
+            send(writer, Some(said.id), outcome).await;
             Receipt::Received { then: None }
         }
         _ => match run_end(&line) {
@@ -3444,14 +3354,7 @@ impl Run {
                 if request.id == RUN_END_ID {
                     let ended = RunEnded { unused };
                     let done = Outcome::Result(serde_json::to_value(ended).unwrap_or_default());
-                    send(
-                        writer,
-                        Response {
-                            id: Some(request.id),
-                            outcome: done,
-                        },
-                    )
-                    .await;
+                    send(writer, Some(request.id), done).await;
                 }
                 return;
             }
@@ -3553,21 +3456,13 @@ pub async fn resume_run<W, R, S>(
         Ok(row) => row,
         Err(body) => {
             let outcome = Outcome::Error(body);
-            send(writer, Response { id, outcome }).await;
+            send(writer, id, outcome).await;
             return;
         }
     };
     let _attached = Present(Arc::clone(&lab), row.id);
     let followed = Outcome::Result(Value::Bool(true));
-    if !send(
-        writer,
-        Response {
-            id,
-            outcome: followed,
-        },
-    )
-    .await
-    {
+    if !send(writer, id, followed).await {
         return;
     }
     let mut run = Run {
@@ -3615,13 +3510,25 @@ async fn blocking<T: Send + 'static>(
         .unwrap_or_else(|e| Err(failed(&e)))
 }
 
-/// Writes one response line; false when the client is gone.
-async fn send<W: AsyncWrite + Unpin>(writer: &mut W, response: Response) -> bool {
-    let Ok(mut line) = serde_json::to_string(&response) else {
-        return false;
-    };
-    line.push('\n');
-    writer.write_all(line.as_bytes()).await.is_ok()
+/// Refuses request `id` with `body`, once its run, if it has one, is on record as ended by it.
+async fn fail<W: AsyncWrite + Unpin>(
+    run: Option<&Run>,
+    writer: &mut W,
+    id: Option<u64>,
+    body: ErrorBody,
+) {
+    if let Some(run) = run {
+        run.record(End::Exit(body.code).outcome(), Phase::Queued.word())
+            .await;
+    }
+    send(writer, id, Outcome::Error(body)).await;
+}
+
+/// Records the run of a caller that went away while it queued, if it has one.
+async fn lose(run: Option<&Run>) {
+    if let Some(run) = run {
+        run.record(End::Lost.outcome(), Phase::Queued.word()).await;
+    }
 }
 
 /// Milliseconds since the epoch, on the lab's wall clock ([`crate::clock::lab_now_ms`]).

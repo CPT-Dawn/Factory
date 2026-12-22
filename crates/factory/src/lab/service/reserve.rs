@@ -17,12 +17,12 @@ use tokio::time::Instant;
 
 use super::{
     Answer, Facts, Lab, Present, RECHECK, blocking, gather_stack, grant_board, grant_project,
-    lock_ignoring_poison, parse, send,
+    lock_ignoring_poison, parse,
 };
 use crate::lab::reservations;
 use crate::lab::store;
 use crate::lab::wire::{ReserveParams, Reserved, UnreserveIdsParams, UnreserveParams};
-use crate::protocol::{ErrorBody, Outcome, Request, Response};
+use crate::protocol::{ErrorBody, Outcome, Request, send};
 use factory_core::lab::base_name;
 
 /// What one look at the board came to.
@@ -156,10 +156,6 @@ fn over_cap_message(
     Ok(over_cap_line(over, eta))
 }
 
-async fn answer<W: AsyncWrite + Unpin>(writer: &mut W, id: Option<u64>, outcome: Outcome) -> bool {
-    send(writer, Response { id, outcome }).await
-}
-
 /// Serves one `lab.reserve`. A client that hangs up leaves the queue, and so does one whose daemon
 /// is `stopping`: it is not answered, and asks the next daemon.
 pub async fn reserve<W, R, S>(
@@ -178,7 +174,7 @@ pub async fn reserve<W, R, S>(
     let p: ReserveParams = match parse(request.params) {
         Ok(p) => p,
         Err(body) => {
-            answer(writer, id, Outcome::Error(body)).await;
+            send(writer, id, Outcome::Error(body)).await;
             return;
         }
     };
@@ -198,7 +194,7 @@ pub async fn reserve<W, R, S>(
     let waiter = match queued {
         Ok(waiter) => waiter,
         Err(body) => {
-            answer(writer, id, Outcome::Error(body)).await;
+            send(writer, id, Outcome::Error(body)).await;
             return;
         }
     };
@@ -223,7 +219,7 @@ pub async fn reserve<W, R, S>(
                 let ids: Vec<i64> = reserved.reservations.iter().map(|r| r.id).collect();
                 let value = serde_json::to_value(reserved).unwrap_or(serde_json::Value::Null);
                 // A caller gone before its answer never learns of its reservations: give them back.
-                if !answer(writer, id, Outcome::Result(value)).await {
+                if !send(writer, id, Outcome::Result(value)).await {
                     let owner = Arc::clone(&lab);
                     let _ = blocking(move || {
                         owner.write(|c, now| {
@@ -244,13 +240,13 @@ pub async fn reserve<W, R, S>(
                     code: Exit::Busy.code(),
                     message,
                 };
-                answer(writer, id, Outcome::Error(body)).await;
+                send(writer, id, Outcome::Error(body)).await;
                 return;
             }
             Ok(Tried::Wait(why)) => why,
             Err(body) => {
                 lab.remove_waiter(waiter);
-                answer(writer, id, Outcome::Error(body)).await;
+                send(writer, id, Outcome::Error(body)).await;
                 return;
             }
         };
@@ -260,11 +256,11 @@ pub async fn reserve<W, R, S>(
                 code: Exit::Busy.code(),
                 message: format!("gave up after {} s: {why}", js_number(p.wait_sec)),
             };
-            answer(writer, id, Outcome::Error(body)).await;
+            send(writer, id, Outcome::Error(body)).await;
             return;
         }
         if !said {
-            if !answer(writer, id, Outcome::Note(format!("waiting: {why}"))).await {
+            if !send(writer, id, Outcome::Note(format!("waiting: {why}"))).await {
                 lab.remove_waiter(waiter);
                 return;
             }
