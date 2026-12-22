@@ -64,8 +64,9 @@ pub fn of(event: &Fields) -> Finished {
     let count = |key: &str| event.get(key).and_then(Value::as_u64).unwrap_or(0);
     let label = text("label");
     let report = text("report");
-    if text("outcome") == "error" {
-        let mut line = format!("review {label}: error");
+    let outcome = text("outcome");
+    if outcome == "error" || outcome == "refused" {
+        let mut line = format!("review {label}: {outcome}");
         if !text("reason").is_empty() {
             line.push_str(&format!(" ({})", text("reason")));
         }

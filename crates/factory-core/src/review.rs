@@ -726,14 +726,24 @@ One entry per open finding (an empty list when none is open): severity is blocki
 /// What a fix round's reviewer is told on top of the report contract.
 pub const FIX_ROUND: &str = r#"This is a fix round: the bundle's diff is only the fix, and its "Previous findings" are the open findings of the round before. Put each of them in your findings ledger again, whole and with its "id", and add `"status": "fixed"` or `"status": "still_present"`. Report a new finding (no id, `"status": "new"`) only on a line the fix touched, except a hard Standards violation or a security problem, which you report wherever it is. The factory drops any other new finding."#;
 
-/// What a headless Claude reviewer is told beside its prompt: it stands in for the others,
-/// and its prompt carries the reviewer skill they run.
-pub const STANDIN_REVIEWER: &str = "You are the factory's code reviewer, standing in while the \
-     agy pools and Codex are out of quota. Your prompt carries the review skill and names the \
-     bundle; when it does not carry the skill, read ~/.agents/skills/code-review/SKILL.md first \
-     (a `code-review` skill in your listing is the dispatcher, not the reviewer). Follow the \
-     skill exactly: both axes in this one session, the report format, and the closing FINDINGS \
-     and VERDICT lines. The reviewer rules in ~/.codex/AGENTS.md apply as well.";
+/// What the Claude stand-in is told to be, before the reviewer rules.
+const STANDIN_REVIEWER: &str = "You are the reviewer for the review bundle your prompt names. \
+     Follow the review skill in your prompt: cover both of its axes in this one session, write the \
+     report in its format, and end with its FINDINGS and VERDICT lines. Your final message is the \
+     whole report. You read and report, and you change nothing: you edit no file, make no commit \
+     and post no comment.";
+
+/// The Claude stand-in's whole system prompt: what it is, and the reviewer `rules` that Codex
+/// and agy read from their own steering, when there are any.
+pub fn standin_prompt(rules: Option<&str>) -> String {
+    match rules {
+        Some(rules) => format!(
+            "{STANDIN_REVIEWER} The reviewer rules below apply beside the skill.\n\n{}\n",
+            rules.trim()
+        ),
+        None => STANDIN_REVIEWER.to_owned(),
+    }
+}
 
 /// The reviewer skill as a prompt carries it: its text without the front matter.
 pub fn skill_body(skill: &str) -> &str {
@@ -830,6 +840,20 @@ pub fn tokens(cli: &str, record: &str) -> Option<u64> {
         }
         _ => None,
     }
+}
+
+/// The model that answered a Claude run, by the `modelUsage` of its result: the one that wrote
+/// the most, since Claude Code also asks a small model for side work. None when the result names
+/// none.
+pub fn answered_by(result: &str) -> Option<String> {
+    let result: Value = serde_json::from_str(result).ok()?;
+    let (key, usage) = result
+        .get("modelUsage")?
+        .as_object()?
+        .iter()
+        .max_by_key(|(_, usage)| usage["outputTokens"].as_u64())?;
+    // The key can be an alias or carry a context size; the canonical name is the model's own.
+    Some(usage["canonicalModel"].as_str().unwrap_or(key).to_owned())
 }
 
 /// How much a finding holds a review back: only blocking findings do.
@@ -1196,6 +1220,8 @@ pub struct Record<'a> {
     /// When the daemon noted the run's start: a wait on the label tells this run's event from
     /// an overlapping run's by it.
     pub began: Option<Timestamp>,
+    /// The run failed because the model refused the review, logged as `outcome=refused`.
+    pub refused: bool,
     /// What the report says, or why the run failed.
     pub result: Result<&'a Reading, &'a str>,
 }
@@ -1206,6 +1232,7 @@ impl Record<'_> {
     pub fn pairs(&self) -> Vec<String> {
         let (outcome, verdict, reason) = match self.result {
             Ok(reading) => ("ok", reading.verdict.to_string(), ""),
+            Err(reason) if self.refused => ("refused", String::new(), reason),
             Err(reason) => ("error", String::new(), reason),
         };
         let mut pairs = vec![
@@ -2185,6 +2212,7 @@ diff --git a/README.md b/README.md
             build: "ed05528-dirty",
             follow_up: "",
             began: Some(Timestamp::from_unix_millis(1_000)),
+            refused: false,
             result,
         }
     }

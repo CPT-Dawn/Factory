@@ -87,6 +87,9 @@ mod wait_review;
 mod standards;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
+mod standin;
+// cfg(test) for the same reason as support: its helpers unwrap.
+#[cfg(test)]
 mod stats;
 // cfg(test) for the same reason as support: its helpers unwrap.
 #[cfg(test)]
