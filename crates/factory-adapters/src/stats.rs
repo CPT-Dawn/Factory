@@ -3,7 +3,7 @@
 //! pull requests through `gh api`, every page a conditional read.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::Duration;
 
 use factory_core::stats::git::{
@@ -11,9 +11,8 @@ use factory_core::stats::git::{
 };
 use serde_json::Value;
 
-use crate::gh::{Fetched, GhError, failed, http_response};
+use crate::gh::{Fetched, GhError, answer};
 use crate::git::GitRepo;
-use crate::process;
 
 /// How long one git or gh call of a pass may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -153,29 +152,7 @@ impl GhListings {
     ) -> Result<Fetched<Value>, GhError> {
         let path = listing.path(page);
         let mut cmd = Command::new("gh");
-        cmd.args(["api", "-i"]);
-        if let Some(etag) = etag {
-            cmd.arg("-H").arg(format!("If-None-Match: {etag}"));
-        }
-        cmd.arg(&path)
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let Some((status, etag, body)) = http_response(&text) else {
-            return Err(failed(&output.stderr));
-        };
-        match status {
-            304 => Ok(Fetched::NotModified),
-            200..=299 => {
-                let value = serde_json::from_str(body).map_err(|e| {
-                    GhError(format!("GitHub answered {path} with unreadable JSON: {e}"))
-                })?;
-                Ok(Fetched::Fresh { etag, value })
-            }
-            _ => Err(failed(&output.stderr)),
-        }
+        cmd.args(["api", "-i"]).current_dir(dir);
+        answer(cmd, &path, etag)?.parsed(&path, |body| serde_json::from_str(body))
     }
 }

@@ -42,7 +42,7 @@ impl std::error::Error for GhError {}
 const NO_BRANCH: &str = "Branch not found";
 
 /// GitHub's answer to one read, as `gh api -i` prints it, and what gh said beside it.
-struct Answer {
+pub(crate) struct Answer {
     status: u16,
     etag: Option<String>,
     body: String,
@@ -52,7 +52,7 @@ struct Answer {
 impl Answer {
     /// The body of a 2xx as `parse` reads it, with its ETag, or [`Fetched::NotModified`] on a
     /// 304; gh's error on any other status.
-    fn parsed<T>(
+    pub(crate) fn parsed<T>(
         self,
         path: &str,
         parse: impl FnOnce(&str) -> serde_json::Result<T>,
@@ -119,26 +119,46 @@ impl Gh {
     }
 }
 
-/// What `gh issue view <issue> <fields…>` prints, or the first line of its complaint.
+/// What `gh issue view <issue> <fields…>` prints.
 fn view(issue: &str, fields: &[&str]) -> Result<String, GhError> {
     let mut cmd = Command::new("gh");
-    cmd.args(["issue", "view", issue])
-        .args(fields)
-        .stdin(Stdio::null())
+    cmd.args(["issue", "view", issue]).args(fields);
+    printed(cmd)
+}
+
+/// What `cmd` prints when it exits 0, else the first line of its complaint.
+fn printed(mut cmd: Command) -> Result<String, GhError> {
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(GhError(
-            stderr
-                .lines()
-                .next()
-                .unwrap_or("it failed and said nothing")
-                .to_owned(),
-        ));
+        return Err(failed(&output.stderr));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// `cmd`, a `gh api -i`, run on `path` with `etag` as If-None-Match: GitHub's answer, whatever
+/// its status (gh exits 1 on a 304 too).
+pub(crate) fn answer(mut cmd: Command, path: &str, etag: Option<&str>) -> Result<Answer, GhError> {
+    if let Some(etag) = etag {
+        cmd.arg("-H").arg(format!("If-None-Match: {etag}"));
+    }
+    cmd.arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let Some((status, etag, body)) = http_response(&text) else {
+        return Err(failed(&output.stderr));
+    };
+    Ok(Answer {
+        status,
+        etag,
+        body: body.to_owned(),
+        stderr: output.stderr,
+    })
 }
 
 /// What a conditional GET found: the resource as it is now, or no change since the ETag sent.
@@ -197,59 +217,27 @@ impl Drop for Listener {
 }
 
 impl Gh {
-    /// `gh api -i` on `path` with `etag` as If-None-Match: GitHub's answer, whatever its
-    /// status (gh exits 1 on a 304 too).
+    /// [`answer`] for `path` on the GitHub at `host`.
     fn answer(&self, host: &str, path: &str, etag: Option<&str>) -> Result<Answer, GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(["api", "--hostname", host, "-i"]);
-        if let Some(etag) = etag {
-            cmd.arg("-H").arg(format!("If-None-Match: {etag}"));
-        }
-        cmd.arg(path)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let Some((status, etag, body)) = http_response(&text) else {
-            return Err(failed(&output.stderr));
-        };
-        Ok(Answer {
-            status,
-            etag,
-            body: body.to_owned(),
-            stderr: output.stderr,
-        })
+        answer(cmd, path, etag)
     }
 
     /// The URL of the pull request `pr` names (a number, a URL or a branch), seen from `cwd`.
     pub fn url(&self, pr: &str, cwd: &Path) -> Result<String, GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(["pr", "view", pr, "--json", "url", "--jq", ".url"])
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
-        if !output.status.success() {
-            return Err(failed(&output.stderr));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .current_dir(cwd);
+        Ok(printed(cmd)?.trim().to_owned())
     }
 
     /// The URL of the repo of the checkout at `cwd`.
     pub fn repo_url(&self, cwd: &Path) -> Result<String, GhError> {
         let mut cmd = Command::new("gh");
         cmd.args(["repo", "view", "--json", "url", "--jq", ".url"])
-            .current_dir(cwd)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
-        if !output.status.success() {
-            return Err(failed(&output.stderr));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .current_dir(cwd);
+        Ok(printed(cmd)?.trim().to_owned())
     }
 
     /// The log of a GitHub Actions job.
@@ -262,15 +250,8 @@ impl Gh {
                 "repos/{}/{}/actions/jobs/{job}/logs",
                 on.owner(),
                 on.repo()
-            ))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
-        if !output.status.success() {
-            return Err(failed(&output.stderr));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            ));
+        printed(cmd)
     }
 
     /// Starts listening for the pull request's check suites and head; call it inside the
@@ -343,7 +324,7 @@ impl Gh {
 
 /// The status, ETag and body of what `gh api -i` printed: a status line, headers, a blank
 /// line, then the body. None when it printed no response.
-pub(crate) fn http_response(text: &str) -> Option<(u16, Option<String>, &str)> {
+fn http_response(text: &str) -> Option<(u16, Option<String>, &str)> {
     let (head, body) = text
         .split_once("\r\n\r\n")
         .or_else(|| text.split_once("\n\n"))
