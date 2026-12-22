@@ -1,33 +1,32 @@
 # Golden transcripts of devlab
 
 Each `*.golden` file is a scenario played against devlab in a sandbox, and what each devlab call
-showed: stdout, stderr and the exit code. They were recorded from today's TypeScript devlab; the
-Rust `devlab` must reproduce them byte for byte. A change to a transcript is a change in
-behaviour, and its commit says so.
+showed: stdout, stderr and the exit code. They were recorded from the TypeScript devlab;
+the Rust one, which replaced it, must reproduce them byte for byte. A change to a transcript is a
+change in behaviour, and its commit says so.
 
-Some record behaviour today's devlab never had, so it does not replay them: a run stopped by a
+Some record behaviour the TypeScript devlab never had: a run stopped by a
 signal, or whose command a signal ended, says so on stderr (#24): `slots-run-stopped-queued`,
 `slots-run-stopped-running`, `slots-run-killed`, and the two run steps of `slots-run-exit` whose
 command kills itself. An exec says the same (#37): `slots-exec-stopped` and the exec step of
 `slots-run-exit` whose command kills itself.
 
-Some record behaviour the owner chose to change from today's devlab (#38), so replaying them against
-today's devlab shows the difference: `cli-usage` (other negative waits are refused, and help names the
+Some record behaviour the owner chose to change from the TypeScript devlab (#38): `cli-usage` (other negative waits are refused, and help names the
 daemon as the watcher, not a systemd unit), `devices-emulator-failure` (an emulator that fails to boot, exit 77,
 gives its lease back: `devlab env` then exits 4) and `slots-release` (`devlab gc` reports only the leases it freed
 itself, not those the daemon freed first). `devices-run-lease-end` (#53): a run gives back the
-lease it made when its command ends, unless `--keep`, where today's devlab kept it; `cli-usage`'s
+lease it made when its command ends, unless `--keep`, where the TypeScript devlab kept it; `cli-usage`'s
 help says so. `devices-settle-lost` (#59): a fresh lease whose phone is unplugged between its
-grant and its prep (exit 76) is given back, where today's devlab kept it: `devlab env` then exits 4.
+grant and its prep (exit 76) is given back, where the TypeScript devlab kept it: `devlab env` then exits 4.
 `devices-lease-status` (#57): `devlab status` and its `--json` show each lease's age, idle time
-and running command, and each phone's readiness (#55) where today's devlab showed `ready`; every
+and running command, and each phone's readiness (#55) where the TypeScript devlab showed `ready`; every
 golden with a status step changed with it. `slots-release` (#54): a release names the worktree
-of each lease it ends (`released lease 1 (<sandbox>/wt/demo-a)`), where today's devlab named only
+of each lease it ends (`released lease 1 (<sandbox>/wt/demo-a)`), where the TypeScript devlab named only
 its id; every golden with a release step changed with it. `devices-phone-grant` (#56): only a
 ready phone is granted, so the request for the locked one waits, says how many phones are locked
-or unauthorized, and gets it once it is unlocked, where today's devlab granted it at once with a
+or unauthorized, and gets it once it is unlocked, where the TypeScript devlab granted it at once with a
 lock-screen warning. `slots-wait-default` is parity regained: `--wait -1` is the configured
-default wait, as in today's devlab, so the call queues. `cli-usage` (the 2026-11-25 retro):
+default wait, as in the TypeScript devlab, so the call queues. `cli-usage` (the 2026-11-25 retro):
 `release --all-mine` gives back only the caller's leases held from its worktree, and names the
 others, since subagents share their lead's owner; `--all-mine --all-worktrees` gives back every
 one, as `--all-mine` did; the help says so.
@@ -35,15 +34,12 @@ one, as `--all-mine` did; the help says so.
 ## Replaying
 
 ```sh
-# against today's devlab
-GOLDEN_DEVLAB=$HOME/.local/bin/devlab cargo test --test cli transcript
-# against any other binary, linked into the sandbox as `devlab`; a relative path is read from
-# the workspace root
-GOLDEN_DEVLAB=target/debug/factory cargo test --test cli transcript::slots_
+cargo test --test cli transcript
+cargo test --test cli transcript::slots_
 ```
 
-Without `GOLDEN_DEVLAB`, every transcript replays against the built `factory` (`factory lab`,
-#14 and #16). A failure names the transcript line, the step, the stream and the first byte that
+Every transcript replays against the built `factory`, linked into the sandbox as `devlab`
+(`factory lab`, #14 and #16). A failure names the transcript line, the step, the stream and the first byte that
 differs, and shows both outputs. `GOLDEN_RECORD=1` rewrites the transcripts with what the binary showed instead.
 
 Groups: `slots-*` (stack slots, #14; `slots-run-exit` is run and exec passing codes and signals,
@@ -91,8 +87,8 @@ line, `1~ ` or `2~ ` for a last line without a newline, and `? <exit code>`.
 What the sandbox cannot fix is normalised: its path shows as `<sandbox>`, owner `a`'s pid as
 `claude:<a>`, free memory as `<mem>`, and the seconds in `by SIG<NAME> after <n> s` as `<n>`.
 
-Today's devlab reuses the highest lease id once that lease ends; no transcript asks for a lease
-after its highest one was released, so a devlab with ids that only grow replays them too. Slot
+The TypeScript devlab reused the highest lease id once that lease ended; no transcript asks for a lease
+after its highest one was released, so ids that only grow replay them too. Slot
 ports come from `project/` in the 27000s; a port in use on the machine would move a slot.
 Elapsed minutes (`idle 0m`, `for 0m`, `waiting since 0 min`) are recorded as they are: a
 scenario runs in seconds, so they stay 0 unless one step takes a minute.
