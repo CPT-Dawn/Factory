@@ -6,7 +6,7 @@ use regex::Regex;
 
 use super::harness::logs_dialogs;
 use super::models::version;
-use super::{DAY_MS, Facts, Finding, age, failure, read, unread, warning};
+use super::{DAY_MS, Facts, Finding, age, failure, pattern, read, unread, warning};
 use crate::timestamp::Timestamp;
 
 /// A session's model, and when it ended in milliseconds since the epoch.
@@ -17,9 +17,7 @@ pub struct Used {
 
 /// The first date in `text`, as the start of that day in UTC.
 fn date(text: &str) -> Option<i64> {
-    #[allow(clippy::unwrap_used)] // a constant pattern, which the experiments tests compile
-    static DATE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b").unwrap());
+    static DATE: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b[0-9]{4}-[0-9]{2}-[0-9]{2}\b"));
     let day = DATE.find(text)?.as_str();
     Timestamp::parse(&format!("{day}T00:00:00Z")).map(Timestamp::unix_millis)
 }

@@ -4,6 +4,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use super::pattern;
+
 /// The endings that make a bare name a file's.
 const ENDINGS: [&str; 20] = [
     "conf", "css", "html", "js", "json", "jsonc", "jsonl", "kt", "kts", "lock", "md", "mjs", "py",
@@ -24,10 +26,8 @@ const MAY_BE_ABSENT: [&str; 4] = [
 /// a placeholder (`<name>`, `*`, `...`), a space or a path outside the repo is skipped, and so
 /// are `.well-known`, a part of URLs, and a path in a sentence that says it may not exist yet.
 pub fn quoted(text: &str, top: impl Fn(&str) -> bool) -> Vec<String> {
-    #[allow(clippy::unwrap_used)] // a constant pattern, which the paths tests compile
-    static SPAN: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"`(?:\./)?([A-Za-z0-9_.][A-Za-z0-9_.@+/-]*)(?::[0-9]+)?`").unwrap()
-    });
+    static SPAN: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"`(?:\./)?([A-Za-z0-9_.][A-Za-z0-9_.@+/-]*)(?::[0-9]+)?`"));
     let mut paths: Vec<String> = Vec::new();
     let sentences = text.split('\n').flat_map(|line| line.split(". "));
     let spans = sentences

@@ -6,7 +6,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::Value;
 
-use super::{Facts, Finding, failure, read, unread};
+use super::{Facts, Finding, failure, pattern, read, unread};
 use crate::hook::shell::{Part, invocation, parts};
 
 /// The machine's files, as a check asks for one a settings file or a doc names.
@@ -254,11 +254,6 @@ pub(super) fn front_matter(text: &str, key: &str) -> Vec<String> {
         .map(|item| item.trim().trim_matches(['"', '\'']).to_owned())
         .filter(|item| !item.is_empty())
         .collect()
-}
-
-#[allow(clippy::unwrap_used)] // a constant pattern, which every test of this check compiles
-fn pattern(text: &str) -> Regex {
-    Regex::new(text).unwrap()
 }
 
 /// A skill's name in quotes or backticks.

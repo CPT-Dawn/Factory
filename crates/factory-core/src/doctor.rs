@@ -6,6 +6,7 @@
 
 use std::fmt::Write as _;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -73,7 +74,7 @@ pub struct Facts<'a> {
     pub settled: Read<Vec<String>>,
     /// When each `retro-*` scratch folder last changed.
     pub retro_folders: Read<Vec<i64>>,
-    /// The sessions of the last nine days or so, each with its model.
+    /// The sessions of the last 60 days, each with its model.
     pub models_used: Read<Vec<Used>>,
     /// How many `dialog` events the last 24 hours have.
     pub dialogs: Read<usize>,
@@ -134,6 +135,11 @@ fn read<T>(fact: &Read<T>, look: impl FnOnce(&T) -> Vec<Finding>) -> Vec<Finding
         Ok(fact) => look(fact),
         Err(why) => vec![unread(why)],
     }
+}
+
+#[allow(clippy::unwrap_used)] // each pattern is a constant, which its check's tests compile
+fn pattern(text: &str) -> Regex {
+    Regex::new(text).unwrap()
 }
 
 struct Check {
