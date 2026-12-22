@@ -329,6 +329,7 @@ async fn serve(listeners: [UnixListener; 2], daemon: Arc<Daemon>, stop: Stop) {
                 }
                 Err(e) => {
                     let _ = writeln!(io::stderr(), "factory: accept failed: {e}");
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
                 }
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
@@ -559,6 +560,10 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
         outcome,
     }
 }
+
+/// How long the daemon waits after an accept that failed. One fails again at once while what it
+/// lacks, such as a free file descriptor, is still missing.
+pub const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// The blocking waits: each is kept in the database while the daemon holds it, so its CLI can
 /// carry on with it from the next daemon.

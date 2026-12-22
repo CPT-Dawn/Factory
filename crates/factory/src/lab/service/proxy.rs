@@ -28,6 +28,7 @@ use tokio::task::{AbortHandle, JoinSet};
 
 use super::super::activity;
 use super::{Answer, Lab, Lease, lock_ignoring_poison, reclaimed_why, store};
+use crate::daemon::ACCEPT_PAUSE;
 use crate::lab::wire::AdbPort;
 use crate::protocol::ErrorBody;
 
@@ -282,10 +283,12 @@ async fn accept(lab: Arc<Lab>, lease: i64, port: u16, listener: TcpListener) {
         look = false;
         tokio::select! {
             accepted = listener.accept() => {
-                if let Ok((client, _)) = accepted {
-                    let id = lab.open_session(lease);
-                    open.spawn(proxy(Arc::clone(&lab), lease, id, client));
-                }
+                let Ok((client, _)) = accepted else {
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                };
+                let id = lab.open_session(lease);
+                open.spawn(proxy(Arc::clone(&lab), lease, id, client));
             }
             seen = changed.changed() => {
                 if seen.is_err() {
@@ -322,9 +325,11 @@ async fn hold(lease: i64, listener: TcpListener) {
         tokio::select! {
             () = tokio::time::sleep_until(until) => break,
             accepted = listener.accept() => {
-                if let Ok((client, _)) = accepted {
-                    open.spawn(refuse(client, why.clone()));
-                }
+                let Ok((client, _)) = accepted else {
+                    tokio::time::sleep(ACCEPT_PAUSE).await;
+                    continue;
+                };
+                open.spawn(refuse(client, why.clone()));
             }
             Some(_) = open.join_next(), if !open.is_empty() => {}
         }
