@@ -37,6 +37,24 @@ pub enum Command {
     },
     /// One screen: leases and queue, reviewer quotas, CI and waits
     Status,
+    /// Search this session's log for what a compaction dropped: newest hits first, exit 1 for none
+    Recall {
+        /// A regular expression, matched without regard to case
+        #[arg(required_unless_present = "owner", allow_hyphen_values = true)]
+        pattern: Option<String>,
+        /// A session id, a subagent's id or a log's path; default: the running session's
+        #[arg(long, value_name = "ID|PATH")]
+        session: Option<String>,
+        /// At most this many hits (default 8; with --owner, all)
+        #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+        limit: Option<u32>,
+        /// Characters shown on each side of a match
+        #[arg(long, value_name = "CHARS", default_value_t = 200)]
+        around: usize,
+        /// The messages the person typed, whole, oldest first
+        #[arg(long)]
+        owner: bool,
+    },
     /// Block, silent, until something happens
     Wait {
         #[command(subcommand)]
@@ -152,6 +170,8 @@ pub enum HookCommand {
     SubagentStop,
     /// When a turn ends on an API error: a rate limit holds Claude dispatches until its reset
     StopFailure,
+    /// After a compaction (SessionStart): the owner's messages word for word
+    AfterCompact,
     /// The status line's JSON, handed on: records Claude's 5-hour and weekly windows, prints nothing, exits 0
     Statusline,
 }
