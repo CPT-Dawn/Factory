@@ -3,7 +3,7 @@
 
 use std::cmp::Ordering;
 
-use factory_core::stats::git::harness_tags;
+use factory_core::stats::git::{HarnessCommit, harness_tags};
 use factory_core::stats::report::{
     CiRun, Commit, Event, M, Report, Session, Store, Window, locale_compare, number_string,
     review_refused, round, to_fixed1,
@@ -646,6 +646,26 @@ fn a_light_review_and_a_spec_review_add_no_ticket() {
     let (rows, _) = report.by_model(&window());
     assert_eq!(rows[0].tickets, 1);
     assert_eq!(rows[0].cost_per_ticket.n, 1.0);
+}
+
+#[test]
+fn a_review_with_no_harness_of_its_own_counts_for_the_one_it_ran_on() {
+    let mut at = clean_review(FROM + 10, "t1");
+    at.data["round"] = json!(1);
+    let store = Store {
+        events: vec![at],
+        harness: vec![HarnessCommit {
+            sha: "abc1234".into(),
+            ts: FROM - DAY,
+            subject: "feat: a harness".into(),
+        }],
+        ..Store::default()
+    };
+    let text = scorecard(&store);
+    assert!(
+        text.contains("| abc1234 | feat: a harness | 0 | – | – | 100% (1) |"),
+        "{text}"
+    );
 }
 
 #[test]

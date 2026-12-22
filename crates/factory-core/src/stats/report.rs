@@ -15,7 +15,7 @@ use serde_json::{Map, Value, json};
 
 use crate::review::{Place, is_spec};
 
-use super::git::{HarnessCommit, HarnessTag};
+use super::git::{self, HarnessCommit, HarnessTag};
 use super::js;
 use super::prices::{self, Usage, family};
 
@@ -2249,7 +2249,11 @@ impl Report<'_> {
             .filter(|r| is_str(r, "outcome", "ok") && round_of(r) <= 1.0)
             .collect();
         let version_of = |r: &Event| {
-            let h = present(r, "harness").map_or_else(|| "?".to_owned(), js_string);
+            // A factory review's event names none: it ran on the harness of its moment.
+            let h = present(r, "harness").map_or_else(
+                || git::harness_at(&self.store.harness, r.ts).unwrap_or_else(|| "?".to_owned()),
+                js_string,
+            );
             h.strip_suffix("+dirty").map_or(h.clone(), str::to_owned)
         };
         let mut versions: Vec<String> = Vec::new();

@@ -209,8 +209,8 @@ Sessions grouped by the newest DotFiles harness commit when they started (uncomm
 | harness | change | sessions | tool fail | interrupts/attended | r1 clean (reviews) |
 |---|---|---|---|---|---|
 | ffffff0 |  | 0 | – | – | 100% (1) |
-| ? |  | 6 | 0% | – | 75% (4) |
-| eea3d9e | fix(claude): second harness | 12 | 0% | 5.0 | 40% (5) |
+| ? |  | 6 | 0% | – | – (0) |
+| eea3d9e | fix(claude): second harness | 12 | 0% | 5.0 | 56% (9) |
 | 0000000 |  | 8 | 1% | 6.0 | – (0) |
 | f620b7b | feat(skills): first harness | 11 | 1% | 3.0 | 36% (11) |
 
