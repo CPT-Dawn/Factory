@@ -96,6 +96,7 @@ pub fn plan(ask: &Reserve, board: &Board, now: i64) -> Plan {
             devices: None,
             most_phones: 0,
             devices_wait: None,
+            redeems: false,
             on_phones: false,
         };
         match decide(&one, &board, now) {

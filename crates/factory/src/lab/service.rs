@@ -2166,60 +2166,6 @@ fn try_grant(
         } else {
             Room::default()
         };
-        if claimed.is_some()
-            && p.devices.is_none()
-            && let (Some(lease), Some(project)) = (&lease, &p.project)
-        {
-            // Its stack starts on room as any held slot's does (#226).
-            let running = lease
-                .slot
-                .and_then(|slot| facts.running.get(slot as usize).copied())
-                .unwrap_or(false);
-            let free = Free::of(room, 0);
-            if starts_stack(p)
-                && let Some(why) = grant::held_stack_wait(
-                    running,
-                    free.room_mb,
-                    facts.cfg.host_floor_mb,
-                    free.ci_headroom_mb,
-                )
-            {
-                c.execute_batch("ROLLBACK TO claim")?;
-                c.execute_batch("RELEASE claim")?;
-                events::waiting(c, waiter, &why)?;
-                return Ok(Err(Refused::Wait(why)));
-            }
-            c.execute_batch("RELEASE claim")?;
-            let previous = match lease.slot {
-                Some(slot) => store::claim_slot(c, &project.name, slot, &p.worktree)?,
-                None => None,
-            };
-            let schema = match lease.slot {
-                Some(slot) => store::slot_schema(c, &project.name, slot)?,
-                None => None,
-            };
-            store::touch(c, lease.id, now)?;
-            granted_stack(c, p, lease)?;
-            let reservation = claimed.as_ref().map(|r| r.id);
-            events::lease_began(c, lease.id, reservation, 0)?;
-            let waited = events::wait_event(c, waiter, &asked(p), true, None, now)?;
-            store::delete_waiter(c, waiter)?;
-            ends_with_run(c, p, waiter, lease, claimed.as_ref())?;
-            return Ok(Ok(Taken {
-                granted: Granted {
-                    lease: lease.clone(),
-                    previous,
-                    schema,
-                    ci_booked_mb: facts.ci_booked_mb,
-                },
-                fresh: true,
-                boots: Vec::new(),
-                phones: Vec::new(),
-                reused: Vec::new(),
-                from: claimed,
-                waited,
-            }));
-        }
         // A request that starts a stack and boots emulators claims both from one room: its
         // emulators are planned on room less the stack's need (none when a slot's stack already
         // runs, which it would take), and its stack on room less the emulators' RAM.
@@ -2348,6 +2294,7 @@ fn try_grant(
             devices,
             most_phones,
             devices_wait,
+            redeems: claimed.is_some() && p.devices.is_none(),
             on_phones,
         };
         let (slot, new) = match grant::decide(&ask, &board, now) {

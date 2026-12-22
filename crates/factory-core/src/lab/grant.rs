@@ -42,6 +42,9 @@ pub struct Ask {
     /// Why the devices it asks for are not to be had now, when they are not: it waits once its
     /// turn in the queue comes, before any slot is looked at.
     pub devices_wait: Option<String>,
+    /// It redeems a reservation and asks for no device: the slot is its own already, so it takes no
+    /// turn in the queue.
+    pub redeems: bool,
     /// Free phones serve it: it then waits for no waiter that can take only an emulator.
     pub on_phones: bool,
 }
@@ -96,7 +99,7 @@ fn too_little(room_mb: i64, at_least: i64, ci_headroom_mb: i64) -> String {
 /// Why the stack of a slot already held (a lease's, or a reservation's being redeemed) can't
 /// start on room `room_mb` (#226), or none: a stack `running` takes nothing more, and one that is
 /// not waits while room, which already holds its need as promised, is below the floor.
-pub fn held_stack_wait(
+fn held_stack_wait(
     running: bool,
     room_mb: i64,
     floor_mb: i64,
@@ -146,7 +149,9 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
         slots: &slots,
         phones: &phones,
     };
-    if let Some(why) = queue_turn(&queue, ask.waiter, &counts, now) {
+    if !ask.redeems
+        && let Some(why) = queue_turn(&queue, ask.waiter, &counts, now)
+    {
         return Decision::Wait(why);
     }
     if let Some(why) = &ask.devices_wait {
@@ -290,6 +295,7 @@ mod tests {
             devices: None,
             most_phones: 2,
             devices_wait: None,
+            redeems: false,
             on_phones: false,
         }
     }
@@ -424,6 +430,22 @@ mod tests {
     }
 
     #[test]
+    fn a_reservation_is_redeemed_out_of_turn() {
+        let queue = vec![entry(1, 0, 0, 2, 2), entry(2, 1, 1, 2, 2)];
+        let b = board(vec![holding(1, 1, 1)], queue, 2);
+        let mut a = ask(2, 2, 2, Some(Some(1)));
+        assert!(matches!(decide(&a, &b, 0), Decision::Wait(_)));
+        a.redeems = true;
+        assert_eq!(
+            decide(&a, &b, 0),
+            Decision::Grant {
+                slot: Some(1),
+                new: false
+            }
+        );
+    }
+
+    #[test]
     fn an_owner_at_its_cap_waits_and_steps_aside_for_the_next() {
         let b = board(
             vec![holding(0, 0, 0)],
@@ -513,6 +535,7 @@ mod tests {
             devices: None,
             most_phones: 2,
             devices_wait: None,
+            redeems: false,
             on_phones: false,
         };
         assert_eq!(
@@ -566,6 +589,7 @@ mod tests {
             devices,
             most_phones: 2,
             devices_wait: None,
+            redeems: false,
             on_phones: false,
         }
     }
