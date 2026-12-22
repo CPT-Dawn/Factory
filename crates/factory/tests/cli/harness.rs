@@ -11,8 +11,7 @@ use crate::support::world::{Tracking, World, poll_until};
 use rustix::process::Signal;
 
 use crate::support::{
-    DEADLINE, Sandbox, SetOnDrop, finish, kill_group, processes_naming, run, spawn,
-    write_executable,
+    Sandbox, SetOnDrop, finish, kill_group, processes_naming, run, spawn, write_executable,
 };
 
 #[test]
@@ -127,39 +126,37 @@ fn a_world_step_never_shows_the_fakes_a_half_written_world() {
 fn a_killed_emulator_is_gone_from_adb_before_its_unit_is() {
     let sandbox = Sandbox::new();
     let world = World::install(&sandbox);
-    let start = || {
+    let stream = world.track_devices_long(&sandbox);
+    assert!(
+        poll_until(|| !world.streamed().is_empty()),
+        "the stream never began"
+    );
+    let stops: [&[&str]; 2] = [
+        &["adb", "-s", "emulator-5580", "emu", "kill"],
+        &["systemctl", "--user", "stop", "devlab-emu-0"],
+    ];
+
+    for stop in stops {
         let started = run(sandbox.command(
             "systemd-run",
             &["--user", "--unit=devlab-emu-0", "emulator", "-port", "5580"],
         ));
         assert_eq!(started.code, 0, "{started:?}");
-    };
-    let mut lost = 0;
+        world.settle_trackers();
+        // A frozen stream holds the stop up between adb's part and the unit's.
+        stream.freeze();
+        let stopping = spawn(sandbox.command(stop[0], &stop[1..]));
+        let held = poll_until(|| world.stop_looks() >= 1);
+        let (devices, units) = (world.read("devices"), world.read("units"));
+        stream.thaw();
+        let stopped = finish(stopping);
 
-    for _ in 0..40 {
-        start();
-        std::thread::scope(|scope| {
-            let kill = scope
-                .spawn(|| run(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"])));
-            // The daemon's own order: its unit ended, it boots the next emulator on the serial.
-            let given_up = Instant::now() + DEADLINE;
-            while world.read("units").contains("devlab-emu-0") {
-                assert!(Instant::now() < given_up, "the kill never ended the unit");
-            }
-            start();
-            assert_eq!(kill.join().unwrap().code, 0);
-        });
-        if world.read("devices").matches("emulator-5580").count() != 1 {
-            lost += 1;
-        }
-        let killed = run(sandbox.command("adb", &["-s", "emulator-5580", "emu", "kill"]));
-        assert_eq!(killed.code, 0, "{killed:?}");
+        assert!(held, "{stop:?} never waited for the stream: {stopped:?}");
+        assert!(!devices.contains("emulator-5580"), "{stop:?}: {devices}");
+        assert!(units.contains("devlab-emu-0"), "{stop:?}: {units}");
+        assert_eq!(stopped.code, 0, "{stopped:?}");
+        assert!(!world.read("units").contains("devlab-emu-0"));
     }
-
-    assert_eq!(
-        lost, 0,
-        "the next emulator's line was taken out with the killed one's"
-    );
 }
 
 /// A script the harness writes runs at once, though other threads fork meanwhile: a fork that
