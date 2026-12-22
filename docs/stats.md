@@ -27,6 +27,11 @@ both noise (#331):
   `diff -q` or `command -v`. It stays a failure when another command of that list may have exited
   1 (`test -f x && bun test`).
 
+A session belongs to the repo of the directory it started in, and a worktree's to its main repo.
+Once git can't read that directory, the repo is the one its path names
+(`.herdr/worktrees/<repo>/…` or `<repo>/.claude/worktrees/…`), else the one an earlier pass
+stored, else the directory's name.
+
 A session's tokens are kept as totals and, in `sessions.usage`, by model, with prompts over 100K
 tokens apart and 5-minute cache writes apart from 1-hour ones. When the parser or the classifier
 reads an unchanged log differently, `PARSER` in `crates/factory/src/stats.rs` goes up by one and the
