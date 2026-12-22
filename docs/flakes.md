@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-22: install::an_upgrade_while_the_socket_listens_keeps_the_socket
+
+- **Symptom**: every run on the PC after 09:00 local time failed at `install.rs:448` with 3 ledger lines for 2, main (6965e5c) included. CI had passed at 01:40 UTC.
+- **Cause**: the test. The socket starts the installed copy of the binary, which reads none of the test build's variables (`paths::test_path`), `FACTORY_DOCTOR_RUNS=off` among them. The daemon then runs the doctor once it is past 09:00, and the `doctor` event was the third line.
+- **Fix**: the test counts the `review` events it sent.
+
 ## 2026-12-22: lab::sigterm_while_the_command_runs_reaches_the_command_and_the_ledger
 
 - **Symptom**: the push run of #341 (539639f, run 50943739408) failed at `support/mod.rs:434`: `process 170024 outlived 30s`. The pull_request run of the same commit passed.
