@@ -1,6 +1,7 @@
 //! The lab's daemon methods and what they carry. The CLI reads configs, finds the owner and runs
 //! stacks; the daemon keeps the lease store and decides grants.
 
+use factory_core::lab::config::EMULATOR_GUEST_MB;
 use factory_core::lab::devices::{Held, PhonePick, Reclaimed, lost, reclaimed_lost};
 use factory_core::lab::queue::{Holding, QueueEntry};
 use serde::{Deserialize, Serialize};
@@ -247,6 +248,11 @@ pub struct Reserved {
     pub reservations: Vec<Reservation>,
 }
 
+/// The guest's memory a `devlab` from before `emulatorGuestMB` asks for.
+fn default_guest_mb() -> i64 {
+    EMULATOR_GUEST_MB
+}
+
 /// The devices a request asks for, and the machine settings their grant and boot follow.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceAsk {
@@ -255,6 +261,9 @@ pub struct DeviceAsk {
     pub mode: String,
     pub max_emulators: u32,
     pub emulator_ram_mb: i64,
+    /// The memory of an emulator's guest.
+    #[serde(default = "default_guest_mb")]
+    pub emulator_guest_mb: i64,
     pub host_floor_mb: i64,
     pub port_base: u32,
     pub image: String,

@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, Once, OnceLock, mpsc};
 use std::time::Duration;
 
 use factory_adapters::adb::{AdbCli, AdbTrack};
-use factory_adapters::emulator::{EmulatorSpec, avd_for, level_image};
+use factory_adapters::emulator::{EmulatorSpec, avd_for, level_image, serves};
 use factory_core::admission::Peaks;
 use factory_core::admission::admits;
 use factory_core::event::Fields;
@@ -1632,7 +1632,7 @@ fn plan(
                     && !stopping.emulators.contains(&e.idx)
                     && state_of(seen, &e.serial) == Some("device")
                     && (e.gpu.as_deref() == Some(ask.gpu.as_str())
-                        && e.avd == avd_for(e.idx, ask.api, &ask.image))
+                        && serves(e.idx, &e.avd, ask.api))
                         == as_asked
             })
             .map(|e| e.serial.clone())
@@ -2114,7 +2114,7 @@ fn try_grant(
         if let Some(ask) = &p.devices
             && let (Some(api), Some(seen)) = (ask.api, &attached)
             && let Some(lease) = serving(c, p)?
-            && let Some(refused) = named::other_level(c, api, ask, &lease, seen)?
+            && let Some(refused) = named::other_level(c, api, &lease, seen)?
         {
             return Ok(Err(refused));
         }

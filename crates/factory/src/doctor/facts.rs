@@ -13,21 +13,24 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
+use factory_adapters::emulator::{self, SystemdEmulators};
 use factory_adapters::git::{GitRepo, Repo as _};
 use factory_adapters::process;
 use factory_adapters::stats::GitHistory;
 use factory_adapters::upkeep::GitUpkeep;
 use factory_core::doctor::{
-    self, Branch, Daemon, Diagnosis, Doc, Facts, Files, PrivateList, Read, Replies, Repo, Skill,
-    Used, Worktree, quoted_paths,
+    self, Avd, Avds, Branch, Daemon, Diagnosis, Doc, Facts, Files, PrivateList, Read, Replies,
+    Repo, Skill, Used, Worktree, quoted_paths,
 };
 use factory_core::hook;
+use factory_core::lab::emulator::{free_indexes, index_of, unit_name};
 use factory_core::tier::Tier;
 use factory_core::timestamp::Timestamp;
 use serde_json::Value;
 
 use crate::cli;
 use crate::config::{self, Cli};
+use crate::lab;
 use crate::lock;
 use crate::output::Failure;
 use crate::paths::{self, Paths};
@@ -92,6 +95,7 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         disk_percent: disk_percent(&paths.state),
         state_bytes,
         state_gb: config::doctor_state_gb(paths).map_err(said),
+        avds: avds(),
         weekly: with(&store, Store::claude_quota).map(|quota| quota.weekly),
         experiments: dotfiles
             .clone()
@@ -103,6 +107,37 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         fallbacks,
         private_list: private_list(),
         hook_config: config::hook_settings(&paths.config).map(drop).map_err(said),
+    })
+}
+
+/// The AVDs devlab made, with what each takes on the disk.
+fn avds() -> Read<Avds> {
+    let machine = lab::machine_config().map_err(said)?;
+    // devlab never boots an emulator whose serial the config reserves, so its slot is skipped.
+    let reserved: Vec<u32> = machine
+        .reserved_devices
+        .iter()
+        .filter_map(|serial| index_of(serial, machine.emulator_port_base))
+        .collect();
+    let systemd = SystemdEmulators {
+        look_every: paths::unit_look_every(),
+    };
+    let made = emulator::avds()?.into_iter().map(|avd| {
+        Ok(Avd {
+            slot: avd.idx,
+            of_level: avd.api.is_some(),
+            // Each start and stop of an emulator makes and removes files in its AVD's folder.
+            used: changed(&avd.dir).map_err(cannot(&avd.dir))?,
+            bytes: disk_bytes(&avd.dir)?,
+            running: systemd.unit_active(&unit_name(avd.idx)) == Some(true),
+            delete: emulator::delete_command(&avd.name),
+            name: avd.name,
+        })
+    });
+    Ok(Avds {
+        max_emulators: machine.max_emulators,
+        slots: free_indexes(&reserved, machine.max_emulators),
+        made: made.collect::<Read<_>>()?,
     })
 }
 

@@ -285,7 +285,7 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
     let out = home.doctor();
     let report = home.path("state/factory/doctor.md");
     let line = format!(
-        "doctor: 15 ok, 0 warnings, 0 failures, private-address guard off → {}\n",
+        "doctor: 16 ok, 0 warnings, 0 failures, private-address guard off → {}\n",
         report.display()
     );
     let text = fs::read_to_string(&report).unwrap();
@@ -294,12 +294,12 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
         (0, line.as_str()),
         "{out:?}\n{text}"
     );
-    assert_eq!(text.matches(": ok\n").count(), 15, "{text}");
+    assert_eq!(text.matches(": ok\n").count(), 16, "{text}");
 
     let status = home.sandbox.factory(&["status"]);
     assert_eq!(
         status.stdout_lines().last(),
-        Some(&"doctor: 15 ok, 0 warnings, 0 failures, 0m ago"),
+        Some(&"doctor: 16 ok, 0 warnings, 0 failures, 0m ago"),
         "{status:?}"
     );
     // A run by hand is no daily run.
@@ -325,7 +325,7 @@ fn the_doctor_counts_the_addresses_the_guard_holds_and_never_names_one() {
     let out = home.doctor();
     let report = fs::read_to_string(home.path("state/factory/doctor.md")).unwrap();
     assert!(
-        out.stdout.contains("15 ok") && out.stdout.contains("guard holds 2 addresses"),
+        out.stdout.contains("16 ok") && out.stdout.contains("guard holds 2 addresses"),
         "{out:?}"
     );
     assert!(report.contains("guard holds 2 addresses"), "{report}");
@@ -753,6 +753,32 @@ fn a_full_disk_a_big_state_folder_and_a_spent_week_fail() {
     home.put("config/factory/config.toml", "");
     home.weekly(95.0);
     home.only("room", "failure", "weekly window is 95% used");
+}
+
+#[test]
+fn an_avd_past_the_emulator_cap_warns_and_an_old_one_of_a_level_does_too() {
+    let home = Home::new();
+    let avd = |name: &str| format!("home/.android/avd/{name}.avd");
+    for name in ["devlab-0", "devlab-0-api34", "Pixel_6"] {
+        home.put(&format!("{}/config.ini", avd(name)), "");
+        age(&home.path(&avd(name)), 29);
+    }
+    assert_eq!(home.found(), []);
+    home.put(&format!("{}/config.ini", avd("devlab-2")), "");
+    home.only(
+        "emulators",
+        "warning",
+        "no slot boots AVD devlab-2 (0.0 GB): maxEmulators is 2",
+    );
+    home.put("config/devlab/config.json", r#"{"maxEmulators": 3}"#);
+    age(&home.path(&avd("devlab-0-api34")), 31);
+    home.only("emulators", "warning", "was last used 31 days ago");
+    let report = fs::read_to_string(home.path("state/factory/doctor.md")).unwrap();
+    assert!(
+        report.contains("avdmanager delete avd -n devlab-0-api34"),
+        "{report}"
+    );
+    assert!(home.path(&avd("devlab-0-api34")).exists());
 }
 
 #[test]

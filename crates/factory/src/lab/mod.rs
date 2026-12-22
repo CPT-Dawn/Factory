@@ -62,6 +62,6 @@ fn at_once<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> 
 }
 
 pub use cli::main;
-pub use context::ci_slice;
+pub use context::{ci_slice, machine_config};
 pub use native::{COMMANDS as NATIVE_COMMANDS, main as native};
 pub use wait::wait as wait_lease;
