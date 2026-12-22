@@ -99,18 +99,17 @@ pub enum Boot {
 
 /// Ready only while its process runs, adb lists it and it says it finished booting.
 pub fn boot_step(idx: u32, serial: &str, look: Look) -> Boot {
+    let unit = unit_name(idx);
+    let log = format!("see: journalctl --user -u {unit} -n 50");
     if look.unit_active == Some(false) {
-        let unit = unit_name(idx);
-        return Boot::Failed(format!(
-            "{unit} exited while booting; see: journalctl --user -u {unit} -n 50"
-        ));
+        return Boot::Failed(format!("{unit} exited while booting; {log}"));
     }
     if look.unit_active == Some(true) && look.attached && look.boot_completed {
         return Boot::Ready;
     }
     if look.elapsed_sec >= BOOT_TIMEOUT_SEC {
         return Boot::Failed(format!(
-            "{serial} did not finish booting in {BOOT_TIMEOUT_SEC} s"
+            "{serial} did not finish booting in {BOOT_TIMEOUT_SEC} s; {log}"
         ));
     }
     Boot::Wait
@@ -219,7 +218,10 @@ mod tests {
         );
         assert_eq!(
             boot_step(0, "emulator-5580", look(Some(true), false, false, 240)),
-            Boot::Failed("emulator-5580 did not finish booting in 240 s".into())
+            Boot::Failed(
+                "emulator-5580 did not finish booting in 240 s; see: journalctl --user -u devlab-emu-0 -n 50"
+                    .into()
+            )
         );
     }
 
@@ -231,7 +233,10 @@ mod tests {
         );
         assert_eq!(
             boot_step(0, "emulator-5580", look(None, true, false, 240)),
-            Boot::Failed("emulator-5580 did not finish booting in 240 s".into())
+            Boot::Failed(
+                "emulator-5580 did not finish booting in 240 s; see: journalctl --user -u devlab-emu-0 -n 50"
+                    .into()
+            )
         );
     }
 
