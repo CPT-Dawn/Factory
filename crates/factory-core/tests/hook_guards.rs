@@ -82,6 +82,78 @@ fn an_rm_on_what_the_shell_expands_and_a_quoted_dollar_in_a_grep_pattern_pass() 
 }
 
 #[test]
+fn a_recursive_rm_under_a_variable_that_may_be_empty_is_denied() {
+    let commands = [
+        "rm -rf \"$D\"/*",
+        "rm -r ${D}/x",
+        "rm -rf $D/",
+        "rm -fR \"$D/x\"",
+        "rm --recursive -f \"${D}/x\"",
+        "rm --rec $D/x",
+        "rm $D/x -rf",
+        "rm -rf /tmp/a \"$D\"/b",
+        "rm -rf -- \"$D\"/x",
+        "cd /tmp && sudo rm -rf $D/x",
+        "rm -rf ${D%/}/x",
+        "rm -rf ${D:-}/x",
+        "bash -c 'rm -rf \"$D\"/x'",
+        // An empty value, one set for another shell, too late, or for rm alone, is none.
+        "D=; rm -rf $D/x",
+        "D=\"\"; rm -rf $D/x",
+        "(D=/tmp/x); rm -rf $D/x",
+        "rm -rf $D/x; D=/tmp/x",
+        "D=/tmp/x rm -rf \"$D\"/x",
+        "D=/tmp/x true; rm -rf $D/x",
+        "E=/tmp/x; rm -rf $D/x",
+    ];
+    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
+    assert_denied_with(&calls, "write ${D:?}/");
+    assert_denied_with(
+        &[
+            repl("await $`rm -rf \"$D\"/*`"),
+            repl("await $('rm -r $D/x')"),
+        ],
+        "write ${D:?}/",
+    );
+}
+
+#[test]
+fn a_recursive_rm_under_a_variable_with_a_value_and_its_lookalikes_pass() {
+    let commands = [
+        "rm -rf \"$HOME\"/scratch/x",
+        "rm -rf ${HOME}/scratch/x",
+        "rm -rf \"${D:?}\"/*",
+        "rm -rf ${D:?no folder}/x",
+        "rm -rf ${D:-/tmp/x}/y",
+        "D=/tmp/x; rm -rf \"$D\"/*",
+        "D=$(mktemp -d) && rm -rf \"$D\"/*",
+        "D=/tmp/x\nrm -rf $D/y",
+        "if true; then D=/tmp/x; fi; rm -rf $D/y",
+        "D=/tmp/x; (cd /tmp && rm -rf $D/y)",
+        "export D=/tmp/x; rm -rf $D/y",
+        "local D=/tmp/x; rm -rf $D/y",
+        "for D in a b; do rm -rf $D/y; done",
+        "ls | while read -r D; do rm -rf \"$D\"/y; done",
+        ": \"${D:=/tmp/x}\"; rm -rf $D/y",
+        "D=/tmp/x bash -c 'rm -rf \"$D\"/y'",
+        "D=/tmp/x; bash -c \"rm -rf $D/y\"",
+        "rm -rf \"$D\"",
+        "rm -rf /tmp/$D/x",
+        "rm -rf \"$D\"old/x",
+        "rm -f \"$D\"/x",
+        "rm -rf '$D/x'",
+        "rm -rf \\$D/x",
+        "rm -rf /tmp/x > $D/log",
+        "git rm -r --cached $D/x",
+        "ls -r $D/x",
+        "echo 'rm -rf $D/x'",
+    ];
+    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
+    assert_passes(&calls);
+    assert_passes(&[repl("await $`rm -rf ${dir}/x`")]);
+}
+
+#[test]
 fn a_js_object_run_as_a_command_is_denied() {
     let commands = [
         "[object Object]",

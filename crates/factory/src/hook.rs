@@ -120,9 +120,8 @@ fn answer(command: &HookCommand) -> Result<Option<Value>, Failure> {
     })
 }
 
-/// How long the permission-request hook gives git to name the repo, and the daemon to log the
-/// event: past its own timeout Claude Code drops a hook's answer, and the dialog would open.
-const GIT_PATIENCE: Duration = Duration::from_secs(1);
+/// How long the permission-request hook gives the daemon to log the event: past its own timeout
+/// Claude Code drops a hook's answer, and the dialog would open.
 const LOG_PATIENCE: Duration = Duration::from_secs(3);
 
 /// Lands the `dialog` event of a denied command in the ledger.
@@ -146,17 +145,31 @@ fn log_dialog(input: &Value, dialog: hook::Dialog) -> Result<(), Failure> {
     Ok(())
 }
 
-/// The repo a directory belongs to, a worktree's its main repo; the folder's name when git can't
-/// say.
+/// The repo a directory belongs to, a worktree's its main repo; the folder's name outside one.
+/// Read from the `.git` git itself reads, as a git process would spend a good part of the hook's
+/// time budget.
 fn repo_name(dir: &Path) -> String {
-    GitRepo::at(dir)
-        .found_from_dir()
-        .within(GIT_PATIENCE)
-        .name()
-        .unwrap_or_else(|_| {
-            dir.file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
-        })
+    let main = dir.ancestors().find_map(|top| {
+        let git = top.join(".git");
+        if git.is_dir() {
+            return Some(top.to_path_buf());
+        }
+        // A worktree's `.git` names its git dir, whose `commondir` leads to the main repo's.
+        let link = fs::read_to_string(&git).ok()?;
+        let own = top.join(link.strip_prefix("gitdir:")?.trim());
+        match fs::read_to_string(own.join("commondir")) {
+            Ok(common) => fs::canonicalize(own.join(common.trim()))
+                .ok()?
+                .parent()
+                .map(Path::to_path_buf),
+            // A submodule's git dir has none: it is a repo of its own.
+            Err(_) => Some(top.to_path_buf()),
+        }
+    });
+    main.as_deref()
+        .unwrap_or(dir)
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
 }
 
 /// The directory a call runs in: the one its input names, or else the hook's own.

@@ -208,7 +208,8 @@ mod timing {
                 bash_in(&repo, "git add a.txt new.txt && git commit -m x"),
                 (Duration::from_millis(12), Duration::from_millis(40)),
             ),
-            // It asks git for the repo's name and has the daemon log the event.
+            // It waits for the daemon to log the event: about 1 ms idle, up to 6 ms at four times
+            // as many busy threads as cores, as the daemon's own waits for a CPU count.
             (
                 "permission-request",
                 json!({
@@ -217,7 +218,7 @@ mod timing {
                     "tool_name": "Bash",
                     "tool_input": {"command": "rm -rf $(pwd)"},
                 }),
-                plain,
+                (Duration::from_millis(5), Duration::from_millis(20)),
             ),
             (
                 "post-tool",

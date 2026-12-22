@@ -518,6 +518,10 @@ const OP: &[&str] = &[
     "cd x && op run -- bun test",
     "KEY=$(op read op://dev/key/password) bun test",
     "bash -c 'op read op://dev/key/password'",
+    "KEY=\"$(op read op://dev/key/password)\" bun test",
+    "export KEY=\"$(op read \"op://dev/my key/password\")\"",
+    "echo \"key: `op read op://dev/key/password`\"",
+    "bash -c 'KEY=\"$(op whoami)\"'",
     // The help asked for is the command's that op runs, not op's own.
     "op run -- bun --help",
 ];
@@ -535,6 +539,10 @@ const NOT_OP: &[&str] = &[
     "rg op src",
     "echo op read op://dev/key/password",
     "git commit -m 'op read'",
+    "git commit -m 'read it with \"$(op read x)\"'",
+    "echo \"\\$(op read x)\"",
+    "echo \"$(op --version)\"",
+    "echo \"`date` op read x `date`\"",
     "bun run op",
 ];
 

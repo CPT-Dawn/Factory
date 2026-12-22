@@ -4,6 +4,8 @@
 //! backslashes, and leaves expansions alone. That is enough for a hook that must tell
 //! `npm install` from `git commit -m "no npm here"`.
 
+use std::collections::BTreeMap;
+
 /// One simple command: its words, with quotes and escapes resolved.
 pub type Words = Vec<String>;
 
@@ -26,10 +28,36 @@ pub enum Part {
 /// What a word holds in place of a command substitution's output, which the line does not say.
 const SUBSTITUTION: &str = "$(…)";
 
+/// A command line read into its parts, with what the text of a word no longer says once its
+/// quotes are gone.
+#[derive(Default)]
+pub struct Line {
+    pub parts: Vec<Part>,
+    /// The variable each word that starts at a variable's root goes by, by (part, word).
+    roots: BTreeMap<(usize, usize), String>,
+    /// The script of each command substitution inside double quotes, which [`parts`] leaves as
+    /// the text of its word.
+    pub quoted_scripts: Vec<String>,
+}
+
+impl Line {
+    /// The variable word `word` of the command at `part` starts with when a slash follows it, as
+    /// in `"$D"/x`: such a path starts at `/` when the variable is empty. None when it cannot be
+    /// empty there, as in `${D:?}/x` or `${D:-/tmp}/x`.
+    pub fn variable_root(&self, part: usize, word: usize) -> Option<&str> {
+        self.roots.get(&(part, word)).map(String::as_str)
+    }
+}
+
 /// The simple commands of `text`, in order, with where the children they run in start and end.
 /// A command substitution and a subshell hold commands of their own, and a here-document's body
 /// is text, not commands.
 pub fn parts(text: &str) -> Vec<Part> {
+    line(text).parts
+}
+
+/// [`parts`], with what the quoting said.
+pub fn line(text: &str) -> Line {
     let chars: Vec<char> = text.chars().collect();
     let mut out = Lexer::default();
     let mut in_backticks = false;
@@ -62,10 +90,20 @@ pub fn parts(text: &str) -> Vec<Part> {
             }
             '"' => {
                 out.open_word();
+                let mut in_quoted_backticks = false;
                 while at < chars.len() && chars[at] != '"' {
                     let c = chars[at];
                     at += 1;
                     if c != '\\' {
+                        if c == '$' {
+                            out.start_variable(&chars, at);
+                        }
+                        in_quoted_backticks ^= c == '`';
+                        if (c == '$' || in_quoted_backticks)
+                            && let Some(script) = quoted_script(&chars, at)
+                        {
+                            out.quoted_scripts.push(script);
+                        }
                         out.word.push(c);
                         continue;
                     }
@@ -152,11 +190,88 @@ pub fn parts(text: &str) -> Vec<Part> {
                 at += 1;
                 out.substitute();
             }
-            c => out.push(c),
+            c => {
+                if c == '$' {
+                    out.start_variable(&chars, at);
+                }
+                out.push(c);
+            }
         }
     }
     out.end_command();
-    out.parts
+    Line {
+        parts: out.parts,
+        roots: out.roots,
+        quoted_scripts: out.quoted_scripts,
+    }
+}
+
+/// The script of the command substitution whose `$` or opening backquote, inside double quotes,
+/// is the character before `at`.
+fn quoted_script(chars: &[char], at: usize) -> Option<String> {
+    let (start, end) = match (chars[at - 1], chars.get(at)) {
+        ('$', Some('(')) => (at + 1, closing(chars, at + 1, '(', ')')?),
+        ('`', _) => (at, at + chars[at..].iter().position(|c| *c == '`')?),
+        _ => return None,
+    };
+    Some(chars[start..end].iter().collect())
+}
+
+/// Where the `close` that ends what an `open` before `from` started is, pairs and quoted text
+/// between them skipped.
+fn closing(chars: &[char], from: usize, open: char, close: char) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut quote = None;
+    let mut escaped = false;
+    for (at, &c) in chars.iter().enumerate().skip(from) {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote.is_some() {
+            quote = quote.filter(|q| *q != c);
+        } else if matches!(c, '\'' | '"') {
+            quote = Some(c);
+        } else if c == open {
+            depth += 1;
+        } else if c == close {
+            if depth == 0 {
+                return Some(at);
+            }
+            depth -= 1;
+        }
+    }
+    None
+}
+
+/// The name of the variable whose `$` is before `at` when a slash follows it, past the quotes
+/// that close there. None for one with a stand-in for an empty value: `${D:?}`, `${D:-word}` or
+/// `${D:=word}`.
+fn root_variable(chars: &[char], at: usize) -> Option<String> {
+    let braced = chars.get(at) == Some(&'{');
+    let start = at + usize::from(braced);
+    let name: String = chars[start..]
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+        .collect();
+    if !name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+        return None;
+    }
+    let mut end = start + name.len();
+    if braced {
+        let close = closing(chars, end, '{', '}')?;
+        let stands_in = match &chars[end..close] {
+            [':', '?', ..] => true,
+            [':', '-' | '=', word @ ..] => !word.is_empty(),
+            _ => false,
+        };
+        if stands_in {
+            return None;
+        }
+        end = close + 1;
+    }
+    let next = chars[end..].iter().find(|c| !matches!(c, '"' | '\''));
+    (next == Some(&'/')).then_some(name)
 }
 
 /// Where a here-document's body that starts at `from` ends: after its delimiter line.
@@ -193,15 +308,30 @@ struct Lexer {
     /// What each open `(`, `$(` or backquote interrupted: for a command substitution, the
     /// command it is part of, which goes on once it closes; none for a subshell.
     open: Vec<Option<Interrupted>>,
+    /// The variable the word being read starts with, as [`Line::variable_root`] gives it, and
+    /// those of the command's words so far, by word.
+    root: Option<String>,
+    word_roots: Vec<(usize, String)>,
+    roots: BTreeMap<(usize, usize), String>,
+    quoted_scripts: Vec<String>,
 }
 
 /// The command a command substitution interrupted, with the word it is part of.
 struct Interrupted {
     words: Words,
     word: String,
+    root: Option<String>,
+    word_roots: Vec<(usize, String)>,
 }
 
 impl Lexer {
+    /// Notes the variable whose `$` is before `at`, when the word being read starts with it.
+    fn start_variable(&mut self, chars: &[char], at: usize) {
+        if self.word.is_empty() {
+            self.root = root_variable(chars, at);
+        }
+    }
+
     fn push(&mut self, c: char) {
         self.open_word();
         self.word.push(c);
@@ -218,6 +348,9 @@ impl Lexer {
 
     fn end_word(&mut self) {
         if self.in_word {
+            if let Some(root) = self.root.take() {
+                self.word_roots.push((self.words.len(), root));
+            }
             self.words.push(std::mem::take(&mut self.word));
             self.in_word = false;
         }
@@ -225,6 +358,10 @@ impl Lexer {
 
     fn end_command(&mut self) {
         self.end_word();
+        let part = self.parts.len();
+        let roots = self.word_roots.drain(..);
+        self.roots
+            .extend(roots.map(|(word, root)| ((part, word), root)));
         if !self.words.is_empty() {
             self.parts
                 .push(Part::Command(std::mem::take(&mut self.words)));
@@ -237,6 +374,8 @@ impl Lexer {
         let interrupted = Interrupted {
             words: std::mem::take(&mut self.words),
             word: std::mem::take(&mut self.word),
+            root: self.root.take(),
+            word_roots: std::mem::take(&mut self.word_roots),
         };
         self.in_word = false;
         self.open.push(Some(interrupted));
@@ -250,6 +389,8 @@ impl Lexer {
         if let Some(Some(was)) = self.open.pop() {
             self.words = was.words;
             self.word = was.word;
+            self.root = was.root;
+            self.word_roots = was.word_roots;
             self.push_str(SUBSTITUTION);
         }
     }
@@ -433,9 +574,11 @@ const OPTIONS_WITH_VALUE: &[(&str, &str)] = &[
 ];
 
 fn is_assignment(word: &str) -> bool {
-    let Some((name, _)) = word.split_once('=') else {
-        return false;
-    };
+    word.split_once('=').is_some_and(|(name, _)| is_name(name))
+}
+
+/// Whether `name` can name a variable.
+pub fn is_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()

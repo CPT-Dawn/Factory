@@ -347,7 +347,7 @@ fn pre_tool_lets_a_push_given_its_time_through_in_silence() {
 }
 
 #[test]
-fn pre_tool_denies_a_repl_wait_loop_and_a_bash_burner() {
+fn pre_tool_denies_a_repl_wait_loop_a_bash_burner_and_an_rm_under_a_variable() {
     let sandbox = Sandbox::new();
     for (call, fix) in [
         (
@@ -355,6 +355,7 @@ fn pre_tool_denies_a_repl_wait_loop_and_a_bash_burner() {
             "one wait per REPL call.",
         ),
         (bash("while :; do :; done"), "CPUQuota=200%"),
+        (bash("rm -rf \"$D\"/*"), "${D:?}"),
     ] {
         let out = pre_tool(&sandbox, &call);
 
