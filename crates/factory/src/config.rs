@@ -407,7 +407,7 @@ fn watched(
             path.display()
         )));
     }
-    let mut repos = checkouts.find(&factory_adapters::git::Git, &paths.kode);
+    let mut repos = checkouts.find(&paths.kode);
     repos.retain(|(repo, _)| !excluded.iter().any(|e| e.eq_ignore_ascii_case(repo)));
     Ok(repos)
 }

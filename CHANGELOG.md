@@ -36,6 +36,7 @@ What changes for whoever runs Factory, newest first. Versions follow [Semantic V
 - The event of a failed review names the reviewer that failed, not one passed over after it.
 - An agy usage answer that can't be read is asked again by the next review.
 - SIGTERM, SIGINT or SIGHUP to `factory review` ends its reviewer too.
+- A stats pass and the CI watcher read each checkout's own repository when they inherited a git hook's `GIT_DIR`.
 
 ## 1.1.0, 2026-12-22
 

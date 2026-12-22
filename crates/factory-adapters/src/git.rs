@@ -176,7 +176,11 @@ impl GitRepo {
         cmd
     }
 
-    fn output_within(&self, args: &[&str], timeout: Duration) -> Result<Output, GitError> {
+    pub(crate) fn output_within(
+        &self,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<Output, GitError> {
         process::run(self.command(args), timeout)
             .map_err(|e| GitError(format!("git {}: {e}", args.join(" "))))
     }

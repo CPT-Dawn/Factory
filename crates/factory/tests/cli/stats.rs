@@ -15,9 +15,9 @@ use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use serde_json::{Map, Value, json};
 
-use crate::support::Sandbox;
 use crate::support::seed;
 use crate::support::world::poll_until;
+use crate::support::{Sandbox, finish, spawn};
 
 /// The moment every input file was last changed; a review's prompt, 100 s before.
 const T: u64 = 1_795_400_000;
@@ -642,6 +642,28 @@ fn log_in(sandbox: &Sandbox, id: &str, cwd: &str) {
     let file = dir.join(format!("{id}.jsonl"));
     let before = fs::read_to_string(&file).unwrap_or_default();
     fs::write(file, format!("{before}{line}\n")).unwrap();
+}
+
+#[test]
+fn a_pass_reads_each_checkouts_own_history_whatever_git_dir_it_inherited() {
+    let sandbox = Sandbox::new();
+    let shop = sandbox.kode_repo("shop", "https://github.com/CPT-Dawn/shop.git");
+    sandbox.git(
+        &shop,
+        &["commit", "-q", "--allow-empty", "-m", "chore: one"],
+    );
+    // Two commits on main, in a repo no pass watches, as a git hook's GIT_DIR would name it.
+    let elsewhere = sandbox.repo();
+    sandbox.git(&elsewhere, &["branch", "-q", "-f", "main", "work"]);
+    let mut cmd = sandbox.factory_command(&["stats", "collect", "--no-gh", "--json"]);
+    cmd.env("GIT_DIR", elsewhere.join(".git"));
+
+    let out = finish(spawn(cmd));
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let got: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(got["repos"][0]["name"], "shop", "{got}");
+    assert_eq!(got["repos"][0]["commits"], 1, "{got}");
 }
 
 #[test]

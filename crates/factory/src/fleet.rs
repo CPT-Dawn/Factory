@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use factory_adapters::gh::{CiReads, GhError, HOST};
-use factory_adapters::git::Repos;
+use factory_adapters::git::{GitRepo, Repo};
 use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{Ci, Job, MAIN, Main, MainState, OWNER, RepoCi, github_repo};
 use tokio::sync::broadcast::{
@@ -428,10 +428,9 @@ fn config_stamp(dir: &Path) -> Option<ConfigStamp> {
 
 impl Checkouts {
     /// The git checkouts directly in `kode` that have a remote on one of [`OWNER`]'s repos on
-    /// github.com, as `git` opens them: each repo (`owner/name`, as the remote names it) with its
-    /// folder, in the order of their folder names, each repo once. Asks git only; none when `kode`
-    /// can't be listed.
-    pub fn find(&self, git: &dyn Repos, kode: &Path) -> Vec<(String, PathBuf)> {
+    /// github.com: each repo (`owner/name`, as the remote names it) with its folder, in the order
+    /// of their folder names, each repo once. Asks git only; none when `kode` can't be listed.
+    pub fn find(&self, kode: &Path) -> Vec<(String, PathBuf)> {
         let Ok(entries) = std::fs::read_dir(kode) else {
             return Vec::new();
         };
@@ -462,7 +461,8 @@ impl Checkouts {
                 .filter(|(at, _)| Some(*at) == stamp)
                 .map(|(_, urls)| urls.clone());
             let urls = known.unwrap_or_else(|| {
-                let read = git.at(&dir).remote_urls();
+                // The daemon may have inherited a git hook's GIT_DIR.
+                let read = GitRepo::at(&dir).found_from_dir().remote_urls();
                 if let (Some(stamp), Ok(urls)) = (stamp, &read) {
                     kept.of.insert(dir.clone(), (stamp, urls.clone()));
                 }

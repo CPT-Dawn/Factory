@@ -72,6 +72,29 @@ fn status_shows_the_fleet_the_watcher_read() {
     );
 }
 
+#[test]
+fn a_checkouts_remotes_are_its_own_whatever_git_dir_the_daemon_inherited() {
+    let sandbox = watching(4);
+    FakeGitHub::install(&sandbox);
+    let elsewhere = sandbox.repo();
+    sandbox.git(
+        &elsewhere,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/CPT-Dawn/other.git",
+        ],
+    );
+    // This status starts the daemon, which inherits what a git hook hands on.
+    let mut cmd = sandbox.factory_command(&["status", "--json"]);
+    cmd.env("GIT_DIR", elsewhere.join(".git"));
+    let started = finish(spawn(cmd));
+    assert_eq!(started.code, 0, "{started:?}");
+
+    assert_eq!(shop(&sandbox)["repo"], "CPT-Dawn/shop");
+}
+
 /// What `factory status --json` shows of CPT-Dawn/shop once `what` holds of it.
 fn shop_when(sandbox: &Sandbox, what: impl Fn(&Value) -> bool) -> Value {
     let mut seen = Value::Null;

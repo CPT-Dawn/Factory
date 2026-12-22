@@ -12,6 +12,7 @@ use factory_core::stats::git::{
 use serde_json::Value;
 
 use crate::gh::{Fetched, GhError, failed, http_response};
+use crate::git::GitRepo;
 use crate::process;
 
 /// How long one git or gh call of a pass may take.
@@ -22,16 +23,11 @@ const REPO_TIMEOUT: Duration = Duration::from_secs(5);
 /// The git a stats pass reads.
 pub struct GitHistory;
 
-/// Runs `git -C dir args`: its stdout when it exits 0.
+/// Runs git on the repository found from `dir`, whatever this process inherited: its stdout when
+/// it exits 0.
 fn git(dir: &Path, args: &[&str], timeout: Duration) -> Option<String> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let out = process::run(cmd, timeout).ok()?;
+    let repo = GitRepo::at(dir).found_from_dir();
+    let out = repo.output_within(args, timeout).ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
