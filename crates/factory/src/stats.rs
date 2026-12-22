@@ -493,7 +493,7 @@ fn read_lossy(path: &Path) -> Option<String> {
 
 /// The lines of `log`, one in memory at a time: session logs run to tens of megabytes, and the
 /// allocator would keep that much in each thread's arena that ever read one whole.
-fn lossy_lines(log: fs::File) -> impl Iterator<Item = std::io::Result<String>> {
+pub(crate) fn lossy_lines(log: fs::File) -> impl Iterator<Item = std::io::Result<String>> {
     BufReader::new(log)
         .split(b'\n')
         .map(|line| line.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))

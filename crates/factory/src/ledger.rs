@@ -2,7 +2,7 @@
 //! only by the daemon.
 
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -58,6 +58,14 @@ fn write_line(
     Ok(landed)
 }
 
+/// The event on `line`; none when it isn't a JSON object.
+fn object(line: &str) -> Option<Fields> {
+    match serde_json::from_str(line) {
+        Ok(Value::Object(event)) => Some(event),
+        _ => None,
+    }
+}
+
 /// The ledger's file. Each event is stamped and written as one line under one lock, so lines
 /// never interleave. A ledger that can't be opened fails each write, not the daemon: the lab
 /// goes on without its events (#62), and `factory log` says why it can't log.
@@ -72,21 +80,17 @@ impl Ledger {
     /// factory doesn't know, is left out, and so is a `lead-end`'s, which only the retired lead
     /// layer wrote (ADR 0008).
     pub fn peaks(&self) -> io::Result<Peaks> {
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Peaks::default()),
-            Err(e) => return Err(e),
-        };
         let mut peaks = Peaks::default();
-        // Most lines measure nothing: only those that may are parsed.
-        for event in text
-            .lines()
-            .filter(|line| line.contains("\"peak_mb\""))
-            .filter_map(|line| match serde_json::from_str::<Value>(line) {
-                Ok(Value::Object(event)) => Some(event),
-                _ => None,
-            })
-        {
+        for line in self.lines()? {
+            let line = line?;
+            // Most lines measure nothing: only those that may are parsed.
+            let Some(event) = line
+                .contains("\"peak_mb\"")
+                .then(|| object(&line))
+                .flatten()
+            else {
+                continue;
+            };
             let text = |key: &str| field_text(&event, key);
             let Some(peak) = event.get("peak_mb").and_then(Value::as_u64) else {
                 continue;
@@ -117,23 +121,35 @@ impl Ledger {
         label: &str,
         ends: impl Fn(&Fields) -> bool,
     ) -> io::Result<Option<Fields>> {
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        let mut last = None;
+        for line in self.lines()? {
+            let line = line?;
+            // Few lines are a review's: only those that may be are parsed.
+            let event = line.contains("\"review\"").then(|| object(&line)).flatten();
+            last = event
+                .filter(|event| {
+                    event.get("type").and_then(Value::as_str) == Some("review")
+                        && named(event, "label", label)
+                        && repo.is_none_or(|repo| named(event, "repo", repo))
+                        && ends(event)
+                })
+                .or(last);
+        }
+        Ok(last)
+    }
+
+    /// The ledger's lines, one in memory at a time, and none while it isn't there. It runs to tens
+    /// of megabytes and is read again after each event, on whichever thread asks: read whole, the
+    /// allocator would keep that much in the arena of each.
+    fn lines(&self) -> io::Result<impl Iterator<Item = io::Result<String>>> {
+        let file = match File::open(&self.path) {
+            Ok(file) => Some(file),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
-        Ok(text
-            .lines()
-            .filter_map(|line| match serde_json::from_str::<Value>(line) {
-                Ok(Value::Object(event)) => Some(event),
-                _ => None,
-            })
-            .rfind(|event| {
-                event.get("type").and_then(Value::as_str) == Some("review")
-                    && named(event, "label", label)
-                    && repo.is_none_or(|repo| named(event, "repo", repo))
-                    && ends(event)
-            }))
+        Ok(file
+            .into_iter()
+            .flat_map(|file| BufReader::new(file).lines()))
     }
 
     /// The ledger at `path`; one that can't be opened yet is said once on stderr and tried
@@ -175,30 +191,22 @@ impl Ledger {
             .file
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
-        };
         let fields = event.fields();
-        let found = text
-            .lines()
-            .filter_map(|line| match serde_json::from_str::<Value>(line) {
-                Ok(Value::Object(found)) => Some(found),
-                _ => None,
-            })
-            .find(|found| {
-                found.get("type").and_then(Value::as_str) == Some(event.kind())
-                    && keys.iter().all(|key| {
-                        fields
-                            .get(key)
-                            .is_some_and(|want| found.get(key) == Some(want))
-                    })
-            });
-        match found {
-            Some(found) => Ok(Err(found)),
-            None => write_line(&mut file, &self.path, event).map(Ok),
+        for line in self.lines()? {
+            let Some(found) = object(&line?) else {
+                continue;
+            };
+            let same = found.get("type").and_then(Value::as_str) == Some(event.kind())
+                && keys.iter().all(|key| {
+                    fields
+                        .get(key)
+                        .is_some_and(|want| found.get(key) == Some(want))
+                });
+            if same {
+                return Ok(Err(found));
+            }
         }
+        write_line(&mut file, &self.path, event).map(Ok)
     }
 }
 
