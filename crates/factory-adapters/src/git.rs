@@ -647,7 +647,12 @@ impl Repo for GitRepo {
         {
             let listing = ["diff", "--name-only", "--no-relative", "-z", "--"];
             let args = [&PLAIN_PATHS[..], &listing, &as_strs(spec)].concat();
-            staged.changes.stale = names(&self.git(&args)?);
+            let out = self.output(&args)?;
+            if !out.status.success() {
+                return Err(failed(&args, &out));
+            }
+            // Read as the diffs are, whose files these names are compared with.
+            staged.changes.stale = names(&text_of(&out.stdout));
         }
         let mut untracked = String::new();
         untracked_diff(&top, &listing, &mut untracked)?;
@@ -686,22 +691,26 @@ fn owned(strings: &[&str]) -> Vec<String> {
     strings.iter().map(|s| (*s).to_owned()).collect()
 }
 
-/// The most bytes of a diff that is not all UTF-8 whose other characters are still worth reading.
-const LOSSY_LIMIT: usize = 1 << 20;
-
-/// git's output as text. A binary file's bytes are mostly no UTF-8, and swapping each for the
-/// replacement character costs several times what git took to print them: past
-/// [`LOSSY_LIMIT`] every byte that is not ASCII reads as `?`, which hides no address that is
-/// plain ASCII.
+/// git's output as text. In a line, or a name of a `-z` listing, that is not all UTF-8, every byte
+/// that is not ASCII reads as `?`, which hides no address that is plain ASCII: a binary file has
+/// many, and the replacement character for each costs several times what git took to print them.
+/// Each line is read by itself, so that a merge's two diffs give the same line as the same text
+/// whatever else they hold.
 fn text_of(output: &[u8]) -> String {
-    match std::str::from_utf8(output) {
-        Ok(text) => text.to_owned(),
-        Err(_) if output.len() > LOSSY_LIMIT => output
-            .iter()
-            .map(|&byte| char::from(if byte.is_ascii() { byte } else { b'?' }))
-            .collect(),
-        Err(_) => String::from_utf8_lossy(output).into_owned(),
+    if let Ok(text) = std::str::from_utf8(output) {
+        return text.to_owned();
     }
+    let mut text = String::with_capacity(output.len());
+    for line in output.split_inclusive(|byte| matches!(byte, b'\n' | b'\0')) {
+        match std::str::from_utf8(line) {
+            Ok(line) => text.push_str(line),
+            Err(_) => text.extend(
+                line.iter()
+                    .map(|&byte| char::from(if byte.is_ascii() { byte } else { b'?' })),
+            ),
+        }
+    }
+    text
 }
 
 /// The names of a `-z` listing.

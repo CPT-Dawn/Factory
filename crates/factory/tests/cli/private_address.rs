@@ -208,6 +208,24 @@ fn a_merge_commit_is_judged_by_what_neither_side_has() {
 }
 
 #[test]
+fn a_merge_beside_a_large_binary_file_is_judged_the_same() {
+    let (sandbox, repo) = guarded();
+    sandbox.git(&repo, &["checkout", "-q", "-b", "side"]);
+    let picture = b"\x89PNG\xff\0\n".repeat(300_000);
+    stage(&sandbox, &repo, "hero.png", &picture);
+    sandbox.git(&repo, &["commit", "-q", "-m", "feat: hero"]);
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    commit_file(&sandbox, &repo, "ours.txt", "ours\n");
+    sandbox.git(&repo, &["merge", "-q", "--no-ff", "--no-commit", "side"]);
+
+    passes(&sandbox, &repo, "git commit -m 'merge: side'");
+
+    // Only the diff against this side holds the picture, whose bytes are no UTF-8.
+    stage(&sandbox, &repo, "café.txt", format!("Owner — {OWNER}\n"));
+    assert!(refused(&sandbox, &repo, "git commit -m x").contains("café.txt:1"));
+}
+
+#[test]
 fn an_address_in_the_commit_message_or_a_named_author_is_refused() {
     let (sandbox, repo) = guarded();
     stage(&sandbox, &repo, "a.txt", "clean\n");
