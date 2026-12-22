@@ -70,7 +70,10 @@ pub fn refuse_older(
             row.get(0)
         })
         .map_err(|e| {
-            Failure::precondition(format!("cannot read the database {}: {e}", path.display()))
+            Failure::precondition(format!(
+                "cannot read the database {}: {e}; check FACTORY_STATE, or move the file aside",
+                path.display()
+            ))
         })?;
     if made && version < current {
         return Err(Failure::precondition(format!(
@@ -94,16 +97,7 @@ impl Store {
             ))
         };
         let mut db = Connection::open(path).map_err(cannot)?;
-        // Private to its owner, as the rest of the state is; SQLite gives its WAL files the
-        // database's mode.
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
-            Failure::precondition(format!(
-                "cannot make the database {} private: {e}; check its owner",
-                path.display()
-            ))
-        })?;
-        db.pragma_update(None, "journal_mode", "wal")
-            .map_err(cannot)?;
+        // Read before anything is set, so a store this build refuses stays as it was.
         let version: i64 = db
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .map_err(cannot)?;
@@ -114,6 +108,16 @@ impl Store {
             )));
         }
         refuse_older(&db, path, version, VERSION)?;
+        // Private to its owner, as the rest of the state is; SQLite gives its WAL files the
+        // database's mode.
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).map_err(|e| {
+            Failure::precondition(format!(
+                "cannot make the database {} private: {e}; check its owner",
+                path.display()
+            ))
+        })?;
+        db.pragma_update(None, "journal_mode", "wal")
+            .map_err(cannot)?;
         // One transaction: a store is whole or not made, never halfway.
         let making = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
