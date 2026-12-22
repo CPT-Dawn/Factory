@@ -47,9 +47,9 @@ pub trait Repo {
     /// The text of the file at `path`, from the top of the tree, in the commit `rev` names, a
     /// link followed to the file it names in that commit; none when there is no such file.
     fn text(&self, rev: &str, path: &str) -> Result<Option<String>, GitError>;
-    /// The full diff of `base...HEAD`, with `context` lines around each change. Lockfiles are
+    /// The full diff of `base...head`, with `context` lines around each change. Lockfiles are
     /// left out: they show in the diff stat only.
-    fn diff(&self, base: &str, context: u32) -> Result<String, GitError>;
+    fn diff(&self, base: &str, head: &str, context: u32) -> Result<String, GitError>;
     /// Whether the commit `rev` names is an ancestor of HEAD (or HEAD itself).
     fn is_ancestor(&self, rev: &str) -> Result<bool, GitError>;
     /// The patch of `base...head` as nothing that moves with its base shows it: no blob ids,
@@ -57,13 +57,13 @@ pub trait Repo {
     /// binary change shows its contents.
     /// Empty when `base...head` changes nothing.
     fn patch(&self, base: &str, head: &str) -> Result<String, GitError>;
-    /// The diff stat of `base...HEAD`.
-    fn diff_stat(&self, base: &str) -> Result<String, GitError>;
-    /// The commits of `base..HEAD`, newest first, one line each: short sha, author email, the
+    /// The diff stat of `base...head`.
+    fn diff_stat(&self, base: &str, head: &str) -> Result<String, GitError>;
+    /// The commits of `base..head`, newest first, one line each: short sha, author email, the
     /// subject's length in characters, and the subject.
-    fn commits(&self, base: &str) -> Result<String, GitError>;
-    /// `git diff --numstat` of `base...HEAD`: each file's added and deleted lines.
-    fn numstat(&self, base: &str) -> Result<String, GitError>;
+    fn commits(&self, base: &str, head: &str) -> Result<String, GitError>;
+    /// `git diff --numstat` of `base...head`: each file's added and deleted lines.
+    fn numstat(&self, base: &str, head: &str) -> Result<String, GitError>;
     /// The branch checked out, empty when HEAD is detached.
     fn branch(&self) -> Result<String, GitError>;
     /// The top of the working tree.
@@ -401,13 +401,13 @@ impl Repo for GitRepo {
         Ok(None)
     }
 
-    fn diff(&self, base: &str, context: u32) -> Result<String, GitError> {
+    fn diff(&self, base: &str, head: &str, context: u32) -> Result<String, GitError> {
         self.git(&[
             "diff",
             "--no-color",
             "--no-ext-diff",
             &format!("-U{context}"),
-            &format!("{base}...HEAD"),
+            &format!("{base}...{head}"),
             "--",
             ":/",
             ":(exclude,glob)**/bun.lock",
@@ -438,22 +438,22 @@ impl Repo for GitRepo {
             .join("\n"))
     }
 
-    fn diff_stat(&self, base: &str) -> Result<String, GitError> {
+    fn diff_stat(&self, base: &str, head: &str) -> Result<String, GitError> {
         self.git(&[
             "diff",
             "--no-color",
             "--stat=160",
-            &format!("{base}...HEAD"),
+            &format!("{base}...{head}"),
         ])
     }
 
-    fn numstat(&self, base: &str) -> Result<String, GitError> {
+    fn numstat(&self, base: &str, head: &str) -> Result<String, GitError> {
         self.git(&[
             "diff",
             "--no-color",
             "--no-renames",
             "--numstat",
-            &format!("{base}...HEAD"),
+            &format!("{base}...{head}"),
         ])
     }
 
@@ -474,12 +474,12 @@ impl Repo for GitRepo {
         }
     }
 
-    fn commits(&self, base: &str) -> Result<String, GitError> {
+    fn commits(&self, base: &str, head: &str) -> Result<String, GitError> {
         let log = self.git(&[
             "log",
             "--no-color",
             "--format=%h%x1f%ae%x1f%s",
-            &format!("{base}..HEAD"),
+            &format!("{base}..{head}"),
         ])?;
         Ok(log
             .lines()
@@ -865,7 +865,7 @@ impl Repo for FakeRepo {
             .map(|(_, _, text)| text.clone()))
     }
 
-    fn diff(&self, _base: &str, _context: u32) -> Result<String, GitError> {
+    fn diff(&self, _base: &str, _head: &str, _context: u32) -> Result<String, GitError> {
         Ok(self.diff.clone())
     }
 
@@ -878,7 +878,7 @@ impl Repo for FakeRepo {
             .unwrap_or_default())
     }
 
-    fn diff_stat(&self, _base: &str) -> Result<String, GitError> {
+    fn diff_stat(&self, _base: &str, _head: &str) -> Result<String, GitError> {
         Ok(self.diff_stat.clone())
     }
 
@@ -886,11 +886,11 @@ impl Repo for FakeRepo {
         Ok(self.ancestors.iter().any(|known| known == rev))
     }
 
-    fn commits(&self, _base: &str) -> Result<String, GitError> {
+    fn commits(&self, _base: &str, _head: &str) -> Result<String, GitError> {
         Ok(self.commits.clone())
     }
 
-    fn numstat(&self, _base: &str) -> Result<String, GitError> {
+    fn numstat(&self, _base: &str, _head: &str) -> Result<String, GitError> {
         Ok(self.numstat.clone())
     }
 

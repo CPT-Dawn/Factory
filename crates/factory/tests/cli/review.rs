@@ -2084,3 +2084,36 @@ fn a_round_on_a_new_branch_reviews_the_whole_diff_but_still_marks_the_round_befo
     assert_eq!(ledger["fixed"], 2, "{ledger}");
     assert_eq!(ledger["still_present"], 3, "{ledger}");
 }
+
+#[test]
+fn a_commit_made_while_the_review_is_prepared_is_left_for_the_next_round() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    codex_only(&sandbox);
+    sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+    // The spec is fetched after the diff is taken.
+    sandbox.fake(
+        "gh",
+        "echo late > late.txt\n\
+         git add late.txt\n\
+         git -c user.name=t -c user.email=test@example.invalid commit -q -m 'feat: too late'\n\
+         printf '# #12 Add a\\n'",
+    );
+    let head = sandbox.git(&repo, &["rev-parse", "HEAD"]).trim().to_owned();
+
+    let out = sandbox.factory_in(&repo, &["review", "main", "t1-r1", "#12"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let now = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    assert_ne!(now.trim(), head, "gh committed");
+    let read = |name: &str| fs::read_to_string(sandbox.reviews().join(name)).unwrap();
+    let ledger: Value = serde_json::from_str(&read("t1-r1.findings.json")).unwrap();
+    assert_eq!(ledger["head"], head.as_str(), "{ledger}");
+    let event = sandbox.events("review").remove(0);
+    assert_eq!(event["head"], &head[..8], "{event}");
+    let bundle = read("t1-r1.bundle.md");
+    assert!(bundle.contains("feat: add a"), "{bundle}");
+    for late in ["late.txt", "too late"] {
+        assert!(!bundle.contains(late), "{late}: {bundle}");
+    }
+}

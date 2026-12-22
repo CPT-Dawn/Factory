@@ -930,6 +930,8 @@ impl Inputs {
         let base_commit = repo.commit(base).map_err(git_failed)?.ok_or_else(|| {
             Failure::usage(format!("unknown ref: {base}; name a branch, tag or commit"))
         })?;
+        // Named once: a commit made while the review is prepared is the next round's.
+        let head = repo.commit("HEAD").map_err(git_failed)?.unwrap_or_default();
         let mut notes = Vec::new();
         let report = previous;
         let previous = report
@@ -945,8 +947,8 @@ impl Inputs {
             None => Continued::default(),
         };
         let since = from.as_deref().unwrap_or(base.as_str());
-        let diff = repo.diff(since, DIFF_CONTEXT).map_err(git_failed)?;
-        let touched = tier::numstat(&repo.numstat(since).map_err(git_failed)?);
+        let diff = repo.diff(since, &head, DIFF_CONTEXT).map_err(git_failed)?;
+        let touched = tier::numstat(&repo.numstat(since, &head).map_err(git_failed)?);
         if diff.is_empty() && touched.is_empty() {
             return Err(Failure::usage(match &from {
                 Some(from) => format!(
@@ -957,7 +959,7 @@ impl Inputs {
             }));
         }
         let whole = match from {
-            Some(_) => tier::numstat(&repo.numstat(base).map_err(git_failed)?),
+            Some(_) => tier::numstat(&repo.numstat(base, &head).map_err(git_failed)?),
             None => touched.clone(),
         };
         let spec = match args.spec.as_deref().filter(|spec| *spec != "none") {
@@ -977,7 +979,7 @@ impl Inputs {
                 Some((change.path.clone(), text))
             })
             .collect();
-        let standards = standards(repo, &base_commit)?;
+        let standards = standards(repo, &base_commit, &head)?;
         let evidence = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
         let evidence = fs::read_to_string(&evidence)
             .ok()
@@ -988,9 +990,9 @@ impl Inputs {
         }
         Ok(Inputs {
             base_commit,
-            head: repo.commit("HEAD").map_err(git_failed)?.unwrap_or_default(),
-            commits: repo.commits(since).map_err(git_failed)?,
-            diff_stat: repo.diff_stat(since).map_err(git_failed)?,
+            commits: repo.commits(since, &head).map_err(git_failed)?,
+            diff_stat: repo.diff_stat(since, &head).map_err(git_failed)?,
+            head,
             diff,
             whole,
             from,
@@ -1038,19 +1040,20 @@ impl Inputs {
     }
 }
 
-/// The standards that judge the change: the first of [`STANDARDS`] the base commit has, or,
-/// where it has none, the first the change adds. A file the working tree alone holds is
+/// The standards that judge the change up to `head`: the first of [`STANDARDS`] the base commit
+/// has, or, where it has none, the first the change adds. A file the working tree alone holds is
 /// neither.
 fn standards(
     repo: &impl Repo,
     base_commit: &str,
+    head: &str,
 ) -> Result<Option<(String, String, Standing)>, Failure> {
     let text = |rev: &str, name: &str| {
         let text = repo.text(rev, name).map_err(git_failed)?;
         Ok::<_, Failure>(text.filter(|text| !text.is_empty()))
     };
     let fork = repo.fork(base_commit).map_err(git_failed)?;
-    let edited = |name: &str| Ok::<_, Failure>(text(&fork, name)? != text("HEAD", name)?);
+    let edited = |name: &str| Ok::<_, Failure>(text(&fork, name)? != text(head, name)?);
     for name in STANDARDS {
         if let Some(base) = text(base_commit, name)? {
             let standing = if edited(name)? {
@@ -1062,7 +1065,7 @@ fn standards(
         }
     }
     for name in STANDARDS {
-        if let Some(added) = text("HEAD", name)?
+        if let Some(added) = text(head, name)?
             && edited(name)?
         {
             return Ok(Some((name.to_owned(), added, Standing::Proposed)));
