@@ -12,6 +12,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - `devlab check` says which phones have a secure lock, a boot that times out names the journal that says why, and a stack run that never used its phone is told about `--no-device`.
 - `devlab each [options] [--jobs N] -- <cmd> ::: <item>...` runs a command once per item on every ready phone at once, each item on a device and slot of its own. It prints a line as each item ends and keeps each one's output in a log.
 - `devlab run --own` and `devlab acquire --own` take a new lease even when the worktree holds one.
+- `devlab run` and `devlab exec` give the command `DEVLAB_COMMAND_START`, the epoch second it started, so a deadline need not count the wait in the queue. A value the caller set is kept.
 
 ### Changed
 
@@ -19,6 +20,8 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - It checks what a commit or push really adds, binary files, messages, authors, committers and annotated tags included, and matches an address only as a whole. Its refusal names the repo and the file and line or the commit.
 - Room counts CI's memory once, in what jobs can't give back. A CI job's need no longer includes its page cache, a job on the VPS (`[ci] vps_runners`) books nothing on this PC, and what running jobs hold already is not set aside again. A need is learned by job name, not by class, from the `ci-job-end` events the CI runner logs: `factory log ci-job-end repo=<owner/name> job=<name> held_mb=<MB>`. The daemon no longer measures jobs itself, `factory status --json` drops `lab.needs.measuring`, and a CI need names its `job`, not its `class`.
 - One owner may lease every phone while no other owner waits for one. Set `maxDevicesPerOwner` to keep a fixed cap.
+- A phone lease adds far less to a command. The lab reads a phone in one adb call instead of five, looks only at the phones a request can take and at all of those at once, and asks docker once for all the slots. A waiter gets a phone as soon as the last lease is cleaned off it.
+- The phone prep turns off Play Protect's scan of apps installed over adb (`verifier_verify_adb_installs 0`), which took about 15 s an install on some phones. It stays off after the lease.
 - `devlab` no longer queues for memory when the stack it asks for runs already.
 - A review no longer writes `<label>.ledger.json`, review.sh's ledger of the run. A fix round reads the previous head from `.findings.json`, and still reads an old `.ledger.json`.
 - The Docket is read in three GitHub calls a round, however many repos you have. It took one for each repo before, and another for each with open issues.
@@ -31,6 +34,10 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 ### Fixed
 
+- A leased phone that a loose cable drops off adb keeps its lease when it is back within 10 s. Its reverses are put back, the run does not end in exit 76, and no notification is sent.
+- A phone whose shell hangs no longer holds up the lease of another phone.
+- A request for several phones right after one was plugged in waits for the first look at it. It was refused at once with exit 75.
+- A waiting `devlab reserve` outlives a daemon restart and queues again. It used to hold the restart up for 10 s and then fail.
 - `factory wait ci --branch` waits on the right branch when its name has a `#`. It answered for the branch named by the part before the `#`.
 - A session keeps its repo in the metrics store after its worktree is deleted.
 - The scorecard no longer counts light and spec reviews as extra tickets, puts each review in the row of the harness it ran on, and counts a phone that was not ready since before the window. Those rows can't be compared with older scorecards.
