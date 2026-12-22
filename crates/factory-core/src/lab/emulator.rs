@@ -38,22 +38,110 @@ pub fn api_level(name: &str) -> Option<u32> {
     level.get(..end)?.parse().ok()
 }
 
+/// The slot AVD `name` is of, and its API level when it is one kept for a level: what [avd_name] and
+/// [level_avd_name] made it from. None for an AVD that is not devlab's.
+pub fn slot_of_avd(name: &str) -> Option<(u32, Option<u32>)> {
+    let rest = name.strip_prefix("devlab-")?;
+    let (idx, api) = match rest.split_once("-api") {
+        Some((idx, api)) => (idx.parse().ok()?, Some(api.parse().ok()?)),
+        None => (rest.parse().ok()?, None),
+    };
+    let made = api.map_or_else(|| avd_name(idx), |api| level_avd_name(idx, api));
+    (made == name).then_some((idx, api))
+}
+
+/// What the config.ini in `text` sets `key` to.
+fn set_in_config<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|line| {
+        let (k, value) = line.split_once('=')?;
+        (k.trim() == key).then(|| value.trim())
+    })
+}
+
+/// The system image the AVD of the config.ini in `text` was made from, as sdkmanager names it:
+/// `system-images;android-35;google_apis;x86_64` for
+/// `image.sysdir.1=system-images/android-35/google_apis/x86_64/`.
+pub fn image_of_config(text: &str) -> Option<String> {
+    let dir = set_in_config(text, "image.sysdir.1")?;
+    let at = dir.find("system-images/")?;
+    Some(dir.get(at..)?.trim_end_matches('/').replace('/', ";"))
+}
+
+/// The guest's memory the config.ini in `text` asks for, as it is written there.
+pub fn ram_of_config(text: &str) -> Option<&str> {
+    set_in_config(text, "hw.ramSize")
+}
+
+/// Part `n` of system image `image`: 1 is its level's folder, 2 its tag.
+fn part(image: &str, n: usize) -> &str {
+    image.split(';').nth(n).unwrap_or_default()
+}
+
+/// How well an image of `tag` serves a phone app's tests, best first: with Google's services, then
+/// with 4 KB memory pages, since Android 15's 16 KB images crash in ART (PeekaBus#2415). A Play
+/// Store image comes after a google_apis one, which is a debug build.
+fn tag_rank(tag: &str) -> usize {
+    [
+        "google_apis",
+        "google_apis_playstore",
+        "google_apis_ps16k",
+        "google_apis_playstore_ps16k",
+        "default",
+    ]
+    .iter()
+    .position(|known| *known == tag)
+    .unwrap_or(usize::MAX)
+}
+
+/// The released API level the folder name `name` says, with its minor release: (37, 0) for
+/// `android-37` and `android-37.0`, (35, 0) for `android-35-ext15`. None for a preview, whose
+/// folder has a code name (`android-Baklava`).
+fn released(name: &str) -> Option<(u32, u32)> {
+    let level = name.strip_prefix("android-")?;
+    let level = match level.split_once("-ext") {
+        Some((level, ext)) if ext.parse::<u32>().is_ok() => level,
+        _ => level,
+    };
+    match level.split_once('.') {
+        Some((major, minor)) => Some((major.parse().ok()?, minor.parse().ok()?)),
+        None => Some((level.parse().ok()?, 0)),
+    }
+}
+
+/// The image of `installed` a machine whose config names none boots: of the highest API level, of
+/// the tag that serves best ([tag_rank]), then of the newest minor release. Never a preview; none
+/// when there is nothing else.
+pub fn newest_image(installed: &[String]) -> Option<String> {
+    installed
+        .iter()
+        .filter_map(|image| Some((released(part(image, 1))?, image)))
+        .min_by_key(|((major, minor), image)| {
+            (
+                std::cmp::Reverse(*major),
+                tag_rank(part(image, 2)),
+                std::cmp::Reverse(*minor),
+                *image,
+            )
+        })
+        .map(|(_, image)| image.clone())
+}
+
 /// Which of the system images `installed` (`system-images;android-<level>;<tag>;x86_64`) a request
-/// for level `api` boots: one of the machine image's tag `tag` before a google_apis one before any
-/// other, and a whole release before a minor one. Else why there is none, and how to install one.
+/// for level `api` boots: one of the tag `tag` the machine config's image has, then of the one that
+/// serves best ([tag_rank]), and a whole release before a minor one. Else why there is none, and how
+/// to install one.
 pub fn image_of_level(installed: &[String], api: u32, tag: Option<&str>) -> Result<String, String> {
-    let part = |image: &str, n: usize| image.split(';').nth(n).unwrap_or_default().to_owned();
-    let level = |image: &String| api_level(&part(image, 1));
+    let level = |image: &String| api_level(part(image, 1));
     installed
         .iter()
         .filter(|image| level(image) == Some(api))
         .min_by_key(|image| {
             let of = part(image, 2);
             (
-                Some(of.as_str()) != tag,
-                of != "google_apis",
+                Some(of) != tag,
+                tag_rank(of),
                 part(image, 1) != format!("android-{api}"),
-                (*image).clone(),
+                *image,
             )
         })
         .cloned()
@@ -268,6 +356,104 @@ mod tests {
         );
         assert_eq!(api_level("android-36.1"), Some(36));
         assert_eq!(api_level("android-Baklava"), None);
+    }
+
+    #[test]
+    fn the_newest_image_is_of_a_released_level_and_has_4_kb_pages_where_one_does() {
+        let newest = |images: &[&str]| {
+            let images: Vec<String> = images
+                .iter()
+                .map(|image| format!("system-images;{image};x86_64"))
+                .collect();
+            newest_image(&images).map(|image| {
+                image
+                    .trim_start_matches("system-images;")
+                    .trim_end_matches(";x86_64")
+                    .to_owned()
+            })
+        };
+        for (installed, wanted) in [
+            // A level with a minor release is that level, not 0.
+            (
+                &["android-36;google_apis", "android-37.0;google_apis"][..],
+                Some("android-37.0;google_apis"),
+            ),
+            (
+                &["android-36;google_apis", "android-36.1;google_apis"],
+                Some("android-36.1;google_apis"),
+            ),
+            // A preview is never the newest, nor taken alone.
+            (
+                &["android-34;google_apis", "android-Baklava;google_apis"],
+                Some("android-34;google_apis"),
+            ),
+            (&["android-Baklava;google_apis"], None),
+            // 4 KB pages first within a level; a newer level before an older one.
+            (
+                &["android-35;google_apis_ps16k", "android-35;google_apis"],
+                Some("android-35;google_apis"),
+            ),
+            (
+                &["android-36.1;google_apis_ps16k", "android-36;google_apis"],
+                Some("android-36;google_apis"),
+            ),
+            (
+                &["android-34;google_apis", "android-35;google_apis_ps16k"],
+                Some("android-35;google_apis_ps16k"),
+            ),
+            (
+                &[
+                    "android-35;android-wear",
+                    "android-35;google_apis_ps16k",
+                    "android-35;google_apis_playstore",
+                ],
+                Some("android-35;google_apis_playstore"),
+            ),
+            (
+                &["android-35-ext15;google_apis", "android-34;google_apis"],
+                Some("android-35-ext15;google_apis"),
+            ),
+            (&[], None),
+        ] {
+            assert_eq!(newest(installed).as_deref(), wanted, "{installed:?}");
+        }
+    }
+
+    #[test]
+    fn a_level_with_only_a_play_store_image_boots_that() {
+        let images = ["system-images;android-29;google_apis_playstore;x86_64".to_owned()];
+        assert_eq!(
+            image_of_level(&images, 29, Some("google_apis")).as_ref(),
+            Ok(&images[0])
+        );
+    }
+
+    #[test]
+    fn a_config_ini_says_the_image_and_the_memory_of_its_avd() {
+        let ini = "avd.ini.encoding=UTF-8\nimage.sysdir.1=system-images/android-35/google_apis_ps16k/x86_64/\nhw.ramSize = 2048\n";
+        assert_eq!(
+            image_of_config(ini).as_deref(),
+            Some("system-images;android-35;google_apis_ps16k;x86_64")
+        );
+        assert_eq!(ram_of_config(ini), Some("2048"));
+        assert_eq!(image_of_config("avd.ini.encoding=UTF-8\n"), None);
+        assert_eq!(ram_of_config("avd.ini.encoding=UTF-8\n"), None);
+    }
+
+    #[test]
+    fn an_avds_name_says_its_slot_and_level_only_when_devlab_made_it() {
+        assert_eq!(slot_of_avd("devlab-0"), Some((0, None)));
+        assert_eq!(slot_of_avd("devlab-12-api34"), Some((12, Some(34))));
+        for other in [
+            "Pixel_6",
+            "devlab-",
+            "devlab-a",
+            "devlab-01",
+            "devlab-0-api",
+            "devlab-0-api34x",
+        ] {
+            assert_eq!(slot_of_avd(other), None, "{other}");
+        }
     }
 
     #[test]

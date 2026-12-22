@@ -11,7 +11,7 @@ use std::time::Duration;
 use crate::adb::{AdbCli, android_home, tool};
 use crate::process;
 use factory_core::lab::emulator::{
-    api_level, arg_of_exec_start, avd_name, image_of_level, level_avd_name,
+    api_level, arg_of_exec_start, avd_name, image_of_level, level_avd_name, newest_image,
 };
 use factory_core::lab::slots::shq;
 
@@ -150,13 +150,12 @@ fn machine_image(configured: &str) -> Result<String, String> {
     }
 }
 
-/// The installed system image an emulator of API level `api` boots, of the machine image's tag
-/// where there is one; `configured`: the config's image. Else why none, with the levels installed.
+/// The installed system image an emulator of API level `api` boots, of the tag of the config's image
+/// `configured` where there is one. Else why none, with the levels installed.
 pub fn level_image(api: u32, configured: &str) -> Result<String, String> {
     let root = android_home().join("system-images");
     let installed = fs::read_dir(&root).map_or_else(|_| Vec::new(), |apis| images_in(&root, apis));
-    let machine = machine_image(configured).unwrap_or_default();
-    image_of_level(&installed, api, machine.split(';').nth(2))
+    image_of_level(&installed, api, configured.split(';').nth(2))
 }
 
 /// The AVD emulator `idx` boots for a request of API level `api` (none: any): its own,
@@ -191,7 +190,7 @@ fn avd_level(ini: &Path) -> Option<u32> {
     image.split('/').find_map(api_level)
 }
 
-/// The newest x86_64 system image installed, google_apis first.
+/// The newest x86_64 system image installed ([`newest_image`]).
 fn auto_image() -> Result<String, String> {
     let root = android_home().join("system-images");
     let Ok(apis) = fs::read_dir(&root) else {
@@ -200,25 +199,8 @@ fn auto_image() -> Result<String, String> {
             root.display()
         ));
     };
-    let mut found: Vec<(u32, String)> = images_in(&root, apis)
-        .into_iter()
-        .map(|image| {
-            let api = image.split(';').nth(1).unwrap_or_default();
-            let n = api.trim_start_matches("android-").parse().unwrap_or(0);
-            (n, image)
-        })
-        .collect();
-    found.sort_by(|a, b| {
-        b.0.cmp(&a.0).then_with(|| {
-            b.1.contains("google_apis;")
-                .cmp(&a.1.contains("google_apis;"))
-        })
-    });
-    found
-        .into_iter()
-        .next()
-        .map(|(_, image)| image)
-        .ok_or_else(|| "no x86_64 system image installed".to_owned())
+    newest_image(&images_in(&root, apis))
+        .ok_or_else(|| "no x86_64 system image of a released Android is installed".to_owned())
 }
 
 /// The AVD's config.ini, tuned for headless test runs.
