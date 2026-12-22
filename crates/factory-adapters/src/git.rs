@@ -844,10 +844,11 @@ impl GitRepo {
     }
 
     fn sent_by(&self, push: &Push) -> Result<Sent, GitError> {
-        let mut tips: Vec<&str> = Vec::new();
+        let mut tips: Vec<String> = Vec::new();
         // The branch whose push remote is asked for, when the line names no remote.
         let mut branch = None;
         for pushed in &push.refs {
+            let glob;
             let tip = match pushed {
                 PushRef::Current if self.commit(HEAD)?.is_some() => HEAD,
                 PushRef::Current => continue,
@@ -863,8 +864,12 @@ impl GitRepo {
                 }
                 PushRef::Branches => "--branches",
                 PushRef::Tags => "--tags",
+                PushRef::Matching(pattern) => {
+                    glob = format!("--glob={pattern}");
+                    &glob
+                }
             };
-            tips.push(tip);
+            tips.push(tip.to_owned());
         }
         let mut sent = Sent::default();
         if tips.is_empty() {
@@ -891,7 +896,7 @@ impl GitRepo {
             "--encoding=UTF-8",
             LOG_FORMAT,
         ]);
-        args.extend(&tips);
+        args.extend(tips.iter().map(String::as_str));
         args.extend(["--not", &pushed, "--"]);
         let log = self.output(&args)?;
         if !log.status.success() {
@@ -934,7 +939,7 @@ impl GitRepo {
     /// The annotated tags the push of `tips` sends: those it names, all of them with `--tags`, and
     /// with `--follow-tags` those the tips reach. Nothing here says which of these the remote has
     /// already, so they are all given.
-    fn tags(&self, push: &Push, tips: &[&str]) -> Result<Vec<Tag>, GitError> {
+    fn tags(&self, push: &Push, tips: &[String]) -> Result<Vec<Tag>, GitError> {
         let follow = match push.follow_tags {
             Some(follow) => follow,
             None => self.follows_tags()?,

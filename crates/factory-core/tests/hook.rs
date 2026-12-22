@@ -677,6 +677,10 @@ fn a_push_names_what_it_sends() {
         refs,
     };
     let current = |remote: Option<&str>| push(remote, vec![PushRef::Current]);
+    let every_ref = || {
+        let all = PushRef::Matching("refs/*".to_owned());
+        vec![PushRef::Branches, PushRef::Tags, all]
+    };
     let sends = |src: &str, dst: Option<&str>| PushRef::Ref {
         src: src.to_owned(),
         dst: dst.map(str::to_owned),
@@ -729,7 +733,7 @@ fn a_push_names_what_it_sends() {
         ),
         (
             "git push --mirror backup",
-            vec![push(Some("backup"), vec![PushRef::Branches, PushRef::Tags])],
+            vec![push(Some("backup"), every_ref())],
         ),
         (
             "git push origin --tags",
@@ -745,7 +749,12 @@ fn a_push_names_what_it_sends() {
         ),
         (
             "git push origin 'refs/*:refs/*'",
-            vec![push(origin, vec![PushRef::Branches, PushRef::Tags])],
+            vec![push(origin, every_ref())],
+        ),
+        // The branches both sides have.
+        (
+            "git push origin :",
+            vec![push(origin, vec![PushRef::Branches])],
         ),
         // What the line cannot name could be any branch or tag.
         (

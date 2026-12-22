@@ -134,10 +134,14 @@ pub enum PushRef {
     /// `src[:dst]`: the commit `src` names, to the remote branch `dst`, or by default the
     /// one `src` names.
     Ref { src: String, dst: Option<String> },
-    /// Every local branch: `--all`, `--branches`, `--mirror` or a pattern.
+    /// Every local branch: `--all`, `--branches`, `--mirror`, a pattern, or `:`, which sends those
+    /// the remote has too.
     Branches,
     /// Every tag: `--tags`, `--mirror` or a pattern under `refs/tags/`.
     Tags,
+    /// Every ref a pattern matches that could be neither, such as a note: `refs/notes/*`, or
+    /// `refs/*`, which `--mirror` sends.
+    Matching(String),
 }
 
 /// The pre-tool rules over Claude Code's hook input. `escape` says the escape variable is set
@@ -790,7 +794,7 @@ fn push_args(args: &[String]) -> Push {
                 "tags" => tags = true,
                 "follow-tags" => follow_tags = Some(true),
                 "no-follow-tags" => follow_tags = Some(false),
-                "mirror" => (branches, tags) = (true, true),
+                "mirror" => specs.push("refs/*"),
                 "delete" => delete = true,
                 "repo" => {
                     let given = value
@@ -824,7 +828,9 @@ fn push_args(args: &[String]) -> Push {
             let (src, dst) = spec
                 .split_once(':')
                 .map_or((spec, None), |(s, d)| (s, Some(d)));
-            if src.is_empty() {
+            if spec == ":" {
+                more(PushRef::Branches);
+            } else if src.is_empty() {
                 // `:dst` deletes dst.
             } else if unknowable(src) {
                 // What it names is only known when the push runs: it could be any branch or tag.
@@ -837,6 +843,9 @@ fn push_args(args: &[String]) -> Push {
                 }
                 if !src.starts_with("refs/heads/") {
                     more(PushRef::Tags);
+                }
+                if !src.starts_with("refs/heads/") && !src.starts_with("refs/tags/") {
+                    more(PushRef::Matching(src.to_owned()));
                 }
             } else {
                 more(PushRef::Ref {

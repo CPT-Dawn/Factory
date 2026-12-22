@@ -780,3 +780,35 @@ fn an_address_in_utf_16_text_is_found() {
         sandbox.git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
     }
 }
+
+#[test]
+fn every_ref_a_push_sends_is_checked() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let note = format!("ask {OWNER}");
+    sandbox.git(&repo, &["notes", "add", "-m", &note]);
+    for command in [
+        "git push origin refs/notes/commits",
+        "git push origin 'refs/notes/*:refs/notes/*'",
+        "git push origin 'refs/*:refs/*'",
+        "git push --mirror origin",
+    ] {
+        refused(&sandbox, &repo, command);
+    }
+    passes(&sandbox, &repo, "git push origin work");
+}
+
+#[test]
+fn a_push_of_every_matching_branch_checks_each() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    let leak = commit_file(&sandbox, &repo, "x.txt", &format!("{OWNER}\n"));
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    let checked = |command: &str| {
+        let reason = refused(&sandbox, &repo, command);
+        assert!(reason.contains(&leak), "{command}: {reason}");
+    };
+
+    passes(&sandbox, &repo, "git push origin work");
+    checked("git push origin :");
+    checked("git push origin +:");
+}
