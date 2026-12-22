@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-22: docket::a_failed_read_forgets_no_etag_so_the_read_after_it_is_still_conditional
+
+- **Symptom**: a full run at 23:52 local time failed at `docket.rs:185`: one of the three reads sent no `If-None-Match`.
+- **Cause**: the test. It moves the clock on by 602 s, which crossed midnight. The Docket asks for the issues closed since midnight, so a new day is a new path, which has no ETag yet. It fails in the 10 minutes before every midnight.
+- **Fix**: the Docket's tests run in a zone whose clock reads 10 something, as the doctor's daily test did (`support::zone_at_ten`). They passed at 23:53.
+
 ## 2026-12-22: install::install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next
 
 - **Symptom**: a full run at 48 test threads on a loaded PC never ended: the test hung until its daemon was killed by hand.

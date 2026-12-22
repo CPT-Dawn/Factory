@@ -20,6 +20,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use rustix::process::{Pid, Signal, kill_process, kill_process_group};
 use tempfile::TempDir;
 
@@ -545,6 +547,18 @@ fn kill(pid: u32, signal: Signal) {
 pub(crate) fn kill_group(leader: u32, signal: Signal) {
     if let Some(group) = i32::try_from(leader).ok().and_then(Pid::from_raw) {
         let _ = kill_process_group(group, signal);
+    }
+}
+
+/// A `TZ` whose clock reads 10 something now: a test that moves the clock on by minutes meets no
+/// midnight, whatever the hour it runs at.
+pub fn zone_at_ten() -> String {
+    let hour = i64::from(TimeZone::UTC.to_datetime(Timestamp::now()).hour());
+    let west = (hour - 10).rem_euclid(24);
+    if west <= 12 {
+        format!("<TST>{west}")
+    } else {
+        format!("<TST>-{}", 24 - west)
     }
 }
 
