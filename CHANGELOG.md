@@ -2,6 +2,15 @@
 
 What changes for whoever runs Factory, newest first. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+Delete `[hook] private_addresses` from `config.toml`: commits and pushes are refused while it is there. To turn the guard on, list your private addresses in `~/.local/share/factory/private-addresses`, one a line, and `chmod 600` it.
+
+### Changed
+
+- The private-address guard reads its list from that file, outside git, and `factory doctor` says how many addresses it holds.
+- It checks what a commit or push really adds, binary files, messages, authors, committers and annotated tags included, and matches an address only as a whole. Its refusal names the repo and the file and line or the commit.
+
 ## 1.1.0, 2026-12-22
 
 Run `factory install`, then add `Monitor` to the `PreToolUse` matcher in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit`. `factory doctor` says so when a tool is missing from it.
