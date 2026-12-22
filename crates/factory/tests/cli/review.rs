@@ -2117,3 +2117,43 @@ fn a_commit_made_while_the_review_is_prepared_is_left_for_the_next_round() {
         assert!(!bundle.contains(late), "{late}: {bundle}");
     }
 }
+
+#[test]
+fn a_fix_round_keeps_a_finding_on_a_file_with_a_non_ascii_name_whatever_gits_prefixes() {
+    for setting in [None, Some("diff.noprefix"), Some("diff.mnemonicPrefix")] {
+        let sandbox = Sandbox::new();
+        let repo = sandbox.repo();
+        codex_only(&sandbox);
+        if let Some(setting) = setting {
+            sandbox.git(&repo, &["config", setting, "true"]);
+        }
+        sandbox.fake("codex", &codex_writes(FINDINGS_REPORT));
+        let first = sandbox.factory_in(&repo, &["review", "main", "t1-r1"]);
+        assert_eq!(first.code, 10, "{setting:?}: {first:?}");
+        fs::create_dir(repo.join("docs")).unwrap();
+        fs::write(repo.join("docs/café.md"), "un café\n").unwrap();
+        sandbox.git(&repo, &["add", "."]);
+        sandbox.git(&repo, &["commit", "-q", "-m", "fix: say it"]);
+        let found = r#",
+  {"status":"new","severity":"advisory","axis":"standards","tag":"mysterious-name","location":"docs/café.md:1","summary":"which café?"}
+]}"#;
+        sandbox.fake("codex", &codex_writes(&FIXED_REPORT.replace("\n]}", found)));
+
+        let out = sandbox.factory_in(&repo, &["review", "main", "t1-r2"]);
+
+        assert_eq!(out.code, 0, "{setting:?}: {out:?}");
+        assert!(
+            out.stdout.starts_with(
+                "review t1-r2: clean (0 blocking, 1 advisory, 0 question; 4 fixed) → "
+            ),
+            "{setting:?}: {out:?}"
+        );
+        let event = sandbox.events("review").remove(1);
+        assert_eq!(event["files"], "a.txt,docs/café.md", "{setting:?}: {event}");
+        let bundle = fs::read_to_string(sandbox.reviews().join("t1-r2.bundle.md")).unwrap();
+        assert!(
+            bundle.contains("+++ b/docs/café.md"),
+            "{setting:?}: {bundle}"
+        );
+    }
+}

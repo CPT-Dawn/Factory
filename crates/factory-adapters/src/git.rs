@@ -403,9 +403,14 @@ impl Repo for GitRepo {
 
     fn diff(&self, base: &str, head: &str, context: u32) -> Result<String, GitError> {
         self.git(&[
+            "-c",
+            PLAIN_PATHS,
             "diff",
             "--no-color",
             "--no-ext-diff",
+            // Whatever the user's config makes of them: a fix round finds a file by its prefix.
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
             &format!("-U{context}"),
             &format!("{base}...{head}"),
             "--",
@@ -449,6 +454,8 @@ impl Repo for GitRepo {
 
     fn numstat(&self, base: &str, head: &str) -> Result<String, GitError> {
         self.git(&[
+            "-c",
+            PLAIN_PATHS,
             "diff",
             "--no-color",
             "--no-renames",
@@ -590,6 +597,9 @@ impl Repo for GitRepo {
 
 /// What the staged diff compares with; before the first commit, the empty tree takes its place.
 const HEAD: &str = "HEAD";
+/// The setting that has git write a path such as `docs/café.md` as it is, not quoted with its
+/// bytes escaped.
+const PLAIN_PATHS: &str = "core.quotepath=off";
 
 fn as_strs(strings: &[String]) -> Vec<&str> {
     strings.iter().map(String::as_str).collect()
