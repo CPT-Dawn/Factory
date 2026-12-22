@@ -791,3 +791,30 @@ fn only_a_call_that_asks_for_the_jobs_of_run_after_run_is_told_of_the_kept_jobs(
         assert!(!run_jobs_loop(&call), "{call}");
     }
 }
+
+#[test]
+fn a_repl_shell_call_meets_the_rules_a_bash_command_does() {
+    let calls = [
+        ("await $`npm install`", "bun install"),
+        ("await $`cd ${dir} && npx tsc`.nothrow()", "bunx"),
+        ("await $('yarn build', 5000)", "bun run"),
+        ("await $`pkill -f vite`", "pgrep -af"),
+        ("const a = 1;\nawait $`killall node`", "pgrep -af"),
+        ("await $`bash -c 'pkill -f ${name}'`", "pgrep -af"),
+    ];
+    for (code, fix) in calls {
+        let reason = denied(&repl(code)).unwrap_or_else(|| panic!("{code:?} should be denied"));
+        assert!(
+            reason.starts_with("REPL line ") && reason.contains(fix),
+            "{code:?}: {reason}"
+        );
+    }
+    let escaped = repl("await $`npm install`");
+    assert_eq!(pre_tool(&escaped, true, default_budget), PreTool::Allow);
+    assert_passes(&[
+        repl("await $`FACTORY_ALLOW_NPM=1 npm install`"),
+        repl("await $`rg -n 'npm install' docs`"),
+        repl("const s = 'npm install'; await $`echo ${s}`"),
+        repl("await $`pkill -x vite`"),
+    ]);
+}

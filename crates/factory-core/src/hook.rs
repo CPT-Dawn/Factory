@@ -157,13 +157,10 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
             let Some(command) = text("command") else {
                 return PreTool::Allow;
             };
-            if let Some(reason) = package_manager(command, escape) {
-                return PreTool::Block(reason);
-            }
-            if let Some(reason) = machine_wide_kill(command) {
-                return PreTool::Block(reason);
-            }
-            if let Some(reason) = guard::shell_trap(command) {
+            let reason = package_manager(command, escape)
+                .or_else(|| machine_wide_kill(command))
+                .or_else(|| guard::shell_trap(command));
+            if let Some(reason) = reason {
                 return PreTool::Block(reason);
             }
             let timeout = params
@@ -188,7 +185,7 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
             let Some(code) = text("code") else {
                 return PreTool::Allow;
             };
-            if let Some(reason) = repl_misuse(code).or_else(|| guard::repl_trap(code)) {
+            if let Some(reason) = repl_misuse(code).or_else(|| guard::repl_trap(code, escape)) {
                 return PreTool::Block(reason);
             }
             guard::repl_hint(code, push_timeout).map_or(PreTool::Allow, PreTool::Hint)
