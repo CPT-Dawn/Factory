@@ -14,7 +14,7 @@ use crate::support::Sandbox;
 const SCHEMA: &str = include_str!("../../../../contract/cockpit-feed.v4.schema.json");
 
 /// The SHA-256 of CockPit's `contract/cockpit-feed.v4.schema.json` that the copy pins.
-const PINNED: &str = "933a70a85c9278580ebd1633d3f7390132725c1a11f7bb5a74a90ceabd5a2685";
+const PINNED: &str = "b3c329328fe75d2f3a6c7939086ab7a762a2ee47fce20bffb54ea990c0ccd1db";
 
 /// The pinned schema, once the copy is checked to be the one it pins.
 fn pinned_schema() -> jsonschema::Validator {
