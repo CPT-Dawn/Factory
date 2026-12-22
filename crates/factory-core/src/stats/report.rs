@@ -928,8 +928,18 @@ impl Report<'_> {
             }
         }));
         let reclaims = self.lab_events("lab-reclaim", w);
+        // Readiness is logged when it changes, so a stretch may begin long before the window.
+        let ever = Window {
+            from: i64::MIN,
+            to: i64::MAX,
+            repo: None,
+        };
+        let not_ready = |e: &Event| {
+            let to = field(e, "to").and_then(Value::as_str);
+            !matches!(to, Some("ready" | "offline" | "none"))
+        };
         let mut by_phone: Vec<(String, Vec<&Event>)> = Vec::new();
-        for e in self.lab_events("lab-readiness", w) {
+        for e in self.lab_events("lab-readiness", &ever) {
             let k = present(e, "phone")
                 .or_else(|| present(e, "model"))
                 .map_or_else(|| "?".to_owned(), js_string);
@@ -941,10 +951,15 @@ impl Report<'_> {
         let mut stretches: Vec<f64> = Vec::new();
         let until = (w.to as f64).min(self.now_s());
         for (_, evs) in &by_phone {
-            let mut since: Option<f64> = None;
-            for e in evs {
-                let to = field(e, "to").and_then(Value::as_str);
-                if matches!(to, Some("ready" | "offline" | "none")) {
+            let (earlier, later) = evs.split_at(evs.partition_point(|e| e.ts < w.from));
+            // A stretch begun earlier counts from the window's start when the phone's next word
+            // shows it stayed plugged in: an unplug logs nothing, and what follows one says
+            // `from=none`.
+            let carried = earlier.last().is_some_and(|e| not_ready(e))
+                && later.first().is_some_and(|e| !is_str(e, "from", "none"));
+            let mut since = carried.then_some(w.from as f64);
+            for e in later.iter().take_while(|e| e.ts < w.to) {
+                if !not_ready(e) {
                     if let Some(s) = since {
                         stretches.push(e.ts as f64 - s);
                     }

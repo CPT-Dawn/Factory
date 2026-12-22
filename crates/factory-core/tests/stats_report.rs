@@ -669,6 +669,63 @@ fn a_review_with_no_harness_of_its_own_counts_for_the_one_it_ran_on() {
 }
 
 #[test]
+fn phone_time_not_ready_carries_into_the_window_while_the_phone_stayed_plugged_in() {
+    let phone = |ts: i64, from: &str, to: &str| Event {
+        ts,
+        kind: "lab-readiness".into(),
+        repo: None,
+        data: json!({"phone": "p1", "from": from, "to": to}),
+    };
+    let asleep = || phone(FROM - DAY, "ready", "asleep");
+    let hours = DAY as f64 / 3600.0;
+    for (name, events, want) in [
+        (
+            "woken in the window",
+            vec![asleep(), phone(FROM + 3600, "asleep", "ready")],
+            (1.0, 1.0),
+        ),
+        (
+            "locked, then woken",
+            vec![
+                asleep(),
+                phone(FROM + 3600, "asleep", "locked"),
+                phone(FROM + 7200, "locked", "ready"),
+            ],
+            (2.0, 1.0),
+        ),
+        (
+            "woken after the window",
+            vec![asleep(), phone(TO + 10, "asleep", "ready")],
+            (3.0 * hours, 1.0),
+        ),
+        // An unplug logs nothing: the next the ledger hears of the phone, it is new.
+        (
+            "unplugged in between",
+            vec![asleep(), phone(FROM + 3600, "none", "ready")],
+            (0.0, 0.0),
+        ),
+        ("never heard of again", vec![asleep()], (0.0, 0.0)),
+        (
+            "ready since before the window",
+            vec![
+                phone(FROM - DAY, "asleep", "ready"),
+                phone(FROM + 3600, "ready", "ready"),
+            ],
+            (0.0, 0.0),
+        ),
+    ] {
+        let store = Store {
+            events,
+            ..Store::default()
+        };
+        let got = measured(&store, "labNotReady");
+        // No stretch at all has no hours.
+        let hours = (want.1 > 0.0).then_some(want.0);
+        assert_eq!((got.v, got.n), (hours, want.1), "{name}");
+    }
+}
+
+#[test]
 fn an_escalation_from_fable_names_its_family() {
     let store = Store {
         events: vec![Event {
