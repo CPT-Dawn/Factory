@@ -2,6 +2,22 @@
 
 What changes for whoever runs Factory, newest first. Versions follow [Semantic Versioning](https://semver.org).
 
+## 1.1.0, 2026-12-22
+
+Run `factory install`, then add `Monitor` to the `PreToolUse` matcher in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit`. `factory doctor` says so when a tool is missing from it.
+
+### New
+
+- The daily prune deletes a local branch a day after its last use, once `origin/main` has its commits, no worktree has it checked out and no open pull request needs it. The `prune` event names each one with its commit.
+- `factory doctor` names the branches of squash-merged and closed pull requests, with the command that deletes them.
+
+### Changed
+
+- The guards of `factory hook pre-tool` also read `Monitor` commands, here-documents fed to a shell, wrappers named by their path (`/usr/bin/env`) and `"$(…)"`.
+- A report sent back for its length is told what it must keep: every change, and anything that failed, was assumed or was not checked.
+- The Claude stand-in reviewer is told that its Bash only reads, and what to judge by when no review skill is installed.
+- The note on a large result counts only the text the model read.
+
 ## 1.0.0, 2026-12-22
 
 The first tagged release, and the first one made for Opus 5.6 and Sonnet 5.6. Run `factory install`, then wire the two new hooks in `~/.claude/settings.json` as [docs/commands.md](docs/commands.md) says.
