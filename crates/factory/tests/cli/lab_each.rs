@@ -9,7 +9,7 @@ use std::process::Command;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::Value;
 
-use crate::lab::{Agent, for_owner, lab, owned, waiting, write_machine_config};
+use crate::lab::{Agent, for_owner, lab, lab_in, owned, waiting, write_machine_config};
 use crate::lab_own::{all_free, board, slots};
 use crate::lab_share::phones;
 use crate::support::world::poll_until;
@@ -180,6 +180,30 @@ fn a_phone_lost_midway_puts_its_item_back_once() {
     assert_eq!(b.len(), 2, "{b:?}");
     assert!(b[0][1] == serial && b[1][1] != serial, "{b:?}");
     assert!(all_free(&sandbox, &wt));
+}
+
+#[test]
+fn a_phone_that_a_loose_cable_drops_for_a_moment_is_no_lost_device() {
+    let (sandbox, world) = lab_in(Sandbox::new().env("FACTORY_DROP_MS", "20000"));
+    let plug = "plug FAKEPHONE01 device usb:1-1 model:Pixel_8";
+    world.apply(plug).unwrap();
+    let (lead, wt) = (Agent::start(), world.worktree("plain-loose"));
+    // The item fails while its phone is gone.
+    let fails = "until [ -e gone ]; do sleep 0.05; done; exit 3";
+    let going = spawn(each(&sandbox, &wt, lead.pid(), &["--json"], fails, &["a"]));
+    assert!(poll_until(|| !noted(&sandbox, "started").is_empty()));
+    world.apply("unplug FAKEPHONE01").unwrap();
+    fs::write(logs(&sandbox).join("gone"), "").expect("say the phone is gone");
+    let holds = logs(&sandbox).join("held-FAKEPHONE01");
+    assert!(poll_until(|| !holds.exists()), "the item never ended");
+    world.apply(plug).unwrap();
+
+    let out = finish(going);
+
+    let report = report(&out);
+    let item = &report["items"][0];
+    assert_eq!((&item["exit"], &item["tries"]), (&3.into(), &1.into()));
+    assert!(!out.stderr.contains("lost its device"), "{out:?}");
 }
 
 #[test]
