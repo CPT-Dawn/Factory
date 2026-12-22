@@ -649,3 +649,43 @@ fn pipes_and_sockets_in_the_working_tree_do_not_block_the_hook() {
     fifo(&repo.join("a.txt"));
     refused(&sandbox, &repo, "git commit -am x");
 }
+
+#[test]
+fn a_message_with_the_marks_of_the_log_hides_nothing() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    for forged in [
+        format!("\u{1}\u{1}patch\n{OWNER}"),
+        format!("\u{1}\u{1}commit 1234567\nA <a@example.invalid>\n{OWNER}"),
+        format!("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +0,0 @@\n-{OWNER}"),
+    ] {
+        put(&repo, "message.txt", format!("feat: x\n\n{forged}\n"));
+        sandbox.git(
+            &repo,
+            &["commit", "-q", "--allow-empty", "-F", "message.txt"],
+        );
+        let sha = sandbox.git(&repo, &["rev-parse", "--short", "HEAD"]);
+
+        let reason = refused(&sandbox, &repo, "git push origin work");
+
+        assert!(
+            reason.contains(sha.trim()) && reason.contains("in its message"),
+            "{forged:?}: {reason}"
+        );
+        sandbox.git(&repo, &["reset", "-q", "--soft", "HEAD~1"]);
+    }
+}
+
+#[test]
+fn a_file_with_nul_bytes_cannot_pass_for_the_next_commit() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let content = format!("a\0b\n\0c\0d\0e\0f\0\n{OWNER}\n");
+    let leak = commit_file(&sandbox, &repo, "x.bin", &content);
+    commit_file(&sandbox, &repo, "y.txt", "y\n");
+
+    let reason = refused(&sandbox, &repo, "git push origin work");
+
+    assert!(
+        reason.contains(&leak) && reason.contains("x.bin:3"),
+        "{reason}"
+    );
+}

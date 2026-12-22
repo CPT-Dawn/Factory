@@ -722,10 +722,34 @@ fn names(listing: &str) -> Vec<String> {
         .collect()
 }
 
-/// The lines that open each commit of the log the guard reads, and its patch: no line of a diff
-/// starts with a control character.
-const COMMIT_MARK: &str = "\u{1}\u{1}commit ";
-const PATCH_MARK: &str = "\u{1}\u{1}patch";
+/// How the log the guard reads opens each commit: a NUL, then four fields that each end with one,
+/// which no message or name can hold.
+const LOG_FORMAT: &str = "--format=%x00%h%x00%an <%ae>%x00%cn <%ce>%x00%B%x00";
+
+/// The commits of a log in [`LOG_FORMAT`], each with the patch after it. A file's content can hold
+/// a NUL, but no line of a patch starts with one: a line that does opens the next commit.
+fn patches(log: &str) -> Result<Vec<Patch>, GitError> {
+    let mut patches = Vec::new();
+    let mut rest = log;
+    while !rest.is_empty() {
+        let fields: Vec<&str> = rest.splitn(6, '\0').collect();
+        let ["", commit, author, committer, message, after] = fields[..] else {
+            return Err(GitError("git log: unexpected output".to_owned()));
+        };
+        let (diff, next) = after
+            .find("\n\0")
+            .map_or((after, ""), |end| after.split_at(end + 1));
+        patches.push(Patch {
+            commit: commit.to_owned(),
+            author: author.to_owned(),
+            committer: committer.to_owned(),
+            message: message.to_owned(),
+            diff: diff.to_owned(),
+        });
+        rest = next;
+    }
+    Ok(patches)
+}
 
 /// The git dir that holds a checkout's config and refs, read from its files: a git process would
 /// cost a hook a good part of its time budget.
@@ -834,7 +858,6 @@ impl GitRepo {
         } else {
             format!("--remotes={remote}")
         };
-        let format = "--format=%x01%x01commit %h%n%an <%ae>%n%cn <%ce>%n%B%n%x01%x01patch";
         let mut args = [&PLAIN_PATHS[..], &["log"], &GUARD_DIFF].concat();
         args.extend([
             "--reverse",
@@ -842,24 +865,15 @@ impl GitRepo {
             "--cc",
             "--root",
             "--no-show-signature",
-            format,
+            LOG_FORMAT,
         ]);
         args.extend(&tips);
         args.extend(["--not", &pushed, "--"]);
-        for chunk in self.git(&args)?.split(COMMIT_MARK).skip(1) {
-            let mut lines = chunk.splitn(4, '\n');
-            let mut next = || lines.next().unwrap_or_default();
-            let short = next();
-            let (author, committer, rest) = (next(), next(), next());
-            let (message, diff) = rest.split_once(PATCH_MARK).unwrap_or((rest, ""));
-            sent.commits.push(Patch {
-                commit: short.to_owned(),
-                author: author.to_owned(),
-                committer: committer.to_owned(),
-                message: message.to_owned(),
-                diff: diff.to_owned(),
-            });
+        let log = self.output(&args)?;
+        if !log.status.success() {
+            return Err(failed(&args, &log));
         }
+        sent.commits = patches(&text_of(&log.stdout))?;
         sent.tags = self.tags(push, &tips)?;
         Ok(sent)
     }
