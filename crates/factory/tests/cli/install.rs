@@ -445,7 +445,8 @@ fn an_upgrade_while_the_socket_listens_keeps_the_socket() {
         2,
         "the next call did not come through the socket"
     );
-    assert_eq!(sandbox.ledger_lines().len(), 2);
+    // The installed binary heeds no test switch, so its daemon logs a doctor run after 09:00.
+    assert_eq!(sandbox.events("review").len(), 2);
 }
 
 #[test]
