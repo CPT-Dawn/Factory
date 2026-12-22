@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 
-use super::shell::{self, Line, Part};
+use super::shell;
 use super::{commands, js};
 
 /// The protected roots under the home directory, beside the harness checkout. The rest of
@@ -122,7 +122,7 @@ pub fn worktree_ssh(input: &Value, places: &impl Places) -> Option<String> {
 
 /// The first of [`REMOTE_SHELLS`] a command line runs as a program, not as an argument.
 fn remote_shell(command: &str) -> Option<&'static str> {
-    commands(command).iter().find_map(|words| {
+    commands(command, REMOTE_SHELLS).iter().find_map(|words| {
         let call = shell::invocation(words)?;
         REMOTE_SHELLS.iter().find(|p| **p == call.program).copied()
     })
@@ -133,7 +133,10 @@ fn remote_shell(command: &str) -> Option<&'static str> {
 /// herdr worktrees root. `op --version`, `op --help` and a command's own `--help` raise none.
 pub fn unattended_op(input: &Value, places: &impl Places) -> Option<String> {
     let (_, line) = in_shell_text(input, |command| {
-        raises_op_prompt(&shell::line(command)).then_some(())
+        commands(command, &["op"])
+            .iter()
+            .any(|words| raises_op_prompt(words))
+            .then_some(())
     })?;
     if !is_subagent(input) {
         worktree_session(input, places)?;
@@ -143,28 +146,11 @@ pub fn unattended_op(input: &Value, places: &impl Places) -> Option<String> {
 
 const OP: &str = "op raises an approval prompt that only the owner can answer, so it is refused here: read the files `dots secrets pull` wrote, or report the missing secret.";
 
-/// Whether a command line runs `op` for more than its version or its help, in a `"$(op read …)"`
-/// or a here-document's `$(op read …)` too.
-fn raises_op_prompt(line: &Line) -> bool {
-    line.parts.iter().enumerate().any(|(at, part)| {
-        line.scripts(at).any(raises_op_prompt)
-            || matches!(part, Part::Command(words) if runs_op(words))
-    })
-}
-
-/// [`raises_op_prompt`] for one simple command.
-fn runs_op(words: &[String]) -> bool {
+/// Whether a simple command runs `op` for more than its version or its help.
+fn raises_op_prompt(words: &[String]) -> bool {
     let Some(call) = shell::invocation(words) else {
         return false;
     };
-    if let Some(script) = shell::shell_script(&call) {
-        return raises_op_prompt(&shell::line(script));
-    }
-    let before = &words[..words.len() - call.args.len()];
-    // `command -v op` only looks for it.
-    let looked_up = before
-        .windows(2)
-        .any(|pair| pair[0] == "command" && matches!(pair[1].as_str(), "-v" | "-V"));
     // What follows `--` is the command `op run` runs, whose `--help` is not op's.
     let help = call
         .args
@@ -172,7 +158,7 @@ fn runs_op(words: &[String]) -> bool {
         .take_while(|arg| *arg != "--")
         .any(|arg| arg == "--help");
     let version = call.args.first().is_some_and(|arg| arg == "--version");
-    call.program == "op" && !(looked_up || help || version)
+    call.program == "op" && !(help || version)
 }
 
 /// Whether a subagent made the call: Claude Code names its agent in the hook's input.

@@ -19,7 +19,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use shell::Part;
+use shell::{Line, Part};
 
 /// The variable that lets one call use a JavaScript package manager: set in the environment the
 /// hook runs in, or in front of the command itself.
@@ -865,7 +865,7 @@ pub fn package_manager(command: &str, escape: bool) -> Option<String> {
     if escape {
         return None;
     }
-    let found = commands(command)
+    let found = commands(command, PACKAGE_MANAGERS)
         .iter()
         .find_map(|words| manager_in(words))?;
     let fix = if found == "npx" {
@@ -882,7 +882,7 @@ pub fn package_manager(command: &str, escape: bool) -> Option<String> {
 /// every agent's processes on the machine, and the pattern can match the caller's own shell. No
 /// escape: the damage lands on other agents, not on the one that asks.
 pub fn machine_wide_kill(command: &str) -> Option<String> {
-    commands(command)
+    commands(command, &["killall", "pkill"])
         .iter()
         .any(|words| {
             shell::invocation(words).is_some_and(|call| match call.program {
@@ -960,15 +960,30 @@ fn matches_full_command_line(args: &[String]) -> bool {
     false
 }
 
-/// The words of every simple command in a command line, those inside `bash -c '…'` included.
-fn commands(command: &str) -> Vec<shell::Words> {
-    all_parts(command)
-        .into_iter()
-        .filter_map(|part| match part {
-            Part::Command(words) => Some(words),
-            _ => None,
-        })
-        .collect()
+/// The words of every simple command a command line runs, those inside `bash -c '…'`, a quoted
+/// `"$(…)"` and a here-document a shell runs included. None for a line that nowhere names one of
+/// `programs`, the only ones the caller looks for: most lines are not worth the reading.
+fn commands(command: &str, programs: &[&str]) -> Vec<shell::Words> {
+    let mut all = Vec::new();
+    let unquoted = command.replace(['"', '\'', '\\', '\n'], "");
+    if programs.iter().any(|program| unquoted.contains(program)) {
+        commands_in(&shell::line(command), &mut all);
+    }
+    all
+}
+
+fn commands_in(line: &Line, all: &mut Vec<shell::Words>) {
+    for (at, part) in line.parts.iter().enumerate() {
+        for script in line.scripts(at) {
+            commands_in(script, all);
+        }
+        if let Part::Command(words) = part {
+            match line.child_script(at, words, |_| true) {
+                Some(script) => commands_in(&shell::line(&script), all),
+                None => all.push(words.clone()),
+            }
+        }
+    }
 }
 
 fn manager_in(words: &[String]) -> Option<&'static str> {

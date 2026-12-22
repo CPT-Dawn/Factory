@@ -138,6 +138,112 @@ fn a_recursive_rm_under_a_variable_that_may_be_empty_is_denied() {
     );
 }
 
+/// The outer shell expands a double-quoted script before the inner one starts, so an assignment
+/// inside comes too late.
+#[test]
+fn an_rm_in_a_script_the_outer_shell_expanded_has_only_the_outer_values() {
+    assert_denied_with(
+        &[
+            bash("bash -c \"D=/tmp/x; rm -rf $D/x\""),
+            bash("bash -c \"rm -rf '$D'/x\""),
+            bash("bash -c \"rm -rf '${D%/}/x'\""),
+            bash("bash -c \"bash -c 'D=/tmp/x; rm -rf $D/x'\""),
+        ],
+        "write ${D:?}/",
+    );
+    assert_passes(&[
+        bash("D=/tmp/x; bash -c \"rm -rf '$D'/x\""),
+        bash("bash -c \"echo $D; D=/tmp/x; rm -rf \\$D/x\""),
+        bash("bash -c 'D=/tmp/x; rm -rf $D/x'"),
+        bash("bash -c \"rm -rf '${D:?}'/x ${D:-/tmp}/y\""),
+        // The outer shell runs the substitution, with its own values.
+        bash("D=/tmp/x; bash -c \"echo $(rm -rf $D/x)\""),
+    ]);
+}
+
+#[test]
+fn an_rm_in_a_script_behind_sudo_or_env_i_has_only_the_values_that_survive_it() {
+    assert_denied_with(
+        &[
+            bash("D=/tmp/x sudo bash -c 'rm -rf \"$D\"/x'"),
+            bash("D=/tmp/x env -i bash -c 'rm -rf \"$D\"/x'"),
+            bash("D=/tmp/x /usr/bin/sudo -u me bash -c 'rm -rf $D/x'"),
+            bash("export D=/tmp/x; D=/tmp/y sudo bash -c 'rm -rf $D/x'"),
+            bash("sudo D=/tmp/x env -i bash -c 'rm -rf $D/x'"),
+        ],
+        "write ${D:?}/",
+    );
+    assert_passes(&[
+        bash("sudo D=/tmp/x bash -c 'rm -rf $D/x'"),
+        bash("env -i D=/tmp/x bash -c 'rm -rf $D/x'"),
+        bash("D=/tmp/x sudo -E bash -c 'rm -rf $D/x'"),
+        bash("D=/tmp/x sudo -nE bash -c 'rm -rf $D/x'"),
+        bash("D=/tmp/x sudo --preserve-env=D bash -c 'rm -rf $D/x'"),
+        bash("D=/tmp/x env bash -c 'rm -rf $D/x'"),
+        // Another program's `-i` clears nothing.
+        bash("D=/tmp/x stdbuf -i 0 bash -c 'rm -rf $D/x'"),
+    ]);
+}
+
+#[test]
+fn an_rm_in_a_here_document_fed_to_a_shell_is_read_as_its_script() {
+    let commands = [
+        "bash <<'EOF'\nrm -rf \"$D\"/x\nEOF",
+        "bash <<EOF\nrm -rf \"$D\"/x\nEOF",
+        // D is set, but not for the shell that expands it.
+        "D=/tmp/x; bash <<'EOF'\nrm -rf \"$D\"/x\nEOF",
+        "D=/tmp/x bash <<EOF\nrm -rf \"$D\"/x\nEOF",
+        "bash <<EOF\nD=/tmp/x\nrm -rf \"$D\"/x\nEOF",
+        "sh <<-EOF\n\trm -rf $D/x\n\tEOF",
+        "bash -s a <<'EOF'\nrm -rf $D/x\nEOF",
+        "bash -euo pipefail - <<'EOF'\nrm -rf $D/x\nEOF",
+        "sudo bash > /tmp/log 2>&1 <<'EOF'\nrm -rf $D/x\nEOF",
+        "cd /tmp && bash <<'EOF' | tail -3 && echo $(date)\nrm -rf $D/x\nEOF",
+        "bash <<'EOF' >> $(date).log\nrm -rf $D/x\nEOF",
+        "cat <<'A' && bash <<'B'\ntext\nA\nrm -rf $D/x\nB",
+        "OUT=$(bash <<'EOF'\nrm -rf $D/x\nEOF\n)",
+        "OUT=\"$(bash <<'EOF'\nrm -rf $D/x\nEOF\n)\"",
+        "bash -c \"bash <<'EOF'\nrm -rf $D/x\nEOF\n\"",
+    ];
+    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
+    assert_denied_with(&calls, "write ${D:?}/");
+}
+
+#[test]
+fn an_rm_in_a_here_document_with_a_value_or_fed_to_anything_else_passes() {
+    let commands = [
+        // This shell expands the body before bash reads it.
+        "D=/tmp/x; bash <<EOF\nrm -rf \"$D\"/x\nEOF",
+        "D=/tmp/x; bash <<EOF\necho $(rm -rf $D/x)\nEOF",
+        "bash <<'EOF'\nD=/tmp/x\nrm -rf \"$D\"/x\nEOF",
+        "bash <<EOF\nD=/tmp/x\nrm -rf \"\\$D\"/x\nEOF",
+        "export D=/tmp/x; bash <<'EOF'\nrm -rf \"$D\"/x\nEOF",
+        "D=/tmp/x bash <<'EOF'\nrm -rf \"$D\"/x\nEOF",
+        "cat <<'EOF'\nrm -rf \"$D\"/x\nEOF",
+        "cat > run.sh <<'EOF' && bash run.sh\nrm -rf \"$D\"/x\nEOF",
+        "python3 - <<'EOF'\nrm -rf \"$D\"/x\nEOF",
+        "git commit -F - <<'EOF'\nfix: no\n\nrm -rf \"$D\"/x\nEOF",
+        "bash <<'EOF'\ncat <<'TEXT'\nrm -rf $D/x\nTEXT\nEOF",
+        // The shell has a script of its own, or runs none.
+        "bash run.sh <<'EOF'\nrm -rf $D/x\nEOF",
+        "bash -c 'cat' <<'EOF'\nrm -rf $D/x\nEOF",
+        "bash -n <<'EOF'\nrm -rf $D/x\nEOF",
+    ];
+    let calls: Vec<Value> = commands.iter().map(|c| bash(c)).collect();
+    assert_passes(&calls);
+}
+
+#[test]
+fn an_rm_in_backquotes_in_double_quotes_is_read_past_its_escaped_quotes() {
+    assert_denied_with(&[bash("echo \"`rm -rf \\\"$D\\\"/x`\"")], "write ${D:?}/");
+    assert_passes(&[
+        bash("D=/tmp/x; echo \"`rm -rf \\\"$D\\\"/x`\""),
+        bash("echo \"\\`rm -rf \\\"$D\\\"/x\\`\""),
+        // In a here-document the backslash stays, so the path starts with a quote.
+        bash("cat <<EOF\n`rm -rf \\\"$D\\\"/x`\nEOF"),
+    ]);
+}
+
 #[test]
 fn a_recursive_rm_under_a_variable_with_a_value_and_its_lookalikes_pass() {
     let commands = [
@@ -196,7 +302,7 @@ proptest::proptest! {
         pieces in proptest::collection::vec(
             proptest::sample::select(vec![
                 "\"", "'", "`", "$(", ")", "(", "${", "}", "$", "D", ":-", "/x", "é", "\\", "\n", " ",
-                ";", "|", "&&", "&", "<<EOF", "<<<", "EOF", "bash -c ", "rm -rf ", "D=", "while ", "done",
+                ";", "|", "&&", "&", "<<EOF", "<<<", "EOF", "bash -c ", "bash ", "rm -rf ", "D=", "while ", "done",
                 "case ", "export ", "read ", "sudo ",
             ]),
             0..40,

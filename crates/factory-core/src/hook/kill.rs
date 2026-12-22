@@ -98,7 +98,7 @@ pub fn guarded_kill(input: &Value, processes: &impl Processes, ci_slice: &str) -
     };
     let kills: Vec<(&'static str, Target)> = lines
         .iter()
-        .flat_map(|line| super::commands(line))
+        .flat_map(|line| super::commands(line, &["kill"]))
         .flat_map(|words| targets(&words))
         .collect();
     if kills.is_empty() {
