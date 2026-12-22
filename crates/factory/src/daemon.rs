@@ -183,7 +183,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         }
         let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
-            pollers.watched(),
+            Arc::clone(&pollers),
             Arc::new(move || crate::config::ci_watch(&kode, &checkouts)),
         ));
         let lab = Arc::new(lab);
