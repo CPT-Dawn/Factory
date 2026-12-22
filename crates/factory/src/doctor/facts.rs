@@ -15,8 +15,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use factory_adapters::git::{GitRepo, Repo as _};
 use factory_adapters::process;
-use factory_adapters::stats::{GitHistory, History};
-use factory_adapters::upkeep::{GitUpkeep, Upkeep};
+use factory_adapters::stats::GitHistory;
+use factory_adapters::upkeep::GitUpkeep;
 use factory_core::doctor::{
     self, Branch, Daemon, Diagnosis, Doc, Facts, Files, Read, Replies, Repo, Skill, Used, Worktree,
     quoted_paths,

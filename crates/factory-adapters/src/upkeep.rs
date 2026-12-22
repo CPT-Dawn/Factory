@@ -41,34 +41,7 @@ pub struct Branch {
     pub checked_out: bool,
 }
 
-/// The state of a checkout; each answer says why when git can't give it.
-pub trait Upkeep: Sync {
-    /// Its `core.hooksPath`, if set.
-    fn hooks_path(&self, repo: &Path) -> Result<Option<String>, String>;
-    /// The files with a change that is not committed, untracked ones too, from the repo's top.
-    fn uncommitted(&self, repo: &Path) -> Result<Vec<String>, String>;
-    /// Its worktrees that have a branch checked out, the main checkout left out.
-    fn worktrees(&self, repo: &Path) -> Result<Vec<Worktree>, String>;
-    /// When a merge brought `commit` into the default branch, in seconds since the epoch. None
-    /// when none did, a branch just cut from it included.
-    fn merged(&self, repo: &Path, commit: &str) -> Result<Option<i64>, String>;
-    /// Its local branches and its origin's.
-    fn branches(&self, repo: &Path) -> Result<Vec<Branch>, String>;
-    /// When the local `branch` last moved, by its reflog, in seconds since the epoch; none when
-    /// the reflog has no entry.
-    fn last_moved(&self, repo: &Path, branch: &str) -> Result<Option<i64>, String>;
-    /// Brings what is known of origin's branches up to date, and with `forget` drops those that
-    /// origin no longer has.
-    fn fetch(&self, repo: &Path, forget: bool) -> Result<(), String>;
-    /// Deletes the local `branch`, wherever its commits are; git refuses one that is checked out.
-    fn delete_branch(&self, repo: &Path, branch: &str) -> Result<(), String>;
-    /// The files git tracks.
-    fn tracked(&self, repo: &Path) -> Result<Vec<String>, String>;
-    /// Those of `paths` that git ignores.
-    fn ignored(&self, repo: &Path, paths: &[String]) -> Result<Vec<String>, String>;
-}
-
-/// [`Upkeep`] through the `git` on PATH.
+/// The state of a checkout, through the `git` on PATH; each answer says why when git can't give it.
 pub struct GitUpkeep;
 
 /// Runs `git -C repo args`: its stdout, or none when it exits with `no`, its way to say no.
@@ -123,14 +96,16 @@ fn lines(text: Option<String>, end: char) -> Vec<String> {
         .collect()
 }
 
-impl Upkeep for GitUpkeep {
-    fn hooks_path(&self, repo: &Path) -> Result<Option<String>, String> {
+impl GitUpkeep {
+    /// Its `core.hooksPath`, if set.
+    pub fn hooks_path(&self, repo: &Path) -> Result<Option<String>, String> {
         // `config --get` exits 1 for a key that is not set.
         let path = git(repo, &["config", "--get", "core.hooksPath"], Some(1))?;
         Ok(path.map(|path| path.trim().to_owned()))
     }
 
-    fn uncommitted(&self, repo: &Path) -> Result<Vec<String>, String> {
+    /// The files with a change that is not committed, untracked ones too, from the repo's top.
+    pub fn uncommitted(&self, repo: &Path) -> Result<Vec<String>, String> {
         let args = [
             "status",
             "--porcelain",
@@ -147,7 +122,8 @@ impl Upkeep for GitUpkeep {
             .collect())
     }
 
-    fn worktrees(&self, repo: &Path) -> Result<Vec<Worktree>, String> {
+    /// Its worktrees that have a branch checked out, the main checkout left out.
+    pub fn worktrees(&self, repo: &Path) -> Result<Vec<Worktree>, String> {
         let listed = git(repo, &["worktree", "list", "--porcelain"], None)?.unwrap_or_default();
         let worktree = |entry: &str| {
             let field = |key: &str| entry.lines().find_map(|line| line.strip_prefix(key));
@@ -161,7 +137,9 @@ impl Upkeep for GitUpkeep {
         Ok(listed.split("\n\n").skip(1).filter_map(worktree).collect())
     }
 
-    fn merged(&self, repo: &Path, commit: &str) -> Result<Option<i64>, String> {
+    /// When a merge brought `commit` into the default branch, in seconds since the epoch. None
+    /// when none did, a branch just cut from it included.
+    pub fn merged(&self, repo: &Path, commit: &str) -> Result<Option<i64>, String> {
         let verify = |rev: &str| git(repo, &["rev-parse", "-q", "--verify", rev], Some(1));
         let mut main = None;
         for rev in [
@@ -196,7 +174,8 @@ impl Upkeep for GitUpkeep {
         }))
     }
 
-    fn branches(&self, repo: &Path) -> Result<Vec<Branch>, String> {
+    /// Its local branches and its origin's.
+    pub fn branches(&self, repo: &Path) -> Result<Vec<Branch>, String> {
         let main = git(repo, &["rev-parse", "-q", "--verify", ORIGIN_MAIN], Some(1))?;
         let merged = format!("--merged={ORIGIN_MAIN}");
         let in_main = match main {
@@ -232,7 +211,9 @@ impl Upkeep for GitUpkeep {
             .collect())
     }
 
-    fn last_moved(&self, repo: &Path, branch: &str) -> Result<Option<i64>, String> {
+    /// When the local `branch` last moved, by its reflog, in seconds since the epoch; none when
+    /// the reflog has no entry.
+    pub fn last_moved(&self, repo: &Path, branch: &str) -> Result<Option<i64>, String> {
         let name = format!("refs/heads/{branch}");
         let args = [
             "log",
@@ -249,7 +230,9 @@ impl Upkeep for GitUpkeep {
         Ok(time.and_then(|entry| entry.rsplit_once("@{")?.1.parse().ok()))
     }
 
-    fn fetch(&self, repo: &Path, forget: bool) -> Result<(), String> {
+    /// Brings what is known of origin's branches up to date, and with `forget` drops those that
+    /// origin no longer has.
+    pub fn fetch(&self, repo: &Path, forget: bool) -> Result<(), String> {
         // FETCH_HEAD may be an agent's, between its own fetch and its merge.
         let mut args = vec!["fetch", "--quiet", "--no-write-fetch-head"];
         if forget {
@@ -260,15 +243,18 @@ impl Upkeep for GitUpkeep {
         git_within(FETCH_TIMEOUT, repo, &args, None).map(drop)
     }
 
-    fn delete_branch(&self, repo: &Path, branch: &str) -> Result<(), String> {
+    /// Deletes the local `branch`, wherever its commits are; git refuses one that is checked out.
+    pub fn delete_branch(&self, repo: &Path, branch: &str) -> Result<(), String> {
         git(repo, &["branch", "-D", "--", branch], None).map(drop)
     }
 
-    fn tracked(&self, repo: &Path) -> Result<Vec<String>, String> {
+    /// The files git tracks.
+    pub fn tracked(&self, repo: &Path) -> Result<Vec<String>, String> {
         Ok(lines(git(repo, &["ls-files", "-z"], None)?, '\0'))
     }
 
-    fn ignored(&self, repo: &Path, paths: &[String]) -> Result<Vec<String>, String> {
+    /// Those of `paths` that git ignores.
+    pub fn ignored(&self, repo: &Path, paths: &[String]) -> Result<Vec<String>, String> {
         if paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -277,61 +263,5 @@ impl Upkeep for GitUpkeep {
         args.extend(paths.iter().map(String::as_str));
         // It exits 1 when it ignores none of them.
         Ok(lines(git(repo, &args, Some(1))?, '\n'))
-    }
-}
-
-/// An [`Upkeep`] that answers the same for every checkout, from what a test gave it.
-#[derive(Default)]
-pub struct FakeUpkeep {
-    pub hooks_path: Option<String>,
-    pub uncommitted: Vec<String>,
-    pub worktrees: Vec<Worktree>,
-    pub merged: Option<i64>,
-    pub branches: Vec<Branch>,
-    pub last_moved: Option<i64>,
-    pub tracked: Vec<String>,
-    pub ignored: Vec<String>,
-}
-
-impl Upkeep for FakeUpkeep {
-    fn hooks_path(&self, _: &Path) -> Result<Option<String>, String> {
-        Ok(self.hooks_path.clone())
-    }
-
-    fn uncommitted(&self, _: &Path) -> Result<Vec<String>, String> {
-        Ok(self.uncommitted.clone())
-    }
-
-    fn worktrees(&self, _: &Path) -> Result<Vec<Worktree>, String> {
-        Ok(self.worktrees.clone())
-    }
-
-    fn merged(&self, _: &Path, _: &str) -> Result<Option<i64>, String> {
-        Ok(self.merged)
-    }
-
-    fn branches(&self, _: &Path) -> Result<Vec<Branch>, String> {
-        Ok(self.branches.clone())
-    }
-
-    fn last_moved(&self, _: &Path, _: &str) -> Result<Option<i64>, String> {
-        Ok(self.last_moved)
-    }
-
-    fn fetch(&self, _: &Path, _: bool) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn delete_branch(&self, _: &Path, _: &str) -> Result<(), String> {
-        Ok(())
-    }
-
-    fn tracked(&self, _: &Path) -> Result<Vec<String>, String> {
-        Ok(self.tracked.clone())
-    }
-
-    fn ignored(&self, _: &Path, paths: &[String]) -> Result<Vec<String>, String> {
-        let ignored = |path: &&String| self.ignored.contains(path);
-        Ok(paths.iter().filter(ignored).cloned().collect())
     }
 }

@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_adapters::desktop::{Desktop, NotifySend, PostError};
+use factory_adapters::desktop::{NotifySend, PostError};
 use factory_core::doctor::{self, Diagnosis, Tally};
 use factory_core::event::{Event, Fields};
 use factory_core::exit::Exit;

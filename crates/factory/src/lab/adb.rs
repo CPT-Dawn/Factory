@@ -12,7 +12,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{ExitCode, ExitStatus};
 
-use factory_adapters::adb::{Adb, AdbCli};
+use factory_adapters::adb::AdbCli;
 use factory_core::exit::Exit;
 
 use super::cli::note;

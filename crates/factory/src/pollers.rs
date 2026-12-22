@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use factory_adapters::gh::{Fetched, Gh, Heard, Listener, PullRequests};
+use factory_adapters::gh::{Fetched, Gh, Heard, Listener};
 use factory_core::ci::{self, Branch, CheckRun, PullRequest, Tally, Verdict, Watched, WorkflowRun};
 use factory_core::duration;
 use factory_core::exit::Exit;
@@ -43,8 +43,7 @@ const ATTACHED_CHECK: Duration = Duration::from_secs(120);
 /// How many reads in a row may fail before the waits on a pull request fail with them.
 const READ_FAILURES: u32 = 3;
 
-pub struct Pollers<G: PullRequests = Gh> {
-    gh: Arc<G>,
+pub struct Pollers {
     paths: Paths,
     running: Mutex<HashMap<Watched, Weak<Poller>>>,
     /// Each pull request or branch a wait joins a poller on, for the CI watcher it wakes:
@@ -87,10 +86,9 @@ pub struct Watch {
     poller: Arc<Poller>,
 }
 
-impl<G: PullRequests> Pollers<G> {
-    pub fn new(paths: Paths, gh: G) -> Pollers<G> {
+impl Pollers {
+    pub fn new(paths: Paths) -> Pollers {
         Pollers {
-            gh: Arc::new(gh),
             paths,
             running: Mutex::new(HashMap::new()),
             watched: broadcast::channel(HEARD).0,
@@ -128,7 +126,7 @@ impl<G: PullRequests> Pollers<G> {
             return Ok(Watch { pr, poller });
         }
         let (tx, seen) = watch::channel(Seen::Nothing);
-        let reader = Reader::new(Arc::clone(&self.gh), self.paths.clone(), pr.clone());
+        let reader = Reader::new(self.paths.clone(), pr.clone());
         let task = tokio::spawn(run(reader, interval, tx));
         let poller = Arc::new(Poller {
             seen,
@@ -140,9 +138,8 @@ impl<G: PullRequests> Pollers<G> {
 
     /// The pull request `pr` names from `cwd`.
     async fn pull(&self, pr: &str, cwd: PathBuf) -> Result<PullRequest, Failure> {
-        let gh = Arc::clone(&self.gh);
         let named = pr.to_owned();
-        let url = blocking(move || gh.url(&named, &cwd))
+        let url = blocking(move || Gh.url(&named, &cwd))
             .await?
             .map_err(|e| {
                 Failure::precondition(format!(
@@ -156,8 +153,7 @@ impl<G: PullRequests> Pollers<G> {
 
     /// The branch `name` of the repo whose checkout is `cwd`.
     async fn branch(&self, name: &str, cwd: PathBuf) -> Result<Branch, Failure> {
-        let gh = Arc::clone(&self.gh);
-        let url = blocking(move || gh.repo_url(&cwd)).await?.map_err(|e| {
+        let url = blocking(move || Gh.repo_url(&cwd)).await?.map_err(|e| {
             Failure::precondition(format!(
                 "cannot find the repo of branch {name}: {e}; wait on it from the repo's checkout"
             ))
@@ -226,15 +222,11 @@ fn still(pr: &Watched, seen: &Seen, limit: Duration) -> String {
 }
 
 /// A poller's life: listen when it can, poll when it can't, and publish what each read saw.
-async fn run<G: PullRequests>(
-    mut reader: Reader<G>,
-    interval: Duration,
-    seen: watch::Sender<Seen>,
-) {
+async fn run(mut reader: Reader, interval: Duration, seen: watch::Sender<Seen>) {
     let pr = reader.pr.clone();
     // Events come for a pull request only: a branch is polled.
     let listening = match &pr {
-        Watched::Pull(pull) => Some(reader.gh.listen(pull)),
+        Watched::Pull(pull) => Some(Gh.listen(pull)),
         Watched::Branch(_) => None,
     };
     let mut listener = match listening {
@@ -386,17 +378,15 @@ fn refreshed<T: Clone>(
 }
 
 /// Reads one pull request's or branch's head and checks, remembering each answer's ETag.
-struct Reader<G: PullRequests> {
-    gh: Arc<G>,
+struct Reader {
     paths: Paths,
     pr: Watched,
     cache: Cache,
 }
 
-impl<G: PullRequests> Reader<G> {
-    fn new(gh: Arc<G>, paths: Paths, pr: Watched) -> Reader<G> {
+impl Reader {
+    fn new(paths: Paths, pr: Watched) -> Reader {
         Reader {
-            gh,
             paths,
             pr,
             cache: Cache::default(),
@@ -415,8 +405,7 @@ impl<G: PullRequests> Reader<G> {
     /// A read on from the cache: the cache it leaves, and what it saw when anything changed.
     fn read_on(&self) -> Result<(Cache, Option<Seen>), String> {
         let before = &self.cache;
-        let fetched = self
-            .gh
+        let fetched = Gh
             .head(&self.pr, etag(before.head.as_ref()))
             .map_err(|e| e.0)?;
         let (head, mut changed) = refreshed(fetched, before.head.as_ref());
@@ -440,20 +429,15 @@ impl<G: PullRequests> Reader<G> {
         // The workflow runs are read first: a run seen completed has already created all its
         // check runs, so the reads after it see them final. A run queued behind its concurrency
         // group has no check runs yet: only the run itself says the head is not done.
-        let fetched = self
-            .gh
+        let fetched = Gh
             .workflow_runs(&self.pr, &sha, etag(workflows))
             .map_err(|e| e.0)?;
         let (workflows, fresh) = refreshed(fetched, workflows);
         changed |= fresh;
-        let fetched = self
-            .gh
-            .check_runs(&self.pr, &sha, etag(runs))
-            .map_err(|e| e.0)?;
+        let fetched = Gh.check_runs(&self.pr, &sha, etag(runs)).map_err(|e| e.0)?;
         let (runs, fresh) = refreshed(fetched, runs);
         changed |= fresh;
-        let fetched = self
-            .gh
+        let fetched = Gh
             .statuses(&self.pr, &sha, etag(statuses))
             .map_err(|e| e.0)?;
         let (statuses, fresh) = refreshed(fetched, statuses);
@@ -507,7 +491,7 @@ impl<G: PullRequests> Reader<G> {
         if !matches!(self.pr, Watched::Branch(_)) {
             return Ok(None);
         }
-        let fetched = self.gh.head(&self.pr, etag(read)).map_err(|e| e.0)?;
+        let fetched = Gh.head(&self.pr, etag(read)).map_err(|e| e.0)?;
         let (head, _) = refreshed(fetched, read);
         Ok(head.filter(|head| read.is_none_or(|read| read.value != head.value)))
     }
@@ -579,7 +563,7 @@ impl<G: PullRequests> Reader<G> {
                         format!("No log: the job never started ({conclusion}).\n")
                     })
                 }
-                Some(ci::ACTIONS) => match self.gh.job_log(&self.pr, run.id) {
+                Some(ci::ACTIONS) => match Gh.job_log(&self.pr, run.id) {
                     Ok(log) => {
                         text.push_str("```text\n");
                         for line in ci::tail(&log, TAIL_LINES) {

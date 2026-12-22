@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_adapters::upkeep::{Branch, GitUpkeep, Upkeep};
+use factory_adapters::upkeep::{Branch, GitUpkeep};
 use factory_core::event::{Event, Fields};
 use factory_core::prune;
 use rustix::fs::{

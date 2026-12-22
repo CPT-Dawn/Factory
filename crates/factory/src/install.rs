@@ -12,7 +12,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
-use factory_adapters::systemd::{Systemctl, SystemdError, UserManager};
+use factory_adapters::systemd::{Systemctl, SystemdError};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 

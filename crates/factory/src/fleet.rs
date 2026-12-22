@@ -17,7 +17,7 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use factory_adapters::gh::{Actions, GhActions, GhError, HOST};
+use factory_adapters::gh::{GhActions, GhError, HOST};
 use factory_adapters::git::Repos;
 use factory_core::ci::{Watched, WorkflowRun};
 use factory_core::fleet::{
@@ -52,18 +52,18 @@ const LOOKBACK_MS: i64 = 3_600_000;
 const RETRY: &str =
     "the last good answer stays shown; check `gh auth status`, or leave the repo out in [ci] repos";
 
-pub struct Fleet<A: Actions = GhActions> {
-    actions: Arc<A>,
+pub struct Fleet {
+    actions: GhActions,
     store: Mutex<Store>,
     ci: Mutex<Ci>,
 }
 
-impl<A: Actions> Fleet<A> {
+impl Fleet {
     /// The watcher of `watch`'s repos, from the answers the database kept; when the config
     /// can't be read (`watch` is that failure), one that watches nothing and says why.
-    pub fn open(watch: Result<CiWatch, Failure>, store: Store, actions: A) -> Fleet<A> {
+    pub fn open(watch: Result<CiWatch, Failure>, store: Store) -> Fleet {
         let fleet = Fleet {
-            actions: Arc::new(actions),
+            actions: GhActions::default(),
             store: Mutex::new(store),
             ci: Mutex::new(Ci::default()),
         };
@@ -262,7 +262,7 @@ impl<A: Actions> Fleet<A> {
             let woke = woken
                 .iter()
                 .any(|repo| repo.eq_ignore_ascii_case(&before.repo));
-            let read = read(&*self.actions, &before, start || woke || watched);
+            let read = read(&self.actions, &before, start || woke || watched);
             let after = match read {
                 Ok((mut after, jobs)) => {
                     after.seen = Some(clock::now().unix_millis());
@@ -309,8 +309,8 @@ impl<A: Actions> Fleet<A> {
 /// The state of commit `head`'s checks, the workflow runs on it, and whether any check or
 /// workflow ran on it at all. The workflow runs are read first: a run seen completed has made
 /// all its check runs, so the checks read after it hold them.
-fn head_state<A: Actions>(
-    actions: &A,
+fn head_state(
+    actions: &GhActions,
     repo: &str,
     head: &str,
 ) -> Result<(PullState, Vec<WorkflowRun>, bool), GhError> {
@@ -328,8 +328,8 @@ fn head_state<A: Actions>(
 /// workflow runs when the repo is `watched` or the read finds it needs watching (else main
 /// stays as `before` saw it, so an idle factory asks nothing of main past its first read).
 /// Also every job read, completed ones too, for the times the database keeps.
-fn read<A: Actions>(
-    actions: &A,
+fn read(
+    actions: &GhActions,
     before: &RepoCi,
     watched: bool,
 ) -> Result<(RepoCi, Vec<Job>), GhError> {

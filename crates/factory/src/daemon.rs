@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use factory_adapters::codex::AppServer;
-use factory_adapters::gh::{Gh, GhActions};
 use factory_core::duration;
 use factory_core::event::Event;
 use factory_core::exit::Exit;
@@ -96,7 +95,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
     let ledger = Arc::new(Ledger::open(paths.ledger()));
     let _lock = take_daemon_lock(&paths)?;
     let waits = Registry::new(Store::open(&paths.database())?)?;
-    let pollers = Arc::new(Pollers::new(paths.clone(), Gh));
+    let pollers = Arc::new(Pollers::new(paths.clone()));
     let router = Router::open(Store::open(&paths.database())?)?;
     // Said once, here: without the guard's programs every agy review is skipped, and each skip
     // is only a line in that review's own result.
@@ -120,7 +119,6 @@ pub fn run(json: bool) -> Result<(), Failure> {
     let fleet = Arc::new(Fleet::open(
         crate::config::ci_watch(&paths),
         Store::open(&paths.database())?,
-        GhActions::default(),
     ));
     let prune_store = Store::open(&paths.database())?;
     let doctor_store = Store::open(&paths.database())?;
@@ -185,7 +183,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
             Arc::clone(&ledger),
             lab.needs(),
         ));
-        let docket = Arc::new(DocketKeeper::new(GhActions::default()));
+        let docket = Arc::new(DocketKeeper::default());
         if crate::paths::docket_searches() {
             tokio::spawn(Arc::clone(&docket).run());
         }

@@ -17,9 +17,9 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, mpsc};
 use std::time::Duration;
 
-use factory_adapters::adb::{Adb, AdbCli, AdbTrack};
-use factory_adapters::docker::{Containers, Docker};
-use factory_adapters::emulator::{EmulatorSpec, Emulators, SystemdEmulators};
+use factory_adapters::adb::{AdbCli, AdbTrack};
+use factory_adapters::docker::Docker;
+use factory_adapters::emulator::{EmulatorSpec, SystemdEmulators};
 use factory_core::admission::Peaks;
 use factory_core::admission::admits;
 use factory_core::event::Fields;
@@ -2439,7 +2439,7 @@ impl Lab {
     }
 
     /// Stops the emulator at `idx`, whose boot began and won't finish, without saving a snapshot,
-    /// then forgets it ([`Emulators::discard`]). While its unit runs on after a discard that
+    /// then forgets it ([`SystemdEmulators::discard`]). While its unit runs on after a discard that
     /// failed, its row stays booting, so no grant starts that unit again, and a thread tries the
     /// discard again every [`DISCARD_RETRY`] until the unit has ended (#309). Blocks.
     fn discard(self: &Arc<Self>, idx: u32) {

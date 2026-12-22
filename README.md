@@ -72,7 +72,7 @@ Two kinds of command are exceptions. The hooks speak Claude Code's hook protocol
 | Crate | What it holds |
 | --- | --- |
 | [`factory-core`](crates/factory-core) | The pure domain: admission, quotas, reviews, stats, the cockpit feed. No I/O, no clock, no processes. |
-| [`factory-adapters`](crates/factory-adapters) | Every external tool (adb, docker, systemd, gh, git, the reviewers) behind a trait that has a fake. |
+| [`factory-adapters`](crates/factory-adapters) | Every external tool (adb, docker, systemd, gh, git, the reviewers), each behind one type. |
 | [`factory`](crates/factory) | The CLI, the daemon, and the `devlab` multicall, which matches the old tool byte for byte. |
 
 ```sh

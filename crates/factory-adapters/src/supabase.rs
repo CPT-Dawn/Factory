@@ -1,6 +1,5 @@
 //! A project's local Supabase stack, through the CLI its devlab.json names.
 
-use std::cell::RefCell;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -19,19 +18,19 @@ pub struct Ran {
     pub err: String,
 }
 
-pub trait Stacks {
-    /// `<cli> start` in `cwd`, with `env` added to the environment, leaving out the services
-    /// `exclude` names (`-x a,b`).
-    fn start(&self, cli: &str, cwd: &Path, env: &[(String, String)], exclude: &[String]) -> Ran;
-    /// `<cli> stop --project-id <project_id>` in `cwd`.
-    fn stop(&self, cli: &str, project_id: &str, cwd: &Path) -> Ran;
-}
-
 /// The CLI as devlab.json writes it (`bunx supabase`), split on spaces.
 pub struct SupabaseCli;
 
-impl Stacks for SupabaseCli {
-    fn start(&self, cli: &str, cwd: &Path, env: &[(String, String)], exclude: &[String]) -> Ran {
+impl SupabaseCli {
+    /// `<cli> start` in `cwd`, with `env` added to the environment, leaving out the services
+    /// `exclude` names (`-x a,b`).
+    pub fn start(
+        &self,
+        cli: &str,
+        cwd: &Path,
+        env: &[(String, String)],
+        exclude: &[String],
+    ) -> Ran {
         let Some(mut cmd) = command(cli, cwd) else {
             return refused(cli);
         };
@@ -40,7 +39,8 @@ impl Stacks for SupabaseCli {
         ran(cmd, START_TIMEOUT)
     }
 
-    fn stop(&self, cli: &str, project_id: &str, cwd: &Path) -> Ran {
+    /// `<cli> stop --project-id <project_id>` in `cwd`.
+    pub fn stop(&self, cli: &str, project_id: &str, cwd: &Path) -> Ran {
         let Some(mut cmd) = command(cli, cwd) else {
             return refused(cli);
         };
@@ -90,30 +90,5 @@ fn ran(cmd: Command, timeout: Duration) -> Ran {
             out: String::new(),
             err: e.to_string(),
         },
-    }
-}
-
-/// Stacks that answer with the scripted result, recording each call as its words.
-#[derive(Debug)]
-pub struct FakeStacks {
-    pub answer: Ran,
-    pub calls: RefCell<Vec<Vec<String>>>,
-}
-
-impl Stacks for FakeStacks {
-    fn start(&self, cli: &str, _cwd: &Path, _env: &[(String, String)], exclude: &[String]) -> Ran {
-        let mut call = vec![cli.to_owned()];
-        call.extend(start_args(exclude));
-        self.calls.borrow_mut().push(call);
-        self.answer.clone()
-    }
-
-    fn stop(&self, cli: &str, project_id: &str, _cwd: &Path) -> Ran {
-        self.calls.borrow_mut().push(vec![
-            cli.to_owned(),
-            "stop".to_owned(),
-            project_id.to_owned(),
-        ]);
-        self.answer.clone()
     }
 }
