@@ -2,6 +2,24 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-22: install::install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next
+
+- **Symptom**: a full run at 48 test threads on a loaded PC never ended: the test hung until its daemon was killed by hand.
+- **Cause**: the harness. `SocketUnit` started its daemon first and recorded it second. A test that read the count in between saw one start too few, and its failure then dropped the unit, which found no daemon to stop and waited for it for good. With 300 ms put between the start and the record, four `install` tests hang.
+- **Fix**: `SocketUnit` holds its lock over the start and the record, and starts nothing once it is being dropped. All 18 `install` tests pass with the same 300 ms.
+
+## 2026-12-22: lab_snapshot::an_emulator_that_exits_while_booting_loses_its_snapshot_and_the_next_boot_is_cold
+
+- **Symptom**: a full run at 48 test threads on a loaded PC failed with `an adb track stream never showed emulator-5580 gone`.
+- **Cause**: the harness. `boot_in_background` returned once the fake systemd-run had noted the emulator's unit, which is before it lists the emulator in adb's devices. A stop in between removed an emulator not listed yet, and the listing then landed for good. With 50 ms put before the listing, this test and `a_snapshot_that_cannot_be_removed_is_logged_and_fails_the_next_start_until_it_is` failed 3 of 3 runs.
+- **Fix**: `boot_in_background` waits until adb's devices list the emulator. 0 of 9 runs of the module failed with 50, 100 and 150 ms there.
+
+## 2026-12-22: status::the_room_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued
+
+- **Symptom**: a full run at 48 test threads on a loaded PC failed at `status.rs:558`: the room set aside 1 stack, where the test wanted 2.
+- **Cause**: the test. Two stacks are granted and one of them starts, so 1 is right. The 2 dates from when a queued request was promised a stack as well, and the test passed only by reading the room before the daemon's next look at the stacks. With 500 ms before the read it failed every time.
+- **Fix**: the test wants 1 stack and its 1024 MB.
+
 ## 2026-12-22: install::install_stops_a_daemon_the_cli_started_so_the_socket_starts_the_next, install::with_the_units_installed_the_first_log_starts_the_daemon_through_the_socket, install::restarting_the_daemon_mid_run_loses_no_ledger_line
 
 - **Symptom**: a full run at 64 test threads, after 09:00 local time, failed at `install.rs:363` with 3 ledger lines for 2.

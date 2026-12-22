@@ -407,11 +407,12 @@ pub(crate) fn boot_in_background(sandbox: &Sandbox, dir: &Path, ask: &str) -> st
     let mut cmd = devlab(sandbox, dir, &["acquire", ask]);
     cmd.env("DEVLAB_OWNER_PID", std::process::id().to_string());
     let child = spawn(cmd);
-    // Booting shows from the grant; the emulator's unit starts a moment later.
-    let unit_ports = sandbox.path("world/unit-ports");
+    // Booting shows from the grant; the emulator's unit starts a moment later, and adb lists it
+    // last: a test that ends the unit before that would have it listed for good.
+    let devices = sandbox.path("world/devices");
     let booting = poll_until(|| {
         status(sandbox, dir).contains(" booting ")
-            && fs::read_to_string(&unit_ports).is_ok_and(|u| u.contains("devlab-emu-0"))
+            && fs::read_to_string(&devices).is_ok_and(|d| d.contains("emulator-5580"))
     });
     assert!(
         booting,
