@@ -11,6 +11,7 @@ pub mod git;
 pub mod js;
 pub mod ledger;
 pub mod prices;
+pub mod recall;
 pub mod report;
 pub mod review;
 pub mod session;

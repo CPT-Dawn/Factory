@@ -151,13 +151,13 @@ impl SessionRow {
     }
 }
 
-const REPL_ERROR_ID: &str = "repl-error-";
+pub(super) const REPL_ERROR_ID: &str = "repl-error-";
 /// The id prefix of a tool call that a REPL script made itself.
 const NESTED_ID: &str = "repl_";
 /// How close (ms) a stop must be to a failure for the stop to have caused it.
 const STOP_WINDOW_MS: i64 = 2000;
 /// Slash commands that are no skill.
-const NOT_SKILLS: [&str; 7] = [
+pub(super) const NOT_SKILLS: [&str; 7] = [
     "clear", "model", "effort", "exit", "compact", "context", "resume",
 ];
 
@@ -171,13 +171,14 @@ static REVIEW_RAN: LazyLock<Regex> = LazyLock::new(|| {
     );
     js_regex(&source, "g")
 });
-static REPL_EVENT: LazyLock<Regex> =
+pub(super) static REPL_EVENT: LazyLock<Regex> =
     LazyLock::new(|| js_regex(r"<event\b([^>]*)>([\s\S]*?)<\/event>", "g"));
-static REPL_EVAL: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"kind="repl-eval""#, ""));
-static EVAL_ID: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"eval="(\d+)""#, ""));
+pub(super) static REPL_EVAL: LazyLock<Regex> =
+    LazyLock::new(|| js_regex(r#"kind="repl-eval""#, ""));
+pub(super) static EVAL_ID: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"eval="(\d+)""#, ""));
 static ERROR: LazyLock<Regex> = LazyLock::new(|| js_regex(r"<error>([\s\S]*?)(<\/error>|$)", ""));
 static AT: LazyLock<Regex> = LazyLock::new(|| js_regex(r#"\bat="([^"]*)""#, ""));
-static COMMAND_NAME: LazyLock<Regex> =
+pub(super) static COMMAND_NAME: LazyLock<Regex> =
     LazyLock::new(|| js_regex(r"<command-name>\/?([\w:-]+)<\/command-name>", ""));
 static ABORT: LazyLock<Regex> = LazyLock::new(|| js_regex(r"\.abort\(\)", ""));
 static EXIT_1: LazyLock<Regex> = LazyLock::new(|| js_regex(r"exit code 1\b", "i"));
@@ -200,7 +201,7 @@ struct Failed {
     via: Via,
 }
 
-fn content(record: &Value) -> &[Value] {
+pub(super) fn content(record: &Value) -> &[Value] {
     record
         .get("message")
         .and_then(|m| m.get("content"))
@@ -230,7 +231,7 @@ fn starts_with(value: Option<&Value>, prefix: &str) -> bool {
 }
 
 /// `textOf`: a result's text, its blocks' texts joined by newlines.
-fn text_of(content: Option<&Value>) -> String {
+pub(super) fn text_of(content: Option<&Value>) -> String {
     match content {
         Some(Value::String(s)) => s.clone(),
         Some(Value::Array(blocks)) => blocks
@@ -637,26 +638,47 @@ fn prompt(
     stops: &mut Vec<i64>,
     skills: &mut BTreeSet<String>,
 ) {
-    let s1 = js::trim(s);
-    let interrupt = s1.starts_with("[Request interrupted by user");
-    if interrupt {
+    let prompt = prompt_of(js::trim(s));
+    if prompt == Prompt::Interrupt {
         stops.extend(ms);
     }
     if quiet {
         return;
     }
-    if interrupt {
-        row.interrupts += 1;
-    } else if let Some(name) = COMMAND_NAME.captures(s1).and_then(|m| m.get(1)) {
-        if !NOT_SKILLS.contains(&name.as_str()) {
-            skills.insert(name.as_str().to_owned());
+    match prompt {
+        Prompt::Interrupt => row.interrupts += 1,
+        Prompt::Command(name) => {
+            if !NOT_SKILLS.contains(&name) {
+                skills.insert(name.to_owned());
+            }
+            row.prompts += 1;
         }
-        row.prompts += 1;
-    } else if !s1.is_empty()
-        && !s1.starts_with('<')
-        && !s1.starts_with("Base directory for this skill")
-    {
-        row.prompts += 1;
+        Prompt::Typed => row.prompts += 1,
+        Prompt::Harness => {}
+    }
+}
+
+/// What a user's text is, by its start.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Prompt<'a> {
+    Interrupt,
+    /// A slash command, by its name.
+    Command(&'a str),
+    Typed,
+    /// Empty, or text the harness wrote.
+    Harness,
+}
+
+/// Reads a user's trimmed text.
+pub(super) fn prompt_of(s: &str) -> Prompt<'_> {
+    if s.starts_with("[Request interrupted by user") {
+        Prompt::Interrupt
+    } else if let Some(name) = COMMAND_NAME.captures(s).and_then(|m| m.get(1)) {
+        Prompt::Command(name.as_str())
+    } else if s.is_empty() || s.starts_with('<') || s.starts_with("Base directory for this skill") {
+        Prompt::Harness
+    } else {
+        Prompt::Typed
     }
 }
 

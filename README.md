@@ -57,10 +57,11 @@ Every command keeps the same output contract, because its main readers are agent
 | Code | Meaning | | Code | Meaning |
 | ---: | --- | --- | ---: | --- |
 | `0` | ok | | `75` | busy or out of quota |
-| `2` | usage | | `76` | device lost |
-| `3` | precondition, config or daemon unreachable | | `77` | emulator |
-| `4` | no lease | | `78` | stack |
-| `10` | needs attention | | `124` | timeout, so wait again |
+| `1` | no match | | `76` | device lost |
+| `2` | usage | | `77` | emulator |
+| `3` | precondition, config or daemon unreachable | | `78` | stack |
+| `4` | no lease | | `124` | timeout, so wait again |
+| `10` | needs attention | | | |
 
 The hooks are the one exception. They speak Claude Code's hook protocol, not the one-line rule.
 
