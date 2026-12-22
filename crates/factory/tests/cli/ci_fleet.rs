@@ -380,7 +380,7 @@ fn room(sandbox: &Sandbox) -> Value {
 fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
     // The CI slice may grow by 20 GB.
     let sandbox = watching(2);
-    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 0);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     let mobile = Job {
@@ -405,21 +405,10 @@ fn a_kvm_job_is_counted_once_at_its_class_booking_with_no_kvm_floor() {
     assert_eq!(queued["ci_headroom_mb"], 8192, "{queued}");
 }
 
-/// Writes the CI slice's `memory.peak`: the most it has held, `mb`.
-fn slice_peak(sandbox: &Sandbox, mb: u64) {
-    let uid = rustix::process::getuid().as_raw();
-    let dir = sandbox.path(format!(
-        "cgroup/user.slice/user-{uid}.slice/user@{uid}.service/runners.slice/runners-ci.slice"
-    ));
-    std::fs::write(dir.join("memory.peak"), format!("{}\n", mb * 1024 * 1024))
-        .expect("write memory.peak");
-}
-
 #[test]
-fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_books_its_peak() {
+fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_books_what_it_held() {
     let sandbox = watching(2);
-    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
-    slice_peak(&sandbox, 2048);
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 0);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     let mobile = Job {
@@ -438,7 +427,7 @@ fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_book
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
     shop(&sandbox);
 
-    // It runs, alone on the runners, and sets a new high in the slice: 6 GB.
+    // It runs, alone on the runners, and comes to hold 6 GB in the slice.
     github.workflow_runs("queued", &[]);
     github.workflow_runs("in_progress", &[7]);
     let running = Job {
@@ -456,7 +445,7 @@ fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_book
         "{}",
         status(&sandbox)["lab"]["needs"]
     );
-    slice_peak(&sandbox, 6 * 1024);
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 6 * 1024);
 
     // It ends, and the run's next kvm job queues.
     github.workflow_runs("in_progress", &[]);
@@ -489,7 +478,7 @@ fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_book
             e["type"] == "ci-job-end"
                 && e["repo"] == "CPT-Dawn/shop"
                 && e["class"] == "kvm"
-                && e["peak_mb"] == 6 * 1024
+                && e["held_mb"] == 6 * 1024
         })
     };
     assert!(
@@ -504,7 +493,14 @@ fn a_ci_job_that_ran_alone_is_measured_from_the_ci_slice_and_its_class_then_book
         "{needs}"
     );
 
-    // The next kvm job of CPT-Dawn/shop books that need, not the 8 GB default.
+    // The next kvm job of CPT-Dawn/shop books that need, not the 8 GB default, less what the
+    // slice holds already.
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 0, "{queued}");
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    let queued = room(&sandbox);
+    assert_eq!(queued["ci_headroom_mb"], 5 * 1024, "{queued}");
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 0);
     let queued = room(&sandbox);
     assert_eq!(queued["ci_headroom_mb"], 6144, "{queued}");
 }
@@ -724,7 +720,7 @@ fn a_run_past_the_first_page_of_runs_updated_since_the_last_read_keeps_its_jobs_
 fn a_green_repo_is_a_count_not_a_row_and_runners_online_have_no_system_row() {
     let sandbox = watching(4);
     // The machine config names the runners' slice: their jobs are guarded and bounded.
-    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 0);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
 
@@ -1324,7 +1320,7 @@ fn with_self_hosted_runners_watched_and_no_ci_slice_a_job_still_books_and_the_sl
 {
     // Two runners of the owner's are watched, online, but the machine config names no CI slice.
     let sandbox = watching(2);
-    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 0);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     github.runners(&[(1, "ci-1", "online", true), (2, "ci-2", "online", false)]);
@@ -1369,7 +1365,7 @@ fn with_self_hosted_runners_watched_and_no_ci_slice_a_job_still_books_and_the_sl
 fn with_no_self_hosted_runner_watched_and_no_ci_slice_nothing_is_booked_or_missing() {
     // No runner of the owner's is expected, and the one job runs on GitHub's runners.
     let sandbox = watching(0);
-    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 0);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     let lint = Job {
@@ -1403,7 +1399,7 @@ fn with_no_self_hosted_runner_watched_and_no_ci_slice_nothing_is_booked_or_missi
 #[test]
 fn with_a_self_hosted_job_seen_and_no_ci_slice_the_job_books_though_no_runner_is_expected() {
     let sandbox = watching(0);
-    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 1024);
+    crate::lab::unconfigured_ci_slice(&sandbox, 21 * 1024, 0);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     let mobile = Job {
@@ -1436,7 +1432,12 @@ fn with_a_self_hosted_job_seen_and_no_ci_slice_the_job_books_though_no_runner_is
 fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
     // The CI slice may grow by 20 GB, as on 2026-12-04 when idle CI held it all.
     let sandbox = watching(2);
-    crate::lab::ci_slice(&sandbox, 21 * 1024, 1024);
+    std::fs::write(
+        sandbox.path("config/factory/config.toml"),
+        "[ci]\npoll = \"1s\"\nexpected = 2\nvps_runners = [\"ci-v\"]\n",
+    )
+    .unwrap();
+    crate::lab::ci_slice(&sandbox, 21 * 1024, 0);
     let github = FakeGitHub::install(&sandbox);
     github.checks(&[(1, "test", "completed", Some("success"))]);
     // A PR's kvm and small jobs queue: each claims its class booking.
@@ -1489,7 +1490,13 @@ fn ci_books_each_job_queued_or_running_and_nothing_once_idle() {
         runner: Some("ci-1"),
         ..mobile
     };
-    github.jobs(7, &[running, done(check)]);
+    // A third runs on the VPS, whose memory is not this PC's.
+    let elsewhere = Job {
+        id: 74,
+        runner: Some("ci-v1-3"),
+        ..running
+    };
+    github.jobs(7, &[running, done(check), elsewhere]);
     reads_again_after(&github, &sandbox, 61, 2);
     let busy = room(&sandbox);
     assert_eq!(busy["ci_headroom_mb"], 8192, "{busy}");

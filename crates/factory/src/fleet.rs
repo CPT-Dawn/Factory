@@ -98,6 +98,7 @@ impl Fleet {
             .collect();
         let mut ci = self.ci();
         ci.expected = watch.expected;
+        ci.vps_runners = watch.vps_runners;
         ci.error = None;
         ci.repos = repos;
         added

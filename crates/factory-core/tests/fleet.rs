@@ -75,6 +75,7 @@ fn shop() -> RepoCi {
 fn ci(repo: RepoCi) -> Ci {
     Ci {
         expected: 4,
+        vps_runners: Vec::new(),
         error: None,
         repos: vec![repo],
         next: None,

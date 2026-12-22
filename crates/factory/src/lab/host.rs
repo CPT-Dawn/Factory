@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
-use factory_core::lab::memory::{Memory, ci_headroom_mb, slice_path};
+use factory_core::lab::memory::{Memory, ci_headroom_mb, held_mb, slice_path};
 use factory_core::process::{self, Read, Stat};
 use rustix::event::{PollFd, PollFlags, poll};
 use rustix::io::Errno;
@@ -109,13 +109,20 @@ pub fn mem_available_mb() -> i64 {
         .map_or(0, |kb| kb / 1024)
 }
 
-/// The host's memory for a grant: `MemAvailable`, and the headroom of the CI slice `ci_slice`
-/// (a systemd user slice under this user's manager; none for an empty name).
+/// The host's memory for a grant: `MemAvailable`, and what the CI slice `ci_slice` (a systemd
+/// user slice under this user's manager; none for an empty name) holds and may still grow by.
 pub fn memory(ci_slice: &str) -> Memory {
+    let held_mb = ci_held_mb(ci_slice);
     Memory {
         available_mb: mem_available_mb(),
-        ci_headroom_mb: ci_headroom(ci_slice),
+        ci_headroom_mb: ci_headroom_mb(ci_file(ci_slice, "memory.max").as_deref(), held_mb),
+        ci_held_mb: held_mb.unwrap_or(0),
     }
+}
+
+/// What the CI slice `ci_slice` holds and can't give back, in MB; none when it doesn't exist.
+pub fn ci_held_mb(ci_slice: &str) -> Option<i64> {
+    held_mb(&ci_file(ci_slice, "memory.stat")?)
 }
 
 /// The CI booking the daemon's watched CI holds now, in MB, for a devlab command to count the
@@ -130,24 +137,17 @@ pub fn ci_booked_mb() -> Option<i64> {
         .flatten()
 }
 
-/// The CI slice's headroom in MB, from its cgroup v2 `memory.max` and `memory.current`; none
-/// when it doesn't exist. systemd nests a slice under the slices its dashes name
-/// (`runners.slice/runners-ci.slice`); a slice found directly under the manager counts too.
-fn ci_headroom(ci_slice: &str) -> Option<i64> {
+/// The cgroup v2 file `name` of the CI slice `ci_slice`; none when it doesn't exist. systemd
+/// nests a slice under the slices its dashes name (`runners.slice/runners-ci.slice`); a slice
+/// found directly under the manager counts too.
+fn ci_file(ci_slice: &str, name: &str) -> Option<String> {
     if ci_slice.is_empty() {
         return None;
     }
     let manager = factory_adapters::cgroup::manager_cgroup();
     [slice_path(ci_slice), ci_slice.to_owned()]
         .iter()
-        .find_map(|path| {
-            let dir = manager.join(path);
-            let read = |name: &str| fs::read_to_string(dir.join(name)).ok();
-            ci_headroom_mb(
-                read("memory.max").as_deref(),
-                read("memory.current").as_deref(),
-            )
-        })
+        .find_map(|path| fs::read_to_string(manager.join(path).join(name)).ok())
 }
 
 /// TCP ports something listens on, IPv4 and IPv6.

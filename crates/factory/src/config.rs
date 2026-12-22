@@ -402,6 +402,8 @@ struct CiSection {
 pub struct CiWatch {
     pub repos: Vec<String>,
     pub expected: u32,
+    /// [`vps_runners`].
+    pub vps_runners: Vec<String>,
 }
 
 /// The repos to watch: those of [`watched_checkouts`].
@@ -411,6 +413,7 @@ pub fn ci_watch(paths: &Paths) -> Result<CiWatch, Failure> {
     Ok(CiWatch {
         repos: repos.into_iter().map(|(repo, _)| repo).collect(),
         expected: file.ci.expected.unwrap_or(0),
+        vps_runners: file.ci.vps_runners,
     })
 }
 

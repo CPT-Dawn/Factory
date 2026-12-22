@@ -270,7 +270,16 @@ fn needs_learned_under_a_name_written_as_a_number_show_under_that_name() {
             "repo=9",
             "class=web",
             "job=1",
-            "peak_mb=5000",
+            "held_mb=5000",
+        ],
+        // An earlier factory's measure counted page cache: it teaches nothing.
+        &[
+            "log",
+            "ci-job-end",
+            "repo=9",
+            "class=web",
+            "job=2",
+            "peak_mb=9000",
         ],
     ] {
         let out = sandbox.factory(args);

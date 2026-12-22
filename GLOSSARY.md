@@ -33,11 +33,11 @@ A device plugged into this PC that the lab never touches, named by its adb seria
 _Avoid_: blocked device, ignored device, excluded phone
 
 **CI headroom**:
-What the CI runners' systemd slice, the one the machine config's `ciSlice` names, may still grow by: its `memory.max` less its `memory.current`, cut to the CI booking while the watched CI is known. With no `ciSlice` it is the CI booking itself while self-hosted runners are watched (`[ci] expected` above 0, or a self-hosted job seen), and `factory status` and the cockpit's Systems show the slice missing; with none watched it is 0. A grant counts only the memory free after it, so idle CI holds none against stacks and leads.
+What the CI runners' systemd slice, the one the machine config's `ciSlice` names, may still grow by: its `memory.max` less the anonymous and shared memory it holds, cut to what the CI booking adds on top of that while the watched CI is known. With no `ciSlice` it is the CI booking itself while self-hosted runners are watched (`[ci] expected` above 0, or a self-hosted job seen), and `factory status` and the cockpit's Systems show the slice missing; with none watched it is 0. A grant counts only the memory free after it, so idle CI holds none against stacks and leads.
 _Avoid_: CI reserve, runner memory
 
 **CI booking**:
-What the watched CI's jobs queued or running book: each self-hosted job its class's learned need, a job on GitHub's runners nothing. Unknown while a watched repo has never answered or its latest read failed, and then the CI headroom stays whole.
+What the watched CI's jobs queued or running book: each self-hosted job its class's learned need, a job on GitHub's runners or running on the VPS nothing. Unknown while a watched repo has never answered or its latest read failed, and then the CI headroom stays whole.
 _Avoid_: CI reserve, CI floor
 
 **Room**:
@@ -45,7 +45,7 @@ What memory one more claim may still use: `MemAvailable` less every promise not 
 _Avoid_: free memory, n
 
 **Learned need**:
-What one more stack or CI job is expected to use, learned from the peaks of recent ones of its kind in the same repo, so a claim books what such work really uses rather than a fixed guess.
+What one more stack or CI job is expected to use, learned from the peaks of recent ones of its kind in the same repo, a CI job's without its page cache, so a claim books what such work really uses rather than a fixed guess.
 _Avoid_: stackRamMB, cap
 
 **Host floor**:

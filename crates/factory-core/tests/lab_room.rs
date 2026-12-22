@@ -10,6 +10,7 @@ fn memory(available_mb: i64, ci_headroom_mb: Option<i64>) -> Memory {
     Memory {
         available_mb,
         ci_headroom_mb,
+        ci_held_mb: 0,
     }
 }
 
@@ -195,6 +196,25 @@ fn each_queued_or_running_job_books_its_class() {
     );
     assert_eq!(room.ci_headroom_mb, 18_944);
     assert_eq!(room.free_mb, 30_000 - 18_944);
+}
+
+#[test]
+fn a_job_running_on_the_vps_books_nothing_here_and_a_queued_one_may_yet_land_here() {
+    let on = |runner: &str| Job {
+        runner: Some(runner.to_owned()),
+        ..job(1, "in_progress", &["self-hosted", "small"])
+    };
+    let mut ci = answered(vec![
+        on("ci-v2-7"),
+        on("ci-2-7"),
+        job(3, "queued", &["self-hosted", "small"]),
+    ]);
+    assert_eq!(ci.ci_booked_mb(), Some(3 * 2_560));
+    ci.vps_runners = vec!["ci-v".to_owned()];
+    assert_eq!(ci.ci_booked_mb(), Some(2 * 2_560));
+    // An empty prefix names no runner.
+    ci.vps_runners = vec![String::new()];
+    assert_eq!(ci.ci_booked_mb(), Some(3 * 2_560));
 }
 
 #[test]

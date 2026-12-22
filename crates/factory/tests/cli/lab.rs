@@ -2566,16 +2566,16 @@ fn a_running_stack_is_granted_below_the_memory_floor_as_it_starts_nothing() {
 
 /// Names `runners-ci.slice` as the machine's CI slice and writes its cgroup files as the
 /// sandbox's user manager keeps them, nested under its parent slice as systemd puts it: it may
-/// grow to `max_mb` and uses `current_mb`.
-pub(super) fn ci_slice(sandbox: &Sandbox, max_mb: i64, current_mb: i64) {
+/// grow to `max_mb` and holds `held_mb` that it can't give back.
+pub(super) fn ci_slice(sandbox: &Sandbox, max_mb: i64, held_mb: i64) {
     fs::create_dir_all(sandbox.path("config/devlab")).expect("make the devlab config folder");
     write_machine_config(sandbox, r#""ciSlice": "runners-ci.slice""#);
-    unconfigured_ci_slice(sandbox, max_mb, current_mb);
+    unconfigured_ci_slice(sandbox, max_mb, held_mb);
 }
 
 /// Writes `runners-ci.slice`'s cgroup files, as [`ci_slice`] does, but leaves the machine
 /// config naming no CI slice.
-pub(super) fn unconfigured_ci_slice(sandbox: &Sandbox, max_mb: i64, current_mb: i64) {
+pub(super) fn unconfigured_ci_slice(sandbox: &Sandbox, max_mb: i64, held_mb: i64) {
     let uid = rustix::process::getuid().as_raw();
     let dir = sandbox.path(format!(
         "cgroup/user.slice/user-{uid}.slice/user@{uid}.service/runners.slice/runners-ci.slice"
@@ -2583,8 +2583,12 @@ pub(super) fn unconfigured_ci_slice(sandbox: &Sandbox, max_mb: i64, current_mb: 
     fs::create_dir_all(&dir).expect("make the CI slice");
     let mb = 1024 * 1024;
     fs::write(dir.join("memory.max"), format!("{}\n", max_mb * mb)).expect("write memory.max");
-    fs::write(dir.join("memory.current"), format!("{}\n", current_mb * mb))
-        .expect("write memory.current");
+    // Beside what it holds, 9 GB of page cache, which counts against nothing.
+    fs::write(
+        dir.join("memory.stat"),
+        format!("anon {}\nfile {}\nshmem 0\n", held_mb * mb, 9 * 1024 * mb),
+    )
+    .expect("write memory.stat");
 }
 
 #[test]

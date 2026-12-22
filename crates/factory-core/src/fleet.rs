@@ -87,6 +87,9 @@ impl JobClass {
 pub struct Ci {
     /// How many runners the owner runs across these repos; 0 when unset.
     pub expected: u32,
+    /// The name prefixes of the runners on the VPS (`[ci] vps_runners`), for the daemon alone.
+    #[serde(skip)]
+    pub vps_runners: Vec<String>,
     /// Why the watcher watches nothing: the config can't be read.
     #[serde(default)]
     pub error: Option<String>,
@@ -430,7 +433,7 @@ impl Ci {
 
     /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running
     /// at `need` of its repo and class: its learned need (ADR 0006). A kvm job is counted here
-    /// once, at its need, with no floor beside it.
+    /// once, at its need, with no floor beside it. A job running on the VPS takes nothing here.
     pub fn ci_booked_mb_by(&self, need: impl Fn(&str, JobClass) -> i64) -> Option<i64> {
         let unknown = self.error.is_some()
             || self.repos.is_empty()
@@ -445,10 +448,19 @@ impl Ci {
             self.repos
                 .iter()
                 .flat_map(|repo| repo.jobs.iter().map(move |job| (repo, job)))
-                .filter(|(_, job)| !job.completed())
+                .filter(|(_, job)| !job.completed() && !self.on_vps(job))
                 .filter_map(|(repo, job)| Some(need(&repo.repo, job.class()?).max(0)))
                 .fold(0, i64::saturating_add),
         )
+    }
+
+    /// Whether `job` runs or ran on the VPS. One still queued has no runner yet, and may land here.
+    pub fn on_vps(&self, job: &Job) -> bool {
+        job.runner.as_ref().is_some_and(|runner| {
+            self.vps_runners
+                .iter()
+                .any(|prefix| !prefix.is_empty() && runner.starts_with(prefix.as_str()))
+        })
     }
 
     /// Whether self-hosted runners are watched: the config expects some (`[ci] expected`), or a

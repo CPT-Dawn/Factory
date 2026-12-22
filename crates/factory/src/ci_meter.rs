@@ -1,17 +1,14 @@
 //! The CI meter, the daemon's side (#226): each second while a job runs on the owner's runners,
-//! it reads the CI slice's `memory.current` and `memory.peak`, and when a job that ran alone
-//! there ends ([`factory_core::ci_meter`]), writes a `ci-job-end` with its peak: a measured job
+//! it reads what the CI slice holds and can't give back, and when a job that ran alone there
+//! ends ([`factory_core::ci_meter`]), writes a `ci-job-end` with the most it held: a measured job
 //! its repo's class need is learned from.
 
-use std::fs;
 use std::sync::Arc;
 use std::time::Duration;
 
-use factory_core::ci_meter::{CiMeter, Running, Slice};
+use factory_core::ci_meter::{CiMeter, Running};
 use factory_core::event::{Event, Fields};
 use factory_core::fleet::Ci;
-use factory_core::lab::memory::peak_mb;
-use factory_core::lab::memory::slice_path;
 
 use crate::fleet::Fleet;
 use crate::ledger::Ledger;
@@ -31,12 +28,12 @@ pub async fn run(fleet: Arc<Fleet>, ledger: Arc<Ledger>, needs: Arc<Needs>) {
         let running = running(&fleet.snapshot());
         // Read only while a job runs or one is being measured, whose end may have set a new
         // high: an idle meter touches nothing.
-        let slice = if running.is_empty() && meter.measuring().is_none() {
+        let held = if running.is_empty() && meter.measuring().is_none() {
             None
         } else {
-            slice(&crate::lab::ci_slice())
+            crate::lab::host::ci_held_mb(&crate::lab::ci_slice())
         };
-        let ended = meter.look(&running, slice);
+        let ended = meter.look(&running, held);
         needs.set_measuring(meter.measuring().cloned());
         let Some(measured) = ended else {
             continue;
@@ -45,7 +42,7 @@ pub async fn run(fleet: Arc<Fleet>, ledger: Arc<Ledger>, needs: Arc<Needs>) {
         fields.insert("repo".to_owned(), measured.repo.clone().into());
         fields.insert("class".to_owned(), measured.class.word().into());
         fields.insert("job".to_owned(), measured.job.to_string().into());
-        fields.insert("peak_mb".to_owned(), measured.peak_mb.into());
+        fields.insert("held_mb".to_owned(), measured.held_mb.into());
         let writer = Arc::clone(&ledger);
         let written = tokio::task::spawn_blocking(move || {
             Event::new(CI_JOB_END, fields)
@@ -65,12 +62,13 @@ pub async fn run(fleet: Arc<Fleet>, ledger: Arc<Ledger>, needs: Arc<Needs>) {
     }
 }
 
-/// The jobs running on the owner's runners, as the watcher last saw them.
+/// The jobs running on this PC's runners, as the watcher last saw them: one on the VPS takes
+/// nothing from the CI slice.
 fn running(ci: &Ci) -> Vec<Running> {
     ci.repos
         .iter()
         .flat_map(|repo| repo.jobs.iter().map(move |job| (repo, job)))
-        .filter(|(_, job)| job.status == "in_progress")
+        .filter(|(_, job)| job.status == "in_progress" && !ci.on_vps(job))
         .filter_map(|(repo, job)| {
             Some(Running {
                 repo: repo.repo.clone(),
@@ -79,28 +77,4 @@ fn running(ci: &Ci) -> Vec<Running> {
             })
         })
         .collect()
-}
-
-/// The CI slice `ci_slice`'s memory, from its cgroup under this user's manager (nested under the
-/// slices its dashes name, or directly under the manager); none without a slice, or when its
-/// `memory.current` can't be read.
-fn slice(ci_slice: &str) -> Option<Slice> {
-    if ci_slice.is_empty() {
-        return None;
-    }
-    let manager = factory_adapters::cgroup::manager_cgroup();
-    [slice_path(ci_slice), ci_slice.to_owned()]
-        .iter()
-        .find_map(|path| {
-            let dir = manager.join(path);
-            let read = |name: &str| {
-                fs::read_to_string(dir.join(name))
-                    .ok()
-                    .and_then(|text| peak_mb(&text))
-            };
-            Some(Slice {
-                current_mb: read("memory.current")?,
-                peak_mb: read("memory.peak"),
-            })
-        })
 }

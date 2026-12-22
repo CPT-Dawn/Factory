@@ -734,7 +734,7 @@ fn a_run_that_gives_its_slot_back_to_a_reservation_is_its_last_use() {
 }
 
 #[test]
-fn a_reservation_redeemed_for_a_stack_waits_while_room_is_below_zero_even_with_its_stack_up() {
+fn a_reservation_redeemed_for_a_stack_that_runs_takes_no_room_and_never_waits_for_any() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);
     // Slot 0 is held with its stack not up: its 1 GB is promised. Slot 1's stack runs, and the
@@ -754,23 +754,6 @@ fn a_reservation_redeemed_for_a_stack_waits_while_room_is_below_zero_even_with_i
 
     // 1023 MB available less the 1 GB promised is room a MB below zero.
     sandbox.mem_available_mb(1023);
-    let short = run(call(
-        &sandbox,
-        &dir,
-        &child,
-        &[("DEVLAB_RESERVATION", &id)],
-        &ask,
-    ));
-
-    assert_eq!(short.code, 75, "{short:?}");
-    assert!(
-        short
-            .stderr
-            .contains("too little memory to start a stack (-1 MB free"),
-        "{short:?}"
-    );
-    // The reservation is kept for when room is back.
-    sandbox.mem_available_mb(1024);
     let with = run(call(
         &sandbox,
         &dir,
