@@ -496,7 +496,7 @@ fn a_repl_push_with_a_short_timeout_gets_the_verify_hint() {
         "await $`git push`.timeout(0b1111)",
     ] {
         match pre_tool(&repl(code), false, default_budget) {
-            PreTool::Hint(hint) => {
+            PreTool::Check(_, Some(hint)) => {
                 assert!(hint.contains(PUSH_HINT), "{code:?}: {hint}");
                 assert!(!hint.contains('\n'), "{hint}");
             }
@@ -519,11 +519,10 @@ fn a_push_given_its_time_or_no_push_gets_no_hint() {
         "const s = 'git push'; await $`ls`.timeout(1000);",
         "await $`git log`.timeout(1000);\nawait $`git push`.timeout(900000);",
     ] {
-        assert_eq!(
-            pre_tool(&repl(code), false, default_budget),
-            PreTool::Allow,
-            "{code:?}"
-        );
+        match pre_tool(&repl(code), false, default_budget) {
+            PreTool::Check(_, hint) => assert_eq!(hint, None, "{code:?}"),
+            said => assert_eq!(said, PreTool::Allow, "{code:?}"),
+        }
     }
 }
 
@@ -531,16 +530,16 @@ fn a_push_given_its_time_or_no_push_gets_no_hint() {
 fn a_repl_push_hint_names_the_configured_push_timeout() {
     let budget = || 700_000;
     match pre_tool(&repl("await $`git push`.timeout(600000)"), false, budget) {
-        PreTool::Hint(hint) => assert!(
+        PreTool::Check(_, Some(hint)) => assert!(
             hint.starts_with("REPL line 1: ") && hint.contains(".timeout(700000)"),
             "{hint}"
         ),
         other => panic!("should get the hint: {other:?}"),
     }
-    assert_eq!(
+    assert!(matches!(
         pre_tool(&repl("await $`git push`.timeout(700000)"), false, budget),
-        PreTool::Allow
-    );
+        PreTool::Check(_, None)
+    ));
 }
 
 #[test]

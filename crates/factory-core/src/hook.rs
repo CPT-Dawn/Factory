@@ -13,6 +13,7 @@ mod scope;
 pub(crate) mod shell;
 
 pub use harness::{Places, expand_tilde, harness_write, unattended_op, worktree_ssh};
+pub use js::given;
 pub use kill::{Process, Processes, guarded_kill};
 pub use private::{
     AddressList, Changes, Patch, Sent, Staged, Tag, address_list, mentions_private,
@@ -44,12 +45,10 @@ pub enum PreTool {
     Allow,
     /// Refuse the call; the line says what to do instead.
     Block(String),
-    /// Let the call run, with a line of context for the model beside it.
-    Hint(String),
     /// The call commits or pushes: the caller checks what each adds, the staged diff of a commit
     /// with [`private_address`] and the commits a push sends with [`pushed_address`], and
     /// blocks the call if one leaks. The line beside it is context for the model when the call
-    /// goes through, as [`PreTool::Hint`]'s is.
+    /// goes through.
     Check(Vec<GitAction>, Option<String>),
 }
 
@@ -188,7 +187,10 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
             if let Some(reason) = repl_misuse(code).or_else(|| guard::repl_trap(code, escape)) {
                 return PreTool::Block(reason);
             }
-            guard::repl_hint(code, push_timeout).map_or(PreTool::Allow, PreTool::Hint)
+            match script_actions(code, &|_| None) {
+                actions if actions.is_empty() => PreTool::Allow,
+                actions => PreTool::Check(actions, guard::repl_hint(code, push_timeout)),
+            }
         }
         _ => PreTool::Allow,
     }
@@ -459,6 +461,30 @@ impl Directories {
 
 /// The commits and pushes a command runs, each once.
 pub fn git_actions(command: &str) -> Vec<GitAction> {
+    actions_of(command, all_parts(&shell::line(command)))
+}
+
+/// The commits and pushes the `$` calls of a REPL script run, each once. `earlier` gives the text
+/// that a variable the script does not set holds, when it is known.
+pub fn script_actions(code: &str, earlier: &dyn Fn(&str) -> Option<String>) -> Vec<GitAction> {
+    let mut text = String::new();
+    let mut parts = Vec::new();
+    for (cwd, command) in js::filled_calls(code, earlier) {
+        // Each call has a shell of its own.
+        parts.push(Part::Enter);
+        if let Some(cwd) = cwd {
+            parts.extend([Part::Command(vec!["cd".to_owned(), cwd]), Part::Sequence]);
+        }
+        parts.extend(all_parts(&shell::line(&command)));
+        parts.push(Part::Leave);
+        text.push_str(&command);
+        text.push('\n');
+    }
+    actions_of(&text, parts)
+}
+
+/// The commits and pushes in `parts`, the pieces of `command`, each once.
+fn actions_of(command: &str, parts: Vec<Part>) -> Vec<GitAction> {
     /// What the command has staged so far in one repository.
     #[derive(Default)]
     struct Staged {
@@ -470,7 +496,7 @@ pub fn git_actions(command: &str) -> Vec<GitAction> {
     let mut scope = Scope::new(Values::default());
     let mut staged: BTreeMap<[Option<String>; 3], Staged> = BTreeMap::new();
     let mut actions: Vec<GitAction> = Vec::new();
-    for part in all_parts(&shell::line(command)) {
+    for part in parts {
         let Part::Command(words) = &part else {
             dirs.part(&part);
             scope.part(&part);

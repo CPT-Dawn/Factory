@@ -827,3 +827,121 @@ fn an_option_git_takes_in_short_is_read_in_full() {
     refused(&sandbox, &repo, "git add --upd && git commit -m x");
     refused(&sandbox, &repo, &format!("git commit --mess 'ask {OWNER}'"));
 }
+
+/// A REPL script run in a session whose folder is `dir`.
+fn script_in(dir: &Path, code: &str) -> serde_json::Value {
+    let mut call = bash_in(dir, "");
+    call["tool_name"] = "REPL".into();
+    call["tool_input"] = serde_json::json!({"code": code});
+    call
+}
+
+#[test]
+fn a_commit_or_push_in_a_repl_script_is_checked() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    let home = sandbox.path("home");
+    let at = repo.to_str().unwrap();
+    stage(&sandbox, &repo, "a.txt", format!("{OWNER}\n"));
+    let checked = |dir: &Path, code: &str| {
+        let reason = reason_of(&pre_tool(&sandbox, &script_in(dir, code)));
+        assert!(!reason.contains(OWNER), "{reason}");
+        assert!(reason.contains("a.txt:1"), "{code}: {reason}");
+    };
+
+    checked(&repo, "await $`git commit -m x`");
+    checked(&repo, "await $(\"git commit -m x\")");
+    checked(&home, &format!("await $`cd {at} && git commit -m x`"));
+    checked(&home, &format!("await $`git commit -m x`.cwd('{at}')"));
+    checked(
+        &home,
+        &format!("const W = '{at}';\nawait $`git -C ${{W}} commit -m ${{msg}}`"),
+    );
+    checked(
+        &home,
+        &format!("const W = '{at}';\nawait $`git commit -m x`.nothrow().cwd(W)"),
+    );
+    // What one call stages, a later one commits.
+    sandbox.git(&repo, &["reset", "-q", "--hard"]);
+    put(&repo, "a.txt", format!("{OWNER}\n"));
+    checked(&repo, "await $`git add a.txt`;\nawait $`git commit -m x`;");
+
+    sandbox.git(&repo, &["commit", "-q", "-am", "x"]);
+    checked(&repo, "await $`git push origin work`.timeout(900000)");
+    allowed(&pre_tool(
+        &sandbox,
+        &script_in(&repo, "await $`git push origin main`"),
+    ));
+}
+
+#[test]
+fn a_folder_an_earlier_script_named_is_the_one_checked() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    commit_file(&sandbox, &repo, "a.txt", &format!("{OWNER}\n"));
+    let root = repo.parent().unwrap().to_str().unwrap();
+    let log = |path: &Path, codes: &[String]| {
+        let lines: Vec<String> = codes
+            .iter()
+            .map(|code| {
+                let used = serde_json::json!({"type": "tool_use", "name": "REPL", "input": {"code": code}});
+                serde_json::json!({"type": "assistant", "message": {"content": [used]}}).to_string()
+            })
+            .collect();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, lines.join("\n")).unwrap();
+    };
+    let named = [
+        format!("globalThis.ROOT = '{root}'; const W = '/gone';"),
+        "const W = `${ROOT}/repo`;".to_owned(),
+        "await $`ls ${W}`".to_owned(),
+    ];
+    let transcript = sandbox.path("home/session.jsonl");
+    log(&transcript, &named);
+    let mut call = script_in(
+        &sandbox.path("home"),
+        "await $`cd ${W} && git push origin work`",
+    );
+    call["transcript_path"] = transcript.to_str().unwrap().into();
+
+    assert!(reason_of(&pre_tool(&sandbox, &call)).contains("a.txt:1"));
+
+    // A subagent has a REPL, and a transcript, of its own.
+    call["agent_id"] = "a1".into();
+    let out = pre_tool(&sandbox, &call);
+    assert_eq!(out.code, 2, "{out:?}");
+    log(
+        &sandbox.path("home/session/subagents/agent-a1.jsonl"),
+        &named,
+    );
+    assert!(reason_of(&pre_tool(&sandbox, &call)).contains("a.txt:1"));
+}
+
+#[test]
+fn a_repl_push_from_a_folder_nothing_names_is_refused_and_a_commit_is_left_to_it() {
+    let (sandbox, repo) = guarded_with_a_remote();
+    stage(&sandbox, &repo, "a.txt", format!("{OWNER}\n"));
+    for code in [
+        "await $`cd ${W} && git push`",
+        "await $`git push`.cwd(dirs[0])",
+        "for (const d of dirs) await $`git -C ${d} push`",
+        "const d = '/x'; await Promise.all(dirs.map(d => $`git -C ${d} push`))",
+        "const d = '/x'; await Promise.all(dirs.map(([d, n]) => $`git -C ${d} push`))",
+    ] {
+        let out = pre_tool(&sandbox, &script_in(&repo, code));
+
+        assert_eq!((out.code, out.stdout.as_str()), (2, ""), "{code}: {out:?}");
+        assert!(out.stderr.contains("git -C <path> push"), "{out:?}");
+    }
+    for code in [
+        "await $`cd ${W} && git commit -m ${msg}`",
+        "await $`git commit -m x`.cwd(dirs[0])",
+        "await $`mkdir new && cd new && git init && git commit --allow-empty -m x`",
+    ] {
+        allowed(&pre_tool(&sandbox, &script_in(&repo, code)));
+    }
+    let said = format!("await $`cd ${{W}} && git commit -m 'ask {OWNER}'`");
+    let reason = reason_of(&pre_tool(&sandbox, &script_in(&repo, &said)));
+    assert!(
+        reason.contains("message") && !reason.contains(OWNER),
+        "{reason}"
+    );
+}
