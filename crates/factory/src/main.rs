@@ -95,6 +95,7 @@ fn run(command: Command, json: bool) -> ExitCode {
         }
         Command::Log { kind, pairs } => log::run(&kind, &pairs),
         Command::Status => status::run(),
+        Command::Prune { dry_run } => prune::command(dry_run),
         Command::Quota {
             command: QuotaCommand::Claude,
         } => claude::quota(),
