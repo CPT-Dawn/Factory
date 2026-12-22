@@ -291,28 +291,6 @@ fn failed(args: &[&str], output: &Output) -> GitError {
     ))
 }
 
-impl GitRepo {
-    /// Where the directory sits in its work tree, as `git rev-parse --show-prefix` says.
-    pub fn prefix(&self) -> Result<String, GitError> {
-        Ok(self.git(&["rev-parse", "--show-prefix"])?.trim().to_owned())
-    }
-
-    /// HEAD's short id, at least 7 characters.
-    pub fn short_head(&self) -> Result<String, GitError> {
-        Ok(self
-            .git(&["rev-parse", "--short=7", "HEAD"])?
-            .trim()
-            .to_owned())
-    }
-
-    /// Whether anything tracked or new under `paths` differs from HEAD.
-    pub fn edited(&self, paths: &[&str]) -> Result<bool, GitError> {
-        let mut args = vec!["status", "--porcelain", "--"];
-        args.extend(paths);
-        Ok(!self.git(&args)?.trim().is_empty())
-    }
-}
-
 impl Repo for GitRepo {
     fn checkout(&self, rev: &str, dir: &Path) -> Result<Checkout, GitError> {
         let path = dir
