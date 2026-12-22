@@ -187,13 +187,25 @@ fn doc(path: &Path, name: &str) -> Read<Doc> {
 }
 
 /// The entries of `dir`, by name.
-fn entries(dir: &Path) -> Read<Vec<PathBuf>> {
-    let mut entries: Vec<PathBuf> = fs::read_dir(dir)
-        .map_err(cannot(dir))?
+fn list(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(dir)?
         .filter_map(|entry| Some(entry.ok()?.path()))
         .collect();
     entries.sort();
     Ok(entries)
+}
+
+fn entries(dir: &Path) -> Read<Vec<PathBuf>> {
+    list(dir).map_err(cannot(dir))
+}
+
+/// What was read at `path`, where nothing there means nothing was written yet, or that it went
+/// since it was listed.
+fn written<T: Default>(path: &Path, read: io::Result<T>) -> Read<T> {
+    match read {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
+        read => read.map_err(cannot(path)),
+    }
 }
 
 fn has_ending(path: &Path, ending: &str) -> bool {
@@ -486,10 +498,13 @@ fn disk_bytes(top: &Path) -> Read<u64> {
 /// When each `retro-*` folder of a repo's scratch folder last changed.
 fn retro_folders(scratch: &Path) -> Read<Vec<i64>> {
     let mut found = Vec::new();
-    for repo in entries(scratch)?.iter().filter(|path| path.is_dir()) {
-        for path in entries(repo)? {
+    for repo in written(scratch, list(scratch))? {
+        if !repo.is_dir() {
+            continue;
+        }
+        for path in written(&repo, list(&repo))? {
             if path.is_dir() && file_name(&path).starts_with("retro-") {
-                found.push(changed(&path).map_err(cannot(&path))?);
+                found.extend(written(&path, changed(&path).map(Some))?);
             }
         }
     }
@@ -505,11 +520,7 @@ fn used(metrics: &Read<Metrics>, now: i64) -> Read<Vec<Used>> {
 
 /// How many `dialog` events the ledger has from `since` on; a machine with no ledger had none.
 fn dialogs(ledger: &Path, since: i64) -> Read<usize> {
-    let text = match fs::read(ledger) {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(cannot(ledger)(e)),
-    };
+    let text = written(ledger, fs::read(ledger))?;
     let counts = |line: &&[u8]| {
         let event: Value = serde_json::from_slice(line).unwrap_or_default();
         event["type"] == "dialog"
@@ -523,14 +534,14 @@ fn dialogs(ledger: &Path, since: i64) -> Read<usize> {
 
 /// The older model each session or subagent fell back to in a reply from `since` on.
 fn fallbacks(projects: &Path, since: i64) -> Read<Vec<String>> {
-    fs::read_dir(projects).map_err(cannot(projects))?;
+    written(projects, list(projects))?;
     let mut logs: Vec<PathBuf> = stats::log_files(projects)
         .into_iter()
         .map(|(file, _, _)| file)
         .collect();
     logs.retain(|log| changed(log).is_ok_and(|at| at >= since));
     let older = each(&logs, |log| -> Read<Option<String>> {
-        let bytes = fs::read(log).map_err(cannot(log))?;
+        let bytes = written(log, fs::read(log))?;
         let mut replies = Replies::new(since);
         for line in bytes.split(|b| *b == b'\n') {
             replies.feed(&String::from_utf8_lossy(line));

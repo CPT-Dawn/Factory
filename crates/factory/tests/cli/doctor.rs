@@ -583,6 +583,17 @@ fn a_retro_over_10_days_ago_warns_and_a_fresh_retro_folder_settles_it() {
 }
 
 #[test]
+fn a_folder_nothing_was_written_to_yet_holds_nothing_and_is_no_unread_one() {
+    let home = Home::new();
+    fs::remove_dir_all(home.path("home/.claude/projects")).unwrap();
+    fs::remove_dir_all(home.path("state/factory/scratch")).unwrap();
+    assert_eq!(home.found(), []);
+    let text = format!("## E1: old  (kept)\n- Result {}: fine.\n", day(12));
+    home.put("home/Kode/DotFiles/harness/experiments/2026-01.md", &text);
+    home.only("retro", "warning", "the last retro was 1");
+}
+
+#[test]
 fn a_model_newer_than_a_week_ago_warns() {
     let home = Home::new();
     // One byte longer: the collector reads a log again when its size or its second changed.

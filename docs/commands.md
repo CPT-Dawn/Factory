@@ -31,12 +31,12 @@ The daemon prunes the state folder once a day, and `factory prune` runs the same
 | --- | --- | --- |
 | `hooks` | An event the factory answers has no hook that calls it (`PreToolUse`, `PermissionRequest`, `PostToolUse`, `SubagentStop`, `StopFailure`, `SessionStart` on `compact`), the `PreToolUse` hook has no `"onFailure": "block"`, or a hook names a program, a script or a `factory` command that isn't there | |
 | `models` | The settings, an agent file or a review chain names a Claude model that Claude Code's catalog doesn't list | The catalog lists it as overflow or deprecated |
-| `skills` | A link in `~/.claude/skills` or `~/.claude/agents` leads nowhere, or an agent, a skill or `skillOverrides` names a skill that isn't installed | |
+| `skills` | A link in `~/.claude/skills` or `~/.claude/agents` leads nowhere, or an agent file preloads, or a SKILL.md calls by name, a skill that is not installed (one the settings list in `skillOverrides` counts as Claude Code's own) | |
 | `commands` | The global `CLAUDE.md`, an agent file or a skill quotes a `factory` or `devlab` command that this binary doesn't have (flags are not checked) | |
 | `paths` | A watched repo's `AGENTS.md` or `CLAUDE.md` quotes a repo path that is not on disk, tracked or ignored | |
-| `daemon` | The daemon doesn't run, runs another version than the installed binary, has not pruned for two days, or left last week's scorecard unwritten | |
+| `daemon` | The daemon doesn't run, runs another version than the installed binary, has not pruned for two days or ever, or left last week's scorecard unwritten | |
 | `repos` | A repo has `.githooks` that git doesn't use, a worktree is left a day after its branch was merged, or the harness checkout has a change uncommitted for over a day | |
-| `room` | The disk is 85% full, the state folder is over `[doctor] state_gb` (default 15), or the Claude plan's weekly window is 90% used | |
+| `room` | The disk is 85% full, the state folder has reached `[doctor] state_gb` (default 15), or the Claude plan's weekly window is 90% used | |
 | `main` | A workflow has failed on a watched repo's main for over 12 hours | A repo's CI was not read in the last 3 hours |
 | `experiments` | An experiment in `EXPERIMENTS.md` has been open for over 21 days | It has no date |
 | `retro` | | The last retro was over 10 days ago |
