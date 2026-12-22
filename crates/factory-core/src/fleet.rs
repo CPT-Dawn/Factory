@@ -485,6 +485,14 @@ impl Tally {
     }
 }
 
+/// Whether the runner `name` is on the VPS: it starts with one of `prefixes` (`[ci] vps_runners`).
+/// An empty prefix names no runner.
+pub fn is_vps_runner(prefixes: &[String], name: &str) -> bool {
+    prefixes
+        .iter()
+        .any(|prefix| !prefix.is_empty() && name.starts_with(prefix.as_str()))
+}
+
 impl Ci {
     /// What CI books, in MB (#176): the class booking of each job waiting or running across
     /// the repos, so idle CI books nothing and holds no memory against stacks.
@@ -521,11 +529,8 @@ impl Ci {
 
     /// Whether `job` runs or ran on the VPS. One still queued has no runner yet, and may land here.
     pub fn on_vps(&self, job: &Job) -> bool {
-        job.runner.as_ref().is_some_and(|runner| {
-            self.vps_runners
-                .iter()
-                .any(|prefix| !prefix.is_empty() && runner.starts_with(prefix.as_str()))
-        })
+        let runner = job.runner.as_ref();
+        runner.is_some_and(|runner| is_vps_runner(&self.vps_runners, runner))
     }
 
     /// Whether self-hosted runners are watched: the config expects some (`[ci] expected`), or a
