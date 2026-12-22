@@ -27,10 +27,12 @@ use factory_core::lab::usb::{HiddenPhone, hidden_phones, vendor_name};
 use super::super::check::PhoneCheck;
 use super::super::readiness::{self, ReadyRow};
 use super::super::{context, events, store};
-use super::{Answer, HEAD_START, Lab, Mark, failed, now_ms};
+use super::{Answer, Lab, Mark, failed, now_ms};
 use crate::lock;
-use crate::paths::{drop_grace, hang_after, offline_fold};
+use crate::paths::{drop_grace, hang_after, head_start, offline_fold};
 
+/// How many times as long as the look beside it a healthy phone's may take on a loaded machine.
+const SLOWER: u32 = 3;
 /// How old a probe `devlab check` answers from may be.
 const FRESH_MS: i64 = 10_000;
 /// How long a grant waits for the watcher to bring the phones' readiness up to date.
@@ -72,7 +74,9 @@ pub enum Job {
 /// The phones a grant wants looked at.
 pub struct Freshen {
     pub serials: Vec<String>,
-    /// One ready phone is enough: past [`HEAD_START`] the grant waits for no look at the others.
+    /// One ready phone is enough, and `serials` are in the order of their turns: the grant waits
+    /// only for the looks at those before the first ready one, and for each no longer than
+    /// [`Watcher::due`] says.
     pub any: bool,
 }
 
@@ -91,6 +95,7 @@ impl Lab {
                     looks: HashMap::new(),
                     looked: 0,
                     hung: HashSet::new(),
+                    took: HashMap::new(),
                     asks: Vec::new(),
                     desktop: NotifySend,
                     usb: Sysfs::from_env(),
@@ -197,9 +202,24 @@ struct Running {
     begun: Instant,
     /// The phone was just plugged in: this look also prepped it.
     plugged: bool,
-    /// It has run for [`hang_after`]: no grant waits for the phone any longer, nor takes it before
-    /// it answers again.
+    /// The longest look another phone answered while this one ran: more on a loaded machine.
+    pace: Duration,
+    /// The phone's look before this one hung, and it has not answered since.
+    hung_before: bool,
+    /// It has run for [`Running::patience`]: no grant waits for the phone any longer, nor takes it
+    /// before it answers again.
     overdue: bool,
+}
+
+impl Running {
+    /// How long it may run before it counts as hanging: [`hang_after`], and longer while the
+    /// machine is so loaded that the looks beside it are slow too.
+    fn patience(&self) -> Duration {
+        if self.hung_before {
+            return hang_after();
+        }
+        hang_after().max(self.pace * SLOWER)
+    }
 }
 
 /// A caller the watcher answers once the looks it wants have ended.
@@ -213,12 +233,13 @@ struct Asked {
 }
 
 enum Wanted {
-    /// A grant, told only that the rows are up to date; `ready`, once one of its phones is ready;
-    /// `any` as in [`Freshen`].
+    /// A grant, told only that the rows are up to date; `ready`, its phones that are ready so
+    /// far, and how long the look that found each took; `any` and `turns` as in [`Freshen`].
     Refresh {
         reply: mpsc::Sender<()>,
         any: bool,
-        ready: bool,
+        turns: Vec<String>,
+        ready: HashMap<String, Duration>,
     },
     /// `devlab check` of these phones; `found`, what is known of each so far (none: it did not
     /// answer). With `fresh`, only a look begun after the call counts.
@@ -240,6 +261,8 @@ struct Watcher {
     looked: u64,
     /// The phones whose last look was overdue and that have not answered since.
     hung: HashSet<String>,
+    /// How long the last look that each phone answered took: more on a loaded machine.
+    took: HashMap<String, Duration>,
     asks: Vec<Asked>,
     desktop: NotifySend,
     /// The USB bus, swept for phones adb doesn't list.
@@ -294,12 +317,12 @@ impl Watcher {
                 .held
                 .values()
                 .map(|(_, _, at)| *at)
-                .chain(self.asks.iter().map(|ask| ask.by))
+                .chain(self.asks.iter().map(|ask| self.due(ask)))
                 .chain(
                     self.looks
                         .values()
                         .filter(|look| !look.overdue)
-                        .map(|look| look.begun + hang_after()),
+                        .map(|look| look.begun + look.patience()),
                 )
                 .fold(next, Instant::min);
             match jobs.recv_timeout(until.saturating_duration_since(Instant::now())) {
@@ -550,6 +573,8 @@ impl Watcher {
             at: now_ms(),
             begun: Instant::now(),
             plugged: prep.is_some(),
+            pace: Duration::ZERO,
+            hung_before: self.hung.contains(&phone.serial),
             overdue: false,
         };
         self.looks.insert(phone.serial.clone(), look);
@@ -580,6 +605,15 @@ impl Watcher {
         let Some(look) = self.looks.remove(serial) else {
             return;
         };
+        if out.is_some() {
+            let took = look.begun.elapsed();
+            self.took.insert(serial.to_owned(), took);
+            for beside in self.looks.values_mut() {
+                beside.pace = beside.pace.max(took);
+            }
+            // Before a waiting request looks again: one of those may not hang after all.
+            self.note_overdue();
+        }
         let row = self.read_look(&look, out);
         // A request waiting for a phone looks again, now that its look is written.
         let back = out.is_some() && self.hung.remove(serial);
@@ -621,15 +655,22 @@ impl Watcher {
         self.tell(serial, None, row.as_ref());
     }
 
-    /// Marks each look that has run for [`hang_after`]: no grant takes the phone until it answers.
+    /// Marks each look that has run for [`Running::patience`]: no grant takes the phone until it
+    /// answers. Takes the mark off one that has longer since a slow look beside it ended.
     fn note_overdue(&mut self) {
         for (serial, look) in &mut self.looks {
-            if !look.overdue && look.begun.elapsed() >= hang_after() {
-                look.overdue = true;
+            let overdue = look.begun.elapsed() >= look.patience();
+            if overdue == look.overdue {
+                continue;
+            }
+            look.overdue = overdue;
+            if overdue {
                 self.hung.insert(serial.clone());
-                if let Some(mark) = lock(&self.lab.marks).get_mut(serial) {
-                    mark.overdue = true;
-                }
+            } else {
+                self.hung.remove(serial);
+            }
+            if let Some(mark) = lock(&self.lab.marks).get_mut(serial) {
+                mark.overdue = overdue;
             }
         }
     }
@@ -643,6 +684,7 @@ impl Watcher {
         // None once adb's stream ended: no look at it begins before the next list.
         let shown = self.shown.iter().find(|p| p.serial == serial).cloned();
         let ready = row.is_some_and(|r| r.known.readiness == Readiness::Ready);
+        let took = self.took.get(serial).copied().unwrap_or_default();
         // A ready look that took so long that a grant would soon find it too old.
         let lapsing = ready && self.free(serial) && {
             let age = self.kept(serial, true).map_or(i64::MAX, |(_, age)| age);
@@ -664,7 +706,11 @@ impl Watcher {
             }
             ask.waits.retain(|s| s != serial);
             match &mut ask.what {
-                Wanted::Refresh { ready: found, .. } => *found |= ready,
+                Wanted::Refresh { ready: found, .. } => {
+                    if ready {
+                        found.insert(serial.to_owned(), took);
+                    }
+                }
                 Wanted::Check { found, .. } => {
                     found.insert(serial.to_owned(), row.cloned());
                 }
@@ -675,33 +721,51 @@ impl Watcher {
         }
     }
 
+    /// When `ask` is answered whatever still runs. A grant that one ready phone will do for waits on
+    /// for the phones whose turn comes before that one's, each until its look has run
+    /// [`SLOWER`] times as long as the ready phone's, or any that ended beside it, and
+    /// [`head_start`] at least: a loaded machine slows them all, so a slow phone keeps its turn, and
+    /// one that hangs soon loses it.
+    fn due(&self, ask: &Asked) -> Instant {
+        let Wanted::Refresh {
+            any: true,
+            turns,
+            ready,
+            ..
+        } = &ask.what
+        else {
+            return ask.by;
+        };
+        let Some(took) = ready.values().max() else {
+            return ask.by;
+        };
+        turns
+            .iter()
+            .take_while(|serial| !ready.contains_key(*serial))
+            .filter(|serial| ask.waits.contains(serial) && !self.hung.contains(*serial))
+            .filter_map(|serial| self.looks.get(serial))
+            .map(|look| look.begun + head_start().max(look.pace.max(*took) * SLOWER))
+            .max()
+            .map_or(ask.at, |turns_end| turns_end.min(ask.by))
+    }
+
     /// Answers each caller whose looks have all ended, or whose time is up. A grant that has a
     /// ready phone waits for none that hangs, and one that has none waits until each is overdue.
     fn answer_asks(&mut self) {
         let now = Instant::now();
         let asks = std::mem::take(&mut self.asks);
-        for mut ask in asks {
-            if let Wanted::Refresh {
-                any: true,
-                ready: true,
-                ..
-            } = ask.what
-            {
-                // The others still have their time to answer, for the one whose turn it is.
-                let looks = ask.waits.iter().filter_map(|s| self.looks.get(s));
-                let answered = looks.map(|look| look.begun + HEAD_START).max();
-                ask.by = ask.by.min(answered.unwrap_or(now));
-            }
+        for ask in asks {
             let hangs = |serial: &String| {
                 let overdue = self.looks.get(serial).is_none_or(|look| look.overdue);
-                let ready = matches!(ask.what, Wanted::Refresh { ready: true, .. });
-                overdue || (ready && self.hung.contains(serial))
+                let served =
+                    matches!(&ask.what, Wanted::Refresh { ready, .. } if !ready.is_empty());
+                overdue || (served && self.hung.contains(serial))
             };
             let over = match &ask.what {
                 Wanted::Refresh { .. } => ask.waits.iter().all(hangs),
                 Wanted::Check { .. } => ask.waits.is_empty(),
             };
-            if !over && now < ask.by {
+            if !over && now < self.due(&ask) {
                 self.asks.push(ask);
                 continue;
             }
@@ -875,7 +939,10 @@ impl Watcher {
             };
             match &mut ask.what {
                 Wanted::Refresh { ready, .. } => {
-                    *ready |= row.is_some_and(|r| r.known.readiness == Readiness::Ready);
+                    if row.is_some_and(|r| r.known.readiness == Readiness::Ready) {
+                        let took = self.took.get(&phone.serial).copied();
+                        ready.insert(phone.serial.clone(), took.unwrap_or_default());
+                    }
                 }
                 Wanted::Check { found, .. } => {
                     found.insert(phone.serial.clone(), row);
@@ -932,7 +999,8 @@ impl Watcher {
             what: Wanted::Refresh {
                 reply,
                 any: wanted.any,
-                ready: false,
+                turns: wanted.serials.clone(),
+                ready: HashMap::new(),
             },
         };
         self.ask(ask, &phones, refresh_again);

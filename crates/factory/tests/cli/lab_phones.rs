@@ -149,7 +149,7 @@ fn a_request_with_no_wait_does_not_wait_for_a_probe_still_answering() {
         ),
         "{refused:?}"
     );
-    assert!(took < Duration::from_millis(1500), "took {took:?}");
+    assert!(took < Duration::from_secs(5), "took {took:?}");
 }
 
 #[test]

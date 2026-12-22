@@ -166,6 +166,19 @@ pub fn hang_after() -> Duration {
     test_wait("FACTORY_HANG_MS", Duration::from_secs(2))
 }
 
+/// How long a request for one phone has the one whose turn it is looked at alone: 400 ms, twice
+/// what a look takes, but in the test build as long as `$FACTORY_HEAD_START_MS` says.
+pub fn head_start() -> Duration {
+    test_wait("FACTORY_HEAD_START_MS", Duration::from_millis(400))
+}
+
+/// How long the one look of a request that does not wait gives its phones' probes: 1200 ms, the
+/// [`head_start`] of the phone whose turn it is and a few times what a probe takes for the others,
+/// but in the test build as long as `$FACTORY_FIRST_PROBES_MS` says.
+pub fn first_probes() -> Duration {
+    test_wait("FACTORY_FIRST_PROBES_MS", Duration::from_millis(1200))
+}
+
 /// How often the daemon looks at something that tells it of no change, such as whether a day has
 /// passed, an emulator has booted or a pull request's checks have finished: as often as `usual`,
 /// but in the test build every `$FACTORY_LOOK_MS` when that is sooner. A test sets it only where

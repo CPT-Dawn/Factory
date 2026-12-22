@@ -86,13 +86,19 @@ fn a_phone_that_hangs_holds_up_no_grant_of_the_ready_one_beside_it() {
 
 #[test]
 fn a_request_that_does_not_wait_gets_the_ready_phone_beside_one_that_hangs() {
-    let (sandbox, world, wt) = phones(2);
+    // The other phone's look has as long as a loaded machine needs.
+    let sandbox = Sandbox::new()
+        .env("FACTORY_HANG_MS", "25000")
+        .env("FACTORY_FIRST_PROBES_MS", "10000");
+    let (sandbox, _world, wt) = phones_in(sandbox, 2);
     assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE01");
     assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE02");
-    world.apply("slow FAKEPHONE01").unwrap();
+    let look = "*'FAKEPHONE01 shell '*'dumpsys power'*";
+    let holds = hold_call(&sandbox, "adb", look, 1);
 
     let ask = ["acquire", "--phone", "--quiet", "--wait", "0"];
     let held = owned(&sandbox, &wt, &ask);
+    holds.open(1);
 
     assert_eq!(phone_of(&held), "FAKEPHONE02", "{held:?}");
 }
@@ -119,9 +125,51 @@ fn a_ready_phone_is_granted_before_the_one_beside_it_counts_as_hanging() {
     assert!(took < Duration::from_secs(15), "took {took:?}");
 }
 
+/// A loaded machine slows every look: the phone whose turn it is has the longer to answer, the
+/// longer the look at the one beside it took, past the 2 s after which a look counts as hanging.
+#[test]
+fn a_slow_phone_keeps_its_turn_when_the_one_beside_it_was_slow_too() {
+    let sandbox = Sandbox::new().env("FACTORY_HEAD_START_MS", "50");
+    let (sandbox, world, wt) = phones_in(sandbox, 3);
+    let (other, theirs) = (Agent::start(), world.worktree("plain-other"));
+    let third = ["acquire", "--serial", "FAKEPHONE03", "--quiet"];
+    let third = run(for_owner(&sandbox, &theirs, other.pid(), &third));
+    assert_eq!(phone_of(&third), "FAKEPHONE03", "{third:?}");
+    for serial in ["FAKEPHONE01", "FAKEPHONE02"] {
+        let named = ["acquire", "--serial", serial, "--quiet"];
+        assert_eq!(phone_of(&owned(&sandbox, &wt, &named)), serial);
+        assert_eq!(owned(&sandbox, &wt, &["release"]).code, 0);
+    }
+    let holds = hold_call(&sandbox, "adb", "*'dumpsys power'*", 2);
+
+    let ask = ["acquire", "--phone", "--quiet", "--wait", "40"];
+    let asking = spawn(for_owner(&sandbox, &wt, std::process::id(), &ask));
+    let both = poll_until(|| holds.began(1) && holds.began(2));
+    // Both looks take as long as this request waits for a phone that is leased.
+    let clock = world.worktree("plain-clock");
+    let wait = |secs| {
+        let ask = ["acquire", "--serial", "FAKEPHONE03", "--wait", secs];
+        owned(&sandbox, &clock, &ask).code
+    };
+    let slow = wait("3");
+    holds.open(2);
+    // It answers once the look at that phone has ended.
+    let second = run(devlab(&sandbox, &wt, &["check", "FAKEPHONE02"]));
+    // The first one's look goes on for longer than a phone gets on an idle machine.
+    let slower = wait("1");
+    holds.open(1);
+
+    let held = finish(asking);
+    assert!(both, "the phones were not looked at side by side");
+    assert_eq!((slow, second.code, slower), (75, 0, 75), "{second:?}");
+    assert_eq!(phone_of(&held), "FAKEPHONE01", "{held:?}");
+}
+
 #[test]
 fn a_request_for_one_phone_looks_at_the_one_it_takes_and_a_fresh_look_spares_the_prep() {
-    let (sandbox, _world, wt) = phones(3);
+    // That phone is looked at alone, however loaded the machine is.
+    let sandbox = Sandbox::new().env("FACTORY_HEAD_START_MS", "20000");
+    let (sandbox, _world, wt) = phones_in(sandbox, 3);
     for _ in 0..3 {
         use_a_phone(&sandbox, &wt);
     }
