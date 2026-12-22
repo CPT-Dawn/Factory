@@ -24,6 +24,7 @@ use factory_core::status::Agy;
 use factory_core::timestamp::Timestamp;
 use factory_core::usage::{self, UsageWindow, WindowKind};
 use tokio::sync::Notify;
+use tokio::task::block_in_place;
 use tokio::time::Instant;
 
 use crate::clock;
@@ -278,7 +279,7 @@ impl QuotaKeeper {
             return;
         };
         let mut quota = lock(&self.codex);
-        if self.store_codex(&quota, &reading.read).is_ok() {
+        if block_in_place(|| self.store_codex(&quota, &reading.read)).is_ok() {
             quota.unreadable = reading.unreadable;
         } else {
             *unsaved = Some(reading);
@@ -316,7 +317,7 @@ impl QuotaKeeper {
             // A reading that could not be kept still holds this run, and says so beside it: the
             // next look writes it again.
             *unsaved = None;
-            if let Err(e) = self.store_codex(&next, &read) {
+            if let Err(e) = block_in_place(|| self.store_codex(&next, &read)) {
                 *unsaved = Some(Unsaved {
                     unreadable: next.unreadable.take(),
                     read,
@@ -386,8 +387,10 @@ impl QuotaKeeper {
             let seen = Timestamp::from_unix_millis(reading.seen.unwrap_or_default());
             for group in &reading.groups {
                 let readings = group.readings(seen);
-                if let Err(e) = self.store_readings("agy", Some(&group.name), &readings, |_| Ok(()))
-                {
+                let stored = block_in_place(|| {
+                    self.store_readings("agy", Some(&group.name), &readings, |_| Ok(()))
+                });
+                if let Err(e) = stored {
                     eprintln!(
                         "factory: agy's {} reading could not join the usage history: {e}; check the disk and FACTORY_STATE",
                         group.name
@@ -500,8 +503,7 @@ impl QuotaKeeper {
         if !due {
             return Ok(());
         }
-        lock(&self.store)
-            .prune_history(history::cutoff(now).unix_millis())
+        block_in_place(|| lock(&self.store).prune_history(history::cutoff(now).unix_millis()))
             .map_err(|e| {
                 Failure::precondition(format!(
                     "cannot prune the usage history: {e}; check the disk and FACTORY_STATE"

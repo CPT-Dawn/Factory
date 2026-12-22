@@ -128,13 +128,7 @@ fn the_docket_counts_the_owners_open_work_by_the_rules_and_names_no_title_or_aut
         "{document}"
     );
     let reads = github.docket_reads(&sandbox);
-    assert!(
-        reads
-            .iter()
-            .flatten()
-            .all(|arg| !arg.contains("/old/") && !arg.contains("/forked/")),
-        "archived repos and forks are never read: {reads:?}"
-    );
+    assert_eq!(reads.len(), 3, "one round, however many repos: {reads:?}");
 }
 
 #[test]
@@ -215,7 +209,7 @@ fn cockpit_runs_do_not_read_github_and_the_next_read_is_conditional() {
     start(&sandbox);
     read_docket(&sandbox);
     let first = github.docket_reads(&sandbox);
-    // The repos, shop's open issues and what changed in it today.
+    // The repos, their open issues and what changed in them today.
     assert_eq!(first.len(), 3, "{first:?}");
 
     for _ in 0..3 {

@@ -191,6 +191,8 @@ impl Store {
              );
              CREATE INDEX IF NOT EXISTS ci_job_finished
                  ON ci_job (repo, status, finished_ms DESC, id DESC);
+             CREATE INDEX IF NOT EXISTS ci_job_open
+                 ON ci_job (repo, id) WHERE status != 'completed';
              CREATE TABLE IF NOT EXISTS ci_main (
                  repo TEXT PRIMARY KEY,
                  sha TEXT NOT NULL,

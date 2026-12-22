@@ -206,7 +206,9 @@ impl Ledger {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let fields = event.fields();
         for line in self.lines()? {
-            let Some(found) = object(&line?) else {
+            let line = line?;
+            // Only the lines that may be of its type are parsed: every writer waits meanwhile.
+            let Some(found) = line.contains(event.kind()).then(|| object(&line)).flatten() else {
                 continue;
             };
             let same = found.get("type").and_then(Value::as_str) == Some(event.kind())

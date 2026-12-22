@@ -29,14 +29,14 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufRea
 use tokio::net::{UnixListener, UnixStream};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{mpsc, watch};
-use tokio::task::JoinSet;
+use tokio::task::{JoinSet, block_in_place};
 
 use factory_adapters::reviewer::AgyUsageCli;
 use listenfd::ListenFd;
 
 use crate::clock;
 use crate::docket::DocketKeeper;
-use crate::fleet::Fleet;
+use crate::fleet::{Checkouts, Fleet};
 use crate::lab::host;
 use crate::lab::service::{self, Lab};
 use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
@@ -109,8 +109,9 @@ pub fn run(json: bool) -> Result<(), Failure> {
         .with_agy_guard(guard_problem)
         .with_agy_cache(paths.state.join("agy-usage.json")),
     );
+    let checkouts = Checkouts::default();
     let fleet = Arc::new(Fleet::open(
-        crate::config::ci_watch(&paths),
+        crate::config::ci_watch(&paths, &checkouts),
         Store::open(&paths.database())?,
     ));
     let prune_store = Store::open(&paths.database())?;
@@ -178,7 +179,7 @@ pub fn run(json: bool) -> Result<(), Failure> {
         let kode = paths.clone();
         tokio::spawn(Arc::clone(&fleet).run(
             pollers.watched(),
-            Arc::new(move || crate::config::ci_watch(&kode)),
+            Arc::new(move || crate::config::ci_watch(&kode, &checkouts)),
         ));
         let lab = Arc::new(lab);
         let (watcher, needs) = (Arc::clone(&fleet), lab.needs());
@@ -458,6 +459,9 @@ async fn converse(
     }
 }
 
+/// The answer to `request`. What reads or writes SQLite for it runs in `block_in_place` or on a
+/// blocking thread: another writer can hold the database's lock for seconds, and a worker thread
+/// that waited for it would hold up the other connections.
 async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Response {
     let request = match request {
         Ok(request) => request,
@@ -473,11 +477,11 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
     };
     let outcome = match request.method.as_str() {
         CLAUDE_WINDOW => match params::<ClaudeWindowParams>(CLAUDE_WINDOW, request.params) {
-            Ok(params) => answered(daemon.quotas.see_claude(&params)),
+            Ok(params) => answered(block_in_place(|| daemon.quotas.see_claude(&params))),
             Err(refused) => refused,
         },
         CLAUDE_LIMIT => match params::<ClaudeLimitParams>(CLAUDE_LIMIT, request.params) {
-            Ok(params) => answered(daemon.quotas.claude_limit(&params)),
+            Ok(params) => answered(block_in_place(|| daemon.quotas.claude_limit(&params))),
             Err(refused) => refused,
         },
         CODEX_QUOTA => match params::<CodexQuotaParams>(CODEX_QUOTA, request.params) {
@@ -493,7 +497,7 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
             Err(refused) => refused,
         },
         QUOTA_HISTORY => match params::<HistoryParams>(QUOTA_HISTORY, request.params) {
-            Ok(params) => answered(daemon.quotas.history(&params)),
+            Ok(params) => answered(block_in_place(|| daemon.quotas.history(&params))),
             Err(refused) => refused,
         },
         STATUS => match params::<StatusParams>(STATUS, request.params) {
@@ -526,9 +530,11 @@ async fn respond(request: serde_json::Result<Request>, daemon: &Daemon) -> Respo
         },
         LOG => log_landing(request.params, daemon).await,
         REVIEW_BEGIN => match params::<ReviewRef>(REVIEW_BEGIN, request.params) {
-            Ok(review) => answered(daemon.reviews.started(&review).map(|began| ReviewBegun {
-                began_ms: began.unix_millis(),
-            })),
+            Ok(review) => answered(block_in_place(|| daemon.reviews.started(&review)).map(
+                |began| ReviewBegun {
+                    began_ms: began.unix_millis(),
+                },
+            )),
             Err(refused) => refused,
         },
         REVIEW_QUOTA => {
@@ -732,7 +738,7 @@ where
         Ok(asked) => asked,
         Err(outcome) => return send(writer, &Response { id, outcome }).await,
     };
-    let held = match hold(daemon, &asked) {
+    let held = match block_in_place(|| hold(daemon, &asked)) {
         Ok(held) => held,
         Err(outcome) => return send(writer, &Response { id, outcome }).await,
     };
