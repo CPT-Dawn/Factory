@@ -112,11 +112,16 @@ fn the_limit_headers_reach_the_budget_and_a_pause_github_asks_for_is_kept() {
         "{}",
         github_row(&sandbox)
     );
-    // Five looks of the wait.
-    std::thread::sleep(Duration::from_secs(1));
+    // A wait of its own on main looks as it starts, and ends within the pause.
+    let on_main = sandbox.factory(&["wait", "ci", "--branch", "main", "--timeout", "2s"]);
     child.kill().unwrap();
     child.wait().unwrap();
 
+    assert_eq!(on_main.code, 124, "{on_main:?}");
+    assert!(
+        on_main.stderr.contains("GitHub wants no calls until"),
+        "{on_main:?}"
+    );
     let refused: Vec<_> = api
         .requests()
         .into_iter()
@@ -132,7 +137,7 @@ fn a_refused_token_is_asked_of_gh_again_and_neither_is_written_anywhere() {
 
     let out = wait_through(&sandbox, &github, || {
         let requests = api.requests();
-        if requests.len() == 4 {
+        if requests.len() >= 4 {
             api.gh_token(NEXT_TOKEN);
             api.takes(NEXT_TOKEN);
         }
