@@ -233,7 +233,10 @@ impl Run {
                 let Some(item) = self.queue.pop_front() else {
                     return;
                 };
-                self.items[item].tries += 1;
+                // What an item says of its device is of its last try.
+                let it = &mut self.items[item];
+                it.tries += 1;
+                (it.seconds, it.model, it.lease) = (None, None, None);
                 match self.start(job, item) {
                     Ok(tie) => {
                         self.workers[job] = Some(Worker {

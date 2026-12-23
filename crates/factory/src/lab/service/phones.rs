@@ -656,8 +656,10 @@ impl Watcher {
     }
 
     /// Marks each look that has run for [`Running::patience`]: no grant takes the phone until it
-    /// answers. Takes the mark off one that has longer since a slow look beside it ended.
+    /// answers. Takes the mark off one that has longer since a slow look beside it ended, and has
+    /// the waiting requests look again: one of them may wait for that phone.
     fn note_overdue(&mut self) {
+        let mut back = false;
         for (serial, look) in &mut self.looks {
             let overdue = look.begun.elapsed() >= look.patience();
             if overdue == look.overdue {
@@ -668,10 +670,14 @@ impl Watcher {
                 self.hung.insert(serial.clone());
             } else {
                 self.hung.remove(serial);
+                back = true;
             }
             if let Some(mark) = lock(&self.lab.marks).get_mut(serial) {
                 mark.overdue = overdue;
             }
+        }
+        if back {
+            self.lab.notify_waiters();
         }
     }
 

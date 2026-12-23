@@ -92,16 +92,18 @@ fn recursive(args: &[String]) -> bool {
 }
 
 /// The refusal for a REPL script whose wait loop, or the shell text of one of whose `$`…``
-/// templates or `$(…)` string calls, one of the guards stops, naming its line. Text the script
-/// doesn't say, such as a `${{raw: s}}` splice or a `${…}` in a template passed to `$(…)`, is
-/// let through.
-pub fn repl_trap(code: &str) -> Option<String> {
+/// templates or `$(…)` string calls, one of the rules for a command line stops, naming its line.
+/// `escape` is [`super::pre_tool`]'s. A text with parts the script doesn't say, such as a
+/// `${{raw: s}}` splice or a `${…}` in a template passed to `$(…)`, passes [`shell_trap`].
+pub fn repl_trap(code: &str, escape: bool) -> Option<String> {
     let calls = js::shell_calls(code);
     if let Some(reason) = repl_waits(&calls) {
         return Some(reason);
     }
-    calls.iter().filter(|call| call.exact).find_map(|call| {
-        let reason = shell_trap(&call.text)?;
+    calls.iter().find_map(|call| {
+        let reason = super::package_manager(&call.text, escape)
+            .or_else(|| super::machine_wide_kill(&call.text))
+            .or_else(|| call.exact.then(|| shell_trap(&call.text))?)?;
         Some(format!("REPL line {}: {reason}", call.line))
     })
 }

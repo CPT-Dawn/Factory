@@ -28,6 +28,8 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - Room books 4608 MB for an emulator that boots, its guest and 2048 MB on the host. It booked 3072 MB, and two emulators at once held 8.2 to 9.0 GB. An emulator now waits for 1536 MB more to be free. Set `emulatorRamMB` to book another amount, and remove it, or raise it, if you give the guest more memory.
 - The private-address guard reads its list from `~/.local/share/factory/private-addresses`, outside git, and `factory doctor` says how many addresses it holds. A session in a worktree can't edit that file.
 - The guard checks what a commit or push really adds, binary files, messages, authors, committers and annotated tags included, and matches an address only as a whole. Its refusal names the repo and the file and line or the commit.
+- The guard reads the commits and pushes of a REPL script too, and the npm, `pkill -f` and `killall` rules read its `$` calls. A REPL push from a folder the hook cannot work out is refused: write the folder out, as in `git -C <path> push`.
+- A private-address list that is a link to nothing, or no plain file, refuses every commit and push. It turned the guard off, or held the hook.
 - Room counts CI's memory once, in what jobs can't give back. A CI job's need no longer includes its page cache, a job on the VPS (`[ci] vps_runners`) books nothing on this PC, and what running jobs hold already is not set aside again. A need is learned by job name, not by class, from the `ci-job-end` events the CI runner logs: `factory log ci-job-end repo=<owner/name> job=<name> held_mb=<MB>`. The daemon no longer measures jobs itself, `factory status --json` drops `lab.needs.measuring`, and a CI need names its `job`, not its `class`.
 - One owner may lease every phone while no other owner waits for one. Set `maxDevicesPerOwner` to keep a fixed cap.
 - A phone lease adds far less to a command. The lab reads a phone in one adb call instead of five, looks only at the phones a request can take and at all of those at once, and asks docker once for all the slots. A waiter gets a phone as soon as the last lease is cleaned off it.
@@ -35,6 +37,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - `devlab` no longer queues for memory when the stack it asks for runs already.
 - A review no longer writes `<label>.ledger.json`, review.sh's ledger of the run. A fix round reads the previous head from `.findings.json`, and still reads an old `.ledger.json`.
 - Red CI now means that a build or a test on main is broken. A main where only a security check failed (`audit`, `bun audit` or `cargo-deny advisories`) shows as an amber `audit`. One still being checked shows as `running 12m, was green`: how long, and how the last finished check ended. It was `unknown` on the cockpit and `pending` in `factory status`. `unknown` is left for when GitHub can't be read. The CI chip counts the red mains, or else the audits, or else the running ones. In `factory status --json` a main's `state` can be `audit`, and a main still checked has `since` and `last`. The cockpit feed stays at version 4, and an older CockPit app shows the new words as they are.
+- The daemon reads GitHub over HTTPS itself, with the token `gh auth token` gives it, instead of starting a `gh api` for each read. 20 reads take under 10 ms of CPU instead of 1.5 s. It goes back to `gh api` for a minute when GitHub can't be reached that way.
 - The Docket is read in three GitHub calls a round, however many repos you have. It took one for each repo before, and another for each with open issues.
 
 ### Removed
@@ -45,7 +48,8 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 ### Fixed
 
-- The CI watcher sends every repo's ETags again. It forgot those of each repo a read left out, so a `factory wait ci`, which wakes a read of every repo, paid in full for at least four calls a repo.
+- A `factory wait ci` makes the CI watcher read the repo it waits on, and no longer every repo in `~/Kode`. Each start of a wait had cost about 40 repos at eight `gh` calls each. A repo nothing watches is read once an hour instead, its main too.
+- The CI watcher sends every repo's ETags again. It forgot those of each repo a read left out, so that repo's next read was charged in full.
 - An emulator that crashes or is stopped gives its place back at once, and one whose config changed starts again. Newer systemd (seen with 262) answers 4 for a unit that is gone, which the lab did not take for ended: the place stayed taken for up to 10 minutes, and a changed AVD failed with "would not stop".
 - A leased phone that a loose cable drops off adb keeps its lease when it is back within 10 s. Its reverses are put back, the run does not end in exit 76, and no notification is sent.
 - A phone whose shell hangs no longer holds up the lease of another phone.

@@ -8,6 +8,9 @@
 //! the group whole. The one exception is `codex app-server` ([`codex`]): a server that talks until
 //! it is stopped, so it is spawned there, in its own process group too, and killed with the group
 //! once it has answered or its time is up.
+//!
+//! The daemon's repeated reads of GitHub start no process: they go over HTTPS ([`https`]), and
+//! through gh only when that gets no answer.
 pub mod adb;
 pub mod cgroup;
 pub mod codex;
@@ -18,6 +21,7 @@ pub mod gh;
 pub mod git;
 pub mod gpu;
 pub mod guard;
+pub mod https;
 pub mod process;
 pub mod procfs;
 pub mod reviewer;

@@ -1,7 +1,7 @@
 //! **Room** (ADR 0006): one number for every claim on memory, whether a stack or an emulator.
 //! It is the host's `MemAvailable` less what is already promised elsewhere: the CI slice's
-//! headroom, cut to the CI booking (#176), in which each CI job counts once at its class's learned
-//! need; the learned need of each stack devlab has granted whose stack doesn't run yet (a running
+//! headroom, cut to the CI booking (#176), in which each CI job counts once at the learned need of
+//! its name in its repo; the learned need of each stack devlab has granted whose stack doesn't run yet (a running
 //! stack's memory is in `MemAvailable` already); and the RAM of each emulator still booting.
 //! There is no kvm floor (#226): a kvm job is in the CI booking alone. Swap isn't counted.
 

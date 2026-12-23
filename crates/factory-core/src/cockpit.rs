@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod lab;
 
-use crate::fleet::{Ci, MainState, RepoCi, RunnerState};
+use crate::fleet::{Ci, MainState, RepoCi, RunnerState, is_vps_runner};
 use crate::status::{self, ClaudeState};
 use crate::timestamp::Timestamp;
 use crate::usage::{UsageReading, WindowKind, WindowState};
@@ -438,12 +438,7 @@ fn known(seen: Option<bool>) -> Option<State> {
 /// and the stacks while not all are up.
 fn systems(snapshot: &Snapshot) -> Part {
     let ci = &snapshot.ci;
-    let vps = |name: &str| {
-        snapshot
-            .vps_runners
-            .iter()
-            .any(|prefix| !prefix.is_empty() && name.starts_with(prefix.as_str()))
-    };
+    let vps = |name: &str| is_vps_runner(&snapshot.vps_runners, name);
     let states = [
         ("daemon", Some(State::Up)),
         ("docker", known(snapshot.lab.docker)),

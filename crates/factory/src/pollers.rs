@@ -32,7 +32,7 @@ use factory_core::ci::{self, Branch, CheckRun, PullRequest, Tally, Verdict, Watc
 use factory_core::duration;
 use factory_core::exit::Exit;
 use factory_core::github::is_limit;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, watch};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
@@ -57,14 +57,11 @@ pub struct Pollers {
     /// The budget of github.com.
     meter: Arc<Meter>,
     running: Mutex<HashMap<Watched, Weak<Poller>>>,
-    /// Each pull request or branch a wait joins a poller on, for the CI watcher it wakes:
-    /// every one of them, however many arrive while the watcher reads.
-    watched: broadcast::Sender<Watched>,
+    /// What each wait begun since the CI watcher last asked waits on, ended or not.
+    begun: Mutex<Vec<Watched>>,
+    /// Wakes the CI watcher as a wait begins.
+    begins: Notify,
 }
-
-/// How many waits the CI watcher hears of between two looks before it loses which repos they
-/// named, and wakes them all.
-const HEARD: usize = 64;
 
 /// One pull request's poller; it stops when the last wait holding it drops it.
 struct Poller {
@@ -105,13 +102,28 @@ impl Pollers {
             paths,
             meter,
             running: Mutex::new(HashMap::new()),
-            watched: broadcast::channel(HEARD).0,
+            begun: Mutex::default(),
+            begins: Notify::new(),
         }
     }
 
-    /// Hears each pull request or branch a wait starts watching.
-    pub fn watched(&self) -> broadcast::Receiver<Watched> {
-        self.watched.subscribe()
+    /// Answers once a wait began since the last answer.
+    pub async fn wait_begins(&self) {
+        self.begins.notified().await;
+    }
+
+    /// What each wait begun since the last call waits on, ended or not.
+    pub fn begun(&self) -> Vec<Watched> {
+        std::mem::take(&mut *lock(&self.begun))
+    }
+
+    /// What the waits open now wait on.
+    pub fn open(&self) -> Vec<Watched> {
+        lock(&self.running)
+            .iter()
+            .filter(|(_, poller)| poller.strong_count() > 0)
+            .map(|(pr, _)| pr.clone())
+            .collect()
     }
 
     /// Finds the pull request `pr` names from `cwd`, the branch it names with
@@ -129,8 +141,8 @@ impl Pollers {
             (None, Some(name)) => Watched::Branch(self.branch(name, cwd).await?),
             (None, None) => Watched::Pull(self.pull(pr, cwd).await?),
         };
-        // None hears it while no repo is watched.
-        let _ = self.watched.send(pr.clone());
+        lock(&self.begun).push(pr.clone());
+        self.begins.notify_one();
         let mut running = lock(&self.running);
         running.retain(|_, poller| poller.strong_count() > 0);
         if let Some(poller) = running.get(&pr).and_then(Weak::upgrade) {

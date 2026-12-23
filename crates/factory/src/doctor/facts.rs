@@ -144,12 +144,11 @@ fn avds() -> Read<Avds> {
 /// The private-address list: how much it holds and who can read it, never what it says.
 fn private_list() -> Read<Option<PrivateList>> {
     let path = paths::private_addresses();
-    let meta = match fs::metadata(&path) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        meta => meta.map_err(cannot(&path))?,
+    let Some(text) = crate::hook::private_list(&path).map_err(cannot(&path))? else {
+        return Ok(None);
     };
-    let list = hook::address_list(&fs::read_to_string(&path).map_err(cannot(&path))?);
-    let mode = meta.mode() & 0o777;
+    let list = hook::address_list(&text);
+    let mode = fs::metadata(&path).map_err(cannot(&path))?.mode() & 0o777;
     Ok(Some(PrivateList {
         path: path.display().to_string(),
         addresses: list.addresses.len(),

@@ -1,6 +1,6 @@
-//! Room (ADR 0006, #226): the host's available memory less the CI booking (each job at its
-//! class's learned need, a kvm job counted once with no floor beside it), the learned needs of the
-//! stacks devlab granted that don't run yet, and the leads just admitted.
+//! Room (ADR 0006, #226): the host's available memory less the CI booking (each job at the
+//! learned need of its name in its repo, a kvm job counted once with no floor beside it), and the
+//! learned needs of the stacks devlab granted that don't run yet.
 
 use factory_core::fleet::{Ci, Job, JobClass, RepoCi};
 use factory_core::lab::memory::Memory;

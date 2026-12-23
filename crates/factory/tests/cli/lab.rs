@@ -693,6 +693,7 @@ pub(super) fn hold_call(sandbox: &Sandbox, tool: &str, pattern: &str, holds: u32
     let hold = format!(
         "case \"$*\" in {pattern})\n\
          \x20 n=1; while ! mkdir '{dir}/began-'$n 2>/dev/null; do [ -d '{dir}' ] || exit 1; n=$((n+1)); done\n\
+         \x20 echo \"$*\" > '{dir}/call-'$n\n\
          \x20 if [ $n -le {holds} ]; then i=0\n\
          \x20   while [ ! -e '{dir}/gate-'$n ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n\
          \x20 fi ;;\n\
@@ -709,6 +710,14 @@ pub(super) struct Holds(PathBuf);
 impl Holds {
     pub(super) fn began(&self, n: u32) -> bool {
         self.0.join(format!("began-{n}")).exists()
+    }
+
+    /// The number of the held call whose arguments hold `word`, once one began.
+    pub(super) fn of(&self, word: &str) -> Option<u32> {
+        let call = |n: &u32| fs::read_to_string(self.0.join(format!("call-{n}")));
+        (1..)
+            .take_while(|n| self.began(*n))
+            .find(|n| call(n).is_ok_and(|args| args.contains(word)))
     }
 
     pub(super) fn open(&self, n: u32) {

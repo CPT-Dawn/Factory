@@ -196,6 +196,35 @@ fn a_phone_lost_midway_puts_its_item_back_once() {
 }
 
 #[test]
+fn an_item_whose_second_try_is_granted_nothing_names_no_device_of_its_first() {
+    let (sandbox, world) = ready_phones(2);
+    let (lead, other) = (Agent::start(), Agent::start());
+    let (wt, theirs) = (world.worktree("plain-twice"), world.worktree("plain-holds"));
+    let held = ["acquire", "--serial", "FAKEPHONE02"];
+    let held = run(for_owner(&sandbox, &theirs, other.pid(), &held));
+    assert_eq!(held.code, 0, "{held:?}");
+    let fails = "until [ -e lost ]; do sleep 0.05; done; exit 1";
+    let opts = ["--json", "--phone", "--wait", "1"];
+    let going = spawn(each(&sandbox, &wt, lead.pid(), &opts, fails, &["a"]));
+    assert!(poll_until(|| !noted(&sandbox, "started").is_empty()));
+    world.apply("unplug FAKEPHONE01").unwrap();
+    fs::write(logs(&sandbox).join("lost"), "").expect("say the phone is gone");
+
+    let out = finish(going);
+
+    let report = report(&out);
+    let item = &report["items"][0];
+    assert_eq!(
+        (&item["exit"], &item["tries"]),
+        (&75.into(), &2.into()),
+        "{out:?}"
+    );
+    for of_a_grant in ["model", "lease", "seconds"] {
+        assert!(item[of_a_grant].is_null(), "{of_a_grant}: {report}");
+    }
+}
+
+#[test]
 fn a_phone_that_a_loose_cable_drops_for_a_moment_is_no_lost_device() {
     let (sandbox, world) = lab_in(Sandbox::new().env("FACTORY_DROP_MS", "20000"));
     let plug = "plug FAKEPHONE01 device usb:1-1 model:Pixel_8";

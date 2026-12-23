@@ -208,7 +208,7 @@ fn shop_row(card: &Value) -> Value {
 }
 
 #[test]
-fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() {
+fn an_idle_factory_reads_github_once_at_start_and_then_once_an_hour() {
     let sandbox = watching(2);
     let github = FakeGitHub::install(&sandbox);
     github.runners(&[(1, "ci-1", "online", false), (2, "ci-2", "online", false)]);
@@ -271,11 +271,18 @@ fn an_idle_factory_reads_github_once_at_start_and_then_nothing_across_minutes() 
         ]),
         "{reads:?}"
     );
-    for minutes in [13, 20, 60] {
+    for minutes in [13, 20, 50] {
         move_clock(&sandbox, minutes * 60);
         assert!(status(&sandbox)["ci"]["next"].is_null());
     }
     assert_eq!(github.watcher_reads(&sandbox), reads);
+
+    // An hour unread, it is read whole once more, so a main that broke since shows.
+    github.main_checks(&[(802, "ci", "completed", Some("success"))]);
+    move_clock(&sandbox, 75 * 60);
+    let shop = shop_when(&sandbox, |shop| shop["main"]["state"] == "passing");
+    assert_eq!(shop["error"], Value::Null, "{shop}");
+    assert_eq!(whole_reads(&github, &sandbox), 3);
 }
 
 #[test]
@@ -986,7 +993,7 @@ fn running_job() -> Job<'static> {
 }
 
 #[test]
-fn a_repo_left_out_of_a_read_keeps_its_etags_for_the_next_read_of_every_repo() {
+fn a_wait_reads_its_own_repo_and_one_left_out_keeps_its_etags_for_its_hourly_read() {
     let sandbox = watching(0);
     sandbox.kode_repo("till", "https://github.com/CPT-Dawn/till.git");
     let github = FakeGitHub::install(&sandbox);
@@ -1009,10 +1016,15 @@ fn a_repo_left_out_of_a_read_keeps_its_etags_for_the_next_read_of_every_repo() {
     assert_eq!(runner_reads("till"), [false], "nothing to watch in till");
 
     assert_eq!(sandbox.factory(&["wait", "ci", "12"]).code, 0);
-    move_clock(&sandbox, 122);
+    reads_again_after(&github, &sandbox, 122, 4);
+    assert_eq!(runner_reads("shop"), [false, true, true]);
+    assert_eq!(runner_reads("till"), [false], "a wait on shop leaves till");
+
+    // Read beside shop, which is watched all the time, once it went unread for an hour.
+    move_clock(&sandbox, 3700);
     assert!(
         poll_until(|| runner_reads("till").len() == 2),
-        "the wait wakes a read of every repo: {:?}",
+        "till is never read again: {:?}",
         runner_reads("till")
     );
     assert_eq!(runner_reads("till"), [false, true]);
@@ -1179,6 +1191,25 @@ fn a_repo_gone_by_the_time_main_is_read_is_an_error_not_a_repo_without_main() {
         "{seen}"
     );
     assert!(seen["seen"].is_null(), "not a good read: {seen}");
+}
+
+/// A push's wait can start before GitHub has made its workflow runs, so the first read of the repo
+/// shows nothing to watch.
+#[test]
+fn a_repo_is_read_each_minute_while_a_wait_on_it_is_open() {
+    let sandbox = watching(2);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    idle(&sandbox);
+    github.hold_pull();
+    let wait = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
+    reads_again_after(&github, &sandbox, 61, 2);
+    github.workflow_runs("in_progress", &[7]);
+    github.jobs(7, &[running_job()]);
+    reads_again_after(&github, &sandbox, 122, 3);
+    assert_eq!(shop(&sandbox)["jobs"].as_array().map(Vec::len), Some(1));
+    github.answer_pull();
+    assert_eq!(finish(wait).code, 0);
 }
 
 #[test]

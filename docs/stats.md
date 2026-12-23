@@ -119,8 +119,9 @@ read each of them. `--repo` takes `PeekaBus` or `CPT-Dawn/PeekaBus`, and without
 repo is listed.
 
 - A completed job is kept for 30 days, and each repo's latest 10 for longer.
-- The watcher reads a repo while its CI runs, or when a `factory wait ci` wakes it. The next read
-  after a quiet time catches up on the latest thousand runs, so the list is as old as `read` says.
+- The watcher reads a repo while its CI runs, when a `factory wait ci` on it starts, and else once
+  an hour. The next read after a quiet time catches up on the latest thousand runs, so the list is
+  as old as `read` says.
 - The branch comes from the metrics store, by run. A run that no `factory stats collect` has listed
   yet has none.
 - The workflow's name and the run's attempt are not kept with a job.

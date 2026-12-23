@@ -540,14 +540,20 @@ fn a_store_from_an_older_factory_is_refused_with_one_line_and_left_as_it_was() {
 
 #[test]
 fn a_store_from_a_newer_factory_is_refused() {
-    let sandbox = utc();
-    // As a newer build, at schema 9, left it.
-    seed::write(
-        &sandbox.path("state/factory/factory.db"),
-        "PRAGMA user_version = 9;",
-    );
+    for (db, version) in [("factory.db", 9), ("lab.db", 4)] {
+        let sandbox = utc();
+        // As a newer build left it.
+        seed::write(
+            &sandbox.path("state/factory").join(db),
+            &format!("PRAGMA user_version = {version};"),
+        );
 
-    let out = quota(&sandbox);
+        let out = quota(&sandbox);
 
-    assert_eq!(out.code, 3, "{out:?}");
+        assert_eq!(out.code, 3, "{out:?}");
+        assert!(
+            out.stderr.contains("is from a newer factory (schema "),
+            "{out:?}"
+        );
+    }
 }

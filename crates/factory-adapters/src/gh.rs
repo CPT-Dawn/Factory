@@ -1,11 +1,12 @@
-//! GitHub issues, pull requests and their checks, through `gh`.
+//! GitHub issues, pull requests and their checks, through `gh`, and the daemon's repeated reads over
+//! HTTPS ([`Https`]).
 
 use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use factory_core::ci::{CheckRun, PullRequest, Watched, WorkflowRun, in_url};
 use factory_core::docket::{Found, FoundPull};
@@ -18,9 +19,10 @@ use serde_json::value::RawValue;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::sync::mpsc as mpsc_async;
 
+use crate::https::Https;
 use crate::process;
 
-/// How long one gh call may take.
+/// How long one gh call, or one of the daemon's repeated reads, may take.
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// An issue as Markdown: its number and title as the heading, then its body.
 const TEMPLATE: &str = r#"# #{{.number}} {{.title}}{{"\n\n"}}{{.body}}{{"\n"}}"#;
@@ -42,7 +44,7 @@ impl std::error::Error for GhError {}
 /// error.
 const NO_BRANCH: &str = "Branch not found";
 
-/// GitHub's answer to one read, as `gh api -i` prints it, and what gh said beside it.
+/// GitHub's answer to one read, and gh's error beside it when its status is one.
 pub(crate) struct Answer {
     head: Head,
     body: String,
@@ -50,6 +52,34 @@ pub(crate) struct Answer {
 }
 
 impl Answer {
+    /// An answer that came without gh, with the error gh gives for its status.
+    pub(crate) fn over_https<'a>(
+        status: u16,
+        headers: impl Iterator<Item = (&'a str, &'a str)>,
+        body: String,
+    ) -> Answer {
+        let message = || {
+            let body: Value = serde_json::from_str(&body).ok()?;
+            Some(body["message"].as_str()?.to_owned()).filter(|message| !message.is_empty())
+        };
+        let error = match status {
+            ..300 => String::new(),
+            _ => message().map_or_else(
+                || format!("gh: HTTP {status}"),
+                |message| format!("gh: {message} (HTTP {status})"),
+            ),
+        };
+        Answer {
+            head: Head::new(status, headers),
+            body,
+            stderr: error.into_bytes(),
+        }
+    }
+
+    pub(crate) fn status(&self) -> u16 {
+        self.head.status
+    }
+
     /// The body of a 2xx as `parse` reads it, with its ETag, or [`Fetched::NotModified`] on a
     /// 304; gh's error on any other status.
     pub(crate) fn parsed<T>(
@@ -123,24 +153,29 @@ impl Gh {
 fn view(issue: &str, fields: &[&str]) -> Result<String, GhError> {
     let mut cmd = Command::new("gh");
     cmd.args(["issue", "view", issue]).args(fields);
-    printed(cmd)
+    printed(cmd, TIMEOUT)
 }
 
-/// What `cmd` prints when it exits 0, else the first line of its complaint.
-fn printed(mut cmd: Command) -> Result<String, GhError> {
+/// What `cmd` prints when it exits 0 within `timeout`, else the first line of its complaint.
+pub(crate) fn printed(mut cmd: Command, timeout: Duration) -> Result<String, GhError> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
+    let output = process::run(cmd, timeout).map_err(|e| GhError(e.to_string()))?;
     if !output.status.success() {
         return Err(failed(&output.stderr));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-/// `cmd`, a `gh api -i`, run on `path` with `etag` as If-None-Match: GitHub's answer, whatever
-/// its status (gh exits 1 on a 304 too).
-pub(crate) fn answer(mut cmd: Command, path: &str, etag: Option<&str>) -> Result<Answer, GhError> {
+/// `cmd`, a `gh api -i`, run on `path` with `etag` as If-None-Match: GitHub's answer within
+/// `timeout`, whatever its status (gh exits 1 on a 304 too).
+pub(crate) fn answer(
+    mut cmd: Command,
+    path: &str,
+    etag: Option<&str>,
+    timeout: Duration,
+) -> Result<Answer, GhError> {
     if let Some(etag) = etag {
         cmd.arg("-H").arg(format!("If-None-Match: {etag}"));
     }
@@ -148,7 +183,7 @@ pub(crate) fn answer(mut cmd: Command, path: &str, etag: Option<&str>) -> Result
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let output = process::run(cmd, TIMEOUT).map_err(|e| GhError(e.to_string()))?;
+    let output = process::run(cmd, timeout).map_err(|e| GhError(e.to_string()))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let Some((head, body)) = http_response(&text) else {
         return Err(failed(&output.stderr));
@@ -215,14 +250,16 @@ impl Drop for Listener {
     }
 }
 
-/// What the daemon's reads of GitHub share: the budget as its answers told it. A read asked for
-/// while a rate limit holds fails at once and starts no gh.
+/// What the daemon's reads of one GitHub host share: the budget as its answers told it, and the
+/// connections. A read asked for while a rate limit holds fails at once and asks nothing.
 pub struct Meter {
     budget: Mutex<Budget>,
     /// The time, in milliseconds since the epoch.
     now: fn() -> i64,
     /// Told the budget each time a hold begins, moves or ends.
     keep: Box<dyn Fn(&Budget) + Send + Sync>,
+    /// None when every read goes through `gh api`.
+    https: Option<Https>,
 }
 
 impl Meter {
@@ -230,11 +267,13 @@ impl Meter {
         budget: Budget,
         now: fn() -> i64,
         keep: impl Fn(&Budget) + Send + Sync + 'static,
+        https: Option<Https>,
     ) -> Meter {
         Meter {
             budget: Mutex::new(budget),
             now,
             keep: Box::new(keep),
+            https,
         }
     }
 
@@ -293,12 +332,22 @@ struct Asker {
 }
 
 impl Asker {
-    /// [`answer`] for `path`.
+    /// GitHub's answer to a read of `path`: over HTTPS, or else [`answer`]'s in what is left of
+    /// [`TIMEOUT`].
     fn answer(&self, path: &str, etag: Option<&str>) -> Result<Answer, GhError> {
         self.meter.may_ask()?;
-        let mut cmd = Command::new("gh");
-        cmd.args(["api", "--hostname", &self.host, "-i"]);
-        let answer = answer(cmd, path, etag);
+        let started = Instant::now();
+        let direct = self.meter.https.as_ref();
+        let answer = match direct.and_then(|https| https.answer(path, etag)) {
+            Some(answer) => Ok(answer),
+            None => {
+                let mut cmd = Command::new("gh");
+                cmd.args(["api", "--hostname", &self.host, "-i"]);
+                // In whole seconds, so a gh that hangs is said to have outlived 60 s.
+                let spent = Duration::from_secs(started.elapsed().as_secs());
+                answer(cmd, path, etag, TIMEOUT.saturating_sub(spent))
+            }
+        };
         match &answer {
             Ok(answer) => self
                 .meter
@@ -315,7 +364,7 @@ impl Gh {
         let mut cmd = Command::new("gh");
         cmd.args(["pr", "view", pr, "--json", "url", "--jq", ".url"])
             .current_dir(cwd);
-        Ok(printed(cmd)?.trim().to_owned())
+        Ok(printed(cmd, TIMEOUT)?.trim().to_owned())
     }
 
     /// The URL of the repo of the checkout at `cwd`.
@@ -323,7 +372,7 @@ impl Gh {
         let mut cmd = Command::new("gh");
         cmd.args(["repo", "view", "--json", "url", "--jq", ".url"])
             .current_dir(cwd);
-        Ok(printed(cmd)?.trim().to_owned())
+        Ok(printed(cmd, TIMEOUT)?.trim().to_owned())
     }
 
     /// Starts listening for the pull request's check suites and head; call it inside the
@@ -406,6 +455,29 @@ struct Head {
 }
 
 impl Head {
+    fn new<'a>(status: u16, headers: impl Iterator<Item = (&'a str, &'a str)>) -> Head {
+        let mut head = Head {
+            status,
+            etag: None,
+            limit: None,
+            remaining: None,
+            reset: None,
+            retry_after: None,
+        };
+        for (name, value) in headers {
+            let value = value.trim();
+            match name.trim().to_ascii_lowercase().as_str() {
+                "etag" => head.etag = Some(value.to_owned()),
+                "x-ratelimit-limit" => head.limit = value.parse().ok(),
+                "x-ratelimit-remaining" => head.remaining = value.parse().ok(),
+                "x-ratelimit-reset" => head.reset = value.parse().ok(),
+                "retry-after" => head.retry_after = value.parse().ok(),
+                _ => {}
+            }
+        }
+        head
+    }
+
     /// What it says of GitHub's limits, with gh's `error` beside it.
     fn said<'a>(&self, error: &'a str) -> Said<'a> {
         Said {
@@ -434,26 +506,8 @@ fn http_response(text: &str) -> Option<(Head, &str)> {
         .nth(1)?
         .parse()
         .ok()?;
-    let mut head = Head {
-        status,
-        etag: None,
-        limit: None,
-        remaining: None,
-        reset: None,
-        retry_after: None,
-    };
-    for (name, value) in lines.filter_map(|line| line.split_once(':')) {
-        let value = value.trim();
-        match name.trim().to_ascii_lowercase().as_str() {
-            "etag" => head.etag = Some(value.to_owned()),
-            "x-ratelimit-limit" => head.limit = value.parse().ok(),
-            "x-ratelimit-remaining" => head.remaining = value.parse().ok(),
-            "x-ratelimit-reset" => head.reset = value.parse().ok(),
-            "retry-after" => head.retry_after = value.parse().ok(),
-            _ => {}
-        }
-    }
-    Some((head, body))
+    let headers = lines.filter_map(|line| line.split_once(':'));
+    Some((Head::new(status, headers), body))
 }
 
 /// One entry of a `check-runs` response; none when it lacks a field.
@@ -682,7 +736,7 @@ impl CiReads {
         // tail strips them.
         cmd.args(["api", "--hostname", host, "--allow-escape-sequences"])
             .arg(format!("repos/{repo}/actions/jobs/{job}/logs"));
-        let log = printed(cmd);
+        let log = printed(cmd, TIMEOUT);
         if let Err(GhError(why)) = &log {
             meter.failed(why);
         }

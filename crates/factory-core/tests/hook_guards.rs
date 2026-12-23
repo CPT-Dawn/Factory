@@ -496,7 +496,7 @@ fn a_repl_push_with_a_short_timeout_gets_the_verify_hint() {
         "await $`git push`.timeout(0b1111)",
     ] {
         match pre_tool(&repl(code), false, default_budget) {
-            PreTool::Hint(hint) => {
+            PreTool::Check(_, Some(hint)) => {
                 assert!(hint.contains(PUSH_HINT), "{code:?}: {hint}");
                 assert!(!hint.contains('\n'), "{hint}");
             }
@@ -519,11 +519,10 @@ fn a_push_given_its_time_or_no_push_gets_no_hint() {
         "const s = 'git push'; await $`ls`.timeout(1000);",
         "await $`git log`.timeout(1000);\nawait $`git push`.timeout(900000);",
     ] {
-        assert_eq!(
-            pre_tool(&repl(code), false, default_budget),
-            PreTool::Allow,
-            "{code:?}"
-        );
+        match pre_tool(&repl(code), false, default_budget) {
+            PreTool::Check(_, hint) => assert_eq!(hint, None, "{code:?}"),
+            said => assert_eq!(said, PreTool::Allow, "{code:?}"),
+        }
     }
 }
 
@@ -531,16 +530,16 @@ fn a_push_given_its_time_or_no_push_gets_no_hint() {
 fn a_repl_push_hint_names_the_configured_push_timeout() {
     let budget = || 700_000;
     match pre_tool(&repl("await $`git push`.timeout(600000)"), false, budget) {
-        PreTool::Hint(hint) => assert!(
+        PreTool::Check(_, Some(hint)) => assert!(
             hint.starts_with("REPL line 1: ") && hint.contains(".timeout(700000)"),
             "{hint}"
         ),
         other => panic!("should get the hint: {other:?}"),
     }
-    assert_eq!(
+    assert!(matches!(
         pre_tool(&repl("await $`git push`.timeout(700000)"), false, budget),
-        PreTool::Allow
-    );
+        PreTool::Check(_, None)
+    ));
 }
 
 #[test]
@@ -790,4 +789,31 @@ fn only_a_call_that_asks_for_the_jobs_of_run_after_run_is_told_of_the_kept_jobs(
     ] {
         assert!(!run_jobs_loop(&call), "{call}");
     }
+}
+
+#[test]
+fn a_repl_shell_call_meets_the_rules_a_bash_command_does() {
+    let calls = [
+        ("await $`npm install`", "bun install"),
+        ("await $`cd ${dir} && npx tsc`.nothrow()", "bunx"),
+        ("await $('yarn build', 5000)", "bun run"),
+        ("await $`pkill -f vite`", "pgrep -af"),
+        ("const a = 1;\nawait $`killall node`", "pgrep -af"),
+        ("await $`bash -c 'pkill -f ${name}'`", "pgrep -af"),
+    ];
+    for (code, fix) in calls {
+        let reason = denied(&repl(code)).unwrap_or_else(|| panic!("{code:?} should be denied"));
+        assert!(
+            reason.starts_with("REPL line ") && reason.contains(fix),
+            "{code:?}: {reason}"
+        );
+    }
+    let escaped = repl("await $`npm install`");
+    assert_eq!(pre_tool(&escaped, true, default_budget), PreTool::Allow);
+    assert_passes(&[
+        repl("await $`FACTORY_ALLOW_NPM=1 npm install`"),
+        repl("await $`rg -n 'npm install' docs`"),
+        repl("const s = 'npm install'; await $`echo ${s}`"),
+        repl("await $`pkill -x vite`"),
+    ]);
 }

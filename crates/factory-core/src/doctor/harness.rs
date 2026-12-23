@@ -193,15 +193,19 @@ fn commands_of(settings: &Value) -> Vec<Hook<'_>> {
 /// What is wrong with how `event` calls `factory hook <name>`.
 fn unwired(hooks: &[Hook], event: &str, name: &str, matcher: Option<&str>) -> Option<Finding> {
     let on = matcher.map_or_else(String::new, |m| format!(" with the matcher `{m}`"));
-    let Some(hook) = hooks.iter().find(|hook| {
-        hook.event == event && hook.calls(name) && matcher.is_none_or(|m| hook.matches(m))
-    }) else {
+    let mut calls = hooks
+        .iter()
+        .filter(|hook| {
+            hook.event == event && hook.calls(name) && matcher.is_none_or(|m| hook.matches(m))
+        })
+        .peekable();
+    if calls.peek().is_none() {
         return Some(failure(
             format!("no {event} hook{on} calls `factory hook {name}`"),
             format!("add a command hook for {event}{on} in {SETTINGS} that runs it"),
         ));
-    };
-    (event == "PreToolUse" && !hook.blocks).then(|| {
+    }
+    (event == "PreToolUse" && calls.any(|hook| !hook.blocks)).then(|| {
         failure(
             "the PreToolUse hook lets a call through when it fails to run",
             format!("set `\"onFailure\": \"block\"` on it in {SETTINGS}"),

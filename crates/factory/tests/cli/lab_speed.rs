@@ -142,33 +142,64 @@ fn a_slow_phone_keeps_its_turn_when_the_one_beside_it_was_slow_too() {
     }
     let holds = hold_call(&sandbox, "adb", "*'dumpsys power'*", 2);
 
-    // The lab asks docker each time it looks at a request of this project, which has a stack.
-    let demo = world.worktree("demo-slow");
     let ask = ["acquire", "--phone", "--quiet", "--wait", "40"];
-    let asking = Caller::spawn(for_owner(&sandbox, &demo, std::process::id(), &ask));
+    let asking = Caller::spawn(for_owner(&sandbox, &wt, std::process::id(), &ask));
+    // Each look's number, and when it was seen to run.
+    let look = |serial| {
+        let mut number = None;
+        poll_until(|| {
+            number = holds.of(serial);
+            number.is_some()
+        });
+        (number.expect("a look at the phone"), Instant::now())
+    };
+    let (first, first_began) = look("FAKEPHONE01");
+    let (second, second_began) = look("FAKEPHONE02");
     // It says so once both looks have gone on for so long that each phone counts as hanging.
     asking.await_said("2 offline");
-    let both = holds.began(1) && holds.began(2);
+    let slow = second_began.elapsed();
+    holds.open(second);
+    // The first phone has three times as long as the look beside it took. It answers after twice as
+    // long: late enough for the lab to have given the other phone away, had it been going to.
+    assert!(poll_until(|| first_began.elapsed() > slow * 2));
+    holds.open(first);
+
+    let held = asking.finish();
+    assert_eq!(phone_of(&held), "FAKEPHONE01", "{held:?}");
+}
+
+/// A look that ends slowly beside one that counts as hanging shows a loaded machine: the request for
+/// that phone looks again at once, and has the phone as soon as its look ends.
+#[test]
+fn a_request_looks_again_once_its_phone_no_longer_counts_as_hanging() {
+    // The request looks again only when it is woken.
+    let sandbox = Sandbox::new().env("FACTORY_RECHECK_MS", "600000");
+    let (sandbox, world, wt) = phones_in(sandbox, 2);
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE01");
+    let holds = hold_call(&sandbox, "adb", "*'dumpsys power'*", 2);
+    // The lab asks docker each time it looks at a request of this project, which has a stack.
+    let demo = world.worktree("demo-again");
+    let ask = ["acquire", "--serial", "FAKEPHONE01", "--wait", "60"];
+    let asked = Instant::now();
+    let asking = Caller::spawn(for_owner(&sandbox, &demo, std::process::id(), &ask));
+    // It says so once the look has gone on for so long that the phone counts as hanging.
+    asking.await_said("no fresh probe");
+
+    // The status looks at the other phone too, and wakes no request. That look goes on for over a
+    // third as long as the first one has, which then no longer counts as hanging.
+    let status = spawn(devlab(&sandbox, &wt, &["status"]));
+    assert!(poll_until(|| holds.began(2)), "nothing looked at the other");
+    let beside = Instant::now();
+    assert!(poll_until(|| beside.elapsed() * 3 > asked.elapsed()));
     let looks = sandbox.calls("docker").len();
     holds.open(2);
     let again = poll_until(|| sandbox.calls("docker").len() > looks);
-    let second = run(devlab(&sandbox, &wt, &["check", "FAKEPHONE02"]));
-    // A request that came after that look is served from first to last: long enough for the lab to
-    // have given the other phone away, had it been going to.
-    let next = world.worktree("demo-next");
-    let next = run(for_owner(
-        &sandbox,
-        &next,
-        other.pid(),
-        &["acquire", "--no-device"],
-    ));
     holds.open(1);
 
     let held = asking.finish();
-    assert!(both, "the phones were not looked at side by side");
     assert!(again, "the request was not looked at again");
-    assert_eq!((second.code, next.code), (0, 0), "{second:?} {next:?}");
-    assert_eq!(phone_of(&held), "FAKEPHONE01", "{held:?}");
+    assert_eq!(finish(status).code, 0);
+    assert_eq!(held.code, 0, "{held:?}");
 }
 
 #[test]

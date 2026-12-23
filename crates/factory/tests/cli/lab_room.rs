@@ -4,6 +4,7 @@
 //! `factory status --json` with room's parts.
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
@@ -336,6 +337,29 @@ fn needs_learned_under_a_name_written_as_a_number_show_under_that_name() {
             .is_some_and(|all| all.iter().any(|n| n["job"] == "11")),
         "{needs}"
     );
+}
+
+#[test]
+fn a_ledger_that_can_be_read_again_teaches_what_it_missed_and_its_failure_is_logged_once() {
+    let (sandbox, _world) = lab();
+    let logged = |args: &[&str]| assert_eq!(sandbox.factory(args).code, 0, "{args:?}");
+    logged(&["log", "friction"]);
+    let mode = |mode| {
+        fs::set_permissions(sandbox.ledger(), fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    mode(0o000);
+    logged(&["log", "stack-end", "project=7", "slot=0", "peak_mb=1500"]);
+    for _ in 0..3 {
+        assert_eq!(status(&sandbox)["lab"]["needs"]["needs"], json!([]));
+    }
+    mode(0o600);
+
+    let needs = status(&sandbox)["lab"]["needs"]["needs"].clone();
+
+    assert_eq!(needs[0]["need_mb"], 1500, "{needs}");
+    let log = fs::read_to_string(sandbox.path("run/factory/daemon.log")).expect("the daemon's log");
+    let failures = log.matches("cannot read the measured peaks").count();
+    assert_eq!(failures, 1, "{log}");
 }
 
 #[test]

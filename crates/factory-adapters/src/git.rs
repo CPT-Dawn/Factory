@@ -36,6 +36,8 @@ const GUARD_DIFF: [&str; 10] = [
 ];
 /// Has git write a path such as `docs/café.md` as it is, not quoted with its bytes escaped.
 const PLAIN_PATHS: [&str; 2] = ["-c", "core.quotePath=false"];
+/// Has git read each commit as a push sends it, whatever `git replace` puts in its place here.
+const AS_SENT: &str = "--no-replace-objects";
 
 /// The most links followed from one file of a commit to another.
 const LINKS: usize = 5;
@@ -603,11 +605,17 @@ impl Repo for GitRepo {
             }
         }
 
-        let mut staged = Staged::default();
+        let mut staged = Staged {
+            changes: changes(&jobs, &outputs)?,
+            ..Staged::default()
+        };
         let mut listing = String::new();
         let mut top = PathBuf::new();
         let mut merging = false;
         for ((kind, args), out) in jobs.iter().zip(&outputs) {
+            if matches!(*kind, "index" | "tree") {
+                continue;
+            }
             if !out.status.success() {
                 // A commit git can name nobody for fails on its own.
                 if *kind == "who" {
@@ -617,8 +625,6 @@ impl Repo for GitRepo {
             }
             let stdout = text_of(&out.stdout);
             match *kind {
-                "index" => staged.changes.index = stdout,
-                "tree" => staged.changes.tree = stdout,
                 "untracked" => listing.push_str(&stdout),
                 "places" => {
                     let mut lines = stdout.lines();
@@ -645,34 +651,22 @@ impl Repo for GitRepo {
         if let Some(spec) = spec
             && !staged.changes.index.is_empty()
         {
-            let listing = ["diff", "--name-only", "--no-relative", "-z", "--"];
+            let listing = ["diff", "--name-only", "--no-relative", "--"];
             let args = [&PLAIN_PATHS[..], &listing, &as_strs(spec)].concat();
             let out = self.output(&args)?;
             if !out.status.success() {
                 return Err(failed(&args, &out));
             }
-            // Read as the diffs are, whose files these names are compared with.
-            staged.changes.stale = names(&text_of(&out.stdout));
+            // Without `-z`, git quotes these names as it does in the diffs they are compared with.
+            staged.changes.stale = text_of(&out.stdout).lines().map(str::to_owned).collect();
         }
         let mut untracked = String::new();
         untracked_diff(&top, &listing, &mut untracked)?;
         staged.changes.tree.push_str(&untracked);
         if merging {
             let jobs = diffs("MERGE_HEAD");
-            let mut theirs = Changes {
-                stale: staged.changes.stale.clone(),
-                ..Changes::default()
-            };
-            for ((kind, args), out) in jobs.iter().zip(self.all(&jobs, &[])?) {
-                if !out.status.success() {
-                    return Err(failed(&as_strs(args), &out));
-                }
-                let stdout = text_of(&out.stdout);
-                match *kind {
-                    "index" => theirs.index = stdout,
-                    _ => theirs.tree = stdout,
-                }
-            }
+            let mut theirs = changes(&jobs, &self.all(&jobs, &[])?)?;
+            theirs.stale.clone_from(&staged.changes.stale);
             theirs.tree.push_str(&untracked);
             staged.merged = Some(theirs);
         }
@@ -682,6 +676,23 @@ impl Repo for GitRepo {
 
 /// What the staged diff compares with; before the first commit, the empty tree takes its place.
 const HEAD: &str = "HEAD";
+
+/// What the diffs among `jobs` printed: the index's and the working tree's.
+fn changes(jobs: &[(&str, Vec<String>)], outputs: &[Output]) -> Result<Changes, GitError> {
+    let mut changes = Changes::default();
+    for ((kind, args), out) in jobs.iter().zip(outputs) {
+        let diff = match *kind {
+            "index" => &mut changes.index,
+            "tree" => &mut changes.tree,
+            _ => continue,
+        };
+        if !out.status.success() {
+            return Err(failed(&as_strs(args), out));
+        }
+        *diff = text_of(&out.stdout);
+    }
+    Ok(changes)
+}
 
 fn as_strs(strings: &[String]) -> Vec<&str> {
     strings.iter().map(String::as_str).collect()
@@ -713,19 +724,55 @@ fn text_of(output: &[u8]) -> String {
     text
 }
 
-/// The names of a `-z` listing.
-fn names(listing: &str) -> Vec<String> {
-    listing
-        .split('\0')
-        .filter(|name| !name.is_empty())
-        .map(str::to_owned)
-        .collect()
+/// `prefix` and the path `file` as git's diffs write them: in quotes, with escapes, when the path
+/// has a control character, a quote or a backslash.
+fn quoted(prefix: &str, file: &str) -> String {
+    if !file.contains(|c: char| c.is_ascii_control() || matches!(c, '"' | '\\')) {
+        return format!("{prefix}{file}");
+    }
+    let mut text = format!("\"{prefix}");
+    for c in file.chars() {
+        match c {
+            '"' | '\\' => text.extend(['\\', c]),
+            '\t' => text.push_str("\\t"),
+            '\n' => text.push_str("\\n"),
+            '\r' => text.push_str("\\r"),
+            c if c.is_ascii_control() => text.push_str(&format!("\\{:03o}", u32::from(c))),
+            c => text.push(c),
+        }
+    }
+    text.push('"');
+    text
 }
 
-/// The lines that open each commit of the log the guard reads, and its patch: no line of a diff
-/// starts with a control character.
-const COMMIT_MARK: &str = "\u{1}\u{1}commit ";
-const PATCH_MARK: &str = "\u{1}\u{1}patch";
+/// How the log the guard reads opens each commit: a NUL, then four fields that each end with one,
+/// which no message or name can hold.
+const LOG_FORMAT: &str = "--format=%x00%h%x00%an <%ae>%x00%cn <%ce>%x00%B%x00";
+
+/// The commits of a log in [`LOG_FORMAT`], each with the patch after it. A file's content can hold
+/// a NUL, but no line of a patch starts with one: a line that does opens the next commit.
+fn patches(log: &str) -> Result<Vec<Patch>, GitError> {
+    let mut patches = Vec::new();
+    let mut rest = log;
+    while !rest.is_empty() {
+        let fields: Vec<&str> = rest.splitn(6, '\0').collect();
+        let ["", commit, author, committer, message, after] = fields[..] else {
+            return Err(GitError("git log: unexpected output".to_owned()));
+        };
+        let (diff, next) = after
+            .find("\n\0")
+            .map_or((after, ""), |end| after.split_at(end + 1));
+        patches.push(Patch {
+            commit: commit.to_owned(),
+            author: author.to_owned(),
+            committer: committer.to_owned(),
+            message: message.to_owned(),
+            diff: diff.to_owned(),
+        });
+        rest = next;
+    }
+    Ok(patches)
+}
 
 /// The git dir that holds a checkout's config and refs, read from its files: a git process would
 /// cost a hook a good part of its time budget.
@@ -739,11 +786,16 @@ impl GitDir {
     /// The git dir of the checkout whose top folder is `top`; None when it is no checkout's.
     pub fn of(top: &Path) -> Option<GitDir> {
         let git = top.join(".git");
-        if git.is_dir() {
+        let kind = fs::metadata(&git).ok()?;
+        if kind.is_dir() {
             return Some(GitDir {
                 path: git,
                 linked: false,
             });
+        }
+        // A pipe would block the hook.
+        if !kind.is_file() {
+            return None;
         }
         // A worktree's `.git` names its git dir, whose `commondir` leads to the main repo's.
         let link = fs::read_to_string(&git).ok()?;
@@ -792,10 +844,11 @@ impl GitRepo {
     }
 
     fn sent_by(&self, push: &Push) -> Result<Sent, GitError> {
-        let mut tips: Vec<&str> = Vec::new();
+        let mut tips: Vec<String> = Vec::new();
         // The branch whose push remote is asked for, when the line names no remote.
         let mut branch = None;
         for pushed in &push.refs {
+            let glob;
             let tip = match pushed {
                 PushRef::Current if self.commit(HEAD)?.is_some() => HEAD,
                 PushRef::Current => continue,
@@ -811,8 +864,12 @@ impl GitRepo {
                 }
                 PushRef::Branches => "--branches",
                 PushRef::Tags => "--tags",
+                PushRef::Matching(pattern) => {
+                    glob = format!("--glob={pattern}");
+                    &glob
+                }
             };
-            tips.push(tip);
+            tips.push(tip.to_owned());
         }
         let mut sent = Sent::default();
         if tips.is_empty() {
@@ -829,32 +886,23 @@ impl GitRepo {
         } else {
             format!("--remotes={remote}")
         };
-        let format = "--format=%x01%x01commit %h%n%an <%ae>%n%cn <%ce>%n%B%n%x01%x01patch";
-        let mut args = [&PLAIN_PATHS[..], &["log"], &GUARD_DIFF].concat();
+        let mut args = [&[AS_SENT], &PLAIN_PATHS[..], &["log"], &GUARD_DIFF].concat();
         args.extend([
             "--reverse",
             "--patch",
             "--cc",
             "--root",
             "--no-show-signature",
-            format,
+            "--encoding=UTF-8",
+            LOG_FORMAT,
         ]);
-        args.extend(&tips);
+        args.extend(tips.iter().map(String::as_str));
         args.extend(["--not", &pushed, "--"]);
-        for chunk in self.git(&args)?.split(COMMIT_MARK).skip(1) {
-            let mut lines = chunk.splitn(4, '\n');
-            let mut next = || lines.next().unwrap_or_default();
-            let short = next();
-            let (author, committer, rest) = (next(), next(), next());
-            let (message, diff) = rest.split_once(PATCH_MARK).unwrap_or((rest, ""));
-            sent.commits.push(Patch {
-                commit: short.to_owned(),
-                author: author.to_owned(),
-                committer: committer.to_owned(),
-                message: message.to_owned(),
-                diff: diff.to_owned(),
-            });
+        let log = self.output(&args)?;
+        if !log.status.success() {
+            return Err(failed(&args, &log));
         }
+        sent.commits = patches(&text_of(&log.stdout))?;
         sent.tags = self.tags(push, &tips)?;
         Ok(sent)
     }
@@ -891,7 +939,7 @@ impl GitRepo {
     /// The annotated tags the push of `tips` sends: those it names, all of them with `--tags`, and
     /// with `--follow-tags` those the tips reach. Nothing here says which of these the remote has
     /// already, so they are all given.
-    fn tags(&self, push: &Push, tips: &[&str]) -> Result<Vec<Tag>, GitError> {
+    fn tags(&self, push: &Push, tips: &[String]) -> Result<Vec<Tag>, GitError> {
         let follow = match push.follow_tags {
             Some(follow) => follow,
             None => self.follows_tags()?,
@@ -973,8 +1021,9 @@ fn untracked_diff(top: &Path, listing: &str, text: &mut String) -> Result<(), Gi
             _ => text_of(&std::fs::read(&path).map_err(unreadable)?),
         };
         read += content.len() as u64;
+        let (old, new) = (quoted("a/", file), quoted("b/", file));
         text.push_str(&format!(
-            "diff --git a/{file} b/{file}\nnew file mode 100644\n--- /dev/null\n+++ b/{file}\n@@ -0,0 +1 @@\n"
+            "diff --git {old} {new}\nnew file mode 100644\n--- /dev/null\n+++ {new}\n@@ -0,0 +1 @@\n"
         ));
         for line in content.lines() {
             text.push('+');

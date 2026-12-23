@@ -13,6 +13,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use factory_adapters::https::Api;
 use factory_core::ci::Watched;
 
 use crate::output::Failure;
@@ -200,6 +201,13 @@ pub fn probe_aged() -> Duration {
     test_wait("FACTORY_PROBE_AGED_MS", Duration::ZERO)
 }
 
+/// How often a waiting acquire looks again without a change to the board: a port that freed tells
+/// no one. An owner that exits does: the keeper watches each one. 3 seconds, but in the test build
+/// as long as `$FACTORY_RECHECK_MS` says, so a test can tell a request that was woken.
+pub fn recheck() -> Duration {
+    test_wait("FACTORY_RECHECK_MS", Duration::from_secs(3))
+}
+
 /// How long the daemon waits for another writer to let go of its database: 5 seconds, but in the
 /// test build as long as `$FACTORY_BUSY_MS` says.
 pub fn busy_timeout() -> Duration {
@@ -225,6 +233,22 @@ pub fn stats_passes() -> bool {
 /// for the reason [`stats_passes`] gives.
 pub fn docket_searches() -> bool {
     test_path("FACTORY_DOCKET_SEARCHES").is_none_or(|value| value != Path::new("off"))
+}
+
+/// Where the daemon reads GitHub over HTTPS: api.github.com; in the test build the port of
+/// 127.0.0.1 that `$FACTORY_GITHUB_PORT` gives, or nowhere, so that gh reads, when it is `off`, as
+/// the test sandbox sets it. It takes no host, so no environment can send the token to another.
+pub fn github_api() -> Option<Api> {
+    match test_path("FACTORY_GITHUB_PORT") {
+        None => Some(Api::GitHub),
+        Some(port) => port.to_str()?.parse().ok().map(Api::Loopback),
+    }
+}
+
+/// How long gh reads GitHub after a read over HTTPS got no answer: a minute, but in the test build
+/// as long as `$FACTORY_HTTPS_AGAIN_MS` says.
+pub fn https_again() -> Duration {
+    test_wait("FACTORY_HTTPS_AGAIN_MS", Duration::from_secs(60))
 }
 
 /// Whether the daemon runs the doctor each day (#333): always, but in the test build whose
