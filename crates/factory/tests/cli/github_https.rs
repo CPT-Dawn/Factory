@@ -230,13 +230,35 @@ fn gh_reads_when_the_connection_is_refused() {
 #[test]
 fn without_a_token_nothing_is_asked_over_https() {
     let (sandbox, github, api) = Api::serve(polling(), TOKEN);
-    std::fs::remove_file(sandbox.path("github/token")).unwrap();
+    api.lose_token();
 
     let out = wait_through(&sandbox, &github, || github.polls().len() >= 2);
 
     assert_passed(&out);
     assert_eq!(api.requests(), []);
     assert_eq!(gh_calls(&sandbox, "auth"), 1, "asked once a minute");
+}
+
+#[test]
+fn reads_that_wait_for_one_token_share_its_failure() {
+    let (sandbox, github, api) = Api::serve(polling(), TOKEN);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    api.hold_token();
+    let on_pull = spawn(sandbox.factory_command(&["wait", "ci", "12"]));
+    assert!(
+        poll_until(|| gh_calls(&sandbox, "auth") == 1),
+        "never asked"
+    );
+    // Its look comes right after gh names the repo, and takes a turn behind the first one's.
+    let on_main = spawn(sandbox.factory_command(&["wait", "ci", "--branch", "main"]));
+    assert!(
+        poll_until(|| gh_calls(&sandbox, "repo") == 1),
+        "never named"
+    );
+    api.lose_token();
+
+    assert_eq!((finish(on_pull).code, finish(on_main).code), (0, 0));
+    assert_eq!(gh_calls(&sandbox, "auth"), 1);
 }
 
 #[test]

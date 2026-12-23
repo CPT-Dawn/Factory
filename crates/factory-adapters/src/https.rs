@@ -79,24 +79,31 @@ impl Https {
     /// GitHub's answer to a read of `path` with `etag` as If-None-Match, whatever its status; none
     /// when gh has to read it: gh has no token, or no answer came now or a moment ago.
     pub(crate) fn answer(&self, path: &str, etag: Option<&str>) -> Option<Answer> {
-        if locked(&self.off).is_some_and(|until| Instant::now() < until) {
+        if self.is_off() {
             return None;
         }
-        let asked = self.asked(path, etag);
-        let mut off = locked(&self.off);
-        match asked {
+        match self.asked(path, etag) {
             Ok(answer) => {
-                *off = None;
+                *locked(&self.off) = None;
                 Some(answer)
             }
             Err(why) => {
-                if off.is_none() {
-                    eprintln!("factory: cannot read GitHub over HTTPS, so gh reads it: {why}");
-                }
-                *off = Some(Instant::now() + self.again);
+                self.turn_off(&why);
                 None
             }
         }
+    }
+
+    fn is_off(&self) -> bool {
+        locked(&self.off).is_some_and(|until| Instant::now() < until)
+    }
+
+    fn turn_off(&self, why: &str) {
+        let mut off = locked(&self.off);
+        if off.is_none() {
+            eprintln!("factory: cannot read GitHub over HTTPS, so gh reads it: {why}");
+        }
+        *off = Some(Instant::now() + self.again);
     }
 
     /// Asks with the token kept, and once more when GitHub refuses it and gh has another by now.
@@ -107,10 +114,11 @@ impl Https {
         if answer.status() != 401 {
             return Ok(answer);
         }
-        match self.token(Some(&token)) {
-            Ok(fresh) if fresh != token => get(&fresh),
-            _ => Ok(answer),
+        let fresh = self.token(Some(&token))?;
+        if fresh == token {
+            return Ok(answer);
         }
+        get(&fresh)
     }
 
     fn get(
@@ -148,16 +156,24 @@ impl Https {
     }
 
     /// The token kept, or gh's when none is kept or GitHub `refused` that one. The reads that need
-    /// it meanwhile wait for the one `gh`.
+    /// it meanwhile wait for the one `gh`, and share its failure.
     fn token(&self, refused: Option<&HeaderValue>) -> Result<HeaderValue, String> {
         let mut kept = locked(&self.token);
         if let Some(token) = kept.as_ref().filter(|token| Some(*token) != refused) {
             return Ok(token.clone());
         }
+        if self.is_off() {
+            return Err("no read goes over HTTPS for now".to_owned());
+        }
         *kept = None;
         let mut cmd = Command::new("gh");
         cmd.args(["auth", "token", "--hostname", HOST]);
-        let token = printed(cmd, TOKEN_TIMEOUT).map_err(|e| format!("gh gives no token: {e}"))?;
+        let token = printed(cmd, TOKEN_TIMEOUT).map_err(|e| {
+            let why = format!("gh gives no token: {e}");
+            // Before the lock is let go, so the next read in the queue sees it.
+            self.turn_off(&why);
+            why
+        })?;
         let mut token = HeaderValue::try_from(format!("Bearer {}", token.trim()))
             .map_err(|_| "gh's token is not one line of text".to_owned())?;
         token.set_sensitive(true);
