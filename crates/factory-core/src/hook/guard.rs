@@ -1,7 +1,7 @@
 //! The guards over a command line's shell text: what would burn the CPU every agent and CI on
-//! this host share, a JS object run as a command, and an rm that an empty variable would start at
-//! `/`. Each looks at what the line says and lets through what it cannot read: a false positive
-//! stops every agent on the machine.
+//! this host share, a JS object run as a command, an rm that an empty variable would start at
+//! `/`, and a push that skips the pre-push hook. Each looks at what the line says and lets
+//! through what it cannot read: a false positive stops every agent on the machine.
 
 use super::GitAction;
 use super::js;
@@ -103,9 +103,22 @@ pub fn repl_trap(code: &str, escape: bool) -> Option<String> {
     calls.iter().find_map(|call| {
         let reason = super::package_manager(&call.text, escape)
             .or_else(|| super::machine_wide_kill(&call.text))
+            .or_else(|| unhooked_push(&super::git_actions(&call.text)))
             .or_else(|| call.exact.then(|| shell_trap(&call.text))?)?;
         Some(format!("REPL line {}: {reason}", call.line))
     })
+}
+
+/// The refusal for a push among `actions` that turns the pre-push hook off.
+pub fn unhooked_push(actions: &[GitAction]) -> Option<String> {
+    actions
+        .iter()
+        .filter_map(|action| action.push.as_ref())
+        .any(|push| push.unhooked)
+        .then(|| {
+            "push without --no-verify or core.hooksPath; give the pre-push hook its time (run_in_background in Bash, .timeout in a REPL), and report one that fails for a reason outside your work."
+                .to_owned()
+        })
 }
 
 /// The time the Bash tool gives a call that names none.
@@ -114,23 +127,25 @@ const BASH_DEFAULT_MS: u64 = 120_000;
 /// The most time the Bash tool gives a call in the foreground, whatever its `timeout` says.
 const BASH_CAP_MS: u64 = 600_000;
 
-/// Whether any of a command's git actions is a push.
+/// Whether any of a command's git actions is a push that sends something: the pre-push hook of a
+/// repo has nothing to verify in one that only deletes.
 fn pushes(actions: &[GitAction]) -> bool {
-    actions.iter().any(|action| action.push.is_some())
+    actions
+        .iter()
+        .filter_map(|action| action.push.as_ref())
+        .any(|push| !push.refs.is_empty())
 }
 
 /// The context for a Bash call that pushes on a timeout the pre-push verify outlasts: its own
-/// `timeout` (at most the tool's cap), or the tool's two minutes when it gives none. A call run
-/// in the background has no timeout to outlast. When the push timeout is past the cap, the
-/// background is the only way, and the hint says so. `actions` are the call's git actions, as
-/// [`super::git_actions`] read them.
+/// `timeout` (at most the tool's cap), or the tool's two minutes when it gives none. When the push
+/// timeout is past the cap, the background is the only way, and the hint says so. `actions` are
+/// the call's git actions, as [`super::git_actions`] read them.
 pub fn bash_hint(
     actions: &[GitAction],
     timeout: Option<u64>,
-    background: bool,
     push_timeout: impl FnOnce() -> u64,
 ) -> Option<String> {
-    if background || !pushes(actions) {
+    if !pushes(actions) {
         return None;
     }
     let needed = push_timeout();
@@ -148,23 +163,20 @@ pub fn bash_hint(
     })
 }
 
-/// The context for a REPL script that pushes with a `.timeout` the pre-push verify outlasts.
-pub fn repl_hint(code: &str, push_timeout: impl FnOnce() -> u64) -> Option<String> {
-    let timed: Vec<_> = js::shell_calls(code)
-        .into_iter()
-        .filter(|call| call.timeout.is_some() && pushes(&super::git_actions(&call.text)))
-        .collect();
-    if timed.is_empty() {
-        return None;
-    }
+/// The context for a call a REPL script makes that pushes on a `timeout` the pre-push verify
+/// outlasts. The Bash tool's cap doesn't hold for it. One that names no timeout gets no hint.
+pub fn script_hint(
+    actions: &[GitAction],
+    timeout: Option<u64>,
+    push_timeout: impl FnOnce() -> u64,
+) -> Option<String> {
+    let given = timeout.filter(|_| pushes(actions))?;
     let needed = push_timeout();
-    let call = timed
-        .into_iter()
-        .find(|call| call.timeout.is_some_and(|ms| ms < needed))?;
-    Some(format!(
-        "REPL line {}: the pre-push hook runs verify, which can take up to {needed} ms; give the push .timeout({needed}) and read its output file if it moves to the background.",
-        call.line
-    ))
+    (given < needed).then(|| {
+        format!(
+            "the pre-push hook runs verify, which can take up to {needed} ms; give the push .timeout({needed}) and read its output file if it moves to the background."
+        )
+    })
 }
 
 /// Whether a command line, or a REPL script with `repl`, asks GitHub for the jobs of one workflow

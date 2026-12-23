@@ -14,7 +14,8 @@ requests 3  input 16  cache-read 900  cache-write 90  output 56
      1 REPL
 
 ## Errors
-- Exit code 1 boom: run 123 failed
+- Bash  command-failed  Exit code 1 boom: run 123 failed
+- REPL  script-bug  ReferenceError: nope
 
 ## Largest tool results (text chars, images, tool, input)
 5000  0  Bash  {"command":"gh run view 123 --log"}
@@ -28,6 +29,6 @@ requests 3  input 16  cache-read 900  cache-write 90  output 56
 4  0  Bash  {"command":"factory wait ci 5 > /tmp/w"}
 0  0  Bash  {"command":"sleep 30"}
 
-## Subagents (2)
-a1x                       122 tokens      4 calls    1 errors  Audit tickets vs PRD
+## Subagents (2, 1 errors)
+a1x                       122 tokens      4 calls    1 errors (other 1)  Audit tickets vs PRD
 b2y                         3 tokens      2 calls    0 errors  Say hi.

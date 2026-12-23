@@ -1,6 +1,7 @@
 //! The digest of one Claude Code session log and its subagents' logs, for a retro: the bun
 //! tool's `factory-stats digest`, moved in (#255). Its text and its JSON are the bun tool's
-//! byte for byte, JavaScript's string lengths and cuts in UTF-16 units included.
+//! byte for byte, JavaScript's string lengths and cuts in UTF-16 units included, but for the
+//! errors, which are `factory stats errors`' own, and the messages queued mid-turn (#357).
 //!
 //! A REPL script's code is in its call's `input.code`, and every shell command it ran is also
 //! logged as a Bash `tool_use` of its own: commands are counted from Bash calls only, so none
@@ -13,11 +14,11 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use super::classify::{js_regex, try_js_regex};
+use super::classify::{Kind, js_regex, try_js_regex};
 use super::js;
 use super::js::{pad_end, pad_start, slot, units};
 use super::report::{js_string, locale_compare, num, number_string, round, template, to_fixed1};
-use super::session::is_synthetic;
+use super::session::{SessionMeta, ToolError, is_synthetic, parse_session};
 
 /// Every section is cut to this many lines, with a line saying how many were left out.
 pub const CAP: usize = 40;
@@ -375,6 +376,19 @@ fn text_blocks(c: Option<&Value>, sep: &str) -> String {
         .join(sep)
 }
 
+/// What the owner sent while a turn ran: Claude Code logs it as an attachment, not as a user
+/// message. Other queued commands are the harness's notices and other sessions' messages.
+fn queued_prompt(e: &Value) -> Option<String> {
+    let queued = e
+        .get("attachment")
+        .filter(|_| is(e, "type", "attachment"))?;
+    let owner = is(queued, "type", "queued_command")
+        && is(queued, "commandMode", "prompt")
+        && queued.get("origin").is_some_and(|o| is(o, "kind", "human"));
+    let text = squeeze(&text_blocks(queued.get("prompt"), " "));
+    (owner && !text.is_empty()).then_some(text)
+}
+
 /// HH:MM:SS of a log line's timestamp, in UTC as the log has it.
 fn clock(e: &Value) -> String {
     e.get("timestamp")
@@ -415,7 +429,6 @@ struct Res {
     text: String,
     chars: usize,
     images: usize,
-    err: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -449,7 +462,7 @@ struct Log {
     prompts: Vec<String>,
     first_prompt: String,
     calls: Vec<Call>,
-    errors: Vec<String>,
+    errors: Vec<ToolError>,
     results: Vec<ResultRow>,
     entries: Vec<Value>,
     /// repl-eval events by eval number, in log order: this agent's own numbering.
@@ -462,7 +475,24 @@ fn integer_key(text: &str) -> Option<String> {
     (n.is_finite() && n.fract() == 0.0).then(|| number_string(n))
 }
 
-fn scan(id: &str, entries: Vec<Value>, description: String) -> Log {
+/// The failures of one log that `factory stats errors` lists, from the parser that fills its store,
+/// so the two never disagree: noise and red test runs are left out.
+fn failures(id: &str, text: &str) -> Vec<ToolError> {
+    // The parser reads this into the session's row, which the digest has no use for.
+    let meta = SessionMeta {
+        id: id.to_owned(),
+        parent: None,
+        file: String::new(),
+        size: 0,
+        mtime: 0,
+    };
+    let mut errors = parse_session(text.split('\n'), &meta).errors;
+    errors.retain(|e| e.kind == Kind::Fail.as_str());
+    errors
+}
+
+fn scan(id: &str, text: &str, description: String) -> Log {
+    let entries = read_log(text);
     let mut tokens = Tokens::default();
     let mut seen = HashSet::new();
     let mut by_id: HashMap<String, usize> = HashMap::new();
@@ -473,7 +503,7 @@ fn scan(id: &str, entries: Vec<Value>, description: String) -> Log {
         prompts: Vec::new(),
         first_prompt: String::new(),
         calls: Vec::new(),
-        errors: Vec::new(),
+        errors: failures(id, text),
         results: Vec::new(),
         entries: Vec::new(),
         evals: HashMap::new(),
@@ -554,7 +584,6 @@ fn scan(id: &str, entries: Vec<Value>, description: String) -> Log {
                             .sum(),
                     },
                     images: arr(body).iter().filter(|x| is(x, "type", "image")).count(),
-                    err: b.get("is_error") == Some(&Value::Bool(true)),
                 };
                 for (n, ev) in eval_events(&res.text) {
                     log.evals.entry(n).or_default().push(ev);
@@ -565,13 +594,12 @@ fn scan(id: &str, entries: Vec<Value>, description: String) -> Log {
                     images: res.images,
                     call,
                 });
-                if res.err {
-                    log.errors.push(slice(&squeeze(&res.text), 200));
-                }
                 if let Some(i) = call {
                     log.calls[i].res = Some(res);
                 }
             }
+        } else if let Some(text) = queued_prompt(e) {
+            log.prompts.push(format!("{}  {text}", clock(e)));
         }
     }
     log.tokens = tokens;
@@ -593,7 +621,7 @@ fn subagents_of(subs: &[Subagent]) -> Vec<Log> {
                 .unwrap_or_default();
             let name = s.name.strip_suffix(".jsonl").unwrap_or(&s.name);
             let id = name.strip_prefix("agent-").unwrap_or(name);
-            let mut log = scan(id, read_log(&s.log), description);
+            let mut log = scan(id, &s.log, description);
             if log.description.is_empty() {
                 log.description = log.first_prompt.clone();
             }
@@ -1076,6 +1104,17 @@ struct SubagentRow {
     tokens: f64,
     tool_calls: usize,
     errors: usize,
+    classes: Vec<(String, usize)>,
+}
+
+/// How often each name comes, the most frequent first.
+fn tally<'a>(names: impl Iterator<Item = &'a str>) -> Vec<(String, usize)> {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for name in names {
+        *slot(&mut counts, name) += 1;
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| locale_compare(&a.0, &b.0)));
+    counts
 }
 
 fn subagent_table(subs: &[Log]) -> Capped<SubagentRow> {
@@ -1087,6 +1126,7 @@ fn subagent_table(subs: &[Log]) -> Capped<SubagentRow> {
             tokens: s.tokens.total(),
             tool_calls: s.calls.len(),
             errors: s.errors.len(),
+            classes: tally(s.errors.iter().map(|e| e.cls.as_str())),
         })
         .collect();
     cap(&rows)
@@ -1097,11 +1137,16 @@ fn subagent_lines(t: &Capped<SubagentRow>) -> Vec<String> {
         .items
         .iter()
         .map(|s| {
+            let classes: Vec<String> = s.classes.iter().map(|(c, n)| format!("{c} {n}")).collect();
+            let mut errors = pad_start(&s.errors.to_string(), 3) + " errors";
+            if !classes.is_empty() {
+                errors = format!("{errors} ({})", classes.join(", "));
+            }
             [
                 pad_end(&s.id, 18),
                 pad_start(&number_string(s.tokens), 9) + " tokens",
                 pad_start(&s.tool_calls.to_string(), 5) + " calls",
-                pad_start(&s.errors.to_string(), 3) + " errors",
+                errors,
                 s.description.clone(),
             ]
             .join("  ")
@@ -1111,31 +1156,34 @@ fn subagent_lines(t: &Capped<SubagentRow>) -> Vec<String> {
     lines
 }
 
-fn subagent_json(t: &Capped<SubagentRow>) -> Value {
-    t.json(|s| {
-        json!({"id": s.id, "description": s.description, "tokens": num(s.tokens), "toolCalls": s.tool_calls, "errors": s.errors})
-    })
+fn subagent_json(t: &Capped<SubagentRow>, errors: usize) -> Value {
+    let mut table = t.json(|s| {
+        let classes: Map<String, Value> = s.classes.iter().map(|(c, n)| (c.clone(), json!(n))).collect();
+        json!({"id": s.id, "description": s.description, "tokens": num(s.tokens), "toolCalls": s.tool_calls, "errors": s.errors, "classes": classes})
+    });
+    table["errors"] = json!(errors);
+    table
 }
 
 fn summary(s: &Session, main: &Log, subs: &[Log], only_subagents: bool) -> Digest {
     let table = subagent_table(subs);
-    let mut sub = vec![format!("## Subagents ({})", table.total)];
+    // Over every subagent: the table shows the first CAP of them.
+    let sub_errors: usize = subs.iter().map(|s| s.errors.len()).sum();
+    let mut sub = vec![format!(
+        "## Subagents ({}, {sub_errors} errors)",
+        table.total
+    )];
     sub.extend(subagent_lines(&table));
     let headline_subs = format!("{} subagents", table.total);
     if only_subagents {
         return Digest {
             mode: Mode::Subagents,
             text: sub.join("\n"),
-            data: json!({"file": s.file, "subagents": subagent_json(&table)}),
+            data: json!({"file": s.file, "subagents": subagent_json(&table, sub_errors)}),
             headline: headline_subs,
         };
     }
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for c in &main.calls {
-        *slot(&mut counts, &c.name) += 1;
-    }
-    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| locale_compare(&a.0, &b.0)));
-    let tools = cap(&counts);
+    let tools = cap(&tally(main.calls.iter().map(|c| c.name.as_str())));
     let mut by_size: Vec<&ResultRow> = main.results.iter().collect();
     by_size.sort_by_key(|r| std::cmp::Reverse(r.chars));
     let largest: Vec<(usize, usize, String, String)> = by_size
@@ -1183,7 +1231,12 @@ fn summary(s: &Session, main: &Log, subs: &[Log], only_subagents: bool) -> Diges
     );
     text.extend(tools.more_line());
     text.extend([String::new(), "## Errors".into()]);
-    text.extend(errors.items.iter().map(|x| format!("- {x}")));
+    text.extend(
+        errors
+            .items
+            .iter()
+            .map(|e| format!("- {}  {}  {}", e.tool, e.cls, e.snippet)),
+    );
     text.extend(errors.more_line());
     text.extend([
         String::new(),
@@ -1205,7 +1258,7 @@ fn summary(s: &Session, main: &Log, subs: &[Log], only_subagents: bool) -> Diges
         "tools": tools.json(|(name, calls)| json!({"name": name, "calls": calls})),
         "errors": errors.json(|e| json!(e)),
         "largest": largest.iter().map(|(c, i, tool, input)| json!({"chars": c, "images": i, "tool": tool, "input": input})).collect::<Vec<_>>(),
-        "subagents": subagent_json(&table),
+        "subagents": subagent_json(&table, sub_errors),
     });
     Digest {
         mode: Mode::Summary,
@@ -1215,7 +1268,7 @@ fn summary(s: &Session, main: &Log, subs: &[Log], only_subagents: bool) -> Diges
             "{} requests, {} tool calls, {} errors, {headline_subs}",
             n(t.requests),
             main.calls.len(),
-            main.errors.len()
+            main.errors.len() + sub_errors
         ),
     }
 }
@@ -1229,7 +1282,7 @@ pub fn digest(q: &Query, s: &Session) -> Result<Digest, String> {
 
 fn digest_raw(q: &Query, s: &Session) -> Result<Digest, String> {
     let o = &q.opts;
-    let main = scan("main", read_log(&s.log), String::new());
+    let main = scan("main", &s.log, String::new());
     let subs = subagents_of(&s.subagents);
     let pick = || -> Result<Vec<&Log>, String> {
         match o.agent.as_deref() {

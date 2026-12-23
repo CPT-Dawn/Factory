@@ -261,13 +261,23 @@ fn repl(code: &str) -> Value {
     })
 }
 
+/// The call Claude Code reports for a `$` call a REPL script makes with `.timeout(timeout)`.
+fn call_in_script(command: &str, timeout: u64) -> Value {
+    json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Bash",
+        "tool_input": {"command": command, "timeout": timeout},
+        "tool_use_id": "repl_bdb0a6f8-fefe-4890-931d-af3003fbfa66",
+    })
+}
+
 #[test]
 fn pre_tool_adds_the_verify_hint_to_a_push_with_a_short_timeout() {
     let sandbox = Sandbox::new();
 
     let out = pre_tool(
         &sandbox,
-        &repl("await $`git push -u origin HEAD`.timeout(300000)"),
+        &call_in_script("git push -u origin HEAD", 300_000),
     );
 
     let said = answer(&out);
@@ -318,12 +328,9 @@ fn pre_tool_names_the_push_timeout_the_config_gives() {
     let sandbox = Sandbox::new();
     config(&sandbox, "[guard]\npush_timeout_ms = 700000\n");
 
-    let context = context_of(&pre_tool(
-        &sandbox,
-        &repl("await $`git push`.timeout(600000)"),
-    ));
+    let context = context_of(&pre_tool(&sandbox, &call_in_script("git push", 600_000)));
     assert!(context.contains(".timeout(700000)"), "{context}");
-    let out = pre_tool(&sandbox, &repl("await $`git push`.timeout(700000)"));
+    let out = pre_tool(&sandbox, &call_in_script("git push", 700_000));
     assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{out:?}");
 
     // A push timeout the Bash tool can give is named as its timeout.
@@ -345,10 +352,7 @@ fn a_guard_table_the_hook_cannot_read_keeps_the_default_and_the_guards() {
     ] {
         config(&sandbox, text);
 
-        let context = context_of(&pre_tool(
-            &sandbox,
-            &repl("await $`git push`.timeout(1000)"),
-        ));
+        let context = context_of(&pre_tool(&sandbox, &call_in_script("git push", 1000)));
         assert!(context.contains(".timeout(900000)"), "{text}: {context}");
         let said = answer(&pre_tool(&sandbox, &bash("npm install left-pad")));
         assert_eq!(
@@ -362,12 +366,18 @@ fn a_guard_table_the_hook_cannot_read_keeps_the_default_and_the_guards() {
 fn pre_tool_lets_a_push_given_its_time_through_in_silence() {
     let sandbox = Sandbox::new();
 
-    let out = pre_tool(&sandbox, &repl("await $`git push`.timeout(900000)"));
+    for call in [
+        repl("await $`git push`.timeout(900000)"),
+        call_in_script("git push", 900_000),
+    ] {
+        let out = pre_tool(&sandbox, &call);
 
-    assert_eq!(
-        (out.code, out.stdout.as_str(), out.stderr.as_str()),
-        (0, "", "")
-    );
+        assert_eq!(
+            (out.code, out.stdout.as_str(), out.stderr.as_str()),
+            (0, "", ""),
+            "{call}"
+        );
+    }
 }
 
 #[test]
