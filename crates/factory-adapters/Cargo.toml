@@ -11,10 +11,12 @@ publish.workspace = true
 [dependencies]
 factory-core.workspace = true
 rustix = { workspace = true, features = ["event"] }
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 signal-hook.workspace = true
 tokio.workspace = true
+ureq.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -228,6 +228,9 @@ impl Sandbox {
             // No Docket search, which reads GitHub as the daemon starts, unless a test asks for
             // it (`FACTORY_DOCKET_SEARCHES=on`).
             .env("FACTORY_DOCKET_SEARCHES", "off")
+            // gh, the fake one, reads GitHub, unless a test serves it over HTTP (`Api`): no test
+            // reaches the real one.
+            .env("FACTORY_GITHUB_PORT", "off")
             // A disk with room, read by the test build only: the machine's own is never judged.
             .env("FACTORY_DISK_PERCENT", "10")
             // No daily doctor run, whose event would join the ledger's, unless a test asks for it
