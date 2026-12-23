@@ -16,12 +16,13 @@ use tokio::io::{AsyncBufRead, AsyncWrite, Lines};
 use tokio::time::Instant;
 
 use super::{
-    Answer, Facts, Lab, Present, RECHECK, blocking, gather_stack, grant_board, grant_project, parse,
+    Answer, Facts, Lab, Present, blocking, gather_stack, grant_board, grant_project, parse,
 };
 use crate::lab::reservations;
 use crate::lab::store;
 use crate::lab::wire::{ReserveParams, Reserved, UnreserveIdsParams, UnreserveParams};
 use crate::lock;
+use crate::paths::recheck;
 use crate::protocol::{ErrorBody, Outcome, Request, send};
 use factory_core::lab::base_name;
 
@@ -268,7 +269,7 @@ pub async fn reserve<W, R, S>(
         }
         tokio::select! {
             _ = changed.changed() => {}
-            () = tokio::time::sleep(RECHECK) => {}
+            () = tokio::time::sleep(recheck()) => {}
             () = tokio::time::sleep_until(deadline) => {}
             () = stopping.as_mut() => {
                 lab.remove_waiter(waiter);

@@ -72,13 +72,10 @@ use crate::ledger::Ledger;
 use crate::lock;
 use crate::needs::Needs;
 use crate::output::Failure;
-use crate::paths::{drop_grace, first_probes, head_start, look_every, probe_aged};
+use crate::paths::{drop_grace, first_probes, head_start, look_every, probe_aged, recheck};
 use crate::protocol::{ErrorBody, Outcome, Request, WaitLeaseParams, WaitLeaseResult, send};
 use factory_core::lab::base_name;
 
-/// How often a waiting acquire looks again without a change to the board: a port that freed
-/// tells no one. An owner that exits does: the keeper watches each one.
-const RECHECK: Duration = Duration::from_secs(3);
 /// How many times one look at a request has phones probed again whose ready probe it found
 /// too old: a probe that ages past 10 s again as soon as it is made is not believed.
 const REPROBES: u32 = 3;
@@ -849,7 +846,7 @@ pub async fn wait_lease(
             ));
         }
         // A change, or a look again in a while: an owner can exit unnoticed between changes.
-        let next = (now + RECHECK).min(deadline);
+        let next = (now + recheck()).min(deadline);
         tokio::select! {
             _ = changed.changed() => {}
             () = tokio::time::sleep_until(next) => {}
@@ -3152,7 +3149,7 @@ pub async fn acquire<W, R, S>(
         }
         tokio::select! {
             _ = changed.changed() => {}
-            () = tokio::time::sleep(RECHECK) => {}
+            () = tokio::time::sleep(recheck()) => {}
             () = tokio::time::sleep_until(deadline) => {}
             // The daemon is stopping: the place, and a run's, stay for its caller to ask the
             // next daemon for.
