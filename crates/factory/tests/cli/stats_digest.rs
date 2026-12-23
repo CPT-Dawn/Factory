@@ -4,13 +4,14 @@
 //! (sess0001-aaaa) with two subagents, a REPL call and its Bash companion, a duplicated API
 //! request and a virtual (harness companion) error result, beside an older session. Each `.txt`
 //! and `.json` beside it is what the bun tool's `factory-stats digest` printed for it, with the
-//! arguments [`CASES`] names, its projects dir shown as `{projects}`.
+//! arguments [`CASES`] names, its projects dir shown as `{projects}`; but for their errors, which
+//! are `factory stats errors`' own (#357).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::support::Sandbox;
 
@@ -154,7 +155,7 @@ fn a_digest_says_in_one_line_what_it_holds_and_where_it_is() {
     assert_eq!(
         line,
         format!(
-            "stats digest sess0001-aaaa: 3 requests, 12 tool calls, 1 errors, 2 subagents → {}",
+            "stats digest sess0001-aaaa: 3 requests, 12 tool calls, 3 errors, 2 subagents → {}",
             state.join("digest_sess0001-aaaa_summary.txt").display()
         )
     );
@@ -356,5 +357,147 @@ fn a_digest_refuses_what_the_bun_tool_refused() {
             "factory: no session log found named nosuchsession under {}; name one by its id, an id prefix or its path\n",
             sandbox.path("home/.claude/projects").display()
         )
+    );
+}
+
+/// A failing shell command a REPL script ran, and the script's own failure for it, as Claude Code
+/// logs them: the command's call and result are virtual, and the script's error arrives as an event.
+fn failure_in_a_script(script: &str, eval: u32, command: &str) -> Vec<Value> {
+    let nested = format!("repl_{script}");
+    let at = "2026-12-01T10:00:05.000Z";
+    vec![
+        json!({"type": "assistant", "timestamp": "2026-12-01T10:00:00.000Z", "requestId": script,
+            "message": {"content": [{"type": "tool_use", "id": script, "name": "REPL", "input": {"code": "await $`x`"}}]}}),
+        json!({"type": "assistant", "timestamp": at, "isVirtual": true,
+            "message": {"content": [{"type": "tool_use", "id": nested, "name": "Bash", "input": {"command": command}}]}}),
+        json!({"type": "user", "timestamp": at, "isVirtual": true,
+            "message": {"content": [{"type": "tool_result", "tool_use_id": nested, "is_error": true, "isVirtual": true,
+                "content": format!("Exit code 127\n{command}: command not found")}]}}),
+        json!({"type": "user", "timestamp": at, "message": {"content": [{"type": "tool_result", "tool_use_id": script,
+            "content": format!("<event kind=\"repl-eval\" at=\"{at}\" eval=\"{eval}\">\n<error>ShellError: Command failed with exit code 127</error>\n</event>")}]}}),
+    ]
+}
+
+fn log_of(rows: &[Value]) -> String {
+    rows.iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn a_digest_counts_the_errors_stats_errors_lists_failures_in_scripts_included() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.path("home/.claude/projects/-tmp-demo");
+    fs::create_dir_all(project.join("sess0003-err/subagents")).unwrap();
+    let mut main = failure_in_a_script("s1", 1, "frobnicate");
+    // A failed call of the session's own, and a search that matched nothing, which is noise.
+    main.extend([
+        json!({"type": "assistant", "timestamp": "2026-12-01T10:01:00.000Z", "requestId": "r2", "message": {"content": [
+            {"type": "tool_use", "id": "b1", "name": "Read", "input": {"file_path": "/tmp/gone"}},
+            {"type": "tool_use", "id": "b2", "name": "Bash", "input": {"command": "rg nothing"}}]}}),
+        json!({"type": "user", "timestamp": "2026-12-01T10:01:01.000Z", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "b1", "is_error": true, "content": "File does not exist."},
+            {"type": "tool_result", "tool_use_id": "b2", "is_error": true, "content": "Exit code 1"}]}}),
+    ]);
+    fs::write(project.join("sess0003-err.jsonl"), log_of(&main)).unwrap();
+    // More subagents than a digest's section shows.
+    for n in 1..=41 {
+        fs::write(
+            project.join(format!("sess0003-err/subagents/agent-c{n:02}.jsonl")),
+            log_of(&failure_in_a_script("s2", 1, "defrobnicate")),
+        )
+        .unwrap();
+    }
+
+    let run = sandbox.factory(&["stats", "collect", "--no-gh"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let run = sandbox.factory(&[
+        "stats",
+        "errors",
+        "--since",
+        "2026-12-01",
+        "--until",
+        "2026-12-02",
+        "--limit",
+        "100",
+    ]);
+    assert_eq!(run.code, 0, "{run:?}");
+    let listing = fs::read_to_string(run.stdout.trim_end().rsplit(" → ").next().unwrap()).unwrap();
+    assert_eq!(listing.lines().count(), 43, "{listing}");
+
+    let (line, text) = digest(&sandbox, &["sess0003"]);
+    assert!(line.contains(" 43 errors, 41 subagents "), "{line}");
+    let section = text.split("## Errors\n").nth(1).unwrap();
+    let main_errors: Vec<&str> = section.split("\n\n").next().unwrap().lines().collect();
+    assert_eq!(
+        main_errors,
+        [
+            "- Bash  missing-command  Exit code 127 frobnicate: command not found",
+            "- Read  missing-path  File does not exist.",
+        ]
+    );
+    assert!(text.contains("## Subagents (41, 41 errors)"), "{text}");
+    let sub = text.lines().find(|l| l.starts_with("c01 ")).unwrap();
+    assert!(sub.contains("  1 errors (missing-command 1)  "), "{sub}");
+    for row in main_errors
+        .iter()
+        .map(|l| &l[2..])
+        .chain(["Bash  missing-command  Exit code 127 defrobnicate"])
+    {
+        assert!(listing.contains(row), "{row}\n{listing}");
+    }
+}
+
+#[test]
+fn a_digest_lists_a_message_queued_in_the_middle_of_a_turn_with_its_time() {
+    let sandbox = Sandbox::new();
+    let project = sandbox.path("home/.claude/projects/-tmp-demo");
+    fs::create_dir_all(&project).unwrap();
+    let queued = |at: &str, mode: &str, from: &str, prompt: Value| {
+        json!({"type": "attachment", "timestamp": format!("2026-12-22T{at}.198Z"), "isSidechain": false,
+            "attachment": {"type": "queued_command", "commandMode": mode, "origin": {"kind": from}, "prompt": prompt}})
+    };
+    let log = [
+        json!({"type": "user", "timestamp": "2026-12-22T00:10:00.000Z", "message": {"content": "check the nightly"}}),
+        queued(
+            "00:12:57",
+            "prompt",
+            "human",
+            json!("no need to look at\nthe nightly"),
+        ),
+        queued(
+            "00:13:00",
+            "task-notification",
+            "task-notification",
+            json!("<task-notification></task-notification>"),
+        ),
+        queued(
+            "00:13:10",
+            "prompt",
+            "peer",
+            json!("a sibling session says hi"),
+        ),
+        queued(
+            "00:13:59",
+            "prompt",
+            "human",
+            json!([{"type": "text", "text": "<pasted_content id=\"1\">the log</pasted_content>"}]),
+        ),
+    ];
+    fs::write(project.join("sess0004-queued.jsonl"), log_of(&log)).unwrap();
+    let (_, text) = digest(&sandbox, &["sess0004"]);
+    let prompts = text
+        .split("## User prompts\n")
+        .nth(1)
+        .unwrap()
+        .split("\n\n")
+        .next()
+        .unwrap();
+    assert_eq!(
+        prompts,
+        "- check the nightly\n\
+         - 00:12:57  no need to look at the nightly\n\
+         - 00:13:59  <pasted_content id=\"1\">the log</pasted_content>"
     );
 }

@@ -39,9 +39,22 @@
     "more": 0
   },
   "errors": {
-    "total": 1,
+    "total": 2,
     "items": [
-      "Exit code 1 boom: run 123 failed"
+      {
+        "ts": 1795168805,
+        "tool": "Bash",
+        "cls": "command-failed",
+        "kind": "fail",
+        "snippet": "Exit code 1 boom: run 123 failed"
+      },
+      {
+        "ts": 1795168805,
+        "tool": "REPL",
+        "cls": "script-bug",
+        "kind": "fail",
+        "snippet": "ReferenceError: nope"
+      }
     ],
     "more": 0
   },
@@ -115,16 +128,21 @@
         "description": "Audit tickets vs PRD",
         "tokens": 122,
         "toolCalls": 4,
-        "errors": 1
+        "errors": 1,
+        "classes": {
+          "other": 1
+        }
       },
       {
         "id": "b2y",
         "description": "Say hi.",
         "tokens": 3,
         "toolCalls": 2,
-        "errors": 0
+        "errors": 0,
+        "classes": {}
       }
     ],
-    "more": 0
+    "more": 0,
+    "errors": 1
   }
 }
