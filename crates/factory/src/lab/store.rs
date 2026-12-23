@@ -290,16 +290,14 @@ fn lease_row(row: &Row<'_>) -> rusqlite::Result<Lease> {
 fn with_devices(c: &Connection, mut lease: Lease) -> rusqlite::Result<Lease> {
     lease.devices = lease_devices(c, lease.id)?;
     lease.reclaimed = activity::reclaimed(c, lease.id)?;
-    lease.own = c.query_row(
-        "SELECT EXISTS (SELECT 1 FROM own_leases WHERE lease = ?1)",
-        [lease.id],
-        |row| row.get(0),
-    )?;
+    lease.own = c
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM own_leases WHERE lease = ?1)")?
+        .query_row([lease.id], |row| row.get(0))?;
     Ok(lease)
 }
 
 pub fn leases(c: &Connection) -> rusqlite::Result<Vec<Lease>> {
-    let mut q = c.prepare("SELECT * FROM leases ORDER BY id")?;
+    let mut q = c.prepare_cached("SELECT * FROM leases ORDER BY id")?;
     let rows: Vec<Lease> = q
         .query_map([], lease_row)?
         .collect::<rusqlite::Result<_>>()?;
@@ -326,7 +324,7 @@ pub fn last_lease_id(c: &Connection) -> rusqlite::Result<i64> {
 
 /// The devices lease `id` holds, in the order they were granted.
 pub fn lease_devices(c: &Connection, id: i64) -> rusqlite::Result<Vec<LeaseDevice>> {
-    let mut q = c.prepare(
+    let mut q = c.prepare_cached(
         "SELECT serial, kind, abi, model FROM lease_devices WHERE lease_id = ?1 ORDER BY rowid",
     )?;
     q.query_map([id], |row| {
@@ -883,7 +881,7 @@ pub fn prune_waiters(
     attached: &dyn Fn(i64) -> bool,
     alive: &dyn Fn(i64, &str) -> bool,
 ) -> rusqlite::Result<usize> {
-    let mut q = c.prepare(&format!("{WAITERS} ORDER BY id"))?;
+    let mut q = c.prepare_cached(&format!("{WAITERS} ORDER BY id"))?;
     let rows: Vec<(Waiter, Option<i64>)> = q
         .query_map([], |row| Ok((waiter_row(row)?, row.get("granted")?)))?
         .collect::<rusqlite::Result<_>>()?;
@@ -998,7 +996,7 @@ pub fn clear_dead_stoppers(
     c: &Connection,
     alive: &dyn Fn(i64, &str) -> bool,
 ) -> rusqlite::Result<usize> {
-    let mut q = c.prepare("SELECT DISTINCT pid, start FROM stoppers")?;
+    let mut q = c.prepare_cached("SELECT DISTINCT pid, start FROM stoppers")?;
     let stoppers: Vec<Process> = q
         .query_map([], |row| {
             Ok(Process {
@@ -1268,7 +1266,7 @@ pub fn take_orphan_runs(
     attached: &dyn Fn(i64) -> bool,
     alive: &dyn Fn(i64, &str) -> bool,
 ) -> rusqlite::Result<Vec<RunRow>> {
-    let mut q = c.prepare("SELECT * FROM runs ORDER BY id")?;
+    let mut q = c.prepare_cached("SELECT * FROM runs ORDER BY id")?;
     let rows: Vec<RunRow> = q.query_map([], run_row)?.collect::<rusqlite::Result<_>>()?;
     let mut orphans = Vec::new();
     for run in rows {

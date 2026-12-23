@@ -98,6 +98,13 @@ pub fn needs(c: &Connection) -> rusqlite::Result<Vec<(i64, String, u32)>> {
         .collect()
 }
 
+/// Whether a waiter may be short of a device ([`needs`]): only then does a device that idles matter.
+pub fn wanted(c: &Connection) -> rusqlite::Result<bool> {
+    c.query_row("SELECT EXISTS (SELECT 1 FROM waiter_devices)", [], |row| {
+        row.get(0)
+    })
+}
+
 /// Forgets all that was recorded of waiter `waiter`: a new waiter may get the id of one gone.
 pub fn forget_waiter(c: &Connection, waiter: i64) -> rusqlite::Result<()> {
     c.execute("DELETE FROM waiter_devices WHERE waiter = ?1", [waiter])?;
@@ -400,7 +407,7 @@ pub fn reclaim(
 
 /// The devices waiters took from lease `lease`, in the order they were taken.
 pub fn reclaimed(c: &Connection, lease: i64) -> rusqlite::Result<Vec<ReclaimedDevice>> {
-    let mut q = c.prepare(
+    let mut q = c.prepare_cached(
         "SELECT serial, kind, model, idle_min FROM reclaimed WHERE lease = ?1 ORDER BY rowid",
     )?;
     q.query_map([lease], |row| {

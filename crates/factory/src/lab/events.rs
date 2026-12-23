@@ -45,6 +45,12 @@ pub fn queue(c: &Connection, kind: &str, fields: &Fields) -> rusqlite::Result<()
     Ok(())
 }
 
+/// Whether an event is queued.
+pub fn queued(c: &Connection) -> rusqlite::Result<bool> {
+    c.prepare_cached("SELECT EXISTS (SELECT 1 FROM lab_events)")?
+        .query_row([], |row| row.get(0))
+}
+
 /// Appends the queued events to `ledger`, oldest first, and then forgets them: a daemon that
 /// stops before forgetting them appends them again (once more, at worst) from its next start,
 /// and none is lost. Run on the ledger's own thread and connection, outside any lab call. One

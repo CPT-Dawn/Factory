@@ -73,6 +73,9 @@ fn main() -> ExitCode {
     if args.get(1).is_some_and(|arg| arg == "lab") {
         return lab::native(args.get(2..).unwrap_or_default(), false);
     }
+    if let Some(command) = cli::hook(&args) {
+        return hook::run(&command, false);
+    }
     let json = args.iter().skip(1).any(|arg| arg == "--json");
     match cli::parse(args) {
         Ok(Cli {

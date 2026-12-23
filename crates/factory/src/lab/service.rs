@@ -10,6 +10,7 @@
 
 mod keeper;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -53,7 +54,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncWrite, Lines};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use super::check::{CHECK, CheckParams, PhoneCheck};
@@ -109,6 +110,8 @@ pub struct Lab {
     reader: Mutex<store::Reader>,
     /// Bumped on every change a waiter could be waiting for.
     changed: watch::Sender<u64>,
+    /// Wakes the keeper alone: a lease stopped using a device while a waiter was short of one.
+    idled: Notify,
     /// What `adb track-devices` showed last, and whether its stream still follows it.
     attached: watch::Sender<DeviceList>,
     /// Starts the one device tracker, on the first call that needs the device list.
@@ -304,6 +307,7 @@ impl Lab {
             store: Mutex::new(store),
             reader: Mutex::new(read_only),
             changed: watch::Sender::new(0),
+            idled: Notify::new(),
             attached: watch::Sender::new(DeviceList::default()),
             tracking: Once::new(),
             phones: OnceLock::new(),
@@ -633,20 +637,27 @@ impl Lab {
     ) -> Answer<(T, Vec<String>)> {
         let mut store = lock(&self.store);
         let now = now();
-        let (freed, unreserved, unstopped, ended, out) = store
+        // Each process is looked up once: one owner may hold several leases.
+        let looked = RefCell::new(HashMap::new());
+        let alive = |pid: i64, start: &str| {
+            *looked
+                .borrow_mut()
+                .entry((pid, start.to_owned()))
+                .or_insert_with(|| host::alive(pid, start))
+        };
+        let (freed, unreserved, unstopped, ended, out, queued) = store
             .write(|c| {
-                let (freed, unreserved) = store::gc(c, now, &host::alive)?;
-                let unstopped = store::clear_dead_stoppers(c, &host::alive)?;
+                let (freed, unreserved) = store::gc(c, now, &alive)?;
+                let unstopped = store::clear_dead_stoppers(c, &alive)?;
                 let attached = self.callers().clone();
                 let pruned = store::prune_waiters(
                     c,
                     now_ms(),
                     AWAY_GRACE_MS,
                     &|id| attached.contains(&id),
-                    &host::alive,
+                    &alive,
                 )?;
-                let orphans =
-                    store::take_orphan_runs(c, &|id| attached.contains(&id), &host::alive)?;
+                let orphans = store::take_orphan_runs(c, &|id| attached.contains(&id), &alive)?;
                 let mut ended = Vec::new();
                 for run in &orphans {
                     ended.extend(store::end_run_lease(c, run.id, now)?);
@@ -658,7 +669,9 @@ impl Lab {
                     let fields = run_fields(run, End::DaemonStopped.outcome(), phase.word());
                     events::queue(c, "lab-run", &fields)?;
                 }
-                Ok((freed, unreserved, unstopped + pruned, ended, work(c, now)?))
+                let out = work(c, now)?;
+                let queued = events::queued(c)?;
+                Ok((freed, unreserved, unstopped + pruned, ended, out, queued))
             })
             .map_err(|e| ErrorBody {
                 code: Exit::Precondition.code(),
@@ -677,7 +690,9 @@ impl Lab {
         };
         let cleanup = self.cleanups.begin(freed.iter().chain(&ended));
         drop(store);
-        let _ = self.wake.send(());
+        if queued {
+            let _ = self.wake.send(());
+        }
         let lines: Vec<String> = freed
             .iter()
             .map(|l| format!("lease {} ({}, owner exited)", l.id, l.owner_label))
@@ -739,7 +754,7 @@ impl Lab {
     }
 
     /// Something changed that no slot did (a list from adb, a probe, a stream that ended, a
-    /// request queued or gone, an emulator, an adb call's end): waiters look again, and no stack
+    /// request queued or gone, an emulator): waiters look again, and no stack
     /// sweep runs, since no stack is one phone's or one queued request's (#67 story 47: the
     /// cockpit's stack numbers don't move, nor docker get asked, on their account).
     fn notify_waiters(&self) {

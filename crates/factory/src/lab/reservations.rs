@@ -50,7 +50,7 @@ fn row(row: &Row<'_>) -> rusqlite::Result<Reservation> {
 
 /// Every reservation, with when a run last gave its slot back.
 pub fn all(c: &Connection) -> rusqlite::Result<Vec<Reservation>> {
-    let mut q = c.prepare(
+    let mut q = c.prepare_cached(
         "SELECT r.*, u.used FROM reservations r
          LEFT JOIN reservation_uses u ON u.reservation = r.id ORDER BY r.id",
     )?;

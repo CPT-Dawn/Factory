@@ -496,3 +496,57 @@ fn a_leases_proxy_port_refuses_adb_after_the_lease_ends_so_no_adb_server_starts_
         server.requests()
     );
 }
+
+/// How many reads process `pid` has made, as the kernel counts them.
+fn reads(pid: &str) -> u64 {
+    let io = fs::read_to_string(format!("/proc/{pid}/io")).expect("read the daemon's io");
+    io.lines()
+        .find_map(|line| line.strip_prefix("syscr: ")?.parse().ok())
+        .expect("a syscr line")
+}
+
+#[test]
+fn an_adb_call_nobody_waits_behind_costs_the_daemon_few_reads() {
+    let server = AdbServer::start();
+    let (sandbox, world) = one_phone_on(&server);
+    // No probe of the phone comes in between.
+    write_machine_config(&sandbox, r#""deviceIdleMin": 0, "readinessCheckSec": 3600"#);
+    let a = Owner::new();
+    let (wt, wt_b) = (world.worktree("plain-a"), world.worktree("demo-b"));
+    // The owner holds another lease, as a lead does.
+    let other = owned_by(&sandbox, &wt_b, &a, &["acquire", "--no-device"]);
+    assert_eq!(other.code, 0, "{other:?}");
+    let [ready, go, done, over] = ["ready", "go", "done", "over"].map(|f| sandbox.path(f));
+    // What one `adb shell` does: devlab's adb tells the daemon, and the real one asks the server
+    // for its version, then for the phone.
+    let script = format!(
+        "{ASK}\ntouch '{}'; {}\nfor i in {{1..20}}; do adb -s \"$ANDROID_SERIAL\" shell true\n\
+         ask host:version; exec 3>&-; ask \"host:transport:$ANDROID_SERIAL\"; head -c4 <&3 >/dev/null; exec 3>&-; done\n\
+         touch '{}'; {}\n",
+        ready.display(),
+        until(&go),
+        done.display(),
+        until(&over)
+    );
+    let run = spawned_by(
+        &wt,
+        &a,
+        devlab(
+            &sandbox,
+            &wt,
+            &["run", "--phone", "--", "bash", "-c", &script],
+        ),
+    );
+    assert!(poll_until(|| ready.exists()), "the run never began");
+    let pid = fs::read_to_string(sandbox.path("run/factory/daemon.pid")).expect("the daemon's pid");
+
+    let before = reads(pid.trim());
+    fs::write(&go, "").expect("let the run go on");
+    assert!(poll_until(|| done.exists()), "the adb calls never ended");
+    let each = (reads(pid.trim()) - before) / 20;
+    fs::write(&over, "").expect("end the run");
+    let ran = finish(run);
+
+    assert_eq!(ran.code, 0, "{ran:?}");
+    assert!(each < 50, "{each} reads for one adb call");
+}
