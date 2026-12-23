@@ -34,7 +34,11 @@ _Avoid_: private lease, second lease, exclusive lease
 
 **Item**:
 One of the things `devlab each` runs its command for, such as one test flow, each on an own lease.
-_Avoid_: job (that is CI's), task, shard
+_Avoid_: job, task, shard
+
+**Job**:
+A heavy command run under a name by `devlab job`, which waits for the memory that name is known to need. Where CI's are near, a "lab job".
+_Avoid_: build, task, run
 
 **Readiness**:
 Whether a plugged-in phone can run unattended: ready, locked, asleep, stay-awake off, battery faked (a test's `dumpsys battery` fake left on), unauthorized, offline, or USB debugging off.
@@ -53,11 +57,11 @@ What the watched CI's jobs queued or running book: each self-hosted job the lear
 _Avoid_: CI reserve, CI floor
 
 **Room**:
-What memory one more claim may still use: `MemAvailable` less every promise not yet in use, namely CI jobs' bookings and stacks granted but not yet up. Below 0 when more is promised than there is. A stack or an emulator is let in only while room less its need stays above the host floor.
+What memory one more claim may still use: `MemAvailable` less every promise not yet in use, namely CI jobs' bookings, stacks granted but not yet up, and what running jobs have yet to take. Below 0 when more is promised than there is. A stack, an emulator or a job is let in only while room less its need stays above the host floor.
 _Avoid_: free memory, n
 
 **Learned need**:
-What one more stack or CI job is expected to use, learned from the peaks of recent ones of its kind in the same repo, a CI job's without its page cache, so a claim books what such work really uses rather than a fixed guess.
+What one more stack, CI job or lab job is expected to use, learned from the peaks of recent ones of its kind in the same repo, either job's without its page cache, so a claim books what such work really uses rather than a fixed guess.
 _Avoid_: stackRamMB, cap
 
 **Host floor**:

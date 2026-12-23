@@ -9,6 +9,7 @@ use factory_core::lab::queue::{Holding, held_by, live_queue, owner_slot_counts, 
 use factory_core::lab::ready::{Readiness, USB_DEBUGGING_OFF_WORDS};
 use factory_core::lab::reserve::lapses_at;
 use factory_core::lab::{ago, js_round};
+use factory_core::status::Job;
 use serde::Serialize;
 
 use super::context::{self, project_config};
@@ -28,6 +29,9 @@ struct Report {
     slots: Vec<SlotLine>,
     owners: Vec<OwnerLine>,
     waiting: Vec<String>,
+    /// The running jobs with their booking (`devlab job`); the waiting ones are in `waiting`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    jobs: Vec<Job>,
     /// Always `active`: the daemon answering is the watcher (#18), where devlab asked systemd
     /// about its devlab-watch unit.
     watcher: &'static str,
@@ -142,6 +146,20 @@ fn screen(board: &Board) -> Result<String, Failure> {
                 if l.own { " --own" } else { "" },
                 l.age_min,
                 l.idle_min
+            ));
+        }
+    }
+    if !report.jobs.is_empty() {
+        out.push("jobs".to_owned());
+        for job in &report.jobs {
+            out.push(format!(
+                "  job {} {} {} ({}): {}, age {}m",
+                job.id,
+                job.name,
+                base_name(&job.worktree),
+                job.owner,
+                job.booking(),
+                minutes(board.now, job.created)
             ));
         }
     }
@@ -301,7 +319,15 @@ fn report(board: &Board, cfg: &MachineConfig) -> Report {
             } else {
                 ""
             };
-            format!("{} for {}{capped}", w.label, ago(board.now, w.created))
+            let books = board
+                .job_needs
+                .get(&w.id)
+                .map_or_else(String::new, |mb| format!(", books {} GB", gb(*mb)));
+            format!(
+                "{} for {}{books}{capped}",
+                w.label,
+                ago(board.now, w.created)
+            )
         })
         .collect();
     let leases = board
@@ -334,6 +360,7 @@ fn report(board: &Board, cfg: &MachineConfig) -> Report {
         slots,
         owners,
         waiting,
+        jobs: board.jobs.clone(),
         watcher: "active",
         mem_available_mb: memory.available_mb,
         mem_after_ci_mb: memory.ci_headroom_mb.map(|_| memory.free_mb()),

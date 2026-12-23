@@ -1,10 +1,13 @@
 //! The lab's daemon methods and what they carry. The CLI reads configs, finds the owner and runs
 //! stacks; the daemon keeps the lease store and decides grants.
 
+use std::collections::BTreeMap;
+
 use factory_core::lab::base_name;
 use factory_core::lab::config::EMULATOR_GUEST_MB;
 use factory_core::lab::devices::{Held, PhonePick, Reclaimed, lost, reclaimed_lost};
-use factory_core::lab::queue::{Holding, QueueEntry};
+use factory_core::lab::queue::{Holding, MemoryClaim, QueueEntry};
+use factory_core::status::Job;
 use serde::{Deserialize, Serialize};
 
 /// Waits in the queue until a lease can be granted: [`AcquireParams`] in, its place in the
@@ -94,6 +97,12 @@ pub const UNRESERVE: &str = "lab.unreserve";
 /// it gave back out. A method of its own, so a daemon that lacks it refuses the call instead of
 /// giving back every reservation.
 pub const UNRESERVE_IDS: &str = "lab.unreserve-ids";
+
+/// `devlab job` asks for the memory its command needs, and waits in the queue for it: notes while
+/// it does, then [`JobGranted`]. Like an acquire, it says [`RECEIVED`] once it has its answer.
+pub const JOB: &str = "lab.job";
+/// A job's command ended ([`JobEnd`]): what it left running is stopped and its booking goes.
+pub const JOB_END: &str = "lab.job-end";
 
 /// Who a lease belongs to: a process by pid and start time (pids get reused).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -390,6 +399,31 @@ pub struct Process {
     pub start: String,
 }
 
+/// A `devlab job` that asks for memory. Its `client`, the devlab call, holds what it is granted.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobParams {
+    pub worktree: String,
+    /// The repo of the worktree: with the name, what its need is learned by.
+    pub repo: String,
+    pub name: String,
+    pub owner: Owner,
+    pub client: Process,
+    pub wait_sec: f64,
+}
+
+/// A job's memory is booked: its command is to run in the systemd scope `scope`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobGranted {
+    pub scope: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobEnd {
+    pub client: Process,
+    /// How its command ended, for the `job-end` event: `exit 3`.
+    pub outcome: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopParams {
     #[serde(flatten)]
@@ -639,6 +673,8 @@ impl Waiter {
             devices: None,
             named: None,
             own: self.own,
+            // Whether it is a job is kept apart too, in `jobs`.
+            memory: MemoryClaim::None,
         }
     }
 }
@@ -663,6 +699,12 @@ pub struct Board {
     /// nothing has none.
     #[serde(default)]
     pub running: Vec<LeaseRunning>,
+    /// The running jobs, by id.
+    #[serde(default)]
+    pub jobs: Vec<Job>,
+    /// What each waiting job books once it runs, in MB, by its waiter.
+    #[serde(default)]
+    pub job_needs: BTreeMap<i64, i64>,
 }
 
 /// What lease `lease` runs now.

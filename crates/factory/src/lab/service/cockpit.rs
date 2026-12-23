@@ -31,6 +31,7 @@ impl Lab {
 
     fn cockpit_now(&self) -> Answer<CockpitLab> {
         let cfg = context::machine_config().unwrap_or_default();
+        let jobs_held = self.jobs_held();
         let memory = self.memory(&cfg.ci_slice);
         let (shown, stale, lists) = {
             let list = self.attached.borrow();
@@ -50,7 +51,7 @@ impl Lab {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let room = super::room::granted(c, memory, &cfg, &stacks_seen, &peaks)?;
+            let room = super::room::granted(c, memory, &cfg, &stacks_seen, &jobs_held, &peaks)?;
             let rows = readiness::all(c)?;
             // The phones adb shows, each with its last probe; the probed ones while no list
             // has come yet. A reserved device is no phone of the lab's, though a list or probe

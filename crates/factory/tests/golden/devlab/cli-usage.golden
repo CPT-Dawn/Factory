@@ -25,7 +25,12 @@ $ a@plain-a devlab
 1>   devlab release --all-mine --all-worktrees
 1>                                   a lead at the end of its run: give back every lease of yours
 1>                                   (leases also end when the agent exits)
-1>   devlab status [--json]          devices, holders, stack slots, queue, memory
+1>   devlab job <name> [--wait SEC] -- <cmd...>
+1>                                   run a heavy command (a build, a full test run) once memory has
+1>                                   room for it. Needs no lease and works inside one. It books what
+1>                                   this repo's last runs of that name held, so name what it does and
+1>                                   keep the name. What cmd leaves running is stopped as it ends
+1>   devlab status [--json]          devices, holders, stack slots, jobs, queue, memory
 1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10);
 1>                                   names a secure lock, which only a person can open again
 1>
@@ -67,7 +72,7 @@ $ a@plain-a devlab
 1> slot through adb reverse.
 1>
 1> Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,
-1> 77 emulator failed to boot, 78 stack failed. Anything else from run/exec is the command's own.
+1> 77 emulator failed to boot, 78 stack failed. Anything else from run/exec/job is the command's own.
 1>
 1> Also: devlab stack up|down|status, devlab prep [serial...], devlab watch (the daemon is the watcher), devlab gc.
 1> Config: ~/.config/devlab/config.json (machine), devlab.json at a repo root (ports, stack, reverse,
@@ -101,7 +106,12 @@ $ a@plain-a devlab help
 1>   devlab release --all-mine --all-worktrees
 1>                                   a lead at the end of its run: give back every lease of yours
 1>                                   (leases also end when the agent exits)
-1>   devlab status [--json]          devices, holders, stack slots, queue, memory
+1>   devlab job <name> [--wait SEC] -- <cmd...>
+1>                                   run a heavy command (a build, a full test run) once memory has
+1>                                   room for it. Needs no lease and works inside one. It books what
+1>                                   this repo's last runs of that name held, so name what it does and
+1>                                   keep the name. What cmd leaves running is stopped as it ends
+1>   devlab status [--json]          devices, holders, stack slots, jobs, queue, memory
 1>   devlab check [serial...]        can each phone run unattended, and what to do if not (exit 10);
 1>                                   names a secure lock, which only a person can open again
 1>
@@ -143,7 +153,7 @@ $ a@plain-a devlab help
 1> slot through adb reverse.
 1>
 1> Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,
-1> 77 emulator failed to boot, 78 stack failed. Anything else from run/exec is the command's own.
+1> 77 emulator failed to boot, 78 stack failed. Anything else from run/exec/job is the command's own.
 1>
 1> Also: devlab stack up|down|status, devlab prep [serial...], devlab watch (the daemon is the watcher), devlab gc.
 1> Config: ~/.config/devlab/config.json (machine), devlab.json at a repo root (ports, stack, reverse,

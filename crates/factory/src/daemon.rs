@@ -39,7 +39,7 @@ use crate::docket::DocketKeeper;
 use crate::fleet::{Checkouts, Fleet};
 use crate::lab::host;
 use crate::lab::service::{self, Lab};
-use crate::lab::wire::{ACQUIRE, Process, RESERVE, RUN_RESUME};
+use crate::lab::wire::{ACQUIRE, JOB, Process, RESERVE, RUN_RESUME};
 use crate::ledger::Ledger;
 use crate::output::{self, Done, Failure};
 use crate::paths::{Paths, drain_timeout, look_every};
@@ -411,6 +411,12 @@ async fn converse(
                 let stopping = stop.clone().stopping();
                 let lab = Arc::clone(&daemon.lab);
                 service::reserve(lab, request, &mut writer, &mut lines, stopping).await;
+                continue;
+            }
+            Ok(request) if request.method == JOB => {
+                let stopping = stop.clone().stopping();
+                let lab = Arc::clone(&daemon.lab);
+                service::job(lab, request, &mut writer, &mut lines, stopping).await;
                 continue;
             }
             Ok(request) if WAITS.contains(&request.method.as_str()) => {

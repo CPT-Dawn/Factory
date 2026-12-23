@@ -54,6 +54,8 @@ mod lab_events;
 #[cfg(test)]
 mod lab_guards;
 #[cfg(test)]
+mod lab_jobs;
+#[cfg(test)]
 mod lab_named;
 #[cfg(test)]
 mod lab_own;

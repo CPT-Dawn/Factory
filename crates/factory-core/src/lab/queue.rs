@@ -2,7 +2,8 @@
 //! until one of its own leases ends, so it must not hold up the owners behind it. So does a waiter
 //! short of devices, for the waiters that ask for none of the kind it waits for (#58): FIFO holds
 //! only among waiters for the same devices. One short of the phones it names holds up only the
-//! waiters that name no other, and those phones are promised to it ([`promised`]).
+//! waiters that name no other, and those phones are promised to it ([`promised`]). And so does a
+//! job (`devlab job`, ADR 0009), which waits for memory alone, for the requests that claim none.
 
 use std::collections::BTreeSet;
 
@@ -24,6 +25,18 @@ pub struct DeviceNeed {
     pub cap: u32,
     /// No free device of its kind was there for it.
     pub short: bool,
+}
+
+/// What a waiter claims of the host's memory, as far as its place in the queue goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MemoryClaim {
+    #[default]
+    None,
+    /// A stack to start, or a device that may be an emulator to boot. Known of the request being
+    /// decided alone.
+    Part,
+    /// A job: it asks for nothing else.
+    Job,
 }
 
 /// A waiter in the queue. `cap` is none when it asks for no new stack slot.
@@ -50,6 +63,7 @@ pub struct QueueEntry {
     pub named: Option<BTreeSet<String>>,
     /// It asks for a lease of its own (`--own`): no lease that exists serves it.
     pub own: bool,
+    pub memory: MemoryClaim,
 }
 
 /// Whether `e` is served by a lease that exists, so it asks for no new slot: the one it names,
@@ -204,6 +218,7 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
     }
     let kind = |e: &QueueEntry| e.devices.map(|d| takes(&d, (counts.phones)(&e.owner)));
     let wants = mine.and_then(kind);
+    let claims_memory = mine.is_some_and(|e| e.memory != MemoryClaim::None);
     // The kinds of device the waiters stepping aside so far wait for: a waiter is short of
     // devices, or queued behind one that is and that it competes with. Either waits on devices,
     // and lets a request that doesn't compete for its own go ahead of it.
@@ -213,7 +228,7 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
         if e.id == me {
             return true;
         }
-        if capped(e, counts) {
+        if capped(e, counts) || (e.memory == MemoryClaim::Job && !claims_memory) {
             return false;
         }
         let on_devices = kind(e).filter(|theirs| {
@@ -330,6 +345,7 @@ mod tests {
             devices: None,
             named: None,
             own: false,
+            memory: MemoryClaim::None,
         }
     }
 
@@ -348,6 +364,7 @@ mod tests {
             devices: None,
             named: None,
             own: false,
+            memory: MemoryClaim::None,
         }
     }
 
@@ -504,6 +521,24 @@ mod tests {
             named: (!named.is_empty()).then(|| named.iter().map(|s| (*s).to_owned()).collect()),
             ..other(id)
         }
+    }
+
+    #[test]
+    fn a_job_holds_up_only_the_requests_that_claim_memory() {
+        let job = QueueEntry {
+            project: None,
+            cap: None,
+            memory: MemoryClaim::Job,
+            ..lead(1)
+        };
+        let goes =
+            |queue: &[QueueEntry], me: i64| queue_turn(queue, me, &counts(&held(0)), 0).is_none();
+        let asks = |memory: MemoryClaim| QueueEntry { memory, ..other(2) };
+        assert!(goes(&[job.clone(), asks(MemoryClaim::None)], 2));
+        assert!(!goes(&[job.clone(), asks(MemoryClaim::Part)], 2));
+        assert!(!goes(&[job.clone(), asks(MemoryClaim::Job)], 2));
+        // A job takes its turn behind any request that came first, whatever that one claims.
+        assert!(!goes(&[other(1), QueueEntry { id: 2, ..job }], 2));
     }
 
     #[test]

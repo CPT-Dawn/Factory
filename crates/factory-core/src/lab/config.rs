@@ -31,6 +31,8 @@ pub struct MachineConfig {
     /// RAM a stack is expected to take, and what the host must keep free after it.
     pub stack_ram_mb: i64,
     pub host_floor_mb: i64,
+    /// What a `devlab job` books until one of its name in its repo was measured (`jobRamMB`).
+    pub job_ram_mb: i64,
     /// Emulators devlab runs at once.
     pub max_emulators: u32,
     /// The system image the slots' own AVDs are made from, and made anew from once it changes; empty
@@ -89,6 +91,7 @@ impl Default for MachineConfig {
             max_devices_per_owner: None,
             stack_ram_mb: 1024,
             host_floor_mb: 2048,
+            job_ram_mb: 2048,
             max_emulators: 2,
             emulator_image: String::new(),
             emulator_device: "pixel_6".to_owned(),
@@ -210,6 +213,7 @@ pub fn machine_config(file: &str, text: &str) -> Result<MachineConfig, ConfigErr
     for (key, at) in [
         ("stackRamMB", &mut cfg.stack_ram_mb),
         ("hostFloorMB", &mut cfg.host_floor_mb),
+        ("jobRamMB", &mut cfg.job_ram_mb),
         ("emulatorRamMB", &mut cfg.emulator_ram_mb),
     ] {
         if let Some(v) = raw.get(key) {
@@ -712,6 +716,9 @@ mod tests {
         // The owner's machine config: `"hostFloorMB": 2048, "stackRamMB": 1024` (#226).
         let cfg = MachineConfig::default();
         assert_eq!((cfg.host_floor_mb, cfg.stack_ram_mb), (2048, 1024));
+        assert_eq!(cfg.job_ram_mb, 2048);
+        let set = machine_config("c.json", r#"{"jobRamMB":3000}"#).map(|cfg| cfg.job_ram_mb);
+        assert_eq!(set, Ok(3000));
     }
 
     #[test]

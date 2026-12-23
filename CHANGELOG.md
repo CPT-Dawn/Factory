@@ -11,6 +11,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - `devlab run` and `acquire` take `--serial` and `--model` to lease the phone they name, and `--api LEVEL` to lease an emulator of that Android API level.
 - `devlab check` says which phones have a secure lock, a boot that times out names the journal that says why, and a stack run that never used its phone is told about `--no-device`.
 - `devlab each [options] [--jobs N] -- <cmd> ::: <item>...` runs a command once per item on every ready phone at once, each item on a device and slot of its own. It prints a line as each item ends and keeps each one's output in a log.
+- `devlab job <name> [--wait <time>] -- <cmd...>` runs a heavy command once the PC has memory for it, and learns what each name needs from its runs. Stacks and emulators wait for memory a running job has yet to take. The machine config's `jobRamMB` is what a name books before its first run, 2048 by default.
 - `devlab run --own` and `devlab acquire --own` take a new lease even when the worktree holds one.
 - `devlab run` and `devlab exec` give the command `DEVLAB_COMMAND_START`, the epoch second it started, so a deadline need not count the wait in the queue. A value the caller set is kept.
 - The machine config's `emulatorGuestMB` sets the memory an emulator's guest has: 2560 by default, which is what every guest had, and 4096 for a 4 GB one.
