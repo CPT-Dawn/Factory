@@ -1,7 +1,7 @@
 //! The guards over a command line's shell text: what would burn the CPU every agent and CI on
-//! this host share, a JS object run as a command, and an rm that an empty variable would start at
-//! `/`. Each looks at what the line says and lets through what it cannot read: a false positive
-//! stops every agent on the machine.
+//! this host share, a JS object run as a command, an rm that an empty variable would start at
+//! `/`, and a push that skips the pre-push hook. Each looks at what the line says and lets
+//! through what it cannot read: a false positive stops every agent on the machine.
 
 use super::GitAction;
 use super::js;
@@ -103,9 +103,22 @@ pub fn repl_trap(code: &str, escape: bool) -> Option<String> {
     calls.iter().find_map(|call| {
         let reason = super::package_manager(&call.text, escape)
             .or_else(|| super::machine_wide_kill(&call.text))
+            .or_else(|| unhooked_push(&super::git_actions(&call.text)))
             .or_else(|| call.exact.then(|| shell_trap(&call.text))?)?;
         Some(format!("REPL line {}: {reason}", call.line))
     })
+}
+
+/// The refusal for a push among `actions` that turns the pre-push hook off.
+pub fn unhooked_push(actions: &[GitAction]) -> Option<String> {
+    actions
+        .iter()
+        .filter_map(|action| action.push.as_ref())
+        .any(|push| push.unhooked)
+        .then(|| {
+            "push without --no-verify or core.hooksPath; give the pre-push hook its time (run_in_background in Bash, .timeout in a REPL), and report one that fails for a reason outside your work."
+                .to_owned()
+        })
 }
 
 /// The time the Bash tool gives a call that names none.
