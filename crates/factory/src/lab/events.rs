@@ -3,8 +3,6 @@
 //! appends the queue once it commits ([`drain`]). And each lease's clock: when
 //! it began, and how long commands have run on it, for its `idle_seconds`.
 
-use std::collections::BTreeMap;
-
 use std::sync::LazyLock;
 
 use factory_core::event::{Event, Fields};
@@ -109,6 +107,11 @@ static PRIVATE: LazyLock<Vec<String>> = LazyLock::new(|| {
     names.dedup();
     names
 });
+
+/// `text` as an event may show it: without the names in [`PRIVATE`].
+pub fn public(text: &str) -> String {
+    event::without_names(text, &PRIVATE)
+}
 
 /// What the ledger says of lease `lease` as the store holds it now, with `booting` more
 /// emulators on their way to it.
@@ -224,13 +227,6 @@ pub fn waiting(c: &Connection, waiter: i64, why: &str) -> rusqlite::Result<()> {
         [],
     )?;
     Ok(())
-}
-
-/// What each waiter was last seen to wait for ([`waiting`]).
-pub fn wait_reasons(c: &Connection) -> rusqlite::Result<BTreeMap<i64, String>> {
-    let mut q = c.prepare_cached("SELECT waiter, why FROM wait_reasons")?;
-    q.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect()
 }
 
 /// The `lab-wait` of waiter `waiter`, which asked for `asked` and ends its wait now (`now`,

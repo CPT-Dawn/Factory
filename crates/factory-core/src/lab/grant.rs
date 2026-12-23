@@ -60,10 +60,18 @@ pub struct Ask {
 }
 
 impl Ask {
-    /// What it claims of the memory, the stack of its slot running already or not
-    /// (`stack_running`): the devices it lacks may take an emulator unless phones serve it.
-    fn memory(&self, stack_running: bool) -> MemoryClaim {
-        let stack = !stack_running
+    /// Whether the stack of the slot its lease holds runs.
+    fn stack_running(&self, board: &Board) -> bool {
+        self.existing
+            .flatten()
+            .and_then(|slot| board.slots.get(slot as usize))
+            .is_some_and(|view| view.stack_running)
+    }
+
+    /// What it claims of the memory: a stack that runs already takes nothing more, and the
+    /// devices it lacks may take an emulator unless phones serve it.
+    pub fn memory(&self, board: &Board) -> MemoryClaim {
+        let stack = !self.stack_running(board)
             && self
                 .project
                 .as_ref()
@@ -92,7 +100,8 @@ pub struct Board {
     /// TCP ports something listens on.
     pub listening: BTreeSet<u32>,
     /// Room for one more claim ([`crate::lab::room::Room::free_mb`]): the memory available less
-    /// the CI booking and the stacks granted that don't run yet.
+    /// the CI booking, the stacks granted that don't run yet, the emulators still booting and what
+    /// the running jobs have yet to take.
     pub room_mb: i64,
     /// The host floor room less a claim's need must stay at or above.
     pub floor_mb: i64,
@@ -173,12 +182,6 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             d.want, ask.most_phones
         ));
     }
-    // Whether the stack of the slot its lease holds runs.
-    let stack_running = ask
-        .existing
-        .flatten()
-        .and_then(|slot| board.slots.get(slot as usize))
-        .is_some_and(|view| view.stack_running);
     // Every entry is read live: one a lease serves by now asks for no new slot, the asker's
     // own entry as the request itself sees it.
     let mut queue: Vec<QueueEntry> = live_queue(&board.queue, &board.leases)
@@ -195,7 +198,7 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
                     mode: if ask.on_phones { Mode::Phone } else { d.mode },
                     ..d
                 }),
-                memory: ask.memory(stack_running),
+                memory: ask.memory(board),
                 ..e
             };
             if past_slot_cap(&mine) {
@@ -240,7 +243,7 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             .as_ref()
             .is_some_and(|p| p.stack_need_mb.is_some())
             && let Some(why) = held_stack_wait(
-                stack_running,
+                ask.stack_running(board),
                 board.room_mb,
                 board.floor_mb,
                 board.ci_headroom_mb,

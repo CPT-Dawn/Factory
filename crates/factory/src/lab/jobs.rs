@@ -1,8 +1,8 @@
 //! The jobs of `devlab job` (ADR 0009) as the lab store keeps them: what each running one booked
-//! and the most it was seen to hold, and which waiters are jobs. Written by the daemon alone, in
-//! the lab's short transactions.
+//! and the most it was seen to hold, which waiters are jobs, and which of the others claim memory.
+//! Written by the daemon alone, in the lab's short transactions.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use factory_adapters::systemd::Scope;
 use factory_core::lab::memory::held_mb;
@@ -31,6 +31,9 @@ CREATE TABLE IF NOT EXISTS waiter_jobs (
   waiter INTEGER PRIMARY KEY,
   repo TEXT NOT NULL,
   name TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS memory_waiters (
+  waiter INTEGER PRIMARY KEY
 );
 ";
 
@@ -190,7 +193,29 @@ pub fn queued(c: &Connection) -> rusqlite::Result<BTreeMap<i64, (String, String)
         .collect()
 }
 
+/// Records whether waiter `waiter`, no job, claims memory: a stack to start or an emulator to boot.
+pub fn claims(c: &Connection, waiter: i64, memory: bool) -> rusqlite::Result<()> {
+    c.execute(
+        if memory {
+            "INSERT OR IGNORE INTO memory_waiters (waiter) VALUES (?1)"
+        } else {
+            "DELETE FROM memory_waiters WHERE waiter = ?1"
+        },
+        [waiter],
+    )?;
+    Ok(())
+}
+
+/// The waiters still waiting, no jobs, that claim memory.
+pub fn claiming(c: &Connection) -> rusqlite::Result<BTreeSet<i64>> {
+    let mut q = c.prepare_cached(
+        "SELECT waiter FROM memory_waiters
+         WHERE waiter IN (SELECT id FROM waiters WHERE granted IS NULL)",
+    )?;
+    q.query_map([], |row| row.get(0))?.collect()
+}
+
 pub fn forget_waiter(c: &Connection, waiter: i64) -> rusqlite::Result<()> {
     c.execute("DELETE FROM waiter_jobs WHERE waiter = ?1", [waiter])?;
-    Ok(())
+    claims(c, waiter, false)
 }

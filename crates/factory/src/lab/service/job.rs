@@ -37,6 +37,8 @@ use crate::protocol::{ErrorBody, Outcome, Request, send};
 
 /// How often a running job is looked at.
 const LOOK: Duration = Duration::from_secs(1);
+/// How long a job waits for the older requests to look at the lab before it takes its own look.
+const OLDER_LOOKS: Duration = Duration::from_secs(2);
 /// How long a scope whose processes were killed may take to go.
 const GONE_WITHIN: Duration = Duration::from_secs(2);
 
@@ -127,7 +129,7 @@ fn try_book(lab: &Lab, p: &JobParams, waiter: i64) -> Answer<Result<JobRow, Stri
     lab.write(|c, now| {
         let room = room::granted(c, memory, &cfg, &stacks, &held, &peaks)?;
         let need_mb = peaks.job_need_mb(&p.repo, &p.name, cfg.job_ram_mb);
-        let board = grant::Board {
+        let mut board = grant::Board {
             leases: holdings(c)?,
             queue: queue_entries(c)?,
             room_mb: room.free_mb,
@@ -135,6 +137,7 @@ fn try_book(lab: &Lab, p: &JobParams, waiter: i64) -> Answer<Result<JobRow, Stri
             ci_headroom_mb: room.ci_headroom_mb,
             ..grant::Board::default()
         };
+        lab.set_aside(&mut board.queue, true);
         let ask = Ask {
             waiter,
             project: None,
@@ -159,6 +162,34 @@ fn try_book(lab: &Lab, p: &JobParams, waiter: i64) -> Answer<Result<JobRow, Stri
     })
 }
 
+/// Returns once each older request that claims memory has seen the lab as it is now, so that the job
+/// knows which of them wait for a slot or a device first. One that takes longer than
+/// [`OLDER_LOOKS`] is not waited for: it then holds the job up.
+async fn older_have_looked(lab: &Lab, waiter: i64) {
+    let by = Instant::now() + OLDER_LOOKS;
+    let (mut looks, mut changed) = (lab.looks.subscribe(), lab.changed.subscribe());
+    loop {
+        let change = *changed.borrow_and_update();
+        let claiming = lab.read(jobs::claiming).unwrap_or_default();
+        let settled = {
+            let looks = looks.borrow_and_update();
+            let callers = lab.callers();
+            claiming
+                .range(..waiter)
+                .filter(|id| callers.contains(id))
+                .all(|id| looks.get(id).is_some_and(|look| look.change == change))
+        };
+        if settled {
+            return;
+        }
+        tokio::select! {
+            _ = looks.changed() => {}
+            _ = changed.changed() => {}
+            () = tokio::time::sleep_until(by) => return,
+        }
+    }
+}
+
 /// Serves one `lab.job`. A client that hangs up leaves the queue; one whose daemon is `stopping`
 /// keeps its place for the next daemon.
 pub async fn job<W, R, S>(
@@ -174,8 +205,13 @@ pub async fn job<W, R, S>(
 {
     tokio::pin!(stopping);
     let id = Some(request.id);
-    let p: Arc<JobParams> = match parse(request.params) {
-        Ok(p) => Arc::new(p),
+    let p: Arc<JobParams> = match parse::<JobParams>(request.params) {
+        // Its booking, its measured runs and its event all go by these names.
+        Ok(p) => Arc::new(JobParams {
+            repo: events::public(&p.repo),
+            name: events::public(&p.name),
+            ..p
+        }),
         Err(body) => {
             send(writer, id, Outcome::Error(body)).await;
             return;
@@ -218,6 +254,10 @@ pub async fn job<W, R, S>(
     loop {
         let mut changed = lab.changed.subscribe();
         if look {
+            tokio::select! {
+                () = older_have_looked(&lab, waiter) => {}
+                () = stopping.as_mut() => return,
+            }
             let tried = {
                 let (lab, p) = (Arc::clone(&lab), Arc::clone(&p));
                 blocking(move || try_book(&lab, &p, waiter)).await

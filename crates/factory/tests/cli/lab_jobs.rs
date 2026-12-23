@@ -9,13 +9,24 @@ use std::process::Child;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
 
-use crate::lab::{Agent, FullDemo, devlab, for_owner, lab_in, owned, write_machine_config};
+use crate::lab::{
+    Agent, FullDemo, Holds, devlab, for_owner, hold, lab_in, owned, write_machine_config,
+};
 use crate::support::world::{World, poll_until};
 use crate::support::{Sandbox, finish, processes_naming, run, spawn, stop_daemon};
 
 /// The lab with a 1 GB host floor, looking at its jobs every 50 ms, on a host with `mb` available.
 fn jobs_lab(mb: i64) -> (Sandbox, World) {
-    let (sandbox, world) = lab_in(Sandbox::new().env("FACTORY_LOOK_MS", "50"));
+    jobs_lab_in(Sandbox::new(), mb)
+}
+
+/// [`jobs_lab`] whose requests look again only when a change wakes them.
+fn woken_jobs_lab(mb: i64) -> (Sandbox, World) {
+    jobs_lab_in(Sandbox::new().env("FACTORY_RECHECK_MS", "600000"), mb)
+}
+
+fn jobs_lab_in(sandbox: Sandbox, mb: i64) -> (Sandbox, World) {
+    let (sandbox, world) = lab_in(sandbox.env("FACTORY_LOOK_MS", "50"));
     write_machine_config(
         &sandbox,
         r#""hostFloorMB": 1024, "jobRamMB": 4096, "stackRamMB": 1024, "emulatorRamMB": 1024"#,
@@ -434,6 +445,149 @@ fn a_job_runs_inside_a_lease_and_a_job_inside_it_books_nothing_more() {
         .map(|job| &job["name"])
         .collect();
     assert_eq!(names, ["outer"]);
+}
+
+/// A request of `agent`'s for `what`, once it said that it waits for `why`.
+fn waiting(sandbox: &Sandbox, wt: &Path, agent: &Agent, what: &str, why: &str) -> Child {
+    let said = sandbox.path(format!("said-{}", agent.pid()));
+    let script = format!(
+        "exec devlab acquire {what} --wait 60 2>'{}'",
+        said.display()
+    );
+    let mut cmd = sandbox.command("sh", &["-c", &script]);
+    cmd.current_dir(wt)
+        .env("DEVLAB_OWNER_PID", agent.pid().to_string());
+    let child = spawn(cmd);
+    let read = || fs::read_to_string(&said).unwrap_or_default();
+    assert!(poll_until(|| read().contains(why)), "{}", read());
+    child
+}
+
+const STACK: &str = "--no-device --stack";
+
+/// Holds every look at the stacks until it is dropped or opened.
+struct StackLooks(Holds);
+
+impl StackLooks {
+    const MOST: u32 = 60;
+
+    fn hold(sandbox: &Sandbox) -> StackLooks {
+        StackLooks(hold(sandbox, "docker", "ps", StackLooks::MOST))
+    }
+
+    /// [`StackLooks::hold`], with each of the `waiting` requests in a look it holds: a job of
+    /// `agent`'s that comes and gives up is the change that has them look.
+    fn hold_waiting(sandbox: &Sandbox, waiting: u32, wt: &Path, agent: &Agent) -> StackLooks {
+        let looks = StackLooks::hold(sandbox);
+        a_job_waits_its_turn(sandbox, wt, agent);
+        assert!(poll_until(|| (1..=waiting).all(|n| looks.0.began(n))));
+        looks
+    }
+
+    fn open(&self) {
+        (1..=StackLooks::MOST).for_each(|n| self.0.open(n));
+    }
+}
+
+/// Asserts that `agent`'s job, which has room for its need, waits its turn behind another.
+fn a_job_waits_its_turn(sandbox: &Sandbox, wt: &Path, agent: &Agent) {
+    let args = ["job", "build", "--wait", "0", "--", "echo", "ran"];
+    let job = run(for_owner(sandbox, wt, agent.pid(), &args));
+    assert_eq!((job.code, job.stdout.as_str()), (75, ""), "{job:?}");
+    assert!(job.stderr.contains("queued behind"), "{job:?}");
+}
+
+#[test]
+fn a_job_does_not_overtake_a_stack_request_that_was_queued_behind_another() {
+    a_job_stays_behind_one_that_was_queued_behind_another(STACK);
+}
+
+#[test]
+fn a_job_does_not_overtake_an_emulator_request_that_was_queued_behind_another() {
+    a_job_stays_behind_one_that_was_queued_behind_another("--emulator");
+}
+
+fn a_job_stays_behind_one_that_was_queued_behind_another(what: &str) {
+    let (sandbox, world) = woken_jobs_lab(1500);
+    let [a, b, c] = ["demo-a", "demo-b", "demo-c"].map(|name| world.worktree(name));
+    let (first, second, third) = (Agent::start(), Agent::start(), Agent::start());
+    // A job, so that its end is seen at once: no look of its own is held.
+    let ahead = Job::start(&sandbox, &a, &first, "verify");
+    holds(&sandbox, 0, 1);
+    let older = waiting(&sandbox, &b, &second, what, "queued behind");
+    let looks = StackLooks::hold_waiting(&sandbox, 1, &c, &third);
+    ahead.kill_devlab();
+    finish(ahead.child);
+    holds(&sandbox, 0, 1);
+    // Room for what the older request asks for or for the job, not for both.
+    sandbox.mem_available_mb(6143);
+
+    a_job_waits_its_turn(&sandbox, &c, &third);
+
+    looks.open();
+    assert_eq!(finish(older).code, 0);
+}
+
+#[test]
+fn a_job_does_not_overtake_a_stack_request_that_has_yet_to_look() {
+    let (sandbox, world) = woken_jobs_lab(6143);
+    let [a, b] = ["demo-a", "demo-b"].map(|name| world.worktree(name));
+    let (first, second) = (Agent::start(), Agent::start());
+    let looks = StackLooks::hold(&sandbox);
+    let ask = ["acquire", "--no-device", "--stack", "--wait", "60"];
+    let older = spawn(for_owner(&sandbox, &a, first.pid(), &ask));
+    holds(&sandbox, 0, 1);
+
+    a_job_waits_its_turn(&sandbox, &b, &second);
+
+    looks.open();
+    assert_eq!(finish(older).code, 0);
+}
+
+#[test]
+fn a_job_goes_before_a_request_that_waits_for_a_slot_until_the_slot_is_free() {
+    let (sandbox, world) = woken_jobs_lab(8192);
+    let demo = FullDemo::hold(&sandbox, &world);
+    let [c, d] = ["demo-c", "demo-d"].map(|name| world.worktree(name));
+    let (first, second) = (Agent::start(), Agent::start());
+    let older = waiting(&sandbox, &c, &first, STACK, "stack slots");
+    let args = ["job", "build", "--wait", "0", "--", "echo", "ran"];
+    let job = run(for_owner(&sandbox, &d, second.pid(), &args));
+    assert_eq!((job.code, job.stdout.as_str()), (0, "ran\n"), "{job:?}");
+
+    // The slot goes free while the older request is in a look that began before.
+    let looks = StackLooks::hold_waiting(&sandbox, 1, &d, &second);
+    demo.free_one(&sandbox);
+    a_job_waits_its_turn(&sandbox, &d, &second);
+
+    looks.open();
+    assert_eq!(finish(older).code, 0);
+}
+
+/// The sandbox's home folder is `home`, a name no event may show.
+#[test]
+fn a_job_is_logged_and_learned_without_the_name_of_the_user_or_their_home() {
+    let (sandbox, _world) = jobs_lab(8192);
+    let home = sandbox.path("home");
+    let agent = Agent::start();
+    let job = Job::start(&sandbox, &home, &agent, "deploy home");
+    job.runs();
+    grow(&sandbox, 2000);
+    let peak = || status(&sandbox)["lab"]["jobs"][0]["peak_mb"].clone();
+    assert!(poll_until(|| peak() == 2000));
+    assert_eq!(job.finish().code, 0);
+
+    let end = job_end(&sandbox);
+    assert_eq!(
+        (&end["repo"], &end["job"]),
+        (&"~".into(), &"deploy ~".into()),
+        "{end}"
+    );
+    fs::remove_dir_all(sandbox.path("job-deploy home")).expect("clear the first run");
+    let again = Job::start(&sandbox, &home, &agent, "deploy home");
+    again.runs();
+    assert_eq!(status(&sandbox)["lab"]["jobs"][0]["need_mb"], 2000);
+    assert_eq!(again.finish().code, 0);
 }
 
 /// The other owner waits for the slot of the lease the job runs in, so it can't go first.

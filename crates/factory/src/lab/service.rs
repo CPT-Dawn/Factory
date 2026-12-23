@@ -34,7 +34,7 @@ use factory_core::lab::emulator::{
     Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
     unit_name,
 };
-use factory_core::lab::events::waits_for_memory;
+use factory_core::lab::events::waits_for_slot_or_device;
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
@@ -106,6 +106,14 @@ pub use job::job;
 use phones::Freshen;
 pub use reserve::reserve;
 
+/// A request's look at the lab that left it waiting.
+struct LastLook {
+    /// [`Lab::changed`] as the look began: what came after, it has not seen.
+    change: u64,
+    /// It waits for a slot or a device, whatever memory it claims once it has that.
+    elsewhere: bool,
+}
+
 pub struct Lab {
     path: PathBuf,
     store: Mutex<Store>,
@@ -113,6 +121,8 @@ pub struct Lab {
     reader: Mutex<store::Reader>,
     /// Bumped on every change a waiter could be waiting for.
     changed: watch::Sender<u64>,
+    /// The last look of each request whose caller waits, by waiter.
+    looks: watch::Sender<BTreeMap<i64, LastLook>>,
     /// Wakes the keeper alone: a lease stopped using a device while a waiter was short of one.
     idled: Notify,
     /// What `adb track-devices` showed last, and whether its stream still follows it.
@@ -311,6 +321,7 @@ impl Lab {
             store: Mutex::new(store),
             reader: Mutex::new(read_only),
             changed: watch::Sender::new(0),
+            looks: watch::Sender::default(),
             idled: Notify::new(),
             attached: watch::Sender::new(DeviceList::default()),
             tracking: Once::new(),
@@ -742,6 +753,30 @@ impl Lab {
 
     fn callers(&self) -> std::sync::MutexGuard<'_, HashSet<i64>> {
         lock(&self.callers)
+    }
+
+    /// Request `waiter` looked at the lab as of `change` and waits for `why`.
+    fn looked(&self, waiter: i64, change: u64, why: &str) {
+        let elsewhere = waits_for_slot_or_device(why);
+        self.looks.send_modify(|looks| {
+            looks.insert(waiter, LastLook { change, elsewhere });
+        });
+    }
+
+    /// Takes the claim on memory off each entry of `queue` whose last look says it waits for a
+    /// slot or a device first; `fresh`: only off one that has seen every change so far.
+    fn set_aside(&self, queue: &mut [QueueEntry], fresh: bool) {
+        let change = *self.changed.borrow();
+        let looks = self.looks.borrow();
+        for entry in queue {
+            if entry.memory == MemoryClaim::Part
+                && looks
+                    .get(&entry.id)
+                    .is_some_and(|look| look.elsewhere && (!fresh || look.change == change))
+            {
+                entry.memory = MemoryClaim::None;
+            }
+        }
     }
 
     /// Something in the lab changed that a slot or a lease may have felt: waiters look again
@@ -1824,6 +1859,9 @@ struct Present(Arc<Lab>, i64);
 impl Drop for Present {
     fn drop(&mut self) {
         self.0.callers().remove(&self.1);
+        self.0.looks.send_modify(|looks| {
+            looks.remove(&self.1);
+        });
     }
 }
 
@@ -1942,6 +1980,9 @@ fn insert(c: &Connection, p: &AcquireParams, now: i64) -> rusqlite::Result<(i64,
         },
     )?;
     activity::forget_waiter(c, id)?;
+    // Until its first look says more.
+    let emulators = p.devices.is_some() && !asks_phones(p);
+    jobs::claims(c, id, starts_stack(p) || emulators)?;
     Ok((id, deadline_ms))
 }
 
@@ -2000,12 +2041,12 @@ fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
     Ok(leases)
 }
 
-/// The queue, each waiter with what it asks of devices, the phones it names, and whether it is a
-/// job or was last seen to wait for memory.
+/// The queue, each waiter with what it asks of devices, the phones it names, and what it claims of
+/// the memory, whatever it waits for first ([`Lab::set_aside`]).
 fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
     let asks = activity::asks(c)?;
     let jobs = jobs::queued(c)?;
-    let reasons = events::wait_reasons(c)?;
+    let claiming = jobs::claiming(c)?;
     let mut named = activity::named(c)?;
     Ok(store::waiters(c)?
         .iter()
@@ -2014,7 +2055,7 @@ fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
             named: named.remove(&w.id),
             memory: if jobs.contains_key(&w.id) {
                 MemoryClaim::Job
-            } else if reasons.get(&w.id).is_some_and(|why| waits_for_memory(why)) {
+            } else if claiming.contains(&w.id) {
                 MemoryClaim::Part
             } else {
                 MemoryClaim::None
@@ -2328,7 +2369,7 @@ fn try_grant(
             }
             _ => 0,
         };
-        let board = grant_board(
+        let mut board = grant_board(
             c,
             p.project.as_ref(),
             &p.worktree,
@@ -2336,6 +2377,7 @@ fn try_grant(
             &stopping,
             Free::of(room, booted_mb),
         )?;
+        lab.set_aside(&mut board.queue, false);
         // An owner at its phone cap waits for one of its own leases, not for a phone: the
         // keeper takes none from anyone for it.
         let capped = devices.is_some_and(|d| over_device_cap(&d, phones_held));
@@ -2366,6 +2408,7 @@ fn try_grant(
                 }
                 c.execute_batch("RELEASE claim")?;
                 events::waiting(c, waiter, &why)?;
+                jobs::claims(c, waiter, ask.memory(&board) != MemoryClaim::None)?;
                 // After the claim is undone, so a waiter with a reservation keeps its need.
                 // What it asks of devices tells the waiters behind it whether it is in their way
                 // (#58): when that changes, they look again.
@@ -3048,6 +3091,7 @@ pub async fn acquire<W, R, S>(
     let mut first = true;
     loop {
         let mut changed = lab.changed.subscribe();
+        let change = *changed.borrow_and_update();
         // A request looks at least once; after that, not once its wait is over. Nor does a
         // look grant once it is over: the phones' probes it waits for end with the wait.
         let tried = if !first && Instant::now() >= deadline {
@@ -3181,6 +3225,7 @@ pub async fn acquire<W, R, S>(
                 return;
             }
         };
+        lab.looked(waiter, change, &why);
         if Instant::now() >= deadline {
             lab.give_up(waiter, &p, Some(&why));
             let body = ErrorBody {

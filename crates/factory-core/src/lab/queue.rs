@@ -3,8 +3,8 @@
 //! short of devices, for the waiters that ask for none of the kind it waits for (#58): FIFO holds
 //! only among waiters for the same devices. One short of the phones it names holds up only the
 //! waiters that name no other, and those phones are promised to it ([`promised`]). A job (`devlab
-//! job`, ADR 0009) claims memory alone: it holds up only the requests that claim some, and only a
-//! waiter that waits for memory holds it up.
+//! job`, ADR 0009) claims memory alone: it holds up only the requests that claim some, and is held
+//! up only by a waiter that claims some too and isn't known to wait for a slot or a device first.
 
 use std::collections::BTreeSet;
 
@@ -29,7 +29,8 @@ pub struct DeviceNeed {
 }
 
 /// What a waiter claims of the host's memory, as far as its place in the queue goes: for the request
-/// being decided what it asks for, for the others what they were last seen to wait for.
+/// being decided what it asks for, for the others what they ask for unless they are known to wait
+/// for something else first, a slot or a device.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MemoryClaim {
     #[default]
