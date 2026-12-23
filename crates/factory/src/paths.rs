@@ -201,6 +201,13 @@ pub fn probe_aged() -> Duration {
     test_wait("FACTORY_PROBE_AGED_MS", Duration::ZERO)
 }
 
+/// How often a waiting acquire looks again without a change to the board: a port that freed tells
+/// no one. An owner that exits does: the keeper watches each one. 3 seconds, but in the test build
+/// as long as `$FACTORY_RECHECK_MS` says, so a test can tell a request that was woken.
+pub fn recheck() -> Duration {
+    test_wait("FACTORY_RECHECK_MS", Duration::from_secs(3))
+}
+
 /// How long the daemon waits for another writer to let go of its database: 5 seconds, but in the
 /// test build as long as `$FACTORY_BUSY_MS` says.
 pub fn busy_timeout() -> Duration {

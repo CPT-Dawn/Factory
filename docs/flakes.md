@@ -2,6 +2,13 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-23: lab_speed::a_slow_phone_keeps_its_turn_when_the_one_beside_it_was_slow_too
+
+- **Symptom**: on a loaded PC the request got FAKEPHONE02, not FAKEPHONE01 whose turn it was. In a 200% CPU scope with four busy loops, 20 of 20 runs failed, 4 at once.
+- **Cause**: the test. FAKEPHONE01 has three times as long as the look beside it took, about 6 s. The test ended that look, then waited for the lab to ask docker again before it let FAKEPHONE01 answer. The request had often asked docker just before, and was waiting for FAKEPHONE01, so docker was asked again only once those 6 s were over. The lab then gave the other phone away, as it should.
+- **Fix**: the test waits for no call. It lets FAKEPHONE01 answer after twice as long as the look beside it took, which is late enough to fail when the lab gives the phone no longer turn. It also finds each phone's held look by its serial, since the two may start in either order. 20 of 20 runs passed in the same scope, and 48 of 48 with 16 at once.
+- **Beside it**: `lab_speed::a_request_looks_again_once_its_phone_no_longer_counts_as_hanging` wanted its grant within 2 s, to tell a request that was woken from one whose 3 s recheck was due. It now sets that recheck to 10 minutes (`FACTORY_RECHECK_MS`, in the test build alone), so only a wake can serve it and no time is measured. 20 of 20 and 48 of 48 runs passed.
+
 ## 2026-12-23: lab_each::items_that_start_stacks_take_turns_when_memory_has_room_for_one
 
 - **Symptom**: 1 of 6 runs under load, and 1 of 90 with 30 copies at once: two items started a stack where memory had room for one.
