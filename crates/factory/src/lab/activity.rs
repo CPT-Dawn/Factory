@@ -407,7 +407,7 @@ pub fn reclaim(
 
 /// The devices waiters took from lease `lease`, in the order they were taken.
 pub fn reclaimed(c: &Connection, lease: i64) -> rusqlite::Result<Vec<ReclaimedDevice>> {
-    let mut q = c.prepare(
+    let mut q = c.prepare_cached(
         "SELECT serial, kind, model, idle_min FROM reclaimed WHERE lease = ?1 ORDER BY rowid",
     )?;
     q.query_map([lease], |row| {
