@@ -96,15 +96,31 @@ fn a_ci_job_needs_its_classs_booking_until_one_of_its_name_is_measured_in_its_re
 }
 
 #[test]
+fn a_job_needs_what_the_jobs_of_its_name_in_its_repo_held_and_the_default_before_the_first() {
+    let mut peaks = Peaks::default();
+    assert_eq!(peaks.job_need_mb("shop", "build", DEFAULT_MB), DEFAULT_MB);
+    for held in [4_500, 4_100] {
+        peaks.add_job("shop".to_owned(), "build".to_owned(), held);
+    }
+    assert_eq!(peaks.job_need_mb("shop", "build", DEFAULT_MB), 4_500);
+    // Another name, its namesake in another repo and a CI job of the name were not measured.
+    peaks.add_ci("shop".to_owned(), "verify".to_owned(), 900);
+    assert_eq!(peaks.job_need_mb("shop", "verify", DEFAULT_MB), DEFAULT_MB);
+    assert_eq!(peaks.job_need_mb("other", "build", DEFAULT_MB), DEFAULT_MB);
+}
+
+#[test]
 fn the_learned_needs_name_each_measured_kind_and_the_defaults_and_floor() {
     let mut peaks = Peaks::default();
     peaks.stacks.insert("shop".to_owned(), vec![1_500; 25]);
     peaks.add_ci("acme/shop".to_owned(), "gate".to_owned(), 900);
+    peaks.add_job("shop".to_owned(), "build".to_owned(), 4_500);
 
-    let learned = peaks.learned(2_048, 1_024);
+    let learned = peaks.learned(2_048, 1_024, 2_000);
 
     assert_eq!(learned.floor_mb, 2_048);
     assert_eq!(learned.defaults.stack_mb, 1_024);
+    assert_eq!(learned.defaults.job_mb, 2_000);
     assert_eq!(learned.defaults.ci["kvm"], 8_192);
     let need = |kind: &str, of: &str, job: Option<&str>, need_mb: i64, measured: usize| Need {
         kind: kind.to_owned(),
@@ -118,6 +134,7 @@ fn the_learned_needs_name_each_measured_kind_and_the_defaults_and_floor() {
         [
             need("stack", "shop", None, 1_500, 20),
             need("ci", "acme/shop", Some("gate"), 900, 1),
+            need("job", "shop", Some("build"), 4_500, 1),
         ]
     );
 }

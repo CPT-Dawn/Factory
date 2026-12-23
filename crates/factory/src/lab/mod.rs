@@ -10,9 +10,9 @@
 //! stops idle emulators and stacks. Reservations (#17) build on these modules beside them.
 
 /// Every command `devlab` takes ([`cli`] answers them).
-pub const COMMANDS: [&str; 14] = [
-    "acquire", "check", "each", "env", "exec", "gc", "help", "prep", "release", "reserve", "run",
-    "stack", "status", "watch",
+pub const COMMANDS: [&str; 15] = [
+    "acquire", "check", "each", "env", "exec", "gc", "help", "job", "prep", "release", "reserve",
+    "run", "stack", "status", "watch",
 ];
 
 mod activity;
@@ -25,6 +25,8 @@ mod each;
 mod events;
 pub(crate) mod host;
 mod item;
+mod job;
+mod jobs;
 mod lease;
 mod native;
 mod owner;

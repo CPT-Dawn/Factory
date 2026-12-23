@@ -201,6 +201,13 @@ static CAPS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
     ]
 });
 
+/// Whether a request that waits for `why` waits for memory.
+pub fn waits_for_memory(why: &str) -> bool {
+    wait_reason(why)
+        .get("wait")
+        .is_some_and(|kind| kind == "memory")
+}
+
 /// A wait's reason as the event keeps it: `wait`, its kind, and the numbers in it: the busy
 /// phones and the free ones not ready, by what is wrong with each (#56), or the cap it is at.
 pub fn wait_reason(why: &str) -> Fields {

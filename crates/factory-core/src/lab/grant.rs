@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use super::devices::Mode;
 use super::queue::{
-    Counts, DeviceNeed, Holding, QueueEntry, held_by, live_queue, past_slot_cap, phones_held_by,
-    queue_turn,
+    Counts, DeviceNeed, Holding, MemoryClaim, QueueEntry, held_by, live_queue, past_slot_cap,
+    phones_held_by, queue_turn,
 };
 use super::slots::{SlotView, pick_slot};
 use crate::admission::admits;
@@ -26,7 +26,15 @@ pub struct ProjectAsk {
     pub stack_need_mb: Option<i64>,
 }
 
-/// One acquire request.
+/// A `devlab job` that asks for its memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobAsk {
+    pub name: String,
+    /// The learned need of the jobs of its name in its repo (ADR 0009).
+    pub need_mb: i64,
+}
+
+/// One acquire request, or a job's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ask {
     /// Its entry in the queue.
@@ -47,6 +55,29 @@ pub struct Ask {
     pub redeems: bool,
     /// Free phones serve it: it then waits for no waiter that can take only an emulator.
     pub on_phones: bool,
+    /// The job it asks memory for: it then asks for no project, device or lease.
+    pub job: Option<JobAsk>,
+}
+
+impl Ask {
+    /// What it claims of the memory, the stack of its slot running already or not
+    /// (`stack_running`): the devices it lacks may take an emulator unless phones serve it.
+    fn memory(&self, stack_running: bool) -> MemoryClaim {
+        let stack = !stack_running
+            && self
+                .project
+                .as_ref()
+                .is_some_and(|p| p.stack_need_mb.is_some());
+        let emulator = !self.on_phones
+            && self
+                .devices
+                .is_some_and(|d| d.lacks > 0 && d.mode != Mode::Phone);
+        match (&self.job, stack || emulator) {
+            (Some(_), _) => MemoryClaim::Job,
+            (None, true) => MemoryClaim::Part,
+            (None, false) => MemoryClaim::None,
+        }
+    }
 }
 
 /// The board as the request sees it.
@@ -67,6 +98,8 @@ pub struct Board {
     pub floor_mb: i64,
     /// The CI headroom already taken from `room_mb`, in MB, to explain a wait.
     pub ci_headroom_mb: i64,
+    /// Who runs a job now, by owner and worktree: see [`inside`].
+    pub job_callers: BTreeSet<(String, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,13 +121,16 @@ pub fn request_cap(project: Option<&ProjectAsk>, existing: bool) -> Option<u32> 
     }
 }
 
-/// Why a stack is too big for room `room_mb`, which must be at least `at_least` for it.
-fn too_little(room_mb: i64, at_least: i64, ci_headroom_mb: i64) -> String {
+/// Why `what` (`to start a stack`) is too big for room `room_mb`, which must be at least
+/// `at_least` for it.
+fn too_little(what: &str, room_mb: i64, at_least: i64, ci_headroom_mb: i64) -> String {
     format!(
-        "too little memory to start a stack ({room_mb} MB free, need {at_least}){}",
+        "too little memory {what} ({room_mb} MB free, need {at_least}){}",
         crate::lab::memory::after_ci(ci_headroom_mb)
     )
 }
+
+const FOR_A_STACK: &str = "to start a stack";
 
 /// Why the stack of a slot already held (a lease's, or a reservation's being redeemed) can't
 /// start on room `room_mb` (#226), or none: a stack `running` takes nothing more, and one that is
@@ -106,7 +142,24 @@ fn held_stack_wait(
     ci_headroom_mb: i64,
 ) -> Option<String> {
     let at_least = floor_mb.max(0);
-    (!running && room_mb < at_least).then(|| too_little(room_mb, at_least, ci_headroom_mb))
+    (!running && room_mb < at_least)
+        .then(|| too_little(FOR_A_STACK, room_mb, at_least, ci_headroom_mb))
+}
+
+/// Whether `ask`, queued as `mine`, may come from inside what its caller holds: a job from a
+/// command of the caller's lease, or a lease from its job. What it holds ends only after the
+/// request does, so the request waits behind none that may wait for that memory.
+fn inside(ask: &Ask, mine: &QueueEntry, board: &Board) -> bool {
+    if ask.job.is_some() {
+        board
+            .leases
+            .iter()
+            .any(|l| l.owner == mine.owner && l.worktree == mine.worktree)
+    } else {
+        board
+            .job_callers
+            .contains(&(mine.owner.clone(), mine.worktree.clone()))
+    }
 }
 
 /// Serves `ask` now, or says why it waits. `now` is seconds since the epoch.
@@ -120,9 +173,15 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             d.want, ask.most_phones
         ));
     }
+    // Whether the stack of the slot its lease holds runs.
+    let stack_running = ask
+        .existing
+        .flatten()
+        .and_then(|slot| board.slots.get(slot as usize))
+        .is_some_and(|view| view.stack_running);
     // Every entry is read live: one a lease serves by now asks for no new slot, the asker's
     // own entry as the request itself sees it.
-    let queue: Vec<QueueEntry> = live_queue(&board.queue, &board.leases)
+    let mut queue: Vec<QueueEntry> = live_queue(&board.queue, &board.leases)
         .into_iter()
         .map(|e| {
             if e.id != ask.waiter {
@@ -136,6 +195,7 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
                     mode: if ask.on_phones { Mode::Phone } else { d.mode },
                     ..d
                 }),
+                memory: ask.memory(stack_running),
                 ..e
             };
             if past_slot_cap(&mine) {
@@ -144,6 +204,12 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             mine
         })
         .collect();
+    if queue
+        .iter()
+        .any(|e| e.id == ask.waiter && inside(ask, e, board))
+    {
+        queue.retain(|e| e.id == ask.waiter || e.memory == MemoryClaim::None);
+    }
     let (slots, phones) = (held_by(&board.leases), phones_held_by(&board.leases));
     let counts = Counts {
         slots: &slots,
@@ -154,6 +220,16 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
     {
         return Decision::Wait(why);
     }
+    if let Some(job) = &ask.job
+        && !admits(board.room_mb, job.need_mb, board.floor_mb)
+    {
+        return Decision::Wait(too_little(
+            &format!("for job {}", job.name),
+            board.room_mb,
+            job.need_mb.saturating_add(board.floor_mb),
+            board.ci_headroom_mb,
+        ));
+    }
     if let Some(why) = &ask.devices_wait {
         return Decision::Wait(why.clone());
     }
@@ -163,15 +239,14 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             .project
             .as_ref()
             .is_some_and(|p| p.stack_need_mb.is_some())
+            && let Some(why) = held_stack_wait(
+                stack_running,
+                board.room_mb,
+                board.floor_mb,
+                board.ci_headroom_mb,
+            )
         {
-            let running = slot
-                .and_then(|s| board.slots.get(s as usize))
-                .is_some_and(|view| view.stack_running);
-            if let Some(why) =
-                held_stack_wait(running, board.room_mb, board.floor_mb, board.ci_headroom_mb)
-            {
-                return Decision::Wait(why);
-            }
+            return Decision::Wait(why);
         }
         return Decision::Grant { slot, new: false };
     }
@@ -199,6 +274,7 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
         .collect();
     let short = |need: i64| {
         too_little(
+            FOR_A_STACK,
             board.room_mb,
             need.saturating_add(board.floor_mb),
             board.ci_headroom_mb,
@@ -264,6 +340,7 @@ mod tests {
             devices: None,
             named: None,
             own: false,
+            memory: MemoryClaim::None,
         }
     }
 
@@ -297,6 +374,7 @@ mod tests {
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            job: None,
         }
     }
 
@@ -314,6 +392,7 @@ mod tests {
             room_mb: 0,
             floor_mb: 0,
             ci_headroom_mb: 0,
+            job_callers: BTreeSet::new(),
         }
     }
 
@@ -406,6 +485,103 @@ mod tests {
         }
         b.room_mb = -1;
         assert_eq!(decide(&a, &b, 0), held);
+    }
+
+    /// A job's request at waiter `id`, whose name needs `need_mb`.
+    fn job_ask(id: i64, need_mb: i64) -> Ask {
+        Ask {
+            project: None,
+            job: Some(JobAsk {
+                name: "build".to_owned(),
+                need_mb,
+            }),
+            ..ask(id, 0, 0, None)
+        }
+    }
+
+    /// Owner `o`'s job waiting at `id`.
+    fn job_entry(id: i64, o: usize) -> QueueEntry {
+        QueueEntry {
+            project: None,
+            cap: None,
+            memory: MemoryClaim::Job,
+            ..entry(id, o, o, 0, 0)
+        }
+    }
+
+    #[test]
+    fn a_job_waits_until_room_less_its_need_stays_at_the_floor() {
+        let mut b = board(vec![], vec![job_entry(1, 0)], 2);
+        b.floor_mb = 2048;
+        b.room_mb = 6143;
+        assert_eq!(
+            decide(&job_ask(1, 4096), &b, 0),
+            Decision::Wait("too little memory for job build (6143 MB free, need 6144)".to_owned())
+        );
+        b.room_mb = 6144;
+        assert_eq!(decide(&job_ask(1, 4096), &b, 0), NEW);
+    }
+
+    #[test]
+    fn a_waiting_job_holds_up_a_stack_to_start_and_no_request_that_claims_no_memory() {
+        let behind =
+            || Decision::Wait("queued behind claude:0 @ wt0 (waiting since 0 min)".to_owned());
+        let mut b = board(vec![], vec![job_entry(1, 0), entry(2, 1, 1, 2, 2)], 2);
+        b.room_mb = 4096;
+        let mut stack = ask(2, 2, 2, None);
+        if let Some(p) = stack.project.as_mut() {
+            p.has_stack = true;
+            p.stack_need_mb = Some(1024);
+        }
+        assert_eq!(decide(&stack, &b, 0), behind());
+        assert!(matches!(
+            decide(&ask(2, 2, 2, None), &b, 0),
+            Decision::Grant { .. }
+        ));
+        // The stack of a slot the caller holds runs already: it takes nothing more.
+        stack.existing = Some(Some(0));
+        assert_eq!(decide(&stack, &b, 0), behind());
+        b.slots[0].stack_running = true;
+        assert!(matches!(decide(&stack, &b, 0), Decision::Grant { .. }));
+        // A phone takes no memory; what may boot an emulator does, unless phones serve it.
+        let device = |mode: Mode, on_phones: bool| Ask {
+            on_phones,
+            ..device_ask(2, Some(need(mode, 1, false)))
+        };
+        assert_eq!(decide(&device(Mode::Phone, false), &b, 0), NEW);
+        assert_eq!(decide(&device(Mode::Any, true), &b, 0), NEW);
+        assert_eq!(decide(&device(Mode::Any, false), &b, 0), behind());
+        assert_eq!(decide(&device(Mode::Emulator, false), &b, 0), behind());
+    }
+
+    /// What the first waiter waits for may be the memory the second one's lease or job holds.
+    #[test]
+    fn a_request_from_inside_a_lease_or_a_job_waits_behind_none_that_waits_for_memory() {
+        let first = |memory: MemoryClaim| QueueEntry {
+            memory,
+            ..job_entry(1, 0)
+        };
+        let mut stack = ask(2, 2, 2, None);
+        if let Some(p) = stack.project.as_mut() {
+            p.has_stack = true;
+            p.stack_need_mb = Some(1024);
+        }
+        for memory in [MemoryClaim::Job, MemoryClaim::Part] {
+            let mut b = board(vec![], vec![first(memory), entry(2, 1, 1, 2, 2)], 2);
+            b.room_mb = 4096;
+            let waits = |ask: &Ask, b: &Board| matches!(decide(ask, b, 0), Decision::Wait(_));
+            assert!(waits(&stack, &b) && waits(&job_ask(2, 1024), &b));
+            // Another worktree of the owner holds nothing the request is inside of.
+            b.job_callers = BTreeSet::from([(owner(1), "wt2".to_owned())]);
+            b.leases = vec![holding(1, 2, 0)];
+            assert!(waits(&stack, &b) && waits(&job_ask(2, 1024), &b));
+            b.job_callers = BTreeSet::from([(owner(1), "wt1".to_owned())]);
+            assert!(!waits(&stack, &b));
+            b.leases = vec![holding(1, 1, 0)];
+            assert!(!waits(&job_ask(2, 1024), &b));
+            // Room must still have its need.
+            assert!(waits(&job_ask(2, 5000), &b));
+        }
     }
 
     #[test]
@@ -537,6 +713,7 @@ mod tests {
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            job: None,
         };
         assert_eq!(
             decide(&no_project, &b, 0),
@@ -591,6 +768,7 @@ mod tests {
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            job: None,
         }
     }
 

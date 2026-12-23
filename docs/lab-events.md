@@ -31,6 +31,7 @@ and counts, never its text.
 | `lab-reclaim` | `lease`, `kind`, `model`, `idle_minutes` (since the lease last used the device: its grant, an exec ending, or adb, which a running command keeps it by, #180). No `waiter`: the device is free once taken, and the waiter that gets it writes its own `lab-wait action=granted` |
 | `lab-adb-stray` | `port`, `stopped=yes|no`: an adb server of the daemon's user on a port other than the lab's, which the daemon found as it started or in its look every minute and asked to stop (#214) |
 | `lab-readiness` | `model`, `phone` (short id), `from` (`none` when first seen), `to`, `notified=true|false` (the change earned a notification and notifications are on; whether notify-send then delivered it is in the daemon's log, and an offline or an unplug is held back 10 s: what follows within that is said in its place, and a phone back as it was says nothing) |
+| `job-end` | `repo`, `job` (its name), `need_mb` (what it booked), `held_mb` (the most anonymous and shared memory its processes held; left out when it ended before the first look), `seconds`, `outcome=exit <code>|lost` (`lost`: its `devlab job` or its agent's session was gone first). A name's need is learned from `held_mb` |
 
 The last reason a request waited for is kept in `lab.db` until the request is gone, so a wait
 that runs out across a daemon restart, or a grant handed over after one, still says what it

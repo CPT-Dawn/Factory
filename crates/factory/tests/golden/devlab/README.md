@@ -30,7 +30,7 @@ default wait, as in the TypeScript devlab, so the call queues. `cli-usage` (the 
 `release --all-mine` gives back only the caller's leases held from its worktree, and names the
 others, since subagents share their lead's owner; `--all-mine --all-worktrees` gives back every
 one, as `--all-mine` did; the help says so. `cli-usage`'s help also names what the TypeScript devlab
-never had, such as `--own` and `devlab each`.
+never had, such as `--own`, `devlab each` and `devlab job`.
 
 ## Replaying
 

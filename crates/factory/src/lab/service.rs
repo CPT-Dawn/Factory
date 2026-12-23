@@ -34,13 +34,14 @@ use factory_core::lab::emulator::{
     Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
     unit_name,
 };
+use factory_core::lab::events::waits_for_memory;
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
-    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_contested, phones_held_by, promised,
-    takes,
+    DeviceNeed, Holding, MemoryClaim, QueueEntry, over_device_cap, phones_contested,
+    phones_held_by, promised, takes,
 };
 use factory_core::lab::ready::{
     Look, PREPPED_FRESH_MS, Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock,
@@ -58,13 +59,14 @@ use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use super::check::{CHECK, CheckParams, PhoneCheck};
+use super::jobs::{self, JobRow};
 use super::store::{self, RunRow, Store};
 use super::wire::{
     ADB, ADB_PORT, AcquireParams, AdbParams, AdbPortParams, Board, CI_BOOKED, DeviceAsk,
-    DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease,
-    LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
-    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunEnded,
-    RunResume, SETTLING, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams,
+    DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, JOB_END, LEASE,
+    Lease, LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END,
+    RUN_END_ID, RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd,
+    RunEnded, RunResume, SETTLING, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams,
     StopParams, Stopping, UNRESERVE, UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
@@ -100,6 +102,7 @@ mod phones;
 mod proxy;
 mod reserve;
 mod strays;
+pub use job::job;
 use phones::Freshen;
 pub use reserve::reserve;
 
@@ -267,6 +270,7 @@ impl DeviceList {
 }
 
 mod cockpit;
+mod job;
 mod overview;
 mod room;
 
@@ -345,9 +349,10 @@ impl Lab {
         let mut seen = lock(&self.stacks).clone();
         // Its own stack is the claim, not a part of room.
         seen.insert((p.project.clone(), p.slot), true);
+        let jobs_held = self.jobs_held();
         // After the look at the stacks, as in [`gather`].
         let memory = self.memory(&cfg.ci_slice);
-        let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &peaks))?;
+        let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &jobs_held, &peaks))?;
         let need = peaks.stack_need_mb(&p.project, cfg.stack_ram_mb);
         let fits = room.free_mb >= 0 && admits(room.free_mb, need, cfg.host_floor_mb);
         Ok((!fits).then(|| {
@@ -391,8 +396,10 @@ impl Lab {
     }
 
     /// Settles the emulators an earlier daemon left booting: their booter died with it, so
-    /// they are stopped and forgotten, never marked ready. Runs beside the daemon.
+    /// they are stopped and forgotten, never marked ready. And takes up the jobs it left running.
+    /// Runs beside the daemon.
     pub fn recover(self: &Arc<Self>) {
+        self.recover_jobs();
         let Ok(rows) = self.write(|c, _| store::emulators(c)) else {
             return;
         };
@@ -896,6 +903,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         CHECK => |lab, p, _| reply(check(lab, parse::<CheckParams>(p)?.serials)),
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         STACK_ROOM => |lab, p, _| reply(lab.stack_room(&parse(p)?)),
+        JOB_END => |lab, p, _| reply(job::end(lab, &parse(p)?)),
         _ => return None,
     };
     // A device reserved since adb's last list is let go before anything looks (#212).
@@ -1182,6 +1190,8 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
             .filter_map(|p| Some((p.serial, p.readiness?.word().to_owned())))
             .collect()
     });
+    let cfg = context::machine_config().unwrap_or_default();
+    let (jobs_held, peaks) = (lab.jobs_held(), lab.needs.peaks());
     lab.write(|c, now| {
         let ready = match &checked {
             Some(ready) => ready.clone(),
@@ -1257,6 +1267,8 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
             reservations: reservations::all(c)?,
             devices,
             running,
+            jobs: job::shown(c, &jobs_held)?,
+            job_needs: job::needs(c, &peaks, cfg.job_ram_mb)?,
         })
     })
 }
@@ -1288,6 +1300,8 @@ struct Facts {
     cfg: MachineConfig,
     /// The measured peaks the learned needs come from.
     peaks: Arc<Peaks>,
+    /// What each running job held just before the memory was read, in MB, by id.
+    jobs_held: BTreeMap<i64, i64>,
     /// Whether each slot's stack ran when docker was last asked, by project and slot: just now for
     /// the request's project, at the stack sweep's last look for the others.
     seen: BTreeMap<(String, u32), bool>,
@@ -1312,20 +1326,23 @@ fn gather(
     refresh_phones(lab, p, waiter, probes_by);
     // After the look at the stacks: room books no memory for one seen running, so the memory must
     // be read with that stack already on it.
-    let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack(p) {
+    let (jobs_held, memory, ci_booked_mb) = if p.devices.is_some() || starts_stack(p) {
+        let jobs_held = lab.jobs_held();
         let booked = lab.watched().booking(&cfg.ci_slice);
         (
+            jobs_held,
             host::memory(&cfg.ci_slice).with_ci(&cfg.ci_slice, booked),
             booked,
         )
     } else {
-        (Memory::default(), None)
+        (BTreeMap::new(), Memory::default(), None)
     };
     Facts {
         memory,
         ci_booked_mb,
         cfg,
         peaks: lab.needs.peaks(),
+        jobs_held,
         seen,
         ..own
     }
@@ -1364,6 +1381,7 @@ fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
         ci_booked_mb: None,
         cfg: MachineConfig::default(),
         peaks: Arc::default(),
+        jobs_held: BTreeMap::new(),
         seen,
     }
 }
@@ -1982,15 +2000,25 @@ fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
     Ok(leases)
 }
 
-/// The queue, each waiter with what it asks of devices and the phones it names.
+/// The queue, each waiter with what it asks of devices, the phones it names, and whether it is a
+/// job or was last seen to wait for memory.
 fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
     let asks = activity::asks(c)?;
+    let jobs = jobs::queued(c)?;
+    let reasons = events::wait_reasons(c)?;
     let mut named = activity::named(c)?;
     Ok(store::waiters(c)?
         .iter()
         .map(|w| QueueEntry {
             devices: asks.get(&w.id).copied(),
             named: named.remove(&w.id),
+            memory: if jobs.contains_key(&w.id) {
+                MemoryClaim::Job
+            } else if reasons.get(&w.id).is_some_and(|why| waits_for_memory(why)) {
+                MemoryClaim::Part
+            } else {
+                MemoryClaim::None
+            },
             ..w.entry()
         })
         .collect())
@@ -2040,6 +2068,7 @@ fn grant_board(
         room_mb: free.room_mb,
         floor_mb: facts.cfg.host_floor_mb,
         ci_headroom_mb: free.ci_headroom_mb,
+        job_callers: jobs::all(c)?.iter().map(JobRow::caller).collect(),
     })
 }
 
@@ -2187,7 +2216,14 @@ fn try_grant(
         }
         let stopping = lock(&lab.stopping).clone();
         let room = if claims_memory {
-            room::granted(c, facts.memory, &facts.cfg, &facts.seen, &facts.peaks)?
+            room::granted(
+                c,
+                facts.memory,
+                &facts.cfg,
+                &facts.seen,
+                &facts.jobs_held,
+                &facts.peaks,
+            )?
         } else {
             Room::default()
         };
@@ -2321,6 +2357,7 @@ fn try_grant(
             devices_wait,
             redeems: claimed.is_some() && p.devices.is_none(),
             on_phones,
+            job: None,
         };
         let (slot, new) = match grant::decide(&ask, &board, now) {
             Decision::Wait(why) => {

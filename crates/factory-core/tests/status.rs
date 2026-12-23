@@ -6,7 +6,7 @@ use factory_core::fleet::Ci;
 use factory_core::lab::memory::Memory;
 use factory_core::lab::room::Room;
 use factory_core::status::{
-    Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Lab, Lease, Queued, QueuedReview,
+    Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Job, Lab, Lease, Queued, QueuedReview,
     QuotaState, Reservation, Slot, Status, Wait, screen,
 };
 use factory_core::timestamp::Timestamp;
@@ -109,6 +109,7 @@ fn the_lab_counts_leases_free_slots_and_the_queue_and_lists_each() {
             project: Some("demo".to_owned()),
             created: now() - 120,
             deadline_ms: None,
+            need_mb: None,
         }],
         ..Lab::default()
     };
@@ -121,6 +122,44 @@ fn the_lab_counts_leases_free_slots_and_the_queue_and_lists_each() {
             "  lease 2 demo-b codex:77 1.5h",
             "  demo/1 free, last demo-c",
             "  queued sleep:77 @ demo-d 2m",
+        ]
+    );
+}
+
+#[test]
+fn the_lab_lists_the_jobs_that_run_and_wait_with_their_booking() {
+    let mut status = idle();
+    let job = |id: i64, held_mb: Option<i64>| Job {
+        id,
+        name: "build".to_owned(),
+        repo: "demo".to_owned(),
+        worktree: "/work/demo-a".to_owned(),
+        owner: "claude:123".to_owned(),
+        need_mb: 4608,
+        held_mb,
+        peak_mb: held_mb,
+        created: now() - 240,
+    };
+    status.lab = Lab {
+        jobs: vec![job(1, Some(1536)), job(2, None)],
+        queue: vec![Queued {
+            id: 9,
+            label: "claude:77 @ demo-d job verify".to_owned(),
+            project: None,
+            created: now() - 120,
+            deadline_ms: None,
+            need_mb: Some(2048),
+        }],
+        ..Lab::default()
+    };
+
+    assert_eq!(
+        &rows(&status)[1..5],
+        [
+            "lab: 0 leased, 2 jobs, 0 free, 1 queued",
+            "  job 1 build demo-a claude:123 4m, 4.5 GB booked, 1.5 GB held",
+            "  job 2 build demo-a claude:123 4m, 4.5 GB booked, 0.0 GB held",
+            "  queued claude:77 @ demo-d job verify 2m, books 2.0 GB",
         ]
     );
 }
@@ -424,6 +463,7 @@ fn three_slots_three_backends_and_three_waits_fit_one_terminal_screen() {
                 project: Some("demo".to_owned()),
                 created: now() - 60,
                 deadline_ms: None,
+                need_mb: None,
             })
             .collect(),
         ..Lab::default()
@@ -513,6 +553,7 @@ fn a_section_with_more_rows_than_its_cap_says_how_many_it_left_out() {
             project: None,
             created: now() - 60,
             deadline_ms: None,
+            need_mb: None,
         })
         .collect();
 
@@ -543,6 +584,7 @@ fn a_row_wider_than_the_screen_ends_in_an_ellipsis() {
         project: None,
         created: now(),
         deadline_ms: None,
+        need_mb: None,
     }];
 
     let row = &rows(&status)[2];

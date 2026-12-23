@@ -1308,6 +1308,12 @@ impl FullDemo {
         FullDemo { holders }
     }
 
+    /// Holder `n`: its worktree and its agent.
+    pub(super) fn holder(&self, n: usize) -> (&Path, &Agent) {
+        let (wt, agent) = &self.holders[n];
+        (wt, agent)
+    }
+
     /// Releases the first holder's slot.
     pub(super) fn free_one(&self, sandbox: &Sandbox) {
         let (wt, agent) = &self.holders[0];

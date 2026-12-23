@@ -38,6 +38,14 @@ if [ "$1" = --user ]; then
       echo "Failed to $2 unit: Connection timed out" >&2
       exit 1
     fi
+    # A scope is its processes: the fake systemd-run marks each.
+    case "$4" in *.scope)
+      for environ in $(grep -lszxF "FAKE_SCOPE=$4" /proc/[0-9]*/environ 2>/dev/null); do
+        pid=${environ#/proc/}
+        kill -KILL "${pid%/environ}" 2>/dev/null
+      done
+      exit 0 ;;
+    esac
     # It waits for a unit that is still ending.
     if [ "$2" = stop ] && grep -sqxF "systemd-run ending" "$w/broken"; then
       grep -vxF "systemd-run ending" "$w/broken" > "$w/broken.new"

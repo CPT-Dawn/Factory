@@ -3,6 +3,8 @@
 //! appends the queue once it commits ([`drain`]). And each lease's clock: when
 //! it began, and how long commands have run on it, for its `idle_seconds`.
 
+use std::collections::BTreeMap;
+
 use std::sync::LazyLock;
 
 use factory_core::event::{Event, Fields};
@@ -222,6 +224,13 @@ pub fn waiting(c: &Connection, waiter: i64, why: &str) -> rusqlite::Result<()> {
         [],
     )?;
     Ok(())
+}
+
+/// What each waiter was last seen to wait for ([`waiting`]).
+pub fn wait_reasons(c: &Connection) -> rusqlite::Result<BTreeMap<i64, String>> {
+    let mut q = c.prepare_cached("SELECT waiter, why FROM wait_reasons")?;
+    q.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
 }
 
 /// The `lab-wait` of waiter `waiter`, which asked for `asked` and ends its wait now (`now`,

@@ -68,6 +68,9 @@ pub struct Lab {
     pub reservations: Vec<Reservation>,
     /// Oldest first.
     pub queue: Vec<Queued>,
+    /// The running jobs (`devlab job`), by id; the waiting ones are in `queue`.
+    #[serde(default)]
+    pub jobs: Vec<Job>,
     /// What is free after the CI slice's headroom (none without a slice), in MB (#84); none from a
     /// daemon from before it was counted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -131,16 +134,47 @@ pub struct Reservation {
     pub created: i64,
 }
 
+/// A running `devlab job` and its booking.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Job {
+    pub id: i64,
+    pub name: String,
+    pub repo: String,
+    pub worktree: String,
+    /// `<comm>:<pid>` of the owner.
+    pub owner: String,
+    /// What it booked, in MB.
+    pub need_mb: i64,
+    /// What it holds of that now and can't give back; none before its first process.
+    pub held_mb: Option<i64>,
+    /// The most it was seen to hold: what its name's need is learned from.
+    pub peak_mb: Option<i64>,
+    /// Seconds since the epoch.
+    pub created: i64,
+}
+
+impl Job {
+    /// `4.5 GB booked, 1.2 GB held`.
+    pub fn booking(&self) -> String {
+        use crate::lab::memory::gb;
+        let held = gb(self.held_mb.unwrap_or(0));
+        format!("{} GB booked, {held} GB held", gb(self.need_mb))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
     pub id: i64,
-    /// `<owner label> @ <worktree name>`.
+    /// `<owner label> @ <worktree name>`, and for a job `job <name>` after it.
     pub label: String,
     pub project: Option<String>,
     /// Seconds since the epoch.
     pub created: i64,
     /// When the request gives up, in milliseconds since the epoch.
     pub deadline_ms: Option<i64>,
+    /// What a job books once it runs, in MB; none for any other request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub need_mb: Option<i64>,
 }
 
 /// A review waiting for a slot on a backend.
@@ -410,6 +444,7 @@ fn lab(status: &Status, rows: &mut Vec<String>) {
         && lab.slots.is_empty()
         && lab.reservations.is_empty()
         && lab.queue.is_empty()
+        && lab.jobs.is_empty()
     {
         rows.push(format!("lab: idle{after_ci}"));
         return;
@@ -423,8 +458,13 @@ fn lab(status: &Status, rows: &mut Vec<String>) {
         0 => String::new(),
         n => format!(", {n} reserved"),
     };
+    let jobs = match lab.jobs.len() {
+        0 => String::new(),
+        1 => ", 1 job".to_owned(),
+        n => format!(", {n} jobs"),
+    };
     rows.push(format!(
-        "lab: {} leased{reserved}, {free} free, {} queued{after_ci}",
+        "lab: {} leased{reserved}{jobs}, {free} free, {} queued{after_ci}",
         lab.leases.len(),
         lab.queue.len()
     ));
@@ -451,6 +491,17 @@ fn lab(status: &Status, rows: &mut Vec<String>) {
             )
         })
         .collect();
+    held.extend(lab.jobs.iter().map(|job| {
+        format!(
+            "  job {} {} {} {} {}, {}",
+            job.id,
+            job.name,
+            base_name(&job.worktree),
+            job.owner,
+            ago(now, job.created),
+            job.booking()
+        )
+    }));
     held.extend(lab.reservations.iter().map(|reservation| {
         format!(
             "  reserved {}/{} {} {} {}",
@@ -484,7 +535,16 @@ fn lab(status: &Status, rows: &mut Vec<String>) {
     let queued = lab
         .queue
         .iter()
-        .map(|waiter| format!("  queued {} {}", waiter.label, ago(now, waiter.created)))
+        .map(|waiter| {
+            let books = waiter.need_mb.map_or_else(String::new, |mb| {
+                format!(", books {} GB", crate::lab::memory::gb(mb))
+            });
+            format!(
+                "  queued {} {}{books}",
+                waiter.label,
+                ago(now, waiter.created)
+            )
+        })
         .collect();
     listed(rows, queued, QUEUE_ROWS, "queued");
 }

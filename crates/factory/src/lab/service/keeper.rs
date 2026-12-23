@@ -645,7 +645,7 @@ fn restore_power(serial: &str) {
 }
 
 /// Runs `work` on a thread of its own, named `name`.
-fn on_thread(name: &str, work: impl FnOnce() + Send + 'static) {
+pub(super) fn on_thread(name: &str, work: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new()
         .name(name.to_owned())
         .spawn(work);

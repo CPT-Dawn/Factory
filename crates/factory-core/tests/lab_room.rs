@@ -4,7 +4,7 @@
 
 use factory_core::fleet::{Ci, Job, JobClass, RepoCi};
 use factory_core::lab::memory::Memory;
-use factory_core::lab::room::{Room, stacks_to_start};
+use factory_core::lab::room::{Room, jobs_to_grow, stacks_to_start};
 
 fn memory(available_mb: i64, ci_headroom_mb: Option<i64>) -> Memory {
     Memory {
@@ -71,6 +71,18 @@ fn each_emulator_still_booting_is_taken_from_room_at_its_ram() {
 }
 
 #[test]
+fn a_running_job_is_taken_from_room_at_what_it_has_yet_to_take() {
+    // 4.5 GB booked and 1.5 GB of it held; just started, nothing read yet; past its need.
+    let (jobs, jobs_mb) = jobs_to_grow([(4_500, Some(1_500)), (2_000, None), (1_000, Some(3_000))]);
+    assert_eq!((jobs, jobs_mb), (3, 5_000));
+
+    let room = Room::new(memory(20_480, None), 1, 1_024).with_jobs(jobs, jobs_mb);
+
+    assert_eq!((room.jobs, room.jobs_mb), (3, 5_000));
+    assert_eq!(room.free_mb, 20_480 - 1_024 - 5_000);
+}
+
+#[test]
 fn a_claim_may_be_left_less_than_nothing() {
     let room = Room::new(memory(4_000, Some(1_000)), 1, 5_120);
 
@@ -126,6 +138,8 @@ fn the_record_names_each_part_and_no_kvm_floor() {
             "emulators",
             "emulators_mb",
             "free_mb",
+            "jobs",
+            "jobs_mb",
             "stacks",
             "stacks_mb"
         ]
