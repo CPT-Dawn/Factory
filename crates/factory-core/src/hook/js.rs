@@ -6,6 +6,8 @@
 //! only appears in a string is not a use. A regex literal is told from a division by the token
 //! before it, and a `)` by whether it closes an `if`, `while`, `for` or `with` condition.
 
+use std::cell::RefCell;
+
 /// An identifier the script uses, and the line it is on (from 1).
 #[derive(Debug, PartialEq, Eq)]
 pub struct Use {
@@ -73,7 +75,7 @@ pub fn filled_calls(
     earlier: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<(Option<String>, String)> {
     let tokens = &tokens(code);
-    let names = Names { tokens, earlier };
+    let names = Names::new(tokens, earlier);
     calls(tokens, &|open, quoted| names.hole(open, open, quoted))
         .into_iter()
         .map(|(call, chain)| {
@@ -89,37 +91,81 @@ pub fn filled_calls(
 }
 
 /// The text the last of `scripts`, oldest first, to give the variable `name` a value gave it; none
-/// when that is no literal.
+/// when that is not known.
 pub fn given(scripts: &[String], name: &str) -> Option<String> {
     let mut said = scripts.iter().enumerate().rev();
     said.find_map(|(at, code)| {
-        if !code.contains(name) {
+        if !code.contains(name) && !code.contains(GLOBALS[0]) {
             return None;
         }
         let tokens = &tokens(code);
         let earlier = &|name: &str| given(&scripts[..at], name);
-        Names { tokens, earlier }.bound(name, tokens.len())
+        Names::new(tokens, earlier).bound(name, tokens.len())
     })?
 }
 
-/// What the variables of a script hold, as far as its text and `earlier` say.
+/// The object whose properties are the script's own variables, by its names.
+const GLOBALS: [&str; 2] = ["globalThis", "self"];
+/// The words that declare a variable, and those that open a block after a `(…)` that holds no
+/// parameters.
+const DECLARES: [&str; 3] = ["const", "let", "var"];
+const CONTROLS: [&str; 5] = ["if", "while", "for", "switch", "with"];
+
+/// What the variables of a script hold, as far as its text and `earlier` say. A name stands for its
+/// text only when every place in the script that names it is known either to read it or to give it
+/// that one text. Any other place, a parameter of the same name included, leaves it unknown.
 struct Names<'a> {
     tokens: &'a [Token],
     earlier: &'a dyn Fn(&str) -> Option<String>,
+    /// The innermost bracket open at each token; at one that closes a bracket, that bracket.
+    around: Vec<Option<usize>>,
+    /// The names whose assignments are being read: one that takes its text from itself has none.
+    reading: RefCell<Vec<usize>>,
 }
 
-impl Names<'_> {
+impl<'a> Names<'a> {
+    fn new(tokens: &'a [Token], earlier: &'a dyn Fn(&str) -> Option<String>) -> Names<'a> {
+        let mut open = Vec::new();
+        let around = tokens.iter().enumerate().map(|(at, token)| {
+            let around = open.last().copied();
+            match token.tok {
+                Tok::Punct('(' | '[' | '{') | Tok::HoleOpen => open.push(at),
+                Tok::Punct(')' | ']' | '}') | Tok::HoleClose => {
+                    open.pop();
+                }
+                _ => {}
+            }
+            around
+        });
+        Names {
+            tokens,
+            earlier,
+            around: around.collect(),
+            reading: RefCell::default(),
+        }
+    }
+
     fn tok(&self, at: usize) -> Option<&Tok> {
         self.tokens.get(at).map(|token| &token.tok)
     }
 
+    fn is(&self, at: usize, c: char) -> bool {
+        self.tok(at) == Some(&Tok::Punct(c))
+    }
+
+    fn word(&self, at: usize, words: &[&str]) -> bool {
+        matches!(self.tok(at), Some(Tok::Word(word)) if words.contains(&word.as_str()))
+    }
+
     /// What the `${…}` that opens at `open` stands as, its variable read at the token `before`.
     fn hole(&self, open: usize, before: usize, quoted: bool) -> String {
-        let name = match (self.tok(open + 1), self.tok(open + 2)) {
-            (Some(Tok::Word(name)), Some(Tok::HoleClose)) => name,
-            _ => "…",
+        let (name, value) = match (self.tok(open + 1), self.tok(open + 2)) {
+            (Some(Tok::Word(name)), Some(Tok::HoleClose)) => {
+                (name.as_str(), self.value(name, before))
+            }
+            _ => ("…", None),
         };
-        match (self.value(name, before), quoted) {
+        match (value, quoted) {
             (Some(text), true) => format!("'{}'", text.replace('\'', r"'\''")),
             (Some(text), false) => text,
             (None, true) => format!("'${{{name}}}'"),
@@ -133,44 +179,131 @@ impl Names<'_> {
             .unwrap_or_else(|| (self.earlier)(name))
     }
 
-    /// What the last binding of `name` before the token `before` gives it, none for what is no
-    /// literal; none when nothing there binds it.
+    /// What the script gives `name` as the token `before` sees it, none for what is not known; none
+    /// when the script only reads it.
     fn bound(&self, name: &str, before: usize) -> Option<Option<String>> {
-        (0..before)
-            .rev()
-            .filter(|at| matches!(self.tok(*at), Some(Tok::Word(word)) if word == name))
-            .find_map(|at| self.binding(at))
+        // Set as a property of the global object itself, or of a class, a name need not show.
+        let hidden = (0..self.tokens.len()).any(|at| {
+            self.word(at, &["class", "eval"]) || self.word(at, &GLOBALS) && !self.is(at + 1, '.')
+        });
+        let gives: Vec<usize> = (0..self.tokens.len())
+            .filter(|at| self.word(*at, &[name]) && !self.only_reads(*at))
+            .collect();
+        if gives.is_empty() && !hidden {
+            return None;
+        }
+        let seen = gives.iter().any(|at| {
+            *at < before
+                && self.around[*at].is_none_or(|open| {
+                    open < before && closing(self.tokens, open).is_some_and(|end| before < end)
+                })
+        });
+        if hidden || !seen {
+            return Some(None);
+        }
+        let mut texts = gives.iter().map(|at| self.gives(*at));
+        let text = texts.next().flatten();
+        Some(text.filter(|text| texts.all(|other| other.as_ref() == Some(text))))
     }
 
-    /// What the variable at `at` is given there: by an assignment, a loop, a destructuring or as a
-    /// callback's parameter. None when it is only used.
-    fn binding(&self, at: usize) -> Option<Option<String>> {
-        let global = |word: &Tok| matches!(word, Tok::Word(word) if ["globalThis", "self"].contains(&word.as_str()));
-        if at > 0
-            && self.tok(at - 1) == Some(&Tok::Punct('.'))
-            && !(at > 1 && self.tok(at - 2).is_some_and(global))
+    /// Where the variable that the name at `at` is part of starts: at `globalThis` in
+    /// `globalThis.W`. None for the property of another object.
+    fn start(&self, at: usize) -> Option<usize> {
+        if at == 0 || !self.is(at - 1, '.') {
+            return Some(at);
+        }
+        at.checked_sub(2).filter(|base| self.word(*base, &GLOBALS))
+    }
+
+    /// Whether the name at `at` is known only to be read there, or to be no variable's.
+    fn only_reads(&self, at: usize) -> bool {
+        let Some(start) = self.start(at) else {
+            return true;
+        };
+        let after = |c: char| start > 1 && self.is(start - 1, c) && self.is(start - 2, c);
+        if self.in_pattern(at)
+            || (start > 0 && self.word(start - 1, &DECLARES))
+            || after('+')
+            || after('-')
+        {
+            return false;
+        }
+        match self.tok(at + 1) {
+            None | Some(Tok::HoleClose) => true,
+            Some(Tok::Word(_)) => {
+                !self.word(at + 1, &["of", "in"]) && self.tokens[at].line < self.tokens[at + 1].line
+            }
+            Some(Tok::Punct('=')) => {
+                // `W == x`, or a `W = W`, which changes nothing.
+                self.is(at + 2, '=') || (self.tok(at + 2) == self.tok(at) && self.ends(at + 2))
+            }
+            // Not `W += x`, `W ??= x` or `W++`.
+            Some(Tok::Punct(c @ ('+' | '?' | '|' | '&'))) => {
+                let twice = self.is(at + 2, *c);
+                !self.is(at + 2, '=') && !(twice && (*c == '+' || self.is(at + 3, '=')))
+            }
+            Some(Tok::Punct(c)) => ".),]};:![".contains(*c),
+            _ => false,
+        }
+    }
+
+    /// Whether the token at `at` is in what binds names: a pattern, a parameter list, or the head of
+    /// a loop over it.
+    fn in_pattern(&self, at: usize) -> bool {
+        let mut around = self.around[at];
+        while let Some(open) = around {
+            let Some(end) = closing(self.tokens, open) else {
+                return true;
+            };
+            let parameters = self.is(open, '(')
+                && self.is(end + 1, '{')
+                && !(open > 0 && self.word(open - 1, &CONTROLS));
+            let assigned = self.is(end + 1, '=') && !self.is(end + 2, '=');
+            if parameters || assigned || self.word(end + 1, &["of", "in"]) {
+                return true;
+            }
+            around = self.around[open];
+        }
+        false
+    }
+
+    /// The text the assignment to the name at `at` gives it; none when it is no literal's, or when
+    /// the assignment is no statement of its own and so need not run.
+    fn gives(&self, at: usize) -> Option<String> {
+        let start = self.start(at)?;
+        let own = start == 0 || {
+            let last = start - 1;
+            let control = self.is(last, ')')
+                && self.around[last].is_some_and(|open| open > 0 && self.word(open - 1, &CONTROLS));
+            let declared = || {
+                (0..last)
+                    .rev()
+                    .filter(|i| self.around[*i] == self.around[start])
+                    .find(|i| self.is(*i, ';') || self.word(*i, &DECLARES))
+                    .is_some_and(|i| !self.is(i, ';'))
+            };
+            match &self.tokens[last].tok {
+                Tok::Punct(';' | '{' | '}') => true,
+                Tok::Punct(',') => declared(),
+                tok => {
+                    self.word(last, &DECLARES)
+                        || (self.tokens[last].line < self.tokens[start].line
+                            && ends_statement(tok)
+                            && !control)
+                }
+            }
+        };
+        if !own
+            || self.in_pattern(at)
+            || !self.is(at + 1, '=')
+            || self.reading.borrow().contains(&at)
         {
             return None;
         }
-        // The brackets and the commas a name stands among in a pattern or a parameter list.
-        let mut end = at + 1;
-        while matches!(self.tok(end), Some(Tok::Punct(',' | ')' | ']' | '}'))) {
-            end += 1;
-            while self.tok(end - 1) == Some(&Tok::Punct(','))
-                && matches!(self.tok(end), Some(Tok::Word(_)))
-            {
-                end += 1;
-            }
-        }
-        match (self.tok(end), self.tok(end + 1)) {
-            (Some(Tok::Word(word)), _) if word == "of" || word == "in" => Some(None),
-            (Some(Tok::Punct('=')), Some(Tok::Punct('='))) => None,
-            (Some(Tok::Punct('=')), _) if end == at + 1 => {
-                Some(self.text(end + 1, at).map(|(text, _)| text))
-            }
-            (Some(Tok::Punct('=')), _) => Some(None),
-            _ => None,
-        }
+        self.reading.borrow_mut().push(at);
+        let text = self.text(at + 2, at);
+        self.reading.borrow_mut().pop();
+        text.map(|(text, _)| text)
     }
 
     /// The text of the literal or the variable that is the whole expression at `at`, and where it
@@ -186,11 +319,18 @@ impl Names<'_> {
             Tok::Word(name) => (self.value(name, before)?, at),
             _ => return None,
         };
-        let goes_on = matches!(
-            self.tok(end + 1),
-            Some(Tok::Punct('+' | '.' | '?' | '[' | '(' | '|' | '&'))
-        );
-        (!goes_on).then_some((text, end))
+        self.ends(end).then_some((text, end))
+    }
+
+    /// Whether the expression whose last token is at `end` goes no further.
+    fn ends(&self, end: usize) -> bool {
+        match self.tokens.get(end + 1) {
+            None => true,
+            Some(next) => {
+                matches!(next.tok, Tok::Punct(';' | ',' | ')' | '}'))
+                    || (self.tokens[end].line < next.line && !carries_on(&next.tok))
+            }
+        }
     }
 }
 

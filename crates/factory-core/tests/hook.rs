@@ -1921,9 +1921,9 @@ fn a_folder_in_a_variable_is_read_where_a_literal_gives_it() {
     };
     for (before, folder) in [
         ("const W = '/a';", "/a"),
-        ("let W = \"/a\"; W = '/b';", "/b"),
+        ("let W = \"/a\"; W = '/a'; W = W;", "/a"),
+        ("const x = f()\nconst W = '/a'\n", "/a"),
         ("globalThis.W = '/a';", "/a"),
-        ("let W = '/a'; W = W; W = `${W}/b`;", "/a/b"),
         ("const R = '/a', W = `${R}/b`;", "/a/b"),
         ("const V = '/a'; const W = V;", "/a"),
         ("const W = OLD;", "/old"),
@@ -1938,9 +1938,64 @@ fn a_folder_in_a_variable_is_read_where_a_literal_gives_it() {
         ("const W = '/a'; for (const W of all)", "${W}"),
         ("const W = '/a'; all.map((W, i) =>", "${W}"),
         ("const W = `${x}/b`;", "${x}/b"),
+        ("let W = '/a'; W = '/b';", "${W}"),
+        ("let W = '/a'; W = `${W}/b`;", "${W}"),
+        ("let W = '/a'; W += '/b';", "${W}"),
+        ("let W = '/a'; W ??= '/b';", "${W}"),
+        ("let W = '/a'; W ||= '/b';", "${W}"),
+        ("let W = '/a'; W &&= f();", "${W}"),
+        ("let W = 1; W++;", "${W}"),
+        ("let W = '/a'; --W;", "${W}"),
+        ("let W = '/a'; ({W} = f());", "${W}"),
+        ("let W = '/a'; ({x: [W]} = f());", "${W}"),
+        ("let W = '/a'; if (x) W = '/b';", "${W}"),
+        ("let W = '/a'; if (x) { W = '/b' }", "${W}"),
+        ("if (x) { globalThis.W = '/a' }", "${W}"),
+        ("let W = '/a'; x && (W = '/b');", "${W}"),
+        ("let W = '/a'; { const W = '/b'; }", "${W}"),
+        (
+            "let W = '/a'; const set = () => { W = '/b' }; set();",
+            "${W}",
+        ),
+        (
+            "const W = '/a'; Object.assign(globalThis, {W: '/b'});",
+            "${W}",
+        ),
+        ("const W = '/a'; globalThis[k] = '/b';", "${W}"),
+        ("let OLD; const W = OLD;", "${W}"),
+        ("const W = '/a' as x;", "${W}"),
+        ("const W = `${V}`, V = `${W}`;", "${V}"),
     ] {
-        assert_eq!(dir(&format!("{before} $`cd ${{W}} && git push`")), folder);
-        assert_eq!(dir(&format!("{before} $(`git -C ${{W}} push`)")), folder);
+        for push in ["$`cd ${W} && git push`", "$(`git -C ${W} push`)"] {
+            assert_eq!(dir(&format!("{before} {push}")), folder, "{before}");
+        }
+    }
+    // A name bound anywhere else in the script may be that one, wherever it is used.
+    for code in [
+        "async function f(OLD) { await $`git -C ${OLD} push` } await f(x)",
+        "const f = async function (OLD) { await $`git -C ${OLD} push` }",
+        "const o = { async f(a, OLD) { await $`git -C ${OLD} push` } }",
+        "const f = async (OLD = '/a') => { await $`git -C ${OLD} push` }",
+        "const f = async ({x: OLD}) => $`git -C ${OLD} push`",
+        "const f = async (...OLD) => $`git -C ${OLD} push`",
+        "const f = async OLD => $`git -C ${OLD} push`",
+        "try { f() } catch (OLD) { await $`git -C ${OLD} push` }",
+        "for (let OLD = '/a'; x; OLD = f()) await $`git -C ${OLD} push`",
+        "for (const x of all) { await $`git -C ${OLD} push`; OLD = x }",
+        "const f = () => $`git -C ${OLD} push`; OLD = x; await f()",
+        "class OLD {} await $`git -C ${OLD} push`",
+        "await $`git push`.cwd(OLD); function f(OLD) {}",
+    ] {
+        assert!(["${OLD}", "${…}"].contains(&dir(code).as_str()), "{code}");
+    }
+    for code in [
+        "for (const x of [OLD, y]) { f(x) } await $`git -C ${OLD} push`",
+        "if (f(OLD)) { g({cwd: OLD}) } await $`git -C ${OLD} push`",
+        "const x = OLD + '/a', y = OLD ?? x;\nawait $`git -C ${OLD} push`",
+        "all.map(async (x) => { await $`git -C ${OLD} push` })",
+        "const x = OLD\nawait $`git -C ${OLD} push`",
+    ] {
+        assert_eq!(dir(code), "/old", "{code}");
     }
     assert_eq!(dir("const W = '/a b'; $`cd ${W} && git push`"), "/a b");
     assert_eq!(dir("$`cd ${OLD}/x && git push`"), "/old/x");
