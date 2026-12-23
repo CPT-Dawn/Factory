@@ -357,6 +357,21 @@ pub fn parse(args: Vec<OsString>) -> Result<Cli, clap::Error> {
     Cli::from_arg_matches(&matches)
 }
 
+/// The hook that `factory hook <command>` runs, read without building the other commands: one
+/// runs on each tool call. None for any other line, options included: [`parse`] reads those.
+pub fn hook(args: &[OsString]) -> Option<HookCommand> {
+    let [_, group, command] = args else {
+        return None;
+    };
+    if group != "hook" {
+        return None;
+    }
+    let matches = HookCommand::augment_subcommands(clap::Command::new("hook"))
+        .try_get_matches_from([group, command])
+        .ok()?;
+    HookCommand::from_arg_matches(&matches).ok()
+}
+
 /// The commands of `factory` and of `devlab`, as `factory doctor` looks them up.
 pub fn trees() -> Vec<factory_core::doctor::Cli> {
     fn tree(command: &clap::Command) -> factory_core::doctor::Cli {
