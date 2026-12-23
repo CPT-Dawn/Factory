@@ -53,7 +53,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncWrite, Lines};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use super::check::{CHECK, CheckParams, PhoneCheck};
@@ -109,6 +109,8 @@ pub struct Lab {
     reader: Mutex<store::Reader>,
     /// Bumped on every change a waiter could be waiting for.
     changed: watch::Sender<u64>,
+    /// Wakes the keeper alone: a lease stopped using a device while a waiter was short of one.
+    idled: Notify,
     /// What `adb track-devices` showed last, and whether its stream still follows it.
     attached: watch::Sender<DeviceList>,
     /// Starts the one device tracker, on the first call that needs the device list.
@@ -304,6 +306,7 @@ impl Lab {
             store: Mutex::new(store),
             reader: Mutex::new(read_only),
             changed: watch::Sender::new(0),
+            idled: Notify::new(),
             attached: watch::Sender::new(DeviceList::default()),
             tracking: Once::new(),
             phones: OnceLock::new(),
@@ -739,7 +742,7 @@ impl Lab {
     }
 
     /// Something changed that no slot did (a list from adb, a probe, a stream that ended, a
-    /// request queued or gone, an emulator, an adb call's end): waiters look again, and no stack
+    /// request queued or gone, an emulator): waiters look again, and no stack
     /// sweep runs, since no stack is one phone's or one queued request's (#67 story 47: the
     /// cockpit's stack numbers don't move, nor docker get asked, on their account).
     fn notify_waiters(&self) {

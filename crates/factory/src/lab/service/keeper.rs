@@ -118,13 +118,18 @@ impl Lab {
     }
 
     /// Watches the adb call in `client` (#180): when it exits, its lease used its device until
-    /// then, and the keeper looks again.
+    /// then, and the keeper looks again if a waiter is short of one.
     pub(super) fn watch_adb(self: &Arc<Self>, client: Process) {
         let lab = Arc::clone(self);
         on_thread("lab-adb", move || {
             if host::wait_exit(client.pid, &client.start) {
-                let _ = lab.write(|c, now| activity::end_adb_session(c, &client, now));
-                lab.notify_waiters();
+                let wanted = lab.write(|c, now| {
+                    activity::end_adb_session(c, &client, now)?;
+                    activity::wanted(c)
+                });
+                if wanted.unwrap_or(true) {
+                    lab.idled.notify_one();
+                }
             }
         });
     }
@@ -509,7 +514,8 @@ fn reclaim(
     Ok(taken)
 }
 
-/// Looks, then waits for the next thing to fall due, a change to the board, or [`LOOK`].
+/// Looks, then waits for the next thing to fall due, a change to the board, a device a waiter may
+/// take once it idles, or [`LOOK`].
 async fn idle_loop(lab: Arc<Lab>) {
     let mut said = String::new();
     loop {
@@ -538,6 +544,7 @@ async fn idle_loop(lab: Arc<Lab>) {
         });
         tokio::select! {
             _ = changed.changed() => {}
+            () = lab.idled.notified() => {}
             () = tokio::time::sleep(wait) => {}
         }
     }

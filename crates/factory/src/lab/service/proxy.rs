@@ -233,9 +233,13 @@ impl Lab {
     }
 
     /// Connection `id` closed: its lease used what it used until now, and the keeper looks
-    /// again. Recorded before the connection is forgotten, so no look finds neither.
+    /// again if a waiter is short of a device. Recorded before the connection is forgotten, so no
+    /// look finds neither. One that used no device was forgotten as it was admitted.
     fn end_session(&self, id: u64) {
-        let ended = self.write(|c, now| {
+        if !lock(&self.proxies).sessions.contains_key(&id) {
+            return;
+        }
+        let wanted = self.write(|c, now| {
             let mut proxies = lock(&self.proxies);
             let Some((lease, uses)) = proxies.sessions.get(&id).cloned() else {
                 return Ok(false);
@@ -246,13 +250,13 @@ impl Lab {
                 }
             }
             proxies.sessions.remove(&id);
-            Ok(true)
+            activity::wanted(c)
         });
-        if ended.unwrap_or_else(|_| {
+        if wanted.unwrap_or_else(|_| {
             lock(&self.proxies).sessions.remove(&id);
             true
         }) {
-            self.notify_waiters();
+            self.idled.notify_one();
         }
     }
 }
