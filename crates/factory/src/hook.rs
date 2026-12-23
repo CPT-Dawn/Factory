@@ -10,7 +10,8 @@
 //! beside the result.
 //! A hook that cannot read its input exits 3: Claude Code shows that line and carries on, where
 //! exit 2 would block the call. A commit or push in a repository the hook cannot work out exits
-//! 2: it cannot be checked, so it must not run.
+//! 2: it cannot be checked, so it must not run. Only a REPL script's commit runs there, once its
+//! words are checked: the push checks the rest.
 
 use std::cell::LazyCell;
 use std::env;
@@ -314,7 +315,8 @@ fn deny(reason: &str) -> Value {
 /// The refusal for a commit, in any of its repositories, whose staged diff adds a private
 /// address from the owner's list, or a push whose commits do. A diff that cannot be read is refused
 /// too: the hook cannot say it is clean, and the line says how to look. A call in a repository
-/// the hook cannot work out fails with exit 2, which blocks it.
+/// the hook cannot work out fails with exit 2, which blocks it, but for a REPL script's commit: that
+/// is checked for its words alone, and the push checks the rest.
 fn leak(input: &Value, actions: &[GitAction]) -> Result<Option<String>, Failure> {
     // Read for its refusal of a config that still holds the list.
     config::hook_settings(&paths::config_dir())?;
