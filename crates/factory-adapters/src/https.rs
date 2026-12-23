@@ -17,9 +17,10 @@ use crate::gh::{Answer, HOST, printed};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long gh may take to give its token.
 const TOKEN_TIMEOUT: Duration = Duration::from_secs(10);
-/// How long a connection waits for its next request: past the minute the CI watcher leaves
-/// between two reads.
-const IDLE: Duration = Duration::from_secs(90);
+/// How long after a request the next one may still use its connection. GitHub closes one left idle
+/// for 30 s, as long as a wait leaves between two looks: a request that crosses with the close gets
+/// no answer.
+const IDLE: Duration = Duration::from_secs(25);
 /// The largest answer read: a page of 100 workflow runs is over a megabyte.
 const LARGEST: u64 = 64 << 20;
 

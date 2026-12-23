@@ -77,7 +77,7 @@ Status: every command above but `factory hook`, `factory recall`, `factory workt
 
 ## How the daemon reads GitHub
 
-The reads the daemon repeats (a wait's checks, the CI watcher's and the Docket's) go to `api.github.com` over HTTPS from inside the daemon, on connections it keeps for 90 s. Twenty of them take under 10 ms of CPU, against 1.5 s through `gh api`. The daemon asks `gh auth token` for the token once, keeps it in memory only, and asks again when GitHub answers 401.
+The reads the daemon repeats (a wait's checks, the CI watcher's and the Docket's) go to `api.github.com` over HTTPS from inside the daemon, and those of one look share a connection. Twenty reads on one connection take under 10 ms of CPU, against 1.5 s through `gh api`. A connection idle for 25 s is not used again, since GitHub closes it after 30. The daemon asks `gh auth token` for the token once, keeps it in memory only, and asks again when GitHub answers 401.
 
 When gh has no token, or a request gets no answer within 15 s, the daemon says so once in its log and `gh api` does the reads for the next minute. Job logs, `gh pr view`, `gh event listen`, the stats pass and every host other than github.com always go through `gh`.
 

@@ -638,6 +638,9 @@ pub struct Request {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Manner {
     Answers,
+    /// It answers, and closes the connection after the commit statuses, the last read of a look,
+    /// as GitHub closes one left idle.
+    ClosesIdle,
     /// It closes the connection.
     HangsUp,
     /// It says nothing and keeps the connection open.
@@ -689,6 +692,17 @@ impl Api {
         fs::write(self.dir.join("token"), format!("{token}\n")).expect("write gh's token");
     }
 
+    /// Makes `gh auth token` hang until [`Api::lose_token`].
+    pub fn hold_token(&self) {
+        fs::write(self.dir.join("hold-token"), "").expect("hold gh's token");
+    }
+
+    /// Has gh hold no token, and say so to whoever asks or asked.
+    pub fn lose_token(&self) {
+        fs::remove_file(self.dir.join("token")).expect("remove gh's token");
+        let _ = fs::remove_file(self.dir.join("hold-token"));
+    }
+
     /// Takes `token` alone from now on.
     pub fn takes(&self, token: &str) {
         token.clone_into(&mut self.state.lock().expect("the api").token);
@@ -736,8 +750,8 @@ fn talk(mut stream: TcpStream, connection: usize, script: &Path, state: &Mutex<S
             (state.manner, state.token == request.token)
         };
         let answer = match manner {
-            Manner::Answers if taken => answered(script, &request),
-            Manner::Answers => {
+            Manner::Answers | Manner::ClosesIdle if taken => answered(script, &request),
+            Manner::Answers | Manner::ClosesIdle => {
                 "HTTP/2.0 401 Unauthorized\n\n{\"message\":\"Bad credentials\"}".to_owned()
             }
             Manner::HangsUp | Manner::Silent => String::new(),
@@ -749,6 +763,7 @@ fn talk(mut stream: TcpStream, connection: usize, script: &Path, state: &Mutex<S
             .and_then(|status| status.parse().ok())
             .unwrap_or(0);
         let status = request.status;
+        let last = manner == Manner::ClosesIdle && request.path.contains("/status?");
         state.lock().expect("the api").requests.push(request);
         if manner == Manner::HangsUp {
             return;
@@ -763,7 +778,7 @@ fn talk(mut stream: TcpStream, connection: usize, script: &Path, state: &Mutex<S
             304 => String::new(),
             _ => format!("Content-Length: {}\r\n", body.len()),
         };
-        if write!(stream, "{head}\r\n{length}\r\n{body}").is_err() {
+        if write!(stream, "{head}\r\n{length}\r\n{body}").is_err() || last {
             return;
         }
     }
@@ -794,6 +809,7 @@ pr)
 repo)
     echo 'https://github.com/CPT-Dawn/shop' ;;
 auth)
+    while [ -f "$G/hold-token" ]; do sleep 0.05; done
     if [ -f "$G/token" ]; then cat "$G/token"; else echo 'no oauth token found for github.com' >&2; exit 1; fi ;;
 api)
     shift

@@ -240,6 +240,19 @@ fn without_a_token_nothing_is_asked_over_https() {
 }
 
 #[test]
+fn a_connection_closed_while_it_was_idle_is_opened_again() {
+    let (sandbox, github, api) = Api::serve(polling(), TOKEN);
+    api.manner(Manner::ClosesIdle);
+
+    let out = wait_through(&sandbox, &github, || {
+        api.requests().iter().any(|request| request.connection == 3)
+    });
+
+    assert_passed(&out);
+    assert_eq!(gh_calls(&sandbox, "api"), 0, "gh read GitHub");
+}
+
+#[test]
 fn a_request_without_an_answer_leaves_the_reads_to_gh_for_a_minute() {
     let (sandbox, github, api) = Api::serve(polling(), TOKEN);
     api.manner(Manner::HangsUp);
