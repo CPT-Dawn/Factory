@@ -548,5 +548,5 @@ fn an_adb_call_nobody_waits_behind_costs_the_daemon_few_reads() {
     let ran = finish(run);
 
     assert_eq!(ran.code, 0, "{ran:?}");
-    assert!(each < 80, "{each} reads for one adb call");
+    assert!(each < 50, "{each} reads for one adb call");
 }

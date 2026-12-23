@@ -10,6 +10,7 @@
 
 mod keeper;
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -636,20 +637,27 @@ impl Lab {
     ) -> Answer<(T, Vec<String>)> {
         let mut store = lock(&self.store);
         let now = now();
+        // Each process is looked up once: one owner may hold several leases.
+        let looked = RefCell::new(HashMap::new());
+        let alive = |pid: i64, start: &str| {
+            *looked
+                .borrow_mut()
+                .entry((pid, start.to_owned()))
+                .or_insert_with(|| host::alive(pid, start))
+        };
         let (freed, unreserved, unstopped, ended, out) = store
             .write(|c| {
-                let (freed, unreserved) = store::gc(c, now, &host::alive)?;
-                let unstopped = store::clear_dead_stoppers(c, &host::alive)?;
+                let (freed, unreserved) = store::gc(c, now, &alive)?;
+                let unstopped = store::clear_dead_stoppers(c, &alive)?;
                 let attached = self.callers().clone();
                 let pruned = store::prune_waiters(
                     c,
                     now_ms(),
                     AWAY_GRACE_MS,
                     &|id| attached.contains(&id),
-                    &host::alive,
+                    &alive,
                 )?;
-                let orphans =
-                    store::take_orphan_runs(c, &|id| attached.contains(&id), &host::alive)?;
+                let orphans = store::take_orphan_runs(c, &|id| attached.contains(&id), &alive)?;
                 let mut ended = Vec::new();
                 for run in &orphans {
                     ended.extend(store::end_run_lease(c, run.id, now)?);
