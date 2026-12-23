@@ -123,6 +123,9 @@ pub struct Push {
     /// Whether the annotated tags of what it sends go too: `--follow-tags` or
     /// `--no-follow-tags`; none leaves it to the config.
     pub follow_tags: Option<bool>,
+    /// Whether it turns the pre-push hook off: `--no-verify`, or a `core.hooksPath` from git's
+    /// own `-c` or `--config-env`.
+    pub unhooked: bool,
 }
 
 /// One thing a push sends.
@@ -172,6 +175,9 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
             match git_actions(command) {
                 actions if actions.is_empty() => PreTool::Allow,
                 actions => {
+                    if let Some(reason) = guard::unhooked_push(&actions) {
+                        return PreTool::Block(reason);
+                    }
                     let hint = match tool {
                         // The hint is about a time limit Monitor doesn't have.
                         "Monitor" => None,
@@ -599,7 +605,9 @@ fn actions_of(command: &str, parts: Vec<Part>) -> Vec<GitAction> {
                     }
                 } else {
                     (tracked, added) = (false, None);
-                    push = Some(push_args(args));
+                    let mut sent = push_args(args);
+                    sent.unhooked |= git.hooks_path;
+                    push = Some(sent);
                 }
                 let action = GitAction {
                     dir: git.dir,
@@ -831,7 +839,7 @@ fn identity_variables(seen: &Values) -> Vec<(String, String)> {
 
 /// The long options of `git push` that take the next word as their value when no `=` gives it.
 const PUSH_LONG_VALUES: &[&str] = &["repo", "push-option", "receive-pack", "exec"];
-/// Its other long options that say what it sends.
+/// Its other long options that say what it sends, or that its hook does not run.
 const PUSH_LONG: &[&str] = &[
     "all",
     "branches",
@@ -840,15 +848,17 @@ const PUSH_LONG: &[&str] = &[
     "no-follow-tags",
     "mirror",
     "delete",
+    "no-verify",
 ];
 
 /// What `git push` was told to send: its remote, then its refspecs, and the options that send
-/// more or delete.
+/// more, delete or skip the hook.
 fn push_args(args: &[String]) -> Push {
     let mut remote = None;
     let mut specs: Vec<&str> = Vec::new();
     let (mut branches, mut tags, mut delete) = (false, false, false);
     let mut follow_tags = None;
+    let mut unhooked = false;
     let mut skip_next = false;
     let mut options_end = false;
     for (at, arg) in args.iter().enumerate() {
@@ -875,6 +885,7 @@ fn push_args(args: &[String]) -> Push {
                 "no-follow-tags" => follow_tags = Some(false),
                 "mirror" => specs.push("refs/*"),
                 "delete" => delete = true,
+                "no-verify" => unhooked = true,
                 "repo" => {
                     let given = value
                         .map(str::to_owned)
@@ -947,6 +958,7 @@ fn push_args(args: &[String]) -> Push {
         remote,
         refs,
         follow_tags,
+        unhooked,
     }
 }
 
@@ -981,6 +993,8 @@ struct GitGlobals<'a> {
     work_tree: Option<String>,
     /// The `-c` configuration that says who commits.
     config: Vec<String>,
+    /// Whether `-c` or `--config-env` gives a `core.hooksPath`.
+    hooks_path: bool,
     rest: &'a [String],
 }
 
@@ -996,9 +1010,17 @@ impl<'a> GitGlobals<'a> {
             }
         }
         let mut config = Vec::new();
+        let mut hooks_path = false;
         let mut at = 0;
         while let Some(arg) = args.get(at) {
             let value = args.get(at + 1).cloned();
+            let setting = match arg.as_str() {
+                "-c" | "--config-env" => value.as_deref(),
+                _ => arg.strip_prefix("--config-env="),
+            };
+            hooks_path |= setting
+                .and_then(|setting| setting.split('=').next())
+                .is_some_and(|key| key.eq_ignore_ascii_case("core.hooksPath"));
             match arg.split_once('=') {
                 _ if arg == "-C" => {
                     if let Some(next) = &value {
@@ -1039,6 +1061,7 @@ impl<'a> GitGlobals<'a> {
             work_tree: from_dir(work_tree),
             dir,
             config,
+            hooks_path,
             rest: args.get(at..).unwrap_or_default(),
         }
     }

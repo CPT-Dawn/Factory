@@ -18,6 +18,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 - `factory stats jobs --repo <repo> --since <date>` lists a repo's CI jobs of the last 30 days from the daemon's database, with run, branch, runner, times and conclusion, and asks GitHub nothing. The pre-tool hook names it once to an agent that asks GitHub for the jobs of one run after another.
 - `factory status` has a `github:` row while the owner's GitHub calls are low or used up, with the local time they come back. `--json` always has the figures, under `github`.
+- The pre-tool hook refuses a `git push` that turns the pre-push hook off, with `--no-verify` or with `git -c core.hooksPath=…`, in a REPL script too. The refusal says to give the push its time and to report a hook that fails for a reason outside the work.
 
 ### Changed
 
