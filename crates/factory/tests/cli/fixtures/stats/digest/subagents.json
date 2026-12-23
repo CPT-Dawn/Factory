@@ -8,16 +8,21 @@
         "description": "Audit tickets vs PRD",
         "tokens": 122,
         "toolCalls": 4,
-        "errors": 1
+        "errors": 1,
+        "classes": {
+          "other": 1
+        }
       },
       {
         "id": "b2y",
         "description": "Say hi.",
         "tokens": 3,
         "toolCalls": 2,
-        "errors": 0
+        "errors": 0,
+        "classes": {}
       }
     ],
-    "more": 0
+    "more": 0,
+    "errors": 1
   }
 }

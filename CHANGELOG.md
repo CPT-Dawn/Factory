@@ -74,6 +74,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - A stats pass and the CI watcher read each checkout's own repository when they inherited a git hook's `GIT_DIR`.
 - `factory wait` refuses a `--timeout` over ten years. A huge one used to crash it.
 - A bare `~` as a `[stats]` path in the config means the home directory, as `~/` does.
+- `factory stats digest` lists and counts the errors `factory stats errors` does, each with its class, the ones inside REPL scripts and subagents included. It said 0 for a session with hundreds. It also lists the messages you sent while a turn ran, with their time.
 
 ## 1.1.0, 2026-12-22
 
