@@ -148,8 +148,8 @@ before them. Only a prompt length other than 100K that sets a price apart needs 
 ## Session digests
 
 `factory stats digest` boils one Claude Code session log and its subagents' logs down for a
-retro, as the bun tool's `factory-stats digest` did, byte for byte on its fixtures (#255). It
-reads the logs, not the store. The session is a log's path, a session id or id prefix (the newest
+retro, as the bun tool's `factory-stats digest` did (#255), but for its errors and the messages
+queued mid-turn (#357). It reads the logs, not the store. The session is a log's path, a session id or id prefix (the newest
 match under `~/.claude/projects`), or by default the newest session of the working directory.
 The digest goes to `<state>/stats/digest_<session>_<mode>[+<agent>][~<hash>].txt` and the line
 names it. `<session>` and `<agent>` are the log's name and `--agent`, each character other than
@@ -166,6 +166,15 @@ One mode at a time:
 
 - none: tokens per API request, user prompts, tool calls by tool, errors, the largest tool
   results and a line per subagent; `--subagents` is that last section alone.
+
+  An error is what `factory stats errors` lists for the same log: a failure by its classifier,
+  those of a REPL script's own calls included, with neither noise nor red test runs. Each line of
+  the errors section, the main thread's, names the tool and the class; a subagent's line counts its
+  errors by class. The subagent section's heading counts the errors of every subagent, those past
+  its 40 lines too, and the count on the digest's line adds the main thread's.
+
+  The user prompts include each message the owner sent while a turn ran, after the time it was
+  sent (`HH:MM:SS`, UTC).
 - `--grep <RE>`: the Bash and REPL calls whose command matches a JavaScript regular expression
   (no lookaround or back-references), one line each with its result; a REPL script's result is
   read from the repl-eval event that delivered it, and a command it ran points at it (`(in #N)`).
@@ -176,4 +185,5 @@ One mode at a time:
   whole transcript, and narrows `--grep` and `--polling` to it.
 
 Each section stops at 40 lines and says how many more there were. `--json` prints the bun tool's
-JSON.
+JSON, where each error is `{ts, tool, cls, kind, snippet}` and each subagent also has its
+`classes` with their counts, and `subagents.errors` counts those of every subagent.

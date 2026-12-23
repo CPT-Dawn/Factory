@@ -1,6 +1,6 @@
 //! `factory stats digest`: one Claude Code session log and its subagents' boiled down for a
 //! retro, as the bun tool's `factory-stats digest` did (#255). The digest goes to
-//! `<state>/stats/`, named by [`file_name`], and the line names it; `--json` prints the bun tool's JSON. The
+//! `<state>/stats/`, named by [`file_name`], and the line names it; `--json` prints its JSON. The
 //! name carries what selects the digest, so digests of one session that agents run in parallel
 //! never write over each other (#312).
 
