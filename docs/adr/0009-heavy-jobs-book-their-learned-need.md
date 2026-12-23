@@ -14,7 +14,8 @@ While a job runs, room counts what its need leaves over what it holds now, since
 
 ## Consequences
 
-- A job waits in the one queue, by age. A waiting job holds back later claims on memory, so small ones can't starve it, and lets a request that claims none go first. The device queue has the same rule for phones. An owner whose job runs doesn't wait behind another job for a stack or an emulator: its own job may be what asks, and the waiting one may be waiting for that job to end.
+- A job waits in the one queue, by age, among the claims on memory. A waiting job holds back later claims on memory, so small ones can't starve it, and lets a request that claims none go first. A job in turn waits only behind requests that wait for memory: one that waits for a slot or a phone may wait for the very lease the job runs in, and takes nothing from it.
+- A caller that holds a lease in its worktree doesn't queue its job behind others that wait for memory, and one that runs a job doesn't queue a lease behind them. They may wait for what that lease or job holds, which ends only after the inner request has run. It still waits until room covers its need.
 - What a command leaves running in its scope is stopped when it ends. A build daemon that stayed would hold memory nobody booked, and the next build would run in it, outside its own scope, and be measured far too small.
 - Every measured run counts, a failed one too, as for a CI job. A job that ends before the daemon's first look leaves no measurement.
 - A job inside a job books nothing: the outer one is measured with it, and waiting for memory the outer one holds would never end.

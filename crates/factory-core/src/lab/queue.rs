@@ -2,8 +2,9 @@
 //! until one of its own leases ends, so it must not hold up the owners behind it. So does a waiter
 //! short of devices, for the waiters that ask for none of the kind it waits for (#58): FIFO holds
 //! only among waiters for the same devices. One short of the phones it names holds up only the
-//! waiters that name no other, and those phones are promised to it ([`promised`]). And so does a
-//! job (`devlab job`, ADR 0009), which waits for memory alone, for the requests that claim none.
+//! waiters that name no other, and those phones are promised to it ([`promised`]). A job (`devlab
+//! job`, ADR 0009) claims memory alone: it holds up only the requests that claim some, and only a
+//! waiter that waits for memory holds it up.
 
 use std::collections::BTreeSet;
 
@@ -27,13 +28,13 @@ pub struct DeviceNeed {
     pub short: bool,
 }
 
-/// What a waiter claims of the host's memory, as far as its place in the queue goes.
+/// What a waiter claims of the host's memory, as far as its place in the queue goes: for the request
+/// being decided what it asks for, for the others what they were last seen to wait for.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MemoryClaim {
     #[default]
     None,
-    /// A stack to start, or a device that may be an emulator to boot. Known of the request being
-    /// decided alone.
+    /// A stack to start, or a device that may be an emulator to boot.
     Part,
     /// A job: it asks for nothing else.
     Job,
@@ -218,7 +219,7 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
     }
     let kind = |e: &QueueEntry| e.devices.map(|d| takes(&d, (counts.phones)(&e.owner)));
     let wants = mine.and_then(kind);
-    let claims_memory = mine.is_some_and(|e| e.memory != MemoryClaim::None);
+    let claims = mine.map_or(MemoryClaim::None, |e| e.memory);
     // The kinds of device the waiters stepping aside so far wait for: a waiter is short of
     // devices, or queued behind one that is and that it competes with. Either waits on devices,
     // and lets a request that doesn't compete for its own go ahead of it.
@@ -228,8 +229,15 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
         if e.id == me {
             return true;
         }
-        if capped(e, counts) || (e.memory == MemoryClaim::Job && !claims_memory) {
+        if capped(e, counts) {
             return false;
+        }
+        match (e.memory, claims) {
+            (MemoryClaim::Job, MemoryClaim::None) | (MemoryClaim::None, MemoryClaim::Job) => {
+                return false;
+            }
+            (MemoryClaim::Part, MemoryClaim::Job) => return true,
+            _ => {}
         }
         let on_devices = kind(e).filter(|theirs| {
             e.devices.is_some_and(|d| d.short)
@@ -537,8 +545,37 @@ mod tests {
         assert!(goes(&[job.clone(), asks(MemoryClaim::None)], 2));
         assert!(!goes(&[job.clone(), asks(MemoryClaim::Part)], 2));
         assert!(!goes(&[job.clone(), asks(MemoryClaim::Job)], 2));
-        // A job takes its turn behind any request that came first, whatever that one claims.
-        assert!(!goes(&[other(1), QueueEntry { id: 2, ..job }], 2));
+    }
+
+    /// A request that waits for a slot or a phone may wait for the very lease a job runs in.
+    #[test]
+    fn a_job_is_held_up_only_by_the_waiters_that_wait_for_memory() {
+        let goes = |first: QueueEntry| {
+            let job = QueueEntry {
+                project: None,
+                cap: None,
+                memory: MemoryClaim::Job,
+                ..other(2)
+            };
+            queue_turn(&[first, job], 2, &counts(&held(0)), 0).is_none()
+        };
+        let emulator = Some(DeviceNeed {
+            want: 1,
+            cap: 1,
+            lacks: 1,
+            mode: Mode::Emulator,
+            short: true,
+        });
+        let first = |memory: MemoryClaim, devices: Option<DeviceNeed>| QueueEntry {
+            memory,
+            devices,
+            ..lead(1)
+        };
+        assert!(goes(first(MemoryClaim::None, None)));
+        assert!(goes(first(MemoryClaim::None, emulator)));
+        assert!(!goes(first(MemoryClaim::Part, None)));
+        assert!(!goes(first(MemoryClaim::Part, emulator)));
+        assert!(!goes(first(MemoryClaim::Job, None)));
     }
 
     #[test]

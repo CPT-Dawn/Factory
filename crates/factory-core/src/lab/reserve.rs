@@ -275,7 +275,7 @@ mod tests {
             room_mb: 0,
             floor_mb: 0,
             ci_headroom_mb: 0,
-            job_owners: Default::default(),
+            job_callers: Default::default(),
         }
     }
 

@@ -9,7 +9,7 @@ use std::process::Child;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
 
-use crate::lab::{Agent, devlab, for_owner, lab_in, owned, write_machine_config};
+use crate::lab::{Agent, FullDemo, devlab, for_owner, lab_in, owned, write_machine_config};
 use crate::support::world::{World, poll_until};
 use crate::support::{Sandbox, finish, processes_naming, run, spawn, stop_daemon};
 
@@ -120,6 +120,20 @@ fn grow(sandbox: &Sandbox, mb: u64) {
 
 fn held(sandbox: &Sandbox) -> Value {
     status(sandbox)["lab"]["jobs"][0]["held_mb"].clone()
+}
+
+/// Has the job `name` of the worktree demo-a measured at `held_mb`, as a daemon before this one
+/// logged it.
+fn measure(sandbox: &Sandbox, name: &str, held_mb: u64) {
+    let args = [
+        "log",
+        "job-end",
+        "repo=demo-a",
+        &format!("job={name}"),
+        &format!("held_mb={held_mb}"),
+    ];
+    let out = sandbox.factory(&args);
+    assert_eq!(out.code, 0, "{out:?}");
 }
 
 /// The one `job-end` there is by now.
@@ -420,6 +434,63 @@ fn a_job_runs_inside_a_lease_and_a_job_inside_it_books_nothing_more() {
         .map(|job| &job["name"])
         .collect();
     assert_eq!(names, ["outer"]);
+}
+
+/// The other owner waits for the slot of the lease the job runs in, so it can't go first.
+#[test]
+fn a_job_inside_a_lease_does_not_wait_behind_a_request_for_that_leases_slot() {
+    let (sandbox, world) = jobs_lab(8192);
+    let demo = FullDemo::hold(&sandbox, &world);
+    let (wt, agent) = demo.holder(0);
+    let waiter = Agent::start();
+    let other = world.worktree("demo-c");
+    let ask = ["run", "--no-device", "--wait", "60", "--", "true"];
+    let queued = spawn(for_owner(&sandbox, &other, waiter.pid(), &ask));
+    holds(&sandbox, 0, 1);
+
+    let args = ["job", "build", "--wait", "0", "--", "echo", "ran"];
+    let job = run(for_owner(&sandbox, wt, agent.pid(), &args));
+
+    assert_eq!((job.code, job.stdout.as_str()), (0, "ran\n"), "{job:?}");
+    demo.free_one(&sandbox);
+    assert_eq!(finish(queued).code, 0);
+}
+
+/// The first waiter's stack needs the memory the lease's stack holds, so it can't go first.
+#[test]
+fn a_job_inside_a_lease_does_not_wait_behind_a_request_for_memory() {
+    let (sandbox, world) = jobs_lab(8192);
+    let (wt, other) = (world.worktree("demo-a"), world.worktree("demo-b"));
+    let (a, b, c) = (Agent::start(), Agent::start(), Agent::start());
+    let args = ["acquire", "--no-device", "--stack", "--quiet"];
+    let lease = run(for_owner(&sandbox, &wt, a.pid(), &args));
+    assert_eq!(lease.code, 0, "{lease:?}");
+    // A look at the stacks after the lease's came up: room then books nothing more for it.
+    assert_eq!(owned(&sandbox, &other, &["acquire", "--no-device"]).code, 0);
+    assert_eq!(owned(&sandbox, &other, &["release"]).code, 0);
+    assert!(poll_until(|| status(&sandbox)["lab"]["room"]["stacks"] == 0));
+    // Room for a small job and none for a stack.
+    measure(&sandbox, "small", 100);
+    sandbox.mem_available_mb(1500);
+    let ask = ["acquire", "--no-device", "--stack", "--wait", "60"];
+    let queued = spawn(for_owner(&sandbox, &other, b.pid(), &ask));
+    holds(&sandbox, 0, 1);
+    let job = |agent: &Agent| {
+        let args = ["job", "small", "--wait", "0", "--", "echo", "ran"];
+        run(for_owner(&sandbox, &wt, agent.pid(), &args))
+    };
+    // One outside the lease takes its turn behind the stack, which waits for memory.
+    assert!(poll_until(|| job(&c).stderr.contains("queued behind")));
+
+    let inside = job(&a);
+
+    assert_eq!(
+        (inside.code, inside.stdout.as_str()),
+        (0, "ran\n"),
+        "{inside:?}"
+    );
+    sandbox.mem_available_mb(8192);
+    assert_eq!(finish(queued).code, 0);
 }
 
 /// The waiting job needs what the running one holds, so it can't go first.

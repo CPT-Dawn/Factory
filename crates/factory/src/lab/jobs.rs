@@ -55,9 +55,10 @@ pub struct JobRow {
 }
 
 impl JobRow {
-    /// Its owner as the leases and the queue name it ([`super::wire::Owner::key`]).
-    pub fn owner_key(&self) -> String {
-        format!("{}:{}", self.owner.pid, self.owner.start)
+    /// Its owner, as the leases and the queue name it ([`super::wire::Owner::key`]), and worktree.
+    pub fn caller(&self) -> (String, String) {
+        let owner = format!("{}:{}", self.owner.pid, self.owner.start);
+        (owner, self.worktree.clone())
     }
 
     /// The scope its command runs in. The client's pid keeps the name from one an earlier store

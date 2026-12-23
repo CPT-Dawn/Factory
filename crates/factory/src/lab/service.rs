@@ -34,6 +34,7 @@ use factory_core::lab::emulator::{
     Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
     unit_name,
 };
+use factory_core::lab::events::waits_for_memory;
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
@@ -1999,11 +2000,12 @@ fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
     Ok(leases)
 }
 
-/// The queue, each waiter with what it asks of devices and the phones it names, and whether it is
-/// a job.
+/// The queue, each waiter with what it asks of devices, the phones it names, and whether it is a
+/// job or was last seen to wait for memory.
 fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
     let asks = activity::asks(c)?;
     let jobs = jobs::queued(c)?;
+    let reasons = events::wait_reasons(c)?;
     let mut named = activity::named(c)?;
     Ok(store::waiters(c)?
         .iter()
@@ -2012,6 +2014,8 @@ fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
             named: named.remove(&w.id),
             memory: if jobs.contains_key(&w.id) {
                 MemoryClaim::Job
+            } else if reasons.get(&w.id).is_some_and(|why| waits_for_memory(why)) {
+                MemoryClaim::Part
             } else {
                 MemoryClaim::None
             },
@@ -2064,7 +2068,7 @@ fn grant_board(
         room_mb: free.room_mb,
         floor_mb: facts.cfg.host_floor_mb,
         ci_headroom_mb: free.ci_headroom_mb,
-        job_owners: jobs::all(c)?.iter().map(JobRow::owner_key).collect(),
+        job_callers: jobs::all(c)?.iter().map(JobRow::caller).collect(),
     })
 }
 
