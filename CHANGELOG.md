@@ -11,6 +11,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - `devlab run` and `acquire` take `--serial` and `--model` to lease the phone they name, and `--api LEVEL` to lease an emulator of that Android API level.
 - `devlab check` says which phones have a secure lock, a boot that times out names the journal that says why, and a stack run that never used its phone is told about `--no-device`.
 - `devlab each [options] [--jobs N] -- <cmd> ::: <item>...` runs a command once per item on every ready phone at once, each item on a device and slot of its own. It prints a line as each item ends and keeps each one's output in a log.
+- `devlab job <name> [--wait <time>] -- <cmd...>` runs a heavy command once the PC has memory for it, and learns what each name needs from its runs. Stacks and emulators wait for memory a running job has yet to take. The machine config's `jobRamMB` is what a name books before its first run, 2048 by default.
 - `devlab run --own` and `devlab acquire --own` take a new lease even when the worktree holds one.
 - `devlab run` and `devlab exec` give the command `DEVLAB_COMMAND_START`, the epoch second it started, so a deadline need not count the wait in the queue. A value the caller set is kept.
 - The machine config's `emulatorGuestMB` sets the memory an emulator's guest has: 2560 by default, which is what every guest had, and 4096 for a 4 GB one.
@@ -18,6 +19,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 - `factory stats jobs --repo <repo> --since <date>` lists a repo's CI jobs of the last 30 days from the daemon's database, with run, branch, runner, times and conclusion, and asks GitHub nothing. The pre-tool hook names it once to an agent that asks GitHub for the jobs of one run after another.
 - `factory status` has a `github:` row while the owner's GitHub calls are low or used up, with the local time they come back. `--json` always has the figures, under `github`.
+- The pre-tool hook refuses a `git push` that turns the pre-push hook off, with `--no-verify` or with `git -c core.hooksPath=…`, in a REPL script too. The refusal says to give the push its time and to report a hook that fails for a reason outside the work.
 
 ### Changed
 
@@ -49,6 +51,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 ### Fixed
 
+- The pre-tool hook's hint about a `git push` timeout fits the call. A push from a REPL script with enough time gets none, one with too little gets the `.timeout(…)` advice once, also when a helper or a variable gives the timeout, and never the Bash tool's `run_in_background`. A push that only deletes refs gets none.
 - A `factory wait ci` makes the CI watcher read the repo it waits on, and no longer every repo in `~/Kode`. Each start of a wait had cost about 40 repos at eight `gh` calls each. A repo nothing watches is read once an hour instead, its main too.
 - The CI watcher sends every repo's ETags again. It forgot those of each repo a read left out, so that repo's next read was charged in full.
 - An emulator that crashes or is stopped gives its place back at once, and one whose config changed starts again. Newer systemd (seen with 262) answers 4 for a unit that is gone, which the lab did not take for ended: the place stayed taken for up to 10 minutes, and a changed AVD failed with "would not stop".
@@ -73,6 +76,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - A stats pass and the CI watcher read each checkout's own repository when they inherited a git hook's `GIT_DIR`.
 - `factory wait` refuses a `--timeout` over ten years. A huge one used to crash it.
 - A bare `~` as a `[stats]` path in the config means the home directory, as `~/` does.
+- `factory stats digest` lists and counts the errors `factory stats errors` does, each with its class, the ones inside REPL scripts and subagents included. It said 0 for a session with hundreds. It also lists the messages you sent while a turn ran, with their time.
 
 ## 1.1.0, 2026-12-22
 

@@ -5,7 +5,7 @@ use factory_core::event::{Fields, is_numeric_field};
 use factory_core::lab::devices::{Mode, PlanInput, Unready, plan_devices};
 use factory_core::lab::events::{
     Asked, LeaseEnd, LeaseFacts, lease_end, lease_start, readiness, reclaim, short_id, spans,
-    wait_gave_up, wait_granted, wait_reason,
+    wait_gave_up, wait_granted, wait_reason, waits_for_slot_or_device, without_names,
 };
 use factory_core::lab::ready::Readiness;
 use serde_json::{Value, json};
@@ -128,6 +128,42 @@ fn a_phone_wait_reason_keeps_the_busy_and_unready_counts() {
             "unauthorized": 1,
         })
     );
+}
+
+#[test]
+fn only_a_wait_for_a_slot_or_a_device_is_told_as_one() {
+    for why in [
+        "all 2 stack slots of demo are held",
+        "no free phone (2 phone(s) busy)",
+        "no free phone (0 phone(s) busy) and the emulator cap (2) is reached",
+        "adb is restarting",
+    ] {
+        assert!(waits_for_slot_or_device(why), "{why}");
+    }
+    for why in [
+        "queued behind claude:1 @ main (waiting since 0 min)",
+        "too little memory to start a stack (100 MB free, need 7168)",
+        "no free phone (0 phone(s) busy) and too little memory for an emulator (1 MB free, need 2)",
+        "words no version has said yet",
+        "",
+    ] {
+        assert!(!waits_for_slot_or_device(why), "{why}");
+    }
+}
+
+#[test]
+fn the_names_of_the_user_and_their_home_are_taken_out_of_a_text_word_by_word() {
+    let private = ["ann".to_owned(), "ann.lee".to_owned(), String::new()];
+    for (text, shown) in [
+        ("ann", "~"),
+        ("build", "build"),
+        ("deploy-ann, ann.lee's", "deploy-~, ~'s"),
+        ("/home/ann/shop", "/home/~/shop"),
+        ("annex scan plann", "annex scan plann"),
+        ("annann ann", "annann ~"),
+    ] {
+        assert_eq!(without_names(text, &private), shown);
+    }
 }
 
 #[test]

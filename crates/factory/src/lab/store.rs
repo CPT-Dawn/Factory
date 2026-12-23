@@ -14,7 +14,7 @@ use super::wire::{
 use factory_core::lab::emulator::avd_name;
 use factory_core::lab::events::LeaseEnd;
 
-use super::{activity, events, readiness, reservations, stack};
+use super::{activity, events, jobs, readiness, reservations, stack};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS leases (
@@ -220,6 +220,7 @@ impl Store {
         tx.execute_batch(readiness::SCHEMA)?;
         tx.execute_batch(activity::SCHEMA)?;
         tx.execute_batch(events::SCHEMA)?;
+        tx.execute_batch(jobs::SCHEMA)?;
         if version < VERSION {
             tx.pragma_update(None, "user_version", VERSION)?;
         }
@@ -911,6 +912,7 @@ pub fn delete_waiter(c: &Connection, id: i64) -> rusqlite::Result<bool> {
     // What it last waited for goes with it.
     c.execute("DELETE FROM wait_reasons WHERE waiter = ?1", [id])?;
     c.execute("DELETE FROM own_waiters WHERE waiter = ?1", [id])?;
+    jobs::forget_waiter(c, id)?;
     Ok(c.execute("DELETE FROM waiters WHERE id = ?1", [id])? > 0)
 }
 

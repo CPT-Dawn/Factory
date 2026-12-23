@@ -491,6 +491,8 @@ fn a_stack_is_measured_from_its_containers_and_its_project_then_needs_its_peak()
         "stacks_mb",
         "emulators",
         "emulators_mb",
+        "jobs",
+        "jobs_mb",
         "free_mb",
     ] {
         assert!(room[part].is_i64(), "{part}: {room}");

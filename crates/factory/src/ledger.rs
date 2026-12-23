@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::clock;
 use crate::lock;
-use crate::needs::{CI_JOB_END, STACK_END};
+use crate::needs::{CI_JOB_END, JOB_END, STACK_END};
 
 /// Whether an event's field names `want`. A repo or slug of digits is stored as a number, so
 /// what each prints is compared.
@@ -85,6 +85,12 @@ fn measured(line: &str, peaks: &mut Peaks) {
                 peaks.add_ci(repo, job, held);
             }
         }
+        Some(JOB_END) => {
+            if let (Some(repo), Some(job), Some(held)) = (text("repo"), text("job"), mb("held_mb"))
+            {
+                peaks.add_job(repo, job, held);
+            }
+        }
         _ => {}
     }
 }
@@ -99,10 +105,11 @@ pub struct Ledger {
 
 impl Ledger {
     /// Adds to `peaks` what each measured claim past byte `from` left, in MB, oldest first (#226):
-    /// each `stack-end`'s peak by its project, and what each `ci-job-end`'s job held by its repo
-    /// and name. Gives where the last whole line ends, to read on from. An event with no such
-    /// number is left out, and so are a `lead-end`'s, which only the retired lead layer wrote (ADR
-    /// 0008), and the `peak_mb` of an earlier `ci-job-end`, which counted the job's page cache.
+    /// each `stack-end`'s peak by its project, and what each `ci-job-end`'s and `job-end`'s job
+    /// held by its repo and name. Gives where the last whole line ends, to read on from. An event
+    /// with no such number is left out, and so are a `lead-end`'s, which only the retired lead
+    /// layer wrote (ADR 0008), and the `peak_mb` of an earlier `ci-job-end`, which counted the
+    /// job's page cache.
     pub fn peaks_past(&self, from: u64, peaks: &mut Peaks) -> io::Result<u64> {
         let mut file = File::open(&self.path)?;
         file.seek(SeekFrom::Start(from))?;

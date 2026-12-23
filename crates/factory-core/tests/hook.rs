@@ -673,6 +673,7 @@ fn a_repository_the_line_does_not_name_is_unresolved() {
 fn a_push_names_what_it_sends() {
     let push = |remote: Option<&str>, refs: Vec<PushRef>| Push {
         follow_tags: None,
+        unhooked: false,
         remote: remote.map(str::to_owned),
         refs,
     };
@@ -693,6 +694,7 @@ fn a_push_names_what_it_sends() {
             "git push --follow-tags",
             vec![Push {
                 follow_tags: Some(true),
+                unhooked: false,
                 ..current(None)
             }],
         ),
@@ -700,6 +702,7 @@ fn a_push_names_what_it_sends() {
             "git push --no-follow-tags",
             vec![Push {
                 follow_tags: Some(false),
+                unhooked: false,
                 ..current(None)
             }],
         ),

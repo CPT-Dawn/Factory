@@ -124,6 +124,7 @@ fn json_gives_every_field_of_every_section() {
     assert_eq!(
         keys(&shown["lab"]),
         [
+            "jobs",
             "leases",
             "mem_after_ci_mb",
             "needs",
@@ -142,6 +143,8 @@ fn json_gives_every_field_of_every_section() {
             "emulators",
             "emulators_mb",
             "free_mb",
+            "jobs",
+            "jobs_mb",
             "stacks",
             "stacks_mb"
         ]

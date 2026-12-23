@@ -98,6 +98,7 @@ pub fn plan(ask: &Reserve, board: &Board, now: i64) -> Plan {
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            job: None,
         };
         match decide(&one, &board, now) {
             Decision::Grant {
@@ -207,7 +208,7 @@ pub fn parse_reserve(args: &[String]) -> Result<ReserveOpts, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lab::queue::QueueEntry;
+    use crate::lab::queue::{MemoryClaim, QueueEntry};
     use crate::lab::slots::SlotView;
 
     const OWNER: &str = "100:a";
@@ -262,6 +263,7 @@ mod tests {
                 devices: None,
                 named: None,
                 own: false,
+                memory: MemoryClaim::None,
             }],
             slots: (0..max_slots)
                 .map(|s| SlotView {
@@ -273,6 +275,7 @@ mod tests {
             room_mb: 0,
             floor_mb: 0,
             ci_headroom_mb: 0,
+            job_callers: Default::default(),
         }
     }
 
@@ -351,6 +354,7 @@ mod tests {
                 devices: None,
                 named: None,
                 own: false,
+                memory: MemoryClaim::None,
             },
         );
         assert_eq!(

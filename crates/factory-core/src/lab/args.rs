@@ -29,6 +29,16 @@ pub fn wait_arg(text: Option<&String>) -> Result<f64, String> {
     Ok(sec)
 }
 
+/// A `--wait` as an option gives it: none for -1, the configured default, as it was for the old
+/// devlab; any other negative is refused.
+fn wait_option(text: Option<&String>) -> Result<Option<f64>, String> {
+    if number_arg(text) == -1.0 {
+        Ok(None)
+    } else {
+        wait_arg(text).map(Some)
+    }
+}
+
 /// What `acquire` and `run` ask for.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Opts {
@@ -134,13 +144,7 @@ fn read(args: &[String], each: bool) -> Result<Read<'_>, String> {
             "--stack" => opts.stack = true,
             "--wait" => {
                 i += 1;
-                // -1 is the configured default, as it was for the old devlab; any other
-                // negative is refused.
-                opts.wait_sec = if number_arg(args.get(i)) == -1.0 {
-                    None
-                } else {
-                    Some(wait_arg(args.get(i))?)
-                };
+                opts.wait_sec = wait_option(args.get(i))?;
             }
             "--own" => opts.own = true,
             "--jobs" if each => {
@@ -220,6 +224,45 @@ pub fn parse_each(args: &[String]) -> Result<Each, String> {
         opts: read.opts,
         passed: read.passed,
         jobs: read.jobs,
+    })
+}
+
+/// What `devlab job` runs: one command, on memory booked under a name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Job {
+    pub name: String,
+    /// `--wait`: seconds; none for the machine's default wait.
+    pub wait_sec: Option<f64>,
+    pub command: Vec<String>,
+}
+
+/// Reads `devlab job <name> [--wait SEC] -- <cmd...>`.
+pub fn parse_job(args: &[String]) -> Result<Job, String> {
+    let usage = || "devlab job <name> [--wait SEC] -- <cmd...>".to_owned();
+    let (name, args) = args
+        .split_first()
+        .filter(|(name, _)| !name.trim().is_empty() && !name.starts_with('-'))
+        .ok_or_else(usage)?;
+    if name.chars().any(char::is_control) {
+        return Err("devlab job takes a name of one line".to_owned());
+    }
+    let dashes = args.iter().position(|a| a == "--").ok_or_else(usage)?;
+    let (options, command) = (&args[..dashes], &args[dashes + 1..]);
+    if command.is_empty() {
+        return Err(usage());
+    }
+    let wait_sec = match options {
+        [] => None,
+        [flag, wait @ ..] if flag == "--wait" && wait.len() <= 1 => wait_option(wait.first())?,
+        [flag, ..] if flag != "--wait" => {
+            return Err(format!("unknown option {flag}; devlab help"));
+        }
+        _ => return Err(usage()),
+    };
+    Ok(Job {
+        name: name.clone(),
+        wait_sec,
+        command: command.to_vec(),
     })
 }
 
@@ -376,6 +419,57 @@ mod tests {
         assert_eq!(given.passed, ["--model", "m346", "--stack"]);
         assert_eq!(given.command, ["sh", "-c", "{}"]);
         assert_eq!(given.items, ["a b", "--jobs"]);
+    }
+
+    fn job(args: &[&str]) -> Result<Job, String> {
+        let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+        parse_job(&args)
+    }
+
+    #[test]
+    fn a_job_is_a_name_its_wait_and_the_command_after_the_dashes() {
+        let given = job(&["build", "--wait", "9m", "--", "gradle", "--wait", "--"]).unwrap();
+        assert_eq!(
+            (given.name.as_str(), given.wait_sec),
+            ("build", Some(540.0))
+        );
+        assert_eq!(given.command, ["gradle", "--wait", "--"]);
+        assert_eq!(job(&["build", "--", "true"]).unwrap().wait_sec, None);
+        assert_eq!(
+            job(&["build", "--wait", "-1", "--", "true"])
+                .unwrap()
+                .wait_sec,
+            None
+        );
+    }
+
+    #[test]
+    fn a_job_refuses_what_it_cannot_run() {
+        for args in [
+            &[][..],
+            &["--", "true"],
+            &["--wait", "1", "--", "true"],
+            &["", "--", "true"],
+            &["build"],
+            &["build", "true"],
+            &["build", "--"],
+            &["build", "--wait", "1", "2", "--", "true"],
+        ] {
+            assert_eq!(
+                job(args).unwrap_err(),
+                "devlab job <name> [--wait SEC] -- <cmd...>",
+                "{args:?}"
+            );
+        }
+        assert_eq!(
+            job(&["build", "--stack", "--", "true"]).unwrap_err(),
+            "unknown option --stack; devlab help"
+        );
+        assert_eq!(
+            job(&["build", "--wait", "soon", "--", "true"]).unwrap_err(),
+            WAIT_REFUSAL
+        );
+        assert!(job(&["a\nb", "--", "true"]).is_err());
     }
 
     #[test]

@@ -34,13 +34,14 @@ use factory_core::lab::emulator::{
     Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
     unit_name,
 };
+use factory_core::lab::events::waits_for_slot_or_device;
 use factory_core::lab::events::{Asked, LeaseEnd};
 use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
-    DeviceNeed, Holding, QueueEntry, over_device_cap, phones_contested, phones_held_by, promised,
-    takes,
+    DeviceNeed, Holding, MemoryClaim, QueueEntry, over_device_cap, phones_contested,
+    phones_held_by, promised, takes,
 };
 use factory_core::lab::ready::{
     Look, PREPPED_FRESH_MS, Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock,
@@ -58,13 +59,14 @@ use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 
 use super::check::{CHECK, CheckParams, PhoneCheck};
+use super::jobs::{self, JobRow};
 use super::store::{self, RunRow, Store};
 use super::wire::{
     ADB, ADB_PORT, AcquireParams, AdbParams, AdbPortParams, Board, CI_BOOKED, DeviceAsk,
-    DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, LEASE, Lease,
-    LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END, RUN_END_ID,
-    RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd, RunEnded,
-    RunResume, SETTLING, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams,
+    DeviceLine, EXEC, EXEC_END, ExecEnd, ExecParams, FindParams, GC, Granted, JOB_END, LEASE,
+    Lease, LeaseDevice, LeaseRunning, Owner, Process, ProjectAsk, RECEIVED, RELEASE, RUN_END,
+    RUN_END_ID, RUN_START, RUN_STOPPING, ReleaseParams, Released, Reservation, RunAsk, RunEnd,
+    RunEnded, RunResume, SETTLING, SLOT, STACK_ROOM, STATUS, STOPPING, SlotParams, StackRoomParams,
     StopParams, Stopping, UNRESERVE, UNRESERVE_IDS, Waiter,
 };
 use super::{activity, events, readiness, reservations};
@@ -100,8 +102,17 @@ mod phones;
 mod proxy;
 mod reserve;
 mod strays;
+pub use job::job;
 use phones::Freshen;
 pub use reserve::reserve;
+
+/// A request's look at the lab that left it waiting.
+struct LastLook {
+    /// [`Lab::changed`] as the look began: what came after, it has not seen.
+    change: u64,
+    /// It waits for a slot or a device, whatever memory it claims once it has that.
+    elsewhere: bool,
+}
 
 pub struct Lab {
     path: PathBuf,
@@ -110,6 +121,8 @@ pub struct Lab {
     reader: Mutex<store::Reader>,
     /// Bumped on every change a waiter could be waiting for.
     changed: watch::Sender<u64>,
+    /// The last look of each request whose caller waits, by waiter.
+    looks: watch::Sender<BTreeMap<i64, LastLook>>,
     /// Wakes the keeper alone: a lease stopped using a device while a waiter was short of one.
     idled: Notify,
     /// What `adb track-devices` showed last, and whether its stream still follows it.
@@ -267,6 +280,7 @@ impl DeviceList {
 }
 
 mod cockpit;
+mod job;
 mod overview;
 mod room;
 
@@ -307,6 +321,7 @@ impl Lab {
             store: Mutex::new(store),
             reader: Mutex::new(read_only),
             changed: watch::Sender::new(0),
+            looks: watch::Sender::default(),
             idled: Notify::new(),
             attached: watch::Sender::new(DeviceList::default()),
             tracking: Once::new(),
@@ -345,9 +360,10 @@ impl Lab {
         let mut seen = lock(&self.stacks).clone();
         // Its own stack is the claim, not a part of room.
         seen.insert((p.project.clone(), p.slot), true);
+        let jobs_held = self.jobs_held();
         // After the look at the stacks, as in [`gather`].
         let memory = self.memory(&cfg.ci_slice);
-        let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &peaks))?;
+        let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &jobs_held, &peaks))?;
         let need = peaks.stack_need_mb(&p.project, cfg.stack_ram_mb);
         let fits = room.free_mb >= 0 && admits(room.free_mb, need, cfg.host_floor_mb);
         Ok((!fits).then(|| {
@@ -391,8 +407,10 @@ impl Lab {
     }
 
     /// Settles the emulators an earlier daemon left booting: their booter died with it, so
-    /// they are stopped and forgotten, never marked ready. Runs beside the daemon.
+    /// they are stopped and forgotten, never marked ready. And takes up the jobs it left running.
+    /// Runs beside the daemon.
     pub fn recover(self: &Arc<Self>) {
+        self.recover_jobs();
         let Ok(rows) = self.write(|c, _| store::emulators(c)) else {
             return;
         };
@@ -737,6 +755,30 @@ impl Lab {
         lock(&self.callers)
     }
 
+    /// Request `waiter` looked at the lab as of `change` and waits for `why`.
+    fn looked(&self, waiter: i64, change: u64, why: &str) {
+        let elsewhere = waits_for_slot_or_device(why);
+        self.looks.send_modify(|looks| {
+            looks.insert(waiter, LastLook { change, elsewhere });
+        });
+    }
+
+    /// Takes the claim on memory off each entry of `queue` whose last look says it waits for a
+    /// slot or a device first; `fresh`: only off one that has seen every change so far.
+    fn set_aside(&self, queue: &mut [QueueEntry], fresh: bool) {
+        let change = *self.changed.borrow();
+        let looks = self.looks.borrow();
+        for entry in queue {
+            if entry.memory == MemoryClaim::Part
+                && looks
+                    .get(&entry.id)
+                    .is_some_and(|look| look.elsewhere && (!fresh || look.change == change))
+            {
+                entry.memory = MemoryClaim::None;
+            }
+        }
+    }
+
     /// Something in the lab changed that a slot or a lease may have felt: waiters look again
     /// and the stack sweep looks at the stacks again.
     fn notify(&self) {
@@ -896,6 +938,7 @@ pub async fn respond(lab: &Arc<Lab>, method: &str, params: Value) -> Option<Outc
         CHECK => |lab, p, _| reply(check(lab, parse::<CheckParams>(p)?.serials)),
         CI_BOOKED => |lab, _, _| reply(Ok(lab.ci_booked_mb())),
         STACK_ROOM => |lab, p, _| reply(lab.stack_room(&parse(p)?)),
+        JOB_END => |lab, p, _| reply(job::end(lab, &parse(p)?)),
         _ => return None,
     };
     // A device reserved since adb's last list is let go before anything looks (#212).
@@ -1182,6 +1225,8 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
             .filter_map(|p| Some((p.serial, p.readiness?.word().to_owned())))
             .collect()
     });
+    let cfg = context::machine_config().unwrap_or_default();
+    let (jobs_held, peaks) = (lab.jobs_held(), lab.needs.peaks());
     lab.write(|c, now| {
         let ready = match &checked {
             Some(ready) => ready.clone(),
@@ -1257,6 +1302,8 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
             reservations: reservations::all(c)?,
             devices,
             running,
+            jobs: job::shown(c, &jobs_held)?,
+            job_needs: job::needs(c, &peaks, cfg.job_ram_mb)?,
         })
     })
 }
@@ -1288,6 +1335,8 @@ struct Facts {
     cfg: MachineConfig,
     /// The measured peaks the learned needs come from.
     peaks: Arc<Peaks>,
+    /// What each running job held just before the memory was read, in MB, by id.
+    jobs_held: BTreeMap<i64, i64>,
     /// Whether each slot's stack ran when docker was last asked, by project and slot: just now for
     /// the request's project, at the stack sweep's last look for the others.
     seen: BTreeMap<(String, u32), bool>,
@@ -1312,20 +1361,23 @@ fn gather(
     refresh_phones(lab, p, waiter, probes_by);
     // After the look at the stacks: room books no memory for one seen running, so the memory must
     // be read with that stack already on it.
-    let (memory, ci_booked_mb) = if p.devices.is_some() || starts_stack(p) {
+    let (jobs_held, memory, ci_booked_mb) = if p.devices.is_some() || starts_stack(p) {
+        let jobs_held = lab.jobs_held();
         let booked = lab.watched().booking(&cfg.ci_slice);
         (
+            jobs_held,
             host::memory(&cfg.ci_slice).with_ci(&cfg.ci_slice, booked),
             booked,
         )
     } else {
-        (Memory::default(), None)
+        (BTreeMap::new(), Memory::default(), None)
     };
     Facts {
         memory,
         ci_booked_mb,
         cfg,
         peaks: lab.needs.peaks(),
+        jobs_held,
         seen,
         ..own
     }
@@ -1364,6 +1416,7 @@ fn gather_stack(project: Option<&ProjectAsk>) -> Facts {
         ci_booked_mb: None,
         cfg: MachineConfig::default(),
         peaks: Arc::default(),
+        jobs_held: BTreeMap::new(),
         seen,
     }
 }
@@ -1806,6 +1859,9 @@ struct Present(Arc<Lab>, i64);
 impl Drop for Present {
     fn drop(&mut self) {
         self.0.callers().remove(&self.1);
+        self.0.looks.send_modify(|looks| {
+            looks.remove(&self.1);
+        });
     }
 }
 
@@ -1924,6 +1980,9 @@ fn insert(c: &Connection, p: &AcquireParams, now: i64) -> rusqlite::Result<(i64,
         },
     )?;
     activity::forget_waiter(c, id)?;
+    // Until its first look says more.
+    let emulators = p.devices.is_some() && !asks_phones(p);
+    jobs::claims(c, id, starts_stack(p) || emulators)?;
     Ok((id, deadline_ms))
 }
 
@@ -1982,15 +2041,25 @@ fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
     Ok(leases)
 }
 
-/// The queue, each waiter with what it asks of devices and the phones it names.
+/// The queue, each waiter with what it asks of devices, the phones it names, and what it claims of
+/// the memory, whatever it waits for first ([`Lab::set_aside`]).
 fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
     let asks = activity::asks(c)?;
+    let jobs = jobs::queued(c)?;
+    let claiming = jobs::claiming(c)?;
     let mut named = activity::named(c)?;
     Ok(store::waiters(c)?
         .iter()
         .map(|w| QueueEntry {
             devices: asks.get(&w.id).copied(),
             named: named.remove(&w.id),
+            memory: if jobs.contains_key(&w.id) {
+                MemoryClaim::Job
+            } else if claiming.contains(&w.id) {
+                MemoryClaim::Part
+            } else {
+                MemoryClaim::None
+            },
             ..w.entry()
         })
         .collect())
@@ -2040,6 +2109,7 @@ fn grant_board(
         room_mb: free.room_mb,
         floor_mb: facts.cfg.host_floor_mb,
         ci_headroom_mb: free.ci_headroom_mb,
+        job_callers: jobs::all(c)?.iter().map(JobRow::caller).collect(),
     })
 }
 
@@ -2187,7 +2257,14 @@ fn try_grant(
         }
         let stopping = lock(&lab.stopping).clone();
         let room = if claims_memory {
-            room::granted(c, facts.memory, &facts.cfg, &facts.seen, &facts.peaks)?
+            room::granted(
+                c,
+                facts.memory,
+                &facts.cfg,
+                &facts.seen,
+                &facts.jobs_held,
+                &facts.peaks,
+            )?
         } else {
             Room::default()
         };
@@ -2292,7 +2369,7 @@ fn try_grant(
             }
             _ => 0,
         };
-        let board = grant_board(
+        let mut board = grant_board(
             c,
             p.project.as_ref(),
             &p.worktree,
@@ -2300,6 +2377,7 @@ fn try_grant(
             &stopping,
             Free::of(room, booted_mb),
         )?;
+        lab.set_aside(&mut board.queue, false);
         // An owner at its phone cap waits for one of its own leases, not for a phone: the
         // keeper takes none from anyone for it.
         let capped = devices.is_some_and(|d| over_device_cap(&d, phones_held));
@@ -2321,6 +2399,7 @@ fn try_grant(
             devices_wait,
             redeems: claimed.is_some() && p.devices.is_none(),
             on_phones,
+            job: None,
         };
         let (slot, new) = match grant::decide(&ask, &board, now) {
             Decision::Wait(why) => {
@@ -2329,6 +2408,7 @@ fn try_grant(
                 }
                 c.execute_batch("RELEASE claim")?;
                 events::waiting(c, waiter, &why)?;
+                jobs::claims(c, waiter, ask.memory(&board) != MemoryClaim::None)?;
                 // After the claim is undone, so a waiter with a reservation keeps its need.
                 // What it asks of devices tells the waiters behind it whether it is in their way
                 // (#58): when that changes, they look again.
@@ -3011,6 +3091,7 @@ pub async fn acquire<W, R, S>(
     let mut first = true;
     loop {
         let mut changed = lab.changed.subscribe();
+        let change = *changed.borrow_and_update();
         // A request looks at least once; after that, not once its wait is over. Nor does a
         // look grant once it is over: the phones' probes it waits for end with the wait.
         let tried = if !first && Instant::now() >= deadline {
@@ -3144,6 +3225,7 @@ pub async fn acquire<W, R, S>(
                 return;
             }
         };
+        lab.looked(waiter, change, &why);
         if Instant::now() >= deadline {
             lab.give_up(waiter, &p, Some(&why));
             let body = ErrorBody {

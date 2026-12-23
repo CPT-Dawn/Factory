@@ -1,7 +1,8 @@
-//! Learned needs (ADR 0006, #226): what a stack or a CI job needs, from the peaks their measured
-//! claims left in the ledger. A stack's peak lands with a `stack-end` once the stack sweep sees it
-//! stop, a CI job's with a `ci-job-end`, which the CI runner logs as the job's container exits. The
-//! `lead-end`s an earlier factory logged teach nothing (ADR 0008).
+//! Learned needs (ADR 0006, #226): what a stack, a CI job or a `devlab job` needs, from the peaks
+//! their measured claims left in the ledger. A stack's peak lands with a `stack-end` once the stack
+//! sweep sees it stop, a CI job's with a `ci-job-end`, which the CI runner logs as the job's
+//! container exits, and a `devlab job`'s with a `job-end` once its last process is gone (ADR 0009).
+//! The `lead-end`s an earlier factory logged teach nothing (ADR 0008).
 
 use std::os::unix::fs::MetadataExt;
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,10 @@ pub const STACK_END: &str = "stack-end";
 /// The ledger event a measured CI job lands with: `repo` (GitHub `owner/name`), `job` (its name on
 /// GitHub) and `held_mb`, the most anonymous and shared memory it held.
 pub const CI_JOB_END: &str = "ci-job-end";
+
+/// The ledger event a `devlab job` ends with: `repo` (its folder's name), `job` and `held_mb`, the
+/// most anonymous and shared memory its processes were seen to hold.
+pub const JOB_END: &str = "job-end";
 
 /// The ledger file as last read.
 struct Read {

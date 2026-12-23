@@ -1,8 +1,9 @@
-//! **Room** (ADR 0006): one number for every claim on memory, whether a stack or an emulator.
+//! **Room** (ADR 0006): one number for every claim on memory: a stack, an emulator or a job.
 //! It is the host's `MemAvailable` less what is already promised elsewhere: the CI slice's
 //! headroom, cut to the CI booking (#176), in which each CI job counts once at the learned need of
 //! its name in its repo; the learned need of each stack devlab has granted whose stack doesn't run yet (a running
-//! stack's memory is in `MemAvailable` already); and the RAM of each emulator still booting.
+//! stack's memory is in `MemAvailable` already); the RAM of each emulator still booting; and what
+//! each running `devlab job` has yet to take of its booking (ADR 0009).
 //! There is no kvm floor (#226): a kvm job is in the CI booking alone. Swap isn't counted.
 
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,12 @@ pub struct Room {
     /// The emulators still booting.
     #[serde(default)]
     pub emulators: u32,
+    /// What the running jobs (`devlab job`) have yet to take of their bookings.
+    #[serde(default)]
+    pub jobs_mb: i64,
+    /// The running jobs.
+    #[serde(default)]
+    pub jobs: u32,
     /// What one more claim may use: the available memory less the other parts. Below 0 when
     /// they are promised more than there is.
     pub free_mb: i64,
@@ -43,6 +50,8 @@ impl Room {
             stacks,
             emulators_mb: 0,
             emulators: 0,
+            jobs_mb: 0,
+            jobs: 0,
             free_mb: 0,
         }
         .counted()
@@ -59,6 +68,18 @@ impl Room {
         .counted()
     }
 
+    /// The room with `jobs` jobs running, which have yet to take `jobs_mb` of their bookings
+    /// together.
+    #[must_use]
+    pub fn with_jobs(self, jobs: u32, jobs_mb: i64) -> Room {
+        Room {
+            jobs_mb: jobs_mb.max(0),
+            jobs,
+            ..self
+        }
+        .counted()
+    }
+
     /// The free part, from the others. Each part is 0 or more, so a sum past `i64`'s range
     /// stops at its least: the room is never wrapped round to a large one.
     fn counted(self) -> Room {
@@ -67,7 +88,8 @@ impl Room {
                 .available_mb
                 .saturating_sub(self.ci_headroom_mb)
                 .saturating_sub(self.stacks_mb)
-                .saturating_sub(self.emulators_mb),
+                .saturating_sub(self.emulators_mb)
+                .saturating_sub(self.jobs_mb),
             ..self
         }
     }
@@ -82,5 +104,17 @@ pub fn stacks_to_start(held: impl IntoIterator<Item = (Option<bool>, i64)>) -> (
         .filter(|(up, _)| *up != Some(true))
         .fold((0u32, 0i64), |(stacks, mb), (_, need)| {
             (stacks.saturating_add(1), mb.saturating_add(need.max(0)))
+        })
+}
+
+/// The running jobs, and what they have yet to take of their bookings together in MB: each one's
+/// need less what it holds now (none before it was first read). One past its need has nothing
+/// left to take. A sum past the range stops at its most.
+pub fn jobs_to_grow(running: impl IntoIterator<Item = (i64, Option<i64>)>) -> (u32, i64) {
+    running
+        .into_iter()
+        .fold((0u32, 0i64), |(jobs, mb), (need, held)| {
+            let left = need.saturating_sub(held.unwrap_or(0).max(0)).max(0);
+            (jobs.saturating_add(1), mb.saturating_add(left))
         })
 }

@@ -234,6 +234,16 @@ pub fn exec_in(ctx: &Ctx, lease: &Lease, argv: &[String]) -> Result<u8, Failure>
     };
     wake(lease);
     apply_reverses(lease, ctx.project.as_ref(), &mut |why| note(why))?;
+    run_here(program, argv, &env)
+}
+
+/// Runs `argv`, called `program` in what is said of it, with `env` on top of the caller's, and
+/// returns its exit code as [`exec_in`] does. No daemon follows it.
+pub(super) fn run_here(
+    program: &str,
+    argv: &[String],
+    env: &[(String, String)],
+) -> Result<u8, Failure> {
     let watch = Watch::install(program, false)?;
     let child = {
         let mut state = watch.lock();
@@ -241,7 +251,7 @@ pub fn exec_in(ctx: &Ctx, lease: &Lease, argv: &[String]) -> Result<u8, Failure>
             note(&stopped_running(program, signal, 0));
             return Ok(signal_code(signal));
         }
-        match spawn(argv, &env) {
+        match spawn(argv, env) {
             Ok(child) => {
                 state.child = Some(Running {
                     pidfd: child_pidfd(&child),

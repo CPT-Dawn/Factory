@@ -1,6 +1,6 @@
-//! Room as the lab sees it (#166, #226): the host's memory less the CI booking, and less the
-//! learned need of each stack devlab has granted that doesn't run yet. A request still queued is
-//! promised nothing (#225). One function, [`granted`], counts it for admission, `factory status`
+//! Room as the lab sees it (#166, #226): the host's memory less the CI booking, less the learned
+//! need of each stack devlab has granted that doesn't run yet, and less what each running job has
+//! yet to take of its own (ADR 0009). A request still queued is promised nothing (#225). One function, [`granted`], counts it for admission, `factory status`
 //! and the cockpit alike, so the three show one number.
 
 use std::collections::BTreeMap;
@@ -10,24 +10,32 @@ use rusqlite::Connection;
 use super::store::EmulatorRow;
 use super::{reservations, store};
 use crate::lab::context;
+use crate::lab::jobs::{self, JobRow};
 use crate::lab::wire::{Lease, Reservation};
 use factory_core::admission::Peaks;
 use factory_core::lab::config::MachineConfig;
 use factory_core::lab::emulator::State;
 use factory_core::lab::memory::Memory;
-use factory_core::lab::room::{Room, stacks_to_start};
+use factory_core::lab::room::{Room, jobs_to_grow, stacks_to_start};
 
-/// The stack slots the lab has granted, as the store holds them now.
+/// What the lab has granted, as the store holds it now.
 struct Claims {
     /// Each slot leased or reserved, by project and slot, with the worktree that holds it.
     held: BTreeMap<(String, u32), String>,
     /// The emulators still booting.
     booting: u32,
+    /// The running jobs.
+    jobs: Vec<JobRow>,
 }
 
-/// The slots granted, from the store's `leases` and its reservations (`reserved`), and the
-/// emulators still booting of its `emulators`, as one read of it holds them.
-fn claims(leases: &[Lease], reserved: &[Reservation], emulators: &[EmulatorRow]) -> Claims {
+/// The slots granted, from the store's `leases` and its reservations (`reserved`), the
+/// emulators still booting of its `emulators`, and its `jobs`, as one read of it holds them.
+fn claims(
+    leases: &[Lease],
+    reserved: &[Reservation],
+    emulators: &[EmulatorRow],
+    jobs: Vec<JobRow>,
+) -> Claims {
     let mut held: BTreeMap<(String, u32), String> = BTreeMap::new();
     for lease in leases {
         if let (Some(project), Some(slot)) = (&lease.project, lease.slot) {
@@ -45,6 +53,7 @@ fn claims(leases: &[Lease], reserved: &[Reservation], emulators: &[EmulatorRow])
     Claims {
         held,
         booting: u32::try_from(booting).unwrap_or(u32::MAX),
+        jobs,
     }
 }
 
@@ -53,12 +62,14 @@ impl Claims {
     /// held whose stack the sweep (`seen`: whether each slot's stack ran at its last look) hasn't
     /// seen running, where the worktree that holds it names a local stack, each at its project's
     /// learned need from `peaks` (#226). Each worktree's `devlab.json` is read once a call. The
-    /// emulators still booting are taken at `emulatorRamMB` each.
+    /// emulators still booting are taken at `emulatorRamMB` each, and the running jobs at their
+    /// need less what each held (`jobs_held`, by id).
     fn room(
         &self,
         memory: Memory,
         cfg: &MachineConfig,
         seen: &BTreeMap<(String, u32), bool>,
+        jobs_held: &BTreeMap<i64, i64>,
         peaks: &Peaks,
     ) -> Room {
         let mut stacked: BTreeMap<String, bool> = BTreeMap::new();
@@ -76,25 +87,35 @@ impl Claims {
             .collect();
         let (stacks, stacks_mb) = stacks_to_start(held);
         let emulators_mb = i64::from(self.booting).saturating_mul(cfg.emulator_ram_mb.max(0));
-        Room::new(memory, stacks, stacks_mb).with_emulators(self.booting, emulators_mb)
+        let (jobs, jobs_mb) = jobs_to_grow(
+            self.jobs
+                .iter()
+                .map(|job| (job.need_mb, jobs_held.get(&job.id).copied())),
+        );
+        Room::new(memory, stacks, stacks_mb)
+            .with_emulators(self.booting, emulators_mb)
+            .with_jobs(jobs, jobs_mb)
     }
 }
 
 /// Room for one more claim as the store `c` holds it now (#226): the stacks granted and not
 /// seen up, a request still queued being promised nothing yet. A grant reads it in its own
 /// transaction; `factory status` and the cockpit read it the same way, so each shows the room
-/// admission counts.
+/// admission counts. `jobs_held` ([`super::Lab::jobs_held`]) is read before `memory`: what a job
+/// takes in between then counts twice for a moment, not never.
 pub(super) fn granted(
     c: &Connection,
     memory: Memory,
     cfg: &MachineConfig,
     seen: &BTreeMap<(String, u32), bool>,
+    jobs_held: &BTreeMap<i64, i64>,
     peaks: &Peaks,
 ) -> rusqlite::Result<Room> {
     let leases = store::leases(c)?;
     let held = reservations::all(c)?;
     let emulators = store::emulators(c)?;
-    Ok(claims(&leases, &held, &emulators).room(memory, cfg, seen, peaks))
+    let jobs = jobs::all(c)?;
+    Ok(claims(&leases, &held, &emulators, jobs).room(memory, cfg, seen, jobs_held, peaks))
 }
 
 /// Whether the project config of `worktree` names a local stack (`supabase` in its

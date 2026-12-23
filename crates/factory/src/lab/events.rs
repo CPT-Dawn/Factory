@@ -108,6 +108,11 @@ static PRIVATE: LazyLock<Vec<String>> = LazyLock::new(|| {
     names
 });
 
+/// `text` as an event may show it: without the names in [`PRIVATE`].
+pub fn public(text: &str) -> String {
+    event::without_names(text, &PRIVATE)
+}
+
 /// What the ledger says of lease `lease` as the store holds it now, with `booting` more
 /// emulators on their way to it.
 fn facts(c: &Connection, lease: &Lease, booting: u32) -> rusqlite::Result<LeaseFacts> {

@@ -108,6 +108,28 @@ fn worktree_name<'a>(path: &'a str, private: &[String]) -> &'a str {
     }
 }
 
+/// `text` as an event may show it: `~` for each of the `private` names (the user's, their home
+/// dir's) that stands in it as a word, in a path too.
+pub fn without_names(text: &str, private: &[String]) -> String {
+    let mut names: Vec<&String> = private.iter().filter(|name| !name.is_empty()).collect();
+    // One that holds another goes first, or a part of it would be left.
+    names.sort_by_key(|name| std::cmp::Reverse(name.len()));
+    names.iter().fold(text.to_owned(), |text, name| {
+        let mut out = String::new();
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(name.as_str()) {
+            let (before, after) = (&rest[..at], &rest[at + name.len()..]);
+            let last = before.chars().last().or_else(|| out.chars().last());
+            let word = !last.is_some_and(char::is_alphanumeric)
+                && !after.starts_with(char::is_alphanumeric);
+            out.push_str(before);
+            out.push_str(if word { "~" } else { name });
+            rest = after;
+        }
+        out + rest
+    })
+}
+
 /// The `lab-lease` event of a lease granted.
 pub fn lease_start(f: &LeaseFacts) -> Fields {
     lease_fields(f, "start")
@@ -200,6 +222,17 @@ static CAPS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
         ("slot-cap", cap(r"stack slots; cap (\d+)")),
     ]
 });
+
+/// Whether a request that waits for `why` waits for a slot or a device, whatever memory it claims
+/// once it has that. A reason this doesn't know, or one behind another request, doesn't say so.
+pub fn waits_for_slot_or_device(why: &str) -> bool {
+    let reason = wait_reason(why);
+    let kind = reason.get("wait").and_then(|kind| kind.as_str());
+    matches!(
+        kind,
+        Some("phones" | "emulator-cap" | "device-cap" | "slot-cap" | "slots" | "adb" | "reprobe")
+    )
+}
 
 /// A wait's reason as the event keeps it: `wait`, its kind, and the numbers in it: the busy
 /// phones and the free ones not ready, by what is wrong with each (#56), or the cap it is at.

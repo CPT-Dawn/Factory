@@ -482,64 +482,98 @@ fn one_awaited_wait_and_mere_mentions_pass() {
     assert_passes(&calls);
 }
 
+/// The `Bash` call Claude Code reports for each `$` or `tools.Bash` call a REPL script makes, with
+/// the time the script gives it. Its id starts with `repl_` in a terminal session, and with
+/// `toolu_cc_` in a headless one.
+fn calls_in_script(command: &str, timeout: Option<u64>) -> [Value; 2] {
+    [
+        "repl_bdb0a6f8-fefe-4890-931d-af3003fbfa66",
+        "toolu_cc_92bbf93de082411fa933fe2522e8158a",
+    ]
+    .map(|id| {
+        let mut call = bash(command);
+        if let Some(ms) = timeout {
+            call["tool_input"]["timeout"] = json!(ms);
+        }
+        call["tool_use_id"] = json!(id);
+        call
+    })
+}
+
+fn push_hint(call: &Value, push_timeout: u64) -> Option<String> {
+    match pre_tool(call, false, || push_timeout) {
+        PreTool::Check(_, hint) => hint,
+        said => panic!("{call} should be checked: {said:?}"),
+    }
+}
+
 #[test]
-fn a_repl_push_with_a_short_timeout_gets_the_verify_hint() {
-    for code in [
-        "await $`git push -u origin HEAD`.timeout(300000)",
-        "const r = await $`cd /tmp/w && git push`.nothrow().timeout(120000);",
-        "await $('git push origin main', 300000)",
-        "await $`git -C /tmp/w push`.timeout(5_000).nothrow()",
-        "await $`git fetch && git push`.quiet().timeout(899999)",
-        "await $`git push`.timeout(600000)",
-        "await $`git push`.timeout(0x493e0)",
-        "await $`git push`.timeout(3e5)",
-        "await $`git push`.timeout(0b1111)",
+fn a_push_from_a_script_with_a_short_timeout_gets_the_repl_hint_once() {
+    let script = repl("await $`git push -u origin HEAD`.timeout(300000)");
+    assert_eq!(push_hint(&script, DEFAULT_PUSH_TIMEOUT_MS), None);
+    for (command, timeout) in [
+        ("git push -u origin HEAD", 300_000),
+        ("cd /tmp/w && git push", 600_000),
+        ("git fetch && git push", 899_999),
     ] {
-        match pre_tool(&repl(code), false, default_budget) {
-            PreTool::Check(_, Some(hint)) => {
-                assert!(hint.contains(PUSH_HINT), "{code:?}: {hint}");
-                assert!(!hint.contains('\n'), "{hint}");
-            }
-            other => panic!("{code:?} should get the hint: {other:?}"),
+        for call in calls_in_script(command, Some(timeout)) {
+            let hint = push_hint(&call, DEFAULT_PUSH_TIMEOUT_MS).expect("a hint");
+            assert!(hint.contains(PUSH_HINT), "{call}: {hint}");
+            assert!(!hint.contains("Bash"), "{call}: {hint}");
+            assert!(!hint.contains("run_in_background"), "{call}: {hint}");
+            assert!(!hint.contains('\n'), "{hint}");
         }
     }
 }
 
 #[test]
-fn a_push_given_its_time_or_no_push_gets_no_hint() {
-    for code in [
-        "await $`git push -u origin HEAD`.timeout(900000)",
-        "await $`git push`.timeout(1000000)",
-        "await $`git push`.timeout(0xDBBA0)",
-        "await $`git push`.timeout(9e5)",
-        "await $`git push`",
-        "await $`git push`.nothrow()",
-        "await $`git status`.timeout(1000)",
-        "await $`echo git push`.timeout(1000)",
-        "const s = 'git push'; await $`ls`.timeout(1000);",
-        "await $`git log`.timeout(1000);\nawait $`git push`.timeout(900000);",
-    ] {
-        match pre_tool(&repl(code), false, default_budget) {
-            PreTool::Check(_, hint) => assert_eq!(hint, None, "{code:?}"),
-            said => assert_eq!(said, PreTool::Allow, "{code:?}"),
+fn a_push_from_a_script_given_its_time_gets_no_hint() {
+    let script = repl("await $`git push -u origin HEAD`.timeout(900000)");
+    assert_eq!(push_hint(&script, DEFAULT_PUSH_TIMEOUT_MS), None);
+    // `None` is a `$` call that names no timeout.
+    for timeout in [Some(900_000), Some(1_000_000), None] {
+        for call in calls_in_script("git push -u origin HEAD", timeout) {
+            assert_eq!(push_hint(&call, DEFAULT_PUSH_TIMEOUT_MS), None, "{call}");
         }
     }
 }
 
 #[test]
-fn a_repl_push_hint_names_the_configured_push_timeout() {
-    let budget = || 700_000;
-    match pre_tool(&repl("await $`git push`.timeout(600000)"), false, budget) {
-        PreTool::Check(_, Some(hint)) => assert!(
-            hint.starts_with("REPL line 1: ") && hint.contains(".timeout(700000)"),
-            "{hint}"
-        ),
-        other => panic!("should get the hint: {other:?}"),
+fn the_hint_for_a_push_from_a_script_names_the_configured_push_timeout() {
+    for call in calls_in_script("git push", Some(600_000)) {
+        let hint = push_hint(&call, 700_000).expect("a hint");
+        assert!(hint.contains(".timeout(700000)"), "{hint}");
     }
-    assert!(matches!(
-        pre_tool(&repl("await $`git push`.timeout(700000)"), false, budget),
-        PreTool::Check(_, None)
-    ));
+    for call in calls_in_script("git push", Some(700_000)) {
+        assert_eq!(push_hint(&call, 700_000), None, "{call}");
+    }
+}
+
+#[test]
+fn a_push_that_only_deletes_gets_no_hint() {
+    for command in [
+        "git push origin --delete gone",
+        "git push -d origin gone other",
+        "git push origin :gone",
+    ] {
+        assert_eq!(
+            push_hint(&bash(command), DEFAULT_PUSH_TIMEOUT_MS),
+            None,
+            "{command}"
+        );
+        for call in calls_in_script(command, Some(1000)) {
+            assert_eq!(push_hint(&call, DEFAULT_PUSH_TIMEOUT_MS), None, "{call}");
+        }
+    }
+    for command in [
+        "git push origin main :gone",
+        "git push origin --delete gone && git push",
+    ] {
+        assert!(
+            push_hint(&bash(command), DEFAULT_PUSH_TIMEOUT_MS).is_some(),
+            "{command}"
+        );
+    }
 }
 
 #[test]
@@ -558,8 +592,9 @@ fn the_push_timeout_is_only_asked_for_a_push() {
 
 #[test]
 fn a_deny_wins_over_the_push_hint() {
-    let code = "await $`git push && yes > /dev/null`.timeout(1000)";
-    assert!(denied(&repl(code)).is_some(), "{code:?}");
+    for call in calls_in_script("git push && yes > /dev/null", Some(1000)) {
+        assert!(denied(&call).is_some(), "{call}");
+    }
 }
 
 const CAP: &str = "systemd-run --user --scope -p CPUQuota=200% -- <cmd>";
@@ -815,5 +850,98 @@ fn a_repl_shell_call_meets_the_rules_a_bash_command_does() {
         repl("await $`rg -n 'npm install' docs`"),
         repl("const s = 'npm install'; await $`echo ${s}`"),
         repl("await $`pkill -x vite`"),
+    ]);
+}
+
+/// What every refusal of a push that skips its hook says to do.
+const HOOKED: &str = "push without --no-verify or core.hooksPath";
+
+#[test]
+fn a_push_with_no_verify_is_denied_wherever_the_flag_stands() {
+    let commands = [
+        "git push --no-verify",
+        "git push --no-verify -u origin HEAD",
+        "git push origin main --no-verify",
+        "git push -o ci.skip --no-verify",
+        "git push --no-veri origin main",
+        "git -C /tmp/w push --no-verify",
+        "git -C \"$REPO\" push origin HEAD --no-verify",
+        "cd /tmp/w && git commit -m x && git push --no-verify 2>&1 | tail -5",
+        "git push origin main; (git push --no-verify origin next)",
+        "timeout 600 git push --no-verify",
+        "bash -c 'git push --no-verify'",
+    ];
+    for command in commands {
+        assert_denied_with(&[bash(command), monitor(command)], HOOKED);
+        let mut subagents = bash(command);
+        subagents["agent_id"] = json!("a1");
+        assert_denied_with(&[subagents], HOOKED);
+        assert_denied_with(&calls_in_script(command, Some(900_000)), HOOKED);
+    }
+}
+
+#[test]
+fn a_commit_with_no_verify_a_plain_push_and_mentions_of_the_flag_pass() {
+    let commands = [
+        "git commit --no-verify -m x",
+        "git commit --no-verify -m x && git push",
+        "git push -u origin HEAD",
+        "git push --no-follow-tags --dry-run origin main",
+        "git push -n",
+        "git push -o --no-verify origin main",
+        "git commit -m 'refuse git push --no-verify' && git push",
+        "git commit -F - <<'EOF'\nfix: no git push --no-verify\nEOF",
+        "git commit -m \"$(cat <<'EOF'\nno git push --no-verify\nEOF\n)\"",
+        "rg -n 'git push --no-verify' docs",
+        "git log --grep='push --no-verify'",
+        "echo git push --no-verify",
+    ];
+    assert_passes(&commands.map(bash));
+}
+
+#[test]
+fn a_push_with_its_hooks_path_changed_is_denied() {
+    let commands = [
+        "git -c core.hooksPath=/dev/null push",
+        "git -c core.hooksPath= push origin main",
+        "git -c core.hooksPath=.githooks push",
+        "git -c core.hooksPath push",
+        "git -c CORE.HOOKSPATH=/dev/null push",
+        "git -C /tmp/w -c user.name=x -c core.hooksPath=/dev/null push -u origin HEAD",
+        "git --config-env=core.hooksPath=NONE push",
+        "git --config-env core.hooksPath=NONE push",
+        "cd /tmp/w && git -c 'core.hooksPath=/dev/null' push && echo done",
+    ];
+    for command in commands {
+        assert_denied_with(&[bash(command), monitor(command)], HOOKED);
+    }
+    assert_passes(&[
+        bash("git -c core.hooksPath=/dev/null commit -m x"),
+        bash("git -c core.hooksPath=/dev/null commit -m x && git push"),
+        bash("git -c core.sshCommand=ssh push"),
+        bash("git config core.hooksPath .githooks && git push"),
+        bash("git push origin main -o core.hooksPath=/dev/null"),
+        bash("rg -n 'git -c core.hooksPath=/dev/null push' docs"),
+    ]);
+}
+
+#[test]
+fn a_push_a_repl_script_makes_without_its_hook_is_denied_at_its_line() {
+    for code in [
+        "const a = 1;\nawait $`git push --no-verify`.timeout(900000)",
+        "const a = 1;\nawait $`git -C ${dir} push origin HEAD --no-verify`.nothrow()",
+        "const a = 1;\nawait $('git -c core.hooksPath=/dev/null push', 900000)",
+        "const a = 1;\nawait $`cd ${dir} && git commit -m ${text} && git push --no-verify`",
+    ] {
+        assert_denied_with(&[repl(code)], HOOKED);
+        let reason = denied(&repl(code)).unwrap();
+        assert!(reason.starts_with("REPL line 2: "), "{code:?}: {reason}");
+    }
+    assert_passes(&[
+        repl("await $`git push -u origin HEAD`.timeout(900000)"),
+        repl("await $`git commit --no-verify -m x`"),
+        repl("await $`rg -n 'git push --no-verify' docs`"),
+        repl("const m = 'no git push --no-verify'; await $`git commit -m ${m} && git push`"),
+        repl("await write('a.md', 'git push --no-verify')"),
     ]);
 }

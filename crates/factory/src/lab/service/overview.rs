@@ -18,6 +18,7 @@ impl Lab {
 
     fn overview_now(&self) -> Answer<status::Lab> {
         let cfg = crate::lab::context::machine_config().unwrap_or_default();
+        let jobs_held = self.jobs_held();
         let memory = self.memory(&cfg.ci_slice);
         let seen = lock(&self.stacks).clone();
         let peaks = self.needs.peaks();
@@ -25,7 +26,8 @@ impl Lab {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let room = super::room::granted(c, memory, &cfg, &seen, &peaks)?;
+            let room = super::room::granted(c, memory, &cfg, &seen, &jobs_held, &peaks)?;
+            let job_needs = super::job::needs(c, &peaks, cfg.job_ram_mb)?;
             let slots = store::slots(c)?
                 .into_iter()
                 .map(|row| status::Slot {
@@ -51,6 +53,7 @@ impl Lab {
             let queue = waiters
                 .into_iter()
                 .map(|waiter| Queued {
+                    need_mb: job_needs.get(&waiter.id).copied(),
                     id: waiter.id,
                     label: waiter.label,
                     project: waiter.project,
@@ -87,9 +90,10 @@ impl Lab {
                 slots,
                 reservations,
                 queue,
+                jobs: super::job::shown(c, &jobs_held)?,
                 mem_after_ci_mb: Some(memory.free_mb()),
                 room: Some(room),
-                needs: Some(peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb)),
+                needs: Some(peaks.learned(cfg.host_floor_mb, cfg.stack_ram_mb, cfg.job_ram_mb)),
                 stacks_checking: self.stacks_checking(),
             };
             Ok(lab)
