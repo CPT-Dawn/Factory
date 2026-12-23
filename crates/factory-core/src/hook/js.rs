@@ -50,8 +50,6 @@ pub struct ShellCall {
     /// It sits in a loop's body, a `.then`, `.catch`, `.finally`, `.forEach`, `.map` or `.flatMap`
     /// callback, or a `setTimeout` or `setInterval`: it may run more than once.
     pub repeated: bool,
-    /// The timeout it is given in ms: a `.timeout(n)` chained on it, or `$(text, n)`.
-    pub timeout: Option<u64>,
 }
 
 /// What a template's `${…}` turns into: one single-quoted word, as the REPL quotes the value.
@@ -348,12 +346,11 @@ fn calls(tokens: &[Token], hole: Hole) -> Vec<(ShellCall, usize)> {
             continue;
         }
         let shell = match tokens.get(at + 1).map(|next| &next.tok) {
-            Some(Tok::TemplateOpen) => template(tokens, at + 1, true, hole)
-                .map(|(text, exact, end)| (text, exact, None, end)),
+            Some(Tok::TemplateOpen) => template(tokens, at + 1, true, hole),
             Some(Tok::Punct('(')) => called(tokens, at + 1, hole),
             _ => None,
         };
-        let Some((text, exact, given, end)) = shell else {
+        let Some((text, exact, end)) = shell else {
             continue;
         };
         let call = ShellCall {
@@ -361,7 +358,6 @@ fn calls(tokens: &[Token], hole: Hole) -> Vec<(ShellCall, usize)> {
             text,
             exact,
             repeated: nesting.repeats(),
-            timeout: chained_timeout(tokens, end + 1).or(given),
         };
         calls.push((call, end + 1));
     }
@@ -406,33 +402,17 @@ fn template(
 }
 
 /// `$(text)` or `$(text, ms)` whose `(` is at `open`, with a literal for its text: the text, whether
-/// it is exact, the timeout given, and where the call closes.
-fn called(tokens: &[Token], open: usize, hole: Hole) -> Option<(String, bool, Option<u64>, usize)> {
-    let (text, exact, after) = match &tokens.get(open + 1)?.tok {
-        Tok::Str(text) => (text.clone(), true, open + 2),
+/// it is exact, and where the call closes.
+fn called(tokens: &[Token], open: usize, hole: Hole) -> Option<(String, bool, usize)> {
+    let (text, exact) = match &tokens.get(open + 1)?.tok {
+        Tok::Str(text) => (text.clone(), true),
         Tok::TemplateOpen => {
-            let (text, exact, end) = template(tokens, open + 1, false, hole)?;
-            (text, exact, end + 1)
+            let (text, exact, _) = template(tokens, open + 1, false, hole)?;
+            (text, exact)
         }
         _ => return None,
     };
-    let tok = |i: usize| tokens.get(i).map(|t| &t.tok);
-    match (tok(after), tok(after + 1), tok(after + 2)) {
-        (Some(Tok::Punct(')')), _, _) => Some((text, exact, None, after)),
-        (Some(Tok::Punct(',')), Some(Tok::Num(ms)), Some(Tok::Punct(')'))) => {
-            Some((text, exact, number(ms), after + 2))
-        }
-        _ => Some((text, exact, None, closing(tokens, open)?)),
-    }
-}
-
-/// The `.timeout(n)` in the chain of calls that starts at `from`, such as `.nothrow().timeout(n)`.
-fn chained_timeout(tokens: &[Token], from: usize) -> Option<u64> {
-    let (open, close) = chained(tokens, from, "timeout")?;
-    match &tokens[open + 1].tok {
-        Tok::Num(ms) if close == open + 2 => number(ms),
-        _ => None,
-    }
+    Some((text, exact, closing(tokens, open)?))
 }
 
 /// The brackets of the last call of `method` in the chain of calls that starts at `from`.
@@ -470,21 +450,6 @@ fn closing(tokens: &[Token], open: usize) -> Option<usize> {
         }
     }
     None
-}
-
-/// A numeric literal's value: `590_000`, `0x493e0`, `0o7`, `0b11`, `6e5` or `3.0e5`.
-fn number(literal: &str) -> Option<u64> {
-    let digits = literal.replace('_', "").to_ascii_lowercase();
-    let radix = [("0x", 16), ("0o", 8), ("0b", 2)]
-        .into_iter()
-        .find_map(|(prefix, radix)| Some((digits.strip_prefix(prefix)?, radix)));
-    match radix {
-        Some((rest, radix)) => u64::from_str_radix(rest.trim_end_matches('n'), radix).ok(),
-        None => digits.trim_end_matches('n').parse().ok().or_else(|| {
-            let value = digits.parse::<f64>().ok()?;
-            (value.is_finite() && value >= 0.0).then_some(value as u64)
-        }),
-    }
 }
 
 /// The callbacks that may run more than once, or after the statement that hands them over.
@@ -712,7 +677,7 @@ impl Nesting {
 fn ends_statement(tok: &Tok) -> bool {
     match tok {
         Tok::Word(word) => !GOES_ON.contains(&word.as_str()),
-        Tok::Num(_) | Tok::Str(_) | Tok::Regex | Tok::TemplateClose => true,
+        Tok::Num | Tok::Str(_) | Tok::Regex | Tok::TemplateClose => true,
         Tok::Punct(c) => matches!(c, ')' | ']' | '}'),
         _ => false,
     }
@@ -739,7 +704,7 @@ enum Tok {
     Punct(char),
     /// A string literal, as it reads with its escapes resolved.
     Str(String),
-    Num(String),
+    Num,
     Regex,
     /// A spread's `...`, which is no member access.
     Spread,
@@ -908,13 +873,12 @@ fn tokens(code: &str) -> Vec<Token> {
                 prev_word = word;
             }
             c if c.is_ascii_digit() => {
-                let start = at;
                 while at < chars.len()
                     && (chars[at].is_alphanumeric() || matches!(chars[at], '.' | '_'))
                 {
                     at += 1;
                 }
-                out.push(token(Tok::Num(chars[start..at].iter().collect())));
+                out.push(token(Tok::Num));
                 prev = '0';
             }
             '(' => {

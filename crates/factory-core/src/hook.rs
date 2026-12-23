@@ -172,10 +172,16 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
             match git_actions(command) {
                 actions if actions.is_empty() => PreTool::Allow,
                 actions => {
-                    // The hint is about the Bash tool's own time limit.
-                    let hint = (tool == "Bash")
-                        .then(|| guard::bash_hint(&actions, timeout, background, push_timeout))
-                        .flatten();
+                    let hint = match tool {
+                        // The hint is about a time limit Monitor doesn't have.
+                        "Monitor" => None,
+                        // Nothing in the background has a timeout to outlast.
+                        _ if background => None,
+                        _ if made_by_script(input) => {
+                            guard::script_hint(&actions, timeout, push_timeout)
+                        }
+                        _ => guard::bash_hint(&actions, timeout, push_timeout),
+                    };
                     PreTool::Check(actions, hint)
                 }
             }
@@ -189,11 +195,23 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
             }
             match script_actions(code, &|_| None) {
                 actions if actions.is_empty() => PreTool::Allow,
-                actions => PreTool::Check(actions, guard::repl_hint(code, push_timeout)),
+                // Each call the script makes comes here too, with the timeout it really has.
+                actions => PreTool::Check(actions, None),
             }
         }
         _ => PreTool::Allow,
     }
+}
+
+/// The ids Claude Code gives the calls a REPL script makes, in a terminal session and in a headless
+/// one. The model's own calls have `toolu_01…`.
+const SCRIPT_CALL_IDS: &[&str] = &["repl_", "toolu_cc_"];
+
+/// Whether a REPL script made the call, not the model.
+fn made_by_script(input: &Value) -> bool {
+    input["tool_use_id"]
+        .as_str()
+        .is_some_and(|id| SCRIPT_CALL_IDS.iter().any(|prefix| id.starts_with(prefix)))
 }
 
 /// The context for a call that asks GitHub for the jobs of many workflow runs, one call a run.
