@@ -969,10 +969,7 @@ fn join(base: Option<&str>, next: &str) -> String {
         .iter()
         .find_map(|home| next.strip_prefix(home))
         .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-        .map_or_else(
-            || Cow::Borrowed(next),
-            |rest| Cow::Owned(format!("~{rest}")),
-        );
+        .map_or(Cow::Borrowed(next), |rest| Cow::Owned(format!("~{rest}")));
     match base {
         Some(base) if !next.starts_with('~') => {
             Path::new(base).join(&*next).to_string_lossy().into_owned()
