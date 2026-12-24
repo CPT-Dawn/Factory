@@ -121,7 +121,7 @@
 //! ```toml
 //! [prune]
 //! keep_days = 30   # days nothing in a folder may change before it goes; default and least: 30
-//! big_file_days = 7   # days a big log or build in notes or scratch may go unchanged; default: 7, least: 2
+//! big_file_days = 7   # days a big build, recording or screenshot, or a logcat, in notes or scratch may go unchanged; default: 7, least: 2
 //! ```
 //!
 //! Its `[doctor]` table says what `factory doctor` holds the machine to:

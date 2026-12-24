@@ -383,7 +383,7 @@ fn defs() -> Vec<Def> {
 
 fn ratio(a: f64, b: f64) -> M {
     M {
-        v: (b != 0.0).then(|| a / b),
+        v: (b != 0.0).then_some(a / b),
         n: b,
     }
 }

@@ -44,9 +44,9 @@ fn a_changed_share_or_reset_adds_a_row() {
 }
 
 #[test]
-fn rows_are_kept_for_90_days() {
+fn rows_are_kept_for_180_days() {
     let now = at("2026-11-26T12:00:00Z");
-    assert_eq!(cutoff(now), at("2026-08-28T12:00:00Z"));
+    assert_eq!(cutoff(now), at("2026-05-30T12:00:00Z"));
 }
 
 #[test]

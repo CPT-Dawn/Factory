@@ -716,8 +716,8 @@ fn a_failed_ask_puts_no_pruned_reading_back_into_the_history() {
     };
     assert_eq!(codex_rows(&sandbox).len(), 2, "one row per window");
 
-    // 91 days on, a new daemon prunes both rows; the next ask fails.
-    std::fs::write(&skew, (91 * 86_400).to_string()).unwrap();
+    // 181 days on, a new daemon prunes both rows; the next ask fails.
+    std::fs::write(&skew, (181 * 86_400).to_string()).unwrap();
     crate::router::kill_daemon(&sandbox);
     sandbox.fake(APP_SERVER, "exit 1");
     assert!(

@@ -1,6 +1,6 @@
 //! The usage-window history: the quota keeper appends each Claude reading that changed,
-//! `factory quota history` prints it, and rows past 90 days are pruned. The test clock's skew
-//! file moves the daemon's clock a day at a time, so the 90 days pass without a wait.
+//! `factory quota history` prints it, and rows past 180 days are pruned. The test clock's skew
+//! file moves the daemon's clock a day at a time, so the 180 days pass without a wait.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
@@ -124,25 +124,25 @@ fn two_readings(sandbox: &Sandbox, skew: &PathBuf) {
 }
 
 #[test]
-fn rows_past_90_days_are_pruned_when_the_daemon_starts() {
+fn rows_past_180_days_are_pruned_when_the_daemon_starts() {
     let (sandbox, skew) = skewed();
     two_readings(&sandbox, &skew);
     kill_daemon(&sandbox);
 
-    // Day 91: the first reading is 91 days old, the second 61.
-    days_on(&skew, 91);
+    // Day 181: the first reading is 181 days old, the second 151.
+    days_on(&skew, 181);
 
     assert_eq!(shares(&rows(&sandbox, &[])), [41.0, 13.0]);
 }
 
 #[test]
-fn rows_past_90_days_are_pruned_in_a_daemon_that_sits_idle() {
+fn rows_past_180_days_are_pruned_in_a_daemon_that_sits_idle() {
     let (sandbox, skew) = skewed();
     let sandbox = sandbox.env("FACTORY_LOOK_MS", "200");
     two_readings(&sandbox, &skew);
     assert_eq!(rows(&sandbox, &[]).len(), 4);
 
-    days_on(&skew, 91);
+    days_on(&skew, 181);
 
     // No reading, no restart: the daemon prunes on its own.
     let mut left = Vec::new();

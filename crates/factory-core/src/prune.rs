@@ -16,7 +16,7 @@ pub const BRANCH_DAYS: u32 = 1;
 
 /// How many days a completed CI job stays in the daemon's database, for `factory stats jobs`. Each
 /// repo's latest few stay however old they are.
-pub const CI_JOB_DAYS: i64 = 30;
+pub const CI_JOB_DAYS: i64 = 180;
 
 /// The bytes a file must be larger than to count as big.
 const BIG_FILE_BYTES: u64 = 1_000_000;
@@ -36,10 +36,11 @@ pub fn is_loose_log(name: &str) -> bool {
         || stem(".wait").is_some_and(|stem| named(stem, "ci"))
 }
 
-/// Whether a file `name` of `bytes` goes by the big-file rule: a log, recording or build larger
-/// than 1 MB, or a phone's logcat of any size.
+/// Whether a file `name` of `bytes` goes by the big-file rule: a build, recording or screenshot
+/// larger than 1 MB, or a phone's logcat of any size. Any other log stays with its entry, since
+/// a retro reads it.
 pub fn is_big_file(name: &str, bytes: u64) -> bool {
-    const ENDINGS: [&str; 7] = [".txt", ".log", ".jsonl", ".apk", ".aab", ".mp4", ".png"];
+    const ENDINGS: [&str; 4] = [".apk", ".aab", ".mp4", ".png"];
     name == "device-logcat.txt"
         || bytes > BIG_FILE_BYTES && ENDINGS.iter().any(|ending| name.ends_with(ending))
 }
@@ -105,9 +106,12 @@ mod tests {
     }
 
     #[test]
-    fn a_big_file_is_a_large_log_or_build_or_any_logcat() {
-        assert!(is_big_file("run.log", BIG_FILE_BYTES + 1));
-        assert!(!is_big_file("run.log", BIG_FILE_BYTES));
+    fn a_big_file_is_a_large_build_or_any_logcat_and_no_other_log() {
+        assert!(is_big_file("app.apk", BIG_FILE_BYTES + 1));
+        assert!(!is_big_file("app.apk", BIG_FILE_BYTES));
+        for log in ["run.log", "run.jsonl", "run.txt"] {
+            assert!(!is_big_file(log, BIG_FILE_BYTES + 1), "{log}");
+        }
         assert!(!is_big_file("factory.db", BIG_FILE_BYTES + 1));
         assert!(!is_big_file("log", BIG_FILE_BYTES + 1));
         assert!(is_big_file("device-logcat.txt", 0));

@@ -226,7 +226,7 @@ pub enum StatsCommand {
         #[command(flatten)]
         window: StatsWindow,
     },
-    /// The CI jobs of the watched repos as the daemon saw them (30 days), in a file, asking GitHub nothing: repo, run, branch, name, runner, queued, started, finished, conclusion; --json for the rows
+    /// The CI jobs of the watched repos as the daemon saw them (180 days), in a file, asking GitHub nothing: repo, run, branch, name, runner, queued, started, finished, conclusion; --json for the rows
     Jobs {
         #[command(flatten)]
         window: StatsWindow,
@@ -276,7 +276,7 @@ pub enum QuotaCommand {
     Claude,
     /// The Codex plan's 5-hour and weekly windows: dispatch (exit 0) or hold reviews until the holding one resets, or while the config has Codex off (exit 75)
     Codex,
-    /// Every usage-window reading kept (90 days), oldest first; --json for the rows
+    /// Every usage-window reading kept (180 days), oldest first; --json for the rows
     History {
         /// Only readings from this moment on: a UTC time (2026-11-20T00:00:00Z), a date (2026-11-20) or an age (6h, 7d)
         #[arg(long, value_name = "TIME")]

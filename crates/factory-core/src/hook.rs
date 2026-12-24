@@ -221,7 +221,7 @@ fn made_by_script(input: &Value) -> bool {
 }
 
 /// The context for a call that asks GitHub for the jobs of many workflow runs, one call a run.
-pub const RUN_JOBS: &str = "one GitHub call per run can use up the hour's API limit for every agent; factory stats jobs --repo <repo> --since <date> lists the CI jobs the daemon already has (30 days: run, branch, name, runner, times, conclusion) and asks GitHub nothing.";
+pub const RUN_JOBS: &str = "one GitHub call per run can use up the hour's API limit for every agent; factory stats jobs --repo <repo> --since <date> lists the CI jobs the daemon already has (180 days: run, branch, name, runner, times, conclusion) and asks GitHub nothing.";
 
 /// Whether a call [`RUN_JOBS`] is for.
 pub fn run_jobs_loop(input: &Value) -> bool {
@@ -969,10 +969,7 @@ fn join(base: Option<&str>, next: &str) -> String {
         .iter()
         .find_map(|home| next.strip_prefix(home))
         .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-        .map_or_else(
-            || Cow::Borrowed(next),
-            |rest| Cow::Owned(format!("~{rest}")),
-        );
+        .map_or(Cow::Borrowed(next), |rest| Cow::Owned(format!("~{rest}")));
     match base {
         Some(base) if !next.starts_with('~') => {
             Path::new(base).join(&*next).to_string_lossy().into_owned()
