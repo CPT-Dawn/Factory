@@ -12,7 +12,7 @@ pub fn now() -> Timestamp {
 
 /// The variable that names the test clock's file: the seconds, possibly fractional or negative,
 /// that the lab's wall clock runs ahead of the system's. Read on each look, so a test can move
-/// time on while a daemon runs; set by no one but the tests (the lab's 2 h reservation expiry, the usage history's 90 days).
+/// time on while a daemon runs; set by no one but the tests (the lab's 2 h reservation expiry, the usage history's 180 days).
 pub const SKEW_FILE: &str = "FACTORY_CLOCK_SKEW_FILE";
 
 /// The lab's wall clock in ms since the epoch: the system's, plus the test clock's skew.

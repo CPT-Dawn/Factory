@@ -2,8 +2,8 @@
 //! is kept in the daemon's database, so a restart doesn't run another) it removes each entry of
 //! a repo's folder in notes, reviews, leads and scratch, whole, once nothing in it has changed for
 //! `[prune] keep_days` (30, the least it can be), and the agents' loose logs beside the herdr
-//! worktrees by the same rule. Inside a younger entry of notes or scratch it removes each big log,
-//! recording or build unchanged for `[prune] big_file_days`. In each watched repo it deletes the
+//! worktrees by the same rule. Inside a younger entry of notes or scratch it removes each big build,
+//! recording or screenshot and each phone's logcat unchanged for `[prune] big_file_days`. In each watched repo it deletes the
 //! local branches that `origin/main` has and nobody used for a day, and its fetch drops the
 //! remote-tracking branches that origin no longer has. It follows no link and removes nothing
 //! else: not the worktrees, the wiki, the ledger, the metrics store or the databases. Each pass that removes anything says so in one `prune` event (the whole entries and their bytes, the

@@ -404,7 +404,7 @@ const BIG: usize = 1_000_001;
 /// Fills a young entry of each folder with what the big-file rule takes and what it leaves:
 /// (the files that go, the files that stay).
 fn big_and_small(sandbox: &Sandbox) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let mut gone: Vec<PathBuf> = ["txt", "log", "jsonl", "apk", "aab", "mp4", "png"]
+    let mut gone: Vec<PathBuf> = ["apk", "aab", "mp4", "png"]
         .iter()
         .map(|ext| aged_file(sandbox, &format!("notes/App/t1/old.{ext}"), BIG, 8))
         .collect();
@@ -414,10 +414,13 @@ fn big_and_small(sandbox: &Sandbox) -> (Vec<PathBuf>, Vec<PathBuf>) {
         3,
         8,
     ));
-    gone.push(aged_file(sandbox, "scratch/App/build.log", BIG, 8));
+    gone.push(aged_file(sandbox, "scratch/App/build.apk", BIG, 8));
     let kept = vec![
-        aged_file(sandbox, "notes/App/t1/young.log", BIG, 6),
-        aged_file(sandbox, "notes/App/t1/small.log", BIG - 1, 8),
+        aged_file(sandbox, "notes/App/t1/young.apk", BIG, 6),
+        aged_file(sandbox, "notes/App/t1/small.apk", BIG - 1, 8),
+        aged_file(sandbox, "notes/App/t1/old.log", BIG, 8),
+        aged_file(sandbox, "notes/App/t1/old.jsonl", BIG, 8),
+        aged_file(sandbox, "scratch/App/deep/old.txt", BIG, 8),
         aged_file(sandbox, "notes/App/t1/old.bin", BIG, 8),
         aged_file(sandbox, "reviews/App/t1/old.log", BIG, 8),
         aged_file(sandbox, "leads/App/t1/device-logcat.txt", BIG, 8),
@@ -439,9 +442,9 @@ fn a_big_file_unchanged_for_a_week_goes_from_a_young_entry_of_notes_and_scratch(
     let sandbox = Sandbox::new();
     let (gone, kept) = big_and_small(&sandbox);
     // A link with a big file's name, to a big old file outside.
-    let outside = put(&sandbox, "elsewhere/dir/a.log", &"x".repeat(BIG));
+    let outside = put(&sandbox, "elsewhere/dir/a.apk", &"x".repeat(BIG));
     age(&sandbox.path("elsewhere"), 400);
-    std::os::unix::fs::symlink(&outside, sandbox.path(state("notes/App/t1/link.log"))).unwrap();
+    std::os::unix::fs::symlink(&outside, sandbox.path(state("notes/App/t1/link.apk"))).unwrap();
     std::os::unix::fs::symlink(
         sandbox.path("elsewhere/dir"),
         sandbox.path(state("notes/App/t1/linked")),
@@ -453,9 +456,9 @@ fn a_big_file_unchanged_for_a_week_goes_from_a_young_entry_of_notes_and_scratch(
 
     assert_went_and_stayed(&gone, &kept);
     assert!(outside.exists());
-    assert!(sandbox.path(state("notes/App/t1/link.log")).is_symlink());
+    assert!(sandbox.path(state("notes/App/t1/link.apk")).is_symlink());
     assert_eq!(event["big_files"], gone.len(), "{event}");
-    assert_eq!(event["big_bytes"], 8 * BIG + 3, "{event}");
+    assert_eq!(event["big_bytes"], 5 * BIG + 3, "{event}");
     assert_eq!(event["count"], 0, "{event}");
     assert_eq!(event["bytes"], 0, "{event}");
     assert_eq!(event["removed"], json!([]), "{event}");
@@ -464,7 +467,7 @@ fn a_big_file_unchanged_for_a_week_goes_from_a_young_entry_of_notes_and_scratch(
 #[test]
 fn taking_a_big_file_does_not_make_its_folder_look_changed() {
     let sandbox = Sandbox::new();
-    aged_file(&sandbox, "notes/App/t1/deep/big.log", BIG, 8);
+    aged_file(&sandbox, "notes/App/t1/deep/big.apk", BIG, 8);
     aged_file(&sandbox, "notes/App/t1/small.log", 1, 8);
     age(&sandbox.path(state("notes/App/t1")), 20);
     let changed = |rel: &str| {
@@ -489,8 +492,8 @@ fn big_file_days_is_two_at_least() {
             "config/factory/config.toml",
             &format!("[prune]\nbig_file_days = {days}\n"),
         );
-        let gone = aged_file(&sandbox, "notes/App/t1/gone.log", BIG, gone);
-        let kept = aged_file(&sandbox, "notes/App/t1/kept.log", BIG, kept);
+        let gone = aged_file(&sandbox, "notes/App/t1/gone.apk", BIG, gone);
+        let kept = aged_file(&sandbox, "notes/App/t1/kept.apk", BIG, kept);
 
         start(&sandbox);
         prunes(&sandbox, 1);
@@ -517,7 +520,7 @@ fn a_dry_run_says_what_a_pass_would_remove_and_removes_nothing() {
         format!(
             "would remove 1 entry (5 bytes), {} big files ({} bytes) and 0 branches → {}\n",
             gone.len(),
-            8 * BIG + 3,
+            5 * BIG + 3,
             list.display()
         )
     );
@@ -539,7 +542,7 @@ fn factory_prune_runs_a_pass_now() {
     age(&sandbox.path(state("notes/App/old")), 31);
     start(&sandbox);
     prunes(&sandbox, 1);
-    let big = aged_file(&sandbox, "scratch/App/build.log", BIG, 8);
+    let big = aged_file(&sandbox, "scratch/App/build.apk", BIG, 8);
 
     let out = sandbox.factory(&["prune"]);
 

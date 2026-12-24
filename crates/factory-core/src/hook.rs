@@ -221,7 +221,7 @@ fn made_by_script(input: &Value) -> bool {
 }
 
 /// The context for a call that asks GitHub for the jobs of many workflow runs, one call a run.
-pub const RUN_JOBS: &str = "one GitHub call per run can use up the hour's API limit for every agent; factory stats jobs --repo <repo> --since <date> lists the CI jobs the daemon already has (30 days: run, branch, name, runner, times, conclusion) and asks GitHub nothing.";
+pub const RUN_JOBS: &str = "one GitHub call per run can use up the hour's API limit for every agent; factory stats jobs --repo <repo> --since <date> lists the CI jobs the daemon already has (180 days: run, branch, name, runner, times, conclusion) and asks GitHub nothing.";
 
 /// Whether a call [`RUN_JOBS`] is for.
 pub fn run_jobs_loop(input: &Value) -> bool {

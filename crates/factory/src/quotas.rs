@@ -496,7 +496,7 @@ impl QuotaKeeper {
             })
     }
 
-    /// Drops the history past its 90 days, when a day or more has passed since it last did.
+    /// Drops the history past its 180 days, when a day or more has passed since it last did.
     fn prune_if_due(&self, now: Timestamp) -> Result<(), Failure> {
         let mut pruned = lock(&self.pruned);
         let due = pruned.is_none_or(|(at, since)| {
@@ -515,7 +515,7 @@ impl QuotaKeeper {
         Ok(())
     }
 
-    /// Keeps the history to its 90 days for as long as the daemon runs, idle or not: it looks
+    /// Keeps the history to its 180 days for as long as the daemon runs, idle or not: it looks
     /// every few seconds whether a day has passed since the last prune (a start prunes too).
     pub async fn keep(self: Arc<Self>) {
         let mut failing = false;

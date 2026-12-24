@@ -118,7 +118,7 @@ known. `--json` prints the rows instead of writing the file, with `repos`: when 
 read each of them. `--repo` takes `PeekaBus` or `CPT-Dawn/PeekaBus`, and without it every watched
 repo is listed.
 
-- A completed job is kept for 30 days, and each repo's latest 10 for longer.
+- A completed job is kept for 180 days, and each repo's latest 10 for longer.
 - The watcher reads a repo while its CI runs, when a `factory wait ci` on it starts, and else once
   an hour. The next read after a quiet time catches up on the latest thousand runs, so the list is
   as old as `read` says.

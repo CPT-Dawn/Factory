@@ -12,7 +12,7 @@ use crate::usage::{self, UsageWindow, WindowKind};
 const MILLIS_PER_DAY: i64 = 86_400_000;
 
 /// How long a row is kept.
-pub const RETENTION_DAYS: i64 = 90;
+pub const RETENTION_DAYS: i64 = 180;
 
 /// How long after a prune the history is due the next: an hour short of a day, so a daemon
 /// that looks a little late still prunes at least daily.
