@@ -173,7 +173,7 @@ fn common_scale(stretches: &[&Stretch]) -> Option<f64> {
         moved += dollars * s.percent;
         square += dollars * dollars;
     }
-    (square > 0.0).then(|| moved / square)
+    (square > 0.0).then_some(moved / square)
 }
 
 /// A scale per model, by least squares pulled to the common scale and never below 0: each in
