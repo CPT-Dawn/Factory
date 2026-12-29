@@ -5,8 +5,8 @@
 #[cfg(test)]
 mod doctor {
     use factory_core::doctor::{
-        Avd, Avds, Branch, Cli, Daemon, Doc, Facts, Files, Level, PrivateList, Replies, Repo, Run,
-        Skill, Used, Worktree, diagnose, is_due, newly_failed, quoted_paths,
+        Avd, Avds, Branch, Cli, Daemon, Doc, Done, Facts, Files, Level, PrivateList, Replies, Repo,
+        Run, Skill, Used, Worktree, diagnose, is_due, newly_failed, quoted_paths,
     };
     use factory_core::timestamp::Timestamp;
     use factory_core::usage::{UsageWindow, WindowKind};
@@ -201,8 +201,10 @@ mod doctor {
     fn worktree(merged: Option<i64>) -> Worktree {
         Worktree {
             path: "/w/t1".to_owned(),
-            branch: "t1".to_owned(),
-            merged,
+            done: Ok(merged.map(|at| Done::Merged {
+                branch: "t1".to_owned(),
+                at,
+            })),
         }
     }
 

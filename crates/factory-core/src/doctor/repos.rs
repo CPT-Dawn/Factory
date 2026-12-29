@@ -11,7 +11,7 @@ pub struct Repo {
     pub githooks: bool,
     /// Its `core.hooksPath`.
     pub hooks_path: Read<Option<String>>,
-    /// Its worktrees that have a branch checked out, its main checkout left out.
+    /// Its worktrees, its main checkout left out.
     pub worktrees: Read<Vec<Worktree>>,
     /// Its branches that had a pull request, local ones and its origin's.
     pub branches: Read<Vec<Branch>>,
@@ -34,9 +34,16 @@ pub struct Branch {
 
 pub struct Worktree {
     pub path: String,
-    pub branch: String,
-    /// When its branch was merged, in milliseconds since the epoch; none when it wasn't.
-    pub merged: Option<i64>,
+    /// None while it is needed.
+    pub done: Read<Option<Done>>,
+}
+
+/// Why nobody needs a worktree any more, and since when, in milliseconds since the epoch.
+pub enum Done {
+    /// The branch it has checked out was merged.
+    Merged { branch: String, at: i64 },
+    /// Its HEAD is detached at a commit main has, and nobody used it since.
+    Unused { since: i64 },
 }
 
 /// A CI run of a push to a repo's main.
@@ -69,8 +76,8 @@ fn each_repo(facts: &Facts, look: impl Fn(&Repo) -> Vec<Finding>) -> Vec<Finding
     read(&facts.repos, |repos| repos.iter().flat_map(look).collect())
 }
 
-/// How long an uncommitted change, a worktree whose branch was merged, or a branch whose pull
-/// request ended may stay.
+/// How long an uncommitted change, a worktree whose branch was merged or that nobody uses, or a
+/// branch whose pull request ended may stay.
 const LEFT_OVER_MS: i64 = DAY_MS;
 
 pub(super) fn upkeep(facts: &Facts) -> Vec<Finding> {
@@ -89,17 +96,28 @@ pub(super) fn upkeep(facts: &Facts) -> Vec<Finding> {
             worktrees
                 .iter()
                 .filter_map(|worktree| {
-                    let merged = worktree.merged.filter(|at| now - at > LEFT_OVER_MS)?;
-                    Some(failure(
-                        format!(
-                            "{}: the worktree {} is left over; its branch {} was merged {} ago",
-                            repo.name,
-                            worktree.path,
-                            worktree.branch,
-                            age(now, merged)
+                    let (at, why) = match worktree.done.as_ref() {
+                        Err(why) => return Some(unread(why)),
+                        Ok(None) => return None,
+                        Ok(Some(Done::Merged { branch, at })) => {
+                            (*at, format!("its branch {branch} was merged"))
+                        }
+                        Ok(Some(Done::Unused { since })) => (
+                            *since,
+                            "main has its commit, and it was last used".to_owned(),
                         ),
-                        format!("run `git worktree remove {}` in the repo", worktree.path),
-                    ))
+                    };
+                    (now - at > LEFT_OVER_MS).then(|| {
+                        failure(
+                            format!(
+                                "{}: the worktree {} is left over; {why} {} ago",
+                                repo.name,
+                                worktree.path,
+                                age(now, at)
+                            ),
+                            format!("run `git worktree remove {}` in the repo", worktree.path),
+                        )
+                    })
                 })
                 .collect()
         }));

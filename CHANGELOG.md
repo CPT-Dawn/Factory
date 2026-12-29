@@ -26,6 +26,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 - An emulator that starts in a slot whose last one is still ending waits for it. It failed with "was already loaded".
 - The daemon asks GitHub nothing while a rate limit holds, across restarts too, and then goes on. A `factory wait ci` lives through it instead of failing after three reads. With under 1,000 of the hour's 5,000 calls left, only the waits on CI keep their pace.
+- The daily prune removes a worktree under `~/.herdr/worktrees` a day after its last use, once its work is merged, it has no uncommitted change or untracked file, and no process or lease uses it. **The files git ignores in it go too.** The `prune` event names each one. `factory doctor` also reports a worktree with a detached HEAD that is left over.
 - Completed CI jobs and usage-window readings are kept for 180 days. They were kept for 7 and 90.
 - The daily prune no longer takes a `.txt`, `.log` or `.jsonl` file early for its size: it stays as long as the rest of its entry. A `device-logcat.txt` still goes after `big_file_days`.
 - An emulator's AVD follows the machine config when it next starts. Another `emulatorGuestMB` keeps its data and costs one cold boot. **Another `emulatorImage` makes the AVD anew, and every app, login and file on it is gone.** An AVD kept for an API level is made anew the same way when a better image of its level is installed. Every AVD from before this version boots cold once.

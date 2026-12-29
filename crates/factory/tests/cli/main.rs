@@ -85,6 +85,8 @@ mod private_address;
 #[cfg(test)]
 mod prune;
 #[cfg(test)]
+mod prune_worktrees;
+#[cfg(test)]
 mod recall;
 #[cfg(test)]
 mod reserve;

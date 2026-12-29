@@ -11,7 +11,7 @@ pub const BIG_FILE_DAYS: u32 = 7;
 /// The least the config can set [`BIG_FILE_DAYS`] to.
 pub const LEAST_BIG_FILE_DAYS: u32 = 2;
 
-/// How many days a finished branch may go unused before it goes.
+/// How many days a finished worktree or branch may go unused before it goes.
 pub const BRANCH_DAYS: u32 = 1;
 
 /// How many days a completed CI job stays in the daemon's database, for `factory stats jobs`. Each
