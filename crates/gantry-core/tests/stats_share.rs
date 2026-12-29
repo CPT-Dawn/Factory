@@ -169,6 +169,32 @@ fn a_day_nothing_was_spent_in_and_a_reset_are_no_readings() {
 }
 
 #[test]
+fn only_the_plans_own_quota_group_is_read() {
+    let spends: Vec<Spend> = (0..12).map(|d| spend(d, "loom-2-big")).collect();
+    let group = |name: &'static str, moved: &[f64], late: i64| {
+        readings(moved).into_iter().map(move |r| HistoryRow {
+            group: Some(name.to_owned()),
+            seen: r.seen + late,
+            ..r
+        })
+    };
+    // Beside the plan's own group the harness once listed another vendor's, which reads on for
+    // longest, and one of Loom's own that it listed apart for six days.
+    let mut rows: Vec<HistoryRow> = group("Loom Models", &[5.0; 12], 0)
+        .chain(group("Other models", &[9.0; 12], 1000))
+        .chain(group("Loom 2 Mini", &[1.0; 6], 2000))
+        .collect();
+    rows.sort_by_key(|r| r.seen);
+
+    let model = UsageModel::fit(&LOOM, &rows, &spends);
+
+    assert_eq!(model.readings, 12);
+    let big = percent(&model, "loom-2-big");
+    assert!((big - 5.0).abs() < 1e-6, "{big}");
+    assert!(model.held_out.unwrap().points < 1e-6);
+}
+
+#[test]
 fn no_reading_places_no_share() {
     let model = UsageModel::fit(&LOOM, &[], &[spend(0, "loom-2-big")]);
     assert_eq!(model.readings, 0);
@@ -272,6 +298,26 @@ fn readings_from_before_the_plan_began_do_not_count() {
 
 #[test]
 fn a_review_record_is_weighed_as_the_model_its_event_names() {
+    // An event names agy's model as the config does: by its ID, its family or its label, which
+    // may leave out the generation, in any case.
+    for (named, weighed) in [
+        ("gemini-helium-high", "Gemini Helium"),
+        ("Gemini Helium (High)", "Gemini Helium"),
+        ("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+        ("GEMINI-4-HYDROGEN-HIGH", "Gemini 4 Hydrogen"),
+        ("Gemini 4 Hydrogen (High)", "Gemini 4 Hydrogen"),
+        ("Gemini Hydrogen (High)", "Gemini 4 Hydrogen"),
+        ("Gemini Neon (XHigh)", "Gemini 4 Neon"),
+        ("Gemini 3.8 Flash (High)", "Gemini 3.8 Flash"),
+        ("gemini-5-hydrogen-high", "Gemini 4 Neon"),
+    ] {
+        assert_eq!(weighed_as(named), weighed, "{named}");
+    }
+}
+
+/// The model an agy review's record is weighed as when its event names `model`.
+#[cfg(test)]
+fn weighed_as(model: &str) -> Value {
     let review = |model: &str| Event {
         ts: DAY / 2,
         kind: "review".into(),
@@ -290,11 +336,9 @@ fn a_review_record_is_weighed_as_the_model_its_event_names() {
             ..Session::default()
         }],
         // The label ran on agy, then again on Claude, which left agy's record in place.
-        events: vec![review("gemini-helium-high"), review("claude-opus-5-6")],
+        events: vec![review(model), review("claude-opus-5-6")],
         ..Store::default()
     };
 
-    let shares = first_day(&store);
-
-    assert_eq!(shares[0]["models"][0]["model"], "Gemini Helium");
+    first_day(&store)[0]["models"][0]["model"].clone()
 }

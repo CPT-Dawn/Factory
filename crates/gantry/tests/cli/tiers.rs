@@ -128,7 +128,7 @@ impl Lab {
     }
 
     /// What `agy models` answers.
-    fn models(&self, listing: &str) {
+    pub(crate) fn models(&self, listing: &str) {
         must(fs::write(self.file("models"), listing), "write the models");
     }
 
