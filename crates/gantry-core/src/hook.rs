@@ -29,6 +29,7 @@ use std::rc::Rc;
 use serde_json::{Map, Value};
 
 use crate::name::old_variable;
+use crate::trial::names_max;
 use scope::{Scope, Values};
 use shell::Part;
 
@@ -206,9 +207,15 @@ pub fn pre_tool(input: &Value, escape: bool, push_timeout: impl FnOnce() -> u64)
                 actions => PreTool::Check(actions, None),
             }
         }
+        // A call a script makes comes here as this one does.
+        Some("Agent") if names_max(None, text("effort")) => PreTool::Block(MAX_EFFORT.to_owned()),
         _ => PreTool::Allow,
     }
 }
+
+/// Why the pre-tool hook refuses an `Agent` call that asks for max effort.
+const MAX_EFFORT: &str =
+    "No agent runs at max effort: pass this Agent call effort low, medium, high or xhigh.";
 
 /// The ids Claude Code gives the calls a REPL script makes, in a terminal session and in a headless
 /// one. The model's own calls have `toolu_01…`.

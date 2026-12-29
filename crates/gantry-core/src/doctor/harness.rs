@@ -97,7 +97,15 @@ const WIRED: [(&str, &str, Option<&str>); 6] = [
 ];
 
 /// The tools the pre-tool rules read, so its matcher must let each of them through.
-const GUARDED: [&str; 6] = ["Bash", "Monitor", "REPL", "Edit", "Write", "NotebookEdit"];
+const GUARDED: [&str; 7] = [
+    "Bash",
+    "Monitor",
+    "REPL",
+    "Edit",
+    "Write",
+    "NotebookEdit",
+    "Agent",
+];
 
 const SETTINGS: &str = "~/.claude/settings.json";
 

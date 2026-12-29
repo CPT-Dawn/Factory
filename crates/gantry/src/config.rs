@@ -70,6 +70,9 @@
 //! trivial = ["codex::low"]
 //! ```
 //!
+//! No backend and no chain step may name the effort `max`, as its effort or at the end of its
+//! model's name (the owner's rule): the review setup is refused with the line.
+//!
 //! The hooks (`gantry hook`, spec #1, "Hooks") read the `[hook]` table. The addresses a commit
 //! or push must not add are no config, which is committed: they are in the data dir, in
 //! `private-addresses` (see [`paths::private_addresses`]).
@@ -167,7 +170,7 @@ use gantry_core::stats::plans::{Plan, PlanPrice};
 use gantry_core::stats::prices::HARNESSES;
 use gantry_core::tier::Tier;
 use gantry_core::timestamp::Timestamp;
-use gantry_core::trial::{LowestShare, Role, Setting, Trial};
+use gantry_core::trial::{LowestShare, Role, Setting, Trial, names_max};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use toml::Spanned;
@@ -718,10 +721,10 @@ struct Review {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct Chains {
-    hard: Option<Vec<String>>,
-    spec: Option<Vec<String>>,
-    standard: Option<Vec<String>>,
-    trivial: Option<Vec<String>>,
+    hard: Option<Vec<Spanned<String>>>,
+    spec: Option<Vec<Spanned<String>>>,
+    standard: Option<Vec<Spanned<String>>>,
+    trivial: Option<Vec<Spanned<String>>>,
 }
 
 #[derive(Deserialize)]
@@ -729,8 +732,8 @@ struct Chains {
 struct Entry {
     cli: Cli,
     name: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
+    model: Option<Spanned<String>>,
+    effort: Option<Spanned<String>>,
     timeout: Option<u64>,
     concurrency: Option<u32>,
 }
@@ -906,7 +909,9 @@ pub fn review_setup_checked(paths: &Paths, agy: &dyn AgyModels) -> Result<Review
 }
 
 fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Failure> {
-    let (path, file) = load_config(paths)?;
+    let path = paths.config_file();
+    let text = read(&path)?;
+    let file = parse(&path, &text)?;
     let refuse = |what: String| Failure::precondition(format!("{}: {what}", path.display()));
     let agy_hold_at = hold_at(
         &path,
@@ -923,6 +928,20 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
             .backend
             .into_iter()
             .map(|entry| {
+                let model = entry.model.as_ref();
+                let effort = entry.effort.as_ref();
+                let max = model
+                    .filter(|model| names_max(Some(model.get_ref()), None))
+                    .map(|model| ("model", model))
+                    .or_else(|| {
+                        effort
+                            .filter(|effort| names_max(None, Some(effort.get_ref())))
+                            .map(|effort| ("effort", effort))
+                    });
+                if let Some((key, max)) = max {
+                    let why = format!("review.backend {key} {:?} {NAMES_MAX}", max.get_ref());
+                    return Err(bad_at(&path, &text, max.span().start, &why));
+                }
                 let backend = backend(entry);
                 if backend.concurrency == 0 {
                     return Err(refuse(format!(
@@ -965,30 +984,32 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
             )));
         }
     }
-    let mut chain = |tier: Tier, given: Option<Vec<String>>| -> Result<Vec<Step>, Failure> {
-        let Some(given) = given else {
-            return Ok(if configured {
-                (0..backends.len())
-                    .map(|backend| Step {
-                        backend,
-                        model: None,
-                        effort: None,
-                    })
-                    .collect()
-            } else {
-                default_chain(tier, &backends, &mut listing)
-            });
-        };
-        if given.is_empty() {
-            return Err(refuse(format!(
-                "review.chains.{tier} is empty; name at least one \"pool:model:effort\""
-            )));
-        }
-        given
+    let mut chain =
+        |tier: Tier, given: Option<Vec<Spanned<String>>>| -> Result<Vec<Step>, Failure> {
+            let Some(given) = given else {
+                return Ok(if configured {
+                    (0..backends.len())
+                        .map(|backend| Step {
+                            backend,
+                            model: None,
+                            effort: None,
+                        })
+                        .collect()
+                } else {
+                    default_chain(tier, &backends, &mut listing)
+                });
+            };
+            if given.is_empty() {
+                return Err(refuse(format!(
+                    "review.chains.{tier} is empty; name at least one \"pool:model:effort\""
+                )));
+            }
+            given
             .iter()
             .map(|step| {
-                let step = parse_step(step, &backends).map_err(|why| {
-                    refuse(format!("review.chains.{tier}: {why}; fix the config"))
+                let at = step.span().start;
+                let step = parse_step(step.get_ref(), &backends).map_err(|why| {
+                    bad_at(&path, &text, at, &format!("review.chains.{tier}: {why}"))
                 })?;
                 match &step.model {
                     Some(model)
@@ -1011,7 +1032,7 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
                 }
             })
             .collect()
-    };
+        };
     let chains = review.chains;
     let setup = ReviewSetup {
         hard: chain(Tier::Hard, chains.hard.clone())?,
@@ -1062,12 +1083,18 @@ pub fn review_backends(paths: &Paths) -> Result<Vec<Backend>, Failure> {
     review_setup(paths).map(|setup| setup.backends)
 }
 
+/// What a refusal of an effort of max says after naming it.
+const NAMES_MAX: &str = "names max, which nothing runs at; name low, medium, high or xhigh";
+
 /// A chain's step, `pool:model:effort`, with the model and effort optional.
 fn parse_step(step: &str, backends: &[Backend]) -> Result<Step, String> {
     let mut parts = step.splitn(3, ':');
     let pool = parts.next().unwrap_or_default();
     let given = |part: Option<&str>| part.filter(|part| !part.is_empty()).map(str::to_owned);
     let (model, effort) = (given(parts.next()), given(parts.next()));
+    if names_max(model.as_deref(), effort.as_deref()) {
+        return Err(format!("{step:?} {NAMES_MAX}"));
+    }
     let backend = backends
         .iter()
         .position(|backend| backend.name == pool)
@@ -1081,8 +1108,12 @@ fn parse_step(step: &str, backends: &[Backend]) -> Result<Step, String> {
 
 /// Reads the config file at `path`; an absent file is an empty config.
 fn load(path: &Path) -> Result<ConfigFile, Failure> {
-    let text = read(path)?;
-    toml::from_str(&text).map_err(|e| bad(path, &text, e.message().trim(), &e))
+    parse(path, &read(path)?)
+}
+
+/// The config `text` of the file at `path` holds.
+fn parse(path: &Path, text: &str) -> Result<ConfigFile, Failure> {
+    toml::from_str(text).map_err(|e| bad(path, text, e.message().trim(), &e))
 }
 
 /// The text of the config file at `path`; an absent file is empty.
@@ -1137,8 +1168,8 @@ fn backend(entry: Entry) -> Backend {
     Backend {
         name: entry.name.unwrap_or_else(|| cli_name(entry.cli).to_owned()),
         cli: entry.cli,
-        model: entry.model,
-        effort: entry.effort,
+        model: entry.model.map(Spanned::into_inner),
+        effort: entry.effort.map(Spanned::into_inner),
         timeout: Duration::from_secs(entry.timeout.unwrap_or(DEFAULT_TIMEOUT_S)),
         concurrency: entry.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
         reserve: None,
