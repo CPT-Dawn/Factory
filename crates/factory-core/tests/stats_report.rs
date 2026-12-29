@@ -243,6 +243,20 @@ fn a_base_that_names_no_commit_is_a_refusal() {
 }
 
 #[test]
+fn a_changed_screen_nobody_looked_at_is_a_refusal() {
+    for reason in [
+        "no screenshot of a changed screen: apps/driver/app/trip.tsx",
+        "no screenshot at out/trip.png",
+    ] {
+        let event = review(json!({
+            "label": "t12-r1", "round": 1, "outcome": "error", "duration_s": 6, "reason": reason,
+        }));
+
+        assert!(review_refused(&event), "{reason}");
+    }
+}
+
+#[test]
 fn an_error_within_a_second_that_no_backend_touched_is_still_a_refusal() {
     let event = review(json!({"label": "t12", "outcome": "error", "duration_s": 0}));
 

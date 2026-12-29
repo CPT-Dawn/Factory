@@ -21,7 +21,8 @@
 //! review Claude ran is same-vendor: its event and report say so (spec #215, ADR 0007).
 //!
 //! The standards the bundle carries are the base commit's, so a change can't edit the rules that
-//! judge it.
+//! judge it. A ticket's first round that changes a screen, by the base's `factory.toml`, is refused
+//! while the evidence shows nobody looked at it.
 //!
 //! Every file of a review is kept in `<state>/reviews/<repo>/` (an eval's in `eval/` under it, where
 //! factory-stats reads none), named by its label: the
@@ -50,6 +51,7 @@ use factory_core::review::{
     self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
     Standing, Tie, Verdict, short,
 };
+use factory_core::screens::{self, Screens};
 use factory_core::tier::{self, Tier};
 use factory_core::timestamp::Timestamp;
 use serde_json::{Value, json};
@@ -60,7 +62,7 @@ use crate::clock;
 use crate::config::{self, Backend, Cli, ReviewSetup, Step};
 use crate::log;
 use crate::output::{Done, Failure};
-use crate::paths::Paths;
+use crate::paths::{Paths, expand_home};
 use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, QuotaParam, QuotaParams, REVIEW_ACQUIRE,
     REVIEW_BEGIN, REVIEW_QUOTA, ReviewBegun, ReviewRef,
@@ -386,6 +388,9 @@ fn review(
     run.head = inputs.head.clone();
     run.notes.extend(inputs.notes.iter().cloned());
     run.from = inputs.from.clone().unwrap_or_default();
+    if screens::checked(&args.label, args.previous.is_some()) {
+        looked_at(repo, &inputs, &mut run.notes)?;
+    }
     let spec = inputs.spec.as_ref().map_or("none", |(name, _)| name);
     run.spec = spec.to_owned();
     run.spec_issue = args
@@ -753,6 +758,42 @@ fn review(
     }
     run.reading = Some(reading);
     Ok(done)
+}
+
+/// Refuses a change to a screen that the evidence names no image of. The base commit's
+/// [`config::REPO_FILE`] says which paths are screens; one that can't be read checks nothing and
+/// says so, as else no review of the change that repairs it could run.
+fn looked_at(repo: &impl Repo, inputs: &Inputs, notes: &mut Vec<String>) -> Result<(), Failure> {
+    let Some(text) = repo
+        .text(&inputs.base_commit, config::REPO_FILE)
+        .map_err(git_failed)?
+    else {
+        return Ok(());
+    };
+    let screens = config::repo_screens(&text).unwrap_or_else(|why| {
+        notes.push(format!(
+            "changed screens not checked: the base's {}: {why}",
+            config::REPO_FILE
+        ));
+        Screens::default()
+    });
+    let mut changed = Vec::new();
+    for change in inputs.whole.iter().filter(|c| screens.holds(&c.path)) {
+        // Nobody can look at a screen the change deletes.
+        if repo
+            .text(&inputs.head, &change.path)
+            .map_err(git_failed)?
+            .is_some()
+        {
+            changed.push(change.path.as_str());
+        }
+    }
+    let file = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
+    let evidence = inputs.evidence.as_ref().map_or("", |(_, text)| text);
+    let top = repo.toplevel().map_err(git_failed)?;
+    let is_there = |image: &str| top.join(expand_home(image)).is_file();
+    screens::looked_at(&changed, evidence, &file.display().to_string(), is_there)
+        .map_err(Failure::usage)
 }
 
 /// The reviewer skill the prompt carries: the caller's, which must be readable, else the default
