@@ -1,0 +1,7 @@
+//! The commit this binary was built from, as build.rs names it.
+
+/// The short sha of the build, with `-dirty` when its tree had uncommitted edits, or `unknown`.
+pub const BUILD: &str = env!("GANTRY_BUILD");
+
+/// What `gantry --version` prints after the name: `1.0.0 (ed05528)`.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("GANTRY_BUILD"), ")");

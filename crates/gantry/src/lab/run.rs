@@ -1,0 +1,591 @@
+//! Running a command inside a lease: its env on top of the caller's, its stdio the caller's.
+//!
+//! The command is a child of this process, which stays alive until it ends: target-repo scripts
+//! find the `devlab run` above them by walking their ancestors. It gets no time limit; it ends
+//! when it ends.
+//!
+//! `devlab run` says what stopped it (#24). Claude Code stops a call with SIGTERM to its whole
+//! tree and SIGKILL about a second later, so on SIGTERM, SIGINT or SIGHUP the run names the
+//! signal at once: while queued it leaves the queue and exits; while its command runs it hands
+//! the command the signal and exits once the command is gone. The daemon follows the run on the
+//! acquire's connection and records how it ended in the ledger, `lost` when the connection
+//! closes without a word. A daemon that stops leaves the run to the next one (#37): devlab
+//! connects again and asks it to follow the run (`lab.run.resume`), and exits only once its end
+//! is recorded. A run whose devlab is gone before any daemon picks it up is recorded
+//! `daemon-stopped`.
+
+use std::io::{BufRead, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{Child, Command, ExitStatus};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gantry_core::exit::Exit;
+use gantry_core::lab::args::Opts;
+use gantry_core::lab::run::{End, Phase, killed, stopped_queued, stopped_running};
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal};
+use serde::Serialize;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
+use signal_hook::iterator::Signals;
+
+use super::cli::note;
+use super::context::Ctx;
+use super::item::{self, Link, Said};
+use super::lease::{self, apply_reverses, lease_env, me, wake};
+use super::wire::{
+    ACQUIRE, AcquireParams, Granted, Lease, RECEIVED, RUN_END, RUN_END_ID, RUN_RESUME, RUN_START,
+    RUN_STOPPING, RunAsk, RunEnd, RunEnded, RunResume, SETTLING,
+};
+use crate::client::{self, Session};
+use crate::lock;
+use crate::output::Failure;
+use crate::paths::{Paths, answer_timeout};
+use crate::protocol::{Outcome, Request, Response};
+
+/// Exit code when the command can't be run or waited for, as a shell says it.
+const CANNOT_RUN: u8 = 127;
+/// How long a run stopped while queued waits for the daemon to take it out of the queue before
+/// it exits anyway.
+const LEAVE_GRACE: Duration = Duration::from_millis(500);
+/// How long a run that ended waits for a daemon to record its end: one that went away gets
+/// the time a resume takes, and a last answer.
+fn settle_timeout() -> Duration {
+    client::RESUME_TIMEOUT.saturating_add(answer_timeout())
+}
+
+/// `devlab run`: queues for the lease, takes it, runs `argv` in it (its devices woken and the
+/// project's ports reversed onto them) and returns its exit code
+/// (128 + the signal that ended it, or that stopped devlab). A lease the run made ends with it,
+/// however it ends, unless `keep`; one it found (an acquire's, an earlier `--keep`) stays. The
+/// daemon follows it as running, so its devices are never reclaimed from under it. It says the
+/// lease's summary unless `quiet`.
+pub fn run(
+    ctx: &Ctx,
+    opts: &Opts,
+    quiet: bool,
+    keep: bool,
+    argv: &[String],
+) -> Result<u8, Failure> {
+    let Some(program) = argv.first() else {
+        return Err(Failure::usage("devlab run [opts] -- <cmd...>"));
+    };
+    let link = Link::take();
+    let say = |said: &Said| {
+        if let Some(link) = &link {
+            link.say(said);
+        }
+    };
+    let ask = RunAsk {
+        command: argv.join(" "),
+        session: std::env::var("CLAUDE_CODE_SESSION_ID")
+            .ok()
+            .filter(|id| !id.is_empty()),
+        keep,
+        each: link.is_some(),
+    };
+    let (params, listen) = lease::ask(ctx, opts, Some(ask))?;
+    let paths = lease::paths()?;
+    let watch = Watch::install(program, true)?;
+    if let Some(link) = &link {
+        watch.heed(link, program);
+    }
+    let ask_at = |resume| AcquireParams {
+        resume,
+        ..params.clone()
+    };
+    // A daemon that comes back says why it waits again: say it once.
+    let mut said = String::new();
+    let asked = client::call_queued_on::<_, Granted>(
+        &paths,
+        ACQUIRE,
+        RECEIVED,
+        ask_at,
+        listen,
+        &mut |why| {
+            if let Some(reason) = why.strip_prefix("waiting: ") {
+                watch.lock().reason = reason.to_owned();
+                say(&Said::Waiting(reason.to_owned()));
+            } else {
+                say(&Said::Settling);
+            }
+            if why != said && why != SETTLING {
+                note(why);
+                why.clone_into(&mut said);
+            }
+        },
+        &mut |session| watch.lock().link = session.notifier().ok(),
+    );
+    let mut granted_at = Instant::now();
+    let taken = asked.and_then(|(granted, session)| {
+        watch.lock().reason = format!("lease {} granted, not started yet", granted.lease.id);
+        say(&Said::granted(&granted.lease));
+        watch.follow(session, paths);
+        granted_at = Instant::now();
+        lease::take(ctx, opts, granted, &mut |why| note(why))
+    });
+    let (lease, up) = match taken {
+        Ok(taken) => taken,
+        Err(failure) => {
+            if let Some(signal) = watch.lock().stopped {
+                watch.settle();
+                return Ok(signal_code(signal));
+            }
+            watch.end(End::Exit(failure.exit.code()), Phase::Queued);
+            return Err(failure);
+        }
+    };
+    if !quiet {
+        note(&lease::summary(&lease, ctx.project.as_ref(), up)?);
+    }
+    // The grant found its devices awake, and `take` mapped their reverses.
+    if granted_at.elapsed() >= AWAKE {
+        wake(&lease);
+    }
+    let env = super::adb::on_path(lease_env(&lease, ctx.project.as_ref())?)?;
+    let child = {
+        let mut state = watch.lock();
+        if let Some(signal) = state.stopped {
+            drop(state);
+            watch.settle();
+            return Ok(signal_code(signal));
+        }
+        // Said before the spawn: a devlab killed the moment its command starts is a lost run
+        // that was running, not one still queued.
+        notify(state.link.as_ref(), 0, RUN_START, &());
+        state.started = true;
+        match spawn(argv, &env) {
+            Ok(child) => {
+                state.child = Some(Running {
+                    pidfd: child_pidfd(&child),
+                    since: Instant::now(),
+                });
+                child
+            }
+            Err(e) => {
+                drop(state);
+                note(&format!("cannot run {program}: {e}"));
+                watch.end(End::Exit(CANNOT_RUN), Phase::Queued);
+                return Ok(CANNOT_RUN);
+            }
+        }
+    };
+    let waited = wait_for(child);
+    let mut state = watch.lock();
+    if let Some(signal) = state.stopped {
+        state.child = None;
+        drop(state);
+        // Only once the command is gone does the run end, and its lease with it (#53).
+        watch.end(End::Stopped(signal), Phase::Running);
+        return Ok(signal_code(signal));
+    }
+    let since = state.child.take().map_or_else(Instant::now, |c| c.since);
+    drop(state);
+    let (end, code) = match waited {
+        Ok(status) => match status.signal() {
+            Some(signal) => {
+                note(&killed(program, signal, since.elapsed().as_secs()));
+                (End::Signal(signal), exit_code(&status))
+            }
+            None => (End::Exit(exit_code(&status)), exit_code(&status)),
+        },
+        Err(e) => {
+            note(&format!("cannot wait for {program}: {e}"));
+            (End::Exit(CANNOT_RUN), CANNOT_RUN)
+        }
+    };
+    // An item that failed on a device that went away is one `each` runs again.
+    let lost = match &link {
+        Some(_) if code != 0 => lease::lost(ctx, &lease),
+        _ => None,
+    };
+    let (end, code) = match lost {
+        Some(why) => {
+            note(&why);
+            let code = Exit::DeviceLost.code();
+            (End::Exit(code), code)
+        }
+        None => (end, code),
+    };
+    // The end is in the ledger before devlab exits, whichever daemon follows the run by then.
+    watch.end(end, Phase::Running);
+    if !quiet && opts.only_names_a_stack() {
+        let unused = std::mem::take(&mut watch.lock().unused);
+        if !unused.is_empty() {
+            note(&format!(
+                "{} was held for the whole run and never used through adb: a run that needs only the stack takes --no-device",
+                unused.join(", ")
+            ));
+        }
+    }
+    Ok(code)
+}
+
+/// Runs `argv` in the lease, its devices woken and the project's ports reversed onto them, and
+/// returns its exit code (128 + the signal that ended it, or that stopped this process);
+/// [`CANNOT_RUN`] when it can't be run. `devlab exec`, which is not followed. Like `devlab run`,
+/// it names a signal that stops it or kills its command (#37).
+pub fn exec_in(ctx: &Ctx, lease: &Lease, argv: &[String]) -> Result<u8, Failure> {
+    let env = super::adb::on_path(lease_env(lease, ctx.project.as_ref())?)?;
+    let Some(program) = argv.first() else {
+        return Err(Failure::usage("devlab exec -- <cmd...>"));
+    };
+    wake(lease);
+    apply_reverses(lease, ctx.project.as_ref(), &mut |why| note(why))?;
+    run_here(program, argv, &env)
+}
+
+/// Runs `argv`, called `program` in what is said of it, with `env` on top of the caller's, and
+/// returns its exit code as [`exec_in`] does. No daemon follows it.
+pub(super) fn run_here(
+    program: &str,
+    argv: &[String],
+    env: &[(String, String)],
+) -> Result<u8, Failure> {
+    let watch = Watch::install(program, false)?;
+    let child = {
+        let mut state = watch.lock();
+        if let Some(signal) = state.stopped {
+            note(&stopped_running(program, signal, 0));
+            return Ok(signal_code(signal));
+        }
+        match spawn(argv, env) {
+            Ok(child) => {
+                state.child = Some(Running {
+                    pidfd: child_pidfd(&child),
+                    since: Instant::now(),
+                });
+                child
+            }
+            Err(e) => {
+                note(&format!("cannot run {program}: {e}"));
+                return Ok(CANNOT_RUN);
+            }
+        }
+    };
+    let waited = wait_for(child);
+    let mut state = watch.lock();
+    if let Some(signal) = state.stopped {
+        return Ok(signal_code(signal));
+    }
+    let since = state.child.take().map_or_else(Instant::now, |c| c.since);
+    drop(state);
+    match waited {
+        Ok(status) => {
+            if let Some(signal) = status.signal() {
+                note(&killed(program, signal, since.elapsed().as_secs()));
+            }
+            Ok(exit_code(&status))
+        }
+        Err(e) => {
+            note(&format!("cannot wait for {program}: {e}"));
+            Ok(CANNOT_RUN)
+        }
+    }
+}
+
+/// How long after its grant a device is still taken to be awake: less than any screen timeout. A
+/// run that starts its stack first takes longer.
+const AWAKE: Duration = Duration::from_secs(5);
+
+/// Tells a leased command the second since the epoch it was started at, so that a deadline of its
+/// own counts from there and not from when it was queued. One the caller set stays.
+const COMMAND_START: &str = "DEVLAB_COMMAND_START";
+
+/// Starts `argv` with `env` on top of this process's, and [`COMMAND_START`].
+fn spawn(argv: &[String], env: &[(String, String)]) -> std::io::Result<Child> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .env_remove(item::MARK)
+        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    if std::env::var_os(COMMAND_START).is_none_or(|set| set.is_empty()) {
+        command.env(COMMAND_START, super::service::now().to_string());
+    }
+    command.spawn()
+}
+
+/// A handle that signals the child itself even once its pid is reused; the child is not
+/// reaped yet, so its pid is still its own here.
+fn child_pidfd(child: &Child) -> Option<OwnedFd> {
+    let pid = i32::try_from(child.id()).ok().and_then(Pid::from_raw)?;
+    pidfd_open(pid, PidfdFlags::empty()).ok()
+}
+
+/// The command this run is running.
+struct Running {
+    pidfd: Option<OwnedFd>,
+    since: Instant,
+}
+
+/// What the signal thread, and the thread that keeps the run's daemon, need to know of the run.
+struct State {
+    /// A `devlab run`, which a signal before its command starts takes out of the queue; an
+    /// exec's command starts at once, so its caller sees the stop then.
+    queued: bool,
+    /// Why the run waits, as the daemon last said it.
+    reason: String,
+    /// The daemon connection, to send the run's end on.
+    link: Option<UnixStream>,
+    child: Option<Running>,
+    /// The first signal that stopped devlab.
+    stopped: Option<i32>,
+    /// The run's command was started, as the daemon was told.
+    started: bool,
+    /// How the run ended, as the daemon was told; told again to a daemon that picks it up.
+    end: Option<(End, Phase)>,
+    /// A daemon follows the run, and answers its end.
+    followed: bool,
+    /// The daemon recorded the end, or none will.
+    settled: bool,
+    /// The devices the run held and never used, as the daemon's answer to its end names them.
+    unused: Vec<String>,
+}
+
+/// The run as the signal thread sees it.
+struct Watch {
+    state: Arc<(Mutex<State>, Condvar)>,
+}
+
+impl Watch {
+    /// Takes SIGTERM, SIGINT and SIGHUP from their default (dying) and answers them on a
+    /// thread of their own.
+    fn install(program: &str, queued: bool) -> Result<Watch, Failure> {
+        let state = Arc::new((
+            Mutex::new(State {
+                queued,
+                reason: "no answer from the daemon yet".to_owned(),
+                link: None,
+                child: None,
+                stopped: None,
+                started: false,
+                end: None,
+                followed: false,
+                settled: false,
+                unused: Vec::new(),
+            }),
+            Condvar::new(),
+        ));
+        let mut signals = Signals::new([SIGTERM, SIGINT, SIGHUP])
+            .map_err(|e| Failure::precondition(format!("cannot watch for signals: {e}; retry")))?;
+        let watched = Arc::clone(&state);
+        let program = program.to_owned();
+        let started = Instant::now();
+        thread::spawn(move || {
+            for signal in signals.forever() {
+                stopped(&watched, &program, started, signal);
+            }
+        });
+        Ok(Watch { state })
+    }
+
+    /// Answers the signals `each` passes on over `link` as this process's own. One that stopped
+    /// both of them comes twice, and counts once.
+    fn heed(&self, link: &Link, program: &str) {
+        let watched = Arc::clone(&self.state);
+        let program = program.to_owned();
+        let started = Instant::now();
+        link.on_stop(move |signal| {
+            if lock(&watched.0).stopped.is_none() {
+                stopped(&watched, &program, started, signal);
+            }
+        });
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        lock(&self.state.0)
+    }
+
+    /// From the grant on, reads what the daemon says on `session` on a thread of its own: the
+    /// answer to the run's end, or the daemon going away. A run whose daemon went away asks the
+    /// next to follow it ([`RUN_RESUME`]), telling it again of its start and end.
+    fn follow(&self, session: Session, paths: Paths) {
+        let state = Arc::clone(&self.state);
+        lock(&state.0).followed = true;
+        thread::spawn(move || keep(&state, session, &paths));
+    }
+
+    /// Tells the daemon how the run ended, and waits until it is recorded.
+    fn end(&self, end: End, phase: Phase) {
+        let mut state = self.lock();
+        send_end(state.link.as_ref(), end, phase);
+        state.end = Some((end, phase));
+        drop(state);
+        self.settle();
+    }
+
+    /// Waits until the daemon following the run recorded its end, or none will: one that went
+    /// away gets [`client::RESUME_TIMEOUT`] to come back.
+    fn settle(&self) {
+        let (mutex, settled) = &*self.state;
+        let state = lock(mutex);
+        if !state.followed {
+            return;
+        }
+        let _ = settled.wait_timeout_while(state, settle_timeout(), |s| !s.settled);
+    }
+}
+
+/// Reads the run's daemon connection until the daemon answers its end; a connection that
+/// breaks first is made again, if a daemon takes the run up.
+fn keep(state: &(Mutex<State>, Condvar), session: Session, paths: &Paths) {
+    let (mutex, settled) = state;
+    let mut reader = session.into_reader();
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+            let answer = serde_json::from_str::<Response>(&line);
+            if let Ok(answer) = answer
+                && answer.id == Some(RUN_END_ID)
+            {
+                if let Outcome::Result(value) = answer.outcome {
+                    let ended: RunEnded = serde_json::from_value(value).unwrap_or_default();
+                    lock(mutex).unused = ended.unused;
+                }
+                break;
+            }
+            continue;
+        }
+        let resumed = client::reattach(paths, RUN_RESUME, &RunResume { client: me() });
+        let Ok(session) = resumed else {
+            break;
+        };
+        let mut s = lock(mutex);
+        s.link = session.notifier().ok();
+        if s.started {
+            notify(s.link.as_ref(), 0, RUN_START, &());
+        }
+        if let Some((end, phase)) = s.end {
+            send_end(s.link.as_ref(), end, phase);
+        } else if let (Some(signal), Some(_)) = (s.stopped, &s.child) {
+            send_stopping(s.link.as_ref(), signal);
+        }
+        drop(s);
+        reader = session.into_reader();
+    }
+    lock(mutex).settled = true;
+    settled.notify_all();
+}
+
+/// devlab got `signal`: it says so before anything else. While the command runs, the command
+/// gets the signal too, the daemon hears the run is stopping, and the main thread ends the run
+/// and exits once the command is gone (the lease is held until then); while queued, the run leaves
+/// the queue, and exits when the daemon has taken it out, or after [`LEAVE_GRACE`]. Once the
+/// command is over, it only cuts short the wait for the daemon to record the run's end.
+fn stopped(state: &(Mutex<State>, Condvar), program: &str, started: Instant, signal: i32) {
+    let (state, settled) = state;
+    let mut s = lock(state);
+    if s.started && s.child.is_none() {
+        // The command is over: devlab only waits for its end to be recorded, and stops
+        // waiting, with the command's code.
+        s.settled = true;
+        settled.notify_all();
+        return;
+    }
+    let first = s.stopped.is_none();
+    if first {
+        s.stopped = Some(signal);
+    }
+    if let Some(child) = &s.child {
+        if first {
+            note(&stopped_running(
+                program,
+                signal,
+                child.since.elapsed().as_secs(),
+            ));
+        }
+        if let (Some(pidfd), Some(sig)) = (&child.pidfd, Signal::from_named_raw(signal)) {
+            let _ = pidfd_send_signal(pidfd, sig);
+        }
+        if first {
+            send_stopping(s.link.as_ref(), signal);
+        }
+        return;
+    }
+    if !first || !s.queued {
+        return;
+    }
+    note(&stopped_queued(
+        signal,
+        started.elapsed().as_secs(),
+        &s.reason,
+    ));
+    send_end(s.link.as_ref(), End::Stopped(signal), Phase::Queued);
+    s.end = Some((End::Stopped(signal), Phase::Queued));
+    drop(s);
+    thread::sleep(LEAVE_GRACE);
+    std::process::exit(i32::from(signal_code(signal)));
+}
+
+/// Tells the daemon a signal stopped devlab while its command runs: the run's end, should
+/// devlab be killed before the command is gone.
+fn send_stopping(link: Option<&UnixStream>, signal: i32) {
+    notify(
+        link,
+        0,
+        RUN_STOPPING,
+        &RunEnd {
+            outcome: End::Stopped(signal).outcome(),
+            phase: Phase::Running.word().to_owned(),
+        },
+    );
+}
+
+fn send_end(link: Option<&UnixStream>, end: End, phase: Phase) {
+    notify(
+        link,
+        RUN_END_ID,
+        RUN_END,
+        &RunEnd {
+            outcome: end.outcome(),
+            phase: phase.word().to_owned(),
+        },
+    );
+}
+
+/// Sends a request on the run's connection, as `id` (0 for a notification), without waiting
+/// for an answer; a daemon that is gone loses it.
+fn notify<P: Serialize>(link: Option<&UnixStream>, id: u64, method: &str, params: &P) {
+    let Some(mut link) = link else { return };
+    let Ok(params) = serde_json::to_value(params) else {
+        return;
+    };
+    let request = Request {
+        id,
+        method: method.to_owned(),
+        params,
+    };
+    if let Ok(mut line) = serde_json::to_string(&request) {
+        line.push('\n');
+        let _ = link.write_all(line.as_bytes());
+    }
+}
+
+/// Waits until the child has ended. The one place this process idles while the command runs.
+fn wait_for(mut child: Child) -> std::io::Result<ExitStatus> {
+    loop {
+        match child.wait() {
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            done => return done,
+        }
+    }
+}
+
+/// 128 + `signal`, as a shell reports a process the signal ended.
+pub(super) fn signal_code(signal: i32) -> u8 {
+    u8::try_from((128 + signal) & 0xff).unwrap_or(1)
+}
+
+/// What the shell would call the status: its code, or 128 + the signal that ended it.
+pub(super) fn exit_code(status: &ExitStatus) -> u8 {
+    match (status.code(), status.signal()) {
+        (Some(code), _) => u8::try_from(code & 0xff).unwrap_or(1),
+        (None, Some(signal)) => signal_code(signal),
+        (None, None) => 1,
+    }
+}

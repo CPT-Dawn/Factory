@@ -1,13 +1,13 @@
-# Factory
+# Gantry
 
-An agent software factory on one Linux workstation: it runs coding agents unattended, paces them against their plans' allowances, and lends them the PC's phones, emulators and local stacks.
+An agent software gantry on one Linux workstation: it runs coding agents unattended, paces them against their plans' allowances, and lends them the PC's phones, emulators and local stacks.
 
 ## Language
 
 ### Usage
 
 **Harness**:
-An agent CLI the factory runs work through, each for one vendor's models: Claude Code for Claude, Codex for GPT, agy for Gemini.
+An agent CLI Gantry runs work through, each for one vendor's models: Claude Code for Claude, Codex for GPT, agy for Gemini.
 _Avoid_: model, tool, agent (for the CLI itself)
 
 **Usage window**:
@@ -21,7 +21,7 @@ _Avoid_: usage pool, limit, credits
 ### Lab
 
 **Lab**:
-This PC's phones, emulators and local stack slots, which the factory lends to one holder at a time.
+This PC's phones, emulators and local stack slots, which Gantry lends to one holder at a time.
 _Avoid_: devices, devlab (that is the command)
 
 **Lease**:
@@ -49,7 +49,7 @@ A device plugged into this PC that the lab never touches, named by its adb seria
 _Avoid_: blocked device, ignored device, excluded phone
 
 **CI headroom**:
-What the CI runners' systemd slice, the one the machine config's `ciSlice` names, may still grow by: its `memory.max` less the anonymous and shared memory it holds, cut to what the CI booking adds on top of that while the watched CI is known. With no `ciSlice` it is the CI booking itself while self-hosted runners are watched (`[ci] expected` above 0, or a self-hosted job seen that is not on the VPS), and `factory status` and the cockpit's Systems show the slice missing; with none watched it is 0. A grant counts only the memory free after it, so idle CI holds none against stacks.
+What the CI runners' systemd slice, the one the machine config's `ciSlice` names, may still grow by: its `memory.max` less the anonymous and shared memory it holds, cut to what the CI booking adds on top of that while the watched CI is known. With no `ciSlice` it is the CI booking itself while self-hosted runners are watched (`[ci] expected` above 0, or a self-hosted job seen that is not on the VPS), and `gantry status` and the cockpit's Systems show the slice missing; with none watched it is 0. A grant counts only the memory free after it, so idle CI holds none against stacks.
 _Avoid_: CI reserve, runner memory
 
 **CI booking**:
@@ -65,23 +65,23 @@ What one more stack, CI job or lab job is expected to use, learned from the peak
 _Avoid_: stackRamMB, cap
 
 **Host floor**:
-The memory room never lends out, so the desktop and the daemon stay responsive however full the factory runs.
+The memory room never lends out, so the desktop and the daemon stay responsive however full Gantry runs.
 _Avoid_: kvm floor, reserve
 
 ### Display
 
 **Cockpit feed**:
-The one document the factory gives the CockPit, the owner's at-a-glance display: what is up or down, the harnesses' quotas, the work in counts, the repos whose CI is not green, and the Docket. It names no holder, slot owner or waiter. The machine's load is the CockPit's own to show, and stays on the agent surface.
+The one document Gantry gives the CockPit, the owner's at-a-glance display: what is up or down, the harnesses' quotas, the work in counts, the repos whose CI is not green, and the Docket. It names no holder, slot owner or waiter. The machine's load is the CockPit's own to show, and stays on the agent surface.
 _Avoid_: bar feed, status feed
 
 **Audit**:
-The state of a main where only security checks failed: a security notice about a package, and no broken build or test. A security check is a GitHub Actions job named exactly `audit`, `bun audit` or `cargo-deny advisories`, or any job of a workflow named exactly `bun audit`. A check of any other name counts as a build or a test, so its failure is red (`is_security` in `crates/factory-core/src/ci.rs`). Main is otherwise red, running (a check is still going and none failed), green, or unknown (GitHub can't be read, or has not answered yet).
+The state of a main where only security checks failed: a security notice about a package, and no broken build or test. A security check is a GitHub Actions job named exactly `audit`, `bun audit` or `cargo-deny advisories`, or any job of a workflow named exactly `bun audit`. A check of any other name counts as a build or a test, so its failure is red (`is_security` in `crates/gantry-core/src/ci.rs`). Main is otherwise red, running (a check is still going and none failed), green, or unknown (GitHub can't be read, or has not answered yet).
 _Avoid_: security red, soft red
 
 **Docket**:
-The owner's open issues and PRs across all their GitHub repos except archived ones and forks, in counts only: Yours (to triage, to build, to review), Agents' (waiting, in progress), Parked, and what opened and closed today. Agents' in progress reads 0 since the lead layer retired (ADR 0008), and every open PR that is not a draft is Yours to review. The factory reads it from GitHub every 5 minutes.
+The owner's open issues and PRs across all their GitHub repos except archived ones and forks, in counts only: Yours (to triage, to build, to review), Agents' (waiting, in progress), Parked, and what opened and closed today. Agents' in progress reads 0 since the lead layer retired (ADR 0008), and every open PR that is not a draft is Yours to review. Gantry reads it from GitHub every 5 minutes.
 _Avoid_: backlog, inbox
 
 **Agent surface**:
-What the factory tells agents and its own tuning: every wait, holder, slot and measured need, in full detail.
+What Gantry tells agents and its own tuning: every wait, holder, slot and measured need, in full detail.
 _Avoid_: status feed, cockpit feed

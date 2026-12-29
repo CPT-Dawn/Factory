@@ -1,0 +1,25 @@
+[package]
+name = "gantry-adapters"
+description = "Each external tool Gantry drives, behind a trait that has a fake."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gantry-core.workspace = true
+rustix = { workspace = true, features = ["event"] }
+rustls.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+signal-hook.workspace = true
+tokio.workspace = true
+ureq.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

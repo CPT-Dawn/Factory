@@ -1,0 +1,10 @@
+[Unit]
+Description=gantry daemon socket: the first gantry call starts the daemon
+
+[Socket]
+ListenStream=%t/gantry/gantry.sock
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target

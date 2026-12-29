@@ -1,6 +1,6 @@
 # Reserving stack slots for implementers (#17)
 
-`devlab reserve` (also `factory lab reserve`) lets a lead set stack slots aside for the
+`devlab reserve` (also `gantry lab reserve`) lets a lead set stack slots aside for the
 implementers it is about to dispatch, so an implementer never queues for a slot inside its own
 context.
 

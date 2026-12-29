@@ -1,7 +1,7 @@
 # OpenSSF Scorecard grades this repo's supply-chain hygiene (pinned actions,
 # token permissions, branch rules, ...) weekly and on each push to main.
 # Findings land in Security > Code scanning; the score is public at
-# https://scorecard.dev/viewer/?uri=github.com/CPT-Dawn/Factory
+# https://scorecard.dev/viewer/?uri=github.com/CPT-Dawn/Gantry
 name: Scorecard
 
 on:
