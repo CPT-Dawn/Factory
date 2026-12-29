@@ -6,13 +6,29 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::harness::front_matter;
-use super::{Facts, Finding, failure, read, unread, warning};
+use super::{Doc, Facts, Finding, failure, read, unread, warning};
 use crate::timestamp::Timestamp;
+use crate::trial::names_max;
 
 /// The names Claude Code resolves to a model itself.
 const ALIASES: [&str; 8] = [
     "default", "best", "inherit", "opus", "sonnet", "haiku", "fable", "opusplan",
 ];
+
+/// An agent definition or a skill whose front matter names max, as its effort or at the end of
+/// its model's name.
+fn at_max(doc: &Doc) -> Option<Finding> {
+    let effort = front_matter(&doc.text, "effort");
+    let model = front_matter(&doc.text, "model");
+    let max = effort.iter().any(|effort| names_max(None, Some(effort)))
+        || model.iter().any(|model| names_max(Some(model), None));
+    max.then(|| {
+        failure(
+            format!("{} names max in its front matter", doc.name),
+            "name the effort low, medium, high or xhigh",
+        )
+    })
+}
 
 pub(super) fn named(facts: &Facts) -> Vec<Finding> {
     let mut found = Vec::new();
@@ -31,7 +47,13 @@ pub(super) fn named(facts: &Facts) -> Vec<Finding> {
             let model = front_matter(&agent.text, "model");
             names.extend(model.into_iter().map(|model| (agent.name.clone(), model)));
         }
-        Vec::new()
+        agents.iter().filter_map(at_max).collect()
+    }));
+    found.extend(read(&facts.skills, |skills| {
+        skills
+            .iter()
+            .filter_map(|skill| at_max(&skill.main))
+            .collect()
     }));
     for configured in [&facts.review_models, &facts.trial_models] {
         found.extend(read(configured, |models| {

@@ -205,6 +205,59 @@ fn pre_tool_says_nothing_to_a_call_it_allows() {
     );
 }
 
+/// An `Agent` call at `effort`, from a session at max; `id` says who made it.
+fn agent(effort: Option<&str>, id: &str) -> Value {
+    let mut input = json!({"description": "probe", "prompt": "say hi"});
+    if let Some(effort) = effort {
+        input["effort"] = json!(effort);
+    }
+    json!({
+        "hook_event_name": "PreToolUse",
+        "tool_name": "Agent",
+        "tool_input": input,
+        "tool_use_id": id,
+        "effort": {"level": "max"},
+    })
+}
+
+/// Asserts that the hook refuses `call` and says which efforts to use.
+#[track_caller]
+fn refuses_max(call: &Value) {
+    let said = answer(&pre_tool(&Sandbox::new(), call));
+    let verdict = &said["hookSpecificOutput"];
+    assert_eq!(verdict["permissionDecision"], "deny", "{said}");
+    let reason = verdict["permissionDecisionReason"].as_str().unwrap();
+    assert!(reason.contains("low, medium, high or xhigh"), "{reason}");
+}
+
+#[test]
+fn pre_tool_denies_an_agent_call_at_max() {
+    refuses_max(&agent(Some("max"), "toolu_01abc"));
+}
+
+#[test]
+fn pre_tool_denies_an_agent_call_at_max_that_a_repl_script_makes() {
+    // The id Claude Code gives a call a script makes, as a headless session showed it.
+    refuses_max(&agent(Some("max"), "toolu_cc_0b6205ca"));
+}
+
+#[test]
+fn pre_tool_leaves_the_owners_own_effort_alone() {
+    let sandbox = Sandbox::new();
+    let mut shell = bash("bun install");
+    shell["effort"] = json!({"level": "max"});
+
+    for call in [
+        shell,
+        agent(None, "toolu_01abc"),
+        agent(Some("xhigh"), "toolu_01abc"),
+    ] {
+        let out = pre_tool(&sandbox, &call);
+
+        assert_eq!((out.code, out.stdout.as_str()), (0, ""), "{call}: {out:?}");
+    }
+}
+
 #[test]
 fn pre_tool_lets_npm_through_when_the_escape_variable_is_set() {
     let sandbox = Sandbox::new().env("GANTRY_ALLOW_NPM", "1");

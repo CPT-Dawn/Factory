@@ -64,7 +64,7 @@ mod doctor {
         "modelSettings": {"claude-opus-5-6": {"effortLevel": "medium"}},
         "skillOverrides": {"built-in": "off"},
         "hooks": {
-            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit", "hooks": [
+            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent", "hooks": [
                 {"type": "command", "command": "gantry hook pre-tool", "onFailure": "block"}]}],
             "PermissionRequest": [{"hooks": [{"type": "command", "command": "gantry hook permission-request"}]}],
             "PostToolUse": [{"hooks": [{"type": "command", "command": "gantry hook post-tool"}]}],
@@ -406,7 +406,7 @@ mod doctor {
 
     #[test]
     fn the_pre_tool_matcher_must_let_every_guarded_tool_through() {
-        const LIST: &str = "Bash|Monitor|REPL|Edit|Write|NotebookEdit";
+        const LIST: &str = "Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent";
         for left_out in LIST.split('|') {
             let rest: Vec<_> = LIST.split('|').filter(|tool| *tool != left_out).collect();
             one(
@@ -420,11 +420,11 @@ mod doctor {
         }
         // Claude Code reads a list with commas, "*", none and a pattern too.
         for passes in [
-            "Bash, Monitor, REPL, Edit, Write, NotebookEdit",
+            "Bash, Monitor, REPL, Edit, Write, NotebookEdit, Agent",
             "*",
             "",
             ".*",
-            "^(Bash|Monitor|REPL|Edit|Write|NotebookEdit)$",
+            "^(Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent)$",
         ] {
             assert_eq!(found(|f| edit(f, LIST, passes)), [], "{passes}");
         }
@@ -433,7 +433,7 @@ mod doctor {
             Level::Failure,
             "leaves out Monitor, NotebookEdit",
             |f| {
-                edit(f, LIST, "^(Bash|REPL|Edit|Write)$");
+                edit(f, LIST, "^(Bash|REPL|Edit|Write|Agent)$");
             },
         );
         // Two groups that share the tools between them leave none out.
