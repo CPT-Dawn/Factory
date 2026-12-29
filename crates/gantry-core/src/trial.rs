@@ -5,6 +5,7 @@ use std::fmt;
 
 use sha2::{Digest, Sha256};
 
+use crate::review;
 use crate::tier::Tier;
 
 /// Who a trial draws a setting for.
@@ -141,6 +142,46 @@ fn family_and_level(model: &str) -> (String, Option<String>) {
     (words.join("-"), level)
 }
 
+/// The setting a builder runs on at `tier` while no trial names a default: what the
+/// `implement-spec` skill dispatches at when it has no reason for another.
+pub fn builder_default(tier: Tier) -> Setting {
+    let (model, effort) = match tier {
+        Tier::Trivial => ("sonnet", Effort::Medium),
+        Tier::Hard | Tier::Standard | Tier::Spec => ("opus", Effort::Medium),
+    };
+    Setting {
+        harness: "claude".to_owned(),
+        model: model.to_owned(),
+        effort,
+    }
+}
+
+/// A ticket as the draws know it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ticket {
+    /// Its key, `owner/repo#12`, which fixes what it draws.
+    pub key: String,
+    /// Its repo's name without the owner, as the ledger's events give it.
+    pub repo: String,
+}
+
+impl Ticket {
+    /// The ticket `owner/repo#12` or an issue URL names. A bare number names none.
+    pub fn parse(text: &str) -> Result<Ticket, String> {
+        let url = review::issue_ref(text).unwrap_or_default();
+        url.strip_prefix("https://github.com/")
+            .and_then(|path| path.split_once("/issues/"))
+            .and_then(|(slug, number)| {
+                let (_, repo) = slug.split_once('/')?;
+                Some(Ticket {
+                    key: format!("{slug}#{number}"),
+                    repo: repo.to_owned(),
+                })
+            })
+            .ok_or_else(|| "name the ticket as owner/repo#12 or by its issue URL".to_owned())
+    }
+}
+
 /// The least share of tickets either setting of a trial keeps, from 5% to 50%.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LowestShare(f64);
@@ -205,6 +246,11 @@ impl Trial {
             challenger,
             lowest,
         })
+    }
+
+    /// The trial as a draw's event names it, beside its role and tier.
+    pub fn name(&self) -> String {
+        format!("{} vs {}", self.default, self.challenger)
     }
 
     /// The challenger's share of tickets, given the chance from 0 to 1 that it does better than

@@ -83,7 +83,7 @@ A default and one challenger, for one role (builder or reviewer) and one tier (h
 _Avoid_: experiment (an entry of the experiment log), A/B test
 
 **Draw**:
-Which of a trial's two settings a ticket runs on, with the probability it had to get it. The ticket's key, the trial and the share decide it, so the same ticket draws the same while they stand. A ticket on work the trials keep out, such as money or access rules, draws nothing.
+Which of a trial's two settings a ticket runs on, with the probability it had to get it. The ticket's key, the trial and the share decide it, so the same ticket draws the same while they stand, and a builder keeps its ticket's first draw after they change. A ticket on work the trials keep out, such as money or access rules, draws nothing.
 _Avoid_: assignment, roll, pick
 
 **Outcome**:
