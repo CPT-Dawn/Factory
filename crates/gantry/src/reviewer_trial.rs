@@ -11,9 +11,7 @@ use serde_json::Value;
 use crate::config::{self, ReviewSetup, Step};
 use crate::paths::Paths;
 use crate::review::ledger_text;
-
-/// The chance that the challenger does better, until outcomes are weighed (#385).
-const NO_EVIDENCE: f64 = 0.5;
+use crate::stats::trials::better;
 
 /// The review that asks.
 pub struct Ask<'a> {
@@ -78,7 +76,20 @@ fn first_round(
     for setting in [&trial.default, &trial.challenger] {
         setup.step_of(ask.tier, setting, agy)?;
     }
-    Ok(match trial.draw(&ticket.key, None, NO_EVIDENCE) {
+    // The share may have moved since the ticket drew, as when its round 1 runs again.
+    let before = events(paths, "review")?.into_iter().find_map(|event| {
+        let named = event["spec_issue"].as_str()?;
+        let own = Ticket::parse(named).map_or_else(
+            |_| event["repo"] == ask.repo && ticket.key.ends_with(&format!("#{named}")),
+            |of| of.key.eq_ignore_ascii_case(&ticket.key),
+        );
+        let drawn = Drawn::of_event(&event).filter(|drawn| own && drawn.trial == trial.name())?;
+        (event["tier"] == ask.tier.to_string()).then_some(drawn)
+    });
+    if before.is_some() {
+        return Ok(before);
+    }
+    Ok(match trial.draw(&ticket.key, None, better(paths, &trial)) {
         Draw::Drawn {
             setting,
             probability,

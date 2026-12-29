@@ -38,6 +38,7 @@ pub mod digest;
 pub mod jobs;
 pub mod report;
 mod tickets;
+pub mod trials;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
@@ -433,6 +434,10 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
             [now.to_string()],
         )
         .map_err(cannot(paths))?;
+    // A config that is wrong costs the trials their news, not the pass its end.
+    if let Err(failure) = trials::keep(paths, &metrics, now) {
+        eprintln!("gantry: stats: {}", failure.message);
+    }
     Ok(pass)
 }
 

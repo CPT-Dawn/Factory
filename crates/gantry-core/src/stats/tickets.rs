@@ -133,6 +133,8 @@ pub struct Row {
     pub usage: Option<Vec<Usage>>,
     /// The minutes the role's runs took. None when no run is known.
     pub minutes: Option<f64>,
+    /// How many bytes the bundle of round 1 was: the ticket's change, with what it is judged by.
+    pub size: Option<i64>,
     /// None before round 1 has a verdict.
     pub blocking: Option<i64>,
     pub fixed: i64,
@@ -388,6 +390,7 @@ impl Ticket<'_> {
             .chain(self.builders.iter().map(|b| b.started))
             .chain(self.reviews.iter().map(|review| began(review.event)))
             .min();
+        let round_1 = done().find(|review| review.round == 1);
         let drawn = self.draw.filter(|draw| draw.text("outcome") == "drawn");
         let builder = Row {
             ticket: self.key.clone(),
@@ -404,9 +407,10 @@ impl Ticket<'_> {
                 .then(|| sum(self.builders.iter().flat_map(|b| b.usage.clone()))),
             minutes: (!self.builders.is_empty())
                 .then(|| minutes(self.builders.iter().map(|b| b.ended - b.started))),
-            blocking: done()
-                .find(|review| review.round == 1)
-                .map(|review| review.event.count("blocking")),
+            size: round_1
+                .map(|review| review.event.count("bundle_bytes"))
+                .filter(|bytes| *bytes > 0),
+            blocking: round_1.map(|review| review.event.count("blocking")),
             fixed: done().map(|review| review.event.count("fixed")).sum(),
             disputed: self.disputed(),
             rounds: done().map(|review| review.round).max().unwrap_or(0),

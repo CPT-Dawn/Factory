@@ -489,6 +489,18 @@ fn a_trial_with_a_lowest_share_outside_5_to_50_percent_is_refused() {
 }
 
 #[test]
+fn a_trial_with_a_proof_too_weak_for_its_tier_is_refused() {
+    for (tier, percent) in [("standard", "79"), ("standard", "100"), ("hard", "95")] {
+        let trial = TRIAL.replace("standard", tier);
+        refuses_trial(
+            &format!("{trial}proof_percent = {percent}\n"),
+            9,
+            &format!("proof_percent is {percent}"),
+        );
+    }
+}
+
+#[test]
 fn a_trial_at_a_tier_that_keeps_its_fixed_setting_is_refused() {
     for tier in ["trivial", "spec", "stnadard"] {
         refuses_trial(

@@ -18,6 +18,7 @@ use crate::clock;
 use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
 use crate::paths::{Paths, look_every};
+use crate::stats::trials;
 use crate::store::Store;
 use crate::whole;
 
@@ -33,10 +34,14 @@ pub fn run() -> Result<Done, Failure> {
     let guard = diagnosis
         .guard()
         .map_or_else(String::new, |guard| format!(", {guard}"));
+    let news = trials::news(&paths, "doctor");
+    let mut json = diagnosis.json(&tally, &report.to_string_lossy());
+    json["trials"] = json!(news);
     let mut done = Done::new(
         format!("{}{guard} → {}", tally.counts(), report.display()),
-        diagnosis.json(&tally, &report.to_string_lossy()),
+        json,
     );
+    done.more = news.iter().map(|says| format!("trial: {says}")).collect();
     done.whole = true;
     if tally.failures > 0 {
         done.exit = Exit::NeedsAttention;

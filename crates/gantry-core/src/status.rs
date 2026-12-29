@@ -44,6 +44,9 @@ pub struct Status {
     /// The last `gantry doctor` run; none before the first.
     #[serde(default)]
     pub doctor: Option<crate::doctor::Tally>,
+    /// The trials' verdicts that no `gantry status` has shown yet.
+    #[serde(default)]
+    pub trials: Vec<String>,
 }
 
 /// The PC's memory and CPU load.
@@ -404,7 +407,8 @@ const LAB_ROWS: usize = 5;
 const QUEUE_ROWS: usize = 2;
 const WAIT_ROWS: usize = 3;
 
-/// The record as rows of at most [`COLUMNS`] characters.
+/// The record as rows of at most [`COLUMNS`] characters, but for a trial's verdict, which is shown
+/// once and so whole.
 pub fn screen(status: &Status) -> Vec<String> {
     let mut rows = vec![format!("gantry status {}", minute(status.now))];
     lab(status, &mut rows);
@@ -419,7 +423,9 @@ pub fn screen(status: &Status) -> Vec<String> {
         let ago = ago(status.now / 1000, doctor.at / 1000);
         rows.push(format!("{}, {ago} ago", doctor.counts()));
     }
-    rows.iter().map(|row| fit(row)).collect()
+    let mut rows: Vec<String> = rows.iter().map(|row| fit(row)).collect();
+    rows.extend(status.trials.iter().map(|says| format!("trial: {says}")));
+    rows
 }
 
 /// One line, only when the owner watches repos' CI, and one more while self-hosted runners are

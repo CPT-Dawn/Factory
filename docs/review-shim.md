@@ -38,7 +38,7 @@ gantry review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-
   with `--standalone`, `--escalation` or `--follow-up`. `--setting <pool:model:effort>`, which only `--eval` takes,
   runs that one setting in place of the tier's chain, with no fallback.
 - A `[[trial]]` with the role reviewer (spec #378) makes a ticket's round 1 at its tier draw one of the trial's two
-  settings. That setting goes first in the chain, and the rest follows as it stands. Round 2 and its light review put the setting
+  settings, the better one more often as the evidence grows ([stats.md](stats.md#trials)). Round 1 run again keeps what it drew. That setting goes first in the chain, and the rest follows as it stands. Round 2 and its light review put the setting
   round 1 drew first, whatever the config says by then. Spec, escalation, `--standalone` and `--eval` reviews draw
   nothing, and neither does a light review of its own. The draw's key is the ticket's issue as `owner/repo#12`, the follow-up's or else the spec's,
   so a review whose spec is a file draws nothing. A ticket whose `trial-draw` event (`gantry trial pick`) has the outcome

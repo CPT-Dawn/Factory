@@ -58,7 +58,7 @@ pub struct Context {
 }
 
 impl Context {
-    fn now(&self) -> i64 {
+    pub(super) fn now(&self) -> i64 {
         self.now_ms.div_euclid(1000)
     }
 
@@ -365,7 +365,19 @@ fn open(paths: &Paths, ctx: &Context) -> Result<Store, Failure> {
         .harness_tags(&ctx.dotfiles)
         .map(|refs| stats_git::harness_tags(&refs))
         .unwrap_or_default();
-    let mut store = load(&metrics, harness, tags).map_err(cannot(paths))?;
+    let mut store = load_whole(paths, &metrics, harness, tags)?;
+    store.trials = super::trials::lines(paths, &metrics, &store, ctx.now())?;
+    Ok(store)
+}
+
+/// [`load`], with the usage history and what the config says of the plans.
+pub(super) fn load_whole(
+    paths: &Paths,
+    metrics: &Metrics,
+    harness: Vec<stats_git::HarnessCommit>,
+    harness_tags: Vec<stats_git::HarnessTag>,
+) -> Result<Store, Failure> {
+    let mut store = load(metrics, harness, harness_tags).map_err(cannot(paths))?;
     store.plans = config::plans(paths)?;
     if let Some(collected) = metrics.last_collect().map_err(cannot(paths))? {
         store.readings = readings(paths, collected * 1000)?;

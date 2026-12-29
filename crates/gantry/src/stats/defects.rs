@@ -35,7 +35,9 @@ CREATE TABLE IF NOT EXISTS defects (pair TEXT NOT NULL, repo TEXT NOT NULL, tick
 
 /// How often the fixes are blamed, and how long before a pair with no readable answer is asked
 /// about again.
-const DAY: i64 = 24 * 3600;
+pub(super) const DAY: i64 = 24 * 3600;
+/// The meta key that keeps when they last were.
+const BLAMED: &str = "defects_blamed";
 /// The most questions asked in any [`DAY`].
 const QUESTIONS: usize = 20;
 /// The ledger's event of one question, and of a pair the owner took out.
@@ -73,7 +75,6 @@ pub(super) fn blame(
     days: u32,
     now: i64,
 ) -> rusqlite::Result<()> {
-    const BLAMED: &str = "defects_blamed";
     if metrics.moment(BLAMED)?.is_some_and(|at| now - at < DAY) {
         return Ok(());
     }
@@ -225,6 +226,8 @@ pub struct Pair {
     pub id: String,
     pub repo: String,
     pub ticket: String,
+    /// The key of that ticket, when it drew a setting.
+    pub drew: Option<String>,
     /// The ticket's commit that wrote the most of the lines.
     pub origin: String,
     pub fix: String,
@@ -260,6 +263,8 @@ impl Pair {
 
 /// A ticket that goes by a label.
 struct Labelled {
+    /// Its key.
+    ticket: String,
     /// Its first and last sign of work, in unix seconds.
     started: i64,
     ended: i64,
@@ -285,6 +290,18 @@ struct Said {
 }
 
 impl Metrics {
+    /// When the fixes were last blamed, in unix seconds.
+    pub(super) fn fixes_blamed(&self) -> rusqlite::Result<Option<i64>> {
+        self.moment(BLAMED)
+    }
+
+    /// The pairs whose ticket drew a setting.
+    pub(super) fn drawn_pairs(&self, repos: &[(String, PathBuf)]) -> rusqlite::Result<Vec<Pair>> {
+        let mut pairs = self.pairs(&self.said()?, &checkouts(repos))?;
+        pairs.retain(|pair| pair.drew.is_some());
+        Ok(pairs)
+    }
+
     /// The reviews of tickets in the repo of these `names`, oldest first. A spec's own review and an
     /// eval's are no ticket's.
     fn reviewed(&self, names: &[String]) -> rusqlite::Result<Vec<Review>> {
@@ -310,7 +327,7 @@ impl Metrics {
     /// The tickets that go by each label, by its repo's name and the label.
     fn labelled(&self) -> rusqlite::Result<HashMap<(String, String), Vec<Labelled>>> {
         let mut stmt = self.db.prepare(
-            "SELECT t.repo, l.value, t.started, t.ended, MAX(t.drawn IS NOT NULL)
+            "SELECT t.repo, l.value, t.ticket, t.started, t.ended, MAX(t.drawn IS NOT NULL)
              FROM tickets t, json_each(t.labels) l GROUP BY t.ticket, l.value",
         )?;
         let mut rows = stmt.query([])?;
@@ -320,9 +337,10 @@ impl Metrics {
                 .entry((r.get(0)?, r.get(1)?))
                 .or_default()
                 .push(Labelled {
-                    started: r.get(2)?,
-                    ended: r.get(3)?,
-                    drawn: r.get(4)?,
+                    ticket: r.get(2)?,
+                    started: r.get(3)?,
+                    ended: r.get(4)?,
+                    drawn: r.get(5)?,
                 });
         }
         Ok(labelled)
@@ -331,7 +349,7 @@ impl Metrics {
     /// Every pair the owner has not taken out, the newest fix first.
     fn pairs(&self, said: &Said, checkouts: &[Checkout]) -> rusqlite::Result<Vec<Pair>> {
         let labelled = self.labelled()?;
-        // Whether the ticket that went by `label` when the commit was made drew a setting: the one
+        // The ticket that went by `label` when the commit was made, if it drew a setting: the one
         // worked on nearest to then, since a ticket known by its reviews starts after its commits.
         let drawn = |repo: &String, label: &String, made: Option<i64>| {
             let checkout = checkouts.iter().find(|c| c.names[0] == *repo);
@@ -344,7 +362,8 @@ impl Metrics {
                     let away = made.map_or(0, |at| ticket.away_from(at));
                     (away, std::cmp::Reverse(ticket.started))
                 })
-                .is_some_and(|ticket| ticket.drawn)
+                .filter(|ticket| ticket.drawn)
+                .map(|ticket| ticket.ticket.clone())
         };
         let mut stmt = self.db.prepare(
             "SELECT pair, repo, ticket, origin, fix, landed, files, lines, removed, added,
@@ -360,12 +379,13 @@ impl Metrics {
                 _ => None,
             };
             let (repo, ticket) = (r.get(1)?, r.get(2)?);
+            let drew = drawn(&repo, &ticket, r.get(10)?);
             Ok(Pair {
                 origin: r.get(3)?,
                 fix: r.get(4)?,
                 landed: r.get(5)?,
                 state: match yes("defect") {
-                    None if drawn(&repo, &ticket, r.get(10)?) => State::Waiting,
+                    None if drew.is_some() => State::Waiting,
                     None => State::NotAsked,
                     Some(true) => State::Confirmed,
                     Some(false) => State::NotADefect,
@@ -380,6 +400,7 @@ impl Metrics {
                 id,
                 repo,
                 ticket,
+                drew,
             })
         })?;
         pairs

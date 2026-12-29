@@ -3,21 +3,22 @@
 
 use gantry_core::event::Fields;
 use gantry_core::tier::Tier;
-use gantry_core::trial::{Clause, Draw, Role, Setting, Ticket, Trial, builder_default};
+use gantry_core::trial::{
+    Clause, Draw, NO_EVIDENCE, Role, Setting, Ticket, Trial, builder_default,
+};
 use serde_json::Value;
 
 use crate::config;
 use crate::log;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
-
-/// The chance that the challenger does better, as long as no outcome is weighed (#385).
-const NO_EVIDENCE: f64 = 0.5;
+use crate::stats::trials;
 
 pub fn pick(ticket: &Ticket, role: Role, tier: Tier, clause: Option<Clause>) -> Done {
-    let (trial, config_error) = match find(role, tier) {
-        Ok(trial) => (trial, None),
-        Err(failure) => (None, Some(failure.message)),
+    let (trial, better, config_error) = match find(role, tier) {
+        Ok(Some((trial, better))) => (Some(trial), better, None),
+        Ok(None) => (None, NO_EVIDENCE, None),
+        Err(failure) => (None, NO_EVIDENCE, Some(failure.message)),
     };
     let default = trial
         .as_ref()
@@ -30,7 +31,7 @@ pub fn pick(ticket: &Ticket, role: Role, tier: Tier, clause: Option<Clause>) -> 
     ];
     let draw = trial
         .as_ref()
-        .map(|trial| (trial, trial.draw(&ticket.key, clause, NO_EVIDENCE)));
+        .map(|trial| (trial, trial.draw(&ticket.key, clause, better)));
     if let Some((
         trial,
         Draw::Drawn {
@@ -60,12 +61,16 @@ pub fn pick(ticket: &Ticket, role: Role, tier: Tier, clause: Option<Clause>) -> 
     }
 }
 
-/// The config's trial for `role` at `tier`, if it has one.
-fn find(role: Role, tier: Tier) -> Result<Option<Trial>, Failure> {
-    let trials = config::trials(&Paths::from_env()?)?;
-    Ok(trials
-        .into_iter()
-        .find(|trial| (trial.role, trial.tier) == (role, tier)))
+/// The config's trial for `role` at `tier`, if it has one, and the chance that its challenger does
+/// better.
+fn find(role: Role, tier: Tier) -> Result<Option<(Trial, f64)>, Failure> {
+    let paths = Paths::from_env()?;
+    let mut trials = config::trials(&paths)?.into_iter();
+    let trial = trials.find(|trial| (trial.role, trial.tier) == (role, tier));
+    Ok(trial.map(|trial| {
+        let better = trials::better(&paths, &trial);
+        (trial, better)
+    }))
 }
 
 /// The ticket's first event for the role, which is the one `pairs` make when the ledger holds

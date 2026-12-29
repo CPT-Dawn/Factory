@@ -147,6 +147,7 @@
 //! default = "claude:opus:medium"    # harness:model:effort, the effort low, medium, high or xhigh
 //! challenger = "claude:opus:high"   # on the default's model, at most one effort step from it
 //! lowest_percent = 20               # the least share of tickets either setting keeps, 5 to 50; default: 20
+//! proof_percent = 95                # how certain a verdict has to be: 80 to 99.9, default 95; at hard 96 to 99.9, default 99
 //! ```
 //!
 //! Its `[doctor]` table says what `gantry doctor` holds the machine to:
@@ -170,7 +171,7 @@ use gantry_core::stats::plans::{Plan, PlanPrice};
 use gantry_core::stats::prices::HARNESSES;
 use gantry_core::tier::Tier;
 use gantry_core::timestamp::Timestamp;
-use gantry_core::trial::{LowestShare, Role, Setting, Trial, names_max};
+use gantry_core::trial::{LowestShare, Proof, Role, Setting, Trial, names_max};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use toml::Spanned;
@@ -820,6 +821,7 @@ struct TrialEntry {
     default: Spanned<String>,
     challenger: Spanned<String>,
     lowest_percent: Option<Spanned<f64>>,
+    proof_percent: Option<Spanned<f64>>,
 }
 
 /// The `[[trial]]` entries: at most one for each role and tier.
@@ -852,9 +854,14 @@ fn trial(entry: &TrialEntry, before: &[Trial]) -> Result<Trial, (usize, String)>
         Some(percent) => checked(percent, |percent| LowestShare::percent(*percent))?,
         None => LowestShare::default(),
     };
-    checked(&entry.challenger, |text| {
+    let proof = match &entry.proof_percent {
+        Some(percent) => checked(percent, |percent| Proof::percent(*percent, tier))?,
+        None => Proof::of(tier),
+    };
+    let trial = checked(&entry.challenger, |text| {
         Trial::new(role, tier, default, Setting::parse(text)?, lowest)
-    })
+    })?;
+    Ok(Trial { proof, ..trial })
 }
 
 /// What `check` makes of a value, or the value's place in the file and why it is refused.

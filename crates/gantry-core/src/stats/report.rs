@@ -117,6 +117,8 @@ pub struct Store {
     pub readings: Vec<HistoryRow>,
     /// What the config says of the owner's plans.
     pub plans: Vec<Plan>,
+    /// A line for each trial of the config, as it stands now.
+    pub trials: Vec<String>,
 }
 
 const WEEK: i64 = 7 * 86400;
@@ -1954,6 +1956,11 @@ impl Report<'_> {
         out.extend(self.recurring_errors(w));
         out.extend(self.review_tags(w));
         out.extend(self.friction(w));
+        if !self.store.trials.is_empty() {
+            out.extend(["## Trials".to_owned(), String::new()]);
+            out.extend(self.store.trials.iter().map(|line| format!("- {line}")));
+            out.push(String::new());
+        }
         out.extend(self.plan_split(w, &HARNESSES));
         out.extend(self.model_split(w));
         out.extend(self.reviewer_split(w));
