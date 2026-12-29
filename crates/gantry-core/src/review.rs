@@ -8,6 +8,7 @@ use std::fmt;
 use serde_json::Value;
 
 use crate::timestamp::Timestamp;
+use crate::trial::Setting;
 
 /// Checks that a review label names its files safely: `^[A-Za-z0-9_-]+$`.
 pub fn check_label(label: &str) -> Result<(), String> {
@@ -83,6 +84,32 @@ impl<'a> Place<'a> {
             Place::Round { prefix, n } if n > 1 => Some(format!("{prefix}-r{}", n - 1)),
             Place::Light { prefix, after } => Some(format!("{prefix}-r{after}")),
             _ => None,
+        }
+    }
+}
+
+/// How a review comes by the setting its chain starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lead<'a> {
+    /// A ticket's first round: it draws from its tier's reviewer trial.
+    Draws,
+    /// A fix's round or light review: it stays with what `<prefix>-r1` drew.
+    Stays { prefix: &'a str },
+    /// The chain's own first step: a spec's, an escalation's or a standalone review, or an eval.
+    Chain,
+}
+
+impl<'a> Lead<'a> {
+    pub fn of(label: &'a str, asked: &Asked<'_>, has_previous: bool) -> Lead<'a> {
+        if is_spec(label) || asked.escalation {
+            return Lead::Chain;
+        }
+        match Place::of(label) {
+            Place::Round { n: 1, .. } if !has_previous => Lead::Draws,
+            Place::Round { prefix, n: 1..=CAP } | Place::Light { prefix, after: CAP } => {
+                Lead::Stays { prefix }
+            }
+            _ => Lead::Chain,
         }
     }
 }
@@ -1162,6 +1189,28 @@ fn verdict_line(report: &str) -> Option<Verdict> {
         _ => None,
     }
 }
+
+/// What a review's ticket drew from a reviewer trial, as its `review` event keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawn {
+    /// The trial, by the name events give it.
+    pub trial: String,
+    pub setting: Setting,
+    /// The chance the draw had to give that setting.
+    pub probability: f64,
+}
+
+impl Drawn {
+    /// The draw a `review` event names; none when it names none.
+    pub fn of_event(event: &Value) -> Option<Drawn> {
+        Some(Drawn {
+            trial: event["trial"].as_str()?.to_owned(),
+            setting: Setting::parse(event["setting"].as_str()?).ok()?,
+            probability: event["probability"].as_f64()?,
+        })
+    }
+}
+
 /// One run of a review, as its `review` event in the ledger records it.
 #[derive(Clone, Debug)]
 pub struct Record<'a> {
@@ -1217,6 +1266,10 @@ pub struct Record<'a> {
     pub began: Option<Timestamp>,
     /// The review tries a reviewer out, logged as `eval=true`, which factory-stats leaves out.
     pub eval: bool,
+    /// What the review's ticket drew from a reviewer trial.
+    pub drawn: Option<&'a Drawn>,
+    /// The setting that ran, `harness:model:effort`, logged as `ran` beside what was drawn.
+    pub ran: &'a str,
     /// The run failed because the model refused the review, logged as `outcome=refused`.
     pub refused: bool,
     /// What the report says, or why the run failed.
@@ -1278,6 +1331,12 @@ impl Record<'_> {
                 self.began.map_or_else(String::new, |at| at.to_string())
             ),
         ];
+        if let Some(drawn) = self.drawn {
+            pairs.push(format!("trial={}", drawn.trial));
+            pairs.push(format!("setting={}", drawn.setting));
+            pairs.push(format!("probability={}", drawn.probability));
+            pairs.push(format!("ran={}", self.ran));
+        }
         if let Ok(reading) = self.result {
             let Counts {
                 blocking,
@@ -2221,6 +2280,8 @@ diff --git a/README.md b/README.md
             follow_up: "",
             began: Some(Timestamp::from_unix_millis(1_000)),
             eval: false,
+            drawn: None,
+            ran: "codex:m:",
             refused: false,
             result,
         }

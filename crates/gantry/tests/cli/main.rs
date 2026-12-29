@@ -100,6 +100,8 @@ mod review;
 mod review_eval;
 #[cfg(test)]
 mod review_screens;
+#[cfg(test)]
+mod review_trial;
 mod router;
 #[cfg(test)]
 mod standards;
