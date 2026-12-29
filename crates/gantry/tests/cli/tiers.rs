@@ -77,7 +77,13 @@ impl Lab {
     }
 
     /// A lab as [`Lab::new`], in `sandbox`.
-    fn in_sandbox(sandbox: Sandbox, change: &str, gemini: f64, claude: f64, plan: &[&str]) -> Lab {
+    pub(crate) fn in_sandbox(
+        sandbox: Sandbox,
+        change: &str,
+        gemini: f64,
+        claude: f64,
+        plan: &[&str],
+    ) -> Lab {
         let sandbox = sandbox.env("TZ", "UTC");
         let repo = sandbox.path("repo");
         must(fs::create_dir(&repo), "create the repo");

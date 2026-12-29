@@ -306,6 +306,15 @@ fn a_trials_tickets_are_weighed_in_the_first_unit_all_their_plans_have() {
         session.kind = "subagent".into();
         session.model = Some("claude-opus-5-6".into());
     }
+    // agy ran one session, on a plan whose week no reading says anything of.
+    store.sessions.push(Session {
+        id: "agy/1".into(),
+        kind: "agy".into(),
+        started: Some(DAY),
+        ended: Some(DAY + 60),
+        output: 1e6,
+        ..Session::default()
+    });
     for reading in &mut store.readings {
         reading.harness = "claude".into();
     }
@@ -337,15 +346,20 @@ fn a_trials_tickets_are_weighed_in_the_first_unit_all_their_plans_have() {
         (Unit::List, vec![Some(20.0), Some(15.0)])
     );
 
-    // A week of the plan costs 100, as above.
-    store.plans = vec![Plan {
-        harness: "claude".into(),
+    // A week of the plan costs 100, as above. The other plan is priced in another currency, but no
+    // ticket ran on it.
+    let plan = |harness: &str, currency: &str| Plan {
+        harness: harness.into(),
         since: None,
         price: Some(PlanPrice {
             amount: 36525.0 / 84.0,
-            currency: "XTS".into(),
+            currency: currency.into(),
         }),
-    }];
+    };
+    store.plans = vec![plan("claude", "XTS"), plan("agy", "XXX")];
     let money = Unit::Money("XTS".into());
     assert_eq!(weigh(&store, &[opus]), (money, vec![Some(5.0)]));
+    store.plans = vec![plan("claude", "XXX"), plan("agy", "XTS")];
+    let helium = Some(million("gemini-helium-high"));
+    assert_eq!(weigh(&store, &[helium]).0, Unit::List);
 }

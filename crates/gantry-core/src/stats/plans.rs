@@ -129,8 +129,13 @@ pub fn ticket_costs(
             of.map(|u| Some((sold(u)?, u))).collect()
         })
         .collect();
+    let ran_on = |s: &&PlanShare| {
+        let mut on = known.iter().flatten().flatten();
+        on.any(|(harness, _)| harness.name == s.harness.name)
+    };
     let currency = shares
         .iter()
+        .filter(ran_on)
         .find_map(|s| Some(&s.price.as_ref()?.currency));
     let units = [
         currency.map(|currency| Unit::Money(currency.clone())),
