@@ -12,6 +12,47 @@ const ENDINGS: [&str; 20] = [
     "rs", "sh", "sql", "toml", "ts", "tsx", "yml",
 ];
 
+/// The dotfiles and dot folders a repo keeps. Any other dot and one word is a CSS class or a file
+/// ending.
+const DOTFILES: [&str; 36] = [
+    ".agents",
+    ".cargo",
+    ".claude",
+    ".cloudflare",
+    ".codex",
+    ".cursor",
+    ".devcontainer",
+    ".dockerignore",
+    ".editorconfig",
+    ".env",
+    ".envrc",
+    ".expo",
+    ".gemini",
+    ".git",
+    ".gitattributes",
+    ".githooks",
+    ".github",
+    ".gitignore",
+    ".gitkeep",
+    ".gitleaksignore",
+    ".gitmodules",
+    ".husky",
+    ".idea",
+    ".maestro",
+    ".mailmap",
+    ".npmrc",
+    ".nvmrc",
+    ".op",
+    ".prettierignore",
+    ".prettierrc",
+    ".secretsignore",
+    ".shellcheckrc",
+    ".stow-local-ignore",
+    ".stowrc",
+    ".vscode",
+    ".watchmanconfig",
+];
+
 /// What a sentence says of a file that a repo starts without.
 const MAY_BE_ABSENT: [&str; 4] = [
     "when it exists",
@@ -21,10 +62,11 @@ const MAY_BE_ABSENT: [&str; 4] = [
 ];
 
 /// The repo paths `text` quotes in backticks, each once. A span is one when it ends in a slash,
-/// names a file by its ending, is a dotfile, or starts in one of the repo's top folders (`top`):
-/// a branch (`origin/main`) and a repo (`owner/name`) look like a path and are none. A span with
-/// a placeholder (`<name>`, `*`, `...`), a space or a path outside the repo is skipped, and so
-/// are `.well-known`, a part of URLs, and a path in a sentence that says it may not exist yet.
+/// names a file by its ending, is a dotfile (one of [`DOTFILES`] when it is a dot and one word),
+/// or starts in one of the repo's top folders (`top`): a branch (`origin/main`) and a repo
+/// (`owner/name`) look like a path and are none. A span with a placeholder (`<name>`, `*`, `...`),
+/// a space or a path outside the repo is skipped, and so are `.well-known`, a part of URLs, and a
+/// path in a sentence that says it may not exist yet.
 pub fn quoted(text: &str, top: impl Fn(&str) -> bool) -> Vec<String> {
     static SPAN: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"`(?:\./)?([A-Za-z0-9_.][A-Za-z0-9_.@+/-]*)(?::[0-9]+)?`"));
@@ -41,7 +83,9 @@ pub fn quoted(text: &str, top: impl Fn(&str) -> bool) -> Vec<String> {
         let is_file = last
             .rsplit_once('.')
             .is_some_and(|(stem, ending)| !stem.is_empty() && ENDINGS.contains(&ending));
-        let is_dotfile = first.len() > 1 && first.starts_with('.');
+        let is_dotfile = first.len() > 1
+            && first.starts_with('.')
+            && (path.contains('/') || first[1..].contains('.') || DOTFILES.contains(&first));
         let in_repo = path.contains('/') && top(first);
         if (path.ends_with('/') || is_file || is_dotfile || in_repo)
             && !path.contains("..")
