@@ -25,8 +25,10 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - `gantry stats jobs --repo <repo> --since <date>` lists a repo's CI jobs of the last 180 days from the daemon's database, with run, branch, runner, times and conclusion, and asks GitHub nothing. The pre-tool hook names it once to an agent that asks GitHub for the jobs of one run after another.
 - `gantry status` has a `github:` row while the owner's GitHub calls are low or used up, with the local time they come back. `--json` always has the figures, under `github`.
 - `gantry review` refuses a ticket's first round that changes a screen when its evidence names no image. A repo names its screens in a `gantry.toml` it commits, as `[review] screens`, and one that names none is never refused. A line `unshown: <why>` with the screen's path counts as an answer (`docs/review-shim.md`).
-- The config takes `[[trial]]` entries, each a default and one challenger for a role and a tier. `gantry doctor` names the line of one it refuses. No review draws from them yet.
+- The config takes `[[trial]]` entries, each a default and one challenger for a role and a tier. `gantry doctor` names the line of one it refuses.
 - `gantry trial pick <owner/repo#12> --role builder --tier <tier>` prints the model and effort to dispatch a ticket with: what it draws from the builder trial of its tier, else the tier's default. The ledger gets one `trial-draw` event per ticket, and each later call prints the same setting. `--clause <name>` keeps a ticket out of trials and logs why.
+- `gantry review` draws a ticket's reviewer from the reviewer trial of its tier. The setting drawn leads the chain, round 2 keeps it, and the `review` event names the trial, the setting, its probability and what ran. The ticket's issue has to be the review's spec, as `owner/repo#12`: a review given a file draws nothing and says so.
+- `gantry review --eval --setting <pool:model:effort>` runs that one setting, with no fallback. `gantry review --json` carries `tokens` and `duration_s`.
 - The pre-tool hook refuses a `git push` that turns the pre-push hook off, with `--no-verify` or with `git -c core.hooksPath=…`, in a REPL script too. The refusal says to give the push its time and to report a hook that fails for a reason outside the work.
 
 ### Changed

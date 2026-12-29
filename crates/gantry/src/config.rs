@@ -134,7 +134,8 @@
 //! ```
 //!
 //! Each `[[trial]]` runs a challenger against the default on real tickets, one trial per role
-//! and tier (spec #378). A trial that is refused stops no review: `gantry doctor` names its line.
+//! and tier (spec #378). `gantry review` draws a ticket's reviewer from it, and finds the pool that
+//! runs the setting's harness. A trial that is refused stops no review: `gantry doctor` names its line.
 //!
 //! ```toml
 //! [[trial]]
@@ -233,6 +234,75 @@ impl ReviewSetup {
             Tier::Trivial => &self.trivial,
             Tier::Spec => &self.spec,
         }
+    }
+
+    /// The one step `text`, `pool:model:effort` with none left out, names.
+    pub fn named(&self, text: &str, agy: &dyn AgyModels) -> Result<Step, String> {
+        let step = parse_step(text, &self.backends)?;
+        if step.model.is_none() || step.effort.is_none() {
+            return Err(format!("{text:?} is not \"pool:model:effort\""));
+        }
+        self.runnable(step, agy)
+    }
+
+    /// The step that runs a trial's `setting` in the chain of `tier`. Its pool is the one the
+    /// chain runs that model on, else the chain's first on that harness, else any on it.
+    pub fn step_of(
+        &self,
+        tier: Tier,
+        setting: &Setting,
+        agy: &dyn AgyModels,
+    ) -> Result<Step, String> {
+        let on_harness = |backend: usize| cli_name(self.backends[backend].cli) == setting.harness;
+        let steps = || self.chain(tier).iter().filter(|s| on_harness(s.backend));
+        let backend = steps()
+            .find(|step| self.model(step) == Some(&setting.model))
+            .or_else(|| steps().next())
+            .map(|step| step.backend)
+            .or_else(|| (0..self.backends.len()).find(|&backend| on_harness(backend)))
+            .ok_or_else(|| format!("no review backend runs {setting}"))?;
+        let step = Step {
+            backend,
+            model: Some(setting.model.clone()),
+            effort: Some(setting.effort.as_str().to_owned()),
+        };
+        self.runnable(step, agy)
+    }
+
+    /// The chain of `tier` with `first` before it, and not in it a second time.
+    pub fn chain_from(&self, tier: Tier, first: Step) -> Vec<Step> {
+        let ran = |step: &Step| {
+            let effort = step.effort.as_ref();
+            let effort = effort.or(self.backends[step.backend].effort.as_ref());
+            (step.backend, self.model(step).cloned(), effort.cloned())
+        };
+        let rest = self
+            .chain(tier)
+            .iter()
+            .filter(|step| ran(step) != ran(&first));
+        let rest: Vec<Step> = rest.cloned().collect();
+        [first].into_iter().chain(rest).collect()
+    }
+
+    /// The model `step` names, else its backend's.
+    fn model<'a>(&'a self, step: &'a Step) -> Option<&'a String> {
+        let own = self.backends[step.backend].model.as_ref();
+        step.model.as_ref().or(own)
+    }
+
+    /// `step`, unless it asks agy for a model that is not Gemini or that agy doesn't list.
+    fn runnable(&self, step: Step, agy: &dyn AgyModels) -> Result<Step, String> {
+        if let (Cli::Agy, Some(model)) = (self.backends[step.backend].cli, &step.model) {
+            if !agy::gemini(model) {
+                return Err(not_gemini(model));
+            }
+            if unlisted(&mut Some(Listing::new(agy)), model) {
+                return Err(format!(
+                    "agy lists no model {model:?}; name one `agy models` lists"
+                ));
+            }
+        }
+        Ok(step)
     }
 }
 

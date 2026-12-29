@@ -97,6 +97,9 @@ pub enum Command {
         /// label names no -rN round, and it counts toward no cap
         #[arg(long, conflicts_with_all = ["escalation", "standalone", "follow_up"])]
         eval: bool,
+        /// The one setting an --eval runs, in place of its tier's chain and with no fallback
+        #[arg(long, value_name = "POOL:MODEL:EFFORT")]
+        setting: Option<String>,
         /// The follow-up issue a new round 1 reviews, when its work was reviewed under a prefix
         /// that used its cap: #12, 12, owner/repo#12 or an issue URL
         #[arg(long, value_name = "ISSUE")]

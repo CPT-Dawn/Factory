@@ -32,6 +32,7 @@ mod quotas;
 mod recall;
 mod rename;
 mod review;
+mod reviewer_trial;
 mod reviews;
 mod router;
 mod stats;
@@ -223,6 +224,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             escalation,
             standalone,
             eval,
+            setting,
             follow_up,
         } => review::run(&review::Args {
             base,
@@ -235,6 +237,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             escalation,
             standalone,
             eval,
+            setting,
             follow_up,
         })
         // review.sh's failures said so, and factory-stats' classifier still matches the text.
