@@ -2,7 +2,7 @@
 //! and the one question to a small model that settles each pair.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -308,12 +308,19 @@ fn start_passes(sandbox: Sandbox) -> Sandbox {
     sandbox
 }
 
-/// Whether the daemon has ended a pass at `since`, in unix seconds on its clock, or later.
-fn passed(sandbox: &Sandbox, since: i64) -> bool {
-    let db = rusqlite::Connection::open(sandbox.path("state/gantry/metrics.db")).unwrap();
-    let last = "SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'last_collect'";
-    db.query_row(last, [], |r| r.get::<_, i64>(0))
-        .is_ok_and(|at| at >= since)
+/// Moves the clock on by two hours, one pass each. The passes run one after the other, so once the
+/// second reads GitHub, the first is over with the questions it had.
+fn a_pass_goes_by(sandbox: &Sandbox, skew: &Path) {
+    let reads = || {
+        let calls = sandbox.calls("gh");
+        let listing = |arg: &String| arg.starts_with("repos/{owner}/{repo}/actions/runs?");
+        calls.iter().filter(|call| call.iter().any(listing)).count()
+    };
+    for ahead in ["3700", "7400"] {
+        let before = reads();
+        fs::write(skew, ahead).unwrap();
+        assert!(poll_until(|| reads() > before), "no pass at {ahead} s");
+    }
 }
 
 fn unix_now() -> i64 {
@@ -386,8 +393,7 @@ fn at_most_20_questions_are_asked_a_day_and_an_unreadable_answer_is_one() {
     assert_eq!(waiting.len(), 21);
 
     // An hour on, another pass: the day's questions are spent.
-    fs::write(&skew, "3700").unwrap();
-    assert!(poll_until(|| passed(&sandbox, unix_now() + 3600)));
+    a_pass_goes_by(&sandbox, &skew);
     assert_eq!(asked(), 20);
 
     // A day on, the pairs are asked about again.
@@ -417,8 +423,7 @@ fn with_no_quota_a_pair_waits() {
     );
     let out = sandbox.gantry_stdin(&["hook", "statusline"], &line);
     assert_eq!(out.code, 0, "{out:?}");
-    fs::write(&skew, "3700").unwrap();
-    assert!(poll_until(|| passed(&sandbox, unix_now() + 3600)));
+    a_pass_goes_by(&sandbox, &skew);
     assert_eq!(asked(), 1);
     let states: Vec<Value> = listed(&sandbox)
         .iter()
