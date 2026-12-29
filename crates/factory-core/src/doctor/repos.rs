@@ -34,7 +34,8 @@ pub struct Branch {
 
 pub struct Worktree {
     pub path: String,
-    pub done: Option<Done>,
+    /// None while it is needed.
+    pub done: Read<Option<Done>>,
 }
 
 /// Why nobody needs a worktree any more, and since when, in milliseconds since the epoch.
@@ -95,11 +96,13 @@ pub(super) fn upkeep(facts: &Facts) -> Vec<Finding> {
             worktrees
                 .iter()
                 .filter_map(|worktree| {
-                    let (at, why) = match worktree.done.as_ref()? {
-                        Done::Merged { branch, at } => {
+                    let (at, why) = match worktree.done.as_ref() {
+                        Err(why) => return Some(unread(why)),
+                        Ok(None) => return None,
+                        Ok(Some(Done::Merged { branch, at })) => {
                             (*at, format!("its branch {branch} was merged"))
                         }
-                        Done::Unused { since } => (
+                        Ok(Some(Done::Unused { since })) => (
                             *since,
                             "main has its commit, and it was last used".to_owned(),
                         ),

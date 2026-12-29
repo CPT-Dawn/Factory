@@ -75,10 +75,10 @@ impl Pass {
 /// so no commit can land in it unseen, and git itself refuses it when a file was written since.
 fn remove(paths: &Paths, dir: &Path, worktree: &Worktree, now: i64) -> Result<Option<u64>, String> {
     hold();
-    let _head = GitUpkeep
-        .hold_head(&worktree.path)
-        .map_err(|e| format!("{e}; if no git command runs in it, delete that file"))?;
-    let listed = GitUpkeep.worktrees(dir)?;
+    let _head = GitUpkeep.hold_head(&worktree.path).map_err(|e| {
+        format!("{e}; run `git status` in it, and delete its HEAD.lock if no git command runs")
+    })?;
+    let listed = GitUpkeep.worktrees(dir).map_err(see_git)?;
     if !listed.contains(worktree) {
         return Ok(None);
     }
@@ -112,10 +112,10 @@ fn judge(
     if worktree.locked || holds_another {
         return Ok(None);
     }
-    let moved = GitUpkeep.head_moved(&path)?;
+    let moved = GitUpkeep.head_moved(&path).map_err(see_git)?;
     if !moved.is_some_and(|secs| is_stale(secs * 1000))
         || !is_finished(paths, dir, worktree)?
-        || !GitUpkeep.is_clean(&path)?
+        || !GitUpkeep.is_clean(&path).map_err(see_git)?
     {
         return Ok(None);
     }
@@ -126,13 +126,21 @@ fn judge(
     Ok(Some(files.bytes))
 }
 
+/// What git said it can't do in a worktree, and what to do next.
+fn see_git(e: String) -> String {
+    format!("{e}; run `git status` in it to see why")
+}
+
 /// The worktree's `path` with its links followed, if that lies under the herdr worktrees root;
 /// none also when either is gone.
 fn in_root(paths: &Paths, path: &Path) -> Result<Option<PathBuf>, String> {
     let real = |path: &Path| match path.canonicalize() {
         Ok(real) => Ok(Some(real)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        Err(e) => Err(format!(
+            "cannot read {}: {e}; check the permissions of the folders above it",
+            path.display()
+        )),
     };
     let (Some(root), Some(path)) = (real(&paths.worktrees)?, real(path)?) else {
         return Ok(None);
@@ -148,16 +156,19 @@ fn in_root(paths: &Paths, path: &Path) -> Result<Option<PathBuf>, String> {
 fn is_finished(paths: &Paths, dir: &Path, worktree: &Worktree) -> Result<bool, String> {
     let head = &worktree.head;
     let Some(branch) = &worktree.branch else {
-        return Ok(
-            GitUpkeep.in_origin_main(dir, head)? && GitUpkeep.left_no_commit(&worktree.path)?
-        );
+        return Ok(GitUpkeep.in_origin_main(dir, head).map_err(see_git)?
+            && GitUpkeep.left_no_commit(&worktree.path).map_err(see_git)?);
     };
     let pulls = pulls_of(paths, dir)?;
     let pulls = pulls.get(&(file_name(dir), branch.clone()));
     if pulls.is_some_and(|pulls| pulls.open) {
         return Ok(false);
     }
-    if GitUpkeep.merged_on_origin(dir, head)?.is_some() {
+    if GitUpkeep
+        .merged_on_origin(dir, head)
+        .map_err(see_git)?
+        .is_some()
+    {
         return Ok(true);
     }
     // A squash leaves no trace in git but the pull request's last commit. One that ended after
@@ -176,7 +187,8 @@ fn is_finished(paths: &Paths, dir: &Path, worktree: &Worktree) -> Result<bool, S
     // again under the same name.
     let git = GitRepo::at(dir).found_from_dir();
     Ok(head == last
-        || git.holds(last, head).map_err(|e| e.0)? && !GitUpkeep.in_origin_main(dir, head)?)
+        || git.holds(last, head).map_err(|e| see_git(e.0))?
+            && !GitUpkeep.in_origin_main(dir, head).map_err(see_git)?)
 }
 
 /// When a file of the worktree at `path` outside `node_modules` last changed, and the bytes all
@@ -184,7 +196,7 @@ fn is_finished(paths: &Paths, dir: &Path, worktree: &Worktree) -> Result<bool, S
 pub fn files(path: &Path) -> Result<Scan, String> {
     scan(CWD, path.as_os_str(), Some("node_modules")).ok_or_else(|| {
         format!(
-            "not every file in it can be read; run `ls -lR {}` to find it",
+            "not every file in the worktree can be read; run `ls -lR {}` to find it",
             path.display()
         )
     })
@@ -193,8 +205,13 @@ pub fn files(path: &Path) -> Result<Scan, String> {
 /// Whether a process works in the worktree at `path`, or a devlab lease is held from it.
 fn is_in_use(paths: &Paths, path: &Path) -> Result<bool, String> {
     let procs = proc_dir();
-    let works = ProcFs::at(&procs).works_in(path);
-    if works.map_err(|e| format!("cannot read {}: {e}", procs.display()))? {
+    let works = ProcFs::at(&procs).works_in(path).map_err(|e| {
+        format!(
+            "cannot read {}: {e}; run `factory prune` where `ps` shows every process",
+            procs.display()
+        )
+    })?;
+    if works {
         return Ok(true);
     }
     let leased = lab::leased_worktrees(&paths.lab_db()).map_err(|e| {

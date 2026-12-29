@@ -608,6 +608,17 @@ fn a_detached_worktree_at_a_commit_main_has_fails_once_unused_for_a_day() {
         done.display()
     );
     home.only("repos", "failure", &words);
+
+    // With a folder it can't read, it can't tell whether that one is in use.
+    fs::create_dir(done.join("shut")).unwrap();
+    let mode = |mode| fs::Permissions::from_mode(mode);
+    fs::set_permissions(done.join("shut"), mode(0o000)).unwrap();
+    home.only(
+        "repos",
+        "warning",
+        "can't tell: not every file in the worktree can be read",
+    );
+    fs::set_permissions(done.join("shut"), mode(0o700)).unwrap();
 }
 
 /// Cuts `branch` from App's main three days ago, with one commit, and pushes it.

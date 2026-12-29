@@ -201,10 +201,10 @@ mod doctor {
     fn worktree(merged: Option<i64>) -> Worktree {
         Worktree {
             path: "/w/t1".to_owned(),
-            done: merged.map(|at| Done::Merged {
+            done: Ok(merged.map(|at| Done::Merged {
                 branch: "t1".to_owned(),
                 at,
-            }),
+            })),
         }
     }
 

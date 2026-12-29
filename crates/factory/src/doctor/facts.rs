@@ -437,8 +437,9 @@ fn worktrees(repo: &Path, pull_merged: impl Fn(&str) -> Option<i64>) -> Read<Vec
     for worktree in GitUpkeep.worktrees(repo)? {
         let path = worktree.path.display().to_string();
         let done = match worktree.branch {
-            None => unused_since(repo, &worktree.path, &worktree.head)?
-                .map(|since| Done::Unused { since }),
+            // One that can't be read says so alone, and hides no other.
+            None => unused_since(repo, &worktree.path, &worktree.head)
+                .map(|since| since.map(|since| Done::Unused { since })),
             Some(branch) => {
                 // A pull request of an earlier branch of the same name merged before this one's
                 // commits.
@@ -447,10 +448,10 @@ fn worktrees(repo: &Path, pull_merged: impl Fn(&str) -> Option<i64>) -> Read<Vec
                     pull_merged(&branch).filter(|merged| *merged >= made)
                 };
                 let merged = GitUpkeep.merged(repo, &worktree.head)?.or_else(by_pull);
-                merged.map(|secs| Done::Merged {
+                Ok(merged.map(|secs| Done::Merged {
                     branch,
                     at: secs * 1000,
-                })
+                }))
             }
         };
         worktrees.push(Worktree { path, done });
@@ -459,15 +460,14 @@ fn worktrees(repo: &Path, pull_merged: impl Fn(&str) -> Option<i64>) -> Read<Vec
 }
 
 /// When the detached worktree at `path` was last used, in milliseconds since the epoch, by its
-/// HEAD's reflog and what of its files can be read; none when `origin/main` lacks its commit
-/// `head`, or the worktree is gone from the disk.
+/// HEAD's reflog and its files; none when `origin/main` lacks its commit `head`, or the worktree is
+/// gone from the disk.
 fn unused_since(repo: &Path, path: &Path, head: &str) -> Read<Option<i64>> {
     if !path.exists() || !GitUpkeep.in_origin_main(repo, head)? {
         return Ok(None);
     }
     let moved = GitUpkeep.head_moved(path)?.map(|secs| secs * 1000);
-    let changed = worktree_files(path).ok().map(|files| files.newest_ms);
-    Ok(moved.max(changed))
+    Ok(moved.max(Some(worktree_files(path)?.newest_ms)))
 }
 
 /// The branches of the repo `name` at `dir` that had a pull request, local ones and its origin's.

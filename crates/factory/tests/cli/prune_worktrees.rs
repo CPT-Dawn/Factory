@@ -556,8 +556,9 @@ fn a_worktree_stays_when_an_answer_about_it_cannot_be_read() {
     let kept = |repo: &Repo, why: &str| {
         let (removed, failed) = repo.prune();
         assert_eq!(removed, names(&[]), "{why}");
+        // It names what to do next too.
         assert!(
-            failed.len() == 1 && failed[0].contains(why),
+            failed.len() == 1 && failed[0].contains(why) && failed[0].contains("; "),
             "{why}: {failed:?}"
         );
         assert_eq!(repo.listed(), names(&["wt"]), "{why}");
@@ -588,6 +589,11 @@ fn a_worktree_stays_when_an_answer_about_it_cannot_be_read() {
     kept(&repo, "can be read");
     mode(0o700);
 
+    let root = |mode| fs::set_permissions(repo.root(), fs::Permissions::from_mode(mode)).unwrap();
+    root(0o000);
+    kept(&repo, "check the permissions");
+    root(0o700);
+
     // A git command at work in it, or one that was killed there.
     let git_dir = repo.sandbox.git(&wt, &["rev-parse", "--absolute-git-dir"]);
     let lock = Path::new(git_dir.trim()).join("HEAD.lock");
@@ -595,6 +601,12 @@ fn a_worktree_stays_when_an_answer_about_it_cannot_be_read() {
     kept(&repo, "HEAD.lock");
     assert!(lock.exists());
     fs::remove_file(&lock).unwrap();
+
+    let index = Path::new(git_dir.trim()).join("index");
+    let tracked = fs::read(&index).unwrap();
+    fs::write(&index, "garbage").unwrap();
+    kept(&repo, "run `git status` in it");
+    fs::write(&index, tracked).unwrap();
 
     // Without a reflog, nothing says when it was last used.
     let reflog = Path::new(git_dir.trim()).join("logs/HEAD");
