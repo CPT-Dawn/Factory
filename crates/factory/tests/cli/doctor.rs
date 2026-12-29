@@ -577,6 +577,39 @@ fn a_repo_without_its_hooks_or_with_a_merged_worktree_left_over_fails() {
     home.only("repos", "failure", "its branch done was merged 2 days ago");
 }
 
+#[test]
+fn a_detached_worktree_at_a_commit_main_has_fails_once_unused_for_a_day() {
+    let home = Home::new();
+    home.sandbox.github_repo("App");
+    home.git("App", &["push", "-q", "origin", "main"]);
+    let app = home.path("home/Kode/App");
+    let add = |name: &str, hours: u64| {
+        let path = home.path(&format!("wt/{name}"));
+        let args = ["worktree", "add", "-q", "--detach", path.to_str().unwrap()];
+        home.sandbox.git_ago(&app, hours, &args);
+        path
+    };
+    // One HEAD moved within the day, one has a file written within it, and one has a commit that
+    // is nowhere else.
+    crate::prune::age(&add("resting", 23), 2);
+    add("written", 48);
+    let own = add("own", 48);
+    let commit = ["commit", "-q", "--allow-empty", "-m", "feat: own"];
+    home.sandbox.git_ago(&own, 48, &commit);
+    crate::prune::age(&own, 2);
+    assert_eq!(home.found(), []);
+
+    // The prune leaves this one for the file in it.
+    let done = add("done", 48);
+    fs::write(done.join("notes.txt"), "mine").unwrap();
+    crate::prune::age(&done, 2);
+    let words = format!(
+        "the worktree {} is left over; main has its commit, and it was last used 2 days ago",
+        done.display()
+    );
+    home.only("repos", "failure", &words);
+}
+
 /// Cuts `branch` from App's main three days ago, with one commit, and pushes it.
 fn pushed(home: &Home, branch: &str) {
     let app = home.path("home/Kode/App");

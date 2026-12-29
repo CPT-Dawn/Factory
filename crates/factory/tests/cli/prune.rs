@@ -28,7 +28,7 @@ fn skewed() -> (Sandbox, PathBuf) {
 }
 
 /// Writes `body` at `rel` in the sandbox, making its folders.
-fn put(sandbox: &Sandbox, rel: &str, body: &str) -> PathBuf {
+pub(crate) fn put(sandbox: &Sandbox, rel: &str, body: &str) -> PathBuf {
     let path = sandbox.path(rel);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, body).unwrap();
@@ -36,7 +36,7 @@ fn put(sandbox: &Sandbox, rel: &str, body: &str) -> PathBuf {
 }
 
 /// Sets the mtime of `path` and of everything under it to `days` days ago.
-fn age(path: &Path, days: u64) {
+pub(crate) fn age(path: &Path, days: u64) {
     let at = SystemTime::now() - Duration::from_secs(days * DAY);
     if path.is_dir() {
         for entry in fs::read_dir(path).unwrap() {
@@ -47,13 +47,13 @@ fn age(path: &Path, days: u64) {
 }
 
 /// Starts the sandbox's daemon, which runs a pass as it starts.
-fn start(sandbox: &Sandbox) {
+pub(crate) fn start(sandbox: &Sandbox) {
     let out = sandbox.factory(&["status"]);
     assert_eq!(out.code, 0, "{out:?}");
 }
 
 /// The ledger's prune events once there are `n`.
-fn prunes(sandbox: &Sandbox, n: usize) -> Vec<Value> {
+pub(crate) fn prunes(sandbox: &Sandbox, n: usize) -> Vec<Value> {
     let seen = poll_until(|| sandbox.events("prune").len() >= n);
     let events = sandbox.events("prune");
     assert!(
@@ -64,7 +64,7 @@ fn prunes(sandbox: &Sandbox, n: usize) -> Vec<Value> {
     events
 }
 
-fn state(rel: &str) -> String {
+pub(crate) fn state(rel: &str) -> String {
     format!("state/factory/{rel}")
 }
 
@@ -346,11 +346,9 @@ fn no_pass_runs_until_its_start_can_be_recorded() {
     assert!(!sandbox.path(state("notes/App/sweep")).exists());
 }
 
-#[test]
-fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
-    let sandbox = Sandbox::new();
-    // The test build waits at this FIFO just before it unlinks each file, until a test has
-    // opened and closed it: the moment an agent's write would race the prune.
+/// The FIFO the test build waits at just before it removes something, until a test has opened and
+/// closed it: the moment an agent's write would race the prune.
+pub(crate) fn make_hold(sandbox: &Sandbox) -> PathBuf {
     let hold = sandbox.path("prune-hold");
     rustix::fs::mknodat(
         rustix::fs::CWD,
@@ -360,6 +358,22 @@ fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
         0,
     )
     .unwrap();
+    hold
+}
+
+/// The test's end of `hold`, once a pass waits at the other.
+pub(crate) fn open_hold(hold: &Path) -> Option<fs::File> {
+    fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(hold)
+        .ok()
+}
+
+#[test]
+fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
+    let sandbox = Sandbox::new();
+    let hold = make_hold(&sandbox);
     let sandbox = sandbox.env("FACTORY_PRUNE_HOLD", &hold);
     let log = put(&sandbox, &state("notes/App/sweep/deep/b.log"), "old");
     age(&sandbox.path(state("notes/App/sweep")), 31);
@@ -367,11 +381,7 @@ fn a_file_written_while_its_folder_goes_stays_and_keeps_the_folder() {
     start(&sandbox);
     let mut held = None;
     let reached = poll_until(|| {
-        held = fs::OpenOptions::new()
-            .write(true)
-            .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-            .open(&hold)
-            .ok();
+        held = open_hold(&hold);
         held.is_some()
     });
     assert!(reached, "the pass never reached the file");
@@ -518,7 +528,7 @@ fn a_dry_run_says_what_a_pass_would_remove_and_removes_nothing() {
     assert_eq!(
         out.stdout,
         format!(
-            "would remove 1 entry (5 bytes), {} big files ({} bytes) and 0 branches → {}\n",
+            "would remove 1 entry (5 bytes), {} big files ({} bytes), 0 worktrees (0 bytes) and 0 branches → {}\n",
             gone.len(),
             5 * BIG + 3,
             list.display()
@@ -549,7 +559,9 @@ fn factory_prune_runs_a_pass_now() {
     assert_eq!(out.code, 0, "{out:?}");
     assert_eq!(
         out.stdout,
-        format!("removed 0 entries (0 bytes), 1 big file ({BIG} bytes) and 0 branches\n")
+        format!(
+            "removed 0 entries (0 bytes), 1 big file ({BIG} bytes), 0 worktrees (0 bytes) and 0 branches\n"
+        )
     );
     assert_eq!(out.stderr, "");
     assert!(!big.exists());
@@ -558,7 +570,7 @@ fn factory_prune_runs_a_pass_now() {
 
 /// The checkout App, its main on the sandbox's GitHub, with gh serving `pulls` as its pull
 /// requests, which the daemon's stats have read.
-fn app(sandbox: &Sandbox, pulls: &Value) -> PathBuf {
+pub(crate) fn app(sandbox: &Sandbox, pulls: &Value) -> PathBuf {
     let app = sandbox.kode_repo("App", "git@github.com:CPT-Dawn/App.git");
     sandbox.github_repo("App");
     sandbox.git_ago(&app, 72, &["commit", "-q", "--allow-empty", "-m", "a"]);
@@ -580,7 +592,7 @@ printf 'HTTP/2.0 200 OK\n\n%s' "$body""#,
 }
 
 /// The local branches git lists in `repo`.
-fn branches(sandbox: &Sandbox, repo: &Path) -> Vec<String> {
+pub(crate) fn branches(sandbox: &Sandbox, repo: &Path) -> Vec<String> {
     sandbox
         .git(repo, &["branch", "--format=%(refname:short)"])
         .lines()
@@ -588,7 +600,7 @@ fn branches(sandbox: &Sandbox, repo: &Path) -> Vec<String> {
         .collect()
 }
 
-fn head(sandbox: &Sandbox, repo: &Path, rev: &str) -> String {
+pub(crate) fn head(sandbox: &Sandbox, repo: &Path, rev: &str) -> String {
     sandbox.git(repo, &["rev-parse", rev]).trim().to_owned()
 }
 
@@ -656,7 +668,7 @@ fn a_prune_that_cannot_fetch_works_from_the_main_it_has_and_says_so() {
         (out.code, out.stdout.as_str()),
         (
             0,
-            "removed 0 entries (0 bytes), 0 big files (0 bytes) and 1 branch, \
+            "removed 0 entries (0 bytes), 0 big files (0 bytes), 0 worktrees (0 bytes) and 1 branch, \
              1 repo not fetched, so judged by the origin/main it has\n"
         ),
         "{out:?}"

@@ -1,10 +1,14 @@
-//! The process table the kill guard reads: /proc, one directory per PID.
+//! The process table the kill guard and the prune read: /proc, one directory per PID.
 
 use std::fs;
+use std::io::{self, ErrorKind};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use factory_core::hook::{Process, Processes};
+
+/// What a read in /proc says of a process that ended meanwhile.
+const ESRCH: i32 = rustix::io::Errno::SRCH.raw_os_error();
 
 /// /proc, or a tree laid out like it (the tests' fake).
 pub struct ProcFs {
@@ -18,6 +22,37 @@ impl ProcFs {
 
     pub fn at(root: impl Into<PathBuf>) -> Self {
         Self { root: root.into() }
+    }
+
+    /// Whether a process has its working directory in `dir`, a path with no link in it. A process
+    /// whose working directory the kernel keeps from this user (root's, and the user's own
+    /// systemd) can't be asked and isn't counted. A table that doesn't show this process is an
+    /// error: it may leave out others too.
+    pub fn works_in(&self, dir: &Path) -> io::Result<bool> {
+        let mut shows_self = false;
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let pid: Option<u32> = entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok());
+            let Some(pid) = pid else {
+                continue;
+            };
+            match fs::read_link(entry.path().join("cwd")) {
+                Ok(cwd) if cwd.starts_with(dir) => return Ok(true),
+                Ok(_) => shows_self |= pid == std::process::id(),
+                // It has ended.
+                Err(e) if e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(ESRCH) => {}
+                Err(e) if e.kind() == ErrorKind::PermissionDenied => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if shows_self {
+            Ok(false)
+        } else {
+            Err(io::Error::other("it does not show this process"))
+        }
     }
 }
 

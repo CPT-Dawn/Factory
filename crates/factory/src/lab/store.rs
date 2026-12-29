@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, TransactionBehavior, params};
 
 use super::wire::{
     AcquireParams, Granted, Lease, LeaseDevice, Owner, Process, Reservation, SlotRow, SlotSchema,
@@ -248,9 +248,10 @@ pub struct Reader {
 }
 
 impl Reader {
-    /// Opens the store `Store::open` made, for reading only.
+    /// Opens the store `Store::open` made, for reading only; an error when there is none.
     pub fn open(path: &Path) -> rusqlite::Result<Reader> {
-        let conn = Connection::open(path)?;
+        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)?;
         conn.busy_timeout(Duration::from_secs(15))?;
         conn.pragma_update(None, "query_only", true)?;
         Ok(Reader { conn })
@@ -303,6 +304,12 @@ pub fn leases(c: &Connection) -> rusqlite::Result<Vec<Lease>> {
         .query_map([], lease_row)?
         .collect::<rusqlite::Result<_>>()?;
     rows.into_iter().map(|l| with_devices(c, l)).collect()
+}
+
+/// The worktree each lease in the store at `path` was taken in; an error when there is no store.
+pub fn leased_worktrees(path: &Path) -> rusqlite::Result<Vec<String>> {
+    let leases = Reader::open(path)?.read(leases)?;
+    Ok(leases.into_iter().map(|lease| lease.worktree).collect())
 }
 
 pub fn lease(c: &Connection, id: i64) -> rusqlite::Result<Option<Lease>> {
