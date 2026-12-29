@@ -28,9 +28,12 @@ use serde_json::{Value, json};
 
 use crate::clock;
 use crate::config::{self, StatsSources};
+use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
 use crate::paths::{Paths, file_name, look_every};
+use crate::quotas::QuotaKeeper;
 
+pub mod defects;
 pub mod digest;
 pub mod jobs;
 pub mod report;
@@ -159,6 +162,7 @@ impl Metrics {
         db.busy_timeout(BUSY)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(defects::SCHEMA)?;
         migrate(&db)?;
         Ok(Metrics { db })
     }
@@ -401,20 +405,22 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
         repos: Vec::new(),
     };
     let now = clock::now().unix_millis().div_euclid(1000);
-    for (name, path) in repos(&sources) {
+    let repos = repos(&sources);
+    for (name, path) in &repos {
         let commits =
-            ingest_commits(&mut metrics, &name, &path, sources.git_days).map_err(cannot(paths))?;
+            ingest_commits(&mut metrics, name, path, sources.git_days).map_err(cannot(paths))?;
         let github = if github {
-            ingest_github(&mut metrics, &name, &path, now).map_err(cannot(paths))?
+            ingest_github(&mut metrics, name, path, now).map_err(cannot(paths))?
         } else {
             None
         };
         pass.repos.push(RepoPass {
-            name,
+            name: name.clone(),
             commits,
             github,
         });
     }
+    defects::blame(&mut metrics, &repos, sources.git_days, now).map_err(cannot(paths))?;
     metrics
         .db
         .execute(
@@ -426,9 +432,15 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
 }
 
 /// The daemon's passes: one when it starts, then one each [`PERIOD_SECS`] after the last
-/// pass ended, whoever ran it. After each, the last finished week's scorecard is written, once. The daemon's log hears of a failing pass once, not at every look
-/// until it is mended. None starts while a rate limit of GitHub's holds.
-pub async fn keep(paths: Arc<Paths>, github: Arc<Meter>) {
+/// pass ended, whoever ran it. After each, the last finished week's scorecard is written, once, and
+/// the defects that wait are asked about. The daemon's log hears of a failing pass once, not at
+/// every look until it is mended. None starts while a rate limit of GitHub's holds.
+pub async fn keep(
+    paths: Arc<Paths>,
+    github: Arc<Meter>,
+    ledger: Arc<Ledger>,
+    quotas: Arc<QuotaKeeper>,
+) {
     let mut failing = false;
     loop {
         let due = {
@@ -439,8 +451,11 @@ pub async fn keep(paths: Arc<Paths>, github: Arc<Meter>) {
         };
         if due && github.held().is_none() {
             let run = Arc::clone(&paths);
+            let (ledger, quotas) = (Arc::clone(&ledger), Arc::clone(&quotas));
             let passed = tokio::task::spawn_blocking(move || {
-                collect(&run, true).and_then(|_| report::weekly(&run))
+                collect(&run, true)
+                    .and_then(|_| report::weekly(&run))
+                    .and_then(|_| defects::confirm(&run, &ledger, &quotas))
             })
             .await
             .unwrap_or_else(|e| Err(Failure::precondition(format!("a stats pass stopped: {e}"))));

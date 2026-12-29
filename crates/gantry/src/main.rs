@@ -161,6 +161,9 @@ fn run(command: Command, json: bool) -> ExitCode {
             command: StatsCommand::Jobs { window },
         } => stats::jobs::run(&window.into(), json),
         Command::Stats {
+            command: StatsCommand::Defects { reject },
+        } => stats::defects::run(reject.as_deref()),
+        Command::Stats {
             command:
                 StatsCommand::Digest {
                     session,

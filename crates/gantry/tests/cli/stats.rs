@@ -198,7 +198,7 @@ fn dump(sandbox: &Sandbox) -> Value {
         "ci_runs": query("SELECT * FROM ci_runs ORDER BY repo, id"),
         "prs": query("SELECT repo, number, branch, state, created, merged, closed FROM prs ORDER BY repo, number"),
         // The pass's own bookkeeping: its end, when each repo's CI was read, and GitHub's ETags.
-        "meta": query("SELECT * FROM meta WHERE key != 'last_collect' AND key NOT LIKE 'etag:%' AND key NOT LIKE 'ci_read:%' AND key NOT LIKE 'pulls_read:%' ORDER BY key"),
+        "meta": query("SELECT * FROM meta WHERE key NOT IN ('last_collect', 'defects_blamed') AND key NOT LIKE 'etag:%' AND key NOT LIKE 'ci_read:%' AND key NOT LIKE 'pulls_read:%' ORDER BY key"),
     });
     let mut tables: Value =
         serde_json::from_str(&tables.to_string().replace(&root(sandbox), "@ROOT@")).unwrap();

@@ -6,6 +6,7 @@
 
 mod answers;
 pub mod classify;
+pub mod defects;
 pub mod digest;
 pub mod git;
 pub mod js;
