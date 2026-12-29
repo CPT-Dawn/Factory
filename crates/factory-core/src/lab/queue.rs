@@ -2,7 +2,8 @@
 //! until one of its own leases ends, so it must not hold up the owners behind it. So does a waiter
 //! short of devices, for the waiters that ask for none of the kind it waits for (#58): FIFO holds
 //! only among waiters for the same devices. One short of the phones it names holds up only the
-//! waiters that name no other, and those phones are promised to it ([`promised`]). A job (`devlab
+//! waiters that name no other, and those phones are promised to it ([`promised`]). A request the
+//! lease it holds covers takes no turn at all ([`super::grant::Ask::lacks`]). A job (`devlab
 //! job`, ADR 0009) claims memory alone: it holds up only the requests that claim some, and is held
 //! up only by a waiter that claims some too and isn't known to wait for a slot or a device first.
 

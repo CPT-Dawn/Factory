@@ -2402,7 +2402,18 @@ fn try_grant(
                 if activity::set_ask(c, waiter, devices)? || reclaims || renamed {
                     lab.notify_waiters();
                 }
-                return Ok(Err(Refused::Wait(why)));
+                // Whether the lease covers the request isn't known while adb's list is stale.
+                let known = p.devices.is_none() || attached.is_some();
+                let lacks = lease
+                    .filter(|_| claimed.is_none() && known)
+                    .zip(ask.lacks(&board))
+                    .filter(|(_, lacks)| !lacks.is_empty());
+                return Ok(Err(Refused::Wait(match lacks {
+                    Some((lease, lacks)) => {
+                        format!("{why}; lease {} lacks {}", lease.id, lacks.join(" and "))
+                    }
+                    None => why,
+                })));
             }
             Decision::Refuse(why) => {
                 if claimed.is_some() {

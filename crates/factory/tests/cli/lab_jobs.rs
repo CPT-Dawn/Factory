@@ -448,7 +448,7 @@ fn a_job_runs_inside_a_lease_and_a_job_inside_it_books_nothing_more() {
 }
 
 /// A request of `agent`'s for `what`, once it said that it waits for `why`.
-fn waiting(sandbox: &Sandbox, wt: &Path, agent: &Agent, what: &str, why: &str) -> Child {
+pub(crate) fn waiting(sandbox: &Sandbox, wt: &Path, agent: &Agent, what: &str, why: &str) -> Child {
     let said = sandbox.path(format!("said-{}", agent.pid()));
     let script = format!(
         "exec devlab acquire {what} --wait 60 2>'{}'",

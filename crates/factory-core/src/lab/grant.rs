@@ -68,6 +68,30 @@ impl Ask {
             .is_some_and(|view| view.stack_running)
     }
 
+    /// What the lease it holds lacks of what it asks for, in words: nothing when the lease covers
+    /// it. None when it holds no lease.
+    pub fn lacks(&self, board: &Board) -> Option<Vec<String>> {
+        let slot = self.existing?;
+        let mut lacks = Vec::new();
+        if let Some(d) = self.devices.filter(|d| d.lacks > 0) {
+            let kind = match d.mode {
+                Mode::Phone => "phone",
+                Mode::Emulator => "emulator",
+                Mode::Any => "device",
+            };
+            let plural = if d.lacks == 1 { "" } else { "s" };
+            lacks.push(format!("{} {kind}{plural}", d.lacks));
+        }
+        if let Some(project) = &self.project {
+            if slot.is_none() {
+                lacks.push("a stack slot".to_owned());
+            } else if project.stack_need_mb.is_some() && !self.stack_running(board) {
+                lacks.push("a running stack".to_owned());
+            }
+        }
+        Some(lacks)
+    }
+
     /// What it claims of the memory: a stack that runs already takes nothing more, and the
     /// devices it lacks may take an emulator unless phones serve it.
     pub fn memory(&self, board: &Board) -> MemoryClaim {
@@ -218,7 +242,10 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
         slots: &slots,
         phones: &phones,
     };
+    // One its lease covers takes nothing that a waiter could wait for, so it takes no turn.
+    let covered = ask.lacks(board).is_some_and(|lacks| lacks.is_empty());
     if !ask.redeems
+        && !covered
         && let Some(why) = queue_turn(&queue, ask.waiter, &counts, now)
     {
         return Decision::Wait(why);
@@ -490,6 +517,64 @@ mod tests {
         assert_eq!(decide(&a, &b, 0), held);
     }
 
+    #[test]
+    fn a_request_its_lease_covers_takes_no_turn_and_one_it_does_not_says_what_it_lacks() {
+        let queue = vec![entry(1, 1, 1, 1, 2), entry(2, 0, 0, 1, 2)];
+        let mut b = board(vec![holding(0, 0, 0)], queue, 2);
+        let need = |mode: Mode, want: u32, lacks: u32| {
+            Some(DeviceNeed {
+                mode,
+                want,
+                lacks,
+                cap: 2,
+                short: false,
+            })
+        };
+        let asks = |slot: Option<u32>, devices: Option<DeviceNeed>, stack: bool| {
+            let mut a = ask(2, 2, 1, Some(slot));
+            a.devices = devices;
+            if let Some(p) = a.project.as_mut() {
+                p.stack_need_mb = stack.then_some(1024);
+            }
+            a
+        };
+        let held = Decision::Grant {
+            slot: Some(0),
+            new: false,
+        };
+        let covered = [
+            asks(Some(0), None, false),
+            asks(Some(0), need(Mode::Phone, 1, 0), false),
+        ];
+        for a in covered {
+            assert_eq!(a.lacks(&b), Some(vec![]), "{a:?}");
+            assert_eq!(decide(&a, &b, 0), held, "{a:?}");
+        }
+        for (a, lacks) in [
+            (asks(None, None, false), vec!["a stack slot"]),
+            (asks(Some(0), None, true), vec!["a running stack"]),
+            (
+                asks(Some(0), need(Mode::Phone, 1, 1), false),
+                vec!["1 phone"],
+            ),
+            (
+                asks(Some(0), need(Mode::Any, 3, 2), true),
+                vec!["2 devices", "a running stack"],
+            ),
+        ] {
+            let lacks = lacks.into_iter().map(str::to_owned).collect();
+            assert_eq!(a.lacks(&b), Some(lacks), "{a:?}");
+            assert_eq!(
+                decide(&a, &b, 0),
+                Decision::Wait("queued behind claude:1 @ wt1 (waiting since 0 min)".to_owned()),
+                "{a:?}"
+            );
+        }
+        b.slots[0].stack_running = true;
+        assert_eq!(decide(&asks(Some(0), None, true), &b, 0), held);
+        assert_eq!(ask(2, 2, 1, None).lacks(&b), None);
+    }
+
     /// A job's request at waiter `id`, whose name needs `need_mb`.
     fn job_ask(id: i64, need_mb: i64) -> Ask {
         Ask {
@@ -613,6 +698,9 @@ mod tests {
         let queue = vec![entry(1, 0, 0, 2, 2), entry(2, 1, 1, 2, 2)];
         let b = board(vec![holding(1, 1, 1)], queue, 2);
         let mut a = ask(2, 2, 2, Some(Some(1)));
+        if let Some(p) = a.project.as_mut() {
+            p.stack_need_mb = Some(0);
+        }
         assert!(matches!(decide(&a, &b, 0), Decision::Wait(_)));
         a.redeems = true;
         assert_eq!(
