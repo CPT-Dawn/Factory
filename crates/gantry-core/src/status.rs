@@ -44,7 +44,7 @@ pub struct Status {
     /// The last `gantry doctor` run; none before the first.
     #[serde(default)]
     pub doctor: Option<crate::doctor::Tally>,
-    /// The trials' verdicts that no `gantry status` has shown yet.
+    /// The trials' verdicts and the new models that no `gantry status` has shown yet.
     #[serde(default)]
     pub trials: Vec<String>,
 }

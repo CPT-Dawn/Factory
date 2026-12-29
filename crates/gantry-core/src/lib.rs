@@ -26,6 +26,7 @@ pub mod name;
 pub mod process;
 pub mod prune;
 pub mod quota;
+pub mod replay;
 pub mod review;
 pub mod screens;
 pub mod setup;

@@ -24,7 +24,7 @@ use crate::whole;
 
 mod facts;
 
-pub use facts::each;
+pub use facts::{catalog, each};
 
 /// `gantry doctor`.
 pub fn run() -> Result<Done, Failure> {

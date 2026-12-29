@@ -22,6 +22,7 @@ One binary, `gantry`:
 - `gantry prune [--dry-run]`: runs the daily prune of the state folder, of finished worktrees and of finished branches now, or says what it would remove.
 - `gantry trial pick`: the model and effort a ticket's builder runs on, drawn from a trial or the tier's default.
 - `gantry trial report [--experiment]`: what each trial's tickets say of its two settings, with the verdict or the tickets still needed; `--experiment` prints the experiment log's entry for each trial with a verdict ([stats.md](stats.md#trials)).
+- `gantry trial admit <SETTING>`: replays the case set of `[replay]` on a setting, and says whether it is clearly worse than the default ([stats.md](stats.md#replay-of-a-new-model)). It exits 0 when it is not, 10 when it is, 75 while a harness it needs has less than half of its 5-hour window left, and 3 when no case set is configured or it can't be read. The daemon runs it by itself for a new model.
 - `gantry doctor`: checks the setup agents run on and says how to fix what it finds.
 - `gantry log`, `gantry hook`, `gantry status`. `gantry worktree setup <path>` readies a worktree before an agent starts in it, such as a ticket's that `implement` or `implement-spec` cut. It runs the command `[worktree.setup]` names for the repo (`PeekaBus = "bun install --frozen-lockfile && bun run gen"`; `""` turns it off), else `bun install --frozen-lockfile` when the worktree has a `bun.lock`. The command runs with `sh` in the worktree for up to ten minutes, without the daemon, its output in `gantry-setup.log` in that worktree's own git dir (`git rev-parse --git-dir`). It exits 10 naming that log when the setup fails, and 0 when it ran or there was nothing to run.
 
@@ -72,7 +73,7 @@ After the worktrees, the pass deletes each local branch whose tip is in `origin/
 
 `gantry prune --dry-run` removes nothing: it fetches, prints one line, and lists each path, worktree and branch in `prune-dry-run.txt` in the state folder.
 
-`gantry doctor` runs the 17 checks below and prints one line, `doctor: 15 ok, 1 warning, 1 failure, private-address guard holds 2 addresses → <report>`, which counts each check by its worst finding and says what the private-address guard holds, or that it is off. The report, `doctor.md` in the state folder, gives each finding and its fix, and `doctor.json` beside it holds what `--json` prints. It exits 0 when no check failed, else 10. It reads files, git, the daemon's stores and which emulator units run, changes nothing but those two files and a note in the metrics store of each trial's verdict it has said, which it does once, on a line of its own, starts no daemon and uses no network: what it says of main and of the Claude plan is what the daemon last read. A check that can't read what it needs warns, and says what.
+`gantry doctor` runs the 17 checks below and prints one line, `doctor: 15 ok, 1 warning, 1 failure, private-address guard holds 2 addresses → <report>`, which counts each check by its worst finding and says what the private-address guard holds, or that it is off. The report, `doctor.md` in the state folder, gives each finding and its fix, and `doctor.json` beside it holds what `--json` prints. It exits 0 when no check failed, else 10. It reads files, git, the daemon's stores and which emulator units run, changes nothing but those two files and a note in the metrics store of each trial's verdict and new model it has said, which it does once, on a line of its own, starts no daemon and uses no network: what it says of main and of the Claude plan is what the daemon last read. A check that can't read what it needs warns, and says what.
 
 | Check | Fails when | Warns when |
 | --- | --- | --- |
@@ -94,7 +95,7 @@ After the worktrees, the pass deletes each local branch whose tip is in `origin/
 | `fallbacks` | | A session or subagent of the last 24 hours fell back to an older model |
 | `private-addresses` | The config still has `[hook] private_addresses`, or its `[hook]` table cannot be read | Group or others can read the list of private addresses, the list cannot be read, or a line of it is not one address |
 
-The daemon runs the checks once a day after 09:00 local time, appends a `doctor` event (`ok`, `warnings`, `failures`, and `failed`, the names) to the ledger, and sends one desktop notification that names the checks which failed and passed the day before. `gantry status` shows the last result, whoever ran it, and then each trial's verdict it has not said yet.
+The daemon runs the checks once a day after 09:00 local time, appends a `doctor` event (`ok`, `warnings`, `failures`, and `failed`, the names) to the ledger, and sends one desktop notification that names the checks which failed and passed the day before. `gantry status` shows the last result, whoever ran it, and then each trial's verdict and new model it has not said yet.
 
 Every command prints one line by default, `--json` on request, and uses fixed exit codes. `devlab each`, `gantry recall` and `gantry hook after-compact` print the lines described above.
 

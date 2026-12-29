@@ -194,6 +194,39 @@ verdict, and about how many more tickets it takes. It reads what the last stats 
   the pass that reached it. `gantry trial report --experiment` prints an entry for `EXPERIMENTS.md` for
   each trial with a verdict; give it the next number in place of `<n>`.
 
+## Replay of a new model
+
+A model no harness listed before is tried once on finished tickets before it touches real work
+(spec #378). `gantry trial admit <harness:model:effort>` does it by hand.
+
+- **The case set.** `[replay]` in `config.toml` names it: `cases`, a JSON file, and `repo`, a checkout
+  that has the commits. The file is a list. Each case has `id`, `kind` (`defect` or `clean`), `tier`,
+  `base` and `head` (commit hashes), `issue` (a number, or none) and, for a `defect`, `defect` with `file`,
+  `line` and `what`. Other fields are left alone.
+- **The run.** One case after the other, each reviewed by the default and by the setting: `gantry review
+  --eval` on a throwaway checkout of `head`. The default is that of the tier's reviewer trial, else the
+  first step of the tier's chain. For a known defect, a small model (`claude`, Haiku) is asked whether a
+  finding names it. A clean case is right when nothing blocks it, `unverified-acceptance` and
+  `unshown-acceptance` aside, since a replay has no evidence file.
+- **The result.** The setting fails when it is clearly worse at the known defects or at the clean cases:
+  when the one-sided 95% interval of the paired difference is below 0. In a set of ten defects that takes
+  3 fewer. The interval does not have to rule out a loss of 20 points, as a trial's verdict does: ten
+  cases can't show that even of one reviewer run twice, and the trial on real tickets will. It
+  stops as soon as the cases left can't change the result.
+- **What is kept.** `<state>/trials/answers/` has a file for each case, setting, reviewer skill and rules,
+  so a case runs again only when one of them changes. A Claude alias is kept as the model it stands for.
+- **Quota.** It asks before each review and each question, and stays out (exit 75) while the harness has
+  less than half of its 5-hour window left or doesn't say. The next run goes on from what is kept.
+- **By itself.** Once a day the daemon compares what `agy models`, Claude Code's model catalog and, with
+  Codex on, Codex's model cache list with `<state>/trials/models.json`. A harness's first list counts as
+  seen. A new model of a family (`neon`, `opus`) that a builder or reviewer runs at `hard` or `standard`
+  is replayed once, at the effort its family runs at. A replay that stays out or is stopped goes on later, and
+  one that breaks off is left to `gantry trial admit`.
+- **News.** `gantry status` and `gantry doctor` each say once that a model is new and what its replay came
+  to: a challenger for which roles, or the cases it lost.
+- **Privacy.** The answers stay in the state folder. The replay's reviews log no `review` event, and its one
+  `trial-admit` event has the setting, the outcome and counts, and no case.
+
 ## Later defects
 
 A fix that lands on main counts against the ticket whose lines it replaces (spec #378). Once a day a

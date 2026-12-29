@@ -96,7 +96,7 @@ fn bare(model: &str) -> &str {
 }
 
 /// Each model the catalog files list, with its section: `main` where any file has it there.
-fn sections(texts: &[String]) -> BTreeMap<String, String> {
+pub fn sections(texts: &[String]) -> BTreeMap<String, String> {
     let mut sections: BTreeMap<String, String> = BTreeMap::new();
     for text in texts {
         let catalog: Value = serde_json::from_str(text).unwrap_or_default();

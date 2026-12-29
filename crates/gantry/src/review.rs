@@ -94,6 +94,8 @@ const DOC_BYTES: usize = 12 * 1024;
 const DEFAULT_SKILL: &str = ".agents/skills/code-review/SKILL.md";
 /// The reviewer rules the Claude stand-in's prompt carries: the file Codex reads its own from.
 const DEFAULT_STEERING: &str = ".codex/AGENTS.md";
+/// Where agy reads the reviewer rules itself.
+const AGY_STEERING: &str = ".gemini/config/AGENTS.md";
 /// The line a report Claude reviewed opens with: Claude's agents write the work, so its
 /// review is no second vendor's (spec #215).
 const SAME_VENDOR: &str = "> Same-vendor review: Claude reviewed this, not a second vendor.";
@@ -115,6 +117,8 @@ pub struct Args {
     pub standalone: bool,
     /// The review tries a reviewer out: no round, no cap, and measured nowhere.
     pub eval: bool,
+    /// No event says it ran: what it reviews is private.
+    pub unlogged: bool,
     /// The one `pool:model:effort` an eval runs, over its tier's chain.
     pub setting: Option<String>,
     /// The follow-up issue a new round 1 reviews, past another prefix's cap.
@@ -172,6 +176,9 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         done.json["duration_s"] = duration_s.into();
         done
     });
+    if args.unlogged {
+        return result;
+    }
     let failed = result.as_ref().err().map(|failure| failure.message.clone());
     let chosen = run.chosen.as_ref();
     let fallback_from: Vec<&str> = run.cooled.iter().map(|(name, _)| name.as_str()).collect();
@@ -912,8 +919,22 @@ fn evidence_file(repo: &impl Repo) -> Result<PathBuf, Failure> {
 fn skill(args: &Args) -> Result<Option<String>, Failure> {
     match &args.skill {
         Some(named) => read_given("reviewer skill", named).map(Some),
-        None => Ok(at_home(DEFAULT_SKILL)),
+        None => Ok(default_skill()),
     }
+}
+
+/// The reviewer skill a review carries when its caller names none.
+pub fn default_skill() -> Option<String> {
+    at_home(DEFAULT_SKILL)
+}
+
+/// The reviewer rules a review on `harness` goes by.
+pub fn rules_of(harness: &str) -> Option<String> {
+    at_home(if harness == config::cli_name(Cli::Agy) {
+        AGY_STEERING
+    } else {
+        DEFAULT_STEERING
+    })
 }
 
 /// The text of the file `path` in the home folder, when it is there.

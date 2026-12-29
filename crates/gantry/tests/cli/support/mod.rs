@@ -236,6 +236,9 @@ impl Sandbox {
             // No daily doctor run, whose event would join the ledger's, unless a test asks for it
             // (`GANTRY_DOCTOR_RUNS=on`).
             .env("GANTRY_DOCTOR_RUNS", "off")
+            // No look for new models, which asks agy as the daemon starts, unless a test asks for
+            // it (`GANTRY_MODEL_LOOKS=on`).
+            .env("GANTRY_MODEL_LOOKS", "off")
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .current_dir(self.dir.path())
             .stdin(Stdio::null());

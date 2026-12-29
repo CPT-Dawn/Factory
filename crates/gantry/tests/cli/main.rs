@@ -93,6 +93,8 @@ mod recall;
 #[cfg(test)]
 mod rename;
 #[cfg(test)]
+mod replay;
+#[cfg(test)]
 mod reserve;
 #[cfg(test)]
 mod review;

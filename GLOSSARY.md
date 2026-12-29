@@ -98,6 +98,14 @@ _Avoid_: result, score
 What a trial's outcomes say of its two settings: cheaper and not clearly worse, clearly worse, clearly better, or not yet. It recommends a setting, and only the owner changes the default.
 _Avoid_: winner, conclusion
 
+**Case set**:
+Finished tickets of a private repo whose outcome is known: each has a defect that a later fix proved, or is clean. It stays in the private folder the config names.
+_Avoid_: benchmark, eval set
+
+**Replay**:
+The one run of a new model over the case set, before it touches real work. It passes when it is not clearly worse than the default there, and is then offered as a challenger.
+_Avoid_: benchmark, eval
+
 ### Display
 
 **Cockpit feed**:

@@ -11,7 +11,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use gantry_core::exit::Exit;
 use gantry_core::name::OLD_COMMAND;
 use gantry_core::tier::Tier;
-use gantry_core::trial::{Clause, Role, Ticket};
+use gantry_core::trial::{Clause, Role, Setting, Ticket};
 
 use crate::output::{self, Failure};
 
@@ -337,6 +337,13 @@ pub enum TrialCommand {
         /// Print the experiment log's entry of each trial that has a verdict
         #[arg(long)]
         experiment: bool,
+    },
+    /// Replay the config's case set on a setting, before it touches real work: exit 0 when it is not
+    /// clearly worse than the default, 10 when it is, 75 while a harness is short of quota
+    Admit {
+        /// harness:model:effort, such as agy:gemini-4-neon-high:high
+        #[arg(value_parser = Setting::parse)]
+        setting: Setting,
     },
 }
 
