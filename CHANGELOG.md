@@ -52,6 +52,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 ### Fixed
 
+- `factory doctor` no longer fails a repo for a CSS class or a file ending its instructions quote, such as `.stage` or `.wav`. A dot and one word is a path only when it is a known dotfile or folder, such as `.env` or `.github`.
 - The pre-tool hook's hint about a `git push` timeout fits the call. A push from a REPL script with enough time gets none, one with too little gets the `.timeout(…)` advice once, also when a helper or a variable gives the timeout, and never the Bash tool's `run_in_background`. A push that only deletes refs gets none.
 - A `factory wait ci` makes the CI watcher read the repo it waits on, and no longer every repo in `~/Kode`. Each start of a wait had cost about 40 repos at eight `gh` calls each. A repo nothing watches is read once an hour instead, its main too.
 - The CI watcher sends every repo's ETags again. It forgot those of each repo a read left out, so that repo's next read was charged in full.

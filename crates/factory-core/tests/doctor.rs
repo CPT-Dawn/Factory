@@ -643,6 +643,35 @@ mod doctor {
     }
 
     #[test]
+    fn a_dot_and_one_word_is_a_path_only_when_it_is_a_known_dotfile() {
+        let quoted = |text: &str| quoted_paths(text, |_| false);
+        assert_eq!(
+            quoted(
+                "`.stage` holds words and `.over` holds buttons; `./.panel`, `.glass:12`, `.3gp`, \
+                 `.txt`, `.ytSpecButtonShapeWithLabelLabel`"
+            ),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            quoted(
+                "`.env`, `.github`, `.op`, `.githooks`, `./.gitignore:3`, `.claude`, `.stage/`, \
+                 `.gone/x`, `.env.example`"
+            ),
+            [
+                ".env",
+                ".github",
+                ".op",
+                ".githooks",
+                ".gitignore",
+                ".claude",
+                ".stage",
+                ".gone/x",
+                ".env.example"
+            ]
+        );
+    }
+
+    #[test]
     fn a_dead_path_fails() {
         one(
             "paths",
