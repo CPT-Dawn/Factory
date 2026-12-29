@@ -17,12 +17,15 @@ fn corpus() -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// A parse as the bun tool shows one: it kept no usage by model.
+/// A parse as the bun tool shows one: it kept no usage by model and no
+/// builder's ticket.
 #[cfg(test)]
 fn shown(p: &Parsed) -> Value {
     let tools: Map<String, Value> = p.tools.iter().map(|(n, t)| (n.clone(), json!(t))).collect();
     let mut row = json!(p.row);
-    row.as_object_mut().unwrap().remove("usage");
+    for own in ["usage", "ticket"] {
+        row.as_object_mut().unwrap().remove(own);
+    }
     json!({"row": row, "tools": tools, "errors": p.errors})
 }
 

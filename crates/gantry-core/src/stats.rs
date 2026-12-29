@@ -6,12 +6,16 @@
 
 mod answers;
 pub mod classify;
+pub mod defects;
 pub mod digest;
 pub mod git;
 pub mod js;
 pub mod ledger;
+pub mod plans;
 pub mod prices;
 pub mod recall;
 pub mod report;
 pub mod review;
 pub mod session;
+pub mod share;
+pub mod tickets;

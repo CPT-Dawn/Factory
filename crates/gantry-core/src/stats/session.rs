@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use super::classify::{Context, Kind, Verdict, classify, js_regex, snippet};
 use super::js;
 use super::prices::Usage;
+use crate::trial::Ticket;
 
 /// One row of the metrics store's `sessions` table.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -48,6 +49,8 @@ pub struct SessionRow {
     /// A subagent's type (implementer, merger, Explore, …) from its .meta.json; None for
     /// top-level sessions.
     pub agent: Option<String>,
+    /// The ticket a builder's brief names on its `Trial key:` line, as `owner/repo#12`.
+    pub ticket: Option<String>,
     /// A JSON array of the review reports this session ran a review for.
     pub reviews: String,
     /// A JSON array of the session's [`Usage`], by model and prompt length; None for a review
@@ -138,6 +141,7 @@ impl SessionRow {
             turn_ms: 0,
             skills: "[]".to_owned(),
             agent: None,
+            ticket: None,
             reviews: "[]".to_owned(),
             usage: None,
         }
@@ -305,6 +309,7 @@ pub fn parse_session<L: AsRef<str>>(
     let mut reviews: Vec<String> = Vec::new();
     let mut usage: Vec<Usage> = Vec::new();
     let mut entrypoint: Option<String> = None;
+    let mut briefed = meta.parent.is_none();
     // Failures are classed after the whole log is read: the signal that the session stopped a
     // call itself can come just before or just after it.
     let mut failed: Vec<Failed> = Vec::new();
@@ -425,6 +430,10 @@ pub fn parse_session<L: AsRef<str>>(
             }
             Some("user") => {
                 let c = e.get("message").and_then(|m| m.get("content"));
+                if !briefed {
+                    briefed = true;
+                    row.ticket = trial_key(&text_of(c));
+                }
                 let quiet = js::truthy(e.get("isSidechain")) || js::truthy(e.get("isMeta"));
                 if let Some(Value::String(s)) = c {
                     prompt(s, quiet, ms, &mut parsed.row, &mut stops, &mut skills);
@@ -624,6 +633,14 @@ pub fn parse_session<L: AsRef<str>>(
     row.reviews = serde_json::to_string(&reviews).unwrap_or_else(|_| "[]".to_owned());
     row.usage = serde_json::to_string(&usage).ok();
     parsed
+}
+
+/// The ticket a subagent's `brief` names for its trial.
+fn trial_key(brief: &str) -> Option<String> {
+    let named = brief
+        .lines()
+        .find_map(|line| line.strip_prefix("Trial key:"))?;
+    Ticket::parse(named.trim()).ok().map(|ticket| ticket.key)
 }
 
 /// A user's text: a prompt, a slash command, an interrupt, or nothing the session counts.

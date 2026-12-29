@@ -18,6 +18,10 @@ _Avoid_: usage pool, limit, bucket
 A harness's standing across its usage windows: available, held, or cooling after a refusal.
 _Avoid_: usage pool, limit, credits
 
+**Plan share**:
+What tokens cost, as the percent of their plan's week they take: the one unit costs are compared in across harnesses.
+_Avoid_: weighted tokens, quota cost
+
 ### Lab
 
 **Lab**:
@@ -67,6 +71,40 @@ _Avoid_: stackRamMB, cap
 **Host floor**:
 The memory room never lends out, so the desktop and the daemon stay responsive however full Gantry runs.
 _Avoid_: kvm floor, reserve
+
+### Trials
+
+**Setting**:
+A harness, a model and an effort, written `harness:model:effort`. A review chain's step names a pool in the harness's place.
+_Avoid_: arm, variant, configuration
+
+**Default**:
+The setting a role and tier runs outside a trial. Only the owner changes it.
+_Avoid_: baseline, control
+
+**Trial**:
+A default and one challenger, for one role (builder or reviewer) and one tier (hard or standard), compared on real tickets. One runs per role and tier at a time. The share of tickets each setting gets moves with the evidence, and neither falls under the trial's lowest share.
+_Avoid_: experiment (an entry of the experiment log), A/B test
+
+**Draw**:
+Which of a trial's two settings a ticket runs on, with the probability it had to get it. The ticket's key, the trial and the share decide it, so the same ticket draws the same while they stand, and a builder keeps its ticket's first draw after they change. A ticket on work the trials keep out, such as money or access rules, draws nothing.
+_Avoid_: assignment, roll, pick
+
+**Outcome**:
+What a ticket or a review came to: its cost, first-round blocking findings, findings disputed, rounds, escalations, CI failures, and defects found later.
+_Avoid_: result, score
+
+**Verdict**:
+What a trial's outcomes say of its two settings: cheaper and not clearly worse, clearly worse, clearly better, or not yet. It recommends a setting, and only the owner changes the default.
+_Avoid_: winner, conclusion
+
+**Case set**:
+Finished tickets of a private repo whose outcome is known: each has a defect that a later fix proved, or is clean. It stays in the private folder the config names.
+_Avoid_: benchmark, eval set
+
+**Replay**:
+The one run of a new model over the case set, before it touches real work. It passes when it is not clearly worse than the default there, and is then offered as a challenger.
+_Avoid_: benchmark, eval
 
 ### Display
 

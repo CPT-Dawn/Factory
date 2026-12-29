@@ -510,6 +510,7 @@ fn the_status_screen_sums_the_ci_in_one_line() {
     repo.error = Some("timeout".to_owned());
     let status = Status {
         doctor: None,
+        trials: Vec::new(),
         host: Default::default(),
         now: now(),
         lab: status::Lab::default(),

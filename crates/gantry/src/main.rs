@@ -31,7 +31,9 @@ mod prune;
 mod quotas;
 mod recall;
 mod rename;
+mod replay;
 mod review;
+mod reviewer_trial;
 mod reviews;
 mod router;
 mod stats;
@@ -42,6 +44,7 @@ mod stats;
 mod seed;
 mod status;
 mod store;
+mod trial;
 mod waits;
 mod whole;
 mod worktree_setup;
@@ -51,7 +54,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use cli::{Cli, Command, QuotaCommand, StatsCommand, WaitCommand, WorktreeCommand};
+use cli::{Cli, Command, QuotaCommand, StatsCommand, TrialCommand, WaitCommand, WorktreeCommand};
 use output::{Done, Failure};
 
 /// Locks `mutex`, whether or not a thread that held it panicked.
@@ -159,6 +162,9 @@ fn run(command: Command, json: bool) -> ExitCode {
             command: StatsCommand::Jobs { window },
         } => stats::jobs::run(&window.into(), json),
         Command::Stats {
+            command: StatsCommand::Defects { reject },
+        } => stats::defects::run(reject.as_deref()),
+        Command::Stats {
             command:
                 StatsCommand::Digest {
                     session,
@@ -222,6 +228,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             escalation,
             standalone,
             eval,
+            setting,
             follow_up,
         } => review::run(&review::Args {
             base,
@@ -234,10 +241,27 @@ fn run(command: Command, json: bool) -> ExitCode {
             escalation,
             standalone,
             eval,
+            unlogged: false,
+            setting,
             follow_up,
         })
         // review.sh's failures said so, and factory-stats' classifier still matches the text.
         .map_err(|failure| Failure::new(failure.exit, format!("code-review: {}", failure.message))),
+        Command::Trial {
+            command:
+                TrialCommand::Pick {
+                    ticket,
+                    role,
+                    tier,
+                    clause,
+                },
+        } => Ok(trial::pick(&ticket, role, tier, clause)),
+        Command::Trial {
+            command: TrialCommand::Report { experiment },
+        } => stats::trials::run(experiment),
+        Command::Trial {
+            command: TrialCommand::Admit { setting },
+        } => replay::admit(&setting),
         // Answered in `main`: a hook prints its own protocol, not the output contract's line.
         Command::Hook { .. } => unreachable!("main answers hooks before it gets here"),
         Command::Install { units } => install::install(units.as_deref()),

@@ -120,7 +120,7 @@ fn machine(sandbox: &Sandbox) {
 /// ~/Kode/App): each with an ETag of its content, a 304 (and exit 1, as gh does) when asked with
 /// that ETag, an empty page past the last file, and no GitHub remote for a checkout with no
 /// folder.
-fn fake_github(sandbox: &Sandbox) {
+pub fn fake_github(sandbox: &Sandbox) {
     sandbox.fake(
         "gh",
         &format!(
@@ -198,10 +198,14 @@ fn dump(sandbox: &Sandbox) -> Value {
         "ci_runs": query("SELECT * FROM ci_runs ORDER BY repo, id"),
         "prs": query("SELECT repo, number, branch, state, created, merged, closed FROM prs ORDER BY repo, number"),
         // The pass's own bookkeeping: its end, when each repo's CI was read, and GitHub's ETags.
-        "meta": query("SELECT * FROM meta WHERE key != 'last_collect' AND key NOT LIKE 'etag:%' AND key NOT LIKE 'ci_read:%' AND key NOT LIKE 'pulls_read:%' ORDER BY key"),
+        "meta": query("SELECT * FROM meta WHERE key NOT IN ('last_collect', 'defects_blamed') AND key NOT LIKE 'etag:%' AND key NOT LIKE 'ci_read:%' AND key NOT LIKE 'pulls_read:%' ORDER BY key"),
     });
     let mut tables: Value =
         serde_json::from_str(&tables.to_string().replace(&root(sandbox), "@ROOT@")).unwrap();
+    // The ticket of a builder's brief is Gantry's own column.
+    for row in tables["sessions"].as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("ticket");
+    }
     // A log that names the root is as long as it would be with the root written as @ROOT@, so
     // the size holds whatever the sandbox's path.
     for row in tables["sessions"].as_array_mut().unwrap() {
@@ -604,7 +608,9 @@ fn a_store_an_older_parser_wrote_has_its_claude_sessions_read_again_once() {
     let sandbox = Sandbox::new();
     let db = old_store(
         &sandbox,
-        "CREATE TABLE sessions (id TEXT PRIMARY KEY, file TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, kind TEXT NOT NULL, agent TEXT, reviews TEXT);
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, parent TEXT, file TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
+           kind TEXT NOT NULL, repo TEXT, branch TEXT, model TEXT, effort TEXT, started INTEGER, ended INTEGER,
+           input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER, agent TEXT, reviews TEXT);
          CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT);
          INSERT INTO meta (key, value) VALUES ('parser', '1');
          INSERT INTO sessions (id, file, size, mtime, kind) VALUES ('a', '/a.jsonl', 10, 1, 'subagent'), ('codex/x', '/x.jsonl', 10, 1, 'codex');",

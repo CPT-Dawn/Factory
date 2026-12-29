@@ -10,6 +10,8 @@ What changes for whoever runs Gantry, called Factory up to 1.1.0, newest first. 
 
 Delete `[hook] private_addresses` from `config.toml`: commits and pushes are refused while it is there. To turn the guard on, list your private addresses in `~/.local/share/gantry/private-addresses`, one a line, and `chmod 600` it.
 
+Add `Agent` to the `PreToolUse` matcher of `gantry hook pre-tool` in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent`. `gantry doctor` fails until you do.
+
 ### New
 
 - `devlab run` and `acquire` take `--serial` and `--model` to lease the phone they name, and `--api LEVEL` to lease an emulator of that Android API level.
@@ -21,13 +23,22 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - The machine config's `emulatorGuestMB` sets the memory an emulator's guest has: 2560 by default, which is what every guest had, and 4096 for a 4 GB one.
 - `gantry doctor` names each emulator AVD that no slot boots any more: one past `maxEmulators`, or one kept for an API level that went unused for 30 days. It gives the size and the command that deletes it, and deletes none itself.
 
+- `gantry stats report` gives costs as a share of each plan's week, for Claude, Codex and agy alike, with weights fitted to the plan's own usage readings and the error of that fit. `[plan.<harness>]` in `config.toml` takes a monthly `price`, which adds money, and `since`, the day you changed plans (`docs/stats.md`).
 - `gantry stats jobs --repo <repo> --since <date>` lists a repo's CI jobs of the last 180 days from the daemon's database, with run, branch, runner, times and conclusion, and asks GitHub nothing. The pre-tool hook names it once to an agent that asks GitHub for the jobs of one run after another.
+- The metrics store has a `tickets` table: a row per ticket and role with the setting drawn and run, the tokens by kind, and what the ticket came to (`docs/stats.md`). A fix round's `review` event names the findings the builder disputed, as `disputed`.
+- `gantry stats defects` lists the fixes that replaced a ticket's lines. The daemon looks for them once a day by `git blame` and asks Claude's Haiku about those whose ticket drew a trial's setting, at most 20 questions a day. `--reject <pair>` takes one out for good.
 - `gantry status` has a `github:` row while the owner's GitHub calls are low or used up, with the local time they come back. `--json` always has the figures, under `github`.
 - `gantry review` refuses a ticket's first round that changes a screen when its evidence names no image. A repo names its screens in a `gantry.toml` it commits, as `[review] screens`, and one that names none is never refused. A line `unshown: <why>` with the screen's path counts as an answer (`docs/review-shim.md`).
+- The config takes `[[trial]]` entries, each a default and one challenger for a role and a tier. `gantry doctor` names the line of one it refuses.
+- `gantry trial pick <owner/repo#12> --role builder --tier <tier>` prints the model and effort to dispatch a ticket with: what it draws from the builder trial of its tier, else the tier's default. The ledger gets one `trial-draw` event per ticket, and each later call prints the same setting. `--clause <name>` keeps a ticket out of trials and logs why.
+- `gantry review` draws a ticket's reviewer from the reviewer trial of its tier. The setting drawn leads the chain, round 2 keeps it, and the `review` event names the trial, the setting, its probability and what ran. The ticket's issue has to be the review's spec, as `owner/repo#12`: a review given a file draws nothing and says so.
+- `gantry trial report` gives each trial's quality and cost by setting, with intervals that hold however often it is read, and a verdict: cheaper and not clearly worse, clearly worse, clearly better, or not yet, with the tickets still needed. The draws move toward the better setting, `gantry status` and `gantry doctor` say a verdict once, the scorecard has a line for each trial, and `--experiment` prints the entry for the experiment log. `proof_percent` in a `[[trial]]` sets how certain a verdict has to be: 95 by default, 99 at hard.
+- `gantry review --eval --setting <pool:model:effort>` runs that one setting, with no fallback. `gantry review --json` carries `tokens` and `duration_s`.
 - The pre-tool hook refuses a `git push` that turns the pre-push hook off, with `--no-verify` or with `git -c core.hooksPath=…`, in a REPL script too. The refusal says to give the push its time and to report a hook that fails for a reason outside the work.
 
 ### Changed
 
+- Nothing runs at max effort. A review chain, a `[[review.backend]]` or a `[[trial]]` that names it is refused with its line, the pre-tool hook refuses an `Agent` call with `effort: "max"`, and `gantry doctor` fails an agent definition or a skill whose front matter names it. The effort you pick for your own session is left alone.
 - An emulator that starts in a slot whose last one is still ending waits for it. It failed with "was already loaded".
 - The daemon asks GitHub nothing while a rate limit holds, across restarts too, and then goes on. A `gantry wait ci` lives through it instead of failing after three reads. With under 1,000 of the hour's 5,000 calls left, only the waits on CI keep their pace.
 - The daily prune removes a worktree under `~/.herdr/worktrees` a day after its last use, once its work is merged, it has no uncommitted change or untracked file, and no process or lease uses it. **The files git ignores in it go too.** The `prune` event names each one. `gantry doctor` also reports a worktree with a detached HEAD that is left over.

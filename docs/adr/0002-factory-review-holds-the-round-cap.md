@@ -37,7 +37,7 @@ escalated. So `factory review` now refuses, each time in one line that says what
   is spelled (an event older than `base_commit` reads its base name as the commit it names now), so an empty
   commit does not make it new, or the same patch on another base (a rebase that changes nothing in it). A past
   head or base git no longer has is other work; a lookup git fails (a timeout) refuses the review, exit 3, as it
-  cannot tell. The follow-up issue lands in the `review` event as `follow_up`, a spec that is an issue as
+  cannot tell. The follow-up issue lands in the `review` events of all the prefix's rounds as `follow_up`, a spec that is an issue as
   `spec_issue`; an event older than `spec_issue` names its issue by the spec file it saved (`# #12 Title`).
   The same patch counts a binary change by its contents.
 

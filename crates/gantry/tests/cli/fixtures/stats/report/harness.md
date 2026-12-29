@@ -88,6 +88,26 @@ A tag seen in 3+ reviews is a candidate for a lint rule or a CODING_STANDARDS.md
 
 naming 24 · error-handling 18 · tests 18
 
+## Cost as a share of the plan
+
+What the window's tokens take of one week of their plan. A plan's weights are fitted to its weekly usage readings, 12 hours or more apart, once there are 10; the error is how far they miss readings left out of the fit.
+
+| plan | weeks' share | readings | error | weights |
+|---|---|---|---|---|
+| claude | – | 0 | – | too few readings: list-price ratios of 2026-12-22 (https://platform.claude.com/docs/en/about-claude/pricing.md) |
+| codex | – | 0 | – | too few readings: list-price ratios of 2026-12-29 (https://developers.openai.com/api/docs/pricing) |
+| agy | – | 0 | – | too few readings: list-price ratios of 2026-12-29 (https://aistudio.google.com/docs/pricing) |
+
+Per million tokens, as a share of the week, or at list price where no reading can place it:
+
+| model | input | cache read | cache write, 5 min | cache write, 1 h | output | weeks' share |
+|---|---|---|---|---|---|---|
+| Opus 5.6 | $4 | $0.2 | $5 | $8 | $20 | – |
+| Sonnet 5.6 | $2 | $0.1 | $2.5 | $4 | $10 | – |
+| Haiku 5.5 | $0.1 | $0.01 | $0.125 | $0.2 | $0.5 | – |
+| GPT-6.2 Sol | $2 | $0.1 | $2.5 | $5 | $10 | – |
+| Gemini 4 Neon | $3 | $0.15 | $3 | $3 | $15 | – |
+
 ## By model
 
 Builder sessions by role, model and effort (gantry-records/EXPERIMENTS.md, model tiers). A review counts for the session that ran it; blocking = hard Standards + Spec findings, per round-1 review (n).

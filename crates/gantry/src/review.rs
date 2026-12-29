@@ -19,6 +19,8 @@
 //! A run that fails or times out (or leaves no report, or one with no verdict) hands it to the
 //! next pool too, without a cooldown; one with findings is the verdict and never moves on. A
 //! review Claude ran is same-vendor: its event and report say so (spec #215, ADR 0007).
+//! A ticket's rounds 1 and 2 start with what the ticket drew from its tier's reviewer trial, if
+//! there is one ([`crate::reviewer_trial`]), and an eval may name the one step it runs (`--setting`).
 //!
 //! The standards the bundle carries are the base commit's, so a change can't edit the rules that
 //! judge it. A ticket's first round that changes a screen, by the base's `gantry.toml`, is refused
@@ -48,12 +50,13 @@ use gantry_adapters::reviewer::{
 use gantry_core::exit::Exit;
 use gantry_core::quota::Reset;
 use gantry_core::review::{
-    self, Asked, Bundle, Doc, Finding, Fix, History, Part, Past, Place, Previous, Reading, Record,
-    Standing, Tie, Verdict, short,
+    self, Asked, Bundle, Doc, Drawn, Finding, Fix, History, Lead, Part, Past, Place, Previous,
+    Reading, Record, Standing, Tie, Verdict, short,
 };
 use gantry_core::screens::{self, Screens};
 use gantry_core::tier::{self, Tier};
 use gantry_core::timestamp::Timestamp;
+use gantry_core::trial::named_effort;
 use serde_json::{Value, json};
 
 use crate::buildinfo;
@@ -67,6 +70,7 @@ use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, QuotaParam, QuotaParams, REVIEW_ACQUIRE,
     REVIEW_BEGIN, REVIEW_QUOTA, ReviewBegun, ReviewRef,
 };
+use crate::reviewer_trial::{self, Ask};
 
 /// Lines of context around each change in the bundle's diff, so the reviewer rarely opens a
 /// file to see what surrounds a hunk.
@@ -90,6 +94,8 @@ const DOC_BYTES: usize = 12 * 1024;
 const DEFAULT_SKILL: &str = ".agents/skills/code-review/SKILL.md";
 /// The reviewer rules the Claude stand-in's prompt carries: the file Codex reads its own from.
 const DEFAULT_STEERING: &str = ".codex/AGENTS.md";
+/// Where agy reads the reviewer rules itself.
+const AGY_STEERING: &str = ".gemini/config/AGENTS.md";
 /// The line a report Claude reviewed opens with: Claude's agents write the work, so its
 /// review is no second vendor's (spec #215).
 const SAME_VENDOR: &str = "> Same-vendor review: Claude reviewed this, not a second vendor.";
@@ -111,12 +117,16 @@ pub struct Args {
     pub standalone: bool,
     /// The review tries a reviewer out: no round, no cap, and measured nowhere.
     pub eval: bool,
+    /// No event says it ran: what it reviews is private.
+    pub unlogged: bool,
+    /// The one `pool:model:effort` an eval runs, over its tier's chain.
+    pub setting: Option<String>,
     /// The follow-up issue a new round 1 reviews, past another prefix's cap.
     pub follow_up: Option<String>,
 }
 
 impl Args {
-    fn asked(&self) -> Asked<'_> {
+    pub fn asked(&self) -> Asked<'_> {
         Asked {
             escalation: self.escalation,
             standalone: self.standalone,
@@ -129,6 +139,11 @@ impl Args {
 pub fn run(args: &Args) -> Result<Done, Failure> {
     review::check_label(&args.label).map_err(Failure::usage)?;
     review::admit(&args.label, &args.asked()).map_err(Failure::usage)?;
+    if args.setting.is_some() && !args.eval {
+        return Err(Failure::usage(
+            "--setting is for a review that tries a reviewer out: pass --eval too".to_owned(),
+        ));
+    }
     let caller = args
         .tier
         .as_deref()
@@ -156,6 +171,14 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
             format!("{}; {}", failure.message, run.notes.join("; ")),
         ),
     });
+    let duration_s = started.elapsed().as_secs();
+    let result = result.map(|mut done| {
+        done.json["duration_s"] = duration_s.into();
+        done
+    });
+    if args.unlogged {
+        return result;
+    }
     let failed = result.as_ref().err().map(|failure| failure.message.clone());
     let chosen = run.chosen.as_ref();
     let fallback_from: Vec<&str> = run.cooled.iter().map(|(name, _)| name.as_str()).collect();
@@ -186,7 +209,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         branch: &run.branch,
         files: &run.files,
         bundle_bytes: run.bundle_bytes,
-        duration_s: started.elapsed().as_secs(),
+        duration_s,
         fallback_from: &fallback_from,
         skipped: &skipped,
         failed: &failed_pools,
@@ -197,8 +220,11 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         from: &run.from,
         build: buildinfo::BUILD,
         follow_up: &run.follow_up,
+        disputed: &run.disputed,
         began: run.began,
         eval: args.eval,
+        drawn: run.drawn.as_ref(),
+        ran: chosen.map_or("", |chosen| chosen.setting.as_str()),
         refused: run.refused,
         result: match (&run.reading, &failed) {
             (Some(reading), None) => Ok(reading),
@@ -265,6 +291,10 @@ struct Chosen {
     cli: Cli,
     model: Option<String>,
     effort: Option<String>,
+    /// `harness:model:effort` as asked for: a model the harness names otherwise once it has
+    /// answered still reads here as a trial's setting does, and so does an effort that only
+    /// the model's name or the step gives. Empty where nothing names one.
+    setting: String,
 }
 
 /// A harness's failed run, kept in case no other harness is left.
@@ -297,6 +327,8 @@ struct Run {
     bundle_bytes: Option<u64>,
     tokens: Option<u64>,
     chosen: Option<Chosen>,
+    /// What its ticket drew from a reviewer trial.
+    drawn: Option<Drawn>,
     /// The pools that ran out of quota on the way, with their reset.
     cooled: Vec<(String, Timestamp)>,
     /// The pools passed over for this run, with why.
@@ -316,11 +348,23 @@ struct Run {
     from: String,
     /// The follow-up issue the review is for, as gh is asked for it.
     follow_up: String,
+    /// The earlier findings the evidence disputes, comma-joined, or `none`; empty without evidence.
+    disputed: String,
     /// The commit the base named.
     base_commit: String,
     /// When the daemon noted the run's start, which its event names.
     began: Option<Timestamp>,
     reading: Option<Reading>,
+}
+
+/// The findings `evidence` disputes, as the review's event names them.
+fn disputed(evidence: &str) -> String {
+    let ids: Vec<&str> = review::disputed(evidence).into_iter().collect();
+    if ids.is_empty() {
+        "none".to_owned()
+    } else {
+        ids.join(",")
+    }
 }
 
 /// Tells the daemon the review of the repo in the working directory is under way, as soon as
@@ -379,7 +423,10 @@ fn review(
     } else {
         held(repo, args, &run.repo, &files.events, followed.as_ref())?
     };
-    run.follow_up = followed.map(|(issue, _)| issue).unwrap_or_default();
+    run.follow_up = match followed {
+        Some((issue, _)) => issue,
+        None => round_1s_follow_up(args, paths, &run.repo)?,
+    };
     let previous = previous_report(args, &files)?;
     let inputs = Inputs::gather(repo, args, previous.as_deref(), &files)?;
     run.base_commit = inputs.base_commit.clone();
@@ -390,6 +437,10 @@ fn review(
     run.head = inputs.head.clone();
     run.notes.extend(inputs.notes.iter().cloned());
     run.from = inputs.from.clone().unwrap_or_default();
+    run.disputed = inputs
+        .evidence
+        .as_ref()
+        .map_or_else(String::new, |(_, text)| disputed(text));
     if screens::checked(&args.label, args.previous.is_some()) {
         looked_at(repo, &inputs, &mut run.notes)?;
     }
@@ -405,13 +456,13 @@ fn review(
     run.bundle_bytes = u64::try_from(bundle.len()).ok();
     let skill = skill(args)?;
     let rules = at_home(DEFAULT_STEERING);
-    let chain = setup.chain(tier);
+    let chain = chain(args, paths, setup, tier, run)?;
     // The steps tried and done with: one whose model ran out while its pool's next model
     // is next in the chain.
     let mut spent = vec![false; chain.len()];
     let codex = config::codex_params(paths)?;
     let (text, reading) = loop {
-        let pools = candidates(&setup.backends, chain, &spent, run);
+        let pools = candidates(&setup.backends, &chain, &spent, run);
         // A failed run ends the review when no harness after it is left: none at all, or only
         // pools cooled earlier in the chain, which are not walked back to.
         let only_cooled = pools.iter().all(|&index| {
@@ -512,11 +563,25 @@ fn review(
             setup.agy_hold_at,
             rules.as_deref(),
         );
+        let (model, effort) = (reviewer.model(), reviewer.effort());
+        // agy takes no effort for a model whose name carries it (Flash), so the name says what
+        // ran, and a name that leaves it out runs as the step asks.
+        let ran_at = effort
+            .map(str::to_owned)
+            .or_else(|| model.and_then(named_effort))
+            .or_else(|| step.effort.clone())
+            .or_else(|| backend.effort.clone());
         run.chosen = Some(Chosen {
             pool: backend.name.clone(),
             cli: backend.cli,
-            model: reviewer.model().map(str::to_owned),
-            effort: reviewer.effort().map(str::to_owned),
+            model: model.map(str::to_owned),
+            effort: effort.map(str::to_owned),
+            setting: format!(
+                "{}:{}:{}",
+                config::cli_name(backend.cli),
+                model.unwrap_or_default(),
+                ran_at.unwrap_or_default()
+            ),
         });
         match reviewer.preflight() {
             Ok(()) => {}
@@ -730,6 +795,11 @@ fn review(
             "failed": failed,
             "same_vendor": same_vendor,
             "eval": args.eval,
+            "tokens": run.tokens,
+            "trial": run.drawn.as_ref().map(|drawn| &drawn.trial),
+            "setting": run.drawn.as_ref().map(|drawn| drawn.setting.to_string()),
+            "probability": run.drawn.as_ref().map(|drawn| drawn.probability),
+            "ran": run.drawn.as_ref().map(|_| &chosen.setting),
             "verdict": reading.verdict.to_string(),
             "blocking": reading.counts.blocking,
             "advisory": reading.counts.advisory,
@@ -760,6 +830,41 @@ fn review(
     }
     run.reading = Some(reading);
     Ok(done)
+}
+
+/// The steps the review walks: the one an eval names, else its tier's chain, which starts with the
+/// setting its ticket drew when a reviewer trial gave it one.
+fn chain(
+    args: &Args,
+    paths: &Paths,
+    setup: &ReviewSetup,
+    tier: Tier,
+    run: &mut Run,
+) -> Result<Vec<Step>, Failure> {
+    if let Some(setting) = &args.setting {
+        let step = setup
+            .named(setting, &AgyModelsCli)
+            .map_err(|why| Failure::usage(format!("--setting: {why}")))?;
+        return Ok(vec![step]);
+    }
+    let asked = Ask {
+        lead: Lead::of(&args.label, &args.asked(), args.previous.is_some()),
+        repo: &run.repo,
+        tier,
+        issue: review::ticket_issue(&run.follow_up, &run.spec_issue),
+    };
+    match reviewer_trial::drawn(&asked, paths, setup, &AgyModelsCli) {
+        Ok(Some((drawn, step))) => {
+            run.drawn = Some(drawn);
+            Ok(setup.chain_from(tier, step))
+        }
+        Ok(None) => Ok(setup.chain(tier).to_vec()),
+        Err(why) => {
+            run.notes
+                .push(format!("no reviewer drawn, the default runs: {why}"));
+            Ok(setup.chain(tier).to_vec())
+        }
+    }
 }
 
 /// Refuses a change to a screen that the evidence names no image of. The base commit's
@@ -813,8 +918,22 @@ fn evidence_file(repo: &impl Repo) -> Result<PathBuf, Failure> {
 fn skill(args: &Args) -> Result<Option<String>, Failure> {
     match &args.skill {
         Some(named) => read_given("reviewer skill", named).map(Some),
-        None => Ok(at_home(DEFAULT_SKILL)),
+        None => Ok(default_skill()),
     }
+}
+
+/// The reviewer skill a review carries when its caller names none.
+pub fn default_skill() -> Option<String> {
+    at_home(DEFAULT_SKILL)
+}
+
+/// The reviewer rules a review on `harness` goes by.
+pub fn rules_of(harness: &str) -> Option<String> {
+    at_home(if harness == config::cli_name(Cli::Agy) {
+        AGY_STEERING
+    } else {
+        DEFAULT_STEERING
+    })
 }
 
 /// The text of the file `path` in the home folder, when it is there.
@@ -1121,6 +1240,19 @@ fn follow_up(args: &Args) -> Result<Option<(String, String)>, Failure> {
     Ok(Some((issue, url)))
 }
 
+/// The follow-up issue round 1 named, for a later round, which is not told of it: a prefix's
+/// rounds share their ticket. Empty for a round 1, an eval or a review on its own.
+fn round_1s_follow_up(args: &Args, paths: &Paths, repo: &str) -> Result<String, Failure> {
+    let prefix = Place::of(&args.label).prefix();
+    let later = review::round(&args.label, args.previous.is_some()) > 1;
+    let Some(prefix) = prefix.filter(|_| later && !args.eval) else {
+        return Ok(String::new());
+    };
+    let first = reviewer_trial::round_1(paths, repo, prefix).map_err(Failure::precondition)?;
+    let follow_up = first.as_ref().and_then(|event| event["follow_up"].as_str());
+    Ok(follow_up.unwrap_or_default().to_owned())
+}
+
 /// A review the event ledger holds, as `held` reads it.
 struct Logged {
     label: String,
@@ -1178,6 +1310,25 @@ fn file_list(changes: &[tier::Change]) -> String {
         .join(",")
 }
 
+/// The event ledger's text, empty while there is none.
+pub fn ledger_text(events: &Path) -> Result<String, Failure> {
+    // A ledger that is no file (a device) holds no reviews, and reading one may never end.
+    let text = match fs::metadata(events).map(|meta| meta.is_file()) {
+        Ok(true) => fs::read_to_string(events),
+        Ok(false) => Ok(String::new()),
+        Err(e) => Err(e),
+    };
+    match text {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        text => text.map_err(|e| {
+            Failure::precondition(format!(
+                "cannot read the event ledger {}: {e}; check GANTRY_STATE",
+                events.display()
+            ))
+        }),
+    }
+}
+
 /// Holds the review to what the event ledger says of this repo's reviews: a round past the
 /// cap needs an `escalation` event, the lead's or the one `--escalation` logs (the prefix it
 /// returns), and a new round 1 or a standalone review may not re-review work a prefix
@@ -1190,22 +1341,7 @@ fn held(
     events: &Path,
     follow_up: Option<&(String, String)>,
 ) -> Result<Option<String>, Failure> {
-    // A ledger that is no file (a device) holds no reviews, and reading one may never end.
-    let text = match fs::metadata(events).map(|meta| meta.is_file()) {
-        Ok(true) => fs::read_to_string(events),
-        Ok(false) => Ok(String::new()),
-        Err(e) => Err(e),
-    };
-    let text = match text {
-        Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => {
-            return Err(Failure::precondition(format!(
-                "cannot read the event ledger {}: {e}; check GANTRY_STATE",
-                events.display()
-            )));
-        }
-    };
+    let text = ledger_text(events)?;
     // The ledger logs a value of digits (a repo, a prefix, a short sha) as a number.
     let field = |event: &Value, key: &str| match &event[key] {
         Value::String(text) => Some(text.clone()),

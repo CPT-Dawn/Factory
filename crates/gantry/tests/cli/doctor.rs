@@ -31,7 +31,7 @@ fn settings() -> Value {
     json!({
         "modelSettings": {"claude-opus-5-6": {"effortLevel": "medium"}},
         "hooks": {
-            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit", "hooks": [
+            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent", "hooks": [
                 {"type": "command", "command": "gantry hook pre-tool", "onFailure": "block"}]}],
             "PermissionRequest": hook("gantry hook permission-request"),
             "PostToolUse": hook("gantry hook post-tool"),
@@ -411,6 +411,179 @@ fn a_model_the_catalog_does_not_list_fails_and_an_overflow_one_warns() {
             .2
             .contains("the hard review chain names `claude-gone-1`"),
         "{found:?}"
+    );
+}
+
+/// A `[[trial]]` of eight lines, its first a blank one.
+const TRIAL: &str = r#"
+[[trial]]
+role = "builder"
+tier = "standard"
+default = "claude:opus:medium"
+challenger = "claude:sonnet:high"
+lowest_percent = 20
+
+"#;
+
+/// Asserts that the doctor refuses `config` at `line`, saying `why`.
+#[track_caller]
+fn refuses_trial(config: &str, line: usize, why: &str) {
+    let home = Home::new();
+    home.put("config/gantry/config.toml", config);
+    home.only(
+        "models",
+        "warning",
+        &format!("config.toml line {line}: {why}"),
+    );
+}
+
+#[test]
+fn a_trial_per_role_and_tier_is_taken_and_its_claude_models_are_checked() {
+    let home = Home::new();
+    let least = TRIAL.replace("lowest_percent = 20\n", "");
+    let other_role = TRIAL.replace("builder", "reviewer");
+    let other_tier = TRIAL.replace("standard", "hard");
+    home.put(
+        "config/gantry/config.toml",
+        &format!("{least}{other_role}{other_tier}"),
+    );
+    assert_eq!(home.found(), []);
+    home.put(
+        "config/gantry/config.toml",
+        &TRIAL.replace("sonnet", "claude-gone-1"),
+    );
+    home.only(
+        "models",
+        "failure",
+        "the builder trial at standard names `claude-gone-1`",
+    );
+}
+
+#[test]
+fn a_second_trial_for_a_role_and_tier_is_refused() {
+    refuses_trial(
+        &format!("{TRIAL}{TRIAL}"),
+        11,
+        "a second trial for builder at standard",
+    );
+}
+
+#[test]
+fn a_trial_for_an_unknown_role_is_refused() {
+    refuses_trial(
+        &TRIAL.replace("builder", "planner"),
+        3,
+        "\"planner\" is no role",
+    );
+}
+
+#[test]
+fn a_trial_with_a_lowest_share_outside_5_to_50_percent_is_refused() {
+    for percent in ["4.9", "51"] {
+        refuses_trial(
+            &TRIAL.replace("20", percent),
+            7,
+            &format!("lowest_percent is {percent}"),
+        );
+    }
+}
+
+#[test]
+fn a_trial_with_a_proof_too_weak_for_its_tier_is_refused() {
+    for (tier, percent) in [("standard", "79"), ("standard", "100"), ("hard", "95")] {
+        let trial = TRIAL.replace("standard", tier);
+        refuses_trial(
+            &format!("{trial}proof_percent = {percent}\n"),
+            9,
+            &format!("proof_percent is {percent}"),
+        );
+    }
+}
+
+#[test]
+fn a_trial_at_a_tier_that_keeps_its_fixed_setting_is_refused() {
+    for tier in ["trivial", "spec", "stnadard"] {
+        refuses_trial(
+            &TRIAL.replace("standard", tier),
+            4,
+            &format!("\"{tier}\" has no trials"),
+        );
+    }
+}
+
+#[test]
+fn a_trial_with_settings_two_effort_steps_apart_is_refused() {
+    refuses_trial(
+        &TRIAL.replace("sonnet:high", "opus:xhigh"),
+        6,
+        "claude:opus:xhigh is more than one effort step",
+    );
+}
+
+#[test]
+fn a_trial_that_names_max_is_refused() {
+    refuses_trial(
+        &TRIAL.replace("medium", "max"),
+        5,
+        "\"claude:opus:max\" names max",
+    );
+    refuses_trial(
+        &TRIAL.replace("claude:opus:medium", "claude:claude-opus-max:medium"),
+        5,
+        "\"claude:claude-opus-max:medium\" names max",
+    );
+}
+
+#[test]
+fn an_agent_definition_or_skill_whose_front_matter_names_max_fails() {
+    let home = Home::new();
+    for front in ["effort: max", "model: claude-opus-max"] {
+        for (file, name) in [
+            (
+                "home/.claude/agents/builder.md",
+                "~/.claude/agents/builder.md",
+            ),
+            (
+                "home/Kode/DotFiles/skills/tdd/SKILL.md",
+                "~/.claude/skills/tdd/SKILL.md",
+            ),
+        ] {
+            let was = fs::read_to_string(home.path(file)).unwrap();
+            home.put(file, &format!("---\n{front}\n---\nWork.\n"));
+            let found = home.found();
+            assert!(
+                found.iter().any(|(check, level, what)| check == "models"
+                    && level == "failure"
+                    && what.contains(&format!("{name} names max"))),
+                "{front}: {found:?}"
+            );
+            home.put(file, &was);
+        }
+    }
+}
+
+#[test]
+fn the_effort_the_owner_picks_for_their_own_session_is_left_alone() {
+    let home = Home::new();
+    home.settings(|s| {
+        s["effortLevel"] = json!("max");
+        s["modelSettings"] = json!({"claude-opus-5-6": {"effortLevel": "max"}});
+        s["env"] = json!({"CLAUDE_CODE_EFFORT_LEVEL": "max"});
+    });
+    assert_eq!(home.found(), []);
+}
+
+#[test]
+fn a_trial_that_leaves_out_or_misspells_a_key_is_refused() {
+    refuses_trial(
+        &TRIAL.replace("role = \"builder\"\n", ""),
+        2,
+        "missing field `role`",
+    );
+    refuses_trial(
+        &TRIAL.replace("lowest_percent", "lowest"),
+        7,
+        "unknown field `lowest`",
     );
 }
 

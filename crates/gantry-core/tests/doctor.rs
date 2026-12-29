@@ -64,7 +64,7 @@ mod doctor {
         "modelSettings": {"claude-opus-5-6": {"effortLevel": "medium"}},
         "skillOverrides": {"built-in": "off"},
         "hooks": {
-            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit", "hooks": [
+            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent", "hooks": [
                 {"type": "command", "command": "gantry hook pre-tool", "onFailure": "block"}]}],
             "PermissionRequest": [{"hooks": [{"type": "command", "command": "gantry hook permission-request"}]}],
             "PostToolUse": [{"hooks": [{"type": "command", "command": "gantry hook post-tool"}]}],
@@ -111,6 +111,7 @@ mod doctor {
                 "the hard review chain".to_owned(),
                 "opus".to_owned(),
             )]),
+            trial_models: Ok(Vec::new()),
             instructions: Ok(doc("CLAUDE.md", "Run `gantry status`.")),
             agents: Ok(vec![doc(
                 "agents/builder.md",
@@ -284,10 +285,11 @@ mod doctor {
     #[test]
     fn a_fact_that_cannot_be_read_warns_and_is_never_ok() {
         let gone = || "no such file".to_owned();
-        let breaks: [(&str, Break); 29] = [
+        let breaks: [(&str, Break); 30] = [
             ("hooks", |f, e| f.settings = Err(e)),
             ("models", |f, e| f.catalog = Err(e)),
             ("models", |f, e| f.review_models = Err(e)),
+            ("models", |f, e| f.trial_models = Err(e)),
             ("commands", |f, e| f.instructions = Err(e)),
             ("skills", |f, e| f.agents = Err(e)),
             ("skills", |f, e| f.skills = Err(e)),
@@ -404,7 +406,7 @@ mod doctor {
 
     #[test]
     fn the_pre_tool_matcher_must_let_every_guarded_tool_through() {
-        const LIST: &str = "Bash|Monitor|REPL|Edit|Write|NotebookEdit";
+        const LIST: &str = "Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent";
         for left_out in LIST.split('|') {
             let rest: Vec<_> = LIST.split('|').filter(|tool| *tool != left_out).collect();
             one(
@@ -418,11 +420,11 @@ mod doctor {
         }
         // Claude Code reads a list with commas, "*", none and a pattern too.
         for passes in [
-            "Bash, Monitor, REPL, Edit, Write, NotebookEdit",
+            "Bash, Monitor, REPL, Edit, Write, NotebookEdit, Agent",
             "*",
             "",
             ".*",
-            "^(Bash|Monitor|REPL|Edit|Write|NotebookEdit)$",
+            "^(Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent)$",
         ] {
             assert_eq!(found(|f| edit(f, LIST, passes)), [], "{passes}");
         }
@@ -431,7 +433,7 @@ mod doctor {
             Level::Failure,
             "leaves out Monitor, NotebookEdit",
             |f| {
-                edit(f, LIST, "^(Bash|REPL|Edit|Write)$");
+                edit(f, LIST, "^(Bash|REPL|Edit|Write|Agent)$");
             },
         );
         // Two groups that share the tools between them leave none out.

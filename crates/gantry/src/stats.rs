@@ -28,19 +28,24 @@ use serde_json::{Value, json};
 
 use crate::clock;
 use crate::config::{self, StatsSources};
+use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
 use crate::paths::{Paths, file_name, look_every};
+use crate::quotas::QuotaKeeper;
 
+pub mod defects;
 pub mod digest;
 pub mod jobs;
 pub mod report;
+mod tickets;
+pub mod trials;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, parent TEXT, file TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
   kind TEXT NOT NULL, repo TEXT, cwd TEXT, branch TEXT, cc_version TEXT, model TEXT, effort TEXT, harness TEXT,
   started INTEGER, ended INTEGER, requests INTEGER, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
-  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, reviews TEXT, usage TEXT);
+  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, ticket TEXT, reviews TEXT, usage TEXT);
 CREATE TABLE IF NOT EXISTS tool_stats (session TEXT NOT NULL, tool TEXT NOT NULL, calls INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (session, tool));
 CREATE TABLE IF NOT EXISTS tool_errors (session TEXT NOT NULL, ts INTEGER, tool TEXT NOT NULL, cls TEXT NOT NULL, kind TEXT NOT NULL, snippet TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS tool_errors_session ON tool_errors(session);
@@ -60,8 +65,9 @@ const REREAD_PULLS: &str = "DELETE FROM meta WHERE key LIKE 'etag:%:pulls:%'";
 
 /// Columns added since the first schema, each with what has its rows read again. A store that
 /// lacks one gains it.
-const ADDED: [(&str, &str, &str); 4] = [
+const ADDED: [(&str, &str, &str); 5] = [
     ("sessions", "agent", REREAD_SESSIONS),
+    ("sessions", "ticket", REREAD_SESSIONS),
     ("sessions", "reviews", REREAD_SESSIONS),
     ("sessions", "usage", REREAD_SESSIONS),
     ("prs", "head", REREAD_PULLS),
@@ -72,7 +78,7 @@ const ADDED: [(&str, &str, &str); 4] = [
 /// unchanged log differently.
 const PARSER: u32 = 7;
 
-const SESSION_COLUMNS: [&str; 30] = [
+const SESSION_COLUMNS: [&str; 31] = [
     "id",
     "parent",
     "file",
@@ -101,6 +107,7 @@ const SESSION_COLUMNS: [&str; 30] = [
     "turn_ms",
     "skills",
     "agent",
+    "ticket",
     "reviews",
     "usage",
 ];
@@ -159,6 +166,8 @@ impl Metrics {
         db.busy_timeout(BUSY)?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
+        db.execute_batch(defects::SCHEMA)?;
+        db.execute_batch(tickets::SCHEMA)?;
         migrate(&db)?;
         Ok(Metrics { db })
     }
@@ -401,20 +410,23 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
         repos: Vec::new(),
     };
     let now = clock::now().unix_millis().div_euclid(1000);
-    for (name, path) in repos(&sources) {
+    let repos = repos(&sources);
+    for (name, path) in &repos {
         let commits =
-            ingest_commits(&mut metrics, &name, &path, sources.git_days).map_err(cannot(paths))?;
+            ingest_commits(&mut metrics, name, path, sources.git_days).map_err(cannot(paths))?;
         let github = if github {
-            ingest_github(&mut metrics, &name, &path, now).map_err(cannot(paths))?
+            ingest_github(&mut metrics, name, path, now).map_err(cannot(paths))?
         } else {
             None
         };
         pass.repos.push(RepoPass {
-            name,
+            name: name.clone(),
             commits,
             github,
         });
     }
+    tickets::refresh(&mut metrics, now).map_err(cannot(paths))?;
+    defects::blame(&mut metrics, &repos, sources.git_days, now).map_err(cannot(paths))?;
     metrics
         .db
         .execute(
@@ -422,13 +434,23 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
             [now.to_string()],
         )
         .map_err(cannot(paths))?;
+    // A config that is wrong costs the trials their news, not the pass its end.
+    if let Err(failure) = trials::keep(paths, &metrics, now) {
+        eprintln!("gantry: stats: {}", failure.message);
+    }
     Ok(pass)
 }
 
 /// The daemon's passes: one when it starts, then one each [`PERIOD_SECS`] after the last
-/// pass ended, whoever ran it. After each, the last finished week's scorecard is written, once. The daemon's log hears of a failing pass once, not at every look
-/// until it is mended. None starts while a rate limit of GitHub's holds.
-pub async fn keep(paths: Arc<Paths>, github: Arc<Meter>) {
+/// pass ended, whoever ran it. After each, the last finished week's scorecard is written, once, and
+/// the defects that wait are asked about. The daemon's log hears of a failing pass once, not at
+/// every look until it is mended. None starts while a rate limit of GitHub's holds.
+pub async fn keep(
+    paths: Arc<Paths>,
+    github: Arc<Meter>,
+    ledger: Arc<Ledger>,
+    quotas: Arc<QuotaKeeper>,
+) {
     let mut failing = false;
     loop {
         let due = {
@@ -439,8 +461,11 @@ pub async fn keep(paths: Arc<Paths>, github: Arc<Meter>) {
         };
         if due && github.held().is_none() {
             let run = Arc::clone(&paths);
+            let (ledger, quotas) = (Arc::clone(&ledger), Arc::clone(&quotas));
             let passed = tokio::task::spawn_blocking(move || {
-                collect(&run, true).and_then(|_| report::weekly(&run))
+                collect(&run, true)
+                    .and_then(|_| report::weekly(&run))
+                    .and_then(|_| defects::confirm(&run, &ledger, &quotas))
             })
             .await
             .unwrap_or_else(|e| Err(Failure::precondition(format!("a stats pass stopped: {e}"))));
@@ -796,6 +821,7 @@ fn save(db: &mut Connection, p: &Parsed, old: &[String]) -> rusqlite::Result<()>
             r.turn_ms,
             r.skills,
             r.agent,
+            r.ticket,
             r.reviews,
             r.usage
         ],

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use gantry_adapters::desktop::NotifySend;
 use gantry_adapters::stats::GitHistory;
+use gantry_core::history::HistoryRow;
 use gantry_core::stats::git as stats_git;
 use gantry_core::stats::js;
 use gantry_core::stats::report::{
@@ -57,7 +58,7 @@ pub struct Context {
 }
 
 impl Context {
-    fn now(&self) -> i64 {
+    pub(super) fn now(&self) -> i64 {
         self.now_ms.div_euclid(1000)
     }
 
@@ -254,6 +255,7 @@ fn load_listed(metrics: &Metrics) -> rusqlite::Result<Store> {
                 effort: r.get("effort")?,
                 harness: r.get("harness")?,
                 started: number(r, "started")?.map(|t| t as i64),
+                ended: number(r, "ended")?.map(|t| t as i64),
                 requests: number(r, "requests")?,
                 input: zero(r, "input")?,
                 cache_read: zero(r, "cache_read")?,
@@ -363,7 +365,43 @@ fn open(paths: &Paths, ctx: &Context) -> Result<Store, Failure> {
         .harness_tags(&ctx.dotfiles)
         .map(|refs| stats_git::harness_tags(&refs))
         .unwrap_or_default();
-    load(&metrics, harness, tags).map_err(cannot(paths))
+    let mut store = load_whole(paths, &metrics, harness, tags)?;
+    store.trials = super::trials::lines(paths, &metrics, &store, ctx.now())?;
+    Ok(store)
+}
+
+/// [`load`], with the usage history and what the config says of the plans.
+pub(super) fn load_whole(
+    paths: &Paths,
+    metrics: &Metrics,
+    harness: Vec<stats_git::HarnessCommit>,
+    harness_tags: Vec<stats_git::HarnessTag>,
+) -> Result<Store, Failure> {
+    let mut store = load(metrics, harness, harness_tags).map_err(cannot(paths))?;
+    store.plans = config::plans(paths)?;
+    if let Some(collected) = metrics.last_collect().map_err(cannot(paths))? {
+        store.readings = readings(paths, collected * 1000)?;
+    }
+    Ok(store)
+}
+
+/// The usage history the daemon keeps, up to `until` in unix milliseconds; none before the
+/// daemon's first run.
+fn readings(paths: &Paths, until: i64) -> Result<Vec<HistoryRow>, Failure> {
+    let database = paths.database();
+    if !database.exists() {
+        return Ok(Vec::new());
+    }
+    let mut rows = crate::store::Store::read_only(&database)
+        .and_then(|store| store.usage_history(None))
+        .map_err(|e| {
+            Failure::precondition(format!(
+                "cannot read the usage history in {}: {e}; the daemon keeps it: see gantry status",
+                database.display()
+            ))
+        })?;
+    rows.retain(|row| row.seen <= until);
+    Ok(rows)
 }
 
 /// The store as a listing reads it.

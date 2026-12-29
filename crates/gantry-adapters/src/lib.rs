@@ -25,6 +25,7 @@ pub mod guard;
 pub mod https;
 pub mod process;
 pub mod procfs;
+pub mod question;
 pub mod reviewer;
 pub mod setup;
 pub mod stats;

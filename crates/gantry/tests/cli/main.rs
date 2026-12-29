@@ -22,6 +22,8 @@ mod cockpit_lab;
 mod codex;
 #[cfg(test)]
 mod commit_msg;
+#[cfg(test)]
+mod defects;
 mod devlab_golden;
 mod docket;
 #[cfg(test)]
@@ -91,6 +93,8 @@ mod recall;
 #[cfg(test)]
 mod rename;
 #[cfg(test)]
+mod replay;
+#[cfg(test)]
 mod reserve;
 #[cfg(test)]
 mod review;
@@ -98,6 +102,8 @@ mod review;
 mod review_eval;
 #[cfg(test)]
 mod review_screens;
+#[cfg(test)]
+mod review_trial;
 mod router;
 #[cfg(test)]
 mod standards;
@@ -113,7 +119,13 @@ mod stats_report;
 mod status;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod tickets;
 mod tiers;
+#[cfg(test)]
+mod trial;
+#[cfg(test)]
+mod trial_report;
 mod wait_review;
 #[cfg(test)]
 mod worktree;

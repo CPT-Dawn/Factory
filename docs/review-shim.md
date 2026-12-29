@@ -13,7 +13,7 @@ review.sh [--tier hard|standard|trivial] [--escalation] <base> <label> [<spec>] 
 ```
 
 (`--escalation` is passed through to gantry; a review.sh older than the round cap, docs/adr/0002, lacks it.
-`gantry review` also takes `--standalone`, `--eval` and `--follow-up <issue>`, below; a review.sh that does
+`gantry review` also takes `--standalone`, `--eval` (with `--setting`) and `--follow-up <issue>`, below; a review.sh that does
 not pass them through cannot run a retro's review, an eval or a follow-up's.)
 
 The shim checks the label (letters, digits, `_`, `-`) and the tier before it calls gantry, and exits 2 with a
@@ -35,7 +35,15 @@ gantry review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-
   has reviewed to its cap, and the same label may run again. Its files go in `<state>/reviews/<repo>/eval/`, its
   `review` event and `--json` carry `eval` (`true`), `gantry wait review <label>` waits for it as for any
   review, and `gantry stats` counts it nowhere: not its event, and not the reviewer's session. It does not go
-  with `--standalone`, `--escalation` or `--follow-up`.
+  with `--standalone`, `--escalation` or `--follow-up`. `--setting <pool:model:effort>`, which only `--eval` takes,
+  runs that one setting in place of the tier's chain, with no fallback.
+- A `[[trial]]` with the role reviewer (spec #378) makes a ticket's round 1 at its tier draw one of the trial's two
+  settings, the better one more often as the evidence grows ([stats.md](stats.md#trials)). Round 1 run again keeps what it drew. That setting goes first in the chain, and the rest follows as it stands. Round 2 and its light review put the setting
+  round 1 drew first, whatever the config says by then. Spec, escalation, `--standalone` and `--eval` reviews draw
+  nothing, and neither does a light review of its own. The draw's key is the ticket's issue as `owner/repo#12`, the follow-up's or else the spec's,
+  so a review whose spec is a file draws nothing. A ticket whose `trial-draw` event (`gantry trial pick`) has the outcome
+  `clause` draws nothing either, and nor does a hard ticket with no `trial-draw` event. When the trial can't be read, one of its settings can't
+  run or gh doesn't answer, the chain runs as it is and stderr says why.
 - A round past 2 needs an `escalation` event naming the prefix in this repo's ledger. `--escalation` on round 3,
   round 4 or the light review after round 4 logs that event itself (`repo`, `prefix`, `ticket`, `label`) as
   the reviewer starts, once a backend has passed its preflight, so a round refused or with no backend to run it
@@ -48,7 +56,8 @@ gantry review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-
   however spelled (an empty commit on top), or the same patch rebased onto another base. A git lookup that fails
   refuses the review with exit 3. `--follow-up <issue>` names that new issue, which gh must be able
   to view and whose URL must not be the spec's, nor the issue the capped prefix reviewed (its `spec_issue` or
-  `follow_up`); only a round 1 takes it. Its round 1 then runs, and its `review` event carries `follow_up`.
+  `follow_up`); only a round 1 takes it. Its round 1 then runs, and its `review` event carries `follow_up`,
+  as do the events of its later rounds, so that the whole review counts for that issue and not for its spec's.
 - Round N > 1 and a light review continue the round before (`<prefix>-r<N-1>`, or round N for `-rN-light`):
   without a previous report, gantry takes that round's report from `<state>/reviews/<repo>/`, and refuses with
   exit 2, naming the missing report, when there is none. It never reviews such a round fresh.
@@ -150,7 +159,7 @@ On stdout, with the review done:
    The verdict is `clean` or `findings`. A fix round adds what it settled inside the brackets, after a `;`: `; 2 fixed, 1 still present, 1 dropped`, each only when above 0.
 2. Then one line per blocking finding, from the report's `FINDINGS:` ledger.
 
-With `--json`, one object: the event's fields plus `report`, `findings` and `blocking_findings`.
+With `--json`, one object: what ran, `tokens`, `duration_s`, the trial's fields, the verdict and its counts, plus `report`, `findings` and `blocking_findings`.
 
 Exit codes are the table in the code: 0 for a clean review, 10 (needs attention) for findings, 2 for usage (a bad
 label or tier, a base that is no commit, a missing previous report, a changed screen nobody looked at), 3 for a precondition (not in a git repo, the
@@ -173,7 +182,11 @@ Every run, failed ones too, logs one `review` event with review.sh's fields: `re
 branch spec outcome verdict reason reviewer tier tier_source pool model effort tokens duration_s report stream
 bundle_bytes files` and the report's `FINDINGS:` words, `from` and `head` as 8 characters. `reviewer` is the
 CLI (`agy`, `codex`, `claude`), `pool` the backend. gantry adds `backend`, `fallback_from`, `skipped`,
-`failed`, `same_vendor`, `eval`, `findings`, `began` (when the daemon noted the run's start) and the counts.
+`failed`, `same_vendor`, `eval`, `findings`, `began` (when the daemon noted the run's start) and the counts. A fix
+round with evidence adds `disputed`: the findings its lines `f<n> disputed: <reason>` name, as `f1,f3`, or `none`. A review
+that drew its reviewer adds `trial` (`<default> vs <challenger>`), `setting` (the one drawn), `probability` (its chance to
+be drawn) and `ran` (the one that ran), each setting as `harness:model:effort`. agy is given no effort for a Flash
+model, so the event has no `effort` then, and `ran` has the one the model's name ends in, else the one the chain asked for.
 
 ## What the shim prints and returns
 

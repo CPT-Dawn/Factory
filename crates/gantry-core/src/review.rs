@@ -8,6 +8,7 @@ use std::fmt;
 use serde_json::Value;
 
 use crate::timestamp::Timestamp;
+use crate::trial::Setting;
 
 /// Checks that a review label names its files safely: `^[A-Za-z0-9_-]+$`.
 pub fn check_label(label: &str) -> Result<(), String> {
@@ -83,6 +84,32 @@ impl<'a> Place<'a> {
             Place::Round { prefix, n } if n > 1 => Some(format!("{prefix}-r{}", n - 1)),
             Place::Light { prefix, after } => Some(format!("{prefix}-r{after}")),
             _ => None,
+        }
+    }
+}
+
+/// How a review comes by the setting its chain starts with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lead<'a> {
+    /// A ticket's first round: it draws from its tier's reviewer trial.
+    Draws,
+    /// A fix's round or light review: it stays with what `<prefix>-r1` drew.
+    Stays { prefix: &'a str },
+    /// The chain's own first step: a spec's, an escalation's or a standalone review, or an eval.
+    Chain,
+}
+
+impl<'a> Lead<'a> {
+    pub fn of(label: &'a str, asked: &Asked<'_>, has_previous: bool) -> Lead<'a> {
+        if is_spec(label) || asked.escalation {
+            return Lead::Chain;
+        }
+        match Place::of(label) {
+            Place::Round { n: 1, .. } if !has_previous => Lead::Draws,
+            Place::Round { prefix, n: 1..=CAP } | Place::Light { prefix, after: CAP } => {
+                Lead::Stays { prefix }
+            }
+            _ => Lead::Chain,
         }
     }
 }
@@ -395,6 +422,20 @@ pub fn issue_ref(spec: &str) -> Option<String> {
     Some(spec.strip_prefix('#').unwrap_or(spec))
         .filter(|n| number(n))
         .map(str::to_owned)
+}
+
+/// The issue of the ticket a review is for: its follow-up's, whatever its spec is, else its
+/// spec's. None when both are empty.
+pub fn ticket_issue<'a>(follow_up: &'a str, spec_issue: &'a str) -> Option<&'a str> {
+    [follow_up, spec_issue]
+        .into_iter()
+        .find(|issue| !issue.is_empty())
+}
+
+/// The [`ticket_issue`] a `review` event names.
+pub fn logged_issue(event: &Value) -> Option<&str> {
+    let text = |key: &str| event[key].as_str().unwrap_or_default();
+    ticket_issue(text("follow_up"), text("spec_issue"))
 }
 
 /// The lines a fix touched, read from its diff: the new-side lines it added or changed, and
@@ -1162,6 +1203,60 @@ fn verdict_line(report: &str) -> Option<Verdict> {
         _ => None,
     }
 }
+
+/// The findings a builder's evidence disputes, by its lines `f<n> disputed: <reason>`, one of which
+/// may name several.
+pub fn disputed(evidence: &str) -> BTreeSet<&str> {
+    let is_id = |word: &str| {
+        word.strip_prefix('f')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    let mut found = BTreeSet::new();
+    for line in evidence.lines() {
+        let mut words = line
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .peekable();
+        if !words.peek().is_some_and(|word| is_id(word)) {
+            continue;
+        }
+        let mut named = Vec::new();
+        for word in words {
+            match word {
+                "disputed" => found.extend(named.drain(..)),
+                "fixed" => named.clear(),
+                id if is_id(id) => named.push(id),
+                _ => {}
+            }
+        }
+    }
+    found
+}
+
+/// What a review's ticket drew from a reviewer trial, as its `review` event keeps it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawn {
+    /// The trial, by the name events give it.
+    pub trial: String,
+    pub setting: Setting,
+    /// The chance the draw had to give that setting.
+    pub probability: f64,
+}
+
+impl Drawn {
+    /// The draw a `review` event names; none when it names none.
+    pub fn of_event(event: &Value) -> Option<Drawn> {
+        Some(Drawn {
+            trial: event["trial"].as_str()?.to_owned(),
+            setting: Setting::parse(event["setting"].as_str()?).ok()?,
+            probability: event["probability"].as_f64()?,
+        })
+    }
+}
+
 /// One run of a review, as its `review` event in the ledger records it.
 #[derive(Clone, Debug)]
 pub struct Record<'a> {
@@ -1210,13 +1305,20 @@ pub struct Record<'a> {
     pub from: &'a str,
     /// The build of gantry that ran the review, as `gantry --version` names it.
     pub build: &'a str,
-    /// The follow-up issue a new round 1 reviews, past another prefix's cap.
+    /// The follow-up issue the review's round 1 named, past another prefix's cap.
     pub follow_up: &'a str,
+    /// On a fix round, the earlier findings the builder's evidence disputes, comma-joined, or `none`;
+    /// empty when there was no evidence.
+    pub disputed: &'a str,
     /// When the daemon noted the run's start: a wait on the label tells this run's event from
     /// an overlapping run's by it.
     pub began: Option<Timestamp>,
     /// The review tries a reviewer out, logged as `eval=true`, which factory-stats leaves out.
     pub eval: bool,
+    /// What the review's ticket drew from a reviewer trial.
+    pub drawn: Option<&'a Drawn>,
+    /// The setting that ran, `harness:model:effort`, logged as `ran` beside what was drawn.
+    pub ran: &'a str,
     /// The run failed because the model refused the review, logged as `outcome=refused`.
     pub refused: bool,
     /// What the report says, or why the run failed.
@@ -1278,6 +1380,12 @@ impl Record<'_> {
                 self.began.map_or_else(String::new, |at| at.to_string())
             ),
         ];
+        if let Some(drawn) = self.drawn {
+            pairs.push(format!("trial={}", drawn.trial));
+            pairs.push(format!("setting={}", drawn.setting));
+            pairs.push(format!("probability={}", drawn.probability));
+            pairs.push(format!("ran={}", self.ran));
+        }
         if let Ok(reading) = self.result {
             let Counts {
                 blocking,
@@ -1292,6 +1400,7 @@ impl Record<'_> {
                 pairs.push(format!("fixed={}", reading.fixed));
                 pairs.push(format!("still_present={}", reading.still_present));
                 pairs.push(format!("dropped={}", reading.dropped.len()));
+                pairs.push(format!("disputed={}", self.disputed));
             }
             // A FINDINGS word joins only when it is `key=value` with a lowercase key the event
             // doesn't already set, so a stray word can neither overwrite a field nor be refused.
@@ -2219,11 +2328,25 @@ diff --git a/README.md b/README.md
             from: "",
             build: "ed05528-dirty",
             follow_up: "",
+            disputed: "",
             began: Some(Timestamp::from_unix_millis(1_000)),
             eval: false,
+            drawn: None,
+            ran: "codex:m:",
             refused: false,
             result,
         }
+    }
+
+    #[test]
+    fn the_evidence_names_the_findings_it_disputes() {
+        let evidence = "- f1 fixed: the test for f9 is disputed\n- **f2** disputed: out of scope\n\
+             f3 / f4 disputed (a question now): the owner's\nf5 fixed, f6 disputed: both\n\
+             the reviewer disputed f7: no\n";
+        assert_eq!(
+            disputed(evidence).into_iter().collect::<Vec<_>>(),
+            ["f2", "f3", "f4", "f6"]
+        );
     }
 
     #[test]
