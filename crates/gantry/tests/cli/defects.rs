@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, stop_daemon};
+use crate::support::{Sandbox, seed, stop_daemon};
 
 /// Six source lines a ticket wrote.
 const FARE: &str = "export function fare(stops: number) {
@@ -79,12 +79,31 @@ impl<'a> App<'a> {
         assert_eq!(out.code, 0, "{out:?}");
     }
 
-    /// Ticket t1 writes `files` in one reviewed commit.
+    /// Ticket t1 draws a setting for its builder and writes `files` in one reviewed commit.
     fn ticket(&self, files: &[(&str, &str)]) -> String {
+        self.drew(1);
         let base = self.git(&["rev-parse", "HEAD"]);
         let head = self.commit("feat: count the fare\n\nRefs #1", files);
         self.reviewed("t1-r1", &base, &head);
         head
+    }
+
+    /// Logs that ticket t`number` drew a setting, as `gantry trial pick` does.
+    fn drew(&self, number: u32) {
+        let ticket = format!("ticket=acme/App#{number}");
+        let out = self.sandbox.gantry(&[
+            "log",
+            "trial-draw",
+            "repo=App",
+            &ticket,
+            "role=builder",
+            "tier=standard",
+            "outcome=drawn",
+            "trial=claude:opus:medium vs claude:sonnet:high",
+            "setting=claude:sonnet:high",
+            "probability=0.5",
+        ]);
+        assert_eq!(out.code, 0, "{out:?}");
     }
 
     /// The pairs a stats pass finds.
@@ -437,6 +456,62 @@ fn with_no_quota_a_pair_waits() {
     assert!(poll_until(|| listed(&sandbox)
         .iter()
         .all(|p| p["state"] == "confirmed")));
+}
+
+#[test]
+fn a_pair_whose_ticket_drew_no_setting_is_listed_and_never_asked_about() {
+    let (sandbox, skew) = passing();
+    replies(&sandbox, "DEFECT: yes\nVISIBLE: yes\nWHY: One short.");
+    let app = App::new(&sandbox);
+    app.ticket(&[("src/fare.ts", FARE)]);
+    let base = app.git(&["rev-parse", "HEAD"]);
+    let head = app.commit("feat: the way back\n\nRefs #2", &[("src/back.ts", FARE)]);
+    app.reviewed("t2-r1", &base, &head);
+    app.commit("fix: whole fares", &[("src/fare.ts", FARE_FIXED)]);
+    app.commit("fix: whole fares back", &[("src/back.ts", FARE_FIXED)]);
+    let sandbox = start_passes(sandbox);
+    let states = || {
+        let pairs = listed(&sandbox).into_iter();
+        let mut states: Vec<_> = pairs
+            .map(|p| (p["ticket"].to_string(), p["state"].to_string()))
+            .collect();
+        states.sort();
+        states
+    };
+    let state = |ticket: &str, state: &str| (format!("\"{ticket}\""), format!("\"{state}\""));
+    let settled = [state("t1", "confirmed"), state("t2", "not-asked")];
+    assert!(poll_until(|| states() == settled), "{:?}", states());
+
+    a_pass_goes_by(&sandbox, &skew);
+
+    assert_eq!(states(), settled);
+    assert_eq!(sandbox.calls("claude").len(), 1);
+    let out = sandbox.gantry(&["stats", "defects"]);
+    assert!(out.stdout.contains("0 waiting, 1 not asked"), "{out:?}");
+}
+
+#[test]
+fn a_pair_is_not_asked_about_for_an_older_ticket_that_had_the_same_label() {
+    let sandbox = Sandbox::new();
+    let app = App::new(&sandbox);
+    // Another lead's first ticket, #101, went by t1 too, drew a setting and is long done.
+    seed::rewrite_ledger(&sandbox.path("state/gantry/events.jsonl"), |ledger| {
+        let old = r#""ts":"2026-11-25T00:00:00.000Z","repo":"App","session":"lead-a""#;
+        format!(
+            r#"{ledger}{{{old},"type":"trial-draw","ticket":"acme/App#101","role":"builder","outcome":"drawn","trial":"a","setting":"claude:sonnet:high","probability":0.5}}
+{{{old},"type":"review","label":"t1-r1","spec_issue":"101","outcome":"ok"}}
+"#
+        )
+    });
+    let base = app.git(&["rev-parse", "HEAD"]);
+    let head = app.commit("feat: count the fare", &[("src/fare.ts", FARE)]);
+    app.reviewed("t1-r1", &base, &head);
+    app.commit("fix: whole fares", &[("src/fare.ts", FARE_FIXED)]);
+
+    let pairs = app.pairs();
+
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert_eq!(pairs[0]["state"], "not-asked");
 }
 
 #[test]

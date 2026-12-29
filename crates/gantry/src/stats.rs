@@ -37,13 +37,14 @@ pub mod defects;
 pub mod digest;
 pub mod jobs;
 pub mod report;
+mod tickets;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, parent TEXT, file TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL,
   kind TEXT NOT NULL, repo TEXT, cwd TEXT, branch TEXT, cc_version TEXT, model TEXT, effort TEXT, harness TEXT,
   started INTEGER, ended INTEGER, requests INTEGER, input INTEGER, cache_read INTEGER, cache_write INTEGER, output INTEGER,
-  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, reviews TEXT, usage TEXT);
+  prompts INTEGER, interrupts INTEGER, rejections INTEGER, compactions INTEGER, tool_calls INTEGER, turn_ms INTEGER, skills TEXT, agent TEXT, ticket TEXT, reviews TEXT, usage TEXT);
 CREATE TABLE IF NOT EXISTS tool_stats (session TEXT NOT NULL, tool TEXT NOT NULL, calls INTEGER NOT NULL, errors INTEGER NOT NULL, PRIMARY KEY (session, tool));
 CREATE TABLE IF NOT EXISTS tool_errors (session TEXT NOT NULL, ts INTEGER, tool TEXT NOT NULL, cls TEXT NOT NULL, kind TEXT NOT NULL, snippet TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS tool_errors_session ON tool_errors(session);
@@ -63,8 +64,9 @@ const REREAD_PULLS: &str = "DELETE FROM meta WHERE key LIKE 'etag:%:pulls:%'";
 
 /// Columns added since the first schema, each with what has its rows read again. A store that
 /// lacks one gains it.
-const ADDED: [(&str, &str, &str); 4] = [
+const ADDED: [(&str, &str, &str); 5] = [
     ("sessions", "agent", REREAD_SESSIONS),
+    ("sessions", "ticket", REREAD_SESSIONS),
     ("sessions", "reviews", REREAD_SESSIONS),
     ("sessions", "usage", REREAD_SESSIONS),
     ("prs", "head", REREAD_PULLS),
@@ -75,7 +77,7 @@ const ADDED: [(&str, &str, &str); 4] = [
 /// unchanged log differently.
 const PARSER: u32 = 7;
 
-const SESSION_COLUMNS: [&str; 30] = [
+const SESSION_COLUMNS: [&str; 31] = [
     "id",
     "parent",
     "file",
@@ -104,6 +106,7 @@ const SESSION_COLUMNS: [&str; 30] = [
     "turn_ms",
     "skills",
     "agent",
+    "ticket",
     "reviews",
     "usage",
 ];
@@ -163,6 +166,7 @@ impl Metrics {
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
         db.execute_batch(defects::SCHEMA)?;
+        db.execute_batch(tickets::SCHEMA)?;
         migrate(&db)?;
         Ok(Metrics { db })
     }
@@ -420,6 +424,7 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
             github,
         });
     }
+    tickets::refresh(&mut metrics, now).map_err(cannot(paths))?;
     defects::blame(&mut metrics, &repos, sources.git_days, now).map_err(cannot(paths))?;
     metrics
         .db
@@ -811,6 +816,7 @@ fn save(db: &mut Connection, p: &Parsed, old: &[String]) -> rusqlite::Result<()>
             r.turn_ms,
             r.skills,
             r.agent,
+            r.ticket,
             r.reviews,
             r.usage
         ],

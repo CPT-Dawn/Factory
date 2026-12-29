@@ -127,6 +127,32 @@ repo is listed.
   yet has none.
 - The workflow's name and the run's attempt are not kept with a job.
 
+## Tickets
+
+Each pass makes the store's `tickets` table anew: one row per ticket and role (`builder`, and
+`reviewer` once a review ran), which the trials' verdicts read (spec #378). It comes from the store's
+other tables alone, so a pass that read nothing new leaves it as it was, but for a ticket gone quiet.
+
+- **Which ticket.** `ticket` is the issue, `owner/repo#12`. A `trial-draw` event names it, a builder's
+  brief does on its line `Trial key: owner/repo#12` (kept as `sessions.ticket`), and so does a review
+  whose spec is an issue. A review or an escalation that names only a label, such as `t1`, belongs to the
+  ticket the same lead had under that label, else to the one on the same branch. With no issue named
+  anywhere the ticket is `repo:t1@<lead's session>`. `labels` has all its labels.
+- **Setting.** `trial`, `drawn` and `probability` are the draw's. They are empty for a ticket from
+  before the trials, or one kept out of them, and a verdict reads no such row. `ran` lists the settings
+  that ran.
+- **Cost.** `usage` is the role's tokens by model and kind, as in `sessions.usage`, and `minutes` how
+  long its sessions or reviews ran, added up. Both are empty for a builder whose brief had no `Trial key:`
+  line. A reviewer's `usage` is empty when the record of one of its runs is missing. What a builder's own
+  subagents spent is not in its row.
+- **Outcome**, the same in both rows. `blocking` counts round 1's findings, `fixed` and `disputed` those
+  the later rounds settled and the builder's evidence disputed (empty when a fix round's event is from
+  before it said so), `rounds` is the last round, `escalated` is 0 or 1, and `ci_failures` counts the
+  failed CI runs of the branches its reviews name.
+- **Marks.** `state` is `landed` once a pull request of one of its branches was merged, at `landed`. It is
+  `open` while one is open, or when the ticket was worked on in the last 24 hours, and else `cut-off`.
+  `builders` counts the sessions that built it, 2 or more when it was sent out again.
+
 ## Later defects
 
 A fix that lands on main counts against the ticket whose lines it replaces (spec #378). Once a day a
@@ -144,14 +170,17 @@ removed and at least half of them, and the fix adds at most 80 source lines.
 - A repo's link of another name, such as the one a rename leaves, adds the reviews logged under that name.
 
 After each hourly pass the daemon asks Claude's small model (`haiku`) one question about each pair
-that waits, the newest fix first: is it a defect of that ticket, and could the ticket's diff show it?
+that waits, the newest fix first. A pair waits when its ticket drew a setting for its builder or its
+reviewer ([Tickets](#tickets)), and the others are listed as `not-asked`. When several tickets had the
+label, the pair's is the last one started before the commit. The question is whether the fix corrects a
+defect of that ticket, and whether the ticket's diff could show it.
 It asks at most 20 in 24 hours, and none while the Claude plan holds: the pair waits. An answer that
 can't be read counts as asked, and its pair waits a day. Each question is a `defect` event in the
 ledger with `pair`, `ticket`, `origin`, `fix`, `defect` and `visible` (`yes`, `no` or `unclear`) and `why`.
 
 `gantry stats defects` writes the pairs to `<state>/stats/defects.txt`, tab-separated: `pair`, `repo`,
-`ticket`, `state` (`waiting`, `confirmed` or `not-a-defect`), `visible`, `landed`, `origin` (the ticket's
-commit that wrote the most of the lines), `fix` and `why`. `--json` has the counts of lines too.
+`ticket`, `state` (`waiting`, `not-asked`, `confirmed` or `not-a-defect`), `visible`, `landed`,
+`origin` (the ticket's commit that wrote the most of the lines), `fix` and `why`. `--json` has the counts of lines too.
 `--reject <pair>` takes one out for good, as a `defect-reject` event, so it stays out when the store
 is made anew.
 
