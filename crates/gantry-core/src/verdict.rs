@@ -364,7 +364,7 @@ fn side(
             sum += y / case.probability;
             weight += 1.0 / case.probability;
         }
-        (weight > 0.0).then(|| sum / weight)
+        (weight > 0.0).then_some(sum / weight)
     };
     Side {
         tickets: own().count(),
