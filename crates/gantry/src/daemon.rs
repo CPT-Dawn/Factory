@@ -171,6 +171,8 @@ pub fn run(json: bool) -> Result<(), Failure> {
             tokio::spawn(crate::stats::keep(
                 Arc::new(paths.clone()),
                 Arc::clone(&github),
+                Arc::clone(&ledger),
+                Arc::clone(&quotas),
             ));
         }
         crate::prune::keep(paths.clone(), Arc::clone(&ledger), prune_store);
