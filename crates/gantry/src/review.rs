@@ -423,7 +423,10 @@ fn review(
     } else {
         held(repo, args, &run.repo, &files.events, followed.as_ref())?
     };
-    run.follow_up = followed.map(|(issue, _)| issue).unwrap_or_default();
+    run.follow_up = match followed {
+        Some((issue, _)) => issue,
+        None => round_1s_follow_up(args, paths, &run.repo)?,
+    };
     let previous = previous_report(args, &files)?;
     let inputs = Inputs::gather(repo, args, previous.as_deref(), &files)?;
     run.base_commit = inputs.base_commit.clone();
@@ -844,15 +847,11 @@ fn chain(
             .map_err(|why| Failure::usage(format!("--setting: {why}")))?;
         return Ok(vec![step]);
     }
-    // The follow-up is the ticket of its round 1, whatever its spec.
-    let issue = [&run.follow_up, &run.spec_issue]
-        .into_iter()
-        .find(|issue| !issue.is_empty());
     let asked = Ask {
         lead: Lead::of(&args.label, &args.asked(), args.previous.is_some()),
         repo: &run.repo,
         tier,
-        issue: issue.map(String::as_str),
+        issue: review::ticket_issue(&run.follow_up, &run.spec_issue),
     };
     match reviewer_trial::drawn(&asked, paths, setup, &AgyModelsCli) {
         Ok(Some((drawn, step))) => {
@@ -1239,6 +1238,19 @@ fn follow_up(args: &Args) -> Result<Option<(String, String)>, Failure> {
         }
     }
     Ok(Some((issue, url)))
+}
+
+/// The follow-up issue round 1 named, for a later round, which is not told of it: a prefix's
+/// rounds share their ticket. Empty for a round 1, an eval or a review on its own.
+fn round_1s_follow_up(args: &Args, paths: &Paths, repo: &str) -> Result<String, Failure> {
+    let prefix = Place::of(&args.label).prefix();
+    let later = review::round(&args.label, args.previous.is_some()) > 1;
+    let Some(prefix) = prefix.filter(|_| later && !args.eval) else {
+        return Ok(String::new());
+    };
+    let first = reviewer_trial::round_1(paths, repo, prefix).map_err(Failure::precondition)?;
+    let follow_up = first.as_ref().and_then(|event| event["follow_up"].as_str());
+    Ok(follow_up.unwrap_or_default().to_owned())
 }
 
 /// A review the event ledger holds, as `held` reads it.

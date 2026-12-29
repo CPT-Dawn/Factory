@@ -385,6 +385,43 @@ fn a_ticket_open_cut_off_or_built_by_two_sessions_is_marked() {
 }
 
 #[test]
+fn a_follow_ups_review_is_its_own_issues_whatever_its_spec_is() {
+    let app = App::new();
+    app.drew(12, "lead-a");
+    app.drew(13, "lead-a");
+    app.reviewed(
+        "t5-r1",
+        "lead-a",
+        HOUR,
+        json!({"spec_issue": "5", "blocking": 1}),
+    );
+    // Another lead's review, so that its label and its branch lead to no ticket.
+    let with_spec = json!({"spec_issue": "5", "follow_up": "12", "blocking": 2});
+    app.reviewed("f-r1", "lead-b", 2 * HOUR, with_spec);
+    let url = "https://github.com/acme/App/issues/13";
+    let without = json!({"follow_up": url, "blocking": 3});
+    app.reviewed("g-r1", "lead-b", 2 * HOUR, without);
+
+    let rows = app.rows();
+
+    let reviewers: Vec<(&str, &Value, &Value)> = rows
+        .iter()
+        .filter(|((_, role), _)| role == "reviewer")
+        .map(|((ticket, _), row)| (ticket.as_str(), &row["blocking"], &row["labels"]))
+        .collect();
+    assert_eq!(
+        reviewers,
+        [
+            ("App#5", &json!(1), &json!(["t5"])),
+            ("acme/App#12", &json!(2), &json!(["f", "t12"])),
+            ("acme/App#13", &json!(3), &json!(["g", "t13"])),
+        ]
+    );
+    let builder = row(&rows, "acme/App#12", "builder");
+    assert_fields(builder, &json!({"blocking": 2, "drawn": SONNET}));
+}
+
+#[test]
 fn a_ticket_without_a_drawn_setting_has_rows_with_no_draw() {
     let app = App::new();
     // From before the trials: a review names the issue, or nothing does.

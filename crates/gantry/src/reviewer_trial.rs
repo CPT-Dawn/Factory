@@ -3,7 +3,7 @@
 
 use gantry_adapters::gh::Gh;
 use gantry_adapters::reviewer::AgyModels;
-use gantry_core::review::{Drawn, Lead};
+use gantry_core::review::{Drawn, Lead, logged_issue};
 use gantry_core::tier::Tier;
 use gantry_core::trial::{Draw, Role, Ticket};
 use serde_json::Value;
@@ -32,13 +32,9 @@ pub fn drawn(
 ) -> Result<Option<(Drawn, Step)>, String> {
     let drawn = match ask.lead {
         Lead::Chain => None,
-        Lead::Stays { prefix } => {
-            let first = format!("{prefix}-r1");
-            let last = events(paths, "review")?.into_iter().rfind(|event| {
-                event["repo"] == ask.repo && event["label"] == *first && event["outcome"] == "ok"
-            });
-            last.as_ref().and_then(Drawn::of_event)
-        }
+        Lead::Stays { prefix } => round_1(paths, ask.repo, prefix)?
+            .as_ref()
+            .and_then(Drawn::of_event),
         Lead::Draws => first_round(ask, paths, setup, agy)?,
     };
     let Some(drawn) = drawn else {
@@ -46,6 +42,14 @@ pub fn drawn(
     };
     let step = setup.step_of(ask.tier, &drawn.setting, agy)?;
     Ok(Some((drawn, step)))
+}
+
+/// The event of the last round 1 of `prefix` in `repo` that ended with a report.
+pub fn round_1(paths: &Paths, repo: &str, prefix: &str) -> Result<Option<Value>, String> {
+    let first = format!("{prefix}-r1");
+    Ok(events(paths, "review")?.into_iter().rfind(|event| {
+        event["repo"] == repo && event["label"] == *first && event["outcome"] == "ok"
+    }))
 }
 
 fn first_round(
@@ -78,7 +82,7 @@ fn first_round(
     }
     // The share may have moved since the ticket drew, as when its round 1 runs again.
     let before = events(paths, "review")?.into_iter().find_map(|event| {
-        let named = event["spec_issue"].as_str()?;
+        let named = logged_issue(&event)?;
         let own = Ticket::parse(named).map_or_else(
             |_| event["repo"] == ask.repo && ticket.key.ends_with(&format!("#{named}")),
             |of| of.key.eq_ignore_ascii_case(&ticket.key),

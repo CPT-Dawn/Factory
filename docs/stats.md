@@ -135,7 +135,7 @@ other tables alone, so a pass that read nothing new leaves it as it was, but for
 
 - **Which ticket.** `ticket` is the issue, `owner/repo#12`. A `trial-draw` event names it, a builder's
   brief does on its line `Trial key: owner/repo#12` (kept as `sessions.ticket`), and so does a review
-  whose spec is an issue. A review or an escalation that names only a label, such as `t1`, belongs to the
+  whose spec is an issue. A follow-up's review names the follow-up issue, whatever its spec is. A review or an escalation that names only a label, such as `t1`, belongs to the
   ticket the same lead had under that label, else to the one on the same branch. With no issue named
   anywhere the ticket is `repo:t1@<lead's session>`. `labels` has all its labels.
 - **Setting.** `trial`, `drawn` and `probability` are the draw's. They are empty for a ticket from
@@ -168,7 +168,10 @@ verdict, and about how many more tickets it takes. It reads what the last stats 
 - **Good.** A builder's ticket is good when round 1 found nothing blocking, it never escalated, and no
   confirmed fix corrected it. One cut off before its round 1 is not good, and one that landed without a
   round 1 is left out. A reviewer's is good when round 1 had a blocking finding that the builder
-  did not dispute, and no confirmed fix corrected what the ticket's diff could show. A ticket counts
+  did not dispute, and no confirmed fix corrected what the ticket's diff could show. A review
+  that found nothing blocking is not good even when nothing was wrong: later defects are few and not all are confirmed, so
+  counting it as good would favour a reviewer that misses faults. The known bias is that a needless
+  finding the builder fixed without disputing it counts for the reviewer. A ticket counts
   under the setting it drew, whatever ran.
 - **Cost.** The role's `usage`, as money when `[plan.<harness>]` prices every plan the tickets ran on in
   one currency, else as the percent of a plan's week, else in dollars at list price while a plan has no
