@@ -98,6 +98,7 @@ pub fn plan(ask: &Reserve, board: &Board, now: i64) -> Plan {
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            takes_owed: false,
             job: None,
         };
         match decide(&one, &board, now) {
@@ -264,6 +265,7 @@ mod tests {
                 named: None,
                 own: false,
                 memory: MemoryClaim::None,
+                waits_for: None,
             }],
             slots: (0..max_slots)
                 .map(|s| SlotView {
@@ -355,6 +357,7 @@ mod tests {
                 named: None,
                 own: false,
                 memory: MemoryClaim::None,
+                waits_for: None,
             },
         );
         assert_eq!(

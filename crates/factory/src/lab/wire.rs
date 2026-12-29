@@ -675,6 +675,8 @@ impl Waiter {
             own: self.own,
             // Whether it is a job is kept apart too, in `jobs`.
             memory: MemoryClaim::None,
+            // What it waits for is kept in `events`.
+            waits_for: None,
         }
     }
 }

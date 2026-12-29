@@ -39,8 +39,8 @@ use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
-    DeviceNeed, Holding, MemoryClaim, QueueEntry, over_device_cap, phones_contested,
-    phones_held_by, promised, takes,
+    DeviceNeed, Holding, MemoryClaim, Owed, QueueEntry, kept, over_device_cap, owed, owed_past_cap,
+    phones_contested, phones_held_by, promised, takes,
 };
 use factory_core::lab::ready::{
     Look, PREPPED_FRESH_MS, Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock,
@@ -1510,21 +1510,33 @@ fn lookable(
     };
     let taken = store::taken(c)?;
     let holdings = holdings(c)?;
-    let promised = promised(&queue_entries(c)?, waiter, &holdings);
+    let queue = queue_entries(c)?;
+    let promised = promised(&queue, waiter, &holdings);
+    let readiness = |a: &Attached| grant_readiness(sight.probes, sight.since, a, sight.now);
     let mut turns: Vec<String> = sight
         .seen
         .iter()
         .filter(|a| a.kind == "phone" && !taken.contains(&a.serial))
         .filter(|a| !promised.contains(&a.serial))
-        .filter(|a| named.as_ref().is_none_or(|named| named.contains(&a.serial)))
         .map(|a| a.serial.clone())
         .collect();
     rotate_phones(&mut turns, &store::phone_grants(c)?);
+    let may_serve: Vec<String> = turns
+        .iter()
+        .filter(|serial| {
+            sight.seen.iter().any(|a| {
+                a.serial == **serial && matches!(readiness(a), None | Some(Readiness::Ready))
+            })
+        })
+        .cloned()
+        .collect();
+    let kept = kept(&owed(&queue, waiter, &holdings), &may_serve, named.as_ref());
+    turns.retain(|serial| named.as_ref().is_none_or(|named| named.contains(serial)));
+    turns.sort_by_key(|serial| kept.contains(serial));
     let free: Vec<&Attached> = turns
         .iter()
         .filter_map(|serial| sight.seen.iter().find(|a| a.serial == *serial))
         .collect();
-    let readiness = |a: &Attached| grant_readiness(sight.probes, sight.since, a, sight.now);
     let serials = |of: &dyn Fn(Option<Readiness>) -> bool| -> Vec<String> {
         free.iter()
             .filter(|a| of(readiness(a)))
@@ -1615,11 +1627,12 @@ fn drop_lost(c: &Connection, lease: Option<&Lease>, seen: &[Attached]) -> rusqli
 }
 
 /// Which phones a request may take: those in `named`, when it names one, and none in `promised`
-/// ([`promised`]).
+/// ([`promised`]). It takes one kept for `owed` ([`kept`]) only when no other is left.
 #[derive(Clone, Copy)]
 struct Choice<'a> {
     named: Option<&'a BTreeSet<String>>,
     promised: &'a BTreeSet<String>,
+    owed: &'a [Owed],
 }
 
 /// What the request's device ask plans for the `want` devices its lease lacks (a top-up), or
@@ -1661,8 +1674,10 @@ fn plan(
     let ready = free_phones.len();
     free_phones.retain(|serial| !choice.promised.contains(serial));
     let promised_phones = count(ready - free_phones.len());
-    free_phones.retain(|serial| choice.named.is_none_or(|named| named.contains(serial)));
     rotate_phones(&mut free_phones, &store::phone_grants(c)?);
+    let kept = kept(choice.owed, &free_phones, choice.named);
+    free_phones.retain(|serial| choice.named.is_none_or(|named| named.contains(serial)));
+    free_phones.sort_by_key(|serial| kept.contains(serial));
     // The free phones that can't be granted, by what is wrong with each; a held one is busy.
     // A request for emulators alone takes no phone, and its wait counts none of them.
     let mut unready = Unready::default();
@@ -1726,6 +1741,7 @@ fn plan(
     };
     Ok(plan.map(|plan| {
         Some(Planned {
+            takes_owed: plan.phones.iter().any(|serial| kept.contains(serial)),
             plan,
             used: emus.iter().map(|e| e.idx).collect(),
         })
@@ -1810,6 +1826,8 @@ struct Sight<'a> {
 /// A device plan, and the emulator indexes in use when it was made.
 struct Planned {
     plan: Plan,
+    /// It takes a phone kept for an earlier request that waits for memory alone.
+    takes_owed: bool,
     used: Vec<u32>,
 }
 
@@ -2027,13 +2045,15 @@ fn holdings(c: &Connection) -> rusqlite::Result<Vec<Holding>> {
     Ok(leases)
 }
 
-/// The queue, each waiter with what it asks of devices, the phones it names, and what it claims of
-/// the memory, whatever it waits for first ([`Lab::set_aside`]).
+/// The queue, each waiter with what it asks of devices, the phones it names, what its last look
+/// found it waits for, and what it claims of the memory, whatever it waits for first
+/// ([`Lab::set_aside`]).
 fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
     let asks = activity::asks(c)?;
     let jobs = jobs::queued(c)?;
     let claiming = jobs::claiming(c)?;
     let mut named = activity::named(c)?;
+    let reasons = events::reasons(c)?;
     Ok(store::waiters(c)?
         .iter()
         .map(|w| QueueEntry {
@@ -2046,6 +2066,7 @@ fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
             } else {
                 MemoryClaim::None
             },
+            waits_for: reasons.get(&w.id).copied(),
             ..w.entry()
         })
         .collect())
@@ -2303,9 +2324,9 @@ fn try_grant(
             configured,
             false,
         );
-        let promised = match &p.devices {
-            Some(_) => promised(&queue, waiter, &held),
-            None => BTreeSet::new(),
+        let (promised, owed) = match &p.devices {
+            Some(_) => (promised(&queue, waiter, &held), owed(&queue, waiter, &held)),
+            None => (BTreeSet::new(), Vec::new()),
         };
         let planned = match (&p.devices, &attached) {
             (Some(_), None) => Err(ADB_RESTARTING.to_owned()),
@@ -2317,6 +2338,7 @@ fn try_grant(
                 Choice {
                     named: named.as_ref(),
                     promised: &promised,
+                    owed: &owed,
                 },
                 Sight {
                     seen: attached,
@@ -2349,6 +2371,8 @@ fn try_grant(
                 devices_wait.is_some(),
             )
         });
+        let takes_owed = planned.as_ref().is_some_and(|planned| planned.takes_owed)
+            || devices.is_some_and(|d| owed_past_cap(&owed, &p.owner.key(), &d, phones_held));
         let booted_mb = match (&planned, &p.devices) {
             (Some(planned), Some(ask)) => {
                 i64::from(planned.plan.boot).saturating_mul(ask.emulator_ram_mb)
@@ -2385,6 +2409,7 @@ fn try_grant(
             devices_wait,
             redeems: claimed.is_some() && p.devices.is_none(),
             on_phones,
+            takes_owed,
             job: None,
         };
         let (slot, new) = match grant::decide(&ask, &board, now) {
@@ -2393,13 +2418,13 @@ fn try_grant(
                     c.execute_batch("ROLLBACK TO claim")?;
                 }
                 c.execute_batch("RELEASE claim")?;
-                events::waiting(c, waiter, &why)?;
+                let told = events::waiting(c, waiter, &why)?;
                 jobs::claims(c, waiter, ask.memory(&board) != MemoryClaim::None)?;
                 // After the claim is undone, so a waiter with a reservation keeps its need.
-                // What it asks of devices tells the waiters behind it whether it is in their way
-                // (#58): when that changes, they look again.
+                // What it asks of devices, and what it waits for, tells the waiters behind it whether
+                // it is in their way (#58, #374): when that changes, they look again.
                 let reclaims = activity::set_need(c, waiter, reclaim)?;
-                if activity::set_ask(c, waiter, devices)? || reclaims || renamed {
+                if activity::set_ask(c, waiter, devices)? || reclaims || renamed || told {
                     lab.notify_waiters();
                 }
                 // Whether the lease covers the request isn't known while adb's list is stale.
@@ -2461,7 +2486,7 @@ fn try_grant(
         let mut replaced = Vec::new();
         // A grant is the answer to a reclaim: the lease holds what this request asked for.
         activity::clear_reclaimed(c, lease.id)?;
-        if let (Some(Planned { plan, used }), Some(ask)) = (planned, &p.devices) {
+        if let (Some(Planned { plan, used, .. }), Some(ask)) = (planned, &p.devices) {
             for serial in &plan.phones {
                 let model = attached
                     .iter()

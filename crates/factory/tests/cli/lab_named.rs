@@ -165,6 +165,47 @@ fn a_wait_for_a_named_phone_holds_up_no_other_and_no_later_request_takes_the_pho
     got(&any.finish(), "FAKEPHONE02");
 }
 
+/// On 25 December three phones stood free behind a request for one of them and a stack (#374).
+#[test]
+fn a_phone_request_passes_one_that_waits_for_memory_and_leaves_it_its_phone() {
+    let (sandbox, world) = three_phones();
+    write_machine_config(
+        &sandbox,
+        r#""maxDevicesPerOwner": 3, "hostFloorMB": 1024, "stackRamMB": 1024"#,
+    );
+    sandbox.mem_available_mb(1500);
+    let at = |name| At::new(&sandbox, &world, name);
+    let (a, b, c, d, e) = (
+        at("demo-a"),
+        at("plain-b"),
+        at("plain-c"),
+        at("plain-d"),
+        at("demo-e"),
+    );
+    let stack = a.waits(
+        &["--stack", "--serial", "FAKEPHONE01"],
+        "too little memory to start a stack",
+    );
+
+    let phone = ["acquire", "--quiet", "--phone", "--wait", "0"];
+    got(&b.devlab(&phone), "FAKEPHONE02");
+    got(&c.devlab(&phone), "FAKEPHONE03");
+
+    // The one phone left is the first request's, and so is its turn at the memory.
+    let another_stack = ["acquire", "--no-device", "--stack", "--wait", "0"];
+    for refused in [d.devlab(&phone), e.devlab(&another_stack)] {
+        assert_eq!(refused.code, 75, "{refused:?}");
+        assert!(
+            refused
+                .stderr
+                .contains(" @ demo-a (waiting since 0 min for memory)"),
+            "{refused:?}"
+        );
+    }
+    sandbox.mem_available_mb(8192);
+    got(&stack.finish(), "FAKEPHONE01");
+}
+
 #[test]
 fn a_named_phone_an_idle_lease_holds_is_taken_back_though_another_is_free() {
     let (sandbox, world) = three_phones();

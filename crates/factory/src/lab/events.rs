@@ -3,11 +3,13 @@
 //! appends the queue once it commits ([`drain`]). And each lease's clock: when
 //! it began, and how long commands have run on it, for its `idle_seconds`.
 
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use factory_core::event::{Event, Fields};
 use factory_core::lab::base_name;
 use factory_core::lab::events::{self as event, LeaseEnd, LeaseFacts, spans};
+use factory_core::lab::queue::WaitsFor;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
@@ -215,9 +217,11 @@ pub fn commands_changed(c: &Connection, lease: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Keeps `why` as what waiter `waiter` waits for, so its `lab-wait` can say it, even from a
-/// daemon that comes back after a restart.
-pub fn waiting(c: &Connection, waiter: i64, why: &str) -> rusqlite::Result<()> {
+/// Keeps `why` as what waiter `waiter` waits for, so its `lab-wait` and the requests behind it can
+/// say it, even from a daemon that comes back after a restart. Whether it waits for something else
+/// than before.
+pub fn waiting(c: &Connection, waiter: i64, why: &str) -> rusqlite::Result<bool> {
+    let before = reasons(c)?.remove(&waiter);
     c.execute(
         "INSERT OR REPLACE INTO wait_reasons (waiter, why) VALUES (?1, ?2)",
         params![waiter, why],
@@ -226,7 +230,18 @@ pub fn waiting(c: &Connection, waiter: i64, why: &str) -> rusqlite::Result<()> {
         "DELETE FROM wait_reasons WHERE waiter NOT IN (SELECT id FROM waiters)",
         [],
     )?;
-    Ok(())
+    Ok(before != event::waits_for(why))
+}
+
+/// What each waiter waits for, as its last look found it; one whose reason is not known has none.
+pub fn reasons(c: &Connection) -> rusqlite::Result<BTreeMap<i64, WaitsFor>> {
+    let mut q = c.prepare_cached("SELECT waiter, why FROM wait_reasons")?;
+    let rows = q.query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))?;
+    rows.filter_map(|row| {
+        row.map(|(waiter, why)| Some((waiter, event::waits_for(&why)?)))
+            .transpose()
+    })
+    .collect()
 }
 
 /// The `lab-wait` of waiter `waiter`, which asked for `asked` and ends its wait now (`now`,

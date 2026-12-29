@@ -65,9 +65,10 @@ at most maxDevicesPerOwner (default: every ready or leased phone, but all but on
 owner waits for one); a request for more is refused (exit 75). Emulators count against no owner's
 cap, so a request for any device past it takes emulators. A request waiting for a phone lets
 requests that need none go first. One waiting for the phone it names lets those that another phone
-can serve go first, and its own phone goes to no later request. Leased devices: ANDROID_SERIAL is
-set, so plain adb, maestro and expo commands reach only them. Phone builds' fixed ports reach your
-slot through adb reverse.
+can serve go first, and its own phone goes to no later request. One waiting for memory lets those
+for phones alone go first, and they leave it the phones it asks for. Leased devices: ANDROID_SERIAL
+is set, so plain adb, maestro and expo commands reach only them. Phone builds' fixed ports reach
+your slot through adb reverse.
 
 Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,
 77 emulator failed to boot, 78 stack failed. Anything else from run/exec/job is the command's own.
