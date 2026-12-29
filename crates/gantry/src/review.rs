@@ -212,6 +212,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         from: &run.from,
         build: buildinfo::BUILD,
         follow_up: &run.follow_up,
+        disputed: &run.disputed,
         began: run.began,
         eval: args.eval,
         drawn: run.drawn.as_ref(),
@@ -338,11 +339,23 @@ struct Run {
     from: String,
     /// The follow-up issue the review is for, as gh is asked for it.
     follow_up: String,
+    /// The earlier findings the evidence disputes, comma-joined, or `none`; empty without evidence.
+    disputed: String,
     /// The commit the base named.
     base_commit: String,
     /// When the daemon noted the run's start, which its event names.
     began: Option<Timestamp>,
     reading: Option<Reading>,
+}
+
+/// The findings `evidence` disputes, as the review's event names them.
+fn disputed(evidence: &str) -> String {
+    let ids: Vec<&str> = review::disputed(evidence).into_iter().collect();
+    if ids.is_empty() {
+        "none".to_owned()
+    } else {
+        ids.join(",")
+    }
 }
 
 /// Tells the daemon the review of the repo in the working directory is under way, as soon as
@@ -412,6 +425,10 @@ fn review(
     run.head = inputs.head.clone();
     run.notes.extend(inputs.notes.iter().cloned());
     run.from = inputs.from.clone().unwrap_or_default();
+    run.disputed = inputs
+        .evidence
+        .as_ref()
+        .map_or_else(String::new, |(_, text)| disputed(text));
     if screens::checked(&args.label, args.previous.is_some()) {
         looked_at(repo, &inputs, &mut run.notes)?;
     }

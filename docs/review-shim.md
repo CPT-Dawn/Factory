@@ -181,7 +181,8 @@ Every run, failed ones too, logs one `review` event with review.sh's fields: `re
 branch spec outcome verdict reason reviewer tier tier_source pool model effort tokens duration_s report stream
 bundle_bytes files` and the report's `FINDINGS:` words, `from` and `head` as 8 characters. `reviewer` is the
 CLI (`agy`, `codex`, `claude`), `pool` the backend. gantry adds `backend`, `fallback_from`, `skipped`,
-`failed`, `same_vendor`, `eval`, `findings`, `began` (when the daemon noted the run's start) and the counts. A review
+`failed`, `same_vendor`, `eval`, `findings`, `began` (when the daemon noted the run's start) and the counts. A fix
+round with evidence adds `disputed`: the findings its lines `f<n> disputed: <reason>` name, as `f1,f3`, or `none`. A review
 that drew its reviewer adds `trial` (`<default> vs <challenger>`), `setting` (the one drawn), `probability` (its chance to
 be drawn) and `ran` (the one that ran), each setting as `harness:model:effort`.
 

@@ -950,9 +950,14 @@ fn a_fix_rounds_ledger_marks_each_old_finding_and_drops_new_ones_off_the_fix() {
 }
 
 #[test]
-fn a_fix_rounds_event_carries_what_was_fixed_kept_and_dropped() {
+fn a_fix_rounds_event_carries_what_was_fixed_kept_dropped_and_disputed() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();
+    fs::write(
+        repo.join(".git/gantry-evidence.md"),
+        "- f1 fixed: b.txt\n- f4 disputed: a.txt needs no test\n",
+    )
+    .unwrap();
 
     fix_round(&sandbox, &repo, FINDINGS_REPORT, SECOND_REPORT);
 
@@ -968,8 +973,10 @@ fn a_fix_rounds_event_carries_what_was_fixed_kept_and_dropped() {
     ] {
         assert_eq!(event[key], expected, "{key} in {event}");
     }
+    assert_eq!(event["disputed"], "f4");
     let first: Value = serde_json::from_str(&lines[0]).unwrap();
     assert_eq!(event["from"], first["head"], "{event}");
+    assert_eq!(first["disputed"], Value::Null, "{first}");
 }
 
 #[test]

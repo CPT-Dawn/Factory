@@ -108,6 +108,11 @@ impl Usage {
     pub(super) fn add_to(mut self, all: &mut Vec<Usage>) {
         let prompt = self.input + self.cache_read + self.cache_write_5m + self.cache_write_1h;
         self.long = prompt > LONG_PROMPT;
+        self.join(all);
+    }
+
+    /// Adds the usage to the entry of `all` with its model and prompt length.
+    pub(super) fn join(self, all: &mut Vec<Usage>) {
         let Some(sum) = all
             .iter_mut()
             .find(|u| u.model == self.model && u.long == self.long)

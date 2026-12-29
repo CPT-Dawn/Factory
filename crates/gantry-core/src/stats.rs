@@ -18,3 +18,4 @@ pub mod report;
 pub mod review;
 pub mod session;
 pub mod share;
+pub mod tickets;
