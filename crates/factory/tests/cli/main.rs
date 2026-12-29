@@ -55,6 +55,7 @@ mod lab_each;
 mod lab_events;
 #[cfg(test)]
 mod lab_guards;
+mod lab_held;
 #[cfg(test)]
 mod lab_jobs;
 #[cfg(test)]
