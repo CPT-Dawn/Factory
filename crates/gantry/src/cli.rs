@@ -331,6 +331,13 @@ pub enum TrialCommand {
         #[arg(long, value_name = "NAME", value_parser = clause)]
         clause: Option<Clause>,
     },
+    /// What the tickets so far say of each trial's two settings: quality, cost and the verdict, or
+    /// how many more tickets it takes. Changes no default
+    Report {
+        /// Print the experiment log's entry of each trial that has a verdict
+        #[arg(long)]
+        experiment: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

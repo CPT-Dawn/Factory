@@ -35,4 +35,5 @@ pub mod tier;
 pub mod timestamp;
 pub mod trial;
 pub mod usage;
+pub mod verdict;
 pub mod wait;

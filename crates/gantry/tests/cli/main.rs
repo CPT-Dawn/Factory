@@ -122,6 +122,8 @@ mod tickets;
 mod tiers;
 #[cfg(test)]
 mod trial;
+#[cfg(test)]
+mod trial_report;
 mod wait_review;
 #[cfg(test)]
 mod worktree;

@@ -254,6 +254,9 @@ fn run(command: Command, json: bool) -> ExitCode {
                     clause,
                 },
         } => Ok(trial::pick(&ticket, role, tier, clause)),
+        Command::Trial {
+            command: TrialCommand::Report { experiment },
+        } => stats::trials::run(experiment),
         // Answered in `main`: a hook prints its own protocol, not the output contract's line.
         Command::Hook { .. } => unreachable!("main answers hooks before it gets here"),
         Command::Install { units } => install::install(units.as_deref()),

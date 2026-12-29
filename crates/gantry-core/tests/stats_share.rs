@@ -2,7 +2,7 @@
 //! million output tokens. Every expected share is worked out by hand from what the plan moved.
 
 use gantry_core::history::HistoryRow;
-use gantry_core::stats::plans::{Plan, PlanPrice, PlanShare};
+use gantry_core::stats::plans::{Plan, PlanPrice, PlanShare, Unit, ticket_costs};
 use gantry_core::stats::prices::{HARNESSES, Harness, Price, Usage};
 use gantry_core::stats::report::{Event, Report, Session, Store, Window};
 use gantry_core::stats::share::{Spend, UsageModel};
@@ -341,4 +341,69 @@ fn weighed_as(model: &str) -> Value {
     };
 
     first_day(&store)[0]["models"][0]["model"].clone()
+}
+
+#[test]
+fn a_trials_tickets_are_weighed_in_the_first_unit_all_their_plans_have() {
+    let mut store = store(&[5.0; 12]);
+    for session in &mut store.sessions {
+        session.kind = "subagent".into();
+        session.model = Some("claude-opus-5-6".into());
+    }
+    // agy ran one session, on a plan whose week no reading says anything of.
+    store.sessions.push(Session {
+        id: "agy/1".into(),
+        kind: "agy".into(),
+        started: Some(DAY),
+        ended: Some(DAY + 60),
+        output: 1e6,
+        ..Session::default()
+    });
+    for reading in &mut store.readings {
+        reading.harness = "claude".into();
+    }
+    let always = Window {
+        from: 0,
+        to: 12 * DAY,
+        repo: None,
+    };
+    let weigh = |store: &Store, tickets: &[Option<Vec<Usage>>]| {
+        let shares = Report { store, now_ms: 0 }.plan_shares(&always, &HARNESSES);
+        let (unit, costs) = ticket_costs(&shares, tickets);
+        let costs = costs.into_iter().map(|cost| cost.map(f64::round));
+        (unit, costs.collect::<Vec<_>>())
+    };
+    let opus = Some(million("claude-opus-5-6"));
+    let unknown = [None, Some(million("another-vendors"))];
+
+    // A million of Opus moved the week by 5%.
+    let tickets = [vec![opus.clone()], unknown.to_vec()].concat();
+    assert_eq!(
+        weigh(&store, &tickets),
+        (Unit::Week, vec![Some(5.0), None, None])
+    );
+
+    // No reading places agy's tokens, so both are weighed at list price: $20 and $15 a million.
+    let two = [opus.clone(), Some(million("gemini-4-neon-high"))];
+    assert_eq!(
+        weigh(&store, &two),
+        (Unit::List, vec![Some(20.0), Some(15.0)])
+    );
+
+    // A week of the plan costs 100, as above. The other plan is priced in another currency, but no
+    // ticket ran on it.
+    let plan = |harness: &str, currency: &str| Plan {
+        harness: harness.into(),
+        since: None,
+        price: Some(PlanPrice {
+            amount: 36525.0 / 84.0,
+            currency: currency.into(),
+        }),
+    };
+    store.plans = vec![plan("claude", "XTS"), plan("agy", "XXX")];
+    let money = Unit::Money("XTS".into());
+    assert_eq!(weigh(&store, &[opus]), (money, vec![Some(5.0)]));
+    store.plans = vec![plan("claude", "XXX"), plan("agy", "XTS")];
+    let helium = Some(million("gemini-helium-high"));
+    assert_eq!(weigh(&store, &[helium]).0, Unit::List);
 }

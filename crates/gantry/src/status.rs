@@ -45,6 +45,7 @@ pub fn run() -> Result<Done, Failure> {
         },
     )?;
     status.doctor = crate::doctor::last(&paths);
+    status.trials = crate::stats::trials::news(&paths, "status");
     let mut rows = status::screen(&status).into_iter();
     let mut done = Done::new(
         rows.next().unwrap_or_default(),
@@ -98,6 +99,8 @@ pub async fn gather(
         host: host(),
         // The CLI reads it from the report's own file.
         doctor: None,
+        // And these from the metrics store.
+        trials: Vec::new(),
     })
 }
 

@@ -142,7 +142,7 @@ other tables alone, so a pass that read nothing new leaves it as it was, but for
   before the trials, or one kept out of them, and a verdict reads no such row. `ran` lists the settings
   that ran.
 - **Cost.** `usage` is the role's tokens by model and kind, as in `sessions.usage`, and `minutes` how
-  long its sessions or reviews ran, added up. Both are empty for a builder whose brief had no `Trial key:`
+  long its sessions or reviews ran, added up. `size` is the bytes of round 1's bundle. Both are empty for a builder whose brief had no `Trial key:`
   line. A reviewer's `usage` is empty when the record of one of its runs is missing. What a builder's own
   subagents spent is not in its row.
 - **Outcome**, the same in both rows. `blocking` counts round 1's findings, `fixed` and `disputed` those
@@ -153,6 +153,46 @@ other tables alone, so a pass that read nothing new leaves it as it was, but for
   `open` while one is open, or when the ticket was worked on in the last 24 hours, and else `cut-off`.
   `builders` counts the sessions that built it, 2 or more when it was sent out again. `started` and
   `ended` are the first and last sign of work: its draw, its builders' sessions, its reviews and its landing.
+
+## Trials
+
+`gantry trial report` says what the tickets of each `[[trial]]` in `config.toml` come to (spec #378):
+for both settings the share of good tickets and the typical cost, the difference with its interval, the
+verdict, and about how many more tickets it takes. It reads what the last stats pass left, writes
+`<state>/stats/trials.md` and changes no default. The scorecard has the same line for each trial.
+
+- **Which tickets.** Those whose row names the trial, its tier and a `probability`. One counts 7 days
+  after it landed, or after its last sign of work when it was cut off, once the fixes of those days are
+  blamed and asked about. Only a fix from those 7 days counts against it, so old and new tickets are
+  compared over the same time. The report calls the others `wait`.
+- **Good.** A builder's ticket is good when round 1 found nothing blocking, it never escalated, and no
+  confirmed fix corrected it. One cut off before its round 1 is not good, and one that landed without a
+  round 1 is left out. A reviewer's is good when round 1 had a blocking finding that the builder
+  did not dispute, and no confirmed fix corrected what the ticket's diff could show. A ticket counts
+  under the setting it drew, whatever ran.
+- **Cost.** The role's `usage`, as money when `[plan.<harness>]` prices every plan the tickets ran on in
+  one currency, else as the percent of a plan's week, else in dollars at list price while a plan has no
+  reading. A week of one plan is not a week of another, so price both plans before a trial between two
+  harnesses. The typical cost is the geometric mean, and a ticket of unknown cost counts for quality only.
+- **Weighing.** Each ticket's outcome is compared with what the earlier tickets lead one to expect at its
+  size (the bytes of round 1's bundle), and divided by the probability it was drawn with. So neither
+  a share that moved nor bigger tickets make a difference. What a builder's setting adds to the size of
+  its own change is taken off too.
+- **Verdict.** The intervals hold at every reading at once, so the report may be read daily.
+  `clearly worse` and `clearly better` are the challenger's, when the whole interval of the share of
+  good tickets is on one side of 0. `cheaper and not clearly worse` is either setting's, when its cost is
+  clearly lower and the interval rules out that it is good 20 points less often. Else it is `not yet`.
+  `proof_percent` of the trial sets the certainty: 95 by default, 99 at `hard`, where 96 is the least.
+- **How many tickets.** In 1,000 simulated trials each of two equal settings, read daily for 60 days while
+  the share moved, 0.4% to 3.4% were called different at any time. A difference of 20 points (60% good
+  against 40%) took about 290 tickets in half of the trials and 640 in nine of ten.
+  `crates/gantry-core/tests/verdict.rs` runs both.
+- **The share.** A pass also keeps the chance that the challenger has the more good tickets, which
+  `gantry trial pick` and `gantry review` draw by. It is 0.5 until 10 tickets of each setting count, and
+  when the store can't be read within 0.2 seconds. `lowest_percent` keeps both settings in the draw.
+- **News.** `gantry status` and `gantry doctor` each say a verdict once, the first time they run after
+  the pass that reached it. `gantry trial report --experiment` prints an entry for `EXPERIMENTS.md` for
+  each trial with a verdict; give it the next number in place of `<n>`.
 
 ## Later defects
 

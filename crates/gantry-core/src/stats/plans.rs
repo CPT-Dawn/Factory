@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use super::prices::{Harness, Price, Usage};
+use super::prices::{HARNESSES, Harness, Price, Usage};
 use super::report::{Report, Session, Window, cell, label_of, usage};
 use super::review::Reviewer;
 use super::share::{FEWEST, HeldOut, Spend, UsageModel};
@@ -90,6 +90,87 @@ impl PlanShare {
             "models": models,
         })
     }
+}
+
+/// What a trial's tickets are weighed in, one unit for all of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Unit {
+    /// Money in this currency, once the config prices every plan they ran on in it.
+    Money(String),
+    /// The percent of a plan's week.
+    Week,
+    /// Dollars at list price, while a plan has no reading to place its tokens by.
+    List,
+}
+
+impl Unit {
+    pub fn show(&self, amount: f64) -> String {
+        match self {
+            Unit::Money(currency) => format!("{amount:.2} {currency}"),
+            Unit::Week => format!("{amount:.2}% of a week"),
+            Unit::List => format!("${amount:.2} at list price"),
+        }
+    }
+}
+
+/// What each ticket's usage cost, by its plans' `shares`, in the first unit that all of them have.
+/// None for a ticket whose usage is not known, or names a model no harness sells.
+pub fn ticket_costs(
+    shares: &[PlanShare],
+    tickets: &[Option<Vec<Usage>>],
+) -> (Unit, Vec<Option<f64>>) {
+    let sold = |u: &Usage| HARNESSES.iter().find(|harness| harness.sells(&u.model));
+    let spent =
+        |u: &&Usage| u.input + u.cache_read + u.cache_write_5m + u.cache_write_1h + u.output > 0;
+    let known: Vec<Option<Vec<(&Harness, &Usage)>>> = tickets
+        .iter()
+        .map(|usage| {
+            let of = usage.as_ref()?.iter().filter(spent);
+            of.map(|u| Some((sold(u)?, u))).collect()
+        })
+        .collect();
+    let ran_on = |s: &&PlanShare| {
+        let mut on = known.iter().flatten().flatten();
+        on.any(|(harness, _)| harness.name == s.harness.name)
+    };
+    let currency = shares
+        .iter()
+        .filter(ran_on)
+        .find_map(|s| Some(&s.price.as_ref()?.currency));
+    let units = [
+        currency.map(|currency| Unit::Money(currency.clone())),
+        Some(Unit::Week),
+    ];
+    for unit in units.into_iter().flatten() {
+        let cost = |(harness, u): &(&Harness, &Usage)| {
+            let share = shares.iter().find(|s| s.harness.name == harness.name)?;
+            let percent = share.model.percent(std::slice::from_ref(*u))?;
+            match &unit {
+                Unit::Money(currency) => share
+                    .money(Some(percent))
+                    .filter(|(_, own)| own == currency)
+                    .map(|(amount, _)| amount),
+                _ => Some(percent),
+            }
+        };
+        let costs: Option<Vec<Option<f64>>> = known
+            .iter()
+            .map(|of| match of {
+                Some(of) => of.iter().map(cost).sum::<Option<f64>>().map(Some),
+                None => Some(None),
+            })
+            .collect();
+        if let Some(costs) = costs {
+            return (unit, costs);
+        }
+    }
+    let list =
+        |(harness, u): &(&Harness, &Usage)| harness.prices[harness.entry(&u.model).0].cost(u);
+    let costs = known
+        .iter()
+        .map(|of| Some(of.as_ref()?.iter().map(list).sum()))
+        .collect();
+    (Unit::List, costs)
 }
 
 /// The model a review's record was made by, from the review's event: Codex's and agy's records

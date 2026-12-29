@@ -94,6 +94,10 @@ _Avoid_: assignment, roll, pick
 What a ticket or a review came to: its cost, first-round blocking findings, findings disputed, rounds, escalations, CI failures, and defects found later.
 _Avoid_: result, score
 
+**Verdict**:
+What a trial's outcomes say of its two settings: cheaper and not clearly worse, clearly worse, clearly better, or not yet. It recommends a setting, and only the owner changes the default.
+_Avoid_: winner, conclusion
+
 ### Display
 
 **Cockpit feed**:

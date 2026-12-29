@@ -215,6 +215,38 @@ impl Default for LowestShare {
     }
 }
 
+/// The chance that the challenger does better, as long as no outcome says otherwise.
+pub const NO_EVIDENCE: f64 = 0.5;
+
+/// How certain a trial's verdict has to be: the chance that no reading of its report, however
+/// many there are, calls two equal settings different.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Proof(f64);
+
+impl Proof {
+    /// What a trial at `tier` asks for when the config doesn't say.
+    pub fn of(tier: Tier) -> Proof {
+        Proof(if tier == Tier::Hard { 0.99 } else { 0.95 })
+    }
+
+    /// A hard tier's has to be stronger than the other tiers' own.
+    pub fn percent(percent: f64, tier: Tier) -> Result<Proof, String> {
+        let least = if tier == Tier::Hard { 96.0 } else { 80.0 };
+        if (least..=99.9).contains(&percent) {
+            Ok(Proof(percent / 100.0))
+        } else {
+            Err(format!(
+                "proof_percent is {percent}; give it from {least} to 99.9 at {tier}"
+            ))
+        }
+    }
+
+    /// The certainty, from 0 to 1.
+    pub fn share(self) -> f64 {
+        self.0
+    }
+}
+
 /// A default and one challenger, for one role and one tier.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Trial {
@@ -223,6 +255,7 @@ pub struct Trial {
     pub default: Setting,
     pub challenger: Setting,
     pub lowest: LowestShare,
+    pub proof: Proof,
 }
 
 /// What a ticket draws from a trial.
@@ -258,6 +291,7 @@ impl Trial {
             default,
             challenger,
             lowest,
+            proof: Proof::of(tier),
         })
     }
 
@@ -268,9 +302,9 @@ impl Trial {
 
     /// The challenger's share of tickets, given the chance from 0 to 1 that it does better than
     /// the default. That chance is its share, as far as both settings keep the lowest one.
-    /// Without evidence the chance is a half, and so it is taken for a NaN.
+    /// A NaN is taken for [`NO_EVIDENCE`].
     pub fn share(&self, better: f64) -> f64 {
-        let better = if better.is_nan() { 0.5 } else { better };
+        let better = if better.is_nan() { NO_EVIDENCE } else { better };
         better.clamp(self.lowest.0, 1.0 - self.lowest.0)
     }
 
