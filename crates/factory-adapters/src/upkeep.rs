@@ -1,7 +1,8 @@
 //! What `factory doctor` and the prune ask git of a checkout: its hooks, its leftovers and its
-//! files. The prune also has git fetch, and delete a branch.
+//! files. The prune also has git fetch, remove a worktree and delete a branch.
 
 use std::collections::HashSet;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -16,16 +17,46 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a fetch may take.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long removing a worktree may take: gigabytes of it on a busy disk.
+const REMOVE_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// What a worktree's git dir holds while a rebase, merge, pick, revert or bisect goes on there. A
+/// rebase's can hold the only copy of uncommitted changes it set aside (`--autostash`).
+const UNDER_WAY: [&str; 7] = [
+    "rebase-merge",
+    "rebase-apply",
+    "sequencer",
+    "MERGE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+];
+
 /// The default branch as the last fetch saw it.
 const ORIGIN_MAIN: &str = "refs/remotes/origin/main";
 
-/// A worktree beside the main checkout, with a branch checked out.
+/// A worktree beside the main checkout.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worktree {
     pub path: PathBuf,
-    pub branch: String,
-    /// The commit its branch is at.
+    /// The branch it has checked out; none when its HEAD is detached.
+    pub branch: Option<String>,
+    /// The commit its HEAD is at.
     pub head: String,
+    /// Whether `git worktree lock` keeps it.
+    pub locked: bool,
+}
+
+/// A worktree's HEAD, held as git holds it while it moves it: until this is dropped, git makes no
+/// commit there and checks nothing else out.
+#[derive(Debug)]
+pub struct HeldHead(PathBuf);
+
+impl Drop for HeldHead {
+    fn drop(&mut self) {
+        // It is gone already when its worktree was removed.
+        let _ = fs::remove_file(&self.0);
+    }
 }
 
 /// A branch of a checkout, or one of its origin as the last fetch saw it.
@@ -64,6 +95,8 @@ fn git_within(
     cmd.arg("-C")
         .arg(repo)
         .args(["-c", "core.quotePath=false"])
+        // The look `worktree remove` takes before it removes follows the config too.
+        .args(["-c", "status.showUntrackedFiles=all"])
         .args(args)
         // A look must not take the index lock to refresh stat info.
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -96,6 +129,50 @@ fn lines(text: Option<String>, end: char) -> Vec<String> {
         .collect()
 }
 
+/// When a merge brought `commit` into `main`, in seconds since the epoch. None when none did, a
+/// branch just cut from it included.
+fn merged_into(repo: &Path, commit: &str, main: &str) -> Result<Option<i64>, String> {
+    let range = format!("{commit}..{main}");
+    let args = [
+        "log",
+        "--first-parent",
+        "--ancestry-path",
+        "--format=%ct %P",
+        &range,
+    ];
+    let log = git(repo, &args, None)?.unwrap_or_default();
+    // The oldest of them is the first to have the commit: by a merge, unless the commit is
+    // its first parent, one of the default branch's own.
+    Ok(log.lines().last().and_then(|line| {
+        let (time, parents) = line.split_once(' ')?;
+        (!parents.starts_with(commit)).then(|| time.parse().ok())?
+    }))
+}
+
+/// When `reference` last moved, by its reflog in the checkout `repo`, in seconds since the epoch;
+/// none when the reflog has no entry.
+fn last_entry(repo: &Path, reference: &str) -> Result<Option<i64>, String> {
+    let args = [
+        "log",
+        "--walk-reflogs",
+        "--max-count=1",
+        "--date=unix",
+        "--format=%gd",
+        reference,
+        "--",
+    ];
+    let entry = git(repo, &args, None)?.unwrap_or_default();
+    // `refs/heads/t1@{1766000000}`.
+    let time = entry.trim_end().strip_suffix('}');
+    Ok(time.and_then(|entry| entry.rsplit_once("@{")?.1.parse().ok()))
+}
+
+/// The git dir of the worktree at `path`, its own part of the repository.
+fn git_dir(path: &Path) -> Result<PathBuf, String> {
+    let dir = git(path, &["rev-parse", "--absolute-git-dir"], None)?.unwrap_or_default();
+    Ok(PathBuf::from(dir.trim_end_matches('\n')))
+}
+
 impl GitUpkeep {
     /// Its `core.hooksPath`, if set.
     pub fn hooks_path(&self, repo: &Path) -> Result<Option<String>, String> {
@@ -122,15 +199,16 @@ impl GitUpkeep {
             .collect())
     }
 
-    /// Its worktrees that have a branch checked out, the main checkout left out.
+    /// Its worktrees, the main checkout left out.
     pub fn worktrees(&self, repo: &Path) -> Result<Vec<Worktree>, String> {
         let listed = git(repo, &["worktree", "list", "--porcelain"], None)?.unwrap_or_default();
         let worktree = |entry: &str| {
             let field = |key: &str| entry.lines().find_map(|line| line.strip_prefix(key));
             Some(Worktree {
                 path: PathBuf::from(field("worktree ")?),
-                branch: field("branch refs/heads/")?.to_owned(),
+                branch: field("branch refs/heads/").map(str::to_owned),
                 head: field("HEAD ")?.to_owned(),
+                locked: field("locked").is_some(),
             })
         };
         // The main checkout comes first.
@@ -154,24 +232,28 @@ impl GitUpkeep {
                 break;
             }
         }
-        let Some(main) = main else {
-            return Ok(None);
-        };
-        let range = format!("{commit}..{main}");
-        let args = [
-            "log",
-            "--first-parent",
-            "--ancestry-path",
-            "--format=%ct %P",
-            &range,
-        ];
-        let log = git(repo, &args, None)?.unwrap_or_default();
-        // The oldest of them is the first to have the commit: by a merge, unless the commit is
-        // its first parent, one of the default branch's own.
-        Ok(log.lines().last().and_then(|line| {
-            let (time, parents) = line.split_once(' ')?;
-            (!parents.starts_with(commit)).then(|| time.parse().ok())?
-        }))
+        match main {
+            Some(main) => merged_into(repo, commit, main),
+            None => Ok(None),
+        }
+    }
+
+    /// When a merge brought `commit` into `origin/main` as the last fetch saw it, in seconds since
+    /// the epoch. None when none did, a branch just cut from it included.
+    pub fn merged_on_origin(&self, repo: &Path, commit: &str) -> Result<Option<i64>, String> {
+        match self.in_origin_main(repo, commit)? {
+            true => merged_into(repo, commit, ORIGIN_MAIN),
+            false => Ok(None),
+        }
+    }
+
+    /// Whether `origin/main`, as the last fetch saw it, has `commit`.
+    pub fn in_origin_main(&self, repo: &Path, commit: &str) -> Result<bool, String> {
+        if git(repo, &["rev-parse", "-q", "--verify", ORIGIN_MAIN], Some(1))?.is_none() {
+            return Ok(false);
+        }
+        let args = ["merge-base", "--is-ancestor", commit, ORIGIN_MAIN];
+        Ok(git(repo, &args, Some(1))?.is_some())
     }
 
     /// Its local branches and its origin's.
@@ -214,20 +296,59 @@ impl GitUpkeep {
     /// When the local `branch` last moved, by its reflog, in seconds since the epoch; none when
     /// the reflog has no entry.
     pub fn last_moved(&self, repo: &Path, branch: &str) -> Result<Option<i64>, String> {
-        let name = format!("refs/heads/{branch}");
-        let args = [
-            "log",
-            "--walk-reflogs",
-            "--max-count=1",
-            "--date=unix",
-            "--format=%gd",
-            &name,
-            "--",
-        ];
-        let entry = git(repo, &args, None)?.unwrap_or_default();
-        // `refs/heads/t1@{1766000000}`.
-        let time = entry.trim_end().strip_suffix('}');
-        Ok(time.and_then(|entry| entry.rsplit_once("@{")?.1.parse().ok()))
+        last_entry(repo, &format!("refs/heads/{branch}"))
+    }
+
+    /// When the HEAD of the worktree at `path` last moved, by its reflog, in seconds since the
+    /// epoch; none when the reflog has no entry.
+    pub fn head_moved(&self, path: &Path) -> Result<Option<i64>, String> {
+        last_entry(path, "HEAD")
+    }
+
+    /// Whether every commit the HEAD of the worktree at `path` was at, by its reflog, is on a
+    /// branch, a tag or a branch of a remote. One that isn't goes with the worktree's reflog.
+    pub fn left_no_commit(&self, path: &Path) -> Result<bool, String> {
+        let args = ["log", "--walk-reflogs", "--format=%H", "HEAD", "--"];
+        let been: HashSet<String> = lines(git(path, &args, None)?, '\n').into_iter().collect();
+        let mut args = vec!["rev-list", "--max-count=1"];
+        args.extend(been.iter().map(String::as_str));
+        args.extend(["--not", "--branches", "--remotes", "--tags", "--"]);
+        Ok(lines(git(path, &args, None)?, '\n').is_empty())
+    }
+
+    /// Whether the worktree at `path` holds nothing git doesn't have: no uncommitted change, one
+    /// git was told not to look at included, no untracked file, and no rebase, merge or the like
+    /// under way. Files git ignores don't count.
+    pub fn is_clean(&self, path: &Path) -> Result<bool, String> {
+        let git_dir = git_dir(path)?;
+        if UNDER_WAY.iter().any(|state| git_dir.join(state).exists())
+            || !self.uncommitted(path)?.is_empty()
+        {
+            return Ok(false);
+        }
+        // `S` is `--skip-worktree`, a small letter `--assume-unchanged`: status is blind to a
+        // change in either. A sparse checkout's files have the first, and aren't there.
+        let tracked = lines(git(path, &["ls-files", "-v", "-z"], None)?, '\0');
+        Ok(!tracked.iter().any(|file| {
+            let unwatched = file.starts_with(|tag: char| tag == 'S' || tag.is_ascii_lowercase());
+            let there = |name| path.join(name).symlink_metadata().is_ok();
+            unwatched && file.get(2..).is_some_and(there)
+        }))
+    }
+
+    /// Holds the HEAD of the worktree at `path`; an error when git is moving it now.
+    pub fn hold_head(&self, path: &Path) -> Result<HeldHead, String> {
+        let lock = git_dir(path)?.join("HEAD.lock");
+        File::create_new(&lock)
+            .map_err(|e| format!("cannot make {}: {e}", lock.display()))
+            .map(|_| HeldHead(lock))
+    }
+
+    /// Removes the worktree at `path` with what git ignores in it. Git refuses one that has a
+    /// change that is not committed or an untracked file, or that is locked.
+    pub fn remove_worktree(&self, repo: &Path, path: &Path) -> Result<(), String> {
+        let args = ["worktree", "remove", "--", &path.to_string_lossy()];
+        git_within(REMOVE_TIMEOUT, repo, &args, None).map(drop)
     }
 
     /// Brings what is known of origin's branches up to date, and with `forget` drops those that

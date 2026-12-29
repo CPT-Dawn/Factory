@@ -277,8 +277,9 @@ pub fn init_hold() -> Option<PathBuf> {
     test_path("FACTORY_INIT_HOLD")
 }
 
-/// The FIFO the prune waits at just before it unlinks each file, so a test can write there in
-/// the moment an agent's write would race it. Only the test build reads `$FACTORY_PRUNE_HOLD`, as
+/// The FIFO the prune waits at just before it unlinks each file, and before and after it judges a
+/// worktree for the second time, so a test can write there in the moment an agent's write would
+/// race it. Only the test build reads `$FACTORY_PRUNE_HOLD`, as
 /// with [`proc_dir`]; every other build never waits.
 pub fn prune_hold() -> Option<PathBuf> {
     test_path("FACTORY_PRUNE_HOLD")

@@ -3,13 +3,21 @@
 //! a repo's folder in notes, reviews, leads and scratch, whole, once nothing in it has changed for
 //! `[prune] keep_days` (30, the least it can be), and the agents' loose logs beside the herdr
 //! worktrees by the same rule. Inside a younger entry of notes or scratch it removes each big build,
-//! recording or screenshot and each phone's logcat unchanged for `[prune] big_file_days`. In each watched repo it deletes the
-//! local branches that `origin/main` has and nobody used for a day, and its fetch drops the
-//! remote-tracking branches that origin no longer has. It follows no link and removes nothing
-//! else: not the worktrees, the wiki, the ledger, the metrics store or the databases. Each pass that removes anything says so in one `prune` event (the whole entries and their bytes, the
-//! big files' count and bytes, and each branch with its commit), and the daemon's log has a line for each thing removed, with its size.
+//! recording or screenshot and each phone's logcat unchanged for `[prune] big_file_days`.
+//!
+//! In each watched repo it removes the worktrees under the herdr root whose work is merged, that are clean and free, and
+//! that nobody used for a day. Then it deletes the local branches that `origin/main` has and
+//! nobody used for a day, and its fetch drops the remote-tracking branches that origin no longer
+//! has.
+//!
+//! It follows no link and removes nothing else: not a main checkout, a worktree elsewhere,
+//! the wiki, the ledger, the metrics store or the databases. Each pass that removes anything says
+//! so in one `prune` event (the whole entries and their bytes, the big files' count and bytes,
+//! each worktree with its commit and bytes, and each branch with its commit), and the daemon's log
+//! has a line for each thing removed.
 //! `factory prune` runs a pass now; with `--dry-run` it only says what one would remove.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
 use std::io;
@@ -36,8 +44,13 @@ use crate::ledger::Ledger;
 use crate::output::{Done, Failure};
 use crate::paths::{Paths, file_name, look_every};
 use crate::protocol::{LOG, LogParams, LogResult};
-use crate::stats::Metrics;
+use crate::stats::{Metrics, Pulls};
 use crate::store::Store;
+
+use worktrees::Leftover;
+pub use worktrees::files as worktree_files;
+
+mod worktrees;
 
 /// How often the keeper looks whether a pass is due.
 const LOOK: Duration = Duration::from_secs(1);
@@ -65,6 +78,8 @@ struct Pass {
     entries: Vec<Removed>,
     /// Single files by the big-file rule.
     big_files: Vec<Removed>,
+    /// The finished worktrees, by repo.
+    worktrees: Vec<Leftover>,
     /// The branches that `origin/main` has, by repo.
     branches: Vec<Deleted>,
     /// The repos that could not be fetched, each with why: judged by the `origin/main` they have.
@@ -75,7 +90,10 @@ struct Pass {
 
 impl Pass {
     fn removed_nothing(&self) -> bool {
-        self.entries.is_empty() && self.big_files.is_empty() && self.branches.is_empty()
+        self.entries.is_empty()
+            && self.big_files.is_empty()
+            && self.worktrees.is_empty()
+            && self.branches.is_empty()
     }
 
     /// The fields of the `prune` event.
@@ -91,6 +109,15 @@ impl Pass {
         fields.insert("bytes".to_owned(), bytes(&self.entries).into());
         fields.insert("big_files".to_owned(), self.big_files.len().into());
         fields.insert("big_bytes".to_owned(), bytes(&self.big_files).into());
+        let worktrees = self
+            .worktrees
+            .iter()
+            .map(|w| {
+                json!({"repo": w.repo, "path": w.path.to_string_lossy(), "branch": w.branch,
+                       "commit": w.commit, "bytes": w.bytes})
+            })
+            .collect();
+        fields.insert("worktrees".to_owned(), Value::Array(worktrees));
         let branches = self
             .branches
             .iter()
@@ -101,16 +128,22 @@ impl Pass {
         fields
     }
 
-    /// `2 entries (10 bytes), 1 big file (2000000 bytes) and 3 branches`.
+    /// `2 entries (10 bytes), 1 big file (2000000 bytes), 1 worktree (500 bytes) and 3 branches`.
     fn summary(&self) -> String {
         let (entries, files) = (self.entries.len(), self.big_files.len());
-        let branches = self.branches.len();
+        let (worktrees, branches) = (self.worktrees.len(), self.branches.len());
         format!(
-            "{entries} {} ({} bytes), {files} big {} ({} bytes) and {branches} {}",
+            "{entries} {} ({} bytes), {files} big {} ({} bytes), {worktrees} {} ({} bytes) and {branches} {}",
             if entries == 1 { "entry" } else { "entries" },
             bytes(&self.entries),
             if files == 1 { "file" } else { "files" },
             bytes(&self.big_files),
+            if worktrees == 1 {
+                "worktree"
+            } else {
+                "worktrees"
+            },
+            self.worktrees.iter().map(|w| w.bytes).sum::<u64>(),
             if branches == 1 { "branch" } else { "branches" },
         )
     }
@@ -135,6 +168,9 @@ pub fn command(dry_run: bool) -> Result<Done, Failure> {
             for r in removed {
                 let _ = writeln!(listed, "{rule}\t{}\t{}", r.bytes, r.path.display());
             }
+        }
+        for w in &found.worktrees {
+            let _ = writeln!(listed, "worktree\t{}\t{}", w.bytes, w.path.display());
         }
         for b in &found.branches {
             let _ = writeln!(listed, "branch\t{}\t{}: {}", b.commit, b.repo, b.branch);
@@ -238,6 +274,16 @@ fn run(paths: &Paths, ledger: &Ledger, now: i64) {
             r.bytes
         );
     }
+    for w in &done.worktrees {
+        eprintln!(
+            "factory: prune: removed {}'s worktree {} ({} bytes, {} at {})",
+            w.repo,
+            w.path.display(),
+            w.bytes,
+            w.branch.as_deref().unwrap_or("detached"),
+            w.commit
+        );
+    }
     for b in &done.branches {
         eprintln!(
             "factory: prune: deleted {}'s branch {} (was {})",
@@ -314,35 +360,36 @@ fn pass(paths: &Paths, now: i64, days: &PruneDays, dry: bool) -> Pass {
         }
     }
     found.entries.sort_by(|a, b| a.path.cmp(&b.path));
-    found.finished_branches(paths, now);
+    found.finished_in_repos(paths, now);
     found
 }
 
 impl Pass {
-    /// Takes each watched repo's local branches that its `origin/main` has, fetched first, and
-    /// that last moved a day ago or more. One with an open pull request, as the daemon's stats
-    /// last read them, stays.
-    fn finished_branches(&mut self, paths: &Paths, now: i64) {
+    /// Takes each watched repo's finished worktrees, and then its local branches that its
+    /// `origin/main` has, fetched first, and that last moved a day ago or more. One with an open
+    /// pull request, as the daemon's stats last read them, stays.
+    fn finished_in_repos(&mut self, paths: &Paths, now: i64) {
         let checkouts = match config::watched_checkouts(paths) {
             Ok(checkouts) => checkouts,
             Err(failure) => {
-                self.failed.push(format!("branches: {}", failure.message));
+                self.failed
+                    .push(format!("worktrees and branches: {}", failure.message));
                 return;
             }
         };
         let dry = self.dry;
         let mut fetched = doctor::each(&checkouts, |(_, dir)| {
-            let fetch = GitUpkeep.fetch(dir, !dry);
-            (dir.clone(), fetch, finished(dir, now))
+            (dir.clone(), GitUpkeep.fetch(dir, !dry))
         });
-        fetched.sort_by(|(a, ..), (b, ..)| a.cmp(b));
-        for (dir, fetch, finished) in fetched {
+        fetched.sort_by(|(a, _), (b, _)| a.cmp(b));
+        for (dir, fetch) in fetched {
             let repo = file_name(&dir);
             if let Err(e) = fetch {
                 self.unfetched
                     .push(format!("{repo}: {e}; run `git fetch` in it to see why"));
             }
-            let taken = finished
+            let freed = self.finished_worktrees(paths, &dir, now);
+            let taken = finished(&dir, &freed, now)
                 .map_err(|e| format!("{e}; run `git branch -vv` in it to see why"))
                 .and_then(|finished| self.branches_of(paths, &dir, &finished, now));
             if let Err(e) = taken {
@@ -363,21 +410,7 @@ impl Pass {
             return Ok(());
         }
         let repo = file_name(dir);
-        let metrics = Metrics::read_only(&paths.metrics());
-        let pulls = metrics.and_then(|m| Ok((m.pulls_read(dir)?, m.branch_pulls()?)));
-        let (read, pulls) =
-            pulls.map_err(|e| {
-                format!(
-                    "the metrics store {}: {e}; run `factory stats collect`, and if that fails, check FACTORY_STATE and XDG_STATE_HOME",
-                    paths.metrics().display()
-                )
-            })?;
-        if read.is_none() {
-            return Err(
-                "which have an open pull request was never read; run `factory stats collect`"
-                    .to_owned(),
-            );
-        }
+        let pulls = pulls_of(paths, dir)?;
         for branch in finished {
             let name = &branch.name;
             if pulls
@@ -416,7 +449,7 @@ impl Pass {
         now: i64,
         keep_days: u32,
     ) -> bool {
-        let Some(found) = scan(at, name) else {
+        let Some(found) = scan(at, name, None) else {
             return false;
         };
         if !prune::is_stale(found.newest_ms, now, keep_days) {
@@ -489,10 +522,33 @@ impl Pass {
     }
 }
 
-/// The local branches of the checkout `dir` that are finished by `now`.
-fn finished(dir: &Path, now: i64) -> Result<Vec<Branch>, String> {
+/// What the pull requests of each branch came to, by its repo and its name; an error when those of
+/// the checkout `dir` were never read.
+fn pulls_of(paths: &Paths, dir: &Path) -> Result<HashMap<(String, String), Pulls>, String> {
+    let metrics = Metrics::read_only(&paths.metrics());
+    let pulls = metrics.and_then(|m| Ok((m.pulls_read(dir)?, m.branch_pulls()?)));
+    let (read, pulls) =
+        pulls.map_err(|e| {
+            format!(
+                "the metrics store {}: {e}; run `factory stats collect`, and if that fails, check FACTORY_STATE and XDG_STATE_HOME",
+                paths.metrics().display()
+            )
+        })?;
+    if read.is_none() {
+        return Err(
+            "which have an open pull request was never read; run `factory stats collect`"
+                .to_owned(),
+        );
+    }
+    Ok(pulls)
+}
+
+/// The local branches of the checkout `dir` that are finished by `now`. No worktree has those
+/// `freed` checked out any more, or would after a pass that isn't dry.
+fn finished(dir: &Path, freed: &HashSet<String>, now: i64) -> Result<Vec<Branch>, String> {
     let mut finished = Vec::new();
-    for branch in GitUpkeep.branches(dir)? {
+    for mut branch in GitUpkeep.branches(dir)? {
+        branch.checked_out &= !freed.contains(&branch.name);
         if is_finished(dir, &branch, now)? {
             finished.push(branch);
         }
@@ -561,8 +617,8 @@ const WORKING: [&str; 4] = ["notes", "reviews", "leads", "scratch"];
 const BIG_FILES_IN: [&str; 2] = ["notes", "scratch"];
 
 /// When anything in an entry last changed, in ms since the epoch, and the bytes its files hold.
-struct Scan {
-    newest_ms: i64,
+pub struct Scan {
+    pub newest_ms: i64,
     bytes: u64,
 }
 
@@ -595,8 +651,9 @@ fn names(dir: &OwnedFd) -> Option<Vec<OsString>> {
 }
 
 /// The age and size of `name` in the folder `at` and of everything under it, links not
-/// followed; none when any of it can't be read, so what can't be judged stays.
-fn scan(at: BorrowedFd<'_>, name: &OsStr) -> Option<Scan> {
+/// followed; none when any of it can't be read, so what can't be judged stays. What is under a
+/// folder named `ageless` counts for its bytes alone.
+fn scan(at: BorrowedFd<'_>, name: &OsStr, ageless: Option<&str>) -> Option<Scan> {
     let stat = statat(at, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
     let own = Scan {
         newest_ms: changed_ms(&stat),
@@ -612,10 +669,14 @@ fn scan(at: BorrowedFd<'_>, name: &OsStr) -> Option<Scan> {
             bytes: 0,
         },
         |sum, inner| {
-            let inner = scan(dir.as_fd(), inner)?;
+            let found = scan(dir.as_fd(), inner, ageless)?;
+            let newest_ms = match ageless.is_some_and(|name| inner == name) {
+                true => sum.newest_ms,
+                false => sum.newest_ms.max(found.newest_ms),
+            };
             Some(Scan {
-                newest_ms: sum.newest_ms.max(inner.newest_ms),
-                bytes: sum.bytes.saturating_add(inner.bytes),
+                newest_ms,
+                bytes: sum.bytes.saturating_add(found.bytes),
             })
         },
     )
@@ -683,7 +744,8 @@ fn changed(name: &OsStr) -> io::Error {
     ))
 }
 
-/// The test build's pause just before a file is unlinked: with `$FACTORY_PRUNE_HOLD` naming a
+/// The test build's pause just before a file is unlinked, and before and after a worktree is
+/// judged for the second time: with `$FACTORY_PRUNE_HOLD` naming a
 /// FIFO, it waits there until a test has opened and closed it. Every other build goes on at once.
 fn hold() {
     if let Some(fifo) = crate::paths::prune_hold() {
