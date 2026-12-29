@@ -142,8 +142,8 @@ other tables alone, so a pass that read nothing new leaves it as it was, but for
   before the trials, or one kept out of them, and a verdict reads no such row. `ran` lists the settings
   that ran.
 - **Cost.** `usage` is the role's tokens by model and kind, as in `sessions.usage`, and `minutes` how
-  long its sessions or reviews ran, added up. `size` is the bytes of round 1's bundle. Both are empty for a builder whose brief had no `Trial key:`
-  line. A reviewer's `usage` is empty when the record of one of its runs is missing. What a builder's own
+  long its sessions or reviews ran, added up. Both are empty for a builder whose brief had no
+  `Trial key:` line. `size` is the bytes of round 1's bundle. A reviewer's `usage` is empty when the record of one of its runs is missing. What a builder's own
   subagents spent is not in its row.
 - **Outcome**, the same in both rows. `blocking` counts round 1's findings, `fixed` and `disputed` those
   the later rounds settled and the builder's evidence disputed (empty when a fix round's event is from

@@ -238,9 +238,15 @@ fn a_ticket_has_a_row_for_its_builder_and_one_for_its_reviewer() {
     let outcome = json!({
         "repo": "App", "labels": ["t12"], "tier": "standard", "blocking": 3, "fixed": 2,
         "disputed": 1, "rounds": 2, "escalated": 1, "ci_failures": 1, "builders": 1,
-        "state": "landed", "started": app.start, "ended": app.start + 3 * HOUR, "landed": app.start + 3 * HOUR,
+        "state": "landed", "ended": app.start + 3 * HOUR, "landed": app.start + 3 * HOUR,
     });
     let builder = row(&rows, "acme/App#12", "builder");
+    let reviewer = row(&rows, "acme/App#12", "reviewer");
+    // The draw's time is the command's own clock, which may tick on while the command starts.
+    for role in [builder, reviewer] {
+        let late = role["started"].as_i64().unwrap() - app.start;
+        assert!((0..60).contains(&late), "started {late} s late: {role:#}");
+    }
     assert_fields(builder, &outcome);
     assert_fields(
         builder,
@@ -250,7 +256,6 @@ fn a_ticket_has_a_row_for_its_builder_and_one_for_its_reviewer() {
             "usage": usage("claude-sonnet-5-6", [7, 100, 5]),
         }),
     );
-    let reviewer = row(&rows, "acme/App#12", "reviewer");
     assert_fields(reviewer, &outcome);
     assert_fields(
         reviewer,

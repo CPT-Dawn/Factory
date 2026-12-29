@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2026-12-30: tickets::a_ticket_has_a_row_for_its_builder_and_one_for_its_reviewer
+
+- **Symptom**: a pre-push run found the row's `started` one second after the time the test had set, and the next run passed.
+- **Cause**: the test. It sets the command's clock by an offset, and wanted the draw's time to the second. A second that ended while the command started was added to it.
+- **Fix**: the test takes a `started` within a minute of the time it set.
+
 ## 2026-12-23: lab_speed::a_slow_phone_keeps_its_turn_when_the_one_beside_it_was_slow_too
 
 - **Symptom**: on a loaded PC the request got FAKEPHONE02, not FAKEPHONE01 whose turn it was. In a 200% CPU scope with four busy loops, 20 of 20 runs failed, 4 at once.
