@@ -25,6 +25,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - `gantry stats jobs --repo <repo> --since <date>` lists a repo's CI jobs of the last 180 days from the daemon's database, with run, branch, runner, times and conclusion, and asks GitHub nothing. The pre-tool hook names it once to an agent that asks GitHub for the jobs of one run after another.
 - `gantry status` has a `github:` row while the owner's GitHub calls are low or used up, with the local time they come back. `--json` always has the figures, under `github`.
 - `gantry review` refuses a ticket's first round that changes a screen when its evidence names no image. A repo names its screens in a `gantry.toml` it commits, as `[review] screens`, and one that names none is never refused. A line `unshown: <why>` with the screen's path counts as an answer (`docs/review-shim.md`).
+- The config takes `[[trial]]` entries, each a default and one challenger for a role and a tier. `gantry doctor` names the line of one it refuses. No builder or review draws from them yet.
 - The pre-tool hook refuses a `git push` that turns the pre-push hook off, with `--no-verify` or with `git -c core.hooksPath=…`, in a REPL script too. The refusal says to give the push its time and to report a hook that fails for a reason outside the work.
 
 ### Changed

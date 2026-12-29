@@ -133,6 +133,18 @@
 //! big_file_days = 7   # days a big build, recording or screenshot, or a logcat, in notes or scratch may go unchanged; default: 7, least: 2
 //! ```
 //!
+//! Each `[[trial]]` runs a challenger against the default on real tickets, one trial per role
+//! and tier (spec #378). A trial that is refused stops no review: `gantry doctor` names its line.
+//!
+//! ```toml
+//! [[trial]]
+//! role = "builder"                  # builder or reviewer
+//! tier = "standard"                 # hard or standard; trivial and spec keep their setting
+//! default = "claude:opus:medium"    # harness:model:effort, the effort low, medium, high or xhigh
+//! challenger = "claude:opus:high"   # on the default's model, at most one effort step from it
+//! lowest_percent = 20               # the least share of tickets either setting keeps, 5 to 50; default: 20
+//! ```
+//!
 //! Its `[doctor]` table says what `gantry doctor` holds the machine to:
 //!
 //! ```toml
@@ -154,8 +166,10 @@ use gantry_core::stats::plans::{Plan, PlanPrice};
 use gantry_core::stats::prices::HARNESSES;
 use gantry_core::tier::Tier;
 use gantry_core::timestamp::Timestamp;
+use gantry_core::trial::{LowestShare, Role, Setting, Trial};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
+use toml::Spanned;
 
 use crate::fleet::Checkouts;
 use crate::output::Failure;
@@ -717,6 +731,67 @@ fn hold_at(path: &Path, table: &str, given: Option<f64>, default: f64) -> Result
     }
 }
 
+/// The part of the config `[[trial]]` is, read apart from the rest: a trial that is refused must
+/// not stop a review.
+#[derive(Deserialize)]
+struct TrialConfigFile {
+    #[serde(default)]
+    trial: Vec<TrialEntry>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrialEntry {
+    role: Spanned<String>,
+    tier: Spanned<String>,
+    default: Spanned<String>,
+    challenger: Spanned<String>,
+    lowest_percent: Option<Spanned<f64>>,
+}
+
+/// The `[[trial]]` entries: at most one for each role and tier.
+pub fn trials(paths: &Paths) -> Result<Vec<Trial>, Failure> {
+    let path = paths.config_file();
+    let text = read(&path)?;
+    let file: TrialConfigFile =
+        toml::from_str(&text).map_err(|e| bad(&path, &text, e.message().trim(), &e))?;
+    let mut trials: Vec<Trial> = Vec::new();
+    for entry in file.trial {
+        let trial = trial(&entry, &trials).map_err(|(at, why)| bad_at(&path, &text, at, &why))?;
+        trials.push(trial);
+    }
+    Ok(trials)
+}
+
+/// The trial `entry` sets, beside those `before` it; else where in the file it is wrong, and why.
+fn trial(entry: &TrialEntry, before: &[Trial]) -> Result<Trial, (usize, String)> {
+    let role = checked(&entry.role, |word| Role::parse(word))?;
+    let tier = checked(&entry.tier, |word| match Tier::parse(word) {
+        Some(tier @ (Tier::Hard | Tier::Standard)) => Ok(tier),
+        _ => Err(format!("{word:?} has no trials; name hard or standard")),
+    })?;
+    if before.iter().any(|t| (t.role, t.tier) == (role, tier)) {
+        let why = format!("a second trial for {role} at {tier}; one runs at a time");
+        return Err((entry.role.span().start, why));
+    }
+    let default = checked(&entry.default, |text| Setting::parse(text))?;
+    let lowest = match &entry.lowest_percent {
+        Some(percent) => checked(percent, |percent| LowestShare::percent(*percent))?,
+        None => LowestShare::default(),
+    };
+    checked(&entry.challenger, |text| {
+        Trial::new(role, tier, default, Setting::parse(text)?, lowest)
+    })
+}
+
+/// What `check` makes of a value, or the value's place in the file and why it is refused.
+fn checked<T, V>(
+    value: &Spanned<T>,
+    check: impl FnOnce(&T) -> Result<V, String>,
+) -> Result<V, (usize, String)> {
+    check(value.get_ref()).map_err(|why| (value.span().start, why))
+}
+
 /// The longest `[codex] timeout_seconds` may be: the spec's bound on one app-server session,
 /// 20 s, after which it is killed, whatever waits on it.
 const MAX_CODEX_TIMEOUT_SECS: u64 = 20;
@@ -1149,9 +1224,17 @@ pub fn cli_name(cli: Cli) -> &'static str {
 
 /// A config the file can't be read as: its path, line and toml's reason, in one line.
 fn bad(path: &Path, text: &str, message: &str, e: &toml::de::Error) -> Failure {
-    let line = e
-        .span()
-        .map(|span| text[..span.start.min(text.len())].lines().count().max(1));
-    let at = line.map_or_else(String::new, |line| format!(" line {line}"));
-    Failure::precondition(format!("{}{at}: {message}; fix the config", path.display()))
+    match e.span() {
+        Some(span) => bad_at(path, text, span.start, message),
+        None => Failure::precondition(format!("{}: {message}; fix the config", path.display())),
+    }
+}
+
+/// A config that is wrong at the byte `at`: its path, line and why, in one line.
+fn bad_at(path: &Path, text: &str, at: usize, why: &str) -> Failure {
+    let line = 1 + text.bytes().take(at).filter(|&byte| byte == b'\n').count();
+    Failure::precondition(format!(
+        "{} line {line}: {why}; fix the config",
+        path.display()
+    ))
 }

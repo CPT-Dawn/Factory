@@ -33,10 +33,12 @@ pub(super) fn named(facts: &Facts) -> Vec<Finding> {
         }
         Vec::new()
     }));
-    found.extend(read(&facts.review_models, |models| {
-        names.extend(models.iter().cloned());
-        Vec::new()
-    }));
+    for configured in [&facts.review_models, &facts.trial_models] {
+        found.extend(read(configured, |models| {
+            names.extend(models.iter().cloned());
+            Vec::new()
+        }));
+    }
 
     names.retain(|(_, model)| !ALIASES.contains(&bare(model)));
     if names.is_empty() {
