@@ -107,6 +107,8 @@ The machine config, `~/.config/devlab/config.json` (`$XDG_CONFIG_HOME`), says wh
 | `emulatorGuestMB` | 2560 | The memory the guest has, at least 2560. A 4 GB guest is 4096 |
 | `emulatorRamMB` | `emulatorGuestMB` and 2048 more | What room books for an emulator until it has booted |
 
+An emulator that ends while a lease holds it, as one a flow powers off, no longer counts toward `maxEmulators`. Its slot boots nothing until that lease ends, so the next emulator may take a slot past the cap, with an AVD of its own.
+
 The emulator raises a smaller guest to 2560 MB itself, so devlab refuses one. The 2048 MB on top is what an emulator takes on the host beside its guest. On 2026-12-22 two that ran at once held 8.2 to 9.0 GB, with guests of 2560 MB each. A booking that `emulatorRamMB` names is taken as it is, so remove the key, or raise it, when you give the guest more.
 
 The same file's `jobRamMB`, 2048 by default, is what room books for a `devlab job` of a name that has not run in its repo yet.

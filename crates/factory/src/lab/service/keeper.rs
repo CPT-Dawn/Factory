@@ -3,9 +3,10 @@
 //! is stopped after `emulatorIdleMin`, and a stack devlab owns on a slot no lease holds after
 //! `stackIdleMin`. A stack is devlab's once a lease starts it or finds it running, with or
 //! without `--stack`, or once a new daemon finds it running on a slot nothing holds (#84); one
-//! no lease or daemon has seen run is never stopped. A device its lease left unused for
-//! `deviceIdleMin` is taken from it while a waiter needs that kind of device (#57): one inside a
-//! running command too, unless the command talks to adb about it (#180, #187).
+//! no lease or daemon has seen run is never stopped. An emulator left booting with no boot running
+//! for it is stopped and forgotten (#370, [`Lab::discard_unattended`]). A device its lease left
+//! unused for `deviceIdleMin` is taken from it while a waiter needs that kind of device (#57): one
+//! inside a running command too, unless the command talks to adb about it (#180, #187).
 //! The machine config is read again on each look, so a changed timer counts from the next one.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -515,15 +516,19 @@ fn reclaim(
 }
 
 /// Looks, then waits for the next thing to fall due, a change to the board, a device a waiter may
-/// take once it idles, or [`LOOK`].
+/// take once it idles, the end of an emulator's boot, or [`LOOK`]. Each look first discards the
+/// emulators left booting with no boot ([`Lab::discard_unattended`]).
 async fn idle_loop(lab: Arc<Lab>) {
     let mut said = String::new();
     loop {
         let mut changed = lab.changed.subscribe();
         let looker = Arc::clone(&lab);
-        let looked = tokio::task::spawn_blocking(move || looker.look())
-            .await
-            .unwrap_or_else(|e| Err(format!("the idle look failed: {e}")));
+        let looked = tokio::task::spawn_blocking(move || {
+            looker.discard_unattended();
+            looker.look()
+        })
+        .await
+        .unwrap_or_else(|e| Err(format!("the idle look failed: {e}")));
         let next = match looked {
             Ok(next) => {
                 said.clear();
@@ -545,6 +550,7 @@ async fn idle_loop(lab: Arc<Lab>) {
         tokio::select! {
             _ = changed.changed() => {}
             () = lab.idled.notified() => {}
+            () = lab.boots.ended() => {}
             () = tokio::time::sleep(wait) => {}
         }
     }

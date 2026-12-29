@@ -3,8 +3,8 @@
 //!
 //! An emulator is [State::Booting] from the grant that asks for it until the one who boots it
 //! sees it boot, and [State::Ready] from then on. It is only ever marked ready by that look
-//! ([boot_step]); a booting emulator whose booter died is stopped and forgotten
-//! ([after_restart]), never marked ready.
+//! ([boot_step]); a booting emulator no boot runs for is stopped and forgotten
+//! ([without_boot]), never marked ready.
 
 /// Seconds a booting emulator has to finish.
 pub const BOOT_TIMEOUT_SEC: u64 = 240;
@@ -274,15 +274,15 @@ pub fn arg_of_exec_start<'a>(shown: &'a str, flag: &str) -> Option<&'a str> {
     args.next()
 }
 
-/// What a daemon that starts does with an emulator an earlier daemon left.
+/// What the daemon does with an emulator no boot runs for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Settle {
     Keep,
-    /// Its booter died with that daemon: stop its unit and forget it.
+    /// Its boot ended, or its booter died with an earlier daemon: stop its unit and forget it.
     StopAndForget,
 }
 
-pub fn after_restart(state: State) -> Settle {
+pub fn without_boot(state: State) -> Settle {
     match state {
         State::Ready => Settle::Keep,
         State::Booting => Settle::StopAndForget,
@@ -526,9 +526,9 @@ mod tests {
     }
 
     #[test]
-    fn a_booting_emulator_left_by_a_dead_daemon_is_stopped_not_kept() {
-        assert_eq!(after_restart(State::Booting), Settle::StopAndForget);
-        assert_eq!(after_restart(State::Ready), Settle::Keep);
+    fn a_booting_emulator_no_boot_runs_for_is_stopped_not_kept() {
+        assert_eq!(without_boot(State::Booting), Settle::StopAndForget);
+        assert_eq!(without_boot(State::Ready), Settle::Keep);
     }
 
     proptest! {
