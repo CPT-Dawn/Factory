@@ -19,6 +19,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 - `factory stats jobs --repo <repo> --since <date>` lists a repo's CI jobs of the last 180 days from the daemon's database, with run, branch, runner, times and conclusion, and asks GitHub nothing. The pre-tool hook names it once to an agent that asks GitHub for the jobs of one run after another.
 - `factory status` has a `github:` row while the owner's GitHub calls are low or used up, with the local time they come back. `--json` always has the figures, under `github`.
+- `factory review` refuses a ticket's first round that changes a screen when its evidence names no image. A repo names its screens in a `factory.toml` it commits, as `[review] screens`, and one that names none is never refused. A line `unshown: <why>` with the screen's path counts as an answer (`docs/review-shim.md`).
 - The pre-tool hook refuses a `git push` that turns the pre-push hook off, with `--no-verify` or with `git -c core.hooksPath=…`, in a REPL script too. The refusal says to give the push its time and to report a hook that fails for a reason outside the work.
 
 ### Changed
@@ -53,6 +54,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 ### Fixed
 
+- `factory doctor` no longer fails a repo for a CSS class or a file ending its instructions quote, such as `.stage` or `.wav`. A dot and one word is a path only when it is a known dotfile or folder, such as `.env` or `.github`.
 - The pre-tool hook's hint about a `git push` timeout fits the call. A push from a REPL script with enough time gets none, one with too little gets the `.timeout(…)` advice once, also when a helper or a variable gives the timeout, and never the Bash tool's `run_in_background`. A push that only deletes refs gets none.
 - A `factory wait ci` makes the CI watcher read the repo it waits on, and no longer every repo in `~/Kode`. Each start of a wait had cost about 40 repos at eight `gh` calls each. A repo nothing watches is read once an hour instead, its main too.
 - The CI watcher sends every repo's ETags again. It forgot those of each repo a read left out, so that repo's next read was charged in full.

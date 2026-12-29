@@ -112,6 +112,35 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   quota group) is skipped with one stderr line, `factory: <pool> skipped: <why>`, and `factory status` shows its quota
   as unknown with the reason until a review learns it again.
 
+## Changed screens
+
+A repo says which paths are its screens in a `factory.toml` it commits at its top level:
+
+```toml
+[review]
+screens = ['^apps/(rider|driver)/(app|src)/.+\.(tsx|astro)$']
+```
+
+Each entry is a regular expression matched against a path from the top of the repo. A test file (`.test.`,
+`.spec.`, `_test.`, or one under `test`, `tests`, `__tests__` or `e2e`) is never a screen. The base commit's file
+counts, as with the coding standards. A repo without the file or the setting is never refused. A file that can't be
+read as this turns the check off for the review, with one line on stderr, so the change that repairs it can be reviewed.
+
+In a ticket's round 1, a follow-up's too, `factory review` checks the builder's `<git-dir>/factory-evidence.md` before
+it asks for a slot. When the diff changes a screen and leaves it in place, the evidence must hold one of these, or the
+review is refused and no reviewer starts:
+
+- The path of an image that is there (`.png`, `.jpg`, `.jpeg`, `.webp` or `.gif`): absolute, under `~/`, or from the
+  top of the repo. A path with a space goes in backticks. One image answers for every changed screen.
+- For each changed screen, a line with `unshown: <why>` and the screen's path from the top of the repo, for a
+  screen that can't be reached. One line may name several.
+
+An image the evidence names that is not there is refused by name, whatever else the evidence holds. A refusal is one
+line that names the screens or the missing images, the first three and how many more, and what to add. It exits 2 and
+its event has `outcome` `error` with no `pool`, as every refused usage has, and `factory stats` counts it under refused
+reviews by its reason's start, `no screenshot `. Fix rounds, escalations, light reviews, spec reviews, `--standalone`
+and `--eval` are not checked.
+
 ## What `factory review` prints
 
 On stdout, with the review done:
@@ -124,7 +153,7 @@ On stdout, with the review done:
 With `--json`, one object: the event's fields plus `report`, `findings` and `blocking_findings`.
 
 Exit codes are the table in the code: 0 for a clean review, 10 (needs attention) for findings, 2 for usage (a bad
-label or tier, a base that is no commit, a missing previous report), 3 for a precondition (not in a git repo, the
+label or tier, a base that is no commit, a missing previous report, a changed screen nobody looked at), 3 for a precondition (not in a git repo, the
 last backend left failing, a report with neither findings ledger nor VERDICT line, a report with findings but no
 findings ledger (its lines still name the report), the daemon stopping while the review queued), 75 when
 every backend is out of quota and 124 for a timeout. A failure prints `factory: code-review: <message>` on stderr. The `code-review: ` text is what

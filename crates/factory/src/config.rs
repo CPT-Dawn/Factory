@@ -140,6 +140,7 @@ use std::time::Duration;
 use factory_adapters::reviewer::AgyModels;
 use factory_core::agy::{self, Listed};
 use factory_core::hook::{Template, Templates};
+use factory_core::screens::Screens;
 use factory_core::tier::Tier;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -886,6 +887,30 @@ fn read(path: &Path) -> Result<String, Failure> {
 pub fn worktree_setup(paths: &Paths) -> Result<BTreeMap<String, String>, Failure> {
     let (_, file) = load_config(paths)?;
     Ok(file.worktree.setup.unwrap_or_default())
+}
+
+/// The settings a repo commits for factory, at its top level.
+pub const REPO_FILE: &str = "factory.toml";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RepoFile {
+    #[serde(default)]
+    review: RepoReview,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RepoReview {
+    /// Regular expressions, each matched against a path from the top of the repo.
+    #[serde(default)]
+    screens: Vec<String>,
+}
+
+/// `[review] screens` of a [`REPO_FILE`]'s `text`: the paths the repo calls screens.
+pub fn repo_screens(text: &str) -> Result<Screens, String> {
+    let file: RepoFile = toml::from_str(text).map_err(|e| e.message().to_owned())?;
+    Screens::new(&file.review.screens).map_err(|e| e.to_string())
 }
 
 fn backend(entry: Entry) -> Backend {
