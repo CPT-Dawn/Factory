@@ -266,6 +266,7 @@ mod tests {
                 own: false,
                 memory: MemoryClaim::None,
                 waits_for: None,
+                reserved: false,
             }],
             slots: (0..max_slots)
                 .map(|s| SlotView {
@@ -358,6 +359,7 @@ mod tests {
                 own: false,
                 memory: MemoryClaim::None,
                 waits_for: None,
+                reserved: false,
             },
         );
         assert_eq!(

@@ -39,8 +39,8 @@ use factory_core::lab::grant::{self, Ask, Decision};
 use factory_core::lab::js_number;
 use factory_core::lab::memory::{CiWatch, Memory, after_ci};
 use factory_core::lab::queue::{
-    DeviceNeed, Holding, MemoryClaim, Owed, QueueEntry, kept, over_device_cap, owed, owed_past_cap,
-    phones_contested, phones_held_by, promised, takes,
+    DeviceNeed, Holding, MemoryClaim, Owed, QueueEntry, claims_before, kept, over_device_cap, owed,
+    owed_past_cap, phones_contested, phones_held_by, promised, takes,
 };
 use factory_core::lab::ready::{
     Look, PREPPED_FRESH_MS, Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock,
@@ -369,6 +369,18 @@ impl Lab {
         let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &jobs_held, &peaks))?;
         let need = peaks.stack_need_mb(&p.project, cfg.stack_ram_mb);
         let fits = room.free_mb >= 0 && admits(room.free_mb, need, cfg.host_floor_mb);
+        if fits {
+            // From here on room sets it aside, until it is seen up.
+            self.write(|c, _| {
+                let leases = store::leases(c)?;
+                let on_slot =
+                    |l: &&Lease| l.project.as_ref() == Some(&p.project) && l.slot == Some(p.slot);
+                match leases.iter().find(on_slot) {
+                    Some(lease) => store::set_stackless(c, lease.id, false),
+                    None => Ok(()),
+                }
+            })?;
+        }
         Ok((!fits).then(|| {
             format!(
                 "too little memory to start a stack ({} MB free, need {}){}",
@@ -2054,6 +2066,7 @@ fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
     let claiming = jobs::claiming(c)?;
     let mut named = activity::named(c)?;
     let reasons = events::reasons(c)?;
+    let reservations: BTreeSet<i64> = reservations::all(c)?.iter().map(|r| r.id).collect();
     Ok(store::waiters(c)?
         .iter()
         .map(|w| QueueEntry {
@@ -2067,6 +2080,7 @@ fn queue_entries(c: &Connection) -> rusqlite::Result<Vec<QueueEntry>> {
                 MemoryClaim::None
             },
             waits_for: reasons.get(&w.id).copied(),
+            reserved: w.reservation.is_some_and(|id| reservations.contains(&id)),
             ..w.entry()
         })
         .collect())
@@ -2379,13 +2393,20 @@ fn try_grant(
             }
             _ => 0,
         };
+        // Room holds no need of a stack for a lease that passed older claims to get its slot.
+        let unbooked_mb = match &lease {
+            Some(lease) if store::stackless(c)?.contains(&lease.id) => project_ask(p, facts)
+                .and_then(|project| project.stack_need_mb)
+                .unwrap_or(0),
+            _ => 0,
+        };
         let mut board = grant_board(
             c,
             p.project.as_ref(),
             &p.worktree,
             facts,
             &stopping,
-            Free::of(room, booted_mb),
+            Free::of(room, booted_mb.saturating_add(unbooked_mb)),
         )?;
         lab.set_aside(&mut board.queue, false);
         // An owner at its phone cap waits for one of its own leases, not for a phone: the
@@ -2482,6 +2503,11 @@ fn try_grant(
             ends_with_run(c, p, waiter, &lease, from.as_ref())?;
         }
         granted_stack(c, p, &lease)?;
+        if starts_stack(p) {
+            store::set_stackless(c, lease.id, false)?;
+        } else if new && claims_before(&queue, waiter) {
+            store::set_stackless(c, lease.id, true)?;
+        }
         let (mut boots, mut phones, mut reused) = (Vec::new(), Vec::new(), Vec::new());
         let mut replaced = Vec::new();
         // A grant is the answer to a reclaim: the lease holds what this request asked for.

@@ -383,6 +383,26 @@ fn a_waiting_reserve_prints_one_line_when_it_starts_to_wait_and_one_when_it_ends
 }
 
 #[test]
+fn a_request_behind_a_waiting_reserve_says_that_one_waits_for_a_slot() {
+    let (sandbox, world) = lab();
+    let (lead, _other, wt) = lead_and_a_full_board(&sandbox, &world);
+    let acquire = |dir: &str, agent: &Agent| {
+        let args = ["acquire", "--no-device", "--quiet", "--wait", "0"];
+        as_agent(&sandbox, &world.worktree(dir), agent, &args)
+    };
+    let (third, fourth) = (Agent::new(), Agent::new());
+    assert_eq!(acquire("demo-third", &third).code, 0);
+    let (mut waiting, _) = waiting_reserve(&sandbox, &wt, &lead);
+
+    let behind = acquire("demo-fourth", &fourth);
+
+    assert_eq!(behind.code, 75, "{behind:?}");
+    assert!(behind.stderr.contains("for a stack slot)"), "{behind:?}");
+    waiting.kill().unwrap();
+    waiting.wait().unwrap();
+}
+
+#[test]
 fn a_waiting_reserve_lets_the_daemon_stop_and_waits_on_with_the_next() {
     let (sandbox, world) = lab();
     let (lead, _other, wt) = lead_and_a_full_board(&sandbox, &world);

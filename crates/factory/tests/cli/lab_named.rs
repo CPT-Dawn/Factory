@@ -4,7 +4,7 @@
 
 use super::lab::{Caller, devlab, lab, write_machine_config};
 use super::lab_reclaim::{Owner, owned_by};
-use crate::support::world::World;
+use crate::support::world::{World, poll_until};
 use crate::support::{Run, Sandbox};
 
 /// The lab with two Pixels and a vivo, any of which one owner may hold.
@@ -177,7 +177,7 @@ fn a_phone_request_passes_one_that_waits_for_memory_and_leaves_it_its_phone() {
     let at = |name| At::new(&sandbox, &world, name);
     let (a, b, c, d, e) = (
         at("demo-a"),
-        at("plain-b"),
+        at("demo-b"),
         at("plain-c"),
         at("plain-d"),
         at("demo-e"),
@@ -188,6 +188,7 @@ fn a_phone_request_passes_one_that_waits_for_memory_and_leaves_it_its_phone() {
     );
 
     let phone = ["acquire", "--quiet", "--phone", "--wait", "0"];
+    // This one takes a slot of the same project, whose stack it doesn't start.
     got(&b.devlab(&phone), "FAKEPHONE02");
     got(&c.devlab(&phone), "FAKEPHONE03");
 
@@ -202,8 +203,30 @@ fn a_phone_request_passes_one_that_waits_for_memory_and_leaves_it_its_phone() {
             "{refused:?}"
         );
     }
-    sandbox.mem_available_mb(8192);
+    // Room for one stack is enough: none is set aside for the slot of the one that passed.
+    sandbox.mem_available_mb(2048);
     got(&stack.finish(), "FAKEPHONE01");
+
+    // That one waits for room as well, once it asks for its stack.
+    assert_eq!(c.devlab(&["release"]).code, 0);
+    assert!(poll_until(|| stacks_to_start(&sandbox) == 0));
+    let ask = ["run", "--stack", "--wait", "0", "--", "true"];
+    sandbox.mem_available_mb(2047);
+    let short = b.devlab(&ask);
+    assert_eq!(short.code, 75, "{short:?}");
+    assert!(
+        short.stderr.contains("too little memory to start a stack"),
+        "{short:?}"
+    );
+    sandbox.mem_available_mb(2048);
+    assert_eq!(b.devlab(&ask).code, 0);
+}
+
+/// The stacks room sets memory aside for.
+fn stacks_to_start(sandbox: &Sandbox) -> i64 {
+    let out = sandbox.factory(&["status", "--json"]);
+    let shown: serde_json::Value = serde_json::from_str(&out.stdout).expect("a status");
+    shown["lab"]["room"]["stacks"].as_i64().unwrap_or(-1)
 }
 
 #[test]

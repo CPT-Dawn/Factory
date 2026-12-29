@@ -265,7 +265,7 @@ pub fn wait_reason(why: &str) -> Fields {
         "phones"
     } else if why.starts_with("queued behind") {
         "queue"
-    } else if why.contains("stack slots of") {
+    } else if why.contains("stack slots of") || why == "no stack slot is free" {
         "slots"
     } else if why == "adb is restarting" {
         "adb"

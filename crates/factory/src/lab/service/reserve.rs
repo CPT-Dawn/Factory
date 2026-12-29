@@ -18,6 +18,7 @@ use tokio::time::Instant;
 use super::{
     Answer, Facts, Lab, Present, blocking, gather_stack, grant_board, grant_project, parse,
 };
+use crate::lab::events;
 use crate::lab::reservations;
 use crate::lab::store;
 use crate::lab::wire::{ReserveParams, Reserved, UnreserveIdsParams, UnreserveParams};
@@ -101,11 +102,15 @@ fn try_reserve(lab: &Lab, p: &ReserveParams, waiter: i64, facts: &Facts) -> Answ
             owner_label: p.owner.label.clone(),
             want: p.slots,
         };
-        match plan(&ask, &board, now) {
-            Plan::Wait(why) => Ok(Tried::Wait(why)),
-            Plan::Granted(slots) if slots.is_empty() => {
-                Ok(Tried::Wait("no stack slot is free".to_owned()))
+        let waits = |why: String| {
+            if events::waiting(c, waiter, &why)? {
+                lab.notify_waiters();
             }
+            Ok(Tried::Wait(why))
+        };
+        match plan(&ask, &board, now) {
+            Plan::Wait(why) => waits(why),
+            Plan::Granted(slots) if slots.is_empty() => waits("no stack slot is free".to_owned()),
             Plan::Granted(slots) => {
                 let mut made = Vec::new();
                 for slot in slots {

@@ -677,6 +677,8 @@ impl Waiter {
             memory: MemoryClaim::None,
             // What it waits for is kept in `events`.
             waits_for: None,
+            // Nor is it known here whether its reservation is still there.
+            reserved: false,
         }
     }
 }
