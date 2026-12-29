@@ -5,7 +5,8 @@
 //! `.md` and `.json` beside it is what the bun tool's `factory-stats report` printed for it, with
 //! the arguments its test names, in Asia/Kolkata, its DotFiles the `DotFiles.bundle` fixture's,
 //! less the lead layer's measures, which retired with it (ADR 0008), and with this build's own
-//! lines: the harness version, the costs at list price and where the prices come from (#331).
+//! lines: the harness version, the costs at list price and where the prices come from (#331), and
+//! the records folder's name, `gantry-records`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -191,7 +192,7 @@ fn a_json_report_is_the_bun_tools_json() {
 #[test]
 fn a_scorecard_writes_the_weeks_report_into_dotfiles_once() {
     let sandbox = store();
-    let path = sandbox.path("home/Kode/DotFiles/harness/scorecards/2026-W47.md");
+    let path = sandbox.path("home/Kode/DotFiles/gantry-records/scorecards/2026-W47.md");
     let run = sandbox.gantry(&["stats", "scorecard", "--week", "2026-W47"]);
     assert_eq!(
         (run.code, run.stdout.as_str()),
@@ -223,9 +224,34 @@ fn a_scorecard_for_a_window_is_named_by_its_days() {
         "--until",
         "2026-11-23",
     ]);
-    let path = sandbox.path("home/Kode/DotFiles/harness/scorecards/2026-11-16_2026-11-22.md");
+    let path =
+        sandbox.path("home/Kode/DotFiles/gantry-records/scorecards/2026-11-16_2026-11-22.md");
     assert_eq!(run.stdout, format!("wrote {}\n", path.display()), "{run:?}");
     assert_eq!(fs::read_to_string(&path).unwrap(), golden("week.md"));
+}
+
+/// DotFiles renames `harness/` to `gantry-records/`, and a checkout may be on either side of it.
+#[test]
+fn a_scorecard_goes_to_the_records_folder_the_checkout_has() {
+    for (there, used) in [
+        (&["gantry-records"][..], "gantry-records"),
+        (&["harness"][..], "harness"),
+        (&["harness", "gantry-records"][..], "gantry-records"),
+    ] {
+        let sandbox = store();
+        let dotfiles = sandbox.path("home/Kode/DotFiles");
+        for folder in there {
+            fs::create_dir_all(dotfiles.join(folder)).unwrap();
+        }
+        let run = sandbox.gantry(&["stats", "scorecard", "--week", "2026-W47"]);
+        let path = dotfiles.join(used).join("scorecards/2026-W47.md");
+        assert_eq!(
+            run.stdout,
+            format!("wrote {}\n", path.display()),
+            "{there:?}: {run:?}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), golden("week.md"));
+    }
 }
 
 #[test]
@@ -239,7 +265,7 @@ fn a_scorecard_for_a_week_with_no_sessions_writes_nothing() {
     );
     assert!(
         !sandbox
-            .path("home/Kode/DotFiles/harness/scorecards/2026-W40.md")
+            .path("home/Kode/DotFiles/gantry-records/scorecards/2026-W40.md")
             .exists()
     );
 }
@@ -279,7 +305,7 @@ fn the_daemon_writes_the_last_finished_weeks_scorecard_once_with_a_notification(
 
     let out = sandbox.gantry(&["status"]);
     assert_eq!(out.code, 0, "{out:?}");
-    let path = sandbox.path("home/Kode/DotFiles/harness/scorecards/2026-W47.md");
+    let path = sandbox.path("home/Kode/DotFiles/gantry-records/scorecards/2026-W47.md");
     assert!(
         crate::support::world::poll_until(|| sandbox.calls("notify-send").len() == 1),
         "no scorecard posted"
@@ -443,7 +469,11 @@ fn a_scorecard_name_that_is_a_path_is_refused_and_nothing_is_written() {
             "{run:?}"
         );
     }
-    assert!(!sandbox.path("home/Kode/DotFiles/harness/notes.md").exists());
+    assert!(
+        !sandbox
+            .path("home/Kode/DotFiles/gantry-records/notes.md")
+            .exists()
+    );
     // A repo or class is part of a listing's name, never a path out of the stats folder.
     let run = sandbox.gantry(&["stats", "errors", "--class", "../x", "--repo", ".project"]);
     assert_eq!(run.code, 0, "{run:?}");
@@ -494,10 +524,10 @@ fn a_scorecard_never_writes_through_a_linked_scorecards_folder() {
     let sandbox = store();
     let outside = sandbox.path("outside");
     fs::create_dir_all(&outside).unwrap();
-    let harness = sandbox.path("home/Kode/DotFiles/harness");
-    fs::create_dir_all(&harness).unwrap();
-    let _ = fs::remove_dir_all(harness.join("scorecards"));
-    std::os::unix::fs::symlink(&outside, harness.join("scorecards")).unwrap();
+    let records = sandbox.path("home/Kode/DotFiles/gantry-records");
+    fs::create_dir_all(&records).unwrap();
+    let _ = fs::remove_dir_all(records.join("scorecards"));
+    std::os::unix::fs::symlink(&outside, records.join("scorecards")).unwrap();
 
     for force in [false, true] {
         let mut args = vec!["stats", "scorecard", "--week", "2026-W47"];
@@ -529,7 +559,8 @@ fn a_report_never_writes_through_a_linked_stats_folder() {
 fn a_scorecard_with_only_an_end_measures_the_week_before_it() {
     let sandbox = store();
     let run = sandbox.gantry(&["stats", "scorecard", "--until", "2026-11-23"]);
-    let path = sandbox.path("home/Kode/DotFiles/harness/scorecards/2026-11-16_2026-11-22.md");
+    let path =
+        sandbox.path("home/Kode/DotFiles/gantry-records/scorecards/2026-11-16_2026-11-22.md");
     assert_eq!(run.stdout, format!("wrote {}\n", path.display()), "{run:?}");
     assert_eq!(fs::read_to_string(&path).unwrap(), golden("week.md"));
     let run = sandbox.gantry(&[
@@ -582,7 +613,7 @@ fn the_last_finished_week_counts_calendar_days_across_a_clock_change() {
 #[test]
 fn a_forced_scorecard_replaces_a_symlink_and_leaves_its_target_alone() {
     let sandbox = store();
-    let dir = sandbox.path("home/Kode/DotFiles/harness/scorecards");
+    let dir = sandbox.path("home/Kode/DotFiles/gantry-records/scorecards");
     fs::create_dir_all(&dir).unwrap();
     let outside = sandbox.path("outside.md");
     fs::write(&outside, "not a scorecard\n").unwrap();

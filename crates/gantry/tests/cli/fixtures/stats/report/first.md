@@ -90,7 +90,7 @@ naming 16 · tests 13 · error-handling 9
 
 ## By model
 
-Builder sessions by role, model and effort (harness/EXPERIMENTS.md, model tiers). A review counts for the session that ran it; blocking = hard Standards + Spec findings, per round-1 review (n).
+Builder sessions by role, model and effort (gantry-records/EXPERIMENTS.md, model tiers). A review counts for the session that ran it; blocking = hard Standards + Spec findings, per round-1 review (n).
 
 | role | model | effort | sessions | tokens (median) | tickets | tokens per ticket (median) | cost per ticket, list price (median) | blocking per r1 (n) | r1 clean | r2+ clean (n) |
 |---|---|---|---|---|---|---|---|---|---|---|

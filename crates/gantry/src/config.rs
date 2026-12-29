@@ -307,6 +307,16 @@ pub fn stats_sources(paths: &Paths) -> Result<StatsSources, Failure> {
     })
 }
 
+/// The DotFiles folder of experiments and scorecards: `gantry-records`, or `harness`, its old
+/// name, where that is the only one of the two there.
+pub fn records_folder(dotfiles: &Path) -> &'static str {
+    if !dotfiles.join("gantry-records").is_dir() && dotfiles.join("harness").is_dir() {
+        "harness"
+    } else {
+        "gantry-records"
+    }
+}
+
 /// The harness checkout `[stats] dotfiles` names when it names none.
 const DEFAULT_DOTFILES: &str = "~/Kode/DotFiles";
 

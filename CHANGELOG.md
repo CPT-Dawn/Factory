@@ -6,7 +6,7 @@ What changes for whoever runs Gantry, called Factory up to 1.1.0, newest first. 
 
 **Factory is now Gantry.** The command, the daemon, the units, the crates and the `GANTRY_*` variables have the new name. `devlab` keeps its own. With no lease, job, review or wait running, run the new binary's `install --units <folder>` once, from a unit folder that holds `gantry.socket` and `gantry.service`. It moves `~/.config/factory`, `~/.local/state/factory`, `~/.local/share/factory` and the runtime folder to `gantry`, each in one step, and leaves a link at the old path. It refuses while something runs and says what. Run it again if it was stopped.
 
-`factory` stays as a link to `gantry`, and the old variable, file and folder names are read where the new ones are missing. `gantry doctor` names each hook, script and repo that still calls `factory`. A repo's `factory.toml` becomes `gantry.toml`, and its next `gantry init` rewrites the marked sections.
+`factory` stays as a link to `gantry`, and the old variable, file and folder names are read where the new ones are missing. `gantry doctor` names each hook, script and repo that still calls `factory`. A repo's `factory.toml` becomes `gantry.toml`, and its next `gantry init` rewrites the marked sections. DotFiles' `harness/` folder of experiments and scorecards becomes `gantry-records/`; `harness/` is used while it is the only one of the two there.
 
 Delete `[hook] private_addresses` from `config.toml`: commits and pushes are refused while it is there. To turn the guard on, list your private addresses in `~/.local/share/gantry/private-addresses`, one a line, and `chmod 600` it.
 

@@ -117,18 +117,18 @@ impl Home {
 
         home.repo("DotFiles");
         home.put(
-            "home/Kode/DotFiles/harness/EXPERIMENTS.md",
-            &format!(
-                "# Experiments\n\n## E2: a try  (open)\n- Change: abc, {}.\n",
-                day(3)
-            ),
+            "home/Kode/DotFiles/gantry-records/EXPERIMENTS.md",
+            &open_experiment(3),
         );
         home.put(
-            "home/Kode/DotFiles/harness/experiments/2026-01.md",
+            "home/Kode/DotFiles/gantry-records/experiments/2026-01.md",
             &format!("## E1: old  (kept)\n- Result {}: fine.\n", day(5)),
         );
         home.put(
-            &format!("home/Kode/DotFiles/harness/scorecards/{}.md", last_week()),
+            &format!(
+                "home/Kode/DotFiles/gantry-records/scorecards/{}.md",
+                last_week()
+            ),
             "# Week\n",
         );
         home.commit("DotFiles");
@@ -272,6 +272,14 @@ printf 'HTTP/2.0 200 OK\n\n%s' "$body""#,
         let code = self.doctor().code;
         assert_eq!(code, if level == "failure" { 10 } else { 0 });
     }
+}
+
+/// An EXPERIMENTS.md whose one experiment has been open for `days` days.
+fn open_experiment(days: i64) -> String {
+    format!(
+        "# Experiments\n\n## E2: a try  (open)\n- Change: abc, {}.\n",
+        day(days)
+    )
 }
 
 /// Sets when the file or folder at `path` last changed to `days` days ago.
@@ -523,7 +531,7 @@ fn a_missing_scorecard_and_an_old_prune_fail() {
     let skew = sandbox.path("clock-skew");
     let home = Home::of(sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew));
     let card = home.path(&format!(
-        "home/Kode/DotFiles/harness/scorecards/{}.md",
+        "home/Kode/DotFiles/gantry-records/scorecards/{}.md",
         last_week()
     ));
     let kept = fs::read_to_string(&card).unwrap();
@@ -899,19 +907,52 @@ fn a_main_that_gh_cannot_read_warns() {
 #[test]
 fn an_experiment_open_for_over_21_days_fails() {
     let home = Home::new();
-    let text = format!(
-        "# Experiments\n\n## E2: a try  (open)\n- Change: abc, {}.\n",
-        day(23)
-    );
-    home.put("home/Kode/DotFiles/harness/EXPERIMENTS.md", &text);
+    let text = open_experiment(23);
+    home.put("home/Kode/DotFiles/gantry-records/EXPERIMENTS.md", &text);
     home.only("experiments", "failure", "experiment E2 has been open");
+}
+
+/// DotFiles renames `harness/` to `gantry-records/`: the old name is read while it is alone.
+#[test]
+fn the_records_folder_under_its_old_name_is_read_when_it_is_the_only_one() {
+    let home = Home::new();
+    let dotfiles = home.path("home/Kode/DotFiles");
+    fs::rename(dotfiles.join("gantry-records"), dotfiles.join("harness")).unwrap();
+    // The scorecard, the settled experiment and the open one are all found there.
+    assert_eq!(home.found(), []);
+    let text = format!("## E1: old  (kept)\n- Result {}: fine.\n", day(12));
+    home.put("home/Kode/DotFiles/harness/experiments/2026-01.md", &text);
+    home.only("retro", "warning", "the last retro was 1");
+    let text = open_experiment(23);
+    home.put("home/Kode/DotFiles/harness/EXPERIMENTS.md", &text);
+    let found = home.found();
+    assert!(
+        found.iter().any(|(check, ..)| check == "experiments"),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn the_new_records_folder_wins_over_the_old_one() {
+    let home = Home::new();
+    let text = open_experiment(23);
+    home.put("home/Kode/DotFiles/harness/EXPERIMENTS.md", &text);
+    assert_eq!(home.found(), []);
+    // A scorecard left under the old name does not stand for one under the new.
+    let card = format!("scorecards/{}.md", last_week());
+    home.put(&format!("home/Kode/DotFiles/harness/{card}"), "# Week\n");
+    fs::remove_file(home.path(&format!("home/Kode/DotFiles/gantry-records/{card}"))).unwrap();
+    home.only("daemon", "failure", "is missing");
 }
 
 #[test]
 fn a_retro_over_10_days_ago_warns_and_a_fresh_retro_folder_settles_it() {
     let home = Home::new();
     let text = format!("## E1: old  (kept)\n- Result {}: fine.\n", day(12));
-    home.put("home/Kode/DotFiles/harness/experiments/2026-01.md", &text);
+    home.put(
+        "home/Kode/DotFiles/gantry-records/experiments/2026-01.md",
+        &text,
+    );
     let folder = home.path("state/gantry/scratch/App/retro-1");
     fs::create_dir(&folder).unwrap();
     age(&folder, 11);
@@ -927,7 +968,10 @@ fn a_folder_nothing_was_written_to_yet_holds_nothing_and_is_no_unread_one() {
     fs::remove_dir_all(home.path("state/gantry/scratch")).unwrap();
     assert_eq!(home.found(), []);
     let text = format!("## E1: old  (kept)\n- Result {}: fine.\n", day(12));
-    home.put("home/Kode/DotFiles/harness/experiments/2026-01.md", &text);
+    home.put(
+        "home/Kode/DotFiles/gantry-records/experiments/2026-01.md",
+        &text,
+    );
     home.only("retro", "warning", "the last retro was 1");
 }
 

@@ -44,7 +44,7 @@ pub(super) fn experiments(facts: &Facts) -> Vec<Finding> {
                         "experiment {id} has been open for {}",
                         age(facts.now, opened)
                     ),
-                    "settle it: `/retro` writes its verdict and moves it to harness/experiments",
+                    "settle it: `/retro` writes its verdict and moves it to gantry-records/experiments",
                 )),
                 Some(_) => {}
             }

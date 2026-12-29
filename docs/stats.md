@@ -94,7 +94,8 @@ Five measures part from the bun tool's:
   way>"` is an agent's own report of a missing file, a silent tool failure, a wrong doc or a dead
   credential. A report lists the window's reports, newest first, the first 20 in full.
 
-`gantry stats scorecard` writes the same scorecard to DotFiles' `harness/scorecards/<name>.md`:
+`gantry stats scorecard` writes the same scorecard to DotFiles' `gantry-records/scorecards/<name>.md`
+(`harness/scorecards`, the folder's old name, while a checkout has no `gantry-records`):
 the last finished ISO week by default (counted in calendar days), `--week 2026-W47` for another, or a window
 (any of `--since`, `--until`, `--repo`; `--name`, a plain file name, names it). A scorecard is written whole beside its name and moved into place, so a symlink there is replaced, never written through. A scorecard already there is kept (`kept <path>`) unless
 `--force`; a week with no sessions writes nothing. `--notify` posts the headline numbers to the

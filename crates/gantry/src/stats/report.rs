@@ -1,6 +1,6 @@
 //! `gantry stats report` and `gantry stats scorecard`: factory-stats' reports over the metrics
 //! store, in Gantry. A report is written to `<state>/stats/<first day>_<last day>.md` and
-//! its line names it; a scorecard goes to DotFiles' `harness/scorecards/<name>.md`, kept when
+//! its line names it; a scorecard goes to DotFiles' `gantry-records/scorecards/<name>.md`, kept when
 //! it is there. The daemon writes the last finished week's scorecard after its passes, as the
 //! bun tool's timer did.
 
@@ -536,7 +536,7 @@ pub fn weekly(paths: &Paths) -> Result<(), Failure> {
     write_scorecard(paths, &ctx, &args).map(|_| ())
 }
 
-/// Writes a scorecard into DotFiles' `harness/scorecards`, unless one of its name is there.
+/// Writes a scorecard into DotFiles' records folder, unless one of its name is there.
 pub fn write_scorecard(
     paths: &Paths,
     ctx: &Context,
@@ -565,7 +565,8 @@ pub fn write_scorecard(
             name,
         )
     };
-    let dir = Folder::open(&ctx.dotfiles, &["harness", "scorecards"])?;
+    let records = config::records_folder(&ctx.dotfiles);
+    let dir = Folder::open(&ctx.dotfiles, &[records, "scorecards"])?;
     let file = format!("{name}.md");
     let path = dir.path.join(&file);
     let done = |line: String, written: bool| {

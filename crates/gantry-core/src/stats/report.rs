@@ -2135,7 +2135,7 @@ impl Report<'_> {
         let mut out = vec![
             "## By model".to_owned(),
             String::new(),
-            "Builder sessions by role, model and effort (harness/EXPERIMENTS.md, model tiers). A review counts for the session that ran it; blocking = hard Standards + Spec findings, per round-1 review (n).".to_owned(),
+            "Builder sessions by role, model and effort (gantry-records/EXPERIMENTS.md, model tiers). A review counts for the session that ran it; blocking = hard Standards + Spec findings, per round-1 review (n).".to_owned(),
             String::new(),
             "| role | model | effort | sessions | tokens (median) | tickets | tokens per ticket (median) | cost per ticket, list price (median) | blocking per r1 (n) | r1 clean | r2+ clean (n) |".to_owned(),
             "|---|---|---|---|---|---|---|---|---|---|---|".to_owned(),

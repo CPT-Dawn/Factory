@@ -58,6 +58,10 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         .map(|sources| sources.dotfiles)
         .map_err(said);
 
+    let records = dotfiles
+        .clone()
+        .map(|dir| dir.join(config::records_folder(&dir)));
+
     let (state_bytes, fallbacks, repos, daemon) = std::thread::scope(|scope| {
         let state = scope.spawn(|| disk_bytes(&paths.state));
         let fallbacks = scope.spawn(|| fallbacks(&paths.claude_projects(), since));
@@ -99,10 +103,10 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         state_gb: config::doctor_state_gb(paths).map_err(said),
         avds: avds(),
         weekly: with(&store, Store::claude_quota).map(|quota| quota.weekly),
-        experiments: dotfiles
+        experiments: records
             .clone()
-            .and_then(|dir| text(&dir.join("harness/EXPERIMENTS.md"))),
-        settled: dotfiles.and_then(|dir| texts(&dir.join("harness/experiments"), "md")),
+            .and_then(|dir| text(&dir.join("EXPERIMENTS.md"))),
+        settled: records.and_then(|dir| texts(&dir.join("experiments"), "md")),
         retro_folders: retro_folders(&paths.state.join("scratch")),
         models_used: used(&metrics, now),
         dialogs: dialogs(&paths.ledger(), since),
@@ -382,7 +386,9 @@ fn version(binary: &Path) -> Read<String> {
 
 /// The last finished week, and whether the harness checkout has its scorecard.
 fn scorecard(dotfiles: &Path, now: i64) -> Read<(String, bool)> {
-    let folder = dotfiles.join("harness/scorecards");
+    let folder = dotfiles
+        .join(config::records_folder(dotfiles))
+        .join("scorecards");
     if !folder.is_dir() {
         return Err(format!("{}: no such folder", folder.display()));
     }

@@ -72,9 +72,9 @@ pub struct Facts<'a> {
     pub avds: Read<Avds>,
     /// The Claude plan's weekly window as last read.
     pub weekly: Read<Option<UsageWindow>>,
-    /// The text of `harness/EXPERIMENTS.md`.
+    /// The text of `gantry-records/EXPERIMENTS.md`.
     pub experiments: Read<String>,
-    /// The texts of `harness/experiments/*.md`, the settled ones.
+    /// The texts of `gantry-records/experiments/*.md`, the settled ones.
     pub settled: Read<Vec<String>>,
     /// When each `retro-*` scratch folder last changed.
     pub retro_folders: Read<Vec<i64>>,
