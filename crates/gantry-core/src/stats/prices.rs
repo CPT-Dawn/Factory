@@ -141,8 +141,9 @@ impl Price {
 }
 
 impl Harness {
-    /// The family of the table `model` names, the first one named.
+    /// The family of the table `model` names, the first one named, in any case.
     fn family(&self, model: &str) -> Option<&'static str> {
+        let model = model.to_ascii_lowercase();
         self.prices
             .iter()
             .filter_map(|p| model.find(p.family).map(|at| (at, p.family)))
@@ -156,22 +157,38 @@ impl Harness {
     }
 
     /// Where in `prices` the entry for `model` is, and whether it is the model's own: else it
-    /// is its family's newest, else the fallback family's.
+    /// is its family's newest, else the fallback family's. `model` is an ID or a label, and a
+    /// label may leave out the generation: `Gemini Neon (High)` is `gemini-4-neon-high`.
     pub fn entry(&self, model: &str) -> (usize, bool) {
         let family = self.family(model);
-        let own = self.prices.iter().position(|p| {
-            Some(p.family) == family
-                && model
-                    .split_once(&format!("{}-{}", p.family, p.version))
-                    .is_some_and(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()))
-        });
-        if let Some(own) = own {
+        let named = words(model);
+        let names = |p: &Price, version: &[String]| {
+            let own = [words(p.family), version.to_vec()].concat();
+            Some(p.family) == family && named.windows(own.len()).any(|at| at == own)
+        };
+        let whole = |p: &Price| names(p, &words(p.version));
+        let without_generation = |p: &Price| {
+            let mut version = words(p.version);
+            version.retain(|word| !word.starts_with(|c: char| c.is_ascii_digit()));
+            !version.is_empty() && names(p, &version)
+        };
+        let own = self.prices.iter().position(whole);
+        if let Some(own) = own.or_else(|| self.prices.iter().position(without_generation)) {
             return (own, true);
         }
         let family = family.unwrap_or(self.fallback);
         let newest = self.prices.iter().position(|p| p.family == family);
         (newest.unwrap_or(0), false)
     }
+}
+
+/// The words of a model's ID or label, in lower case: `gemini`, `3`, `8`, `flash` and `high` for
+/// both `gemini-3.8-flash-high` and `Gemini 3.8 Flash (High)`.
+fn words(name: &str) -> Vec<String> {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 /// `"claude-sonnet-5-5"` → sonnet: a Claude model's family, the first one named; any other

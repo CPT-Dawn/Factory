@@ -131,9 +131,14 @@ impl fmt::Display for Setting {
 /// Whether `effort`, or the level `model`'s name ends in, is max, which nothing runs at (the
 /// owner's rule). The effort the owner picks for their own session is not asked about here.
 pub fn names_max(model: Option<&str>, effort: Option<&str>) -> bool {
-    let level = model.and_then(|model| family_and_level(model).1);
+    let level = model.and_then(named_effort);
     let mut named = effort.into_iter().chain(level.as_deref());
     named.any(|level| level.eq_ignore_ascii_case("max"))
+}
+
+/// The effort `model`'s name ends in, as `high` in `gemini-3.8-flash-high`.
+pub fn named_effort(model: &str) -> Option<String> {
+    family_and_level(model).1
 }
 
 /// A model's name without the effort it may end in, and that effort: `gemini-4-neon` and

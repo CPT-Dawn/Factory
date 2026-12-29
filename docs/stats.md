@@ -256,7 +256,9 @@ and the weight of a million tokens of each kind on each model.
   session's tokens count evenly from its start to its end. A model's kinds of token keep their
   list-price ratios, and one scale per model is fitted by least squares, pulled to the harness's
   common scale where the model was used little. Readings after the last pass wait for the next one,
-  since no session holds their tokens yet. The fit uses every session and reading the stores hold,
+  since no session holds their tokens yet. A harness that listed several quota groups is read in one
+  of them, the latest whose name has a family of its models (agy's `Gemini Models`), as each group has a
+  week of its own. The fit uses every session and reading the stores hold,
   whatever the window and `--repo`.
 - **Error.** `readings` counts the pairs of readings the fit used. A fifth of them at a time is
   predicted by a fit on the rest, and `error` is how far those predictions miss, as a part of what
@@ -265,7 +267,8 @@ and the weight of a million tokens of each kind on each model.
 - **Too few readings.** Under 10 pairs the section says so, and the models weigh as their vendor's
   list prices do, on one scale from the pairs there are. With none, no share is shown and the
   weights are the list prices.
-- **Codex and agy** records name no model, so a review's event gives it. One that no event names,
+- **Codex and agy** records name no model, so a review's event gives it, by its ID or its label
+  (`gemini-4-neon-high`, `Gemini Neon (High)`), in any case. One that no event names,
   and a model the table lacks, counts as the harness's fallback in the table.
 
 `[plan.<harness>]` in `config.toml` says what no reading does. All of it is optional:

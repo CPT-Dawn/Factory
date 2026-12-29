@@ -184,7 +184,8 @@ CLI (`agy`, `codex`, `claude`), `pool` the backend. gantry adds `backend`, `fall
 `failed`, `same_vendor`, `eval`, `findings`, `began` (when the daemon noted the run's start) and the counts. A fix
 round with evidence adds `disputed`: the findings its lines `f<n> disputed: <reason>` name, as `f1,f3`, or `none`. A review
 that drew its reviewer adds `trial` (`<default> vs <challenger>`), `setting` (the one drawn), `probability` (its chance to
-be drawn) and `ran` (the one that ran), each setting as `harness:model:effort`.
+be drawn) and `ran` (the one that ran), each setting as `harness:model:effort`. agy is given no effort for a Flash
+model, so the event has no `effort` then, and `ran` has the one the model's name ends in, else the one the chain asked for.
 
 ## What the shim prints and returns
 
