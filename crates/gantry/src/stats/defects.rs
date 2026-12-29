@@ -1,6 +1,6 @@
 //! Defects found later (spec #378). Once a day a stats pass blames each new fix on a repo's main and
-//! keeps the tickets it counts against as pairs. The daemon asks a small model about each pair,
-//! and `gantry stats defects` lists them. The answers and the owner's rejections are ledger events, so
+//! keeps the tickets it counts against as pairs. The daemon asks a small model about each pair
+//! whose ticket drew a setting, and `gantry stats defects` lists them. The answers and the owner's rejections are ledger events, so
 //! they outlive the metrics store, which can be deleted and read anew.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -200,6 +200,8 @@ fn tickets(path: &Path, commits: &[Landed], reviews: &[Review]) -> Tickets {
 pub enum State {
     /// No readable answer about it yet.
     Waiting,
+    /// No answer, and none to come: its ticket drew no setting, so no trial weighs it.
+    NotAsked,
     /// The fix corrects a defect of the ticket.
     Confirmed,
     /// It does not.
@@ -210,6 +212,7 @@ impl State {
     fn name(self) -> &'static str {
         match self {
             State::Waiting => "waiting",
+            State::NotAsked => "not-asked",
             State::Confirmed => "confirmed",
             State::NotADefect => "not-a-defect",
         }
@@ -255,6 +258,22 @@ impl Pair {
     }
 }
 
+/// A ticket that goes by a label.
+struct Labelled {
+    /// Its first and last sign of work, in unix seconds.
+    started: i64,
+    ended: i64,
+    /// Whether it drew a setting for either role.
+    drawn: bool,
+}
+
+impl Labelled {
+    /// How far from the ticket's work `at` was, in seconds: 0 while it went on.
+    fn away_from(&self, at: i64) -> i64 {
+        (self.started - at).max(at - self.ended).max(0)
+    }
+}
+
 /// What the ledger says of the pairs.
 #[derive(Default)]
 struct Said {
@@ -288,14 +307,48 @@ impl Metrics {
         Ok(reviews)
     }
 
-    /// Every pair the owner has not taken out, the newest fix first.
-    pub fn defects(&self) -> rusqlite::Result<Vec<Pair>> {
-        self.pairs(&self.said()?)
+    /// The tickets that go by each label, by its repo's name and the label.
+    fn labelled(&self) -> rusqlite::Result<HashMap<(String, String), Vec<Labelled>>> {
+        let mut stmt = self.db.prepare(
+            "SELECT t.repo, l.value, t.started, t.ended, MAX(t.drawn IS NOT NULL)
+             FROM tickets t, json_each(t.labels) l GROUP BY t.ticket, l.value",
+        )?;
+        let mut rows = stmt.query([])?;
+        let mut labelled: HashMap<_, Vec<Labelled>> = HashMap::new();
+        while let Some(r) = rows.next()? {
+            labelled
+                .entry((r.get(0)?, r.get(1)?))
+                .or_default()
+                .push(Labelled {
+                    started: r.get(2)?,
+                    ended: r.get(3)?,
+                    drawn: r.get(4)?,
+                });
+        }
+        Ok(labelled)
     }
 
-    fn pairs(&self, said: &Said) -> rusqlite::Result<Vec<Pair>> {
+    /// Every pair the owner has not taken out, the newest fix first.
+    fn pairs(&self, said: &Said, checkouts: &[Checkout]) -> rusqlite::Result<Vec<Pair>> {
+        let labelled = self.labelled()?;
+        // Whether the ticket that went by `label` when the commit was made drew a setting: the one
+        // worked on nearest to then, since a ticket known by its reviews starts after its commits.
+        let drawn = |repo: &String, label: &String, made: Option<i64>| {
+            let checkout = checkouts.iter().find(|c| c.names[0] == *repo);
+            let names = checkout.map_or(std::slice::from_ref(repo), |c| &c.names);
+            names
+                .iter()
+                .filter_map(|name| labelled.get(&(name.clone(), label.clone())))
+                .flatten()
+                .min_by_key(|ticket| {
+                    let away = made.map_or(0, |at| ticket.away_from(at));
+                    (away, std::cmp::Reverse(ticket.started))
+                })
+                .is_some_and(|ticket| ticket.drawn)
+        };
         let mut stmt = self.db.prepare(
-            "SELECT pair, repo, ticket, origin, fix, landed, files, lines, removed, added
+            "SELECT pair, repo, ticket, origin, fix, landed, files, lines, removed, added,
+                 (SELECT ts FROM commits c WHERE c.repo = defects.repo AND c.sha = origin)
              FROM defects ORDER BY landed DESC, pair",
         )?;
         let pairs = stmt.query_map([], |r| {
@@ -306,14 +359,14 @@ impl Metrics {
                 "no" => Some(false),
                 _ => None,
             };
+            let (repo, ticket) = (r.get(1)?, r.get(2)?);
             Ok(Pair {
-                repo: r.get(1)?,
-                ticket: r.get(2)?,
                 origin: r.get(3)?,
                 fix: r.get(4)?,
                 landed: r.get(5)?,
                 state: match yes("defect") {
-                    None => State::Waiting,
+                    None if drawn(&repo, &ticket, r.get(10)?) => State::Waiting,
+                    None => State::NotAsked,
                     Some(true) => State::Confirmed,
                     Some(false) => State::NotADefect,
                 },
@@ -325,6 +378,8 @@ impl Metrics {
                 files: serde_json::from_str(&r.get::<_, String>(6)?).unwrap_or_default(),
                 counts: [r.get(7)?, r.get(8)?, r.get(9)?],
                 id,
+                repo,
+                ticket,
             })
         })?;
         pairs
@@ -359,7 +414,7 @@ impl Metrics {
 }
 
 /// Asks the small model about the pairs that wait, the newest fix first, at most [`QUESTIONS`] in a
-/// [`DAY`] and none while the Claude plan holds.
+/// [`DAY`] and none while the Claude plan holds. Only a pair whose ticket drew a setting waits.
 pub(super) fn confirm(paths: &Paths, ledger: &Ledger, quotas: &QuotaKeeper) -> Result<(), Failure> {
     let hold_at = config::claude_hold_at(paths)?;
     let checkouts = checkouts(&repos(&config::stats_sources(paths)?));
@@ -367,7 +422,7 @@ pub(super) fn confirm(paths: &Paths, ledger: &Ledger, quotas: &QuotaKeeper) -> R
     let said = metrics.said().map_err(cannot(paths))?;
     let day_ago = clock::now().unix_millis().div_euclid(1000) - DAY;
     let asked = said.questions.iter().filter(|at| **at > day_ago).count();
-    let mut pairs = metrics.pairs(&said).map_err(cannot(paths))?;
+    let mut pairs = metrics.pairs(&said, &checkouts).map_err(cannot(paths))?;
     pairs.retain(|pair| {
         let lately = said
             .asked
@@ -465,18 +520,21 @@ pub fn run(reject: Option<&str>) -> Result<Done, Failure> {
     }
     // What the daemon logged since the last pass.
     ingest_events(&mut metrics, &paths.ledger()).map_err(cannot(&paths))?;
-    let pairs = metrics.defects().map_err(cannot(&paths))?;
+    let checkouts = checkouts(&repos(&config::stats_sources(&paths)?));
+    let said = metrics.said().map_err(cannot(&paths))?;
+    let pairs = metrics.pairs(&said, &checkouts).map_err(cannot(&paths))?;
     let count = |state| pairs.iter().filter(|pair| pair.state == state).count();
     let rows: Vec<Value> = pairs.iter().map(Pair::json).collect();
     let dir = Folder::open(&paths.state, &["stats"])?;
     dir.write("defects.txt", &table(&rows))?;
     let mut done = Done::new(
         format!(
-            "stats defects: {} pairs, {} confirmed, {} not a defect, {} waiting → {}",
+            "stats defects: {} pairs, {} confirmed, {} not a defect, {} waiting, {} not asked → {}",
             pairs.len(),
             count(State::Confirmed),
             count(State::NotADefect),
             count(State::Waiting),
+            count(State::NotAsked),
             dir.path.join("defects.txt").display()
         ),
         json!({ "pairs": rows }),

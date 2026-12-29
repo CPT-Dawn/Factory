@@ -117,6 +117,8 @@ mod stats_report;
 mod status;
 #[cfg(test)]
 mod support;
+#[cfg(test)]
+mod tickets;
 mod tiers;
 #[cfg(test)]
 mod trial;
