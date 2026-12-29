@@ -189,11 +189,26 @@ impl World {
         World { sandbox, ..self }
     }
 
-    /// Starts the daemon anew, a day on for each of `days`, and waits until it has asked for models.
+    /// Starts the daemon anew, `days` days on, and waits until it has asked for models.
     fn day(&self, days: i64) {
         stop_daemon(&self.sandbox);
-        fs::write(self.path("skew"), (days * 86_400).to_string()).unwrap();
+        self.set_clock(days);
         self.claude_spent(10.0);
+        self.wait_for_check(days);
+    }
+
+    /// Waits until the look that made the check of day `days` has ended, with any replay it
+    /// started: one thread makes them all, so the next day's check comes after it.
+    fn look_ended(&self, days: i64) {
+        self.set_clock(days + 1);
+        self.wait_for_check(days + 1);
+    }
+
+    fn set_clock(&self, days: i64) {
+        fs::write(self.path("skew"), (days * 86_400).to_string()).unwrap();
+    }
+
+    fn wait_for_check(&self, days: i64) {
         let checked = || self.seen()["checked"].as_i64().unwrap_or_default() / 86_400_000;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let today = i64::try_from(now.as_secs()).unwrap() / 86_400 + days;
@@ -380,6 +395,7 @@ fn the_first_look_takes_every_listed_model_for_seen_and_replays_none() {
     let world = World::new().looking();
     world.collect();
     world.day(0);
+    world.look_ended(0);
 
     let seen = world.seen();
     assert_eq!(
@@ -399,6 +415,7 @@ fn a_harness_that_lists_nothing_at_first_has_its_first_list_taken_for_seen() {
 
     world.models(OLD_MODELS);
     world.day(1);
+    world.look_ended(1);
 
     let seen = world.seen();
     assert_eq!(
@@ -443,6 +460,7 @@ fn a_new_model_of_a_family_in_use_is_replayed_once_and_offered() {
     let runs = world.runs();
     assert!(!runs.iter().any(|run| run.contains("carbon")), "{runs:?}");
     world.day(2);
+    world.look_ended(2);
     assert_eq!((world.runs(), admitted()), (runs, 1));
 }
 
@@ -483,6 +501,7 @@ fn a_replay_that_breaks_off_is_named_and_not_started_again() {
     assert!(told[0].contains("broke off"), "{told:?}");
     let runs = world.runs();
     world.day(2);
+    world.look_ended(2);
     assert_eq!(world.runs(), runs);
 }
 
@@ -494,11 +513,12 @@ fn a_replay_that_stays_out_is_started_again_once_there_is_room() {
     world.finds("gemini-5-neon-high", &CASES[..3]);
     world.usage(0.4);
     world.day(1);
+    world.look_ended(1);
     assert!(world.seen()["models"][1].get("waits").is_some());
     assert_eq!(world.runs(), Vec::<String>::new());
 
     world.usage(0.9);
-    world.day(1);
+    world.day(3);
     assert!(poll_until(|| !world
         .sandbox
         .events("trial-admit")
@@ -522,8 +542,7 @@ fn without_a_case_set_that_can_be_read_the_daemon_names_a_new_model_and_starts_n
             told[0].starts_with("new model gemini-5-neon on agy: not replayed until [replay]"),
             "{told:?}"
         );
-        // A look that would start one starts it within 0.1 seconds of the last.
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        world.look_ended(1);
         assert_eq!(world.runs(), Vec::<String>::new());
         assert!(!world.path("state/gantry/trials/replay.lock").exists());
     }
