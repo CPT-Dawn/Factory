@@ -21,6 +21,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - The machine config's `emulatorGuestMB` sets the memory an emulator's guest has: 2560 by default, which is what every guest had, and 4096 for a 4 GB one.
 - `gantry doctor` names each emulator AVD that no slot boots any more: one past `maxEmulators`, or one kept for an API level that went unused for 30 days. It gives the size and the command that deletes it, and deletes none itself.
 
+- `gantry stats report` gives costs as a share of each plan's week, for Claude, Codex and agy alike, with weights fitted to the plan's own usage readings and the error of that fit. `[plan.<harness>]` in `config.toml` takes a monthly `price`, which adds money, and `since`, the day you changed plans (`docs/stats.md`).
 - `gantry stats jobs --repo <repo> --since <date>` lists a repo's CI jobs of the last 180 days from the daemon's database, with run, branch, runner, times and conclusion, and asks GitHub nothing. The pre-tool hook names it once to an agent that asks GitHub for the jobs of one run after another.
 - `gantry stats defects` lists the fixes that replaced a ticket's lines. The daemon looks for them once a day by `git blame` and asks Claude's Haiku about each, at most 20 questions a day. `--reject <pair>` takes one out for good.
 - `gantry status` has a `github:` row while the owner's GitHub calls are low or used up, with the local time they come back. `--json` always has the figures, under `github`.

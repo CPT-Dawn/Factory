@@ -72,12 +72,12 @@ stats report 2026-11-16 → 2026-11-22: 31 sessions, 34 reviews → ~/.local/sta
 ```
 
 `--json` prints the measures instead (`window`, `now`, `before`, `models`, `reviewers`, the
-bun tool's keys).
+bun tool's keys, and `plans`).
 
 The header names the harness version the window ran on: the newest `harness-v*` tag in DotFiles
 made before the window ends.
 
-Five measures part from the bun tool's:
+Five measures part from the bun tool's, and one section is new, [Cost as a share of the plan](#cost-as-a-share-of-the-plan):
 
 - **Phone time not ready.** A stretch that began before the window counts from the window's
   start when the phone's next event shows it stayed plugged in: an unplug logs no readiness event,
@@ -157,8 +157,9 @@ is made anew.
 
 ## Prices
 
-Costs come from one table, `PRICES` in `crates/gantry-core/src/stats/prices.rs`: Anthropic's list
-prices, read on 2026-12-22 from
+Costs come from one table, `HARNESSES` in `crates/gantry-core/src/stats/prices.rs`: a row per
+harness, with its vendor's list prices, the page they come from and the day it was read. The
+report's dollars are Claude's row, read on 2026-12-22 from
 <https://platform.claude.com/docs/en/about-claude/pricing.md>. Each request is priced as its own
 model. A model the table lacks is priced as its family's newest entry, else as Opus, and the
 report names it once, under the Efficiency table. A session whose log was gone before the store
@@ -166,13 +167,53 @@ kept usage by model is priced from its totals: its last model, short prompts, 5-
 
 To update the table when a model comes out or a price changes:
 
-1. Read the page above. Add the model's row, or change its prices, in dollars per million tokens.
-   A family's newest model comes first.
-2. Set `READ_ON` to the day you read the page, and the date in this section.
+1. Read the page its harness's row names. Add the model's line, or change its prices, in dollars
+   per million tokens. A family's newest model comes first.
+2. Set the row's `read_on` to the day you read the page and, for Claude, the date in this section.
 3. Work out a session on the new prices by hand in `crates/gantry-core/tests/stats_prices.rs`.
 
 The store keeps tokens, not dollars, so new prices need no new `PARSER` and also reprice the weeks
 before them. Only a prompt length other than 100K that sets a price apart needs the logs read again.
+
+## Cost as a share of the plan
+
+Vendors count tokens differently, so the report has one unit for all of them: the share of a
+plan's week. The section gives each plan the window's sessions ran on, the weeks' share they took,
+and the weight of a million tokens of each kind on each model.
+
+- **Fit.** The daemon keeps every weekly usage reading that changed. Two readings of one week, 12
+  hours or more apart, say how far the week moved, and the sessions between them what was spent: a
+  session's tokens count evenly from its start to its end. A model's kinds of token keep their
+  list-price ratios, and one scale per model is fitted by least squares, pulled to the harness's
+  common scale where the model was used little. Readings after the last pass wait for the next one,
+  since no session holds their tokens yet. The fit uses every session and reading the stores hold,
+  whatever the window and `--repo`.
+- **Error.** `readings` counts the pairs of readings the fit used. A fifth of them at a time is
+  predicted by a fit on the rest, and `error` is how far those predictions miss, as a part of what
+  was read and in points of the week on average. Work on the plan that Gantry holds no session of
+  shows up here.
+- **Too few readings.** Under 10 pairs the section says so, and the models weigh as their vendor's
+  list prices do, on one scale from the pairs there are. With none, no share is shown and the
+  weights are the list prices.
+- **Codex and agy** records name no model, so a review's event gives it. One that no event names,
+  and a model the table lacks, counts as the harness's fallback in the table.
+
+`[plan.<harness>]` in `config.toml` says what no reading does. All of it is optional:
+
+```toml
+[plan.claude]
+price = 10.0          # a month's price; the section then has a money column
+currency = "USD"      # default: USD
+since = "2026-12-01"  # when the plan began, a UTC time or date
+```
+
+Set `since` when you change to a bigger or smaller plan: a percent of the old one is another
+amount, and mixing them spoils the fit. Older sessions are then weighed as if they ran on the plan
+you have now. A week costs a month's price times 12 × 7 / 365.25. Prices stay in your own
+config, never in this repo.
+
+A new harness needs its adapter, which writes its sessions to the metrics store and its weekly
+readings to the usage history, and one row in `HARNESSES`.
 
 ## Session digests
 

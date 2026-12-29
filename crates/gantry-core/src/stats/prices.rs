@@ -1,44 +1,93 @@
-//! What Claude's tokens cost at list price: one table, dated, with its source. A session's
-//! usage is stored split the way the table prices it, so new prices need no log read again.
+//! What each vendor's tokens cost at list price: one table, a row per harness, dated, with its
+//! source. A session's usage is stored split the way the table prices it, so new prices need no
+//! log read again.
 
 use serde::{Deserialize, Serialize};
-
-/// Where the prices come from.
-pub const SOURCE: &str = "https://platform.claude.com/docs/en/about-claude/pricing.md";
-/// The day they were read there.
-pub const READ_ON: &str = "2026-12-22";
 
 /// A prompt longer than this, in tokens, costs more on a model that prices long prompts apart.
 const LONG_PROMPT: i64 = 100_000;
 
 /// A model's list price, in dollars per million tokens.
-struct Price {
-    family: &'static str,
+#[derive(Clone, Copy, Debug)]
+pub struct Price {
+    pub family: &'static str,
     /// The version as a model's id writes it.
-    version: &'static str,
-    name: &'static str,
-    input: f64,
-    cache_write_5m: f64,
-    cache_write_1h: f64,
-    cache_read: f64,
-    output: f64,
-    /// How many times these prices a prompt over [`LONG_PROMPT`] costs.
-    long: f64,
+    pub version: &'static str,
+    pub name: &'static str,
+    pub input: f64,
+    pub cache_write_5m: f64,
+    pub cache_write_1h: f64,
+    pub cache_read: f64,
+    pub output: f64,
+    /// How many times these prices a prompt over 100K tokens costs.
+    pub long: f64,
 }
 
-/// Each family's newest model first.
-#[rustfmt::skip]
-const PRICES: [Price; 6] = [
-    Price { family: "fable", version: "5-2", name: "Fable 5.2", input: 8.0, cache_write_5m: 10.0, cache_write_1h: 16.0, cache_read: 0.20, output: 40.0, long: 1.0 },
-    Price { family: "opus", version: "5-6", name: "Opus 5.6", input: 4.0, cache_write_5m: 5.0, cache_write_1h: 8.0, cache_read: 0.20, output: 20.0, long: 1.0 },
-    Price { family: "opus", version: "5-5", name: "Opus 5.5", input: 4.0, cache_write_5m: 5.0, cache_write_1h: 8.0, cache_read: 0.20, output: 20.0, long: 1.0 },
-    Price { family: "sonnet", version: "5-6", name: "Sonnet 5.6", input: 2.0, cache_write_5m: 2.50, cache_write_1h: 4.0, cache_read: 0.10, output: 10.0, long: 1.0 },
-    Price { family: "sonnet", version: "5-5", name: "Sonnet 5.5", input: 2.0, cache_write_5m: 2.50, cache_write_1h: 4.0, cache_read: 0.10, output: 10.0, long: 1.0 },
-    Price { family: "haiku", version: "5-5", name: "Haiku 5.5", input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50, long: 5.0 },
-];
+/// One harness whose plan the report measures. A new harness is one row here, once its adapter
+/// writes its sessions to the metrics store and its weekly readings to the usage history.
+#[derive(Clone, Copy, Debug)]
+pub struct Harness {
+    /// Its name in the usage history and in `[plan.<name>]`.
+    pub name: &'static str,
+    /// The kinds its sessions have in the metrics store.
+    pub kinds: &'static [&'static str],
+    /// Where its vendor's prices come from.
+    pub source: &'static str,
+    /// The day they were read there.
+    pub read_on: &'static str,
+    /// The family an unknown model is priced as.
+    pub fallback: &'static str,
+    /// Each family's newest model first.
+    pub prices: &'static [Price],
+}
 
-/// The model an unknown family is priced as.
-const FALLBACK: &str = "opus";
+const CLAUDE: Harness = Harness {
+    name: "claude",
+    kinds: &["attended", "lead", "headless", "subagent"],
+    source: "https://platform.claude.com/docs/en/about-claude/pricing.md",
+    read_on: "2026-12-22",
+    fallback: "opus",
+    #[rustfmt::skip]
+    prices: &[
+        Price { family: "fable", version: "5-2", name: "Fable 5.2", input: 8.0, cache_write_5m: 10.0, cache_write_1h: 16.0, cache_read: 0.20, output: 40.0, long: 1.0 },
+        Price { family: "opus", version: "5-6", name: "Opus 5.6", input: 4.0, cache_write_5m: 5.0, cache_write_1h: 8.0, cache_read: 0.20, output: 20.0, long: 1.0 },
+        Price { family: "opus", version: "5-5", name: "Opus 5.5", input: 4.0, cache_write_5m: 5.0, cache_write_1h: 8.0, cache_read: 0.20, output: 20.0, long: 1.0 },
+        Price { family: "sonnet", version: "5-6", name: "Sonnet 5.6", input: 2.0, cache_write_5m: 2.50, cache_write_1h: 4.0, cache_read: 0.10, output: 10.0, long: 1.0 },
+        Price { family: "sonnet", version: "5-5", name: "Sonnet 5.5", input: 2.0, cache_write_5m: 2.50, cache_write_1h: 4.0, cache_read: 0.10, output: 10.0, long: 1.0 },
+        Price { family: "haiku", version: "5-5", name: "Haiku 5.5", input: 0.10, cache_write_5m: 0.125, cache_write_1h: 0.20, cache_read: 0.01, output: 0.50, long: 5.0 },
+    ],
+};
+
+/// Every harness whose plan the report measures. Codex and agy keep no prompt lengths, so their
+/// prompts are priced as short ones. Google bills no cache writes apart, so one is an input.
+pub const HARNESSES: [Harness; 3] = [
+    CLAUDE,
+    Harness {
+        name: "codex",
+        kinds: &["codex"],
+        source: "https://developers.openai.com/api/docs/pricing",
+        read_on: "2026-12-29",
+        fallback: "gpt",
+        #[rustfmt::skip]
+        prices: &[
+            Price { family: "gpt", version: "6.2-sol", name: "GPT-6.2 Sol", input: 2.0, cache_write_5m: 2.50, cache_write_1h: 5.0, cache_read: 0.10, output: 10.0, long: 1.0 },
+        ],
+    },
+    Harness {
+        name: "agy",
+        kinds: &["agy"],
+        source: "https://aistudio.google.com/docs/pricing",
+        read_on: "2026-12-29",
+        fallback: "gemini",
+        #[rustfmt::skip]
+        prices: &[
+            Price { family: "gemini", version: "4-neon", name: "Gemini 4 Neon", input: 3.0, cache_write_5m: 3.0, cache_write_1h: 3.0, cache_read: 0.15, output: 15.0, long: 1.0 },
+            Price { family: "gemini", version: "4-hydrogen", name: "Gemini 4 Hydrogen", input: 1.50, cache_write_5m: 1.50, cache_write_1h: 1.50, cache_read: 0.075, output: 7.50, long: 1.0 },
+            Price { family: "gemini", version: "helium", name: "Gemini Helium", input: 1.50, cache_write_5m: 1.50, cache_write_1h: 1.50, cache_read: 0.075, output: 7.50, long: 1.0 },
+            Price { family: "gemini", version: "3.8-flash", name: "Gemini 3.8 Flash", input: 0.75, cache_write_5m: 0.75, cache_write_1h: 0.75, cache_read: 0.075, output: 3.75, long: 1.0 },
+        ],
+    },
+];
 
 /// The tokens a session spent on one model, its long prompts apart: one entry of the metrics
 /// store's `sessions.usage`.
@@ -74,52 +123,80 @@ impl Usage {
     }
 }
 
-/// `"claude-sonnet-5-5"` → sonnet: a model's family, the first one named.
-pub(super) fn family(model: &str) -> String {
-    ["fable", "opus", "sonnet", "haiku"]
-        .iter()
-        .filter_map(|f| model.find(f).map(|at| (at, *f)))
-        .min_by_key(|(at, _)| *at)
-        .map_or_else(|| model.to_owned(), |(_, f)| f.to_owned())
-}
-
-/// The table's entry for `model`, and whether it is the model's own: else it is its family's
-/// newest, else Opus's.
-fn price(model: &str) -> (&'static Price, bool) {
-    let family = family(model);
-    let is_version = |p: &Price| {
-        model
-            .split_once(&format!("{family}-{}", p.version))
-            .is_some_and(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()))
-    };
-    let newest_of = |family: &str| PRICES.iter().find(|p| p.family == family);
-    if let Some(own) = PRICES.iter().find(|p| p.family == family && is_version(p)) {
-        return (own, true);
+impl Price {
+    /// What `usage` costs at this price, in dollars.
+    pub fn cost(&self, usage: &Usage) -> f64 {
+        let per_million = usage.input as f64 * self.input
+            + usage.cache_read as f64 * self.cache_read
+            + usage.cache_write_5m as f64 * self.cache_write_5m
+            + usage.cache_write_1h as f64 * self.cache_write_1h
+            + usage.output as f64 * self.output;
+        per_million * if usage.long { self.long } else { 1.0 } / 1e6
     }
-    let stand_in = newest_of(&family)
-        .or_else(|| newest_of(FALLBACK))
-        .unwrap_or(&PRICES[0]);
-    (stand_in, false)
 }
 
-/// The name of the entry `model` is priced as, and whether that is the model itself.
+impl Harness {
+    /// The family of the table `model` names, the first one named.
+    fn family(&self, model: &str) -> Option<&'static str> {
+        self.prices
+            .iter()
+            .filter_map(|p| model.find(p.family).map(|at| (at, p.family)))
+            .min_by_key(|(at, _)| *at)
+            .map(|(_, family)| family)
+    }
+
+    /// Whether `model` is of a family its vendor sells.
+    pub fn sells(&self, model: &str) -> bool {
+        self.family(model).is_some()
+    }
+
+    /// Where in `prices` the entry for `model` is, and whether it is the model's own: else it
+    /// is its family's newest, else the fallback family's.
+    pub fn entry(&self, model: &str) -> (usize, bool) {
+        let family = self.family(model);
+        let own = self.prices.iter().position(|p| {
+            Some(p.family) == family
+                && model
+                    .split_once(&format!("{}-{}", p.family, p.version))
+                    .is_some_and(|(_, rest)| !rest.starts_with(|c: char| c.is_ascii_digit()))
+        });
+        if let Some(own) = own {
+            return (own, true);
+        }
+        let family = family.unwrap_or(self.fallback);
+        let newest = self.prices.iter().position(|p| p.family == family);
+        (newest.unwrap_or(0), false)
+    }
+}
+
+/// `"claude-sonnet-5-5"` → sonnet: a Claude model's family, the first one named; any other
+/// model's whole name.
+pub(super) fn family(model: &str) -> String {
+    CLAUDE.family(model).unwrap_or(model).to_owned()
+}
+
+/// Whether sessions of `kind` ran outside Claude Code.
+pub(super) fn outside_claude(kind: &str) -> bool {
+    HARNESSES
+        .iter()
+        .any(|h| h.name != CLAUDE.name && h.kinds.contains(&kind))
+}
+
+/// Where Claude's prices come from, and the day they were read there.
+pub(super) fn claude_source() -> (&'static str, &'static str) {
+    (CLAUDE.source, CLAUDE.read_on)
+}
+
+/// The name of the entry a Claude `model` is priced as, and whether that is the model itself.
 pub fn priced_as(model: &str) -> (&'static str, bool) {
-    let (price, own) = price(model);
-    (price.name, own)
+    let (at, own) = CLAUDE.entry(model);
+    (CLAUDE.prices[at].name, own)
 }
 
-/// What `usage` costs at list price, in dollars.
+/// What `usage` of Claude models costs at list price, in dollars.
 pub fn cost(usage: &[Usage]) -> f64 {
     usage
         .iter()
-        .map(|u| {
-            let (p, _) = price(&u.model);
-            let per_million = u.input as f64 * p.input
-                + u.cache_read as f64 * p.cache_read
-                + u.cache_write_5m as f64 * p.cache_write_5m
-                + u.cache_write_1h as f64 * p.cache_write_1h
-                + u.output as f64 * p.output;
-            per_million * if u.long { p.long } else { 1.0 } / 1e6
-        })
+        .map(|u| CLAUDE.prices[CLAUDE.entry(&u.model).0].cost(u))
         .sum()
 }
