@@ -43,6 +43,7 @@ mod stats;
 mod seed;
 mod status;
 mod store;
+mod trial;
 mod waits;
 mod whole;
 mod worktree_setup;
@@ -52,7 +53,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use cli::{Cli, Command, QuotaCommand, StatsCommand, WaitCommand, WorktreeCommand};
+use cli::{Cli, Command, QuotaCommand, StatsCommand, TrialCommand, WaitCommand, WorktreeCommand};
 use output::{Done, Failure};
 
 /// Locks `mutex`, whether or not a thread that held it panicked.
@@ -244,6 +245,15 @@ fn run(command: Command, json: bool) -> ExitCode {
         })
         // review.sh's failures said so, and factory-stats' classifier still matches the text.
         .map_err(|failure| Failure::new(failure.exit, format!("code-review: {}", failure.message))),
+        Command::Trial {
+            command:
+                TrialCommand::Pick {
+                    ticket,
+                    role,
+                    tier,
+                    clause,
+                },
+        } => Ok(trial::pick(&ticket, role, tier, clause)),
         // Answered in `main`: a hook prints its own protocol, not the output contract's line.
         Command::Hook { .. } => unreachable!("main answers hooks before it gets here"),
         Command::Install { units } => install::install(units.as_deref()),

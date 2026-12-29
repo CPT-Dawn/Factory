@@ -10,6 +10,8 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use gantry_core::exit::Exit;
 use gantry_core::name::OLD_COMMAND;
+use gantry_core::tier::Tier;
+use gantry_core::trial::{Clause, Role, Ticket};
 
 use crate::output::{self, Failure};
 
@@ -102,6 +104,11 @@ pub enum Command {
         /// that used its cap: #12, 12, owner/repo#12 or an issue URL
         #[arg(long, value_name = "ISSUE")]
         follow_up: Option<String>,
+    },
+    /// Trials on real tickets: the model and effort a ticket runs on
+    Trial {
+        #[command(subcommand)]
+        command: TrialCommand,
     },
     /// Answer a Claude Code hook: its JSON on stdin, its hook protocol on stdout
     Hook {
@@ -307,6 +314,26 @@ pub enum WorktreeCommand {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum TrialCommand {
+    /// The model and effort to dispatch a ticket with, logged as one trial-draw event; the same on
+    /// each later call, and the tier's default when there is no trial or something fails
+    Pick {
+        /// The ticket: owner/repo#12, spelled as GitHub does, or its issue URL
+        #[arg(value_parser = Ticket::parse)]
+        ticket: Ticket,
+        /// Who the setting is for: builder (gantry review draws the reviewer's itself)
+        #[arg(long, value_parser = builder)]
+        role: Role,
+        /// The ticket's tier: hard, standard or trivial
+        #[arg(long, value_parser = tier)]
+        tier: Tier,
+        /// Why the ticket stays out of trials: access, money, locking, migration, diagnosis or spec
+        #[arg(long, value_name = "NAME", value_parser = clause)]
+        clause: Option<Clause>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum WaitCommand {
     /// Until every check on a PR's head, or main's latest, finished: all passed (exit 0) or
     /// some failed (exit 10)
@@ -344,6 +371,21 @@ pub enum WaitCommand {
         #[arg(long, default_value = "9m", value_parser = wait_duration)]
         timeout: Duration,
     },
+}
+
+fn builder(word: &str) -> Result<Role, String> {
+    match Role::parse(word)? {
+        Role::Reviewer => Err("gantry review draws the reviewer itself; name builder".to_owned()),
+        role @ Role::Builder => Ok(role),
+    }
+}
+
+fn tier(word: &str) -> Result<Tier, String> {
+    Tier::parse(word).ok_or_else(|| format!("name {}", Tier::NAMED.map(Tier::as_str).join(", ")))
+}
+
+fn clause(tag: &str) -> Result<Clause, String> {
+    Clause::parse(tag).ok_or_else(|| format!("name {}", Clause::ALL.map(Clause::as_str).join(", ")))
 }
 
 fn duration(text: &str) -> Result<Duration, String> {
