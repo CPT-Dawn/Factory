@@ -1,7 +1,7 @@
 //! The lease store: `lab.db`, written by the daemon alone. Every write is one short
 //! `BEGIN IMMEDIATE` transaction, and no external command runs while one is open.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
 
@@ -119,6 +119,9 @@ CREATE TABLE IF NOT EXISTS phone_grants (
 CREATE TABLE IF NOT EXISTS lease_stacks (
   lease INTEGER PRIMARY KEY,
   stack TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS stackless_leases (
+  lease INTEGER PRIMARY KEY
 );
 CREATE TABLE IF NOT EXISTS adb_proxies (
   lease INTEGER PRIMARY KEY,
@@ -754,6 +757,7 @@ pub fn drop_lease(
     c.execute("DELETE FROM leases WHERE id = ?1", [lease.id])?;
     c.execute("DELETE FROM run_leases WHERE lease = ?1", [lease.id])?;
     c.execute("DELETE FROM lease_stacks WHERE lease = ?1", [lease.id])?;
+    set_stackless(c, lease.id, false)?;
     c.execute("DELETE FROM adb_proxies WHERE lease = ?1", [lease.id])?;
     c.execute("DELETE FROM own_leases WHERE lease = ?1", [lease.id])?;
     activity::forget_lease(c, lease.id)?;
@@ -772,6 +776,26 @@ pub fn set_lease_stack(c: &Connection, lease: i64, stack: &str) -> rusqlite::Res
         params![lease, stack],
     )?;
     Ok(())
+}
+
+/// Records whether lease `lease` passed older claims on memory to get its slot, and has yet to ask
+/// for the stack: room then sets nothing aside for that (#374).
+pub fn set_stackless(c: &Connection, lease: i64, stackless: bool) -> rusqlite::Result<()> {
+    c.execute(
+        if stackless {
+            "INSERT OR IGNORE INTO stackless_leases (lease) VALUES (?1)"
+        } else {
+            "DELETE FROM stackless_leases WHERE lease = ?1"
+        },
+        [lease],
+    )?;
+    Ok(())
+}
+
+/// The leases [`set_stackless`] marked.
+pub fn stackless(c: &Connection) -> rusqlite::Result<BTreeSet<i64>> {
+    let mut q = c.prepare_cached("SELECT lease FROM stackless_leases")?;
+    q.query_map([], |row| row.get(0))?.collect()
 }
 
 /// The stack lease `lease` was granted, if it was granted one.

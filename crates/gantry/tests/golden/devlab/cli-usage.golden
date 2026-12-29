@@ -67,9 +67,10 @@ $ a@plain-a devlab
 1> owner waits for one); a request for more is refused (exit 75). Emulators count against no owner's
 1> cap, so a request for any device past it takes emulators. A request waiting for a phone lets
 1> requests that need none go first. One waiting for the phone it names lets those that another phone
-1> can serve go first, and its own phone goes to no later request. Leased devices: ANDROID_SERIAL is
-1> set, so plain adb, maestro and expo commands reach only them. Phone builds' fixed ports reach your
-1> slot through adb reverse.
+1> can serve go first, and its own phone goes to no later request. One waiting for memory lets those
+1> for phones without --stack go first, and they leave it the phones and the slot it asks for. Leased
+1> devices: ANDROID_SERIAL is set, so plain adb, maestro and expo commands reach only them. Phone
+1> builds' fixed ports reach your slot through adb reverse.
 1>
 1> Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,
 1> 77 emulator failed to boot, 78 stack failed. Anything else from run/exec/job is the command's own.
@@ -148,9 +149,10 @@ $ a@plain-a devlab help
 1> owner waits for one); a request for more is refused (exit 75). Emulators count against no owner's
 1> cap, so a request for any device past it takes emulators. A request waiting for a phone lets
 1> requests that need none go first. One waiting for the phone it names lets those that another phone
-1> can serve go first, and its own phone goes to no later request. Leased devices: ANDROID_SERIAL is
-1> set, so plain adb, maestro and expo commands reach only them. Phone builds' fixed ports reach your
-1> slot through adb reverse.
+1> can serve go first, and its own phone goes to no later request. One waiting for memory lets those
+1> for phones without --stack go first, and they leave it the phones and the slot it asks for. Leased
+1> devices: ANDROID_SERIAL is set, so plain adb, maestro and expo commands reach only them. Phone
+1> builds' fixed ports reach your slot through adb reverse.
 1>
 1> Exit codes: 2 usage, 3 config, 4 no lease, 75 nothing free in time, 76 a leased device went away,
 1> 77 emulator failed to boot, 78 stack failed. Anything else from run/exec/job is the command's own.

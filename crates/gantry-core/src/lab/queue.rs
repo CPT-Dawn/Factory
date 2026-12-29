@@ -2,7 +2,9 @@
 //! until one of its own leases ends, so it must not hold up the owners behind it. So does a waiter
 //! short of devices, for the waiters that ask for none of the kind it waits for (#58): FIFO holds
 //! only among waiters for the same devices. One short of the phones it names holds up only the
-//! waiters that name no other, and those phones are promised to it ([`promised`]). A request the
+//! waiters that name no other, and those phones are promised to it ([`promised`]). One that waits for
+//! memory alone lets the requests for phones without a stack pass, which leave it the phones
+//! ([`owed`]) and the slot it asks for (#374), and holds up every later claim on memory. A request the
 //! lease it holds covers takes no turn at all ([`super::grant::Ask::lacks`]). A job (`devlab
 //! job`, ADR 0009) claims memory alone: it holds up only the requests that claim some, and is held
 //! up only by a waiter that claims some too and isn't known to wait for a slot or a device first.
@@ -42,6 +44,36 @@ pub enum MemoryClaim {
     Job,
 }
 
+/// What a waiter waits for, as its last look found it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitsFor {
+    Memory,
+    /// Another waiter before it.
+    Turn,
+    Slot,
+    Phone,
+    /// A phone or an emulator, with the emulator cap reached.
+    Device,
+    /// Its owner is at a cap.
+    OwnLease,
+    Adb,
+}
+
+impl WaitsFor {
+    /// As the waiting line of a request behind it says it.
+    pub fn words(self) -> &'static str {
+        match self {
+            WaitsFor::Memory => "memory",
+            WaitsFor::Turn => "its turn",
+            WaitsFor::Slot => "a stack slot",
+            WaitsFor::Phone => "a phone",
+            WaitsFor::Device => "a device",
+            WaitsFor::OwnLease => "one of its owner's leases to end",
+            WaitsFor::Adb => "adb",
+        }
+    }
+}
+
 /// A waiter in the queue. `cap` is none when it asks for no new stack slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueueEntry {
@@ -67,6 +99,27 @@ pub struct QueueEntry {
     /// It asks for a lease of its own (`--own`): no lease that exists serves it.
     pub own: bool,
     pub memory: MemoryClaim,
+    /// None before its first look, or when that found something this has no word for.
+    pub waits_for: Option<WaitsFor>,
+    /// It redeems a reservation: its slot is set aside already.
+    pub reserved: bool,
+}
+
+impl QueueEntry {
+    /// Whether nothing but memory, or its turn at it, keeps it waiting: a request that claims none
+    /// may pass it.
+    pub fn waits_for_memory_alone(&self) -> bool {
+        self.memory == MemoryClaim::Part
+            && !self.devices.is_some_and(|d| d.short)
+            && matches!(self.waits_for, Some(WaitsFor::Memory | WaitsFor::Turn))
+    }
+
+    /// Whether it is to take one of `project`'s free slots, in a queue read live ([`live_queue`]).
+    pub fn takes_slot_of(&self, project: &str) -> bool {
+        self.project.as_deref() == Some(project)
+            && !self.reserved
+            && (self.cap.is_some() || past_slot_cap(self))
+    }
 }
 
 /// Whether `e` is served by a lease that exists, so it asks for no new slot: the one it names,
@@ -180,9 +233,8 @@ fn waits_for(
             .is_none_or(|theirs| named.is_some_and(|mine| mine.is_subset(theirs)))
 }
 
-/// The phones waiter `me` leaves alone: those the waiters before it name and are short of, but
-/// for one whose owner is at a cap, which no phone would serve.
-pub fn promised(queue: &[QueueEntry], me: i64, leases: &[Holding]) -> BTreeSet<String> {
+/// The waiters before `me`, but for one whose owner is at a cap, which no phone would serve.
+fn before(queue: &[QueueEntry], me: i64, leases: &[Holding]) -> Vec<QueueEntry> {
     let (slots, phones) = (held_by(leases), phones_held_by(leases));
     let counts = Counts {
         slots: &slots,
@@ -191,10 +243,103 @@ pub fn promised(queue: &[QueueEntry], me: i64, leases: &[Holding]) -> BTreeSet<S
     live_queue(queue, leases)
         .into_iter()
         .take_while(|e| e.id != me)
-        .filter(|e| e.devices.is_some_and(|d| d.short) && !capped(e, &counts))
+        .filter(|e| !capped(e, &counts))
+        .collect()
+}
+
+/// The phones waiter `me` leaves alone: those the waiters before it name and are short of.
+pub fn promised(queue: &[QueueEntry], me: i64, leases: &[Holding]) -> BTreeSet<String> {
+    before(queue, me, leases)
+        .into_iter()
+        .filter(|e| e.devices.is_some_and(|d| d.short))
         .filter_map(|e| e.named)
         .flatten()
         .collect()
+}
+
+/// The phones a waiter for memory alone asks for: free ones, which it takes once memory has room.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Owed {
+    owner: String,
+    lacks: u32,
+    named: Option<BTreeSet<String>>,
+}
+
+/// What the waiters before `me` that wait for memory alone ask of the free phones, as far as their
+/// owners' phone caps let them take any. A request that passes them leaves them that.
+pub fn owed(queue: &[QueueEntry], me: i64, leases: &[Holding]) -> Vec<Owed> {
+    let phones = phones_held_by(leases);
+    let mut all: Vec<Owed> = Vec::new();
+    for e in before(queue, me, leases) {
+        let Some(d) = e
+            .devices
+            .filter(|d| e.waits_for_memory_alone() && d.mode != Mode::Emulator)
+        else {
+            continue;
+        };
+        let room = d
+            .cap
+            .saturating_sub(phones(&e.owner).saturating_add(owed_to(&all, &e.owner)));
+        // One for phones alone takes all it lacks or none; one for any device fills up with
+        // emulators.
+        let lacks = match d.mode {
+            Mode::Phone if d.lacks > room => 0,
+            _ => d.lacks.min(room),
+        };
+        if lacks > 0 {
+            all.push(Owed {
+                owner: e.owner,
+                lacks,
+                named: e.named,
+            });
+        }
+    }
+    all
+}
+
+/// The phones `owed` to `owner`'s requests.
+fn owed_to(owed: &[Owed], owner: &str) -> u32 {
+    let theirs = owed.iter().filter(|o| o.owner == owner).map(|o| o.lacks);
+    theirs.fold(0, u32::saturating_add)
+}
+
+/// Whether a waiter before `me` claims memory.
+pub fn claims_before(queue: &[QueueEntry], me: i64) -> bool {
+    queue
+        .iter()
+        .take_while(|e| e.id != me)
+        .any(|e| e.memory != MemoryClaim::None)
+}
+
+/// Which of the phones `free`, in the order a grant takes them, are kept for `owed` from a request
+/// that names `named`: as far as they can be, those it doesn't name and those it would take last.
+pub fn kept(owed: &[Owed], free: &[String], named: Option<&BTreeSet<String>>) -> BTreeSet<String> {
+    let fits = |names: Option<&BTreeSet<String>>, serial: &String| {
+        names.is_none_or(|names| names.contains(serial))
+    };
+    let mut order: Vec<&String> = free.iter().rev().collect();
+    order.sort_by_key(|serial| named.is_some() && fits(named, serial));
+    // The one with the fewest phones to choose from chooses first.
+    let mut owed: Vec<&Owed> = owed.iter().collect();
+    owed.sort_by_key(|o| o.named.as_ref().map_or(usize::MAX, BTreeSet::len));
+    let mut kept = BTreeSet::new();
+    for o in owed {
+        let theirs: Vec<String> = order
+            .iter()
+            .filter(|serial| !kept.contains(**serial) && fits(o.named.as_ref(), serial))
+            .take(o.lacks as usize)
+            .map(|serial| (*serial).clone())
+            .collect();
+        kept.extend(theirs);
+    }
+    kept
+}
+
+/// Whether `owner`, holding `held` phones, would pass its cap with the phones `d` lacks and those
+/// `owed` to its own earlier requests: that would leave them waiting at the cap.
+pub fn owed_past_cap(owed: &[Owed], owner: &str, d: &DeviceNeed, held: u32) -> bool {
+    let own = owed_to(owed, owner);
+    own > 0 && held.saturating_add(own).saturating_add(d.lacks) > d.cap
 }
 
 /// Whether waiter `e`'s owner is at a cap, so that only one of its own leases ending serves it.
@@ -256,8 +401,11 @@ pub fn queue_turn(queue: &[QueueEntry], me: i64, counts: &Counts<'_>, now: i64) 
         }
     })?;
     (head.id != me).then(|| {
+        let waits_for = head
+            .waits_for
+            .map_or_else(String::new, |what| format!(" for {}", what.words()));
         format!(
-            "queued behind {} (waiting since {} min)",
+            "queued behind {} (waiting since {} min{waits_for})",
             head.label,
             js_round((now - head.created) as f64 / 60.0)
         )
@@ -356,6 +504,8 @@ mod tests {
             named: None,
             own: false,
             memory: MemoryClaim::None,
+            waits_for: None,
+            reserved: false,
         }
     }
 
@@ -375,6 +525,8 @@ mod tests {
             named: None,
             own: false,
             memory: MemoryClaim::None,
+            waits_for: None,
+            reserved: false,
         }
     }
 
@@ -578,6 +730,110 @@ mod tests {
         assert!(!goes(first(MemoryClaim::Part, None)));
         assert!(!goes(first(MemoryClaim::Part, emulator)));
         assert!(!goes(first(MemoryClaim::Job, None)));
+    }
+
+    #[test]
+    fn the_wait_behind_another_says_what_that_one_waits_for() {
+        for (what, words) in [
+            (WaitsFor::Memory, "memory"),
+            (WaitsFor::Turn, "its turn"),
+            (WaitsFor::Slot, "a stack slot"),
+            (WaitsFor::Phone, "a phone"),
+        ] {
+            let first = QueueEntry {
+                waits_for: Some(what),
+                ..other(1)
+            };
+            assert_eq!(
+                queue_turn(&[first, lead(2)], 2, &counts(&held(0)), 60).as_deref(),
+                Some(
+                    format!("queued behind codex:200 @ main (waiting since 1 min for {words})")
+                        .as_str()
+                )
+            );
+        }
+    }
+
+    /// [`phone_waiter`] for a stack too, which waits for memory.
+    fn memory_waiter(id: i64, lacks: u32, named: &[&str]) -> QueueEntry {
+        let phones = phone_waiter(id, false, named);
+        QueueEntry {
+            devices: phones.devices.map(|d| DeviceNeed { lacks, ..d }),
+            memory: MemoryClaim::Part,
+            waits_for: Some(WaitsFor::Memory),
+            ..phones
+        }
+    }
+
+    #[test]
+    fn the_phones_asked_for_with_a_stack_are_kept_from_a_request_that_passes_it() {
+        let free = ["R1", "R2", "R3"].map(str::to_owned);
+        let keeps = |ahead: &[QueueEntry], named: &[&str]| -> Vec<String> {
+            let me = phone_waiter(9, false, named);
+            let queue = [ahead, std::slice::from_ref(&me)].concat();
+            let owed = owed(&queue, 9, &[]);
+            kept(&owed, &free, me.named.as_ref()).into_iter().collect()
+        };
+        let any = memory_waiter(1, 1, &[]);
+        let two = memory_waiter(2, 2, &[]);
+        let first = memory_waiter(3, 1, &["R1"]);
+        let model = memory_waiter(4, 1, &["R1", "R2"]);
+        assert_eq!(keeps(std::slice::from_ref(&any), &[]), ["R3"]);
+        assert_eq!(keeps(std::slice::from_ref(&any), &["R3"]), ["R2"]);
+        assert_eq!(keeps(&[two], &["R3"]), ["R1", "R2"]);
+        assert_eq!(keeps(&[model.clone(), first.clone()], &[]), ["R1", "R2"]);
+        assert_eq!(keeps(&[any.clone(), first], &["R1"]), ["R1", "R3"]);
+        assert_eq!(keeps(&[model], &["R2"]), ["R1"]);
+        // A stack alone asks for no phone, and one short of a phone has none here to keep.
+        let stack = QueueEntry {
+            devices: None,
+            ..any.clone()
+        };
+        let short = QueueEntry {
+            devices: phone_waiter(1, true, &[]).devices,
+            ..any
+        };
+        assert!(keeps(&[stack, short], &[]).is_empty());
+    }
+
+    #[test]
+    fn a_waiter_for_memory_is_owed_no_more_phones_than_its_owners_cap_lets_it_take() {
+        let any = |id: i64| {
+            let two = memory_waiter(id, 2, &[]);
+            QueueEntry {
+                owner: "a:o".to_owned(),
+                devices: two.devices.map(|d| DeviceNeed {
+                    mode: Mode::Any,
+                    ..d
+                }),
+                ..two
+            }
+        };
+        let held = Holding {
+            id: 1,
+            project: None,
+            slot: None,
+            phones: 1,
+            worktree: "elsewhere".to_owned(),
+            owner: "a:o".to_owned(),
+            owner_label: "codex:200".to_owned(),
+            own: false,
+        };
+        let lacks = |queue: &[QueueEntry], leases: &[Holding]| -> Vec<u32> {
+            owed(queue, 9, leases).iter().map(|o| o.lacks).collect()
+        };
+        // The cap is 2: the second of the owner's requests finds it taken up by the first.
+        assert_eq!(lacks(&[any(1), any(2)], &[]), [2]);
+        assert_eq!(lacks(&[any(1), any(2)], &[held]), [1]);
+    }
+
+    #[test]
+    fn an_owner_leaves_its_own_earlier_request_room_under_its_phone_cap() {
+        let mine = phone_waiter(2, false, &[]).devices.expect("a phone");
+        let owed = owed(&[memory_waiter(1, 1, &[])], 2, &[]);
+        assert!(!owed_past_cap(&owed, "1:o", &mine, 0));
+        assert!(owed_past_cap(&owed, "1:o", &mine, 1));
+        assert!(!owed_past_cap(&owed, "2:o", &mine, 1));
     }
 
     #[test]

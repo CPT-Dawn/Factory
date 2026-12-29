@@ -514,7 +514,8 @@ fn a_job_stays_behind_one_that_was_queued_behind_another(what: &str) {
     // A job, so that its end is seen at once: no look of its own is held.
     let ahead = Job::start(&sandbox, &a, &first, "verify");
     holds(&sandbox, 0, 1);
-    let older = waiting(&sandbox, &b, &second, what, "queued behind");
+    let behind = "job verify (waiting since 0 min for memory)";
+    let older = waiting(&sandbox, &b, &second, what, behind);
     let looks = StackLooks::hold_waiting(&sandbox, 1, &c, &third);
     ahead.kill_devlab();
     finish(ahead.child);

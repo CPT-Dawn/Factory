@@ -147,6 +147,7 @@ fn try_book(lab: &Lab, p: &JobParams, waiter: i64) -> Answer<Result<JobRow, Stri
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            takes_owed: false,
             job: Some(JobAsk {
                 name: p.name.clone(),
                 need_mb,
@@ -157,7 +158,12 @@ fn try_book(lab: &Lab, p: &JobParams, waiter: i64) -> Answer<Result<JobRow, Stri
                 store::delete_waiter(c, waiter)?;
                 Ok(jobs::insert(c, p, need_mb, now)?)
             }
-            Decision::Wait(why) | Decision::Refuse(why) => Err(why),
+            Decision::Wait(why) | Decision::Refuse(why) => {
+                if events::waiting(c, waiter, &why)? {
+                    lab.notify_waiters();
+                }
+                Err(why)
+            }
         })
     })
 }
