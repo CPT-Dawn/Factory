@@ -56,6 +56,8 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 - A `factory wait ci` makes the CI watcher read the repo it waits on, and no longer every repo in `~/Kode`. Each start of a wait had cost about 40 repos at eight `gh` calls each. A repo nothing watches is read once an hour instead, its main too.
 - The CI watcher sends every repo's ETags again. It forgot those of each repo a read left out, so that repo's next read was charged in full.
 - An emulator that crashes or is stopped gives its place back at once, and one whose config changed starts again. Newer systemd (seen with 262) answers 4 for a unit that is gone, which the lab did not take for ended: the place stayed taken for up to 10 minutes, and a changed AVD failed with "would not stop".
+- An emulator no longer stays `booting` with nothing booting it, its memory booked and every waiter behind it, until `factory.service` restarts. The daemon stops and forgets such an emulator within a minute.
+- An emulator that ends while a lease holds it, as one a flow powers off, is no longer booted for another lease. That boot failed with `UNIQUE constraint failed: lease_devices.serial`, exit 77.
 - A leased phone that a loose cable drops off adb keeps its lease when it is back within 10 s. Its reverses are put back, the run does not end in exit 76, and no notification is sent.
 - A phone whose shell hangs no longer holds up the lease of another phone.
 - A stack that comes up while another request is looked at counts in room. Two stacks could start where memory had room for one.

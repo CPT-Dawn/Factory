@@ -48,6 +48,8 @@ mod lab_api;
 #[cfg(test)]
 mod lab_avd;
 #[cfg(test)]
+mod lab_boots;
+#[cfg(test)]
 mod lab_each;
 #[cfg(test)]
 mod lab_events;

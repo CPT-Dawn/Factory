@@ -31,8 +31,7 @@ use factory_core::lab::devices::{
     rotate_phones, shown_since,
 };
 use factory_core::lab::emulator::{
-    Boot, Settle, State, after_restart, boot_step, booting_note, free_indexes, index_of, serial_of,
-    unit_name,
+    Boot, State, boot_step, booting_note, free_indexes, index_of, serial_of, unit_name,
 };
 use factory_core::lab::events::waits_for_slot_or_device;
 use factory_core::lab::events::{Asked, LeaseEnd};
@@ -96,6 +95,7 @@ const AWAY_GRACE_MS: i64 = 30_000;
 /// How long a caller may take to say it has its grant before the grant is given back.
 const RECEIVED_TIMEOUT: Duration = Duration::from_secs(10);
 
+mod boots;
 mod cleanup;
 mod named;
 mod phones;
@@ -138,6 +138,8 @@ pub struct Lab {
     marks: Mutex<HashMap<String, Mark>>,
     /// Each phone's ABI, by serial, once a grant has read it: a phone's never changes.
     abis: Mutex<HashMap<String, String>>,
+    /// The emulators whose boot or discard runs.
+    boots: Arc<boots::Boots>,
     /// The devices an ended lease is being cleaned off.
     cleanups: Arc<cleanup::Cleanups>,
     /// The lines of the reservations writes dropped since the last `gc` was told them.
@@ -328,6 +330,7 @@ impl Lab {
             phones: OnceLock::new(),
             marks: Mutex::new(HashMap::new()),
             abis: Mutex::new(HashMap::new()),
+            boots: Arc::default(),
             cleanups: Arc::default(),
             untold: Mutex::new(Vec::new()),
             list_gate: Mutex::new(()),
@@ -407,28 +410,11 @@ impl Lab {
     }
 
     /// Settles the emulators an earlier daemon left booting: their booter died with it, so
-    /// they are stopped and forgotten, never marked ready. And takes up the jobs it left running.
-    /// Runs beside the daemon.
+    /// they are stopped and forgotten ([`Lab::discard_unattended`]), never marked ready. And takes
+    /// up the jobs it left running. Runs beside the daemon.
     pub fn recover(self: &Arc<Self>) {
         self.recover_jobs();
-        let Ok(rows) = self.write(|c, _| store::emulators(c)) else {
-            return;
-        };
-        let orphans: Vec<store::EmulatorRow> = rows
-            .into_iter()
-            .filter(|r| after_restart(State::from_word(&r.state)) == Settle::StopAndForget)
-            .collect();
-        if orphans.is_empty() {
-            return;
-        }
-        let lab = Arc::clone(self);
-        let _ = std::thread::Builder::new()
-            .name("lab-recover".to_owned())
-            .spawn(move || {
-                for row in orphans {
-                    lab.discard(row.idx, row.avd);
-                }
-            });
+        self.discard_unattended();
     }
 
     /// The device list, once adb has shown one; empty when adb shows none in [`FIRST_LIST`].
@@ -1582,8 +1568,8 @@ struct Taken {
     granted: Granted,
     /// The lease is new to this request.
     fresh: bool,
-    /// The emulators to boot, by index; each is in the store as booting.
-    boots: Vec<u32>,
+    /// The boot of the emulators to boot; each is in the store as booting.
+    boots: boots::Underway,
     /// The idle emulators that run on until their place boots again, as the store had them.
     replaced: Vec<store::EmulatorRow>,
     /// The phones just granted, whose ABI is still to be read.
@@ -2490,11 +2476,14 @@ fn try_grant(
                 store::emulator_held(c, serial)?;
                 reused.push(serial.clone());
             }
-            // An emulator serial the machine config reserves is one devlab never boots (#212).
+            // An emulator serial the machine config reserves is one devlab never boots (#212). Nor
+            // does it boot one a lease still holds, whose emulator ended and was forgotten: that
+            // lease's commands would reach the new one, and no second lease can hold it (#370).
             let mut skipped = used.clone();
             skipped.extend(
                 context::reserved_devices()
                     .iter()
+                    .chain(&taken)
                     .filter_map(|serial| index_of(serial, ask.port_base)),
             );
             replaced = store::emulators(c)?;
@@ -2554,7 +2543,7 @@ fn try_grant(
                 ci_booked_mb: facts.ci_booked_mb,
             },
             fresh,
-            boots,
+            boots: lab.boots.begin(boots),
             replaced,
             phones,
             reused,
@@ -2637,10 +2626,11 @@ async fn settle<W: AsyncWrite + Unpin>(
     let Some(ask) = p.devices.clone() else {
         return Ok(taken.granted.lease);
     };
-    if !taken.boots.is_empty() {
-        let note = Outcome::Note(booting_note(taken.boots.len()));
+    let booting = taken.boots.idxs();
+    if !booting.is_empty() {
+        let note = Outcome::Note(booting_note(booting.len()));
         send(writer, id, note).await;
-        if let Err(why) = boot(lab, &ask, lease_id, &taken.boots, &taken.replaced).await {
+        if let Err(why) = boot(lab, &ask, lease_id, booting, &taken.replaced).await {
             let lab = Arc::clone(lab);
             let (phones, reused) = (taken.phones.clone(), taken.reused.clone());
             blocking(move || {
@@ -2736,7 +2726,9 @@ impl Lab {
 /// Boots the emulators at `idxs` for lease `lease`. They stay booting until every one has
 /// finished, then join the lease together. One whose unit won't start or ends, or that doesn't
 /// boot in time, fails them all: those still booting are stopped and forgotten, never marked
-/// ready, and those that finished idle. One of `replaced` that still runs idles on.
+/// ready, and those that finished idle. One of `replaced` that still runs idles on. Those whose
+/// hand-over fails are still booting in the store: the keeper stops and forgets them once this
+/// boot is over ([`Lab::discard_unattended`]).
 async fn boot(
     lab: &Arc<Lab>,
     ask: &DeviceAsk,
@@ -2904,7 +2896,8 @@ impl Lab {
         let lab = Arc::clone(self);
         let _ = blocking(move || {
             for spec in &booting {
-                lab.discard(spec.idx, spec.avd.clone());
+                let underway = lab.boots.begin(vec![spec.idx]);
+                lab.discard(spec.idx, &spec.avd, underway);
             }
             for spec in &unstarted {
                 let was = replaced
@@ -2924,40 +2917,40 @@ impl Lab {
 
     /// Stops the emulator at `idx`, which runs AVD `avd` and whose boot began and won't finish,
     /// without saving a snapshot, then forgets it ([`SystemdEmulators::discard`]). While its unit
-    /// runs on after a discard that failed, its row stays booting, so no grant starts that unit
-    /// again, and a thread tries the discard again every [`DISCARD_RETRY`] until the unit has ended
-    /// (#309). Blocks.
-    fn discard(self: &Arc<Self>, idx: u32, avd: String) {
-        let unit = unit_name(idx);
-        // Done with the unit: the discard finished, or the unit ended though the snapshot stays,
-        // which the AVD's mark keeps its next start from loading.
-        let ended = |unit: &str, avd: &str| match android::emulators().discard(unit, avd) {
-            Ok(()) => true,
-            Err(why) => {
+    /// runs on after a discard that failed, or the store can't forget it, its row stays booting, so
+    /// no grant starts that unit again, and a thread tries again every [`DISCARD_RETRY`] until it is
+    /// forgotten (#309). `underway` is this discard, over once it is. Blocks.
+    fn discard(self: &Arc<Self>, idx: u32, avd: &str, underway: boots::Underway) {
+        let (unit, avd) = (unit_name(idx), avd.to_owned());
+        let forgotten = move |lab: &Lab| {
+            // Done with the unit: the discard finished, or the unit ended though the snapshot
+            // stays, which the AVD's mark keeps its next start from loading.
+            if let Err(why) = android::emulators().discard(&unit, &avd) {
                 eprintln!("factory: lab: {why}");
-                android::emulators().unit_active(unit) == Some(false)
+                if android::emulators().unit_active(&unit) != Some(false) {
+                    return false;
+                }
             }
-        };
-        let forget = move |lab: &Lab| {
-            let _ = lab.write(|c, _| store::delete_emulator(c, idx, "booting"));
+            if let Err(e) = lab.write(|c, _| store::delete_emulator(c, idx, "booting")) {
+                eprintln!("factory: lab: cannot forget {unit}: {}", e.message);
+                return false;
+            }
             lab.notify_waiters();
+            true
         };
-        if ended(&unit, &avd) {
-            forget(self);
+        if forgotten(self) {
             return;
         }
         let lab = Arc::clone(self);
-        let _ = std::thread::Builder::new()
-            .name("lab-discard".to_owned())
-            .spawn(move || {
-                loop {
-                    std::thread::sleep(look_every(DISCARD_RETRY));
-                    if ended(&unit, &avd) {
-                        break;
-                    }
+        keeper::on_thread("lab-discard", move || {
+            let _underway = underway;
+            loop {
+                std::thread::sleep(look_every(DISCARD_RETRY));
+                if forgotten(&lab) {
+                    return;
                 }
-                forget(&lab);
-            });
+            }
+        });
     }
 }
 
