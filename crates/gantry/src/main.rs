@@ -31,6 +31,7 @@ mod prune;
 mod quotas;
 mod recall;
 mod rename;
+mod replay;
 mod review;
 mod reviewer_trial;
 mod reviews;
@@ -240,6 +241,7 @@ fn run(command: Command, json: bool) -> ExitCode {
             escalation,
             standalone,
             eval,
+            unlogged: false,
             setting,
             follow_up,
         })
@@ -257,6 +259,9 @@ fn run(command: Command, json: bool) -> ExitCode {
         Command::Trial {
             command: TrialCommand::Report { experiment },
         } => stats::trials::run(experiment),
+        Command::Trial {
+            command: TrialCommand::Admit { setting },
+        } => replay::admit(&setting),
         // Answered in `main`: a hook prints its own protocol, not the output contract's line.
         Command::Hook { .. } => unreachable!("main answers hooks before it gets here"),
         Command::Install { units } => install::install(units.as_deref()),

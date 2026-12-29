@@ -142,6 +142,8 @@ pub struct GitRepo {
     /// Whether the repository is found from `dir` whatever this process inherited: none of the
     /// variables that say where a repository is ([`gantry_core::git_env`]) reach git.
     from_dir: bool,
+    /// Whether git runs the repository's hooks.
+    hooks: bool,
 }
 
 impl GitRepo {
@@ -151,6 +153,7 @@ impl GitRepo {
             git_dir: None,
             work_tree: None,
             from_dir: false,
+            hooks: true,
         }
     }
 
@@ -160,6 +163,13 @@ impl GitRepo {
     /// line (`GIT_CONFIG_COUNT`) still reaches it.
     pub fn found_from_dir(mut self) -> GitRepo {
         self.from_dir = true;
+        self
+    }
+
+    /// The same repository with its hooks off: a checkout only a reviewer reads needs none of the
+    /// dependencies a `post-checkout` installs.
+    pub fn without_hooks(mut self) -> GitRepo {
+        self.hooks = false;
         self
     }
 
@@ -183,6 +193,9 @@ impl GitRepo {
             for name in gantry_core::git_env::REPO_LOCATION {
                 cmd.env_remove(name);
             }
+        }
+        if !self.hooks {
+            cmd.args(["-c", "core.hooksPath=/dev/null"]);
         }
         cmd.args(args)
             .current_dir(&self.dir)

@@ -21,8 +21,7 @@ use crate::quotas::AGY_QUERY;
 /// reports, and does not gate (`gantry quota claude` does).
 pub fn quota(json_output: bool) -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
-    let agy: Agy =
-        client::call_streaming(&paths, AGY_QUOTA, &json!({}), Some(AGY_QUERY), &mut |_| {})?;
+    let agy = usage(&paths)?;
     let json = serde_json::to_value(&agy).unwrap_or(Value::Null);
     said(
         &agy,
@@ -30,6 +29,11 @@ pub fn quota(json_output: bool) -> Result<Done, Failure> {
         json,
         (!json_output).then(|| paths.agy_quota()).as_deref(),
     )
+}
+
+/// agy's quota groups as the daemon reads them now.
+pub fn usage(paths: &Paths) -> Result<Agy, Failure> {
+    client::call_streaming(paths, AGY_QUOTA, &json!({}), Some(AGY_QUERY), &mut |_| {})
 }
 
 /// The listing is where a long answer's rows go, when the caller wants the plain output: `--json`

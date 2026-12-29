@@ -79,7 +79,7 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         files: &files,
         clis: cli::trees(),
         settings: text(&paths.claude.join("settings.json")),
-        catalog: texts(&paths.claude.join("cache/model-catalog"), "json"),
+        catalog: catalog(paths),
         review_models: review_models(paths),
         trial_models: trial_models(paths),
         instructions: doc(&paths.claude.join("CLAUDE.md"), "~/.claude/CLAUDE.md"),
@@ -273,6 +273,11 @@ fn has_ending(path: &Path, ending: &str) -> bool {
 }
 
 /// The texts of the files in `dir` with this `ending`.
+/// The text of each file of Claude Code's model catalog.
+pub fn catalog(paths: &Paths) -> Read<Vec<String>> {
+    texts(&paths.claude.join("cache/model-catalog"), "json")
+}
+
 fn texts(dir: &Path, ending: &str) -> Read<Vec<String>> {
     let files = entries(dir)?;
     files

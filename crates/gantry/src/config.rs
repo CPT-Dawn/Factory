@@ -150,6 +150,15 @@
 //! proof_percent = 95                # how certain a verdict has to be: 80 to 99.9, default 95; at hard 96 to 99.9, default 99
 //! ```
 //!
+//! Its `[replay]` table names the case set a model no harness listed before is tried on, once, before
+//! it touches real work (`gantry trial admit`, spec #378). Without it no model is replayed.
+//!
+//! ```toml
+//! [replay]
+//! cases = "~/private/cases.json"   # the finished tickets, as docs/stats.md lists their fields
+//! repo = "~/Kode/App"              # a checkout that has their commits
+//! ```
+//!
 //! Its `[doctor]` table says what `gantry doctor` holds the machine to:
 //!
 //! ```toml
@@ -171,7 +180,7 @@ use gantry_core::stats::plans::{Plan, PlanPrice};
 use gantry_core::stats::prices::HARNESSES;
 use gantry_core::tier::Tier;
 use gantry_core::timestamp::Timestamp;
-use gantry_core::trial::{LowestShare, Proof, Role, Setting, Trial, names_max};
+use gantry_core::trial::{LowestShare, Proof, Role, Setting, Trial, named_effort, names_max};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use toml::Spanned;
@@ -238,6 +247,19 @@ impl ReviewSetup {
             Tier::Trivial => &self.trivial,
             Tier::Spec => &self.spec,
         }
+    }
+
+    /// The setting each step of `tier`'s chain runs; none for one that leaves its model or effort to
+    /// the CLI.
+    pub fn settings(&self, tier: Tier) -> Vec<Option<Setting>> {
+        let setting = |step: &Step| {
+            let backend = &self.backends[step.backend];
+            let model = self.model(step)?;
+            let effort = step.effort.clone().or_else(|| backend.effort.clone());
+            let effort = effort.or_else(|| named_effort(model))?;
+            Setting::parse(&format!("{}:{model}:{effort}", cli_name(backend.cli))).ok()
+        };
+        self.chain(tier).iter().map(setting).collect()
     }
 
     /// The one step `text`, `pool:model:effort` with none left out, names.
@@ -803,6 +825,39 @@ fn hold_at(path: &Path, table: &str, given: Option<f64>, default: f64) -> Result
             path.display()
         ))),
     }
+}
+
+/// The part of the config `[replay]` is, read apart from the rest, as `[[trial]]` is.
+#[derive(Deserialize)]
+struct ReplayConfigFile {
+    replay: Option<ReplaySection>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReplaySection {
+    cases: String,
+    repo: String,
+}
+
+/// Where the case set of a new model's replay is.
+pub struct ReplaySet {
+    /// `[replay] cases`: the JSON file that lists them.
+    pub cases: PathBuf,
+    /// `[replay] repo`: a checkout of the repo that has their commits.
+    pub repo: PathBuf,
+}
+
+/// The `[replay]` section; none without one.
+pub fn replay(paths: &Paths) -> Result<Option<ReplaySet>, Failure> {
+    let path = paths.config_file();
+    let text = read(&path)?;
+    let file: ReplayConfigFile =
+        toml::from_str(&text).map_err(|e| bad(&path, &text, e.message().trim(), &e))?;
+    Ok(file.replay.map(|set| ReplaySet {
+        cases: expand_home(&set.cases),
+        repo: expand_home(&set.repo),
+    }))
 }
 
 /// The part of the config `[[trial]]` is, read apart from the rest: a trial that is refused must

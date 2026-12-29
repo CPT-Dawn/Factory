@@ -23,7 +23,7 @@ mod repos;
 pub use alias::{Callers, OldCalls};
 pub use harness::{Cli, Doc, Files, Skill};
 pub use machine::{Avd, Avds, Daemon, PrivateList};
-pub use models::Replies;
+pub use models::{Replies, sections};
 pub use paths::quoted as quoted_paths;
 pub use record::Used;
 pub use repos::{Branch, Done, Repo, Run, Worktree};

@@ -64,8 +64,26 @@ pub struct Difference {
     pub high: f64,
 }
 
+/// How many standard errors a paired difference has to be from 0 to be clear: one-sided 95%.
+const PAIRED_CLEAR: f64 = 1.645;
+
 impl Difference {
-    fn clearly_less(&self) -> bool {
+    /// The difference in the share of `cases` two settings were right about, both having had each
+    /// of them: only the default was right about `lost`, and only the other about `won`. The spread
+    /// starts with one case that moved, since cases that all moved one way would leave it none.
+    pub fn paired(lost: usize, won: usize, cases: usize) -> Difference {
+        let (lost, won, cases) = (lost as f64, won as f64, cases as f64);
+        let estimate = (won - lost) / cases;
+        let squares = lost + won - cases * estimate.powi(2);
+        let error = ((squares + 1.0) / (cases + 1.0) / cases).sqrt();
+        Difference {
+            estimate,
+            low: estimate - PAIRED_CLEAR * error,
+            high: estimate + PAIRED_CLEAR * error,
+        }
+    }
+
+    pub fn clearly_less(&self) -> bool {
         self.high < 0.0
     }
 

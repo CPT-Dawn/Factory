@@ -22,6 +22,7 @@ use super::{Metrics, cannot, repos};
 use crate::config;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
+use crate::replay;
 
 /// How long after a ticket landed, or its work stopped, a fix still counts against it: the same
 /// for every ticket, and none is weighed before.
@@ -375,24 +376,31 @@ pub fn better(paths: &Paths, trial: &Trial) -> f64 {
         .unwrap_or(NO_EVIDENCE)
 }
 
-/// The verdicts reached that the command `by` has not said yet, which counts as said from now on.
+/// The verdicts reached and the new models that the command `by` has not said yet, which count as said
+/// from now on.
 /// A store that can't be read or written has none to say until it can.
 pub fn news(paths: &Paths, by: &str) -> Vec<String> {
     let said = |db: &Connection| -> rusqlite::Result<Vec<String>> {
-        let mut news = Vec::new();
-        for found in kept(db, NEWS_WAITS)? {
-            let (Some(says), true) = (found["says"].as_str(), found["reached"] == true) else {
-                continue;
-            };
+        let reached = |found: Value| {
+            let says = found["says"]
+                .as_str()
+                .filter(|_| found["reached"] == true)?;
             let part = |key: &str| found[key].as_str().unwrap_or_default().to_owned();
             let key = ["role", "tier", "trial"].map(part).join(":");
+            Some((key, format!("{says}; see gantry trial report")))
+        };
+        // No row before the first pass with a trial, and a new model is told all the same.
+        let verdicts = kept(db, NEWS_WAITS).unwrap_or_default();
+        let told = verdicts.into_iter().filter_map(reached);
+        let mut news = Vec::new();
+        for (key, says) in told.chain(replay::news(paths)) {
             let new = db.execute(
                 "INSERT INTO meta (key, value) VALUES (?1, ?2)
                  ON CONFLICT (key) DO UPDATE SET value = ?2 WHERE value <> ?2",
-                [&format!("trial-said:{by}:{key}"), says],
+                [&format!("trial-said:{by}:{key}"), &says],
             )?;
             if new > 0 {
-                news.push(format!("{says}; see gantry trial report"));
+                news.push(says);
             }
         }
         Ok(news)

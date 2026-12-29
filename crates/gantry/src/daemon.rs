@@ -179,6 +179,9 @@ pub fn run(json: bool) -> Result<(), Failure> {
         if crate::paths::doctor_runs() {
             crate::doctor::keep(paths.clone(), Arc::clone(&ledger), doctor_store);
         }
+        if crate::paths::model_looks() {
+            crate::replay::keep(paths.clone());
+        }
         let docket = Arc::new(DocketKeeper::new(github));
         if crate::paths::docket_searches() {
             tokio::spawn(Arc::clone(&docket).run());

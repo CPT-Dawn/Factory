@@ -299,6 +299,13 @@ pub fn doctor_runs() -> bool {
     test_path("GANTRY_DOCTOR_RUNS").is_none_or(|value| value != Path::new("off"))
 }
 
+/// Whether the daemon looks for new models (#386): always, but in the test build whose
+/// `$GANTRY_MODEL_LOOKS` is `off`, as the test sandbox sets it unless a test asks for them: a look
+/// asks agy when the daemon starts, which races any test that counts its calls.
+pub fn model_looks() -> bool {
+    test_path("GANTRY_MODEL_LOOKS").is_none_or(|value| value != Path::new("off"))
+}
+
 /// How full the disk is, in percent, for `gantry doctor`: none, so it asks the disk; the test
 /// build is told by `$GANTRY_DISK_PERCENT`, as a test can't fill the disk it runs on.
 pub fn disk_percent() -> Option<f64> {
@@ -414,6 +421,11 @@ impl Paths {
     /// Where review.sh and `gantry review` keep each review's files, one dir per repo.
     pub fn reviews(&self) -> PathBuf {
         self.state.join("reviews")
+    }
+
+    /// What the models' replays keep: the answers, and the models the harnesses listed.
+    pub fn trials(&self) -> PathBuf {
+        self.state.join("trials")
     }
 
     /// The lab's lease store, which the daemon alone writes.
