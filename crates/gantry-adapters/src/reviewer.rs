@@ -828,7 +828,7 @@ const HERDR_PANE_VARS: [&str; 5] = [
 ];
 
 /// Takes herdr's pane variables out of `cmd`, a review, so it can't pose as the caller's pane.
-fn leave_herdr(cmd: &mut Command) {
+pub(crate) fn leave_herdr(cmd: &mut Command) {
     for var in HERDR_PANE_VARS {
         cmd.env_remove(var);
     }
@@ -840,7 +840,7 @@ fn run(cmd: Command, timeout: Duration) -> Result<Option<Option<i32>>, ReviewerE
 }
 
 /// How a backend's command ended: none when it succeeded, else the code it exited with.
-fn exit_of(
+pub(crate) fn exit_of(
     ran: Result<std::process::Output, RunError>,
 ) -> Result<Option<Option<i32>>, ReviewerError> {
     match ran {

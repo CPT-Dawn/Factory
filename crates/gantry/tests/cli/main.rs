@@ -22,6 +22,8 @@ mod cockpit_lab;
 mod codex;
 #[cfg(test)]
 mod commit_msg;
+#[cfg(test)]
+mod defects;
 mod devlab_golden;
 mod docket;
 #[cfg(test)]

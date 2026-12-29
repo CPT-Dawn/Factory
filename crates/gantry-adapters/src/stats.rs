@@ -1,11 +1,12 @@
 //! What a stats pass reads of git and GitHub (`gantry stats collect`, the daemon's passes):
-//! the harness versions and each repo's commits through git, and each repo's workflow runs and
-//! pull requests through `gh api`, every page a conditional read.
+//! the harness versions, each repo's commits and who wrote the lines a fix replaced through git,
+//! and each repo's workflow runs and pull requests through `gh api`, every page a conditional read.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use gantry_core::stats::defects::LANDED_FORMAT;
 use gantry_core::stats::git::{
     COMMIT_FORMAT, HARNESS_FORMAT, HARNESS_PATHS, HARNESS_TAG_FORMAT, HARNESS_TAGS,
 };
@@ -30,6 +31,25 @@ fn git(dir: &Path, args: &[&str], timeout: Duration) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// `git show` in the one form the defects are read in, whatever the user's config says.
+const SHOW: [&str; 7] = [
+    "-c",
+    "core.quotePath=false",
+    "show",
+    "--no-color",
+    "--no-ext-diff",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
+/// The repo's main: main, else master, else origin's HEAD, else HEAD.
+fn main_of(repo: &Path) -> &'static str {
+    ["main", "master", "origin/HEAD"]
+        .into_iter()
+        .find(|candidate| git(repo, &["rev-parse", "-q", "--verify", candidate], TIMEOUT).is_some())
+        .unwrap_or("HEAD")
 }
 
 impl GitHistory {
@@ -59,12 +79,7 @@ impl GitHistory {
     /// last `days` days, merges left out, as `COMMIT_FORMAT` and `--name-only` print them;
     /// None when git can't read them.
     pub fn commit_log(&self, repo: &Path, days: u32) -> Option<String> {
-        let main = ["main", "master", "origin/HEAD"]
-            .into_iter()
-            .find(|candidate| {
-                git(repo, &["rev-parse", "-q", "--verify", candidate], TIMEOUT).is_some()
-            })
-            .unwrap_or("HEAD");
+        let main = main_of(repo);
         let since = format!("--since={days}.days");
         git(
             repo,
@@ -78,6 +93,54 @@ impl GitHistory {
             ],
             TIMEOUT,
         )
+    }
+
+    /// Every commit on the repo's main, merges too, as `LANDED_FORMAT` prints them.
+    pub fn landed(&self, repo: &Path) -> Option<String> {
+        git(repo, &["log", main_of(repo), LANDED_FORMAT], TIMEOUT)
+    }
+
+    /// The commits in `to` and not in `from`, merges left out, one hash a line; None when either is
+    /// gone.
+    pub fn between(&self, repo: &Path, from: &str, to: &str) -> Option<String> {
+        let args = ["rev-list", "--no-merges", "--end-of-options", to];
+        git(repo, &[&args[..], &[&format!("^{from}")]].concat(), TIMEOUT)
+    }
+
+    /// What `commit` changed, with no context, changes of whitespace alone left out.
+    pub fn change(&self, repo: &Path, commit: &str) -> Option<String> {
+        git(
+            repo,
+            &[&SHOW[..], &["--format=", "-U0", "-w", "-M", commit]].concat(),
+            TIMEOUT,
+        )
+    }
+
+    /// `commit` with its message and its changes to `files`, or to every file when none is named.
+    pub fn shown(&self, repo: &Path, commit: &str, files: &[&str]) -> Option<String> {
+        let args = [&SHOW[..], &["--format=%B", commit, "--"], files].concat();
+        git(repo, &args, TIMEOUT)
+    }
+
+    /// The text of `file` in `commit`.
+    pub fn text(&self, repo: &Path, commit: &str, file: &str) -> Option<String> {
+        git(repo, &["show", &format!("{commit}:{file}")], TIMEOUT)
+    }
+
+    /// Who wrote the `runs` of lines of `file` in `commit`, as `git blame --porcelain` prints it: a line
+    /// that was only moved or indented since is its first writer's.
+    pub fn blame(
+        &self,
+        repo: &Path,
+        commit: &str,
+        file: &str,
+        runs: &[(u32, u32)],
+    ) -> Option<String> {
+        let runs: Vec<String> = runs.iter().map(|(a, b)| format!("-L{a},{b}")).collect();
+        let mut args = vec!["blame", "--porcelain", "-w", "-M", "-C"];
+        args.extend(runs.iter().map(String::as_str));
+        args.extend([commit, "--", file]);
+        git(repo, &args, TIMEOUT)
     }
 
     /// The git common dir of the checkout `dir` is in: a worktree's is its main repo's.
