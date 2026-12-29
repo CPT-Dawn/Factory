@@ -183,7 +183,8 @@ bundle_bytes files` and the report's `FINDINGS:` words, `from` and `head` as 8 c
 CLI (`agy`, `codex`, `claude`), `pool` the backend. gantry adds `backend`, `fallback_from`, `skipped`,
 `failed`, `same_vendor`, `eval`, `findings`, `began` (when the daemon noted the run's start) and the counts. A review
 that drew its reviewer adds `trial` (`<default> vs <challenger>`), `setting` (the one drawn), `probability` (its chance to
-be drawn) and `ran` (the one that ran), each setting as `harness:model:effort`.
+be drawn) and `ran` (the one that ran), each setting as `harness:model:effort`. agy is given no effort for a Flash
+model, so the event has no `effort` then, and `ran` has the one the model's name ends in, else the one the chain asked for.
 
 ## What the shim prints and returns
 

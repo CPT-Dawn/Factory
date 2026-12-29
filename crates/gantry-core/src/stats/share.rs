@@ -141,14 +141,22 @@ impl UsageModel {
 
 /// The stretches of `harness`'s weeks: when each began and ended, and how far the week moved.
 /// One ends at the first reading [`STRETCH_MS`] after it began, and none runs across a reset.
+/// All are of one quota group, as each group has a week of its own.
 fn stretches(harness: &Harness, history: &[HistoryRow]) -> Vec<(i64, i64, f64)> {
     let mut found = Vec::new();
     let mut began: Option<&HistoryRow> = None;
-    let weekly = history
-        .iter()
-        .filter(|r| r.harness == harness.name && r.window == WindowKind::Weekly)
-        .filter(|r| r.used_percent.is_finite());
-    for row in weekly {
+    let weekly = || {
+        history
+            .iter()
+            .filter(|r| r.harness == harness.name && r.window == WindowKind::Weekly)
+            .filter(|r| r.used_percent.is_finite())
+    };
+    // The keeper once kept a row for every group agy listed, another vendor's too. The latest
+    // row of a group the harness's models draw on names the one it keeps now.
+    let Some(plan) = weekly().rfind(|r| r.group.as_deref().is_none_or(|g| harness.sells(g))) else {
+        return found;
+    };
+    for row in weekly().filter(|r| r.group == plan.group) {
         // The reset a harness names moves by seconds from one reading to the next.
         let same_week = began.filter(|b| {
             (b.resets - row.resets).abs() < HOUR_MS && row.used_percent >= b.used_percent

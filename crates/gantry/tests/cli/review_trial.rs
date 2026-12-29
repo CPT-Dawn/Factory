@@ -141,6 +141,53 @@ fn the_rest_of_the_chain_follows_the_drawn_setting_as_it_stands() {
 }
 
 #[test]
+fn what_ran_names_its_effort_though_agy_is_given_none() {
+    // agy takes no effort for Flash, whether its name has the level or leaves it out. Both
+    // settings are the one under test, so any ticket draws it.
+    for setting in [
+        "agy:gemini-3.8-flash-high:high",
+        "agy:Gemini 3.8 Flash (High):high",
+        "agy:gemini-3.8-flash:high",
+    ] {
+        let lab = lab("standard", &["ok"]);
+        lab.models("gemini-3.8-flash-high\tGemini 3.8 Flash (High)\n");
+        let flash = |side: &str| format!("{side} = \"{setting}\"");
+        lab.configure(
+            &trial("standard")
+                .replace(&format!("default = \"{DEFAULT}\""), &flash("default"))
+                .replace(
+                    &format!("challenger = \"{CHALLENGER}\""),
+                    &flash("challenger"),
+                ),
+        );
+
+        clean(&lab.review(&["base", "t1-r1", DRAWS_CHALLENGER]));
+
+        let [_, drew, _, ran] = drawn(&lab);
+        assert_eq!((drew, ran), (json!(setting), json!(setting)));
+        assert_eq!(lab.last_event()["effort"], Value::Null);
+    }
+}
+
+#[test]
+fn a_fallback_with_its_effort_in_its_models_name_alone_ran_at_that_effort() {
+    let lab = lab("standard", &["limit", "ok"]);
+    lab.models("gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n");
+    lab.configure(&format!(
+        "{}\n[review.chains]\nstandard = [\"agy-gemini:gemini-3.8-flash-low\"]\n",
+        trial("standard")
+            .replace(CHALLENGER, "codex:gpt-6.2-sol:low")
+            .replace(DEFAULT, "codex:gpt-6.2-sol:medium")
+    ));
+
+    clean(&lab.review(&["base", "t1-r1", DRAWS_CHALLENGER]));
+
+    assert_eq!(lab.who(), ["codex", "agy gemini-3.8-flash-low"]);
+    let [.., ran] = drawn(&lab);
+    assert_eq!(ran, "agy:gemini-3.8-flash-low:low");
+}
+
+#[test]
 fn a_drawn_setting_the_chain_already_has_is_tried_once() {
     let lab = lab("standard", &["quota", "ok"]);
 

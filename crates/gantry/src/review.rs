@@ -56,6 +56,7 @@ use gantry_core::review::{
 use gantry_core::screens::{self, Screens};
 use gantry_core::tier::{self, Tier};
 use gantry_core::timestamp::Timestamp;
+use gantry_core::trial::named_effort;
 use serde_json::{Value, json};
 
 use crate::buildinfo;
@@ -283,7 +284,8 @@ struct Chosen {
     model: Option<String>,
     effort: Option<String>,
     /// `harness:model:effort` as asked for: a model the harness names otherwise once it has
-    /// answered still reads here as a trial's setting does.
+    /// answered still reads here as a trial's setting does, and so does an effort that only
+    /// the model's name or the step gives. Empty where nothing names one.
     setting: String,
 }
 
@@ -535,6 +537,13 @@ fn review(
             rules.as_deref(),
         );
         let (model, effort) = (reviewer.model(), reviewer.effort());
+        // agy takes no effort for a model whose name carries it (Flash), so the name says what
+        // ran, and a name that leaves it out runs as the step asks.
+        let ran_at = effort
+            .map(str::to_owned)
+            .or_else(|| model.and_then(named_effort))
+            .or_else(|| step.effort.clone())
+            .or_else(|| backend.effort.clone());
         run.chosen = Some(Chosen {
             pool: backend.name.clone(),
             cli: backend.cli,
@@ -544,7 +553,7 @@ fn review(
                 "{}:{}:{}",
                 config::cli_name(backend.cli),
                 model.unwrap_or_default(),
-                effort.unwrap_or_default()
+                ran_at.unwrap_or_default()
             ),
         });
         match reviewer.preflight() {
