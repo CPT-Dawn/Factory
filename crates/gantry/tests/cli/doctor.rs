@@ -414,6 +414,123 @@ fn a_model_the_catalog_does_not_list_fails_and_an_overflow_one_warns() {
     );
 }
 
+/// A `[[trial]]` of eight lines, its first a blank one.
+const TRIAL: &str = r#"
+[[trial]]
+role = "builder"
+tier = "standard"
+default = "claude:opus:medium"
+challenger = "claude:sonnet:high"
+lowest_percent = 20
+
+"#;
+
+/// Asserts that the doctor refuses `config` at `line`, saying `why`.
+#[track_caller]
+fn refuses_trial(config: &str, line: usize, why: &str) {
+    let home = Home::new();
+    home.put("config/gantry/config.toml", config);
+    home.only(
+        "models",
+        "warning",
+        &format!("config.toml line {line}: {why}"),
+    );
+}
+
+#[test]
+fn a_trial_per_role_and_tier_is_taken_and_its_claude_models_are_checked() {
+    let home = Home::new();
+    let least = TRIAL.replace("lowest_percent = 20\n", "");
+    let other_role = TRIAL.replace("builder", "reviewer");
+    let other_tier = TRIAL.replace("standard", "hard");
+    home.put(
+        "config/gantry/config.toml",
+        &format!("{least}{other_role}{other_tier}"),
+    );
+    assert_eq!(home.found(), []);
+    home.put(
+        "config/gantry/config.toml",
+        &TRIAL.replace("sonnet", "claude-gone-1"),
+    );
+    home.only(
+        "models",
+        "failure",
+        "the builder trial at standard names `claude-gone-1`",
+    );
+}
+
+#[test]
+fn a_second_trial_for_a_role_and_tier_is_refused() {
+    refuses_trial(
+        &format!("{TRIAL}{TRIAL}"),
+        11,
+        "a second trial for builder at standard",
+    );
+}
+
+#[test]
+fn a_trial_for_an_unknown_role_is_refused() {
+    refuses_trial(
+        &TRIAL.replace("builder", "planner"),
+        3,
+        "\"planner\" is no role",
+    );
+}
+
+#[test]
+fn a_trial_with_a_lowest_share_outside_5_to_50_percent_is_refused() {
+    for percent in ["4.9", "51"] {
+        refuses_trial(
+            &TRIAL.replace("20", percent),
+            7,
+            &format!("lowest_percent is {percent}"),
+        );
+    }
+}
+
+#[test]
+fn a_trial_at_a_tier_that_keeps_its_fixed_setting_is_refused() {
+    for tier in ["trivial", "spec", "stnadard"] {
+        refuses_trial(
+            &TRIAL.replace("standard", tier),
+            4,
+            &format!("\"{tier}\" has no trials"),
+        );
+    }
+}
+
+#[test]
+fn a_trial_with_settings_two_effort_steps_apart_is_refused() {
+    refuses_trial(
+        &TRIAL.replace("sonnet:high", "opus:xhigh"),
+        6,
+        "claude:opus:xhigh is more than one effort step",
+    );
+}
+
+#[test]
+fn a_trial_that_names_max_is_refused() {
+    refuses_trial(
+        &TRIAL.replace("medium", "max"),
+        5,
+        "\"claude:opus:max\" names max",
+    );
+}
+
+#[test]
+fn a_trial_that_leaves_out_or_misspells_a_key_is_refused() {
+    refuses_trial(
+        &TRIAL.replace("role = \"builder\"\n", ""),
+        2,
+        "missing field `role`",
+    );
+    refuses_trial(
+        &TRIAL.replace("lowest_percent", "lowest"),
+        7,
+        "unknown field `lowest`",
+    );
+}
+
 #[test]
 fn a_dead_skill_link_and_a_missing_preload_fail() {
     let home = Home::new();
