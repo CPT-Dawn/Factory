@@ -13,12 +13,14 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
+use crate::history::HistoryRow;
 use crate::review::{Place, is_spec};
 use crate::timestamp::civil_from_days;
 
 use super::git::{self, HarnessCommit, HarnessTag};
 use super::js::{self, pad_end, pad_start, slot};
-use super::prices::{self, Usage, family};
+use super::plans::{Plan, PlanShare};
+use super::prices::{self, HARNESSES, Usage, family};
 
 /// One row of the `sessions` table. A count the store holds as NULL is 0, as JavaScript adds
 /// it; `requests` keeps its NULL, which `=== 0` and `> 0` tell apart.
@@ -34,6 +36,7 @@ pub struct Session {
     pub effort: Option<String>,
     pub harness: Option<String>,
     pub started: Option<i64>,
+    pub ended: Option<i64>,
     pub requests: Option<f64>,
     pub input: f64,
     pub cache_read: f64,
@@ -109,6 +112,11 @@ pub struct Store {
     pub prs: Vec<Pr>,
     pub harness: Vec<HarnessCommit>,
     pub harness_tags: Vec<HarnessTag>,
+    /// The usage history up to the last pass: what a later reading shows spent is in no session
+    /// yet.
+    pub readings: Vec<HistoryRow>,
+    /// What the config says of the owner's plans.
+    pub plans: Vec<Plan>,
 }
 
 const WEEK: i64 = 7 * 86400;
@@ -664,7 +672,7 @@ pub struct Report<'a> {
 /// Review runs outside Claude Code (Codex streams, agy results): reviewer cost, kept apart
 /// from builder sessions.
 fn reviewer_kind(kind: &str) -> bool {
-    kind == "codex" || kind == "agy"
+    prices::outside_claude(kind)
 }
 
 fn total_tokens(s: &Session) -> f64 {
@@ -673,7 +681,7 @@ fn total_tokens(s: &Session) -> f64 {
 
 /// A session's tokens as they are priced. A row written before the store split them has its
 /// totals under its last model, as short prompts with 5-minute cache writes.
-fn usage(s: &Session) -> Vec<Usage> {
+pub(super) fn usage(s: &Session) -> Vec<Usage> {
     s.usage
         .as_deref()
         .and_then(|u| serde_json::from_str(u).ok())
@@ -769,7 +777,7 @@ fn ticket(label: &str) -> Option<&str> {
     (ticket != "spec" && !is_spec(ticket)).then_some(ticket)
 }
 
-fn label_of(r: &Event) -> String {
+pub(super) fn label_of(r: &Event) -> String {
     present(r, "label").map_or_else(|| "?".to_owned(), js_string)
 }
 
@@ -823,7 +831,7 @@ impl Report<'_> {
 
     /// The events the report counts: all but a review that tried a reviewer out
     /// (`gantry review --eval`).
-    fn measured_events(&self) -> impl Iterator<Item = &Event> {
+    pub(super) fn measured_events(&self) -> impl Iterator<Item = &Event> {
         self.store
             .events
             .iter()
@@ -1844,7 +1852,7 @@ impl ReviewerRow {
 }
 
 impl Report<'_> {
-    /// The JSON the bun tool's `report --json` printed.
+    /// The JSON the bun tool's `report --json` printed, and the plans' shares.
     pub fn json(&self, w: &Window) -> Value {
         let (models, escalations) = self.by_model(w);
         let (rows, tiers) = self.by_reviewer(w);
@@ -1853,6 +1861,7 @@ impl Report<'_> {
             "now": measure_json(&self.measure(w)),
             "before": measure_json(&self.measure(&w.previous())),
             "models": {"rows": models.iter().map(ModelRow::json).collect::<Vec<_>>(), "escalations": escalations.iter().map(Escalation::json).collect::<Vec<_>>()},
+            "plans": self.plan_shares(w, &HARNESSES).iter().map(PlanShare::json).collect::<Vec<_>>(),
             "reviewers": {"rows": rows.iter().map(ReviewerRow::json).collect::<Vec<_>>(), "tiers": tiers.iter().map(ReviewerRow::json).collect::<Vec<_>>()},
         })
     }
@@ -1860,7 +1869,7 @@ impl Report<'_> {
 
 const LOW_N: f64 = 10.0;
 
-fn cell(s: &str) -> String {
+pub(super) fn cell(s: &str) -> String {
     s.replace('|', "\\|")
 }
 
@@ -1945,6 +1954,7 @@ impl Report<'_> {
         out.extend(self.recurring_errors(w));
         out.extend(self.review_tags(w));
         out.extend(self.friction(w));
+        out.extend(self.plan_split(w, &HARNESSES));
         out.extend(self.model_split(w));
         out.extend(self.reviewer_split(w));
         out.extend(self.by_harness(w));
@@ -1981,10 +1991,10 @@ impl Report<'_> {
             }
         }
         stand_ins.sort_by(|a, b| locale_compare(&a.0, &b.0));
+        let (source, read_on) = prices::claude_source();
         let mut note = format!(
             "Costs are Anthropic's list prices, read {} ({}).",
-            prices::READ_ON,
-            prices::SOURCE
+            read_on, source
         );
         if !stand_ins.is_empty() {
             let named: Vec<String> = stand_ins

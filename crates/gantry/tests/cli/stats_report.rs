@@ -5,14 +5,16 @@
 //! `.md` and `.json` beside it is what the bun tool's `factory-stats report` printed for it, with
 //! the arguments its test names, in Asia/Kolkata, its DotFiles the `DotFiles.bundle` fixture's,
 //! less the lead layer's measures, which retired with it (ADR 0008), and with this build's own
-//! lines: the harness version, the costs at list price and where the prices come from (#331), and
-//! the records folder's name, `gantry-records`.
+//! lines: the harness version, the costs at list price and where the prices come from (#331),
+//! the records folder's name, `gantry-records`, and the plans' shares (#383).
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use gantry_core::timestamp::Timestamp;
 use serde_json::{Value, json};
 
+use crate::claude::{HOUR, hook, now_secs, statusline_input};
 use crate::support::Sandbox;
 use crate::support::seed;
 
@@ -126,6 +128,107 @@ fn a_collected_session_costs_its_list_price_in_the_report() {
         got.contains("| Cost per attended session, list price (median) | $4.94 "),
         "{got}"
     );
+}
+
+/// The part of a report on the plans' shares.
+fn plan_section(report: &str) -> &str {
+    let from = report.find("## Cost as a share of the plan").unwrap();
+    let rest = &report[from..];
+    &rest[..rest.find("\n## By model").unwrap_or(rest.len())]
+}
+
+/// Between two readings 13 hours apart the week went from 10% to 20%, and one session wrote a
+/// million tokens on Opus 5.6: $20 at list price, so half a percent of the week a dollar. The
+/// hourly passes read what the daemon holds; a reading after the last pass waits for the next.
+#[test]
+fn a_report_prices_a_session_by_what_the_plan_moved() {
+    let sandbox = Sandbox::new();
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew);
+    let hours_on = |hours: i64| fs::write(&skew, (hours * HOUR).to_string()).unwrap();
+    let start = now_secs();
+    let resets = start + 20 * HOUR;
+
+    hook(&sandbox, &statusline_input(1.0, resets, 10.0));
+    let at = Timestamp::from_unix_millis((start + 6 * HOUR) * 1000).to_string();
+    let project = sandbox.path("home/.claude/projects/-w");
+    fs::create_dir_all(&project).unwrap();
+    let log = json!({"type": "assistant", "timestamp": at, "entrypoint": "cli", "requestId": "r1",
+        "message": {"model": "claude-opus-5-6", "content": [], "usage": {
+            "input_tokens": 0, "output_tokens": 1_000_000}}});
+    fs::write(project.join("spent.jsonl"), log.to_string()).unwrap();
+    hours_on(13);
+    hook(&sandbox, &statusline_input(1.0, resets, 20.0));
+    hours_on(14);
+    let out = sandbox.gantry(&["stats", "collect", "--no-gh"]);
+    assert_eq!(out.code, 0, "{out:?}");
+
+    let (_, got) = report(&sandbox, &["--since", "2d"]);
+    let section = plan_section(&got);
+    assert!(
+        section.contains("| claude | 10.0% | 1 | – | too few readings: list-price ratios of "),
+        "{section}"
+    );
+    assert!(
+        section.contains("| Opus 5.6 | 2.0000% | 0.1000% | 2.5000% | 4.0000% | 10.0000% | 10.0% |"),
+        "{section}"
+    );
+    assert!(!section.contains("money"), "{section}");
+
+    // A year of 365.25 days over twelve months: a week of this plan costs 100.
+    let config = sandbox.path("config/gantry");
+    fs::create_dir_all(&config).unwrap();
+    let plan = "[plan.claude]\nprice = 434.8214\ncurrency = \"XTS\"\n";
+    fs::write(config.join("config.toml"), plan).unwrap();
+    let (_, got) = report(&sandbox, &["--since", "2d"]);
+    let section = plan_section(&got);
+    assert!(
+        section.contains(
+            "(https://platform.claude.com/docs/en/about-claude/pricing.md) | 10.00 XTS |"
+        ),
+        "{section}"
+    );
+
+    // The plan began after the first reading: one reading alone places nothing.
+    let since = Timestamp::from_unix_millis((start + HOUR) * 1000);
+    fs::write(
+        config.join("config.toml"),
+        format!("{plan}since = \"{since}\"\n"),
+    )
+    .unwrap();
+    let (_, got) = report(&sandbox, &["--since", "2d"]);
+    let section = plan_section(&got);
+    assert!(section.contains("| claude | – | 0 | – |"), "{section}");
+    assert!(
+        section.contains("| Opus 5.6 | $4 | $0.2 | $5 | $8 | $20 | – | – |"),
+        "{section}"
+    );
+}
+
+#[test]
+fn a_plan_the_config_gets_wrong_is_refused_by_name() {
+    for (plan, says) in [
+        (
+            "[plan.cluade]\nprice = 1",
+            "[plan.cluade] names no harness: use claude, codex, agy",
+        ),
+        (
+            "[plan.agy]\nprice = 0",
+            "[plan.agy] price must be more than 0",
+        ),
+        (
+            "[plan.agy]\nsince = \"soon\"",
+            "[plan.agy] since = \"soon\" is no time",
+        ),
+    ] {
+        let sandbox = store();
+        let config = sandbox.path("config/gantry");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("config.toml"), plan).unwrap();
+        let run = sandbox.gantry(&["stats", "report"]);
+        assert_ne!(run.code, 0, "{run:?}");
+        assert!(run.stderr.contains(says), "{run:?}");
+    }
 }
 
 #[test]

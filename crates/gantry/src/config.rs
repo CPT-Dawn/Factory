@@ -116,6 +116,15 @@
 //! dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session, and which the pre-tool hook guards; default: ~/Kode/DotFiles
 //! ```
 //!
+//! Its `[plan.<harness>]` tables say what the report can't read of each plan (claude, codex, agy):
+//!
+//! ```toml
+//! [plan.claude]
+//! price = 10.0          # a month's price, which turns shares of the plan into money; default: none, and no money is shown
+//! currency = "USD"      # default: USD
+//! since = "2026-12-01"  # when the plan began, a UTC time or date; default: all readings count
+//! ```
+//!
 //! Its `[prune]` table says how long the daemon's daily prune leaves working state alone:
 //!
 //! ```toml
@@ -154,7 +163,10 @@ use gantry_adapters::reviewer::AgyModels;
 use gantry_core::agy::{self, Listed};
 use gantry_core::hook::{Template, Templates};
 use gantry_core::screens::Screens;
+use gantry_core::stats::plans::{Plan, PlanPrice};
+use gantry_core::stats::prices::HARNESSES;
 use gantry_core::tier::Tier;
+use gantry_core::timestamp::Timestamp;
 use gantry_core::trial::{LowestShare, Role, Setting, Trial};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
@@ -311,6 +323,8 @@ struct ConfigFile {
     #[serde(default)]
     stats: StatsSection,
     #[serde(default)]
+    plan: BTreeMap<String, PlanSection>,
+    #[serde(default)]
     prune: PruneSection,
     #[serde(default)]
     doctor: DoctorSection,
@@ -389,6 +403,55 @@ pub fn stats_sources(paths: &Paths) -> Result<StatsSources, Failure> {
         git_days: stats.git_days.unwrap_or(120),
         dotfiles: expand_home(stats.dotfiles.as_deref().unwrap_or(DEFAULT_DOTFILES)),
     })
+}
+
+/// `[plan.<harness>]`: the owner's plan on one harness.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanSection {
+    price: Option<f64>,
+    currency: Option<String>,
+    since: Option<String>,
+}
+
+/// The `[plan.<harness>]` tables.
+pub fn plans(paths: &Paths) -> Result<Vec<Plan>, Failure> {
+    let (path, file) = load_config(paths)?;
+    let bad = |what: String| Failure::precondition(format!("{}: {what}", path.display()));
+    file.plan
+        .into_iter()
+        .map(|(harness, plan)| {
+            if !HARNESSES.iter().any(|h| h.name == harness) {
+                let known = HARNESSES.map(|h| h.name).join(", ");
+                return Err(bad(format!("[plan.{harness}] names no harness: use {known}")));
+            }
+            if plan.price.is_some_and(|p| !(p.is_finite() && p > 0.0)) {
+                return Err(bad(format!(
+                    "[plan.{harness}] price must be more than 0; leave it out to show no money"
+                )));
+            }
+            let since = plan
+                .since
+                .map(|text| {
+                    Timestamp::parse(&text)
+                        .or_else(|| Timestamp::parse(&format!("{text}T00:00:00Z")))
+                        .ok_or_else(|| {
+                            bad(format!(
+                                "[plan.{harness}] since = {text:?} is no time: use one such as 2026-12-01 or 2026-12-01T09:30:00Z"
+                            ))
+                        })
+                })
+                .transpose()?;
+            Ok(Plan {
+                harness,
+                since: since.map(Timestamp::unix_millis),
+                price: plan.price.map(|amount| PlanPrice {
+                    amount,
+                    currency: plan.currency.unwrap_or_else(|| "USD".to_owned()),
+                }),
+            })
+        })
+        .collect()
 }
 
 /// The DotFiles folder of experiments and scorecards: `gantry-records`, or `harness`, its old
