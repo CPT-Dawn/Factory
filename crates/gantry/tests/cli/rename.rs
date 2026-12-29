@@ -8,9 +8,13 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 use rustix::process::Signal;
+use serde_json::Value;
 
+use crate::lab::{Agent, for_owner, lab_in};
+use crate::router;
 use crate::support::{
-    Run, Sandbox, finish, kill_group, run, seed, spawn, stop_daemon, world, write_executable,
+    Run, Sandbox, finish, kill_group, run, seed, spawn, stop_daemon, waited_on, world,
+    write_executable,
 };
 
 /// The folders of the old name in a sandbox, each with what Gantry calls it.
@@ -281,73 +285,136 @@ fn a_second_install_moves_nothing_more() {
     assert_eq!(held(&sandbox, |pair| pair.1), files_before);
 }
 
-#[test]
-fn install_moves_nothing_while_something_runs() {
-    let busy = [
-        (
-            "lab.db",
-            "INSERT INTO leases (worktree, owner_pid, owner_start, owner_label, created, touched)
-             VALUES ('/w', 1, '1', 'claude', 1, 1)",
-            "1 lease",
-        ),
-        (
-            "lab.db",
-            "INSERT INTO jobs (repo, name, worktree, owner_pid, owner_start, owner_label,
-                               client_pid, client_start, need_mb, created)
-             VALUES ('App', 'verify', '/w', 1, '1', 'claude', 1, '1', 100, 1)",
-            "1 job",
-        ),
-        (
-            "factory.db",
-            "INSERT INTO review_slot (backend) VALUES ('codex'), ('codex')",
-            "2 reviews",
-        ),
-        (
-            "factory.db",
-            "INSERT INTO review_queue (since_ms) VALUES (1)",
-            "1 review",
-        ),
-        (
-            "factory.db",
-            "INSERT INTO wait (kind, target, deadline_ms, limit_secs) VALUES ('ci', 'x', 1, 1)",
-            "1 wait",
-        ),
-    ];
-    for (db, sql, what) in busy {
-        let sandbox = factory_machine();
-        // Stands in for the row the daemon keeps while it runs.
-        seed::write(&sandbox.path("state/factory").join(db), sql);
+/// That install refuses, naming `running`, and changes nothing.
+fn assert_refused(sandbox: &Sandbox, running: &str) {
+    let out = install(sandbox);
 
-        let out = install(&sandbox);
+    assert_eq!(out.code, 75, "{running}: {out:?}");
+    assert_eq!(out.stdout, "", "{running}");
+    assert_eq!(out.stderr_lines().len(), 1, "{running}: {out:?}");
+    let said = format!("gantry: {running} running, ");
+    assert!(out.stderr.starts_with(&said), "{running}: {out:?}");
+    assert_not_moved(sandbox);
+    let calls = sandbox.calls("systemctl");
+    assert!(
+        !calls.iter().flatten().any(|arg| arg.contains("factory.")),
+        "{running}: {calls:?}"
+    );
+    assert!(
+        !sandbox.path("home/.local/bin/gantry").exists(),
+        "{running}"
+    );
+}
 
-        assert_eq!(out.code, 75, "{what}: {out:?}");
-        assert_eq!(out.stdout, "", "{what}");
-        assert_eq!(out.stderr_lines().len(), 1, "{what}: {out:?}");
-        assert!(out.stderr.contains(what), "{what}: {out:?}");
-        assert_not_moved(&sandbox);
-        assert!(sandbox.calls("systemctl").is_empty(), "{what}");
-        assert!(!sandbox.path("home/.local/bin/gantry").exists(), "{what}");
-    }
+/// What `gantry status --json` lists at `list`, a JSON pointer.
+fn listed(sandbox: &Sandbox, list: &str) -> usize {
+    let out = sandbox.gantry(&["status", "--json"]);
+    let status: Value = serde_json::from_str(&out.stdout).unwrap_or_default();
+    status
+        .pointer(list)
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len)
 }
 
 #[test]
-fn install_waits_for_a_wait_the_daemon_holds_to_end() {
+fn install_moves_nothing_while_a_lease_is_held_or_waited_for() {
+    let (sandbox, world) = lab_in(factory_machine());
+    let agents = [Agent::start(), Agent::start(), Agent::start()];
+    let acquire = |agent: &Agent, name: &str| {
+        let args = ["acquire", "--no-device", "--wait", "30"];
+        for_owner(&sandbox, &world.worktree(name), agent.pid(), &args)
+    };
+    let held = run(acquire(&agents[0], "demo-a"));
+    assert_eq!(held.code, 0, "{held:?}");
+
+    assert_refused(&sandbox, "1 lease");
+
+    // The world has two slots, so the third call waits in the queue.
+    let held = run(acquire(&agents[1], "demo-b"));
+    assert_eq!(held.code, 0, "{held:?}");
+    let queued = spawn(acquire(&agents[2], "demo-c"));
+    assert!(world::poll_until(|| listed(&sandbox, "/lab/queue") == 1));
+
+    assert_refused(&sandbox, "2 leases, 1 wait");
+
+    kill_group(queued.id(), Signal::KILL);
+    finish(queued);
+}
+
+#[test]
+fn install_moves_nothing_while_a_job_runs() {
+    let (sandbox, world) = lab_in(factory_machine());
+    let agent = Agent::start();
+    let args = ["job", "verify", "--wait", "60", "--", "sleep", "60"];
+    let job = spawn(for_owner(
+        &sandbox,
+        &world.worktree("demo-a"),
+        agent.pid(),
+        &args,
+    ));
+    assert!(world::poll_until(|| listed(&sandbox, "/lab/jobs") == 1));
+
+    assert_refused(&sandbox, "1 job");
+
+    kill_group(job.id(), Signal::TERM);
+    finish(job);
+}
+
+#[test]
+fn install_moves_nothing_while_a_review_runs_or_is_queued() {
+    let sandbox = factory_machine();
+    fs::write(
+        sandbox.path("config/factory/config.toml"),
+        router::ONE_CODEX,
+    )
+    .unwrap();
+    let repo = sandbox.repo();
+    let gate = router::gate(&sandbox);
+    sandbox.fake(
+        "codex",
+        &router::codex_waits_for(&gate, router::CLEAN_REPORT),
+    );
+    let review = |label: &str| {
+        let mut cmd = sandbox.gantry_command(&["review", "--standalone", "main", label]);
+        cmd.current_dir(&repo);
+        spawn(cmd)
+    };
+    let first = review("t1");
+    assert!(world::poll_until(|| router::codex_log(&sandbox).len() == 1));
+
+    assert_refused(&sandbox, "1 review");
+
+    let second = review("t2");
+    assert!(world::poll_until(|| listed(&sandbox, "/review_queue") == 1));
+
+    assert_refused(&sandbox, "2 reviews");
+
+    for child in [first, second] {
+        router::open(&gate);
+        assert_eq!(finish(child).code, 0);
+    }
+    let out = install(&sandbox);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_moved(&sandbox);
+}
+
+#[test]
+fn install_moves_nothing_while_a_wait_is_held() {
     let sandbox = factory_machine();
     let mut wait = sandbox.gantry_command(&["wait", "review", "t9-r1", "--timeout", "60s"]);
     wait.current_dir(sandbox.repo());
     let wait = spawn(wait);
-    let waits = || rows(&sandbox.path("state/factory"))["factory.db wait"];
-    assert!(world::poll_until(|| waits() == 1), "no wait is held");
+    assert!(world::poll_until(|| waited_on(&sandbox, "review", "t9-r1")));
 
-    let out = install(&sandbox);
+    assert_refused(&sandbox, "1 wait");
 
-    assert_eq!(out.code, 75, "{out:?}");
-    assert!(out.stderr.contains("1 wait"), "{out:?}");
-    assert_not_moved(&sandbox);
-    assert_eq!(waits(), 1, "the wait ended with the refusal");
+    assert!(
+        waited_on(&sandbox, "review", "t9-r1"),
+        "the wait ended with the refusal"
+    );
     kill_group(wait.id(), Signal::TERM);
     finish(wait);
-    assert!(world::poll_until(|| waits() == 0), "the wait never ended");
+    assert!(world::poll_until(|| listed(&sandbox, "/waits") == 0));
     let out = install(&sandbox);
     assert_eq!(out.code, 0, "{out:?}");
     assert_moved(&sandbox);

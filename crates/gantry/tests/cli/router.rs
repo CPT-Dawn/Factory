@@ -268,7 +268,7 @@ fn a_broken_config_is_refused_in_one_line_naming_the_file() {
 
 /// A fake `codex` body that notes `start` in `bin/codex.log`, waits for a line on the fifo
 /// `gate`, notes `end`, and writes `report`.
-fn codex_waits_for(gate: &std::path::Path, report: &str) -> String {
+pub(crate) fn codex_waits_for(gate: &std::path::Path, report: &str) -> String {
     format!(
         "out=\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && out=$2; shift; done\n\
          cat > /dev/null\n\
@@ -312,7 +312,7 @@ pub(crate) fn open(gate: &std::path::Path) {
     );
 }
 
-fn codex_log(sandbox: &Sandbox) -> Vec<String> {
+pub(crate) fn codex_log(sandbox: &Sandbox) -> Vec<String> {
     support::lines_of(&sandbox.path("bin/codex.log"))
 }
 
@@ -326,7 +326,7 @@ fn holds_a_socket(pid: u32) -> bool {
     })
 }
 
-const ONE_CODEX: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n";
+pub(crate) const ONE_CODEX: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n";
 
 const ONE_CODEX_THEN_CLAUDE: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n\n\
      [[review.backend]]\ncli = \"claude\"\n";
