@@ -63,8 +63,8 @@ const SANDBOX_STARTED: &str =
 /// (exit 9) a minute on without it, so a failed test leaves no agy behind, `findings` (agy)
 /// writes a report with a blocking finding, and `fail` (or any other word) exits 9. Each
 /// run appends a line to `runs`: `agy <model>`, or `codex`/`claude` and its arguments.
-struct Lab {
-    sandbox: Sandbox,
+pub(crate) struct Lab {
+    pub(crate) sandbox: Sandbox,
     repo: PathBuf,
 }
 
@@ -72,7 +72,7 @@ impl Lab {
     /// A lab whose repo's branch `work` holds `change` over the branch `base`, whose agy
     /// usage shows the Gemini 5-hour bucket and the Claude 5-hour bucket with these fractions
     /// left, and whose reviewers play `plan`.
-    fn new(change: &str, gemini: f64, claude: f64, plan: &[&str]) -> Lab {
+    pub(crate) fn new(change: &str, gemini: f64, claude: f64, plan: &[&str]) -> Lab {
         Lab::in_sandbox(Sandbox::new(), change, gemini, claude, plan)
     }
 
@@ -141,13 +141,13 @@ impl Lab {
     }
 
     /// Gantry's config file.
-    fn configure(&self, toml: &str) {
+    pub(crate) fn configure(&self, toml: &str) {
         let dir = self.file("config/gantry");
         must(fs::create_dir_all(&dir), "create the config's dir");
         must(fs::write(dir.join("config.toml"), toml), "write the config");
     }
 
-    fn plan(&self, plan: &[&str]) {
+    pub(crate) fn plan(&self, plan: &[&str]) {
         let text: String = plan.iter().map(|line| format!("{line}\n")).collect();
         must(fs::write(self.file("plan"), text), "write the plan");
         let _ = fs::remove_file(self.file("runs"));
@@ -210,14 +210,14 @@ impl Lab {
         self.sandbox.fake("bwrap", crate::support::BWRAP_PASSES);
     }
 
-    fn review(&self, args: &[&str]) -> Run {
+    pub(crate) fn review(&self, args: &[&str]) -> Run {
         let mut all = vec!["review"];
         all.extend_from_slice(args);
         self.sandbox.gantry_in(&self.repo, &all)
     }
 
     /// The runs since the plan was last set, one per line.
-    fn runs(&self) -> Vec<String> {
+    pub(crate) fn runs(&self) -> Vec<String> {
         fs::read_to_string(self.file("runs"))
             .unwrap_or_default()
             .lines()
@@ -226,7 +226,7 @@ impl Lab {
     }
 
     /// The model of each agy run, `codex` or `claude` for the others.
-    fn who(&self) -> Vec<String> {
+    pub(crate) fn who(&self) -> Vec<String> {
         self.runs()
             .iter()
             .map(|run| match run.strip_prefix("agy ") {
@@ -243,7 +243,7 @@ impl Lab {
         must(found.ok_or("none"), "find the review's event")
     }
 
-    fn last_event(&self) -> Value {
+    pub(crate) fn last_event(&self) -> Value {
         let lines = self.sandbox.ledger_lines();
         let last = lines.last().map_or("", String::as_str);
         must(serde_json::from_str(last), "read the last event")
@@ -253,7 +253,7 @@ impl Lab {
         self.sandbox.reviews()
     }
 
-    fn git(&self, args: &[&str]) -> String {
+    pub(crate) fn git(&self, args: &[&str]) -> String {
         self.sandbox.git(&self.repo, args)
     }
 }
