@@ -18,6 +18,10 @@ _Avoid_: usage pool, limit, bucket
 A harness's standing across its usage windows: available, held, or cooling after a refusal.
 _Avoid_: usage pool, limit, credits
 
+**Plan share**:
+What tokens cost, as the percent of their plan's week they take: the one unit costs are compared in across harnesses.
+_Avoid_: weighted tokens, quota cost
+
 ### Lab
 
 **Lab**:
