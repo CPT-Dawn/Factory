@@ -3,7 +3,7 @@
 //! yet to take of its own (ADR 0009). A request still queued is promised nothing (#225). One function, [`granted`], counts it for admission, `factory status`
 //! and the cockpit alike, so the three show one number.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
 
@@ -28,16 +28,18 @@ struct Claims {
     jobs: Vec<JobRow>,
 }
 
-/// The slots granted, from the store's `leases` and its reservations (`reserved`), the
-/// emulators still booting of its `emulators`, and its `jobs`, as one read of it holds them.
+/// The slots granted, from the store's `leases`, but for the `stackless` ones, and its reservations
+/// (`reserved`), the emulators still booting of its `emulators`, and its `jobs`, as one read of it
+/// holds them.
 fn claims(
     leases: &[Lease],
+    stackless: &BTreeSet<i64>,
     reserved: &[Reservation],
     emulators: &[EmulatorRow],
     jobs: Vec<JobRow>,
 ) -> Claims {
     let mut held: BTreeMap<(String, u32), String> = BTreeMap::new();
-    for lease in leases {
+    for lease in leases.iter().filter(|l| !stackless.contains(&l.id)) {
         if let (Some(project), Some(slot)) = (&lease.project, lease.slot) {
             held.insert((project.clone(), slot), lease.worktree.clone());
         }
@@ -99,10 +101,11 @@ impl Claims {
 }
 
 /// Room for one more claim as the store `c` holds it now (#226): the stacks granted and not
-/// seen up, a request still queued being promised nothing yet. A grant reads it in its own
-/// transaction; `factory status` and the cockpit read it the same way, so each shows the room
-/// admission counts. `jobs_held` ([`super::Lab::jobs_held`]) is read before `memory`: what a job
-/// takes in between then counts twice for a moment, not never.
+/// seen up, a request still queued being promised nothing yet, nor a lease that passed an older
+/// claim ([`store::set_stackless`]). A grant reads it in its own transaction; `factory status` and
+/// the cockpit read it the same way, so each shows the room admission counts. `jobs_held`
+/// ([`super::Lab::jobs_held`]) is read before `memory`: what a job takes in between then counts
+/// twice for a moment, not never.
 pub(super) fn granted(
     c: &Connection,
     memory: Memory,
@@ -112,10 +115,12 @@ pub(super) fn granted(
     peaks: &Peaks,
 ) -> rusqlite::Result<Room> {
     let leases = store::leases(c)?;
+    let stackless = store::stackless(c)?;
     let held = reservations::all(c)?;
     let emulators = store::emulators(c)?;
     let jobs = jobs::all(c)?;
-    Ok(claims(&leases, &held, &emulators, jobs).room(memory, cfg, seen, jobs_held, peaks))
+    Ok(claims(&leases, &stackless, &held, &emulators, jobs)
+        .room(memory, cfg, seen, jobs_held, peaks))
 }
 
 /// Whether the project config of `worktree` names a local stack (`supabase` in its

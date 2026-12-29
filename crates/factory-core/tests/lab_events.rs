@@ -5,8 +5,9 @@ use factory_core::event::{Fields, is_numeric_field};
 use factory_core::lab::devices::{Mode, PlanInput, Unready, plan_devices};
 use factory_core::lab::events::{
     Asked, LeaseEnd, LeaseFacts, lease_end, lease_start, readiness, reclaim, short_id, spans,
-    wait_gave_up, wait_granted, wait_reason, waits_for_slot_or_device, without_names,
+    wait_gave_up, wait_granted, wait_reason, waits_for, waits_for_slot_or_device, without_names,
 };
+use factory_core::lab::queue::WaitsFor;
 use factory_core::lab::ready::Readiness;
 use serde_json::{Value, json};
 
@@ -148,6 +149,30 @@ fn only_a_wait_for_a_slot_or_a_device_is_told_as_one() {
         "",
     ] {
         assert!(!waits_for_slot_or_device(why), "{why}");
+    }
+}
+
+#[test]
+fn a_wait_is_told_by_what_it_is_for() {
+    for (why, what) in [
+        (
+            "too little memory to start a stack (100 MB free, need 7168)",
+            Some(WaitsFor::Memory),
+        ),
+        (
+            "too little memory for job build (100 MB free, need 7168)",
+            Some(WaitsFor::Memory),
+        ),
+        (
+            "queued behind claude:1 @ main (waiting since 0 min for a phone)",
+            Some(WaitsFor::Turn),
+        ),
+        ("all 2 stack slots of demo are held", Some(WaitsFor::Slot)),
+        ("no free phone: 2 phone(s) busy", Some(WaitsFor::Phone)),
+        ("words no version has said yet", None),
+        ("", None),
+    ] {
+        assert_eq!(waits_for(why), what, "{why}");
     }
 }
 

@@ -17,6 +17,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::base_name;
+use super::queue::WaitsFor;
 use super::ready::Readiness;
 use crate::event::Fields;
 
@@ -226,12 +227,25 @@ static CAPS: LazyLock<[(&str, Regex); 3]> = LazyLock::new(|| {
 /// Whether a request that waits for `why` waits for a slot or a device, whatever memory it claims
 /// once it has that. A reason this doesn't know, or one behind another request, doesn't say so.
 pub fn waits_for_slot_or_device(why: &str) -> bool {
-    let reason = wait_reason(why);
-    let kind = reason.get("wait").and_then(|kind| kind.as_str());
-    matches!(
-        kind,
-        Some("phones" | "emulator-cap" | "device-cap" | "slot-cap" | "slots" | "adb" | "reprobe")
+    !matches!(
+        waits_for(why),
+        None | Some(WaitsFor::Memory | WaitsFor::Turn)
     )
+}
+
+/// What a request that waits for `why` waits for; none for a reason this doesn't know.
+pub fn waits_for(why: &str) -> Option<WaitsFor> {
+    let reason = wait_reason(why);
+    match reason.get("wait").and_then(|kind| kind.as_str())? {
+        "memory" => Some(WaitsFor::Memory),
+        "queue" => Some(WaitsFor::Turn),
+        "slots" => Some(WaitsFor::Slot),
+        "phones" | "reprobe" => Some(WaitsFor::Phone),
+        "emulator-cap" => Some(WaitsFor::Device),
+        "slot-cap" | "device-cap" => Some(WaitsFor::OwnLease),
+        "adb" => Some(WaitsFor::Adb),
+        _ => None,
+    }
 }
 
 /// A wait's reason as the event keeps it: `wait`, its kind, and the numbers in it: the busy
@@ -244,13 +258,14 @@ pub fn wait_reason(why: &str) -> Fields {
         kind
     } else if why.contains("too little memory for an emulator")
         || why.contains("too little memory to start a stack")
+        || why.starts_with("too little memory for job")
     {
         "memory"
     } else if why.starts_with("no free phone") {
         "phones"
     } else if why.starts_with("queued behind") {
         "queue"
-    } else if why.contains("stack slots of") {
+    } else if why.contains("stack slots of") || why == "no stack slot is free" {
         "slots"
     } else if why == "adb is restarting" {
         "adb"

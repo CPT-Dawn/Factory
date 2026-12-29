@@ -20,7 +20,8 @@ pub struct Room {
     pub ci_headroom_mb: i64,
     /// The learned needs of the stacks to start together.
     pub stacks_mb: i64,
-    /// The stacks to start: one per slot granted whose stack isn't seen running.
+    /// The stacks to start: one per slot granted whose stack isn't seen running, but for a lease
+    /// that passed an older claim on memory and has asked for no stack (#374).
     pub stacks: u32,
     /// The RAM of the emulators still booting, whose memory isn't taken yet but will be.
     #[serde(default)]

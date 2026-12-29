@@ -1,7 +1,7 @@
 //! Whether one acquire request is served now: the queue, the per-owner cap and the slot layout
 //! put together over one picture of the board.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::devices::Mode;
 use super::queue::{
@@ -55,6 +55,9 @@ pub struct Ask {
     pub redeems: bool,
     /// Free phones serve it: it then waits for no waiter that can take only an emulator.
     pub on_phones: bool,
+    /// The phones it would take are owed to earlier requests that wait for memory alone
+    /// ([`super::queue::owed`]): it then waits behind those.
+    pub takes_owed: bool,
     /// The job it asks memory for: it then asks for no project, device or lease.
     pub job: Option<JobAsk>,
 }
@@ -109,6 +112,62 @@ impl Ask {
             (None, true) => MemoryClaim::Part,
             (None, false) => MemoryClaim::None,
         }
+    }
+
+    /// The `slots` of its project left to it once it has passed the requests before it in `queue`
+    /// that wait for memory alone (#374); none when it may not pass them. It must ask for phones,
+    /// claim no memory, and leave them the phones and the slots they ask for.
+    fn passing(
+        &self,
+        board: &Board,
+        queue: &[QueueEntry],
+        slots: &[SlotView],
+        counts: &Counts<'_>,
+    ) -> Option<Vec<SlotView>> {
+        if self.devices.is_none() || self.takes_owed || self.memory(board) != MemoryClaim::None {
+            return None;
+        }
+        let mut left = slots.to_vec();
+        let (Some(project), None) = (&self.project, self.existing) else {
+            return Some(left);
+        };
+        let take = |slots: &[SlotView]| {
+            pick_slot(
+                &project.name,
+                slots,
+                &board.listening,
+                project.has_stack,
+                None,
+            )
+            .ok()
+        };
+        let mut owed: BTreeMap<&str, u32> = BTreeMap::new();
+        for e in queue
+            .iter()
+            .take_while(|e| e.id != self.waiter)
+            .filter(|e| e.waits_for_memory_alone() && e.takes_slot_of(&project.name))
+        {
+            let owed = owed.entry(&e.owner).or_default();
+            let held = (counts.slots)(&e.owner, &project.name) + *owed;
+            if e.cap.is_some_and(|cap| held >= cap) {
+                continue;
+            }
+            *owed += 1;
+            let theirs: Vec<SlotView> = left
+                .iter()
+                .map(|view| SlotView {
+                    last_is_mine: false,
+                    ..view.clone()
+                })
+                .collect();
+            left[take(&theirs)? as usize].held = true;
+        }
+        let mine = queue.iter().find(|e| e.id == self.waiter)?;
+        let own = owed.get(mine.owner.as_str()).copied().unwrap_or(0);
+        if own > 0 && (counts.slots)(&mine.owner, &project.name) + own >= project.cap {
+            return None;
+        }
+        take(&left).map(|_| left)
     }
 }
 
@@ -195,6 +254,26 @@ fn inside(ask: &Ask, mine: &QueueEntry, board: &Board) -> bool {
     }
 }
 
+/// The slots of `project` as the board has them. A slot is held by a lease on it, or while its stack
+/// is still being stopped.
+fn project_slots(project: &ProjectAsk, board: &Board) -> Vec<SlotView> {
+    let taken: BTreeSet<u32> = board
+        .leases
+        .iter()
+        .filter(|l| l.project.as_deref() == Some(&project.name))
+        .filter_map(|l| l.slot)
+        .collect();
+    (0..project.max_slots)
+        .map(|slot| {
+            let view = board.slots.get(slot as usize).cloned().unwrap_or_default();
+            SlotView {
+                held: view.held || taken.contains(&slot),
+                ..view
+            }
+        })
+        .collect()
+}
+
 /// Serves `ask` now, or says why it waits. `now` is seconds since the epoch.
 pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
     if let Some(d) = &ask.devices
@@ -242,6 +321,14 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
         slots: &slots,
         phones: &phones,
     };
+    let mut slots = ask
+        .project
+        .as_ref()
+        .map_or_else(Vec::new, |project| project_slots(project, board));
+    if let Some(left) = ask.passing(board, &queue, &slots, &counts) {
+        queue.retain(|e| e.id == ask.waiter || !e.waits_for_memory_alone());
+        slots = left;
+    }
     // One its lease covers takes nothing that a waiter could wait for, so it takes no turn.
     let covered = ask.lacks(board).is_some_and(|lacks| lacks.is_empty());
     if !ask.redeems
@@ -286,22 +373,6 @@ pub fn decide(ask: &Ask, board: &Board, now: i64) -> Decision {
             new: true,
         };
     };
-    let taken: BTreeSet<u32> = board
-        .leases
-        .iter()
-        .filter(|l| l.project.as_deref() == Some(&project.name))
-        .filter_map(|l| l.slot)
-        .collect();
-    // A slot is held by a lease on it, or while its stack is still being stopped.
-    let slots: Vec<SlotView> = (0..project.max_slots)
-        .map(|slot| {
-            let view = board.slots.get(slot as usize).cloned().unwrap_or_default();
-            SlotView {
-                held: view.held || taken.contains(&slot),
-                ..view
-            }
-        })
-        .collect();
     let short = |need: i64| {
         too_little(
             FOR_A_STACK,
@@ -340,7 +411,7 @@ mod tests {
     use super::*;
     use crate::lab::config::slot_cap;
     use crate::lab::devices::Mode;
-    use crate::lab::queue::{phones_contested, waiter_capped};
+    use crate::lab::queue::{WaitsFor, phones_contested, waiter_capped};
     use proptest::prelude::*;
 
     const PROJECT: &str = "demo";
@@ -371,6 +442,8 @@ mod tests {
             named: None,
             own: false,
             memory: MemoryClaim::None,
+            waits_for: None,
+            reserved: false,
         }
     }
 
@@ -404,6 +477,7 @@ mod tests {
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            takes_owed: false,
             job: None,
         }
     }
@@ -642,6 +716,114 @@ mod tests {
         assert_eq!(decide(&device(Mode::Emulator, false), &b, 0), behind());
     }
 
+    /// Owner 0's waiter at 1 for a stack, whose last look found that it waits for `what`.
+    fn stack_waiter(what: Option<WaitsFor>) -> QueueEntry {
+        QueueEntry {
+            memory: MemoryClaim::Part,
+            waits_for: what,
+            ..entry(1, 0, 0, 2, 2)
+        }
+    }
+
+    #[test]
+    fn a_request_that_claims_no_memory_passes_one_that_waits_for_memory_alone() {
+        let phone = Some(need(Mode::Phone, 1, false));
+        let goes = |first: QueueEntry, ask: &Ask| {
+            let b = board(vec![], vec![first, device_entry(2, 1, ask.devices)], 2);
+            decide(ask, &b, 0) == NEW
+        };
+        let mine = device_ask(2, phone);
+        for (what, passes) in [
+            (Some(WaitsFor::Memory), true),
+            // It waits its turn at the memory, behind a job.
+            (Some(WaitsFor::Turn), true),
+            (Some(WaitsFor::Slot), false),
+            // It has yet to look, or its last look found something unknown.
+            (None, false),
+        ] {
+            assert_eq!(goes(stack_waiter(what), &mine), passes, "{what:?}");
+        }
+        // One that asks for a phone too is passed when it is left its phone.
+        let with_phone = |short: bool| QueueEntry {
+            devices: Some(need(Mode::Phone, 1, short)),
+            ..stack_waiter(Some(WaitsFor::Memory))
+        };
+        assert!(goes(with_phone(false), &mine));
+        assert!(!goes(with_phone(true), &mine));
+        let takes_owed = Ask {
+            takes_owed: true,
+            ..mine
+        };
+        assert!(!goes(with_phone(false), &takes_owed));
+    }
+
+    /// Every `devlab run` in a repo with a devlab.json takes a slot, with `--stack` or without.
+    #[test]
+    fn a_phone_request_that_takes_a_slot_leaves_the_ones_it_passes_theirs() {
+        let mine = Ask {
+            devices: Some(need(Mode::Phone, 1, false)),
+            ..ask(3, 3, 2, None)
+        };
+        let stack = |id: i64, o: usize| QueueEntry {
+            id,
+            ..QueueEntry {
+                memory: MemoryClaim::Part,
+                waits_for: Some(WaitsFor::Memory),
+                ..entry(id, o, o, 2, 3)
+            }
+        };
+        let gets = |leases: Vec<Holding>, first: &[QueueEntry], o: usize| {
+            let queue = [first, &[entry(3, o, 3, 2, 3)]].concat();
+            match decide(&mine, &board(leases, queue, 3), 0) {
+                Decision::Grant { slot, .. } => slot,
+                Decision::Wait(_) | Decision::Refuse(_) => None,
+            }
+        };
+        assert_eq!(gets(vec![], &[stack(1, 0)], 1), Some(1));
+        assert_eq!(gets(vec![], &[stack(1, 0), stack(2, 2)], 1), Some(2));
+        let one_free = || vec![holding(2, 3, 0), holding(2, 2, 1)];
+        assert_eq!(gets(one_free(), &[stack(1, 0)], 1), None);
+        // One whose slot is reserved, or whose owner is at its cap, takes none of the free ones.
+        let reserved = QueueEntry {
+            reserved: true,
+            ..stack(1, 0)
+        };
+        assert_eq!(gets(one_free(), &[reserved], 1), Some(2));
+        assert_eq!(gets(one_free(), &[stack(1, 2)], 1), Some(2));
+        // Its owner's cap has room for the earlier request's slot or its own, not for both.
+        assert_eq!(gets(vec![], &[stack(1, 1)], 1), Some(1));
+        assert_eq!(gets(vec![holding(1, 2, 0)], &[stack(1, 1)], 1), None);
+    }
+
+    #[test]
+    fn a_later_claim_on_memory_or_a_slot_waits_behind_one_that_waits_for_memory() {
+        let behind = Decision::Wait(
+            "queued behind claude:0 @ wt0 (waiting since 0 min for memory)".to_owned(),
+        );
+        let phone = Some(need(Mode::Phone, 1, false));
+        // The phone request between them, which passes, opens no way for the third.
+        let mut b = board(
+            vec![],
+            vec![
+                stack_waiter(Some(WaitsFor::Memory)),
+                device_entry(2, 1, phone),
+                entry(3, 2, 2, 2, 2),
+            ],
+            2,
+        );
+        b.room_mb = 8192;
+        let mut stack = ask(3, 2, 2, None);
+        if let Some(p) = stack.project.as_mut() {
+            p.has_stack = true;
+            p.stack_need_mb = Some(1024);
+        }
+        let emulator = device_ask(3, Some(need(Mode::Emulator, 1, false)));
+        let slot = ask(3, 2, 2, None);
+        for later in [stack, emulator, job_ask(3, 1024), slot] {
+            assert_eq!(decide(&later, &b, 0), behind, "{later:?}");
+        }
+    }
+
     /// What the first waiter waits for may be the memory the second one's lease or job holds.
     #[test]
     fn a_request_from_inside_a_lease_or_a_job_waits_behind_none_that_waits_for_memory() {
@@ -804,6 +986,7 @@ mod tests {
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            takes_owed: false,
             job: None,
         };
         assert_eq!(
@@ -859,6 +1042,7 @@ mod tests {
             devices_wait: None,
             redeems: false,
             on_phones: false,
+            takes_owed: false,
             job: None,
         }
     }

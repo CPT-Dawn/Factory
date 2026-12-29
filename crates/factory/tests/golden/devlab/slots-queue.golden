@@ -34,7 +34,7 @@ $ b@demo-b devlab acquire --no-device --quiet
 & q c@demo-c devlab acquire --no-device --wait 60
 until q devlab: waiting:
 $ d@demo-d devlab acquire --no-device --wait 0
-2> devlab: gave up after 0 s: queued behind claude:<c> @ demo-c (waiting since 0 min)
+2> devlab: gave up after 0 s: queued behind claude:<c> @ demo-c (waiting since 0 min for a stack slot)
 ? 75
 $ d@demo-d devlab status
 1> devices: none attached
