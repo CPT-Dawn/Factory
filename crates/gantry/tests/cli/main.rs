@@ -118,6 +118,8 @@ mod status;
 #[cfg(test)]
 mod support;
 mod tiers;
+#[cfg(test)]
+mod trial;
 mod wait_review;
 #[cfg(test)]
 mod worktree;

@@ -150,6 +150,20 @@ fn family_and_level(model: &str) -> (String, Option<String>) {
     (words.join("-"), level)
 }
 
+/// The setting a builder runs on at `tier` while no trial names a default: what the
+/// `implement-spec` skill dispatches at when it has no reason for another.
+pub fn builder_default(tier: Tier) -> Setting {
+    let (model, effort) = match tier {
+        Tier::Trivial => ("sonnet", Effort::Medium),
+        Tier::Hard | Tier::Standard | Tier::Spec => ("opus", Effort::Medium),
+    };
+    Setting {
+        harness: "claude".to_owned(),
+        model: model.to_owned(),
+        effort,
+    }
+}
+
 /// A ticket as the draws know it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ticket {
