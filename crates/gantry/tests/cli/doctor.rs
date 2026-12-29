@@ -31,7 +31,7 @@ fn settings() -> Value {
     json!({
         "modelSettings": {"claude-opus-5-6": {"effortLevel": "medium"}},
         "hooks": {
-            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit", "hooks": [
+            "PreToolUse": [{"matcher": "Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent", "hooks": [
                 {"type": "command", "command": "gantry hook pre-tool", "onFailure": "block"}]}],
             "PermissionRequest": hook("gantry hook permission-request"),
             "PostToolUse": hook("gantry hook post-tool"),
@@ -515,6 +515,50 @@ fn a_trial_that_names_max_is_refused() {
         5,
         "\"claude:opus:max\" names max",
     );
+    refuses_trial(
+        &TRIAL.replace("claude:opus:medium", "claude:claude-opus-max:medium"),
+        5,
+        "\"claude:claude-opus-max:medium\" names max",
+    );
+}
+
+#[test]
+fn an_agent_definition_or_skill_whose_front_matter_names_max_fails() {
+    let home = Home::new();
+    for front in ["effort: max", "model: claude-opus-max"] {
+        for (file, name) in [
+            (
+                "home/.claude/agents/builder.md",
+                "~/.claude/agents/builder.md",
+            ),
+            (
+                "home/Kode/DotFiles/skills/tdd/SKILL.md",
+                "~/.claude/skills/tdd/SKILL.md",
+            ),
+        ] {
+            let was = fs::read_to_string(home.path(file)).unwrap();
+            home.put(file, &format!("---\n{front}\n---\nWork.\n"));
+            let found = home.found();
+            assert!(
+                found.iter().any(|(check, level, what)| check == "models"
+                    && level == "failure"
+                    && what.contains(&format!("{name} names max"))),
+                "{front}: {found:?}"
+            );
+            home.put(file, &was);
+        }
+    }
+}
+
+#[test]
+fn the_effort_the_owner_picks_for_their_own_session_is_left_alone() {
+    let home = Home::new();
+    home.settings(|s| {
+        s["effortLevel"] = json!("max");
+        s["modelSettings"] = json!({"claude-opus-5-6": {"effortLevel": "max"}});
+        s["env"] = json!({"CLAUDE_CODE_EFFORT_LEVEL": "max"});
+    });
+    assert_eq!(home.found(), []);
 }
 
 #[test]

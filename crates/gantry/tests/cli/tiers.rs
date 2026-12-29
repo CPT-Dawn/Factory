@@ -420,6 +420,42 @@ fn an_empty_spec_chain_is_refused_like_the_other_tiers() {
     }
 }
 
+/// Asserts that a review refuses `config` for the max it names on `line`, and runs nobody.
+#[track_caller]
+fn refuses_max(config: &str, line: usize) {
+    let lab = Lab::new("code", 0.9, 1.0, &["ok"]);
+    lab.configure(config);
+
+    let out = lab.review(&["base", "t1-r1"]);
+
+    assert_eq!(out.code, 3, "{config}: {out:?}");
+    let why = format!("config.toml line {line}: ");
+    assert!(out.stderr.contains(&why), "{config}: {out:?}");
+    assert!(out.stderr.contains("names max"), "{config}: {out:?}");
+    assert!(lab.runs().is_empty(), "{config}");
+}
+
+#[test]
+fn a_review_chain_that_names_max_is_refused_at_its_line() {
+    for step in [
+        "claude:opus:max",
+        "claude:claude-opus-max",
+        "claude:Claude Opus (Max):high",
+    ] {
+        refuses_max(
+            &format!("[review.chains]\nhard = [\n  \"codex\",\n  \"{step}\",\n]\n"),
+            4,
+        );
+    }
+}
+
+#[test]
+fn a_review_backend_that_names_max_is_refused_at_its_line() {
+    for key in ["effort = \"max\"", "model = \"claude-opus-max\""] {
+        refuses_max(&format!("[[review.backend]]\ncli = \"claude\"\n{key}\n"), 3);
+    }
+}
+
 #[test]
 fn a_spec_chain_naming_an_unknown_pool_is_refused() {
     let lab = Lab::new("code", 0.9, 1.0, &["ok"]);

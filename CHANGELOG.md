@@ -10,6 +10,8 @@ What changes for whoever runs Gantry, called Factory up to 1.1.0, newest first. 
 
 Delete `[hook] private_addresses` from `config.toml`: commits and pushes are refused while it is there. To turn the guard on, list your private addresses in `~/.local/share/gantry/private-addresses`, one a line, and `chmod 600` it.
 
+Add `Agent` to the `PreToolUse` matcher of `gantry hook pre-tool` in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit|Agent`. `gantry doctor` fails until you do.
+
 ### New
 
 - `devlab run` and `acquire` take `--serial` and `--model` to lease the phone they name, and `--api LEVEL` to lease an emulator of that Android API level.
@@ -35,6 +37,7 @@ Delete `[hook] private_addresses` from `config.toml`: commits and pushes are ref
 
 ### Changed
 
+- Nothing runs at max effort. A review chain, a `[[review.backend]]` or a `[[trial]]` that names it is refused with its line, the pre-tool hook refuses an `Agent` call with `effort: "max"`, and `gantry doctor` fails an agent definition or a skill whose front matter names it. The effort you pick for your own session is left alone.
 - An emulator that starts in a slot whose last one is still ending waits for it. It failed with "was already loaded".
 - The daemon asks GitHub nothing while a rate limit holds, across restarts too, and then goes on. A `gantry wait ci` lives through it instead of failing after three reads. With under 1,000 of the hour's 5,000 calls left, only the waits on CI keep their pace.
 - The daily prune removes a worktree under `~/.herdr/worktrees` a day after its last use, once its work is merged, it has no uncommitted change or untracked file, and no process or lease uses it. **The files git ignores in it go too.** The `prune` event names each one. `gantry doctor` also reports a worktree with a detached HEAD that is left over.

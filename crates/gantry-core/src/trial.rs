@@ -96,7 +96,7 @@ impl Setting {
             return Err(format!("{text:?} names no model"));
         }
         let (_, level) = family_and_level(model);
-        if effort == "max" || level.as_deref() == Some("max") {
+        if names_max(Some(model), Some(effort)) {
             return Err(format!("{text:?} names max, which no trial draws"));
         }
         let effort = Effort::parse(effort).ok_or_else(|| {
@@ -126,6 +126,14 @@ impl fmt::Display for Setting {
             self.effort.as_str()
         )
     }
+}
+
+/// Whether `effort`, or the level `model`'s name ends in, is max, which nothing runs at (the
+/// owner's rule). The effort the owner picks for their own session is not asked about here.
+pub fn names_max(model: Option<&str>, effort: Option<&str>) -> bool {
+    let level = model.and_then(|model| family_and_level(model).1);
+    let mut named = effort.into_iter().chain(level.as_deref());
+    named.any(|level| level.eq_ignore_ascii_case("max"))
 }
 
 /// A model's name without the effort it may end in, and that effort: `gemini-4-neon` and
