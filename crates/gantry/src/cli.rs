@@ -232,6 +232,12 @@ pub enum StatsCommand {
         #[command(flatten)]
         window: StatsWindow,
     },
+    /// The fixes that replaced a ticket's lines, each a pair with both commits and whether a small model called it the ticket's defect, in a file
+    Defects {
+        /// Take this pair out for good
+        #[arg(long, value_name = "PAIR")]
+        reject: Option<String>,
+    },
     /// One session log and its subagents' boiled down for a retro, in a file its line names: tokens, prompts, calls, errors, subagents
     Digest {
         /// A session id, an id prefix or a log's path; default: the newest session of the working directory

@@ -127,6 +127,34 @@ repo is listed.
   yet has none.
 - The workflow's name and the run's attempt are not kept with a job.
 
+## Later defects
+
+A fix that lands on main counts against the ticket whose lines it replaces (spec #378). Once a day a
+stats pass blames each new fix or revert of the last `[stats] git_days` days on each repo's main.
+The fix and the ticket are a pair when the ticket wrote at least 3 of the source lines the fix
+removed and at least half of them, and the fix adds at most 80 source lines.
+
+- Tests, docs, JSON, translations, lockfiles and generated files hold no source lines, nor does a Rust
+  file from its inline `mod tests` on. Blank lines, comments, imports and lone brackets count only as added.
+- A line the fix removes and adds elsewhere has moved, and counts as neither. A line that was only
+  moved or indented since it was written is its first writer's (`git blame -w -M -C`).
+- A commit's ticket is the one its message names (`Refs #12` is `t12`, when a review of `t12` is in the
+  ledger), else the first whose review covered it, else the one the other commits of its branch
+  belong to, when that is one alone. A fix inside its own ticket is no pair. A repo with no reviews has none.
+- A repo's link of another name, such as the one a rename leaves, adds the reviews logged under that name.
+
+After each hourly pass the daemon asks Claude's small model (`haiku`) one question about each pair
+that waits, the newest fix first: is it a defect of that ticket, and could the ticket's diff show it?
+It asks at most 20 in 24 hours, and none while the Claude plan holds: the pair waits. An answer that
+can't be read counts as asked, and its pair waits a day. Each question is a `defect` event in the
+ledger with `pair`, `ticket`, `origin`, `fix`, `defect` and `visible` (`yes`, `no` or `unclear`) and `why`.
+
+`gantry stats defects` writes the pairs to `<state>/stats/defects.txt`, tab-separated: `pair`, `repo`,
+`ticket`, `state` (`waiting`, `confirmed` or `not-a-defect`), `visible`, `landed`, `origin` (the ticket's
+commit that wrote the most of the lines), `fix` and `why`. `--json` has the counts of lines too.
+`--reject <pair>` takes one out for good, as a `defect-reject` event, so it stays out when the store
+is made anew.
+
 ## Prices
 
 Costs come from one table, `PRICES` in `crates/gantry-core/src/stats/prices.rs`: Anthropic's list
