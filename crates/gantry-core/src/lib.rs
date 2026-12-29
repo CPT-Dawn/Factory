@@ -33,5 +33,6 @@ pub mod stats;
 pub mod status;
 pub mod tier;
 pub mod timestamp;
+pub mod trial;
 pub mod usage;
 pub mod wait;

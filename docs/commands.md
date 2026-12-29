@@ -71,7 +71,7 @@ After the worktrees, the pass deletes each local branch whose tip is in `origin/
 | Check | Fails when | Warns when |
 | --- | --- | --- |
 | `hooks` | An event Gantry answers has no hook that calls it (`PreToolUse`, `PermissionRequest`, `PostToolUse`, `SubagentStop`, `StopFailure`, `SessionStart` on `compact`), the `PreToolUse` hook has no `"onFailure": "block"`, the matcher of `gantry hook pre-tool` leaves out `Bash`, `Monitor`, `REPL`, `Edit`, `Write` or `NotebookEdit`, or a hook names a program, a script or a `gantry` command that isn't there | |
-| `models` | The settings, an agent file or a review chain names a Claude model that Claude Code's catalog doesn't list | The catalog lists it as overflow or deprecated |
+| `models` | The settings, an agent file, a review chain or a `[[trial]]` names a Claude model that Claude Code's catalog doesn't list | The catalog lists it as overflow or deprecated, or a `[[trial]]` is refused (the finding gives its line) |
 | `skills` | A link in `~/.claude/skills` or `~/.claude/agents` leads nowhere, or an agent file preloads, or a SKILL.md calls by name, a skill that is not installed (one the settings list in `skillOverrides` counts as Claude Code's own) | |
 | `commands` | The global `CLAUDE.md`, an agent file or a skill quotes a `gantry` or `devlab` command that this binary doesn't have (flags are not checked) | |
 | `alias` | | A settings hook, a script in `~/.local/bin` that is no link, or a file git tracks in a watched repo still calls `factory`. A Markdown file counts by the commands it quotes, and only an `AGENTS.md`, `CLAUDE.md` or `README.md` or one in an `agents` or skills folder. Gantry's own checkout is left out |

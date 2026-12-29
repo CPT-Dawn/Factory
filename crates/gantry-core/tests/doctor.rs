@@ -111,6 +111,7 @@ mod doctor {
                 "the hard review chain".to_owned(),
                 "opus".to_owned(),
             )]),
+            trial_models: Ok(Vec::new()),
             instructions: Ok(doc("CLAUDE.md", "Run `gantry status`.")),
             agents: Ok(vec![doc(
                 "agents/builder.md",
@@ -284,10 +285,11 @@ mod doctor {
     #[test]
     fn a_fact_that_cannot_be_read_warns_and_is_never_ok() {
         let gone = || "no such file".to_owned();
-        let breaks: [(&str, Break); 29] = [
+        let breaks: [(&str, Break); 30] = [
             ("hooks", |f, e| f.settings = Err(e)),
             ("models", |f, e| f.catalog = Err(e)),
             ("models", |f, e| f.review_models = Err(e)),
+            ("models", |f, e| f.trial_models = Err(e)),
             ("commands", |f, e| f.instructions = Err(e)),
             ("skills", |f, e| f.agents = Err(e)),
             ("skills", |f, e| f.skills = Err(e)),

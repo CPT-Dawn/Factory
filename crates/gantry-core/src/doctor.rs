@@ -47,6 +47,8 @@ pub struct Facts<'a> {
     pub catalog: Read<Vec<String>>,
     /// The Claude models the review chains name, each with the chain that names it.
     pub review_models: Read<Vec<(String, String)>>,
+    /// The Claude models the config's trials name, each with the trial that names it.
+    pub trial_models: Read<Vec<(String, String)>>,
     /// The global CLAUDE.md.
     pub instructions: Read<Doc>,
     pub agents: Read<Vec<Doc>>,

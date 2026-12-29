@@ -68,6 +68,28 @@ _Avoid_: stackRamMB, cap
 The memory room never lends out, so the desktop and the daemon stay responsive however full Gantry runs.
 _Avoid_: kvm floor, reserve
 
+### Trials
+
+**Setting**:
+A harness, a model and an effort, written `harness:model:effort`. A review chain's step names a pool in the harness's place.
+_Avoid_: arm, variant, configuration
+
+**Default**:
+The setting a role and tier runs outside a trial. Only the owner changes it.
+_Avoid_: baseline, control
+
+**Trial**:
+A default and one challenger, for one role (builder or reviewer) and one tier (hard or standard), compared on real tickets. One runs per role and tier at a time. The share of tickets each setting gets moves with the evidence, and neither falls under the trial's lowest share.
+_Avoid_: experiment (an entry of the experiment log), A/B test
+
+**Draw**:
+Which of a trial's two settings a ticket runs on, with the probability it had to get it. The ticket's key, the trial and the share decide it, so the same ticket draws the same while they stand. A ticket on work the trials keep out, such as money or access rules, draws nothing.
+_Avoid_: assignment, roll, pick
+
+**Outcome**:
+What a ticket or a review came to: its cost, first-round blocking findings, findings disputed, rounds, escalations, CI failures, and defects found later.
+_Avoid_: result, score
+
 ### Display
 
 **Cockpit feed**:

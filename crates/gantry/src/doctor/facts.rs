@@ -81,6 +81,7 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         settings: text(&paths.claude.join("settings.json")),
         catalog: texts(&paths.claude.join("cache/model-catalog"), "json"),
         review_models: review_models(paths),
+        trial_models: trial_models(paths),
         instructions: doc(&paths.claude.join("CLAUDE.md"), "~/.claude/CLAUDE.md"),
         agents: agents(&paths.claude.join("agents")),
         skills: skills(&paths.claude.join("skills")),
@@ -346,6 +347,21 @@ fn review_models(paths: &Paths) -> Read<Vec<(String, String)>> {
             let model = step.model.as_ref().or(backend.model.as_ref());
             if let (Cli::Claude, Some(model)) = (backend.cli, model) {
                 models.push((format!("the {tier} review chain"), model.clone()));
+            }
+        }
+    }
+    Ok(models)
+}
+
+/// The models the config's trials name for Claude.
+fn trial_models(paths: &Paths) -> Read<Vec<(String, String)>> {
+    let trials = config::trials(paths).map_err(said)?;
+    let mut models = Vec::new();
+    for trial in trials {
+        let place = format!("the {} trial at {}", trial.role, trial.tier);
+        for setting in [trial.default, trial.challenger] {
+            if setting.harness == config::cli_name(Cli::Claude) {
+                models.push((place.clone(), setting.model));
             }
         }
     }
