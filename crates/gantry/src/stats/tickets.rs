@@ -18,7 +18,7 @@ CREATE TABLE IF NOT EXISTS tickets (
   ticket TEXT NOT NULL, repo TEXT NOT NULL, role TEXT NOT NULL, labels TEXT NOT NULL, tier TEXT,
   trial TEXT, drawn TEXT, probability REAL, ran TEXT NOT NULL, usage TEXT, minutes REAL,
   blocking INTEGER, fixed INTEGER NOT NULL, disputed INTEGER, rounds INTEGER NOT NULL, escalated INTEGER NOT NULL,
-  ci_failures INTEGER, builders INTEGER NOT NULL, state TEXT NOT NULL, started INTEGER NOT NULL, landed INTEGER,
+  ci_failures INTEGER, builders INTEGER NOT NULL, state TEXT NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL, landed INTEGER,
   PRIMARY KEY (ticket, role));
 ";
 
@@ -30,7 +30,7 @@ pub(super) fn refresh(metrics: &mut Metrics, now: i64) -> rusqlite::Result<()> {
     for row in rows {
         let draw = row.draw.as_ref();
         tx.execute(
-            "INSERT INTO tickets (ticket, repo, role, labels, tier, trial, drawn, probability, ran, usage, minutes, blocking, fixed, disputed, rounds, escalated, ci_failures, builders, state, started, landed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            "INSERT INTO tickets (ticket, repo, role, labels, tier, trial, drawn, probability, ran, usage, minutes, blocking, fixed, disputed, rounds, escalated, ci_failures, builders, state, started, ended, landed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 row.ticket,
                 row.repo,
@@ -52,6 +52,7 @@ pub(super) fn refresh(metrics: &mut Metrics, now: i64) -> rusqlite::Result<()> {
                 i64::try_from(row.builders).unwrap_or(i64::MAX),
                 row.state.as_str(),
                 row.started,
+                row.ended,
                 row.landed,
             ],
         )?;

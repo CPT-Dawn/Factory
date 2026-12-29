@@ -151,7 +151,8 @@ other tables alone, so a pass that read nothing new leaves it as it was, but for
   failed CI runs of the branches its reviews name.
 - **Marks.** `state` is `landed` once a pull request of one of its branches was merged, at `landed`. It is
   `open` while one is open, or when the ticket was worked on in the last 24 hours, and else `cut-off`.
-  `builders` counts the sessions that built it, 2 or more when it was sent out again.
+  `builders` counts the sessions that built it, 2 or more when it was sent out again. `started` and
+  `ended` are the first and last sign of work: its draw, its builders' sessions, its reviews and its landing.
 
 ## Later defects
 
@@ -172,8 +173,8 @@ removed and at least half of them, and the fix adds at most 80 source lines.
 After each hourly pass the daemon asks Claude's small model (`haiku`) one question about each pair
 that waits, the newest fix first. A pair waits when its ticket drew a setting for its builder or its
 reviewer ([Tickets](#tickets)), and the others are listed as `not-asked`. When several tickets had the
-label, the pair's is the last one started before the commit. The question is whether the fix corrects a
-defect of that ticket, and whether the ticket's diff could show it.
+label, the pair's is the one worked on when the ticket's commit was made, else nearest to then. The
+question is whether the fix corrects a defect of that ticket, and whether the ticket's diff could show it.
 It asks at most 20 in 24 hours, and none while the Claude plan holds: the pair waits. An answer that
 can't be read counts as asked, and its pair waits a day. Each question is a `defect` event in the
 ledger with `pair`, `ticket`, `origin`, `fix`, `defect` and `visible` (`yes`, `no` or `unclear`) and `why`.

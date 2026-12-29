@@ -260,10 +260,18 @@ impl Pair {
 
 /// A ticket that goes by a label.
 struct Labelled {
-    /// Its first sign of work, in unix seconds.
+    /// Its first and last sign of work, in unix seconds.
     started: i64,
+    ended: i64,
     /// Whether it drew a setting for either role.
     drawn: bool,
+}
+
+impl Labelled {
+    /// How far from the ticket's work `at` was, in seconds: 0 while it went on.
+    fn away_from(&self, at: i64) -> i64 {
+        (self.started - at).max(at - self.ended).max(0)
+    }
 }
 
 /// What the ledger says of the pairs.
@@ -302,7 +310,7 @@ impl Metrics {
     /// The tickets that go by each label, by its repo's name and the label.
     fn labelled(&self) -> rusqlite::Result<HashMap<(String, String), Vec<Labelled>>> {
         let mut stmt = self.db.prepare(
-            "SELECT t.repo, l.value, t.started, MAX(t.drawn IS NOT NULL)
+            "SELECT t.repo, l.value, t.started, t.ended, MAX(t.drawn IS NOT NULL)
              FROM tickets t, json_each(t.labels) l GROUP BY t.ticket, l.value",
         )?;
         let mut rows = stmt.query([])?;
@@ -313,7 +321,8 @@ impl Metrics {
                 .or_default()
                 .push(Labelled {
                     started: r.get(2)?,
-                    drawn: r.get(3)?,
+                    ended: r.get(3)?,
+                    drawn: r.get(4)?,
                 });
         }
         Ok(labelled)
@@ -322,7 +331,8 @@ impl Metrics {
     /// Every pair the owner has not taken out, the newest fix first.
     fn pairs(&self, said: &Said, checkouts: &[Checkout]) -> rusqlite::Result<Vec<Pair>> {
         let labelled = self.labelled()?;
-        // Whether the ticket that went by `label` when the commit was made drew a setting.
+        // Whether the ticket that went by `label` when the commit was made drew a setting: the one
+        // worked on nearest to then, since a ticket known by its reviews starts after its commits.
         let drawn = |repo: &String, label: &String, made: Option<i64>| {
             let checkout = checkouts.iter().find(|c| c.names[0] == *repo);
             let names = checkout.map_or(std::slice::from_ref(repo), |c| &c.names);
@@ -330,7 +340,10 @@ impl Metrics {
                 .iter()
                 .filter_map(|name| labelled.get(&(name.clone(), label.clone())))
                 .flatten()
-                .max_by_key(|ticket| (made.is_none_or(|at| ticket.started <= at), ticket.started))
+                .min_by_key(|ticket| {
+                    let away = made.map_or(0, |at| ticket.away_from(at));
+                    (away, std::cmp::Reverse(ticket.started))
+                })
                 .is_some_and(|ticket| ticket.drawn)
         };
         let mut stmt = self.db.prepare(

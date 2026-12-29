@@ -145,7 +145,10 @@ pub struct Row {
     /// How many sessions built it.
     pub builders: usize,
     pub state: State,
+    /// The first and the last sign of work on it, its landing included. A ticket known by its reviews
+    /// alone starts with the first of them, after its first commits.
     pub started: i64,
+    pub ended: i64,
     pub landed: Option<i64>,
 }
 
@@ -421,6 +424,7 @@ impl Ticket<'_> {
                 State::CutOff
             },
             started: first.unwrap_or_default(),
+            ended: last.max(landed).unwrap_or_default(),
             landed,
         };
         let Some(first) = self.reviews.first() else {

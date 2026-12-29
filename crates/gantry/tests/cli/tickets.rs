@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use crate::stats::fake_github;
-use crate::support::{Sandbox, seed};
+use crate::support::Sandbox;
 
 const HOUR: i64 = 3600;
 const SONNET: &str = "claude:sonnet:high";
@@ -23,6 +23,11 @@ struct App {
     sandbox: Sandbox,
     /// Ten hours ago, in unix seconds.
     start: i64,
+}
+
+fn unix_now() -> i64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    i64::try_from(since.as_secs()).unwrap()
 }
 
 fn iso(at: i64) -> String {
@@ -43,23 +48,37 @@ fn write_at(path: &Path, text: &str, at: i64) {
 impl App {
     fn new() -> App {
         let sandbox = Sandbox::new();
+        let skew = sandbox.path("skew");
+        let sandbox = sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew);
         sandbox.kode_repo("App", "https://example.invalid/acme/App.git");
         fake_github(&sandbox);
         fs::create_dir_all(sandbox.path("github/Kode-App")).unwrap();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let start = i64::try_from(now.as_secs()).unwrap() - 10 * HOUR;
-        App { sandbox, start }
+        App {
+            sandbox,
+            start: unix_now() - 10 * HOUR,
+        }
     }
 
-    /// Adds an event of `lead`'s to the ledger, `after` seconds from the start.
+    /// Has the binary's clock say `after` seconds from the start.
+    fn clock(&self, after: i64) {
+        let ahead = self.start + after - unix_now();
+        fs::write(self.sandbox.path("skew"), ahead.to_string()).unwrap();
+    }
+
+    /// Logs an event of `lead`'s, `after` seconds from the start.
     fn event(&self, kind: &str, lead: &str, after: i64, fields: Value) {
-        let mut event = json!({"ts": iso(self.start + after), "type": kind, "repo": "App"});
-        let all = event.as_object_mut().unwrap();
-        all.extend(fields.as_object().unwrap().clone());
-        all.insert("session".to_owned(), lead.into());
-        seed::rewrite_ledger(&self.sandbox.path("state/gantry/events.jsonl"), |text| {
-            format!("{text}{event}\n")
-        });
+        self.clock(after);
+        let mut args = vec!["log".to_owned(), kind.to_owned(), "repo=App".to_owned()];
+        args.push(format!("session={lead}"));
+        for (key, value) in fields.as_object().unwrap() {
+            let value = value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned);
+            args.push(format!("{key}={value}"));
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let out = self.sandbox.gantry(&args);
+        assert_eq!(out.code, 0, "{out:?}");
     }
 
     /// Ticket acme/App#`number` draws Sonnet high for its builder.
@@ -134,6 +153,7 @@ impl App {
 
     /// The rows after a pass, by ticket and role.
     fn rows(&self) -> BTreeMap<(String, String), Value> {
+        self.clock(10 * HOUR);
         let out = self.sandbox.gantry(&["stats", "collect"]);
         assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
         let db = Connection::open(self.sandbox.path("state/gantry/metrics.db")).unwrap();
@@ -144,7 +164,7 @@ impl App {
                      'usage', json(usage), 'minutes', minutes, 'blocking', blocking, 'fixed', fixed,
                      'disputed', disputed, 'rounds', rounds, 'escalated', escalated,
                      'ci_failures', ci_failures, 'builders', builders, 'state', state,
-                     'started', started, 'landed', landed) FROM tickets",
+                     'started', started, 'ended', ended, 'landed', landed) FROM tickets",
             )
             .unwrap();
         let rows = stmt.query_map([], |r| {
@@ -218,7 +238,7 @@ fn a_ticket_has_a_row_for_its_builder_and_one_for_its_reviewer() {
     let outcome = json!({
         "repo": "App", "labels": ["t12"], "tier": "standard", "blocking": 3, "fixed": 2,
         "disputed": 1, "rounds": 2, "escalated": 1, "ci_failures": 1, "builders": 1,
-        "state": "landed", "started": app.start, "landed": app.start + 3 * HOUR,
+        "state": "landed", "started": app.start, "ended": app.start + 3 * HOUR, "landed": app.start + 3 * HOUR,
     });
     let builder = row(&rows, "acme/App#12", "builder");
     assert_fields(builder, &outcome);

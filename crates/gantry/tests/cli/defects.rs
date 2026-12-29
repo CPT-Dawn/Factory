@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::support::world::poll_until;
-use crate::support::{Sandbox, seed, stop_daemon};
+use crate::support::{Sandbox, stop_daemon};
+
+/// The session that leads the tickets.
+const LEAD: &str = "lead-b";
 
 /// Six source lines a ticket wrote.
 const FARE: &str = "export function fare(stops: number) {
@@ -72,6 +75,7 @@ impl<'a> App<'a> {
             format!("label={label}"),
             format!("base_commit={base}"),
             format!("head={head}"),
+            format!("session={LEAD}"),
         ];
         let mut args = vec!["log", "review"];
         args.extend(fields.iter().map(String::as_str));
@@ -81,21 +85,23 @@ impl<'a> App<'a> {
 
     /// Ticket t1 draws a setting for its builder and writes `files` in one reviewed commit.
     fn ticket(&self, files: &[(&str, &str)]) -> String {
-        self.drew(1);
+        self.drew(1, LEAD);
         let base = self.git(&["rev-parse", "HEAD"]);
         let head = self.commit("feat: count the fare\n\nRefs #1", files);
         self.reviewed("t1-r1", &base, &head);
         head
     }
 
-    /// Logs that ticket t`number` drew a setting, as `gantry trial pick` does.
-    fn drew(&self, number: u32) {
+    /// Logs that ticket t`number` of `lead`'s drew a setting, as `gantry trial pick` does.
+    fn drew(&self, number: u32, lead: &str) {
         let ticket = format!("ticket=acme/App#{number}");
+        let lead = format!("session={lead}");
         let out = self.sandbox.gantry(&[
             "log",
             "trial-draw",
             "repo=App",
             &ticket,
+            &lead,
             "role=builder",
             "tier=standard",
             "outcome=drawn",
@@ -493,18 +499,24 @@ fn a_pair_whose_ticket_drew_no_setting_is_listed_and_never_asked_about() {
 #[test]
 fn a_pair_is_not_asked_about_for_an_older_ticket_that_had_the_same_label() {
     let sandbox = Sandbox::new();
+    let skew = sandbox.path("skew");
+    let sandbox = sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew);
     let app = App::new(&sandbox);
-    // Another lead's first ticket, #101, went by t1 too, drew a setting and is long done.
-    seed::rewrite_ledger(&sandbox.path("state/gantry/events.jsonl"), |ledger| {
-        let old = r#""ts":"2026-11-25T00:00:00.000Z","repo":"App","session":"lead-a""#;
-        format!(
-            r#"{ledger}{{{old},"type":"trial-draw","ticket":"acme/App#101","role":"builder","outcome":"drawn","trial":"a","setting":"claude:sonnet:high","probability":0.5}}
-{{{old},"type":"review","label":"t1-r1","spec_issue":"101","outcome":"ok"}}
-"#
-        )
-    });
+    // A month ago another ticket, #101, went by t1 too and drew a setting.
+    fs::write(&skew, "-2592000").unwrap();
+    app.drew(101, "lead-a");
+    let args = [
+        "repo=App",
+        "label=t1-r1",
+        "spec_issue=101",
+        "session=lead-a",
+    ];
+    let out = sandbox.gantry(&[&["log", "review"], &args[..]].concat());
+    assert_eq!(out.code, 0, "{out:?}");
+    // This t1 is known by its review alone, an hour after its commit.
     let base = app.git(&["rev-parse", "HEAD"]);
     let head = app.commit("feat: count the fare", &[("src/fare.ts", FARE)]);
+    fs::write(&skew, "3600").unwrap();
     app.reviewed("t1-r1", &base, &head);
     app.commit("fix: whole fares", &[("src/fare.ts", FARE_FIXED)]);
 
