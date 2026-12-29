@@ -393,6 +393,55 @@ fn every_spelling_of_an_issue_is_one_key() {
 }
 
 #[test]
+fn a_follow_ups_round_1_run_again_keeps_what_it_drew() {
+    // The same ticket would draw the challenger at 0.5 today.
+    for spec_issue in ["", "2"] {
+        let lab = lab("standard", &["ok"]);
+        let fields = [
+            "repo=repo",
+            "label=f-r1",
+            "round=1",
+            "follow_up=1",
+            "outcome=error",
+            "tier=standard",
+            "probability=0.8",
+            &format!("spec_issue={spec_issue}"),
+            &format!("trial={TRIAL}"),
+            &format!("setting={DEFAULT}"),
+        ];
+        clean(
+            &lab.sandbox
+                .gantry(&[&["log", "review"][..], &fields].concat()),
+        );
+        let spec = if spec_issue.is_empty() { "none" } else { "#2" };
+
+        clean(&lab.review(&["base", "f-r1", spec, "--follow-up", "#1"]));
+
+        assert_eq!(
+            drawn(&lab),
+            [json!(TRIAL), json!(DEFAULT), json!(0.8), json!(DEFAULT)],
+            "{spec}"
+        );
+    }
+}
+
+#[test]
+fn a_ticket_never_takes_what_a_follow_up_with_its_issue_as_the_spec_drew() {
+    let lab = lab("standard", &["ok"; 3]);
+    clean(&lab.review(&["base", "f-r1", DRAWS_DEFAULT, "--follow-up", "#1"]));
+    fix(&lab);
+    // Only round 1 is told of the follow-up.
+    clean(&lab.review(&["base", "f-r2", DRAWS_DEFAULT]));
+    assert_eq!(lab.last_event()["follow_up"], "1");
+    fix(&lab);
+
+    clean(&lab.review(&["base", "t2-r1", DRAWS_DEFAULT]));
+
+    assert_eq!(lab.who(), [CHALLENGER_RUN, CHALLENGER_RUN, DEFAULT_RUN]);
+    assert_eq!(lab.last_event()["follow_up"], Value::Null);
+}
+
+#[test]
 fn a_review_with_no_ticket_issue_draws_nothing_and_says_so() {
     let lab = lab("standard", &["ok"]);
     let spec = lab.sandbox.path("t1.md");

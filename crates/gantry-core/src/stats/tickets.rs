@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use serde_json::Value;
 
 use super::prices::Usage;
-use crate::review::{Drawn, Place, is_spec, issue_ref};
+use crate::review::{Drawn, Place, is_spec, issue_ref, logged_issue};
 use crate::trial::{Role, Ticket as Key};
 
 /// How long a ticket that has not landed counts as open after its last sign of work, in seconds.
@@ -344,7 +344,7 @@ impl<'a> Tickets<'a> {
 
 /// The issue a review's event names, as `owner/repo#12`, or `repo#12` for a bare number.
 fn issue(event: &Logged) -> Option<String> {
-    let named = issue_ref(event.text("spec_issue"))?;
+    let named = issue_ref(logged_issue(&event.data)?)?;
     let bare = || format!("{}#{named}", event.text("repo"));
     Some(Key::parse(&named).map_or_else(|_| bare(), |key| key.key))
 }

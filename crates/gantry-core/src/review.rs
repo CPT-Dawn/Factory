@@ -424,6 +424,20 @@ pub fn issue_ref(spec: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// The issue of the ticket a review is for: its follow-up's, whatever its spec is, else its
+/// spec's. None when both are empty.
+pub fn ticket_issue<'a>(follow_up: &'a str, spec_issue: &'a str) -> Option<&'a str> {
+    [follow_up, spec_issue]
+        .into_iter()
+        .find(|issue| !issue.is_empty())
+}
+
+/// The [`ticket_issue`] a `review` event names.
+pub fn logged_issue(event: &Value) -> Option<&str> {
+    let text = |key: &str| event[key].as_str().unwrap_or_default();
+    ticket_issue(text("follow_up"), text("spec_issue"))
+}
+
 /// The lines a fix touched, read from its diff: the new-side lines it added or changed, and
 /// the line after each deletion.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -1291,7 +1305,7 @@ pub struct Record<'a> {
     pub from: &'a str,
     /// The build of gantry that ran the review, as `gantry --version` names it.
     pub build: &'a str,
-    /// The follow-up issue a new round 1 reviews, past another prefix's cap.
+    /// The follow-up issue the review's round 1 named, past another prefix's cap.
     pub follow_up: &'a str,
     /// On a fix round, the earlier findings the builder's evidence disputes, comma-joined, or `none`;
     /// empty when there was no evidence.

@@ -56,7 +56,8 @@ gantry review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-
   however spelled (an empty commit on top), or the same patch rebased onto another base. A git lookup that fails
   refuses the review with exit 3. `--follow-up <issue>` names that new issue, which gh must be able
   to view and whose URL must not be the spec's, nor the issue the capped prefix reviewed (its `spec_issue` or
-  `follow_up`); only a round 1 takes it. Its round 1 then runs, and its `review` event carries `follow_up`.
+  `follow_up`); only a round 1 takes it. Its round 1 then runs, and its `review` event carries `follow_up`,
+  as do the events of its later rounds, so that the whole review counts for that issue and not for its spec's.
 - Round N > 1 and a light review continue the round before (`<prefix>-r<N-1>`, or round N for `-rN-light`):
   without a previous report, gantry takes that round's report from `<state>/reviews/<repo>/`, and refuses with
   exit 2, naming the missing report, when there is none. It never reviews such a round fresh.
