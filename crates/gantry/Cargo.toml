@@ -1,0 +1,41 @@
+[package]
+name = "gantry"
+description = "Gantry's CLI and daemon, also answering to devlab."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gantry-core.workspace = true
+gantry-adapters.workspace = true
+clap.workspace = true
+listenfd.workspace = true
+rusqlite.workspace = true
+rustix = { workspace = true, features = ["event", "param", "stdio"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+signal-hook.workspace = true
+tokio.workspace = true
+toml.workspace = true
+jiff.workspace = true
+
+[features]
+# Test builds only: the hook's kill guard reads $GANTRY_PROC_DIR in place of /proc, room reads
+# $GANTRY_MEMINFO in place of /proc/meminfo, the prune waits at $GANTRY_PRUNE_HOLD before each
+# unlink and around its last look at a worktree, install waits at $GANTRY_INSTALL_HOLD before each
+# folder it moves, and the $GANTRY_*_MS of paths.rs shorten the long waits, only while the binary
+# runs from cargo's target dir. The dev-dependency on this crate turns it on for
+# `cargo test`; `cargo install` leaves it off, and an installed copy ignores it either way.
+fake-proc = []
+
+[dev-dependencies]
+gantry = { path = ".", features = ["fake-proc"] }
+jsonschema.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

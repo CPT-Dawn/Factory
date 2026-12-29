@@ -2,7 +2,7 @@
 
 The harness repo's `code-review` skill ships `scripts/review.sh`, the command every skill and implementer
 calls to get a cross-vendor review. It is a shim: it keeps the arguments it has always had and hands the work to
-`factory review`, so the daemon takes the slot, runs the backend, writes the report files and logs the `review`
+`gantry review`, so the daemon takes the slot, runs the backend, writes the report files and logs the `review`
 event. The shim lives in the harness repo; this page is the contract between the two. Change one side and this
 page together.
 
@@ -12,18 +12,18 @@ page together.
 review.sh [--tier hard|standard|trivial] [--escalation] <base> <label> [<spec>] [<previous-report>]
 ```
 
-(`--escalation` is passed through to factory; a review.sh older than the round cap, docs/adr/0002, lacks it.
-`factory review` also takes `--standalone`, `--eval` and `--follow-up <issue>`, below; a review.sh that does
+(`--escalation` is passed through to gantry; a review.sh older than the round cap, docs/adr/0002, lacks it.
+`gantry review` also takes `--standalone`, `--eval` and `--follow-up <issue>`, below; a review.sh that does
 not pass them through cannot run a retro's review, an eval or a follow-up's.)
 
-The shim checks the label (letters, digits, `_`, `-`) and the tier before it calls factory, and exits 2 with a
+The shim checks the label (letters, digits, `_`, `-`) and the tier before it calls gantry, and exits 2 with a
 `code-review: ` line on stderr when either is wrong. It runs:
 
 ```
-factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-review/SKILL.md> <base> <label> <spec or none> [<previous-report>]
+gantry review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-review/SKILL.md> <base> <label> <spec or none> [<previous-report>]
 ```
 
-- The label's `-rN` suffix is the round, and factory holds the cap (docs/adr/0002): rounds 1 and 2 always run;
+- The label's `-rN` suffix is the round, and gantry holds the cap (docs/adr/0002): rounds 1 and 2 always run;
   rounds 3 and 4 only with `--escalation` (implement-spec's Opus re-dispatch); after the last round, 2 or 4, one
   light review, `<prefix>-rN-light`, reviews only the last fix, from round N's head, once. Any other round
   (`-r3` without `--escalation`, `-r5`, a light review after round 1 or 3, a second light review) is refused
@@ -33,13 +33,13 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   `--standalone`, a review outside a ticket such as a retro's, or `--eval`; either with a `-rN` label is refused.
 - `--eval` runs the same review to try a reviewer out. It takes no round and no cap: it reviews work a prefix
   has reviewed to its cap, and the same label may run again. Its files go in `<state>/reviews/<repo>/eval/`, its
-  `review` event and `--json` carry `eval` (`true`), `factory wait review <label>` waits for it as for any
-  review, and `factory stats` counts it nowhere: not its event, and not the reviewer's session. It does not go
+  `review` event and `--json` carry `eval` (`true`), `gantry wait review <label>` waits for it as for any
+  review, and `gantry stats` counts it nowhere: not its event, and not the reviewer's session. It does not go
   with `--standalone`, `--escalation` or `--follow-up`.
 - A round past 2 needs an `escalation` event naming the prefix in this repo's ledger. `--escalation` on round 3,
   round 4 or the light review after round 4 logs that event itself (`repo`, `prefix`, `ticket`, `label`) as
   the reviewer starts, once a backend has passed its preflight, so a round refused or with no backend to run it
-  logs nothing. When the ledger holds one by then, the lead's (`factory log escalation repo=<repo>
+  logs nothing. When the ledger holds one by then, the lead's (`gantry log escalation repo=<repo>
   prefix=<prefix> …`), it logs no second one: the daemon checks and appends under one lock. `--escalation` on round 2's light review, and round 4's light
   review with no event and no `--escalation`, are refused.
 - A new round 1, or a standalone review, of work a prefix has reviewed to its cap (its round 2 with no
@@ -50,14 +50,14 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   to view and whose URL must not be the spec's, nor the issue the capped prefix reviewed (its `spec_issue` or
   `follow_up`); only a round 1 takes it. Its round 1 then runs, and its `review` event carries `follow_up`.
 - Round N > 1 and a light review continue the round before (`<prefix>-r<N-1>`, or round N for `-rN-light`):
-  without a previous report, factory takes that round's report from `<state>/reviews/<repo>/`, and refuses with
+  without a previous report, gantry takes that round's report from `<state>/reviews/<repo>/`, and refuses with
   exit 2, naming the missing report, when there is none. It never reviews such a round fresh.
 
-- The spec is a file, `none`, or an issue ref: `#12`, `12`, `owner/repo#12` or an issue URL. factory fetches
+- The spec is a file, `none`, or an issue ref: `#12`, `12`, `owner/repo#12` or an issue URL. gantry fetches
   an issue with `gh` into `<label>.spec.md`, since the reviewers' sandboxes have no network. A path with no file
   there is no spec: the review runs without one and says so on stderr.
 - `--skill` is the reviewer skill every backend's prompt carries, so a worktree's review.sh runs that worktree's
-  skill and no backend spends a turn loading it. Without it, factory takes
+  skill and no backend spends a turn loading it. Without it, gantry takes
   `~/.agents/skills/code-review/SKILL.md` when it is there.
 - The bundle's coding standards are the base commit's, so a change can't edit the rules that judge it: the first
   of `CODING_STANDARDS.md`, `CONTRIBUTING.md`, `CLAUDE.md` and `AGENTS.md` the base has, a link followed to its
@@ -66,18 +66,18 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   file nobody committed is not read.
 - The tier picks the chain of reviewers, as review.sh's did: a spec review (`spec-*`) is the `spec` tier, whatever the diff or tag, on its own chain; a diff of only
   docs and config (at most 400 lines), or of at most 5 lines and no test, is `trivial` unless tagged hard; else
-  the caller's tier, or standard. The chains and pools are factory's config (`[review.chains]`, `config.rs`),
+  the caller's tier, or standard. The chains and pools are gantry's config (`[review.chains]`, `config.rs`),
   review.sh's by default. Each pool has 2 slots: a busy pool passes the review to the chain's next, and the
   chain's last waits. A pool out of quota (agy's free `/usage`, or a quota error mid-run) cools down until its
   reset. A failed `claude -p` counts as out of quota when its `result` or stderr says a plan limit (`You've hit your session limit · resets 3:45pm`, `usage limit reached|<epoch>`), a rate limit (`rate_limit_error`, HTTP 429 as a status) or a message naming a reset (`resets 3:45pm`, `resets Mon 12:00am`): the pool cools until the reset named, else for an hour, and any other failure is a failed run; a mid-run hit tries the same pool's next model first when it is next in the chain. Standard and
   trivial reviews leave the Gemini pool alone while its 5-hour bucket is under 20%. An agy pool holds, as Claude and
   Codex do, once `[agy] hold_at_percent` (default 90, more than 0 and at most 100) of either bucket of its group is
   spent, until that bucket resets: it cools down and the chain's next takes the review. Each reading the daemon takes
-  of agy's usage (`factory status`, `factory cockpit`, `factory quota agy`) joins the usage history as harness `agy`,
+  of agy's usage (`gantry status`, `gantry cockpit`, `gantry quota agy`) joins the usage history as harness `agy`,
   one row per touched window of its one quota group, as its whole percent; a review's own usage query runs in the review's
   process and is not the daemon's reading.
 - The default pools are `agy-gemini` (agy's one quota group: agy runs Gemini only, ADR 0007), `codex` and `claude`. Every model
-  draws on agy's one quota group, the one `factory quota agy` and the cockpit show: `Gemini Models` in agy's `/usage`,
+  draws on agy's one quota group, the one `gantry quota agy` and the cockpit show: `Gemini Models` in agy's `/usage`,
   else the first Gemini group it lists (its older answer listed Argon's apart), so Argon, Carbon and Hydrogen are
   held with Neon and Flash, and the 20% reserve covers them all. Every default chain walks agy (Gemini), then Codex, then local Claude, at the tier's effort (ADR 0007): hard and spec (`[review.chains] spec`) are Neon high, Codex high, Claude Opus high; `[codex] enabled = false` takes the Codex steps out of every chain ([codex-quota.md](codex-quota.md)); a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
   standard is Neon medium, Codex medium, Claude Sonnet medium; trivial is the light Gemini
@@ -91,7 +91,7 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   waits for a slot when every one is busy.
 - A run that fails or times out (the CLI exits non-zero, is killed at its timeout, writes no report, or
   a report with no verdict) moves the review to the chain's next harness, with one stderr line,
-  `factory: <pool> failed: <why>`, and the pool in the event's `failed`; a run that fails on the last
+  `gantry: <pool> failed: <why>`, and the pool in the event's `failed`; a run that fails on the last
   harness left (or with only pools cooled earlier in the chain left, which it never walks back to) is the
   review's failure, its stderr line keeping every other harness's note. A report with findings is the review's verdict: it never moves on.
 - A review Claude ran is same-vendor: Claude's agents write the work. Its report opens with
@@ -109,12 +109,12 @@ factory review [--tier <tier>] [--escalation] --skill <its checkout's codex/code
   a failed run and moves on like any other; when no harness is left, the event's `outcome` is `refused`, not
   `error`, and it has no verdict.
 - An agy pool whose usage answer can't be read (the query fails, or the answer shows no buckets for its one
-  quota group) is skipped with one stderr line, `factory: <pool> skipped: <why>`, and `factory status` shows its quota
+  quota group) is skipped with one stderr line, `gantry: <pool> skipped: <why>`, and `gantry status` shows its quota
   as unknown with the reason until a review learns it again.
 
 ## Changed screens
 
-A repo says which paths are its screens in a `factory.toml` it commits at its top level:
+A repo says which paths are its screens in a `gantry.toml` it commits at its top level:
 
 ```toml
 [review]
@@ -126,7 +126,7 @@ Each entry is a regular expression matched against a path from the top of the re
 counts, as with the coding standards. A repo without the file or the setting is never refused. A file that can't be
 read as this turns the check off for the review, with one line on stderr, so the change that repairs it can be reviewed.
 
-In a ticket's round 1, a follow-up's too, `factory review` checks the builder's `<git-dir>/factory-evidence.md` before
+In a ticket's round 1, a follow-up's too, `gantry review` checks the builder's `<git-dir>/gantry-evidence.md` before
 it asks for a slot. When the diff changes a screen and leaves it in place, the evidence must hold one of these, or the
 review is refused and no reviewer starts:
 
@@ -137,11 +137,11 @@ review is refused and no reviewer starts:
 
 An image the evidence names that is not there is refused by name, whatever else the evidence holds. A refusal is one
 line that names the screens or the missing images, the first three and how many more, and what to add. It exits 2 and
-its event has `outcome` `error` with no `pool`, as every refused usage has, and `factory stats` counts it under refused
+its event has `outcome` `error` with no `pool`, as every refused usage has, and `gantry stats` counts it under refused
 reviews by its reason's start, `no screenshot `. Fix rounds, escalations, light reviews, spec reviews, `--standalone`
 and `--eval` are not checked.
 
-## What `factory review` prints
+## What `gantry review` prints
 
 On stdout, with the review done:
 
@@ -156,7 +156,7 @@ Exit codes are the table in the code: 0 for a clean review, 10 (needs attention)
 label or tier, a base that is no commit, a missing previous report, a changed screen nobody looked at), 3 for a precondition (not in a git repo, the
 last backend left failing, a report with neither findings ledger nor VERDICT line, a report with findings but no
 findings ledger (its lines still name the report), the daemon stopping while the review queued), 75 when
-every backend is out of quota and 124 for a timeout. A failure prints `factory: code-review: <message>` on stderr. The `code-review: ` text is what
+every backend is out of quota and 124 for a timeout. A failure prints `gantry: code-review: <message>` on stderr. The `code-review: ` text is what
 factory-stats' classifier matches; it stays.
 
 ## Files and the event
@@ -164,30 +164,30 @@ factory-stats' classifier matches; it stays.
 In `<state>/reviews/<repo>/`, by label, as review.sh kept them: the bundle (`.bundle.md`: commits, diff stat,
 diff, spec, previous review, touched docs, coding standards, evidence), the prompt (`.prompt`), the report
 (`.md`), the reviewer's run record (Codex `.jsonl`, agy `.agy.json`, Claude `.claude.json`, which factory-stats
-reads) and factory's `.findings.json`. A fix round finds the previous head in `.findings.json`, else in the
-`.ledger.json` that review.sh or an earlier factory left, else in the last ok `review` event naming that report. A
+reads) and gantry's `.findings.json`. A fix round finds the previous head in `.findings.json`, else in the
+`.ledger.json` that review.sh or an earlier gantry left, else in the last ok `review` event naming that report. A
 previous head that is not on the branch (an escalation on a new branch) makes the round review the whole diff, with a line
 on stderr, but the previous round's open findings still go to the reviewer and its ledger marks them.
 
 Every run, failed ones too, logs one `review` event with review.sh's fields: `repo label round base from head
 branch spec outcome verdict reason reviewer tier tier_source pool model effort tokens duration_s report stream
 bundle_bytes files` and the report's `FINDINGS:` words, `from` and `head` as 8 characters. `reviewer` is the
-CLI (`agy`, `codex`, `claude`), `pool` the backend. factory adds `backend`, `fallback_from`, `skipped`,
+CLI (`agy`, `codex`, `claude`), `pool` the backend. gantry adds `backend`, `fallback_from`, `skipped`,
 `failed`, `same_vendor`, `eval`, `findings`, `began` (when the daemon noted the run's start) and the counts.
 
 ## What the shim prints and returns
 
-- factory's stdout, unchanged, then `report: <path>` on a line of its own. It is the last line and nothing
+- gantry's stdout, unchanged, then `report: <path>` on a line of its own. It is the last line and nothing
   follows it. The path is read from the first line, after its last ` → `; a first line without one is a failure
   (exit 3), never a `report:` line naming nothing.
 - Exit 10 becomes 0: the review ran, and the verdict is in the report. Every other code passes through.
-- factory's stderr reaches the caller under review.sh's prefix: a line's leading `factory: ` (or
-  `factory: code-review: `) becomes `code-review: `, so a skipped backend's note and a failure read as they did.
-- When `factory` is not on PATH: `code-review: factory is not installed; run factory install`, exit 3.
+- gantry's stderr reaches the caller under review.sh's prefix: a line's leading `gantry: ` (or
+  `gantry: code-review: `) becomes `code-review: `, so a skipped backend's note and a failure read as they did.
+- When `gantry` is not on PATH: `code-review: gantry is not installed; run gantry install`, exit 3.
 
-## `factory wait review <label> [--timeout <duration>]`
+## `gantry wait review <label> [--timeout <duration>]`
 
-Blocks, silent, until the review `<label>` ends, then prints the same one line `factory review` printed (for a
+Blocks, silent, until the review `<label>` ends, then prints the same one line `gantry review` printed (for a
 review that failed, `review <label>: error (<reason>)`, or `refused` for `error` when the model refused it, plus ` → <report>` when one was written). The default
 timeout is 9 minutes.
 
@@ -207,10 +207,10 @@ timeout is 9 minutes.
 
 ## Limits
 
-- SIGTERM, SIGINT and SIGHUP to `factory review` kill its reviewer with it. SIGKILL can't be caught: the reviewer
+- SIGTERM, SIGINT and SIGHUP to `gantry review` kill its reviewer with it. SIGKILL can't be caught: the reviewer
   then runs on to its end, its slot freed.
 - A review whose CLI died before it logged the event leaves a `wait review` blocked until its timeout.
 - A wait that begins while a rerun is still starting, before the run has told the daemon it began, answers from
   the label's earlier run. The window is review.sh's shell, the process start, the repo lookup and the socket's
   open: a start is kept per repo, so the daemon can't note it before the repo is named, and review.sh runs before
-  factory does. Each round has a label of its own, so only a rerun under the same label meets it.
+  gantry does. Each round has a label of its own, so only a rerun under the same label meets it.

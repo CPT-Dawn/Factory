@@ -1,3 +1,0 @@
-agent               sleep  gh run  gh pr checks  factory wait  empty Poll  total
-main                    1       1             1             1           1      5
-total                   1       1             1             1           1      5

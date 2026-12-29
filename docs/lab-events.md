@@ -1,7 +1,7 @@
 # Lab events in the stats ledger
 
 The daemon writes what the lab does to `events.jsonl` (#62), one line per fact, as it happens:
-the same ledger and line format as `factory log`.
+the same ledger and line format as `gantry log`.
 
 - Every event is queued in `lab.db`: lease starts and ends, reclaims, readiness changes and
   gave-up waits by the transaction that makes them true, so a grant that is rolled back is
@@ -18,7 +18,7 @@ the same ledger and line format as `factory log`.
   the daemon either.
 
 Values are flat. Numbers are only in fields on the numeric list (`NUMERIC_FIELDS` in
-`crates/factory-core/src/event.rs`). No value names a device serial, a home path or a user: a
+`crates/gantry-core/src/event.rs`). No value names a device serial, a home path or a user: a
 worktree is its basename (`~` when it is named as the user or their home dir, from the
 environment or `/etc/passwd`), a phone is its model
 plus `phone`, the first 8 hex digits of its serial's sha256, and a wait's reason keeps its kind

@@ -357,54 +357,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "factory"
-version = "1.1.0"
-dependencies = [
- "clap",
- "factory",
- "factory-adapters",
- "factory-core",
- "jiff",
- "jsonschema",
- "listenfd",
- "rusqlite",
- "rustix",
- "serde",
- "serde_json",
- "sha2",
- "signal-hook",
- "tempfile",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "factory-adapters"
-version = "1.1.0"
-dependencies = [
- "factory-core",
- "rustix",
- "rustls",
- "serde",
- "serde_json",
- "signal-hook",
- "tempfile",
- "tokio",
- "ureq",
-]
-
-[[package]]
-name = "factory-core"
-version = "1.1.0"
-dependencies = [
- "proptest",
- "regex",
- "serde",
- "serde_json",
- "sha2",
-]
-
-[[package]]
 name = "fallible-iterator"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -495,6 +447,54 @@ dependencies = [
  "futures-task",
  "pin-project-lite",
  "slab",
+]
+
+[[package]]
+name = "gantry"
+version = "1.1.0"
+dependencies = [
+ "clap",
+ "gantry",
+ "gantry-adapters",
+ "gantry-core",
+ "jiff",
+ "jsonschema",
+ "listenfd",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "tempfile",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "gantry-adapters"
+version = "1.1.0"
+dependencies = [
+ "gantry-core",
+ "rustix",
+ "rustls",
+ "serde",
+ "serde_json",
+ "signal-hook",
+ "tempfile",
+ "tokio",
+ "ureq",
+]
+
+[[package]]
+name = "gantry-core"
+version = "1.1.0"
+dependencies = [
+ "proptest",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

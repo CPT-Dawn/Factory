@@ -1,13 +1,13 @@
 # Stats collection
 
 The daemon collects what factory-stats collected, into the same metrics store,
-`<state>/metrics.db` (`$FACTORY_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/factory`), with the
+`<state>/metrics.db` (`$GANTRY_STATE`, else `${XDG_STATE_HOME:-~/.local/state}/gantry`), with the
 same tables and the same rows (#231):
 
 - Claude sessions: every log under `~/.claude/projects/<slug>/` (`$CLAUDE_CONFIG_DIR` moves it),
   subagents under `<session>/subagents/`, read again only when its size or mtime changed.
 - Codex and agy reviews: `<state>/reviews/<repo>/<label>.jsonl` and `<label>.agy.json`. An eval's
-  (`factory review --eval`) are a folder down, in `eval/`, and not read; the report leaves its event out.
+  (`gantry review --eval`) are a folder down, in `eval/`, and not read; the report leaves its event out.
 - The event ledger, `<state>/events.jsonl`: each line keeps the id the bun tool gave it,
   `Bun.hash(line)`, so a line either tool copied is never copied twice.
 - Commits of each repo's main, and through `gh api` its completed CI runs (the last 300) and
@@ -18,7 +18,7 @@ same tables and the same rows (#231):
 
 The classifier that sorts each tool error into a class and a kind (noise, red, fail) matches the
 bun tool's text byte for byte: its patterns are `classify.ts`'s JavaScript sources, read with
-JavaScript's meaning of `\d`, `\w`, `\b`, `\s` and the `i` flag. Two classes are the factory's own,
+JavaScript's meaning of `\d`, `\w`, `\b`, `\s` and the `i` flag. Two classes are Gantry's own,
 both noise (#331):
 
 - `exists-probe`: the Read error of a REPL script's own `file(…).exists()` that found no file.
@@ -34,14 +34,14 @@ stored, else the directory's name.
 
 A session's tokens are kept as totals and, in `sessions.usage`, by model, with prompts over 100K
 tokens apart and 5-minute cache writes apart from 1-hour ones. When the parser or the classifier
-reads an unchanged log differently, `PARSER` in `crates/factory/src/stats.rs` goes up by one and the
+reads an unchanged log differently, `PARSER` in `crates/gantry/src/stats.rs` goes up by one and the
 next pass reads every Claude log again.
 
 ## When a pass runs
 
 - The daemon runs one when it starts, then once an hour after the last pass ended, whoever ran
   it. A failing pass is said once in the daemon's log.
-- `factory stats collect` runs one by hand (`--no-gh` leaves GitHub alone) and prints what it
+- `gantry stats collect` runs one by hand (`--no-gh` leaves GitHub alone) and prints what it
   read: `stats collected: 3 session logs, 1 Codex reviews, 0 agy reviews, 12 new events; 4 repos:
   9 commits, 6 CI runs, 2 PRs`. `--json` has the counts per repo.
 
@@ -59,7 +59,7 @@ dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; defa
 
 ## Reports and scorecards
 
-`factory stats report` measures a window against the window before it, as the bun tool's
+`gantry stats report` measures a window against the window before it, as the bun tool's
 `factory-stats report` did, on the same store and, but for what is named below, byte for byte
 (#232). The window is
 `--since` and `--until`: an age (`7d`, `36h`), a date (`2026-11-01`, local midnight), an ISO
@@ -68,7 +68,7 @@ one repo. The scorecard goes to `<state>/stats/<first day>_<last day>[_<repo>].m
 names it:
 
 ```
-stats report 2026-11-16 → 2026-11-22: 31 sessions, 34 reviews → ~/.local/state/factory/stats/2026-11-16_2026-11-22.md
+stats report 2026-11-16 → 2026-11-22: 31 sessions, 34 reviews → ~/.local/state/gantry/stats/2026-11-16_2026-11-22.md
 ```
 
 `--json` prints the measures instead (`window`, `now`, `before`, `models`, `reviewers`, the
@@ -90,28 +90,29 @@ Five measures part from the bun tool's:
   `dependabot/` branches, whose bumps no pre-push hook sees; their first runs get a row of their own.
 - **Cost at list price.** "Cost per session, list price (median)" and "By model"'s cost per ticket
   are dollars, in place of the bun tool's weighted tokens. See Prices.
-- **Friction agents reported.** `factory log friction repo=<repo> slug=<who> what="<what got in the
+- **Friction agents reported.** `gantry log friction repo=<repo> slug=<who> what="<what got in the
   way>"` is an agent's own report of a missing file, a silent tool failure, a wrong doc or a dead
   credential. A report lists the window's reports, newest first, the first 20 in full.
 
-`factory stats scorecard` writes the same scorecard to DotFiles' `harness/scorecards/<name>.md`:
+`gantry stats scorecard` writes the same scorecard to DotFiles' `gantry-records/scorecards/<name>.md`
+(`harness/scorecards`, the folder's old name, while a checkout has no `gantry-records`):
 the last finished ISO week by default (counted in calendar days), `--week 2026-W47` for another, or a window
 (any of `--since`, `--until`, `--repo`; `--name`, a plain file name, names it). A scorecard is written whole beside its name and moved into place, so a symlink there is replaced, never written through. A scorecard already there is kept (`kept <path>`) unless
 `--force`; a week with no sessions writes nothing. `--notify` posts the headline numbers to the
 desktop. The daemon writes the last finished week's scorecard after its passes, with a
 notification, in place of the bun tool's timer.
 
-`factory stats errors` lists the window's harness failures, newest first, with their session ids
-(`--class C` lists that class's noise too, `--limit N`, 30 by default), and `factory stats sessions`
+`gantry stats errors` lists the window's harness failures, newest first, with their session ids
+(`--class C` lists that class's noise too, `--limit N`, 30 by default), and `gantry stats sessions`
 the window's sessions with their tokens, alone and with their subagents', calls, failures,
 interrupts and skills. Each writes the bun tool's lines to `<state>/stats/errors_…` or
-`sessions_…` and names the file. The report's hint, "drill in with `factory stats errors`", names
+`sessions_…` and names the file. The report's hint, "drill in with `gantry stats errors`", names
 this command where the bun tool's named its own.
 
 ## CI jobs
 
-`factory stats jobs --repo PeekaBus --since 2026-12-15` lists the CI jobs queued in the window, oldest
-first, and asks GitHub nothing: they are the ones the daemon's CI watcher kept in `factory.db`. The
+`gantry stats jobs --repo PeekaBus --since 2026-12-15` lists the CI jobs queued in the window, oldest
+first, and asks GitHub nothing: they are the ones the daemon's CI watcher kept in `gantry.db`. The
 file, `<state>/stats/jobs_…`, is tab-separated: `repo`, `run`, `job`, `branch`, `name`, `runner`,
 `queued`, `started`, `finished`, `status` and `conclusion`, with times in UTC and `-` for what is not
 known. `--json` prints the rows instead of writing the file, with `repos`: when the watcher last
@@ -119,16 +120,16 @@ read each of them. `--repo` takes `PeekaBus` or `CPT-Dawn/PeekaBus`, and without
 repo is listed.
 
 - A completed job is kept for 180 days, and each repo's latest 10 for longer.
-- The watcher reads a repo while its CI runs, when a `factory wait ci` on it starts, and else once
+- The watcher reads a repo while its CI runs, when a `gantry wait ci` on it starts, and else once
   an hour. The next read after a quiet time catches up on the latest thousand runs, so the list is
   as old as `read` says.
-- The branch comes from the metrics store, by run. A run that no `factory stats collect` has listed
+- The branch comes from the metrics store, by run. A run that no `gantry stats collect` has listed
   yet has none.
 - The workflow's name and the run's attempt are not kept with a job.
 
 ## Prices
 
-Costs come from one table, `PRICES` in `crates/factory-core/src/stats/prices.rs`: Anthropic's list
+Costs come from one table, `PRICES` in `crates/gantry-core/src/stats/prices.rs`: Anthropic's list
 prices, read on 2026-12-22 from
 <https://platform.claude.com/docs/en/about-claude/pricing.md>. Each request is priced as its own
 model. A model the table lacks is priced as its family's newest entry, else as Opus, and the
@@ -140,14 +141,14 @@ To update the table when a model comes out or a price changes:
 1. Read the page above. Add the model's row, or change its prices, in dollars per million tokens.
    A family's newest model comes first.
 2. Set `READ_ON` to the day you read the page, and the date in this section.
-3. Work out a session on the new prices by hand in `crates/factory-core/tests/stats_prices.rs`.
+3. Work out a session on the new prices by hand in `crates/gantry-core/tests/stats_prices.rs`.
 
 The store keeps tokens, not dollars, so new prices need no new `PARSER` and also reprice the weeks
 before them. Only a prompt length other than 100K that sets a price apart needs the logs read again.
 
 ## Session digests
 
-`factory stats digest` boils one Claude Code session log and its subagents' logs down for a
+`gantry stats digest` boils one Claude Code session log and its subagents' logs down for a
 retro, as the bun tool's `factory-stats digest` did (#255), but for its errors and the messages
 queued mid-turn (#357). It reads the logs, not the store. The session is a log's path, a session id or id prefix (the newest
 match under `~/.claude/projects`), or by default the newest session of the working directory.
@@ -159,7 +160,7 @@ given or a name was cut. The same query writes the same file, and agents that di
 in parallel each get their own (#312):
 
 ```
-stats digest 7f3c…: 412 requests, 388 tool calls, 6 errors, 3 subagents → ~/.local/state/factory/stats/digest_7f3c…_summary.txt
+stats digest 7f3c…: 412 requests, 388 tool calls, 6 errors, 3 subagents → ~/.local/state/gantry/stats/digest_7f3c…_summary.txt
 ```
 
 One mode at a time:
@@ -167,7 +168,7 @@ One mode at a time:
 - none: tokens per API request, user prompts, tool calls by tool, errors, the largest tool
   results and a line per subagent; `--subagents` is that last section alone.
 
-  An error is what `factory stats errors` lists for the same log: a failure by its classifier,
+  An error is what `gantry stats errors` lists for the same log: a failure by its classifier,
   those of a REPL script's own calls included, with neither noise nor red test runs. Each line of
   the errors section, the main thread's, names the tool and the class; a subagent's line counts its
   errors by class. The subagent section's heading counts the errors of every subagent, those past
@@ -179,7 +180,7 @@ One mode at a time:
   (no lookaround or back-references), one line each with its result; a REPL script's result is
   read from the repl-eval event that delivered it, and a command it ran points at it (`(in #N)`).
 - `--polling`: per agent, the waits that poll: sleeps of 5 s or more or in a loop, `gh run
-  view|watch`, `gh pr checks`, `factory wait` and Polls that came back empty.
+  view|watch`, `gh pr checks`, `gantry wait` and Polls that came back empty.
 - `--from` and `--to` (`HH:MM[:SS]`, UTC as in the log): the transcript in that time, a line per
   block; `--agent <id>` reads a subagent's log instead (`main`, an id or a prefix), alone its
   whole transcript, and narrows `--grep` and `--polling` to it.

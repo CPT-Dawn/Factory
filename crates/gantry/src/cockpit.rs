@@ -1,0 +1,98 @@
+//! `gantry cockpit`: the cockpit feed. One daemon call for the whole snapshot, and no other
+//! process; gantry-core's feed builder turns it into one line, or with `--json` into the v4
+//! document the CockPit repo's contract pins. Gantry measures, the cockpit displays
+//! (ADR 0005).
+//!
+//! With the daemon unreachable (nothing listens, it hangs up or it doesn't answer in time),
+//! `--json` still prints a valid document that says the daemon is down, and exits 0: the tablet
+//! says what is wrong rather than going blank. Without `--json`, and for any other failure (a bad
+//! config, a daemon that refuses), it follows the exit-code table.
+
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gantry_core::cockpit::{self, Snapshot};
+use serde_json::{Value, json};
+
+use crate::client::{self, Unanswered};
+use crate::clock;
+use crate::config;
+use crate::fleet::Fleet;
+use crate::output::{self, Done, Failure};
+use crate::paths::{Paths, answer_timeout};
+use crate::protocol::{COCKPIT, CockpitParams};
+use crate::quotas::QuotaKeeper;
+
+pub fn run(json: bool) -> ExitCode {
+    let (paths, params) = match request() {
+        Ok(request) => request,
+        Err(failure) => return output::finish(Err(failure), json),
+    };
+    match client::call_running::<_, Snapshot>(&paths, COCKPIT, &params, answer_timeout()) {
+        Ok(snapshot) => {
+            let feed = cockpit::feed(&snapshot);
+            let line = cockpit::line(&feed);
+            let feed =
+                serde_json::to_value(feed).unwrap_or_else(|e| json!({"error": e.to_string()}));
+            output::finish(Ok(Done::new(line, feed)), json)
+        }
+        Err(Unanswered::Down(_)) if json => {
+            let feed = cockpit::daemon_down(clock::now().unix_millis());
+            let feed = serde_json::to_value(feed).unwrap_or(Value::Null);
+            output::finish(Ok(Done::new("gantry daemon down", feed)), true)
+        }
+        Err(Unanswered::Down(failure)) => output::finish(
+            Err(Failure::new(
+                failure.exit,
+                format!("gantry daemon down: {}", failure.message),
+            )),
+            false,
+        ),
+        // The daemon is up and said no: the exit-code table as usual.
+        Err(Unanswered::Refused(failure)) => output::finish(Err(failure), json),
+    }
+}
+
+/// The request, from the paths and the config: a failure here is no daemon's, and keeps the
+/// exit-code table.
+fn request() -> Result<(Paths, CockpitParams), Failure> {
+    let paths = Paths::from_env()?;
+    let claude_hold_at = config::claude_hold_at(&paths)?;
+    let codex = config::codex_params(&paths)?;
+    let agy_hold_at = config::agy_hold_at(&paths)?;
+    let vps_runners = config::vps_runners(&paths)?;
+    Ok((
+        paths,
+        CockpitParams {
+            claude_hold_at,
+            codex,
+            agy_hold_at,
+            vps_runners,
+        },
+    ))
+}
+
+/// The daemon's side: everything the feed shows, from memory alone. A Codex reading
+/// older than 5 minutes, or an agy one, starts an ask in the background that lands for the next
+/// run: the feed shows what the keeper holds meanwhile.
+pub async fn snapshot(
+    params: &CockpitParams,
+    quotas: &Arc<QuotaKeeper>,
+    fleet: &Fleet,
+    lab: cockpit::lab::Lab,
+) -> Snapshot {
+    let ci = fleet.snapshot();
+    Snapshot {
+        now: clock::now().unix_millis(),
+        claude: quotas.claude(params.claude_hold_at),
+        codex: quotas.codex_glance(&params.codex),
+        agy: quotas.agy(Duration::ZERO).await,
+        agy_hold_at: params.agy_hold_at,
+        ci,
+        vps_runners: params.vps_runners.clone(),
+        lab,
+        // The daemon puts in its Docket keeper's reading.
+        docket: gantry_core::docket::Reading::default(),
+    }
+}
