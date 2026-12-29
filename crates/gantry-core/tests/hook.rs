@@ -132,6 +132,7 @@ fn the_escape_lets_a_package_manager_through_once_set() {
     for command in [
         "GANTRY_ALLOW_NPM=1 npm install",
         "cd a && GANTRY_ALLOW_NPM=1 pnpm i",
+        "FACTORY_ALLOW_NPM=1 npm install",
     ] {
         assert!(matches!(
             pre_tool(&bash(command), false, default_budget),

@@ -194,7 +194,7 @@ fn summaries_recalls_and_copies_are_no_hits() {
             7,
             "repl_1",
             "Bash",
-            json!({"command": "gantry --json recall needle"}),
+            json!({"command": "factory --json recall needle"}),
         ),
         got(8, "repl_1", "needle"),
         got(

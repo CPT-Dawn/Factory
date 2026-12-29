@@ -19,11 +19,12 @@ use gantry_adapters::process;
 use gantry_adapters::stats::GitHistory;
 use gantry_adapters::upkeep::GitUpkeep;
 use gantry_core::doctor::{
-    self, Avd, Avds, Branch, Daemon, Diagnosis, Doc, Done, Facts, Files, PrivateList, Read,
-    Replies, Repo, Skill, Used, Worktree, quoted_paths,
+    self, Avd, Avds, Branch, Callers, Daemon, Diagnosis, Doc, Done, Facts, Files, OldCalls,
+    PrivateList, Read, Replies, Repo, Skill, Used, Worktree, quoted_paths,
 };
 use gantry_core::hook;
 use gantry_core::lab::emulator::{free_indexes, index_of, unit_name};
+use gantry_core::name::{COMMAND, OLD_COMMAND, is_command};
 use gantry_core::tier::Tier;
 use gantry_core::timestamp::Timestamp;
 use serde_json::Value;
@@ -108,6 +109,7 @@ pub fn diagnose(paths: &Paths, now: i64) -> Diagnosis {
         fallbacks,
         private_list: private_list(),
         hook_config: config::hook_settings(&paths.config).map(drop).map_err(said),
+        old_callers: old_callers(checkouts.as_ref().map_err(Clone::clone), &paths.bin),
     })
 }
 
@@ -355,7 +357,10 @@ fn daemon_versions(paths: &Paths) -> (Read<Option<String>>, Read<String>) {
             .and_then(|pid| version(&Path::new("/proc").join(pid.trim()).join("exe")))
             .map(Some),
     };
-    (running, version(&paths.bin.join("gantry")))
+    (
+        running,
+        version(&paths::renamed(&paths.bin, COMMAND, OLD_COMMAND)),
+    )
 }
 
 /// What `binary --version` says after the name.
@@ -369,8 +374,9 @@ fn version(binary: &Path) -> Read<String> {
         .map_err(|e| format!("{} --version: {e}", binary.display()))?;
     let said = String::from_utf8_lossy(&out.stdout);
     said.trim()
-        .strip_prefix("gantry ")
-        .map(str::to_owned)
+        .split_once(' ')
+        .filter(|(name, _)| is_command(name))
+        .map(|(_, version)| version.to_owned())
         .ok_or_else(|| format!("{} --version says no version", binary.display()))
 }
 
@@ -499,6 +505,44 @@ fn branches(dir: &Path, name: &str, pulls: &Read<BranchPulls>) -> Read<Vec<Branc
         });
     }
     Ok(branches)
+}
+
+/// The files of each of `checkouts` that call the binary by its old name, and the scripts beside
+/// it in `bin` that no repo holds. Gantry's own checkout is left out: it keeps the alias.
+fn old_callers(checkouts: Result<&Checkouts, String>, bin: &Path) -> Read<Vec<Callers>> {
+    let trees = cli::trees();
+    let calls = OldCalls::of(&trees[0]);
+    let mut found = Vec::new();
+    for (_, dir) in checkouts? {
+        if dir.join("crates").join(COMMAND).is_dir() {
+            continue;
+        }
+        let mut files = GitUpkeep.naming(dir, OLD_COMMAND)?;
+        files.retain(|file| {
+            // One deleted since it was committed calls nothing.
+            text(&dir.join(file)).is_ok_and(|text| calls.in_file(file, &text))
+        });
+        found.push(Callers {
+            place: file_name(dir),
+            files,
+        });
+    }
+    found.sort_by(|a, b| a.place.cmp(&b.place));
+    let mut scripts = Vec::new();
+    for path in written(bin, list(bin))? {
+        // A link leads into a repo; a program is no text.
+        let is_script = !path.is_symlink()
+            && fs::read(&path).is_ok_and(|bytes| bytes.starts_with(b"#!"))
+            && text(&path).is_ok_and(|text| calls.in_file(&file_name(&path), &text));
+        if is_script {
+            scripts.push(file_name(&path));
+        }
+    }
+    found.push(Callers {
+        place: "~/.local/bin".to_owned(),
+        files: scripts,
+    });
+    Ok(found)
 }
 
 /// The paths AGENTS.md and CLAUDE.md quote that the repo at `dir` has nowhere: not in its working

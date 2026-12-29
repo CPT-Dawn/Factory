@@ -22,6 +22,7 @@ pub mod history;
 pub mod hook;
 pub mod init;
 pub mod lab;
+pub mod name;
 pub mod process;
 pub mod prune;
 pub mod quota;

@@ -286,7 +286,7 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
     let out = home.doctor();
     let report = home.path("state/gantry/doctor.md");
     let line = format!(
-        "doctor: 16 ok, 0 warnings, 0 failures, private-address guard off → {}\n",
+        "doctor: 17 ok, 0 warnings, 0 failures, private-address guard off → {}\n",
         report.display()
     );
     let text = fs::read_to_string(&report).unwrap();
@@ -295,12 +295,12 @@ fn a_healthy_home_is_ok_on_every_check_and_the_line_names_the_report() {
         (0, line.as_str()),
         "{out:?}\n{text}"
     );
-    assert_eq!(text.matches(": ok\n").count(), 16, "{text}");
+    assert_eq!(text.matches(": ok\n").count(), 17, "{text}");
 
     let status = home.sandbox.gantry(&["status"]);
     assert_eq!(
         status.stdout_lines().last(),
-        Some(&"doctor: 16 ok, 0 warnings, 0 failures, 0m ago"),
+        Some(&"doctor: 17 ok, 0 warnings, 0 failures, 0m ago"),
         "{status:?}"
     );
     // A run by hand is no daily run.
@@ -328,7 +328,7 @@ fn the_doctor_counts_the_addresses_the_guard_holds_and_never_names_one() {
     let out = home.doctor();
     let report = fs::read_to_string(home.path("state/gantry/doctor.md")).unwrap();
     assert!(
-        out.stdout.contains("16 ok") && out.stdout.contains("guard holds 2 addresses"),
+        out.stdout.contains("17 ok") && out.stdout.contains("guard holds 2 addresses"),
         "{out:?}"
     );
     assert!(report.contains("guard holds 2 addresses"), "{report}");
@@ -453,6 +453,42 @@ fn a_quoted_command_the_binary_lacks_fails() {
         "commands",
         "failure",
         "~/.claude/skills/tdd/more.md quotes `gantry spawn`",
+    );
+}
+
+#[test]
+fn what_still_calls_gantry_by_its_old_name_warns() {
+    let home = Home::new();
+    home.put("home/Kode/App/scripts/log.sh", "factory log friction a=b\n");
+    home.put("home/Kode/App/scripts/new.sh", "gantry log friction a=b\n");
+    home.put("home/Kode/App/docs/guide.md", "It was a factory.\n");
+    home.commit("App");
+    home.only(
+        "alias",
+        "warning",
+        "App still calls `factory`: scripts/log.sh",
+    );
+    home.put("home/Kode/App/scripts/log.sh", "gantry log friction a=b\n");
+    // Beside the binary: a link leads into a repo, and is that repo's to name.
+    home.put(
+        "home/.local/bin/nightly",
+        "#!/bin/sh\nexec factory stats collect\n",
+    );
+    home.link("home/.local/bin/nightly", "home/.local/bin/linked");
+    home.only(
+        "alias",
+        "warning",
+        "~/.local/bin still calls `factory`: nightly",
+    );
+    fs::remove_file(home.path("home/.local/bin/nightly")).unwrap();
+    // The checkout of Gantry itself keeps the alias, and says so in its tests and docs.
+    home.repo("Gantry");
+    home.put("home/Kode/Gantry/crates/gantry/a.sh", "factory status\n");
+    home.commit("Gantry");
+    assert!(
+        home.found().iter().all(|(check, ..)| check != "alias"),
+        "{:?}",
+        home.found()
     );
 }
 

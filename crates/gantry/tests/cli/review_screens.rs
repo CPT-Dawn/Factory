@@ -49,6 +49,32 @@ fn refused(out: &Run) {
 }
 
 #[test]
+fn a_repo_with_the_old_file_names_has_its_screens_and_its_evidence_read() {
+    let sandbox = Sandbox::new();
+    let repo = repo_changing(&sandbox, None, &[SCREEN]);
+    sandbox.git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("factory.toml"), SCREENS).unwrap();
+    commit(&sandbox, &repo, "chore: name the screens");
+    sandbox.git(&repo, &["checkout", "-q", "work"]);
+    sandbox.git(&repo, &["rebase", "-q", "main"]);
+    let old = repo.join(".git/factory-evidence.md");
+    fs::write(&old, "- shows the trip: pass\n").unwrap();
+
+    let out = sandbox.gantry_in(&repo, &["review", "main", "t1-r1"]);
+
+    refused(&out);
+    assert!(out.stderr.contains(SCREEN), "{out:?}");
+    assert!(out.stderr.contains(old.to_str().unwrap()), "{out:?}");
+
+    // The new name goes first.
+    evidence(&repo, "- shows the trip: pass\n");
+    let out = sandbox.gantry_in(&repo, &["review", "main", "t2-r1"]);
+
+    refused(&out);
+    assert!(out.stderr.contains("gantry-evidence.md"), "{out:?}");
+}
+
+#[test]
 fn a_changed_screen_with_no_image_in_the_evidence_is_refused_before_a_reviewer_starts() {
     let sandbox = Sandbox::new();
     let repo = repo_changing(&sandbox, Some(SCREENS), &[SCREEN]);

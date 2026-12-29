@@ -62,7 +62,7 @@ use crate::clock;
 use crate::config::{self, Backend, Cli, ReviewSetup, Step};
 use crate::log;
 use crate::output::{Done, Failure};
-use crate::paths::{Paths, expand_home};
+use crate::paths::{Paths, expand_home, renamed};
 use crate::protocol::{
     AcquireParams, AcquireResult, BackendSlots, QuotaParam, QuotaParams, REVIEW_ACQUIRE,
     REVIEW_BEGIN, REVIEW_QUOTA, ReviewBegun, ReviewRef,
@@ -80,6 +80,8 @@ const STANDARDS: [&str; 4] = [
 ];
 /// Where the implementer leaves its evidence, in the git dir so it is never committed.
 const EVIDENCE: &str = "gantry-evidence.md";
+/// What [`EVIDENCE`] was called before #387: read when there is no new one.
+const OLD_EVIDENCE: &str = "factory-evidence.md";
 /// The longest a review may run, in seconds: a week.
 const MAX_TIMEOUT_S: u64 = 7 * 24 * 60 * 60;
 /// A touched doc larger than this is named in the bundle, not carried.
@@ -764,16 +766,20 @@ fn review(
 /// [`config::REPO_FILE`] says which paths are screens; one that can't be read checks nothing and
 /// says so, as else no review of the change that repairs it could run.
 fn looked_at(repo: &impl Repo, inputs: &Inputs, notes: &mut Vec<String>) -> Result<(), Failure> {
-    let Some(text) = repo
-        .text(&inputs.base_commit, config::REPO_FILE)
-        .map_err(git_failed)?
-    else {
+    let mut settings = None;
+    for name in [config::REPO_FILE, config::OLD_REPO_FILE] {
+        let text = repo.text(&inputs.base_commit, name).map_err(git_failed)?;
+        if let Some(text) = text {
+            settings = Some((name, text));
+            break;
+        }
+    }
+    let Some((name, text)) = settings else {
         return Ok(());
     };
     let screens = config::repo_screens(&text).unwrap_or_else(|why| {
         notes.push(format!(
-            "changed screens not checked: the base's {}: {why}",
-            config::REPO_FILE
+            "changed screens not checked: the base's {name}: {why}"
         ));
         Screens::default()
     });
@@ -788,12 +794,18 @@ fn looked_at(repo: &impl Repo, inputs: &Inputs, notes: &mut Vec<String>) -> Resu
             changed.push(change.path.as_str());
         }
     }
-    let file = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
+    let file = evidence_file(repo)?;
     let evidence = inputs.evidence.as_ref().map_or("", |(_, text)| text);
     let top = repo.toplevel().map_err(git_failed)?;
     let is_there = |image: &str| top.join(expand_home(image)).is_file();
     screens::looked_at(&changed, evidence, &file.display().to_string(), is_there)
         .map_err(Failure::usage)
+}
+
+/// Where the evidence is: [`EVIDENCE`], or [`OLD_EVIDENCE`] when only that is there.
+fn evidence_file(repo: &impl Repo) -> Result<PathBuf, Failure> {
+    let dir = repo.git_dir().map_err(git_failed)?;
+    Ok(renamed(&dir, EVIDENCE, OLD_EVIDENCE))
 }
 
 /// The reviewer skill the prompt carries: the caller's, which must be readable, else the default
@@ -983,7 +995,7 @@ impl Inputs {
             }
         }
         let standards = standards(repo, &base_commit, &head)?;
-        let evidence = repo.git_dir().map_err(git_failed)?.join(EVIDENCE);
+        let evidence = evidence_file(repo)?;
         let evidence = fs::read_to_string(&evidence)
             .ok()
             .filter(|text| !text.trim().is_empty())

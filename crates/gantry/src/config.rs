@@ -891,6 +891,8 @@ pub fn worktree_setup(paths: &Paths) -> Result<BTreeMap<String, String>, Failure
 
 /// The settings a repo commits for gantry, at its top level.
 pub const REPO_FILE: &str = "gantry.toml";
+/// What [`REPO_FILE`] was called before #387: read in a repo that has no new one.
+pub const OLD_REPO_FILE: &str = "factory.toml";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

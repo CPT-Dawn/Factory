@@ -461,12 +461,13 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             Noise,
             text_and_command(r"exit code 8\b", "i", r"\bgh pr checks\b"),
         ),
-        // `gantry wait` exits 10 for "done, needs attention" and 124 for "not ended yet, wait
-        // again": both are answers the lead acts on, not a harness failure.
+        // `gantry wait` (`factory wait` in older logs) exits 10 for "done, needs attention" and 124
+        // for "not ended yet, wait again": both are answers the lead acts on, not a harness
+        // failure.
         rule(
             "wait-outcome",
             Noise,
-            text_and_command(r"exit code (10|124)\b", "i", r"\bgantry wait\b"),
+            text_and_command(r"exit code (10|124)\b", "i", r"\b(gantry|factory) wait\b"),
         ),
         rule(
             "herdr",

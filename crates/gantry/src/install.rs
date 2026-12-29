@@ -4,26 +4,37 @@
 //! The units are linked the way stow links them (relative symlinks), so DotFiles' `dots link`
 //! and this command agree on what is installed. Once the socket listens, the first gantry call
 //! starts the daemon, and a restart or upgrade loses nothing: calls wait in the socket.
+//!
+//! On a machine that has the setup under its name of before #387, install first moves its folders
+//! ([`rename`]), then puts the new binary and units in place of the old. A stopped install is
+//! finished by the next.
 
 use std::env;
 use std::fs::{self, File, TryLockError};
 use std::io;
+use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use gantry_adapters::systemd::{Systemctl, SystemdError};
+use gantry_core::name::{COMMAND, OLD_COMMAND};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::json;
 
 use crate::client;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
+use crate::rename;
 
 /// The units, socket first.
 const UNITS: [&str; 2] = [SOCKET, SERVICE];
 const SOCKET: &str = "gantry.socket";
 const SERVICE: &str = "gantry.service";
+/// The units of before #387, socket first, and the slice.
+const OLD_UNITS: [&str; 2] = [OLD_SOCKET, "factory.service"];
+const OLD_SOCKET: &str = "factory.socket";
+const OLD_SLICE: &str = "factory.slice";
 /// The slice gantry writes itself, `gantry.slice`. CPU weight counts only among a slice's
 /// siblings, so it carries the lower weight against the desktop's `app.slice` and
 /// `session.slice` (systemd's default, 100): under contention gantry's work slows, not the
@@ -37,15 +48,46 @@ const SLICES: [(&str, &str); 1] = [(
 const STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub fn install(units: Option<&Path>) -> Result<Done, Failure> {
-    let paths = Paths::from_env()?;
+    let mut paths = Paths::from_env()?;
+    let exe = built_binary(&paths)?;
+    let moves = rename::left()?;
+    if !moves.is_empty() {
+        rename::refuse_running(&paths)?;
+    }
     match units {
         Some(dir) => link_units(dir, &paths.units)?,
         None => units_in_place(&paths.units)?,
     }
     write_slices(&paths.units)?;
-    let upgraded = paths.bin.join("gantry").exists();
-    let binary = install_binary(&paths)?;
+    let upgraded = [COMMAND, OLD_COMMAND]
+        .iter()
+        .any(|name| paths.bin.join(name).exists());
     let systemd = Systemctl;
+    let old_units = present(&paths, &OLD_UNITS);
+    if !old_units.is_empty() {
+        systemd
+            .stop(&OLD_UNITS)
+            .map_err(systemd_failed("install"))?;
+    }
+    if !moves.is_empty() {
+        if let Err(failure) = move_folders(&paths, &moves) {
+            // The old daemon answers again until an install goes through.
+            if !old_units.is_empty() {
+                let _ = systemd.enable_now(OLD_SOCKET);
+            }
+            return Err(failure);
+        }
+        paths = Paths::from_env()?;
+    }
+    let binary = install_binary(&paths, &exe)?;
+    if !old_units.is_empty() {
+        systemd
+            .disable(OLD_SOCKET)
+            .map_err(systemd_failed("install"))?;
+    }
+    for unit in old_units.iter().chain(&present(&paths, &[OLD_SLICE])) {
+        remove(unit, "install")?;
+    }
     systemd.reload().map_err(systemd_failed("install"))?;
     // The daemon systemd runs stops; the socket starts the new binary on the next call.
     systemd
@@ -57,6 +99,12 @@ pub fn install(units: Option<&Path>) -> Result<Done, Failure> {
         paths.create_runtime()?;
         let _start_lock = client::take_start_lock(&paths).map_err(Failure::precondition)?;
         stop_cli_daemon(&paths, "install")?;
+        paths.link_old_socket().map_err(|e| {
+            Failure::precondition(format!(
+                "cannot link the old socket's path to {}: {e}; check XDG_RUNTIME_DIR, then run gantry install again",
+                paths.socket().display()
+            ))
+        })?;
         systemd
             .enable_now(SOCKET)
             .map_err(systemd_failed("install"))?;
@@ -79,14 +127,29 @@ pub fn install(units: Option<&Path>) -> Result<Done, Failure> {
     ))
 }
 
-pub fn uninstall() -> Result<Done, Failure> {
-    let paths = Paths::from_env()?;
-    let present: Vec<PathBuf> = UNITS
+/// Moves the folders with no daemon running and none starting: the callers that would start one
+/// queue on the start lock, which moves with the runtime folder.
+fn move_folders(paths: &Paths, moves: &[rename::Move]) -> Result<(), Failure> {
+    paths.create_runtime()?;
+    let _start_lock = client::take_start_lock(paths).map_err(Failure::precondition)?;
+    stop_cli_daemon(paths, "install")?;
+    // Something may have started since the first look, before the daemon stopped.
+    rename::refuse_running(paths)?;
+    moves.iter().try_for_each(rename::Move::run)
+}
+
+/// Those of `units` that systemd's unit dir has.
+fn present(paths: &Paths, units: &[&str]) -> Vec<PathBuf> {
+    units
         .iter()
-        .chain(SLICES.iter().map(|(slice, _)| slice))
         .map(|unit| paths.units.join(unit))
         .filter(|unit| fs::symlink_metadata(unit).is_ok())
-        .collect();
+        .collect()
+}
+
+pub fn uninstall() -> Result<Done, Failure> {
+    let paths = Paths::from_env()?;
+    let present = present(&paths, &[SOCKET, SERVICE, SLICES[0].0]);
     if !present.is_empty() {
         let systemd = Systemctl;
         systemd.stop(&UNITS).map_err(systemd_failed("uninstall"))?;
@@ -94,13 +157,14 @@ pub fn uninstall() -> Result<Done, Failure> {
             .disable(SOCKET)
             .map_err(systemd_failed("uninstall"))?;
         for unit in &present {
-            remove(unit)?;
+            remove(unit, "uninstall")?;
         }
         systemd.reload().map_err(systemd_failed("uninstall"))?;
     }
     stop_cli_daemon(&paths, "uninstall")?;
-    let binary = paths.bin.join("gantry");
-    remove(&binary)?;
+    let binary = paths.bin.join(COMMAND);
+    remove(&binary, "uninstall")?;
+    remove(&paths.bin.join(OLD_COMMAND), "uninstall")?;
     Ok(Done::new(
         format!(
             "uninstalled gantry: removed {} and its units; left {} alone",
@@ -116,10 +180,10 @@ pub fn uninstall() -> Result<Done, Failure> {
 }
 
 /// Removes a file or link; one that isn't there is already removed.
-fn remove(path: &Path) -> Result<(), Failure> {
+fn remove(path: &Path, command: &str) -> Result<(), Failure> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Failure::precondition(format!(
-            "cannot remove {}: {e}; remove it, then run gantry uninstall again",
+            "cannot remove {}: {e}; remove it, then run gantry {command} again",
             path.display()
         ))),
         _ => Ok(()),
@@ -192,38 +256,47 @@ fn systemd_failed(command: &str) -> impl Fn(SystemdError) -> Failure + '_ {
     move |e| Failure::precondition(format!("{e}; fix it and run gantry {command} again"))
 }
 
-/// Copies this binary to `~/.local/bin/gantry` through a rename, so a daemon running the old
-/// one keeps running until it is restarted.
-fn install_binary(paths: &Paths) -> Result<PathBuf, Failure> {
-    let target = paths.bin.join("gantry");
+/// This binary, which install copies into place. Refuses the installed one.
+fn built_binary(paths: &Paths) -> Result<PathBuf, Failure> {
     let exe = env::current_exe().map_err(|e| {
         Failure::precondition(format!(
             "cannot find this gantry binary: {e}; run gantry install from the build to install"
         ))
     })?;
-    let cannot = |e: io::Error| {
-        Failure::precondition(format!(
-            "cannot install {}: {e}; check that {} is writable",
-            target.display(),
-            paths.bin.display()
-        ))
-    };
-    fs::create_dir_all(&paths.bin).map_err(cannot)?;
-    if same_file(&exe, &target) {
+    if same_file(&exe, &paths.bin.join(COMMAND)) {
         return Err(Failure::precondition(
             "this is the installed gantry, so install would change nothing; run the built binary, \
              e.g. target/release/gantry install from the Gantry checkout"
                 .to_owned(),
         ));
     }
+    Ok(exe)
+}
+
+/// Copies `exe` to `~/.local/bin/gantry` through a rename, so a daemon running the old one keeps
+/// running until it is restarted. The old name becomes a link to it, and so does a `devlab` that
+/// links to the old name.
+fn install_binary(paths: &Paths, exe: &Path) -> Result<PathBuf, Failure> {
+    let target = paths.bin.join(COMMAND);
     let partial = paths
         .bin
         .join(format!(".gantry.{}.partial", std::process::id()));
-    fs::copy(&exe, &partial)
-        .and_then(|_| fs::rename(&partial, &target))
+    let put = |name: &str| fs::rename(&partial, paths.bin.join(name));
+    let link = |name: &str| symlink(COMMAND, &partial).and_then(|()| put(name));
+    let old_devlab = fs::read_link(paths.bin.join("devlab"))
+        .is_ok_and(|to| to.file_name() == Some(OLD_COMMAND.as_ref()));
+    fs::create_dir_all(&paths.bin)
+        .and_then(|()| fs::copy(exe, &partial))
+        .and_then(|_| put(COMMAND))
+        .and_then(|()| link(OLD_COMMAND))
+        .and_then(|()| if old_devlab { link("devlab") } else { Ok(()) })
         .map_err(|e| {
             let _ = fs::remove_file(&partial);
-            cannot(e)
+            Failure::precondition(format!(
+                "cannot install {}: {e}; check that {} is writable",
+                target.display(),
+                paths.bin.display()
+            ))
         })?;
     Ok(target)
 }
@@ -293,7 +366,7 @@ fn link_units(from: &Path, unit_dir: &Path) -> Result<(), Failure> {
             continue;
         }
         let partial = unit_dir.join(format!(".{unit}.{}.partial", std::process::id()));
-        std::os::unix::fs::symlink(&target, &partial)
+        symlink(&target, &partial)
             .and_then(|()| fs::rename(&partial, &link))
             .map_err(|e| {
                 let _ = fs::remove_file(&partial);

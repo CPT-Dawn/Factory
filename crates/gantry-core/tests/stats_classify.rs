@@ -48,6 +48,52 @@ fn verdict(command: &str, text: &str) -> (&'static str, &'static str) {
 }
 
 #[test]
+fn an_error_classes_alike_under_gantrys_old_name_and_its_new_one() {
+    let texts = [
+        (
+            "factory wait ci 349",
+            "Exit code 124\nci 349: not finished within 540s",
+        ),
+        (
+            "factory  wait review t1-r1",
+            "Exit code 10\nreview t1-r1: findings",
+        ),
+        (
+            "factory wait ci 349",
+            "Exit code 2\nfactory: unexpected argument; see factory --help",
+        ),
+        (
+            "factory status",
+            "Exit code 3\nfactory: daemon unreachable at /run/factory/factory.sock: refused",
+        ),
+        (
+            "factory review main t1-r1",
+            "Exit code 75\nfactory: code-review: every reviewer is out of quota",
+        ),
+        ("devlab run -- x", "Exit code 75\nno free slot"),
+    ];
+    let new = |text: &str| text.replace("factory", "gantry");
+    for (command, text) in texts {
+        assert_eq!(
+            verdict(&new(command), &new(text)),
+            verdict(command, text),
+            "{command}: {text}"
+        );
+    }
+    let corpus = corpus();
+    for case in corpus["classify"].as_array().unwrap() {
+        let ctx = Context {
+            stopped: case["stopped"].as_bool().unwrap(),
+            exists_probe: false,
+        };
+        let renamed: Value = serde_json::from_str(&new(&case.to_string())).unwrap();
+        let input = (!renamed["input"].is_null()).then_some(&renamed["input"]);
+        let verdict = classify(renamed["text"].as_str().unwrap(), input, ctx);
+        assert_eq!(verdict.cls, case["cls"].as_str().unwrap(), "{renamed}");
+    }
+}
+
+#[test]
 fn an_exit_1_that_says_no_is_noise() {
     for command in [
         "git merge-base --is-ancestor a b",

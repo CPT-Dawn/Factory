@@ -26,8 +26,9 @@ jiff.workspace = true
 [features]
 # Test builds only: the hook's kill guard reads $GANTRY_PROC_DIR in place of /proc, room reads
 # $GANTRY_MEMINFO in place of /proc/meminfo, the prune waits at $GANTRY_PRUNE_HOLD before each
-# unlink and around its last look at a worktree, and the $GANTRY_*_MS of paths.rs shorten the long waits, only while the binary runs
-# from cargo's target dir. The dev-dependency on this crate turns it on for
+# unlink and around its last look at a worktree, install waits at $GANTRY_INSTALL_HOLD before each
+# folder it moves, and the $GANTRY_*_MS of paths.rs shorten the long waits, only while the binary
+# runs from cargo's target dir. The dev-dependency on this crate turns it on for
 # `cargo test`; `cargo install` leaves it off, and an installed copy ignores it either way.
 fake-proc = []
 

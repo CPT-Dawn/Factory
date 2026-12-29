@@ -16,11 +16,11 @@ use super::session::{
     prompt_of, text_of,
 };
 
-/// A command that runs `gantry recall`, as a shell line or a REPL script has it: its hits quote
-/// the log, so the call and its result are no hits themselves.
+/// A command that runs `gantry recall` (`factory recall` in older logs), as a shell line or a REPL
+/// script has it: its hits quote the log, so the call and its result are no hits themselves.
 static RECALL: LazyLock<Regex> = LazyLock::new(|| {
     js_regex(
-        "(?:^|[;&|\\n]|\\$`|\\$\\(\\s*[\"'`]?|command:\\s*[\"'`])\\s*(?:[\\w./~$-]*/)?gantry\\s+(?:--json\\s+)?recall\\b",
+        "(?:^|[;&|\\n]|\\$`|\\$\\(\\s*[\"'`]?|command:\\s*[\"'`])\\s*(?:[\\w./~$-]*/)?(?:gantry|factory)\\s+(?:--json\\s+)?recall\\b",
         "",
     )
 });

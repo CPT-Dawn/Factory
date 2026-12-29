@@ -1,4 +1,4 @@
-# Factory scorecard: 2026-11-19 → 2026-11-29
+# Gantry scorecard: 2026-11-19 → 2026-11-29
 
 Harness: from before the first `harness-v*` tag.
 
@@ -42,7 +42,7 @@ Activity: 5 attended, 8 lead, 2 headless, 24 subagent, 4 codex, 8 agy sessions; 
 | Prompts per attended session | 15.0 *low n* | 11.8 | +3.3 | 5 | falls as skills carry more of the work |
 | Review duration, minutes (median) | 12.7 | 14.5 | −1.8, better | 64 | Codex model/effort in codex/.codex/config.toml, diff size |
 | Codex tokens per review run (median) | 2916k *low n* | 3985k | −1070k, better | 4 | codex/code-review skill size, model_reasoning_effort, diff size |
-| agy tokens per review run (median) | 3364k *low n* | 2620k | +744k, worse | 8 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
+| agy tokens per review run (median) | 3364k *low n* | 2620k | +744k, worse | 8 | codex/code-review skill size, the agy chain in gantry's `[review.chains]`, diff size |
 | Stand-in answers and judgements (afk) | 6 | 4 | +2, worse | 13 | to-spec/to-tickets, the night wiki |
 
 Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/docs/en/about-claude/pricing.md). Not in the price table: an unnamed model as Opus 5.6, claude-haiku-4-5 as Haiku 5.5, claude-opus-4-5 as Opus 5.6, claude-sonnet-4-5 as Sonnet 5.6.
@@ -52,20 +52,20 @@ Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/
 | metric | now | before | change | n | lever |
 |---|---|---|---|---|---|
 | Reviews that failed to run | 5% | 4% | +1 pts, worse | 77 | review.sh, Codex, herdr |
-| Reviews the factory CLI refused (usage, review cap, missing escalation) | 6% | 8% | -2 pts, better | 82 | the lead's call: flags, `factory log escalation` before an escalated round, a follow-up issue past the cap |
+| Reviews the gantry CLI refused (usage, review cap, missing escalation) | 6% | 8% | -2 pts, better | 82 | the lead's call: flags, `gantry log escalation` before an escalated round, a follow-up issue past the cap |
 | Codex commands that failed in reviews | 1% | 0% | +0 pts, worse | 541 | codex/.codex/AGENTS.md, the read-only sandbox, review skill steps |
 | Compactions | 19 | 29 | −10, better | 13 | session length, context cost |
-| Lab waits that gave up | 30% | 36% | -7 pts, better | 27 | factory lab (E60), devlab.json caps |
-| Phone wait, median seconds (granted waits that asked for a phone) | 637.0 *low n* | 180.0 | +457.0, worse | 1 | factory lab (E60), devlab.json caps |
-| Idle device-hours held while someone waited (a lease's idle time spread evenly over its hold) | 0.0 *low n* | 0.3 | −0.3, better | 6 | factory lab (E60): leases that end with their work, the idle reclaim |
-| Reclaims (devices taken from idle leases; n is leases ended) | 3 *low n* | 1 | +2 | 9 | factory lab (E60): the idle reclaim minutes; fewer idle leases, fewer reclaims |
-| Phone time not ready, hours (n is the stretches) | 480.1 *low n* | 360.4 | +119.8, worse | 5 | factory lab (E60): phone readiness (stay-awake, unlock), notifications |
+| Lab waits that gave up | 30% | 36% | -7 pts, better | 27 | gantry lab (E60), devlab.json caps |
+| Phone wait, median seconds (granted waits that asked for a phone) | 637.0 *low n* | 180.0 | +457.0, worse | 1 | gantry lab (E60), devlab.json caps |
+| Idle device-hours held while someone waited (a lease's idle time spread evenly over its hold) | 0.0 *low n* | 0.3 | −0.3, better | 6 | gantry lab (E60): leases that end with their work, the idle reclaim |
+| Reclaims (devices taken from idle leases; n is leases ended) | 3 *low n* | 1 | +2 | 9 | gantry lab (E60): the idle reclaim minutes; fewer idle leases, fewer reclaims |
+| Phone time not ready, hours (n is the stretches) | 480.1 *low n* | 360.4 | +119.8, worse | 5 | gantry lab (E60): phone readiness (stay-awake, unlock), notifications |
 
 ## Harness failures by class
 
 aborted 11 · edit-mismatch 10 · gh-not-found 7 · permission 6 · timeout 4 · exit-nonzero 4
 
-Most repeated (drill in with `factory stats errors --class <class>`):
+Most repeated (drill in with `gantry stats errors --class <class>`):
 
 | class | times | sessions | tool | example |
 |---|---|---|---|---|

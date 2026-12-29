@@ -530,5 +530,5 @@ fn read_input() -> Result<Value, Failure> {
 }
 
 fn escape_set() -> bool {
-    env::var_os(hook::ESCAPE).is_some_and(|value| !value.is_empty() && value != "0")
+    gantry_adapters::env::var(hook::ESCAPE).is_some_and(|value| value != "0")
 }

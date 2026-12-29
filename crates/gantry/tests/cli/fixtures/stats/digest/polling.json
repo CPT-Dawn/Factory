@@ -8,7 +8,7 @@
         "sleep": 1,
         "ghRun": 1,
         "ghChecks": 1,
-        "factoryWait": 1,
+        "gantryWait": 1,
         "pollEmpty": 1,
         "total": 5
       },
@@ -17,7 +17,7 @@
         "sleep": 2,
         "ghRun": 1,
         "ghChecks": 0,
-        "factoryWait": 0,
+        "gantryWait": 0,
         "pollEmpty": 1,
         "total": 4
       },
@@ -26,7 +26,7 @@
         "sleep": 0,
         "ghRun": 0,
         "ghChecks": 0,
-        "factoryWait": 0,
+        "gantryWait": 0,
         "pollEmpty": 0,
         "total": 0
       }
@@ -38,7 +38,7 @@
     "sleep": 3,
     "ghRun": 2,
     "ghChecks": 1,
-    "factoryWait": 1,
+    "gantryWait": 1,
     "pollEmpty": 2,
     "total": 9
   }

@@ -17,6 +17,7 @@ pub mod codex;
 pub mod desktop;
 pub mod docker;
 pub mod emulator;
+pub mod env;
 pub mod gh;
 pub mod git;
 pub mod gpu;

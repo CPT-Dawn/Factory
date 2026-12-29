@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use crate::usage::UsageWindow;
 
+mod alias;
 mod harness;
 mod machine;
 mod models;
@@ -19,6 +20,7 @@ mod paths;
 mod record;
 mod repos;
 
+pub use alias::{Callers, OldCalls};
 pub use harness::{Cli, Doc, Files, Skill};
 pub use machine::{Avd, Avds, Daemon, PrivateList};
 pub use models::Replies;
@@ -86,6 +88,8 @@ pub struct Facts<'a> {
     pub private_list: Read<Option<PrivateList>>,
     /// Whether the hooks can read their part of the config.
     pub hook_config: Read<()>,
+    /// What calls the binary by its old name, in the watched repos and beside the binary.
+    pub old_callers: Read<Vec<Callers>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -153,7 +157,7 @@ struct Check {
     run: fn(&Facts) -> Vec<Finding>,
 }
 
-const CHECKS: [Check; 16] = [
+const CHECKS: [Check; 17] = [
     Check {
         name: "hooks",
         run: harness::hooks,
@@ -169,6 +173,10 @@ const CHECKS: [Check; 16] = [
     Check {
         name: "commands",
         run: harness::commands,
+    },
+    Check {
+        name: "alias",
+        run: alias::callers,
     },
     Check {
         name: "paths",

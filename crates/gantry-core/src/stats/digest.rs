@@ -1008,7 +1008,7 @@ fn polls_sleep(c: &str) -> bool {
 fn poll_row(l: &Log) -> PollRow {
     static GH_RUN: LazyLock<Regex> = LazyLock::new(|| js_regex(r"\bgh\s+run\s+(view|watch)\b", ""));
     static GH_CHECKS: LazyLock<Regex> = LazyLock::new(|| js_regex(r"\bgh\s+pr\s+checks\b", ""));
-    static WAIT: LazyLock<Regex> = LazyLock::new(|| js_regex(r"\bgantry\s+wait\b", ""));
+    static WAIT: LazyLock<Regex> = LazyLock::new(|| js_regex(r"\b(gantry|factory)\s+wait\b", ""));
     let mut r = PollRow {
         agent: l.id.clone(),
         ..PollRow::default()

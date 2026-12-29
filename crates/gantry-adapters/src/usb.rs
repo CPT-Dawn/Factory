@@ -23,11 +23,7 @@ impl Sysfs {
 
     /// Sysfs under `$GANTRY_SYSFS_ROOT`, else `/sys`.
     pub fn from_env() -> Sysfs {
-        Sysfs::at(
-            std::env::var_os(ROOT_VAR)
-                .filter(|v| !v.is_empty())
-                .map_or_else(|| PathBuf::from("/sys"), PathBuf::from),
-        )
+        Sysfs::at(crate::env::var(ROOT_VAR).map_or_else(|| PathBuf::from("/sys"), PathBuf::from))
     }
 }
 

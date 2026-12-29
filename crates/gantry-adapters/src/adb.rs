@@ -204,9 +204,8 @@ impl Pace {
     /// harness's way to make the watch quick.
     pub fn from_env() -> Pace {
         let ms = |name: &str| {
-            std::env::var(name)
-                .ok()
-                .and_then(|v| v.parse::<u64>().ok())
+            crate::env::var(name)
+                .and_then(|v| v.to_str()?.parse::<u64>().ok())
                 .filter(|v| *v > 0)
                 .map(Duration::from_millis)
         };

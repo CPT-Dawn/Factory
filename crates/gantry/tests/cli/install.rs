@@ -127,7 +127,7 @@ fn uninstall_removes_the_slice() {
 }
 
 #[test]
-fn install_leaves_the_devlab_name_alone() {
+fn install_puts_the_binary_and_its_old_name_there_and_no_devlab() {
     let sandbox = Sandbox::new();
     sandbox.fake("systemctl", "exit 0");
     let units = dotfiles_units(&sandbox);
@@ -135,11 +135,12 @@ fn install_leaves_the_devlab_name_alone() {
     let out = sandbox.gantry(&["install", "--units", units.to_str().unwrap()]);
 
     assert_eq!(out.code, 0, "{out:?}");
-    let bin: Vec<_> = fs::read_dir(sandbox.path("home/.local/bin"))
+    let mut bin: Vec<_> = fs::read_dir(sandbox.path("home/.local/bin"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
-    assert_eq!(bin, vec!["gantry"]);
+    bin.sort();
+    assert_eq!(bin, ["factory", "gantry"]);
 }
 
 #[test]

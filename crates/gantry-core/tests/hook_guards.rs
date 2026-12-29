@@ -418,6 +418,7 @@ fn a_repl_script_that_waits_more_than_once_is_denied() {
         "$`bun test`.then(() => $`gantry wait ci 3`)",
         "p.catch(async () => { await $`gantry wait ci 3` })",
         "p.finally(() => $('gantry wait ci 3'))",
+        "for (const pr of prs) await $`factory wait ci ${pr}`;",
         "setInterval(() => $`gantry wait ci 3`, 1000)",
         "setTimeout(async () => { await $('gantry wait lease 3', 600000) }, 10)",
         "prs.forEach(pr => $`gantry wait ci ${pr}`)",

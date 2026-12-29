@@ -95,6 +95,28 @@ fn a_changed_gate_rewrites_only_the_marked_section() {
 }
 
 #[test]
+fn a_section_written_under_the_old_name_is_replaced_and_its_gate_kept() {
+    let sandbox = Sandbox::new();
+    let repo = sandbox.repo();
+    let agents = repo.join("AGENTS.md");
+    fs::write(
+        &agents,
+        "# Mine\n\n<!-- factory:begin: factory init writes this section; edit outside it -->\n\
+         ## Factory\n\n- Gate: `make check`\n<!-- factory:end -->\n\n## After\n",
+    )
+    .expect("write AGENTS.md");
+
+    let out = sandbox.gantry_in(&repo, &["init"]);
+
+    assert_eq!(out.code, 0, "{out:?}");
+    let now = read(&agents);
+    assert!(now.starts_with("# Mine\n\n<!-- gantry:begin"), "{now}");
+    assert!(now.ends_with("<!-- gantry:end -->\n\n## After\n"), "{now}");
+    assert!(now.contains("- Gate: `make check`"), "{now}");
+    assert!(!now.to_lowercase().contains("factory"), "{now}");
+}
+
+#[test]
 fn init_without_a_gate_keeps_the_one_the_section_names() {
     let sandbox = Sandbox::new();
     let repo = sandbox.repo();

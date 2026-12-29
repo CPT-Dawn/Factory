@@ -1,5 +1,6 @@
 //! The harness Claude Code loads: its hooks, its skills and agents, and the commands they quote.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
@@ -8,6 +9,7 @@ use serde_json::Value;
 
 use super::{Facts, Finding, failure, pattern, read, unread};
 use crate::hook::shell::{Part, invocation, parts};
+use crate::name::is_command;
 
 /// The machine's files, as a check asks for one a settings file or a doc names.
 pub trait Files {
@@ -31,6 +33,7 @@ pub struct Skill {
 }
 
 /// A command line tool and the commands under it.
+#[derive(Clone)]
 pub struct Cli {
     pub name: String,
     pub commands: Vec<Cli>,
@@ -61,7 +64,7 @@ impl Cli {
 }
 
 /// The commands a line of shell runs, each as its program and arguments.
-fn runs(line: &str) -> Vec<(String, Vec<String>)> {
+pub(super) fn runs(line: &str) -> Vec<(String, Vec<String>)> {
     parts(line)
         .into_iter()
         .filter_map(|part| match part {
@@ -142,17 +145,17 @@ pub(super) fn logs_dialogs(settings: &str) -> bool {
 }
 
 /// One command hook of the settings.
-struct Hook<'a> {
-    event: &'a str,
+pub(super) struct Hook<'a> {
+    pub(super) event: &'a str,
     matcher: &'a str,
-    command: &'a str,
+    pub(super) command: &'a str,
     blocks: bool,
 }
 
 impl Hook<'_> {
     fn calls(&self, name: &str) -> bool {
         runs(self.command).iter().any(|(program, args)| {
-            program == "gantry" && args.iter().take(2).eq(["hook", name].iter())
+            is_command(program) && args.iter().take(2).eq(["hook", name].iter())
         })
     }
 
@@ -171,7 +174,7 @@ impl Hook<'_> {
     }
 }
 
-fn commands_of(settings: &Value) -> Vec<Hook<'_>> {
+pub(super) fn commands_of(settings: &Value) -> Vec<Hook<'_>> {
     let mut hooks = Vec::new();
     for (event, groups) in settings["hooks"].as_object().into_iter().flatten() {
         for group in groups.as_array().into_iter().flatten() {
@@ -401,14 +404,24 @@ fn quoted_code(text: &str) -> Vec<&str> {
     code
 }
 
-pub(super) fn commands(facts: &Facts) -> Vec<Finding> {
-    // `<placeholder>` would read as a redirection.
+/// `code` with an ellipsis for each `<placeholder>`, which would read as a redirection.
+fn unplaced(code: &str) -> Cow<'_, str> {
     static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| pattern("<[A-Za-z][^<>]*>"));
+    PLACEHOLDER.replace_all(code, "…")
+}
+
+/// The commands the code `text` quotes runs.
+pub(super) fn quoted_runs(text: &str) -> Vec<(String, Vec<String>)> {
+    let code = quoted_code(text);
+    code.iter().flat_map(|code| runs(&unplaced(code))).collect()
+}
+
+pub(super) fn commands(facts: &Facts) -> Vec<Finding> {
     let look = |doc: &Doc| -> Vec<Finding> {
         let missing: BTreeSet<String> = quoted_code(&doc.text)
             .into_iter()
             .filter(|code| facts.clis.iter().any(|cli| code.contains(&cli.name)))
-            .filter_map(|code| missing_command(&PLACEHOLDER.replace_all(code, "…"), &facts.clis))
+            .filter_map(|code| missing_command(&unplaced(code), &facts.clis))
             .collect();
         missing
             .into_iter()

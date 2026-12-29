@@ -89,6 +89,8 @@ mod prune_worktrees;
 #[cfg(test)]
 mod recall;
 #[cfg(test)]
+mod rename;
+#[cfg(test)]
 mod reserve;
 #[cfg(test)]
 mod review;

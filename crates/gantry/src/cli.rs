@@ -9,12 +9,13 @@ use clap::builder::NonEmptyStringValueParser;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use gantry_core::exit::Exit;
+use gantry_core::name::OLD_COMMAND;
 
 use crate::output::{self, Failure};
 
-/// The agent software gantry: one daemon does the waiting, polling and bookkeeping.
+/// The coding agents' harness: one daemon does the waiting, polling and bookkeeping.
 #[derive(Parser, Debug)]
-#[command(name = "gantry", version = crate::buildinfo::VERSION, disable_help_subcommand = true)]
+#[command(name = "gantry", bin_name = "gantry", version = crate::buildinfo::VERSION, disable_help_subcommand = true)]
 pub struct Cli {
     /// Print one JSON object instead of one line
     #[arg(long, global = true)]
@@ -372,7 +373,7 @@ pub fn hook(args: &[OsString]) -> Option<HookCommand> {
     HookCommand::from_arg_matches(&matches).ok()
 }
 
-/// The commands of `gantry` and of `devlab`, as `gantry doctor` looks them up.
+/// The commands of `gantry`, of its old name and of `devlab`, as `gantry doctor` looks them up.
 pub fn trees() -> Vec<gantry_core::doctor::Cli> {
     fn tree(command: &clap::Command) -> gantry_core::doctor::Cli {
         gantry_core::doctor::Cli {
@@ -395,7 +396,11 @@ pub fn trees() -> Vec<gantry_core::doctor::Cli> {
     gantry
         .commands
         .push(lab("lab", &crate::lab::NATIVE_COMMANDS));
-    vec![gantry, lab("devlab", &crate::lab::COMMANDS)]
+    let alias = gantry_core::doctor::Cli {
+        name: OLD_COMMAND.to_owned(),
+        ..gantry.clone()
+    };
+    vec![gantry, alias, lab("devlab", &crate::lab::COMMANDS)]
 }
 
 /// Prints help or the version when asked, and otherwise refuses in one line with exit 2.

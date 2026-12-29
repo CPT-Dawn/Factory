@@ -1,4 +1,4 @@
-# Factory scorecard: 2026-11-02 → 2026-11-08
+# Gantry scorecard: 2026-11-02 → 2026-11-08
 
 Harness: from before the first `harness-v*` tag.
 
@@ -42,7 +42,7 @@ Activity: 8 attended, 9 lead, 5 headless, 14 subagent, 2 codex, 3 agy sessions; 
 | Prompts per attended session | 13.9 *low n* | – |  | 8 | falls as skills carry more of the work |
 | Review duration, minutes (median) | 13.4 | – |  | 42 | Codex model/effort in codex/.codex/config.toml, diff size |
 | Codex tokens per review run (median) | 976k *low n* | – |  | 2 | codex/code-review skill size, model_reasoning_effort, diff size |
-| agy tokens per review run (median) | 4004k *low n* | – |  | 2 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
+| agy tokens per review run (median) | 4004k *low n* | – |  | 2 | codex/code-review skill size, the agy chain in gantry's `[review.chains]`, diff size |
 | Stand-in answers and judgements (afk) | 2 | – |  | 21 | to-spec/to-tickets, the night wiki |
 
 Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/docs/en/about-claude/pricing.md). Not in the price table: an unnamed model as Opus 5.6, claude-haiku-4-5 as Haiku 5.5, claude-opus-4-5 as Opus 5.6, claude-sonnet-4-5 as Sonnet 5.6.
@@ -52,20 +52,20 @@ Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/
 | metric | now | before | change | n | lever |
 |---|---|---|---|---|---|
 | Reviews that failed to run | 6% | – |  | 50 | review.sh, Codex, herdr |
-| Reviews the factory CLI refused (usage, review cap, missing escalation) | 9% | – |  | 55 | the lead's call: flags, `factory log escalation` before an escalated round, a follow-up issue past the cap |
+| Reviews the gantry CLI refused (usage, review cap, missing escalation) | 9% | – |  | 55 | the lead's call: flags, `gantry log escalation` before an escalated round, a follow-up issue past the cap |
 | Codex commands that failed in reviews | 0% | – |  | 360 | codex/.codex/AGENTS.md, the read-only sandbox, review skill steps |
 | Compactions | 25 | – |  | 21 | session length, context cost |
-| Lab waits that gave up | 25% | – |  | 12 | factory lab (E60), devlab.json caps |
-| Phone wait, median seconds (granted waits that asked for a phone) | 562.0 *low n* | – |  | 6 | factory lab (E60), devlab.json caps |
-| Idle device-hours held while someone waited (a lease's idle time spread evenly over its hold) | 0.0 *low n* | – |  | 5 | factory lab (E60): leases that end with their work, the idle reclaim |
-| Reclaims (devices taken from idle leases; n is leases ended) | 2 *low n* | – |  | 7 | factory lab (E60): the idle reclaim minutes; fewer idle leases, fewer reclaims |
-| Phone time not ready, hours (n is the stretches) | 254.3 *low n* | – |  | 4 | factory lab (E60): phone readiness (stay-awake, unlock), notifications |
+| Lab waits that gave up | 25% | – |  | 12 | gantry lab (E60), devlab.json caps |
+| Phone wait, median seconds (granted waits that asked for a phone) | 562.0 *low n* | – |  | 6 | gantry lab (E60), devlab.json caps |
+| Idle device-hours held while someone waited (a lease's idle time spread evenly over its hold) | 0.0 *low n* | – |  | 5 | gantry lab (E60): leases that end with their work, the idle reclaim |
+| Reclaims (devices taken from idle leases; n is leases ended) | 2 *low n* | – |  | 7 | gantry lab (E60): the idle reclaim minutes; fewer idle leases, fewer reclaims |
+| Phone time not ready, hours (n is the stretches) | 254.3 *low n* | – |  | 4 | gantry lab (E60): phone readiness (stay-awake, unlock), notifications |
 
 ## Harness failures by class
 
 permission 6 · gh-not-found 5 · exit-nonzero 4 · edit-mismatch 4 · timeout 4 · aborted 3
 
-Most repeated (drill in with `factory stats errors --class <class>`):
+Most repeated (drill in with `gantry stats errors --class <class>`):
 
 | class | times | sessions | tool | example |
 |---|---|---|---|---|

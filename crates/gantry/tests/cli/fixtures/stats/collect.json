@@ -3,7 +3,7 @@
   {
    "id": "agy/9b0086e6-0ec5-47b7-b70c-7206e5a1f340",
    "parent": null,
-   "file": "@ROOT@/state/factory/reviews/DotFiles/agy-review-r1.agy.json",
+   "file": "@ROOT@/state/gantry/reviews/DotFiles/agy-review-r1.agy.json",
    "size": 456,
    "mtime": 1795400000,
    "kind": "agy",
@@ -35,7 +35,7 @@
   {
    "id": "agy/DotFiles/t2-r2@1795400000",
    "parent": null,
-   "file": "@ROOT@/state/factory/reviews/DotFiles/t2-r2.agy.json",
+   "file": "@ROOT@/state/gantry/reviews/DotFiles/t2-r2.agy.json",
    "size": 0,
    "mtime": 1795400000,
    "kind": "agy",
@@ -67,7 +67,7 @@
   {
    "id": "codex/App/t3-r1@1795400000",
    "parent": null,
-   "file": "@ROOT@/state/factory/reviews/App/t3-r1.jsonl",
+   "file": "@ROOT@/state/gantry/reviews/App/t3-r1.jsonl",
    "size": 1056,
    "mtime": 1795400000,
    "kind": "codex",
@@ -99,7 +99,7 @@
   {
    "id": "codex/th-1",
    "parent": null,
-   "file": "@ROOT@/state/factory/reviews/App/t1-r1.jsonl",
+   "file": "@ROOT@/state/gantry/reviews/App/t1-r1.jsonl",
    "size": 1122,
    "mtime": 1795400000,
    "kind": "codex",

@@ -217,10 +217,12 @@ fn each_protected_root_is_refused_and_its_neighbours_are_not() {
         "/sandbox/home/.config/git/config",
         "/sandbox/home/.config/gh/hosts.yml",
         "/sandbox/home/.config/gantry/config.toml",
+        "/sandbox/home/.config/factory/config.toml",
         "/sandbox/home/.config/systemd/user/gantry.service",
         "/sandbox/home/.config/environment.d/10-path.conf",
         "/sandbox/home/.local/bin/gantry",
         "/sandbox/home/.local/share/gantry/private-addresses",
+        "/sandbox/home/.local/share/factory/private-addresses",
     ]
     .iter()
     .map(|target| write_from(WORKTREE, target))

@@ -1,20 +1,24 @@
 //! Where Gantry keeps its files.
 //!
-//! State resolves as factory-stats resolves it (`$GANTRY_STATE`, else
-//! `${XDG_STATE_HOME:-$HOME/.local/state}/gantry`), so both read and write one ledger. The
+//! State is in `$GANTRY_STATE`, else `${XDG_STATE_HOME:-$HOME/.local/state}/gantry`. The
 //! daemon's socket, locks and pid live in `$XDG_RUNTIME_DIR/gantry`, and the config in
 //! `${XDG_CONFIG_HOME:-$HOME/.config}/gantry`. `gantry install` puts the binary in
 //! `~/.local/bin` and links the units into systemd's user unit dir.
+//!
+//! What is there only under its name of before #387 (`factory`) is used where it is, until
+//! `gantry install` moves it ([`crate::rename`]).
 
 use std::env;
 use std::ffi::OsString;
-use std::fs::DirBuilder;
-use std::os::unix::fs::DirBuilderExt;
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gantry_adapters::https::Api;
 use gantry_core::ci::Watched;
+use gantry_core::name::{COMMAND, OLD_COMMAND};
 
 use crate::output::Failure;
 
@@ -23,6 +27,8 @@ pub const WORKTREES: &str = ".herdr/worktrees";
 
 /// The daemon's socket, the one systemd's socket unit may hold.
 const SOCKET: &str = "gantry.sock";
+/// What [`SOCKET`] was called before #387.
+const OLD_SOCKET: &str = "factory.sock";
 /// The socket only a running daemon binds: no longer a name than [`SOCKET`]'s, so a runtime dir
 /// whose socket path fits the kernel's limit fits both.
 const LIVE_SOCKET: &str = "live.sock";
@@ -77,16 +83,51 @@ pub fn xdg(key: &str, fallback: &str) -> PathBuf {
     var(key).map_or_else(|| Path::new(&home()).join(fallback), PathBuf::from)
 }
 
+/// `new` in `dir`, or `old`, its name before #387, when only that is there.
+pub fn renamed(dir: &Path, new: &str, old: &str) -> PathBuf {
+    let (new, old) = (dir.join(new), dir.join(old));
+    if !new.exists() && old.exists() {
+        old
+    } else {
+        new
+    }
+}
+
+/// Gantry's folder in `base`.
+fn folder(base: &Path) -> PathBuf {
+    renamed(base, COMMAND, OLD_COMMAND)
+}
+
+/// The base dirs that hold a folder of Gantry's each: the runtime dir's, the state's unless a
+/// variable names the state folder itself, the config's and the data's.
+pub fn base_dirs() -> Vec<PathBuf> {
+    let state = state_named().is_none();
+    [
+        var("XDG_RUNTIME_DIR").map(PathBuf::from),
+        state.then(|| xdg("XDG_STATE_HOME", ".local/state")),
+        Some(xdg("XDG_CONFIG_HOME", ".config")),
+        Some(xdg("XDG_DATA_HOME", ".local/share")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The state folder `$GANTRY_STATE` names.
+fn state_named() -> Option<PathBuf> {
+    gantry_adapters::env::var("GANTRY_STATE").map(PathBuf::from)
+}
+
 /// The config dir, `${XDG_CONFIG_HOME:-$HOME/.config}/gantry`: all a hook needs of the paths, since
 /// it never talks to the daemon.
 pub fn config_dir() -> PathBuf {
-    xdg("XDG_CONFIG_HOME", ".config").join("gantry")
+    folder(&xdg("XDG_CONFIG_HOME", ".config"))
 }
 
 /// The data dir, `${XDG_DATA_HOME:-$HOME/.local/share}/gantry`: what outlives a reinstall and is
 /// no config, so no repo holds it.
 pub fn data_dir() -> PathBuf {
-    xdg("XDG_DATA_HOME", ".local/share").join("gantry")
+    folder(&xdg("XDG_DATA_HOME", ".local/share"))
 }
 
 /// The wiki of the repo named `repo`, where the chief of staff keeps its notes.
@@ -277,6 +318,13 @@ pub fn init_hold() -> Option<PathBuf> {
     test_path("GANTRY_INIT_HOLD")
 }
 
+/// The FIFO `gantry install` waits at just before it moves each folder, so a test can stop it
+/// there. Only the test build reads `$GANTRY_INSTALL_HOLD`, as with [`proc_dir`]; every other
+/// build never waits.
+pub fn install_hold() -> Option<PathBuf> {
+    test_path("GANTRY_INSTALL_HOLD")
+}
+
 /// The FIFO the prune waits at just before it unlinks each file, and before and after it judges a
 /// worktree for the second time, so a test can write there in the moment an agent's write would
 /// race it. Only the test build reads `$GANTRY_PRUNE_HOLD`, as
@@ -303,9 +351,7 @@ fn test_path(var: &str) -> Option<PathBuf> {
     if !in_place {
         return None;
     }
-    env::var_os(var)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
+    gantry_adapters::env::var(var).map(PathBuf::from)
 }
 
 /// The path execve was given to start the binary, made absolute: the kernel's `AT_EXECFN`, which
@@ -331,16 +377,12 @@ fn test_path(_var: &str) -> Option<PathBuf> {
 
 /// The runtime dir, `$XDG_RUNTIME_DIR/gantry`, when the variable is set.
 pub fn runtime_dir() -> Option<PathBuf> {
-    let dir = env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty())?;
-    Some(Path::new(&dir).join("gantry"))
+    Some(folder(Path::new(&var("XDG_RUNTIME_DIR")?)))
 }
 
 impl Paths {
     pub fn from_env() -> Result<Paths, Failure> {
-        let state = var("GANTRY_STATE").map_or_else(
-            || xdg("XDG_STATE_HOME", ".local/state").join("gantry"),
-            PathBuf::from,
-        );
+        let state = state_named().unwrap_or_else(|| folder(&xdg("XDG_STATE_HOME", ".local/state")));
         let config = config_dir();
         let claude = var("CLAUDE_CONFIG_DIR")
             .map_or_else(|| Path::new(&home()).join(".claude"), PathBuf::from);
@@ -379,9 +421,10 @@ impl Paths {
         self.state.join("lab.db")
     }
 
-    /// The daemon's database: reviewer quotas, and later leases and waits.
+    /// The daemon's database: reviewer quotas, and later leases and waits. One made before #387
+    /// keeps its name: with its WAL files it is three files, which no one step renames.
     pub fn database(&self) -> PathBuf {
-        self.state.join("gantry.db")
+        renamed(&self.state, "gantry.db", "factory.db")
     }
 
     /// The last `gantry doctor` report, the daemon's daily one included.
@@ -425,7 +468,18 @@ impl Paths {
     }
 
     pub fn socket(&self) -> PathBuf {
-        self.runtime.join(SOCKET)
+        renamed(&self.runtime, SOCKET, OLD_SOCKET)
+    }
+
+    /// Turns the socket file a daemon of before #387 left into a link to [`Paths::socket`], for a
+    /// caller of that build that runs through the move.
+    pub fn link_old_socket(&self) -> io::Result<()> {
+        let old = self.runtime.join(OLD_SOCKET);
+        if fs::symlink_metadata(&old).is_err() {
+            return Ok(());
+        }
+        fs::remove_file(&old)?;
+        symlink(SOCKET, &old)
     }
 
     /// The socket the running daemon binds itself, beside the one systemd may hold: a call here

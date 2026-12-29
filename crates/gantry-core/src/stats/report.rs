@@ -786,12 +786,12 @@ fn repo_str(repo: &Option<String>) -> String {
 }
 
 /// The lead an escalation belongs to: the session that logged it, else the lead session on
-/// the slug's gantry branch, else repo and slug.
+/// the slug's `factory/` branch, else repo and slug.
 fn lead_of(e: &Event, sessions: &[&Session]) -> String {
     if let Some(session) = present(e, "session") {
         return js_string(session);
     }
-    let branch = format!("gantry/{}", template(field(e, "slug")));
+    let branch = format!("factory/{}", template(field(e, "slug")));
     sessions
         .iter()
         .find(|s| s.kind == "lead" && s.repo == e.repo && s.branch.as_deref() == Some(&branch))

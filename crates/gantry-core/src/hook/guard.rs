@@ -7,6 +7,7 @@ use super::GitAction;
 use super::js;
 use super::scope::{Scope, Values};
 use super::shell::{self, Invocation, Line, Part};
+use crate::name::is_command;
 
 /// The capped scope a CPU-heavy command runs in on this host.
 const CAPPED: &str = "systemd-run --user --scope -p CPUQuota=200% -- <cmd>";
@@ -263,7 +264,7 @@ fn waits_in(command: &str) -> usize {
         .iter()
         .filter(|words| {
             shell::invocation(words).is_some_and(|call| {
-                call.program == "gantry" && call.args.first().is_some_and(|a| a == "wait")
+                is_command(call.program) && call.args.first().is_some_and(|a| a == "wait")
             })
         })
         .count()

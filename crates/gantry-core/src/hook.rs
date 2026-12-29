@@ -28,6 +28,7 @@ use std::rc::Rc;
 
 use serde_json::{Map, Value};
 
+use crate::name::old_variable;
 use scope::{Scope, Values};
 use shell::Part;
 
@@ -1211,10 +1212,11 @@ fn commands(command: &str) -> Rc<[shell::Words]> {
 fn manager_in(words: &[String]) -> Option<&'static str> {
     let call = shell::invocation(words)?;
     let found = PACKAGE_MANAGERS.iter().find(|m| **m == call.program)?;
+    let old = old_variable(ESCAPE);
     let escaped = call.assignments.iter().any(|a| {
-        a.strip_prefix(ESCAPE)
-            .and_then(|rest| rest.strip_prefix('='))
-            .is_some_and(|value| !value.is_empty() && value != "0")
+        a.split_once('=').is_some_and(|(name, value)| {
+            (name == ESCAPE || Some(name) == old.as_deref()) && !value.is_empty() && value != "0"
+        })
     });
     (!escaped).then_some(found)
 }

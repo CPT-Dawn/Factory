@@ -1,6 +1,6 @@
 # Gantry
 
-One Rust binary, `gantry`, and the daemon it runs, for an agent software gantry on one Linux workstation. The spec is issue #1. Its tickets are sub-issues with native blocked-by edges.
+One Rust binary, `gantry`, and the daemon it runs, that runs coding agents on one Linux workstation. The spec is issue #1. Its tickets are sub-issues with native blocked-by edges.
 
 - Layout: a Cargo workspace of three crates. `crates/gantry-core` is the pure domain: no I/O, no clock, no processes. `crates/gantry-adapters` drives each external tool. A tool is a plain type there, and a trait only where the code has more than one implementation or a unit test needs a fake. `crates/gantry` is the CLI, the daemon and the `devlab` multicall. Spec #1, "Workspace of three crates".
 - Every command keeps the **output contract**: one line on stdout by default (about 200 characters, naming a file when there is more), silent while waiting, `--json` everywhere, and exit codes from the one table in the code. Spec #1, "Output contract". The exceptions are the hooks, which speak Claude Code's protocol, `gantry recall`, which prints one line per match (spec #328), and `devlab each`, which prints one as each item ends.

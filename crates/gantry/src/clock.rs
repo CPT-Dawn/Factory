@@ -28,11 +28,9 @@ pub fn lab_now_ms() -> i64 {
 /// The test clock's skew in ms; 0 when no test set one, or its file can't be read.
 fn skew_ms() -> i64 {
     static FILE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
-    let Some(file) = FILE.get_or_init(|| {
-        std::env::var_os(SKEW_FILE)
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-    }) else {
+    let Some(file) =
+        FILE.get_or_init(|| gantry_adapters::env::var(SKEW_FILE).map(std::path::PathBuf::from))
+    else {
         return 0;
     };
     std::fs::read_to_string(file)

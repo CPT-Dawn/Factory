@@ -8,7 +8,7 @@
         "sleep": 1,
         "ghRun": 1,
         "ghChecks": 1,
-        "factoryWait": 1,
+        "gantryWait": 1,
         "pollEmpty": 1,
         "total": 5
       }
@@ -20,7 +20,7 @@
     "sleep": 1,
     "ghRun": 1,
     "ghChecks": 1,
-    "factoryWait": 1,
+    "gantryWait": 1,
     "pollEmpty": 1,
     "total": 5
   }

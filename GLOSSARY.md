@@ -1,6 +1,6 @@
 # Gantry
 
-An agent software gantry on one Linux workstation: it runs coding agents unattended, paces them against their plans' allowances, and lends them the PC's phones, emulators and local stacks.
+The setup on one Linux workstation: it runs coding agents unattended, paces them against their plans' allowances, and lends them the PC's phones, emulators and local stacks.
 
 ## Language
 

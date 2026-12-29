@@ -374,6 +374,13 @@ impl GitUpkeep {
         Ok(lines(git(repo, &["ls-files", "-z"], None)?, '\0'))
     }
 
+    /// The text files git tracks that have `word` in them.
+    pub fn naming(&self, repo: &Path, word: &str) -> Result<Vec<String>, String> {
+        // It exits 1 when none has.
+        let args = ["grep", "-zlIwF", "-e", word];
+        Ok(lines(git(repo, &args, Some(1))?, '\0'))
+    }
+
     /// Those of `paths` that git ignores.
     pub fn ignored(&self, repo: &Path, paths: &[String]) -> Result<Vec<String>, String> {
         if paths.is_empty() {

@@ -1,4 +1,4 @@
-//! `gantry`: the CLI and the daemon of the agent software gantry (spec #1).
+//! `gantry`: the CLI and the daemon of the coding agents' harness (spec #1).
 
 mod agy;
 mod buildinfo;
@@ -30,6 +30,7 @@ mod protocol;
 mod prune;
 mod quotas;
 mod recall;
+mod rename;
 mod review;
 mod reviews;
 mod router;

@@ -614,7 +614,7 @@ pub fn parse_session<L: AsRef<str>>(
             .is_some_and(|e| !e.is_empty() && e != "cli")
         {
             row.kind = "headless".to_owned();
-        } else if row.branch.as_deref().unwrap_or("").starts_with("gantry/")
+        } else if row.branch.as_deref().unwrap_or("").starts_with("factory/")
             || WORKTREE.is_match(row.cwd.as_deref().unwrap_or(""))
         {
             row.kind = "lead".to_owned();

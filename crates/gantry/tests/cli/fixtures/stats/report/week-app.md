@@ -1,4 +1,4 @@
-# Factory scorecard: 2026-11-16 → 2026-11-22 (App)
+# Gantry scorecard: 2026-11-16 → 2026-11-22 (App)
 
 Harness: from before the first `harness-v*` tag.
 
@@ -42,7 +42,7 @@ Activity: 0 attended, 0 lead, 2 headless, 2 subagent, 1 codex, 4 agy sessions; 1
 | Prompts per attended session | – | 8.0 |  | 0 | falls as skills carry more of the work |
 | Review duration, minutes (median) | 9.6 *low n* | 13.5 | −3.9, better | 7 | Codex model/effort in codex/.codex/config.toml, diff size |
 | Codex tokens per review run (median) | 3308k *low n* | – |  | 1 | codex/code-review skill size, model_reasoning_effort, diff size |
-| agy tokens per review run (median) | 3848k *low n* | – |  | 4 | codex/code-review skill size, the agy chain in factory's `[review.chains]`, diff size |
+| agy tokens per review run (median) | 3848k *low n* | – |  | 4 | codex/code-review skill size, the agy chain in gantry's `[review.chains]`, diff size |
 | Stand-in answers and judgements (afk) | 1 *low n* | 0 | +1, worse | 2 | to-spec/to-tickets, the night wiki |
 
 Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/docs/en/about-claude/pricing.md). Not in the price table: an unnamed model as Opus 5.6, claude-haiku-4-5 as Haiku 5.5, claude-opus-4-5 as Opus 5.6, claude-sonnet-4-5 as Sonnet 5.6.
@@ -52,20 +52,20 @@ Costs are Anthropic's list prices, read 2026-12-22 (https://platform.claude.com/
 | metric | now | before | change | n | lever |
 |---|---|---|---|---|---|
 | Reviews that failed to run | 20% | 0% | +20 pts, worse | 10 | review.sh, Codex, herdr |
-| Reviews the factory CLI refused (usage, review cap, missing escalation) | 17% | 0% | +17 pts, worse | 12 | the lead's call: flags, `factory log escalation` before an escalated round, a follow-up issue past the cap |
+| Reviews the gantry CLI refused (usage, review cap, missing escalation) | 17% | 0% | +17 pts, worse | 12 | the lead's call: flags, `gantry log escalation` before an escalated round, a follow-up issue past the cap |
 | Codex commands that failed in reviews | 1% | – |  | 257 | codex/.codex/AGENTS.md, the read-only sandbox, review skill steps |
 | Compactions | 1 *low n* | 7 | −6, better | 2 | session length, context cost |
-| Lab waits that gave up | 47% | 31% | +15 pts, worse | 15 | factory lab (E60), devlab.json caps |
-| Phone wait, median seconds (granted waits that asked for a phone) | 637.0 *low n* | 232.5 | +404.5, worse | 1 | factory lab (E60), devlab.json caps |
-| Idle device-hours held while someone waited (a lease's idle time spread evenly over its hold) | 0.3 *low n* | 0.0 | +0.3, worse | 8 | factory lab (E60): leases that end with their work, the idle reclaim |
-| Reclaims (devices taken from idle leases; n is leases ended) | 1 | 0 | +1 | 12 | factory lab (E60): the idle reclaim minutes; fewer idle leases, fewer reclaims |
-| Phone time not ready, hours (n is the stretches) | 280.5 *low n* | 242.0 | +38.5, worse | 4 | factory lab (E60): phone readiness (stay-awake, unlock), notifications |
+| Lab waits that gave up | 47% | 31% | +15 pts, worse | 15 | gantry lab (E60), devlab.json caps |
+| Phone wait, median seconds (granted waits that asked for a phone) | 637.0 *low n* | 232.5 | +404.5, worse | 1 | gantry lab (E60), devlab.json caps |
+| Idle device-hours held while someone waited (a lease's idle time spread evenly over its hold) | 0.3 *low n* | 0.0 | +0.3, worse | 8 | gantry lab (E60): leases that end with their work, the idle reclaim |
+| Reclaims (devices taken from idle leases; n is leases ended) | 1 | 0 | +1 | 12 | gantry lab (E60): the idle reclaim minutes; fewer idle leases, fewer reclaims |
+| Phone time not ready, hours (n is the stretches) | 280.5 *low n* | 242.0 | +38.5, worse | 4 | gantry lab (E60): phone readiness (stay-awake, unlock), notifications |
 
 ## Harness failures by class
 
 edit-mismatch 3 · permission 2 · exit-nonzero 2 · aborted 2 · gh-not-found 1
 
-Most repeated (drill in with `factory stats errors --class <class>`):
+Most repeated (drill in with `gantry stats errors --class <class>`):
 
 | class | times | sessions | tool | example |
 |---|---|---|---|---|

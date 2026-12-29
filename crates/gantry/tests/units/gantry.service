@@ -1,5 +1,5 @@
 [Unit]
-Description=gantry daemon: the waiting, polling and bookkeeping of the agent gantry
+Description=gantry daemon: the waiting, polling and bookkeeping of the coding agents' harness
 Requires=gantry.socket
 After=gantry.socket
 

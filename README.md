@@ -6,7 +6,7 @@
 
 **The agents write the code. One daemon does the waiting.**
 
-A Rust harness for an agent software gantry on one Linux workstation.<br>
+A Rust harness for coding agents on one Linux workstation.<br>
 Claude Code agents build, a reviewer from another vendor checks their work, and a single daemon<br>
 does the polling, pacing and bookkeeping, so no agent burns tokens watching a spinner.
 
@@ -29,7 +29,7 @@ does the polling, pacing and bookkeeping, so no agent burns tokens watching a sp
 - **Paces the work to the plans.** The quota keeper tracks each harness's 5-hour and weekly windows and holds new work before the plan runs dry. A surprise 429 once stopped six subagents mid-ticket, and [there's a write-up](docs/claude-quota.md).
 - **Lends out the lab.** `devlab`, the same binary under a second name, leases phones, emulators and local Supabase stacks to one holder at a time. A new stack or emulator gets in only while there's memory to spare, measured against what similar work actually used.
 - **Guards the PC from its own agents.** `gantry hook` answers Claude Code's hooks in about 2 ms. Among other things, it refuses `npm`, `killall`, a CPU burner with no quota on it, a commit that adds a private address, and an agent in a herdr worktree editing the harness it runs on. It also answers the approval dialogs that would stall a session nobody is watching.
-- **Checks itself every morning.** `gantry doctor` goes over 16 parts of the setup, from the hooks and models to disk space and red main branches, and names the fix for each thing it finds. You hear about it only when something new broke.
+- **Checks itself every morning.** `gantry doctor` goes over 17 parts of the setup, from the hooks and models to disk space and red main branches, and names the fix for each thing it finds. You hear about it only when something new broke.
 - **Remembers what a summary forgot.** When Claude Code compacts a long session, `gantry hook after-compact` puts your own messages back word for word, and `gantry recall` lets the agent search the session's whole log for the rest.
 - **Feeds the desk display.** The daemon publishes one feed to the [CockPit](https://github.com/CPT-Dawn/CockPit) on the tablet next to the monitor. It holds only counts of quotas, work in flight, red CI and the Docket.
 

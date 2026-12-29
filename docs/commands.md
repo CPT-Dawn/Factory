@@ -2,7 +2,7 @@
 
 Every command, every flag that matters and every edge it handles. The [README](../README.md) has the short version.
 
-A Rust harness for an agent software gantry: Claude Code agents build, a cross-vendor reviewer reviews, and one daemon does the waiting, polling and bookkeeping so the agents don't spend tokens on it.
+A Rust harness for coding agents: Claude Code agents build, a cross-vendor reviewer reviews, and one daemon does the waiting, polling and bookkeeping so the agents don't spend tokens on it.
 
 One binary, `gantry`:
 
@@ -64,7 +64,7 @@ After the worktrees, the pass deletes each local branch whose tip is in `origin/
 
 `gantry prune --dry-run` removes nothing: it fetches, prints one line, and lists each path, worktree and branch in `prune-dry-run.txt` in the state folder.
 
-`gantry doctor` runs the 16 checks below and prints one line, `doctor: 14 ok, 1 warning, 1 failure, private-address guard holds 2 addresses → <report>`, which counts each check by its worst finding and says what the private-address guard holds, or that it is off. The report, `doctor.md` in the state folder, gives each finding and its fix, and `doctor.json` beside it holds what `--json` prints. It exits 0 when no check failed, else 10. It reads files, git, the daemon's stores and which emulator units run, changes nothing but those two files, starts no daemon and uses no network: what it says of main and of the Claude plan is what the daemon last read. A check that can't read what it needs warns, and says what.
+`gantry doctor` runs the 17 checks below and prints one line, `doctor: 15 ok, 1 warning, 1 failure, private-address guard holds 2 addresses → <report>`, which counts each check by its worst finding and says what the private-address guard holds, or that it is off. The report, `doctor.md` in the state folder, gives each finding and its fix, and `doctor.json` beside it holds what `--json` prints. It exits 0 when no check failed, else 10. It reads files, git, the daemon's stores and which emulator units run, changes nothing but those two files, starts no daemon and uses no network: what it says of main and of the Claude plan is what the daemon last read. A check that can't read what it needs warns, and says what.
 
 | Check | Fails when | Warns when |
 | --- | --- | --- |
@@ -72,6 +72,7 @@ After the worktrees, the pass deletes each local branch whose tip is in `origin/
 | `models` | The settings, an agent file or a review chain names a Claude model that Claude Code's catalog doesn't list | The catalog lists it as overflow or deprecated |
 | `skills` | A link in `~/.claude/skills` or `~/.claude/agents` leads nowhere, or an agent file preloads, or a SKILL.md calls by name, a skill that is not installed (one the settings list in `skillOverrides` counts as Claude Code's own) | |
 | `commands` | The global `CLAUDE.md`, an agent file or a skill quotes a `gantry` or `devlab` command that this binary doesn't have (flags are not checked) | |
+| `alias` | | A settings hook, a script in `~/.local/bin` that is no link, or a file git tracks in a watched repo still calls `factory`. A Markdown file counts by the commands it quotes, and only an `AGENTS.md`, `CLAUDE.md` or `README.md` or one in an `agents` or skills folder. Gantry's own checkout is left out |
 | `paths` | A watched repo's `AGENTS.md` or `CLAUDE.md` quotes a repo path that is not on disk, tracked or ignored | |
 | `daemon` | The daemon doesn't run, runs another version than the installed binary, has not pruned for two days or ever, or left last week's scorecard unwritten | |
 | `repos` | A repo has `.githooks` that git doesn't use, a worktree is left a day after its branch was merged, or a day after its last use when its HEAD is detached at a commit `origin/main` has, a branch, local or on origin, is left a day after its last pull request was merged or closed (not one with an open pull request, one checked out in a worktree, one with commits that pull request never had, or a local one the prune deletes), or the harness checkout has a change uncommitted for over a day | |
@@ -90,6 +91,20 @@ The daemon runs the checks once a day after 09:00 local time, appends a `doctor`
 Every command prints one line by default, `--json` on request, and uses fixed exit codes. `devlab each`, `gantry recall` and `gantry hook after-compact` print the lines described above.
 
 Status: every command above but `gantry hook`, `gantry recall`, `gantry worktree setup`, `gantry stats jobs`, `gantry doctor` and `gantry prune --dry-run` works through the daemon, which `gantry install` sets up as a systemd user socket. `gantry review` tries its backends in the order `~/.config/gantry/config.toml` gives them. The spec is issue #1.
+
+## The old name
+
+Gantry was called Factory until #387. `gantry install` moves a machine that still has the old folders:
+
+- It moves `~/.config/factory`, `~/.local/state/factory`, `~/.local/share/factory` (or their `XDG_*` places) and the runtime folder to `gantry` beside them. Each move is one exchange on one file system, with a link left at the old path, so a session that uses that path goes on. With `GANTRY_STATE` or `FACTORY_STATE` set, the state folder stays where it is.
+- It exits 75 and names what runs while there is a lease, a job, a review or a wait, or a `devlab` call in the queue. Once the folders have moved, an install no longer asks.
+- It refuses a folder that is there under both names, unless the new one is empty.
+- A stopped install leaves each folder whole, at its old name or its new one, and the next install finishes the rest.
+- `~/.local/bin/factory` becomes a link to `gantry`, a `devlab` link that led to `factory` leads to `gantry`, and the `factory.*` units are removed.
+
+What is read under its old name when the new one is missing: each `FACTORY_*` variable, the folders, `factory.db` and `factory.sock`, a repo's `factory.toml`, `factory-evidence.md` in its git dir, and the `factory:begin` markers of `gantry init`. `factory.db` keeps its name for good on a moved machine, since a database with its WAL is three files.
+
+Once `gantry doctor` has nothing under `alias`, remove `~/.local/bin/factory` and the links at the old folders.
 
 ## How the daemon reads GitHub
 

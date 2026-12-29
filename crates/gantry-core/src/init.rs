@@ -10,6 +10,9 @@ use crate::lab::config::ProjectConfig;
 pub const BEGIN: &str = "<!-- gantry:begin: gantry init writes this section; edit outside it -->";
 /// The line that closes the gantry section.
 pub const END: &str = "<!-- gantry:end -->";
+/// The marker lines of a section written before #387: init replaces it with its own.
+const OLD_BEGIN: &str = "<!-- factory:begin: factory init writes this section; edit outside it -->";
+const OLD_END: &str = "<!-- factory:end -->";
 
 /// What the gantry section says about a repo.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -206,8 +209,9 @@ pub fn strip(text: &str) -> Result<String, Malformed> {
 }
 
 /// The byte range of `text`'s gantry section, its closing marker's line end included; none
-/// when it has no markers. A marker is a line that is exactly [`BEGIN`] or [`END`], outside any
-/// fenced code block, so an example of the markers in the owner's text is never taken for one.
+/// when it has no markers. A marker is a line that is exactly [`BEGIN`] or [`END`], or one of the
+/// old two, outside any fenced code block, so an example of the markers in the owner's text is
+/// never taken for one.
 fn bounds(text: &str) -> Result<Option<(usize, usize)>, Malformed> {
     let mut begins = Vec::new();
     let mut ends = Vec::new();
@@ -225,9 +229,9 @@ fn bounds(text: &str) -> Result<Option<(usize, usize)>, Malformed> {
                 }
                 open => open,
             };
-        } else if fence.is_none() && bare == BEGIN {
+        } else if fence.is_none() && [BEGIN, OLD_BEGIN].contains(&bare) {
             begins.push(at);
-        } else if fence.is_none() && bare == END {
+        } else if fence.is_none() && [END, OLD_END].contains(&bare) {
             ends.push(at + line.len());
         }
         at += line.len();

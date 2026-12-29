@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use gantry_adapters::gh::{Fetched, Meter};
 use gantry_adapters::stats::{GhListings, GitHistory, Listing, PER_PAGE};
+use gantry_core::name::{COMMAND, OLD_COMMAND};
 use gantry_core::stats::git::{self as stats_git, HarnessCommit};
 use gantry_core::stats::ledger::event_row;
 use gantry_core::stats::review::{ReviewMeta, Reviewer};
@@ -388,6 +389,7 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
         .harness_log(&sources.dotfiles)
         .map(|log| stats_git::harness_commits(&log))
         .unwrap_or_default();
+    follow_move(&metrics, &paths.reviews()).map_err(cannot(paths))?;
     let mut pass = Pass {
         sessions: ingest_sessions(&mut metrics, &paths.claude_projects(), &harness)
             .map_err(cannot(paths))?,
@@ -648,6 +650,22 @@ fn ingest_sessions(
         n += 1;
     }
     Ok(n)
+}
+
+/// Names each review's record in `reviews` that was read in the state folder of before #387 by the
+/// path it has now, so no pass takes it for a new one.
+fn follow_move(metrics: &Metrics, reviews: &Path) -> rusqlite::Result<()> {
+    let old = reviews.parent().and_then(|state| {
+        (state.file_name()? == COMMAND).then(|| state.with_file_name(OLD_COMMAND).join("reviews"))
+    });
+    if let Some(old) = old {
+        metrics.db.execute(
+            "UPDATE sessions SET file = ?1 || substr(file, length(?2) + 1)
+             WHERE kind IN ('codex', 'agy') AND substr(file, 1, length(?2)) = ?2",
+            [reviews, &old].map(|dir| format!("{}/", dir.display())),
+        )?;
+    }
+    Ok(())
 }
 
 /// Reads every `<label><suffix>` record under `dir/<repo>/` that is new or changed.

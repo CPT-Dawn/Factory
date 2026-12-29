@@ -38,10 +38,12 @@ pub const HOME_ROOTS: &[&str] = &[
     ".config/git",
     ".config/gh",
     ".config/gantry",
+    ".config/factory",
     ".config/systemd/user",
     ".config/environment.d",
     ".local/bin",
     ".local/share/gantry/private-addresses",
+    ".local/share/factory/private-addresses",
 ];
 
 /// Where the harness and the sessions are, as the machine says.

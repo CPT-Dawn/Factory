@@ -5,8 +5,9 @@
 #[cfg(test)]
 mod doctor {
     use gantry_core::doctor::{
-        Avd, Avds, Branch, Cli, Daemon, Doc, Done, Facts, Files, Level, PrivateList, Replies, Repo,
-        Run, Skill, Used, Worktree, diagnose, is_due, newly_failed, quoted_paths,
+        Avd, Avds, Branch, Callers, Cli, Daemon, Doc, Done, Facts, Files, Level, OldCalls,
+        PrivateList, Replies, Repo, Run, Skill, Used, Worktree, diagnose, is_due, newly_failed,
+        quoted_paths,
     };
     use gantry_core::timestamp::Timestamp;
     use gantry_core::usage::{UsageWindow, WindowKind};
@@ -159,6 +160,14 @@ mod doctor {
                 open_mode: None,
             })),
             hook_config: Ok(()),
+            old_callers: Ok(vec![callers("App", &[])]),
+        }
+    }
+
+    fn callers(place: &str, files: &[&str]) -> Callers {
+        Callers {
+            place: place.to_owned(),
+            files: files.iter().map(|&file| file.to_owned()).collect(),
         }
     }
 
@@ -269,7 +278,7 @@ mod doctor {
     fn a_healthy_machine_is_ok_on_every_check() {
         assert_eq!(found(|_| {}), []);
         let tally = diagnose(&healthy()).tally(now());
-        assert_eq!(tally.counts(), "doctor: 16 ok, 0 warnings, 0 failures");
+        assert_eq!(tally.counts(), "doctor: 17 ok, 0 warnings, 0 failures");
     }
 
     #[test]
@@ -1060,13 +1069,76 @@ mod doctor {
     }
 
     #[test]
+    fn what_calls_gantry_by_its_old_name_is_named() {
+        let found = found(|facts| {
+            facts.settings =
+                Ok(SETTINGS.replace("gantry hook post-tool", "factory hook post-tool"));
+            facts.old_callers = Ok(vec![
+                callers("App", &["scripts/a.sh", "AGENTS.md"]),
+                callers("Lib", &[]),
+            ]);
+        });
+        let alias = |what: &str| ("alias", Level::Warning, what.to_owned());
+        assert_eq!(
+            found,
+            [
+                alias("the PostToolUse hook still calls `factory hook post-tool`"),
+                alias("App still calls `factory`: scripts/a.sh, AGENTS.md"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_file_calls_the_old_name_by_a_command_and_not_by_the_word() {
+        let calls = OldCalls::of(&healthy().clis[0]);
+        for (path, text) in [
+            ("a.sh", "out=$(factory wait ci 3)"),
+            ("a.sh", "factory --json status"),
+            ("a.sh", "timeout 5 \"$HOME/.local/bin/factory\" x"),
+            ("a.sh", "command -v factory >/dev/null || exit"),
+            ("a.service", "ExecStart=%h/.local/bin/factory daemon"),
+            ("a.ts", "Bun.spawn(['factory', 'hook', 'statusline'])"),
+            ("feed.rs", "Command::new(\"factory\")"),
+            ("settings.json", r#"{"command": "factory hook pre-tool"}"#),
+            ("AGENTS.md", "Run `factory wait ci <pr>`."),
+            (
+                "agent-skills/claude/afk/SKILL.md",
+                "```bash\nfactory status\n```",
+            ),
+            ("claude/agents/builder.md", "Read `factory status --json`."),
+        ] {
+            assert!(calls.in_file(path, text), "{path}: {text}");
+        }
+        for (path, text) in [
+            ("a.sh", "# the factory daemon reads this"),
+            ("a.sh", "ls ~/.local/state/factory/scratch"),
+            (
+                "a.ts",
+                "const factory = makeFactory(); return factory(status)",
+            ),
+            (
+                "a.sh",
+                "gantry status; my-factory status; factory-stats wait",
+            ),
+            (
+                "AGENTS.md",
+                "The factory wait is over; see `~/.config/factory`.",
+            ),
+            ("docs/notes.md", "We ran `factory status`."),
+            ("CHANGELOG.md", "- `factory wait ci` is new."),
+        ] {
+            assert!(!calls.in_file(path, text), "{path}: {text}");
+        }
+    }
+
+    #[test]
     fn the_report_gives_each_finding_its_fix() {
         let mut facts = healthy();
         facts.dialogs = Ok(6);
         facts.weekly = Ok(None);
         let diagnosis = diagnose(&facts);
         let tally = diagnosis.tally(now());
-        assert_eq!(tally.counts(), "doctor: 14 ok, 1 warning, 1 failure");
+        assert_eq!(tally.counts(), "doctor: 15 ok, 1 warning, 1 failure");
         assert_eq!(diagnosis.failed(), ["dialogs"]);
         let report = diagnosis.report(&tally, "2026-12-22 11:30");
         assert!(
