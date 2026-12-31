@@ -55,6 +55,9 @@ repos = ["~/Kode/App"]        # default: every git repo directly under kode_dir
 kode_dir = "~/Kode"           # default: ~/Kode
 git_days = 120                # how far back commits are read; default: 120
 dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session; default: ~/Kode/DotFiles
+
+[stats.renamed]               # a repo's old name and the one it has now
+OldApp = "App"
 ```
 
 ## Reports and scorecards
@@ -244,7 +247,7 @@ removed and at least half of them, and the fix adds at most 80 source lines.
 - A commit's ticket is the one its message names (`Refs #12` is `t12`, when a review of `t12` is in the
   ledger), else the first whose review covered it, else the one the other commits of its branch
   belong to, when that is one alone. A fix inside its own ticket is no pair. A repo with no reviews has none.
-- A repo's link of another name, such as the one a rename leaves, adds the reviews logged under that name.
+- A repo's link of another name, such as the one a rename leaves, adds the reviews logged under that name. So does its old name in `[stats.renamed]`, with no link needed.
 
 After each hourly pass the daemon asks Claude's small model (`haiku`) one question about each pair
 that waits, the newest fix first. A pair waits when its ticket drew a setting for its builder or its

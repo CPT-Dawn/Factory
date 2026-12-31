@@ -426,7 +426,7 @@ pub fn collect(paths: &Paths, github: bool) -> Result<Pass, Failure> {
         });
     }
     tickets::refresh(&mut metrics, now).map_err(cannot(paths))?;
-    defects::blame(&mut metrics, &repos, sources.git_days, now).map_err(cannot(paths))?;
+    defects::blame(&mut metrics, &sources, now).map_err(cannot(paths))?;
     metrics
         .db
         .execute(

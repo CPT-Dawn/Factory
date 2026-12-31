@@ -311,6 +311,28 @@ fn a_repo_reached_by_its_old_name_too_is_read_once_with_the_reviews_of_both() {
     assert_eq!(pairs[0]["repo"], "Bus");
 }
 
+#[test]
+fn a_renamed_repo_with_no_link_left_keeps_the_reviews_of_its_old_name() {
+    let sandbox = Sandbox::new();
+    let app = App::new(&sandbox);
+    app.ticket(&[("src/fare.ts", FARE)]);
+    app.commit("fix: whole fares", &[("src/fare.ts", FARE_FIXED)]);
+    let kode = sandbox.path("home/Kode");
+    fs::rename(kode.join("App"), kode.join("Bus")).unwrap();
+    let config = sandbox.path("config/gantry");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.toml"),
+        "[stats.renamed]\nApp = \"Bus\"\n",
+    )
+    .unwrap();
+
+    let pairs = app.pairs();
+
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert_eq!(pairs[0]["repo"], "Bus");
+}
+
 /// A sandbox whose daemon runs stats passes on the test's clock, and that clock's file.
 fn passing() -> (Sandbox, PathBuf) {
     let sandbox = Sandbox::new();
