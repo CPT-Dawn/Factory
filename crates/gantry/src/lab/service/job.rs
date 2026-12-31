@@ -127,7 +127,7 @@ fn try_book(lab: &Lab, p: &JobParams, waiter: i64) -> Answer<Result<JobRow, Stri
     let held = lab.jobs_held();
     let memory = lab.memory(&cfg.ci_slice);
     lab.write(|c, now| {
-        let room = room::granted(c, memory, &cfg, &stacks, &held, &peaks)?;
+        let room = room::granted(c, memory, &cfg, &stacks, &held, &peaks, now)?;
         let need_mb = peaks.job_need_mb(&p.repo, &p.name, cfg.job_ram_mb);
         let mut board = grant::Board {
             leases: holdings(c)?,

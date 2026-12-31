@@ -38,6 +38,8 @@ Add `Agent` to the `PreToolUse` matcher of `gantry hook pre-tool` in `~/.claude/
 
 ### Changed
 
+- Room sets less memory aside that nobody takes. A lease has a stack booked only from when it asks for one, with `--stack` or `devlab stack up`, until `devlab stack down`. A `devlab job` that has run for 10 minutes holds back at most twice the most memory it has held, and at least a quarter of its booking (ADR 0009).
+- `devlab status` adds the room left to its memory line while memory is set aside, with what is set aside for whom, and `--json` gives it as `room`.
 - Nothing runs at max effort. A review chain, a `[[review.backend]]` or a `[[trial]]` that names it is refused with its line, the pre-tool hook refuses an `Agent` call with `effort: "max"`, and `gantry doctor` fails an agent definition or a skill whose front matter names it. The effort you pick for your own session is left alone.
 - An emulator that starts in a slot whose last one is still ending waits for it. It failed with "was already loaded".
 - The daemon asks GitHub nothing while a rate limit holds, across restarts too, and then goes on. A `gantry wait ci` lives through it instead of failing after three reads. With under 1,000 of the hour's 5,000 calls left, only the waits on CI keep their pace.

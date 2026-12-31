@@ -39,8 +39,8 @@ use gantry_core::lab::grant::{self, Ask, Decision};
 use gantry_core::lab::js_number;
 use gantry_core::lab::memory::{CiWatch, Memory, after_ci};
 use gantry_core::lab::queue::{
-    DeviceNeed, Holding, MemoryClaim, Owed, QueueEntry, claims_before, kept, over_device_cap, owed,
-    owed_past_cap, phones_contested, phones_held_by, promised, takes,
+    DeviceNeed, Holding, MemoryClaim, Owed, QueueEntry, kept, over_device_cap, owed, owed_past_cap,
+    phones_contested, phones_held_by, promised, takes,
 };
 use gantry_core::lab::ready::{
     Look, PREPPED_FRESH_MS, Readiness, SECURE_LOCK_PROBE, for_grant, secure_lock,
@@ -366,20 +366,13 @@ impl Lab {
         let jobs_held = self.jobs_held();
         // After the look at the stacks, as in [`gather`].
         let memory = self.memory(&cfg.ci_slice);
-        let room = self.write(|c, _| room::granted(c, memory, &cfg, &seen, &jobs_held, &peaks))?;
+        let room =
+            self.write(|c, now| room::granted(c, memory, &cfg, &seen, &jobs_held, &peaks, now))?;
         let need = peaks.stack_need_mb(&p.project, cfg.stack_ram_mb);
         let fits = room.free_mb >= 0 && admits(room.free_mb, need, cfg.host_floor_mb);
         if fits {
             // From here on room sets it aside, until it is seen up.
-            self.write(|c, _| {
-                let leases = store::leases(c)?;
-                let on_slot =
-                    |l: &&Lease| l.project.as_ref() == Some(&p.project) && l.slot == Some(p.slot);
-                match leases.iter().find(on_slot) {
-                    Some(lease) => store::set_stackless(c, lease.id, false),
-                    None => Ok(()),
-                }
-            })?;
+            self.write(|c, _| set_stackless_on(c, &p.project, p.slot, false))?;
         }
         Ok((!fits).then(|| {
             format!(
@@ -1225,6 +1218,8 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
     });
     let cfg = context::machine_config().unwrap_or_default();
     let (jobs_held, peaks) = (lab.jobs_held(), lab.needs.peaks());
+    let stacks = lock(&lab.stacks).clone();
+    let memory = lab.memory(&cfg.ci_slice);
     lab.write(|c, now| {
         let ready = match &checked {
             Some(ready) => ready.clone(),
@@ -1302,8 +1297,26 @@ fn status(lab: &Lab, seen: &[Attached]) -> Answer<Board> {
             running,
             jobs: job::shown(c, &jobs_held)?,
             job_needs: job::needs(c, &peaks, cfg.job_ram_mb)?,
+            room: Some(room::granted(
+                c, memory, &cfg, &stacks, &jobs_held, &peaks, now,
+            )?),
         })
     })
+}
+
+/// Marks the lease on `slot` of `project`, if there is one, as [`store::set_stackless`] does.
+fn set_stackless_on(
+    c: &Connection,
+    project: &str,
+    slot: u32,
+    stackless: bool,
+) -> rusqlite::Result<()> {
+    let leases = store::leases(c)?;
+    let on_slot = |l: &&Lease| l.project.as_deref() == Some(project) && l.slot == Some(slot);
+    match leases.iter().find(on_slot) {
+        Some(lease) => store::set_stackless(c, lease.id, stackless),
+        None => Ok(()),
+    }
 }
 
 fn slot(lab: &Lab, p: SlotParams) -> Answer<()> {
@@ -1316,7 +1329,9 @@ fn slot(lab: &Lab, p: SlotParams) -> Answer<()> {
         if p.stack_ours {
             store::own_stack(c, &p.project, p.slot, p.stack_id.as_deref(), how)
         } else {
-            store::disown_stack(c, &p.project, p.slot)
+            store::disown_stack(c, &p.project, p.slot)?;
+            // Its stack is down: room sets none aside until the lease asks for one again (#391).
+            set_stackless_on(c, &p.project, p.slot, true)
         }
     })
 }
@@ -2285,6 +2300,7 @@ fn try_grant(
                 &facts.seen,
                 &facts.jobs_held,
                 &facts.peaks,
+                now,
             )?
         } else {
             Room::default()
@@ -2393,7 +2409,7 @@ fn try_grant(
             }
             _ => 0,
         };
-        // Room holds no need of a stack for a lease that passed older claims to get its slot.
+        // Room holds no need of a stack for a lease that asked for none yet.
         let unbooked_mb = match &lease {
             Some(lease) if store::stackless(c)?.contains(&lease.id) => project_ask(p, facts)
                 .and_then(|project| project.stack_need_mb)
@@ -2505,7 +2521,7 @@ fn try_grant(
         granted_stack(c, p, &lease)?;
         if starts_stack(p) {
             store::set_stackless(c, lease.id, false)?;
-        } else if new && claims_before(&queue, waiter) {
+        } else if fresh {
             store::set_stackless(c, lease.id, true)?;
         }
         let (mut boots, mut phones, mut reused) = (Vec::new(), Vec::new(), Vec::new());

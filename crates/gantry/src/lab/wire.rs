@@ -7,6 +7,7 @@ use gantry_core::lab::base_name;
 use gantry_core::lab::config::EMULATOR_GUEST_MB;
 use gantry_core::lab::devices::{Held, PhonePick, Reclaimed, lost, reclaimed_lost};
 use gantry_core::lab::queue::{Holding, MemoryClaim, QueueEntry};
+use gantry_core::lab::room::Room;
 use gantry_core::status::Job;
 use serde::{Deserialize, Serialize};
 
@@ -709,6 +710,9 @@ pub struct Board {
     /// What each waiting job books once it runs, in MB, by its waiter.
     #[serde(default)]
     pub job_needs: BTreeMap<i64, i64>,
+    /// The room for one more claim on memory.
+    #[serde(default)]
+    pub room: Option<Room>,
 }
 
 /// What lease `lease` runs now.

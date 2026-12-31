@@ -4,7 +4,7 @@
 
 use gantry_core::fleet::{Ci, Job, JobClass, RepoCi};
 use gantry_core::lab::memory::Memory;
-use gantry_core::lab::room::{Room, jobs_to_grow, stacks_to_start};
+use gantry_core::lab::room::{Room, RunningJob, jobs_to_grow, stacks_to_start};
 
 fn memory(available_mb: i64, ci_headroom_mb: Option<i64>) -> Memory {
     Memory {
@@ -70,10 +70,59 @@ fn each_emulator_still_booting_is_taken_from_room_at_its_ram() {
     assert_eq!(room.with_emulators(0, 0).free_mb, 20_480);
 }
 
+/// A job that booked `need_mb` `ran_sec` ago and holds the most it ever held.
+fn running_job(need_mb: i64, ran_sec: i64, held_mb: Option<i64>) -> RunningJob {
+    RunningJob {
+        need_mb,
+        ran_sec,
+        held_mb,
+        most_mb: held_mb,
+    }
+}
+
+#[test]
+fn a_job_far_below_its_booking_for_ten_minutes_holds_back_less_of_it() {
+    let left = |job| jobs_to_grow([job]).1;
+    // Its whole need for ten minutes, then twice what it held: 1000 MB, of which it holds 500.
+    assert_eq!(left(running_job(4_000, 599, Some(500))), 3_500);
+    assert_eq!(left(running_job(4_000, 600, Some(1_500))), 1_500);
+    // A quarter of its need is held back however little it held.
+    assert_eq!(left(running_job(4_000, 600, Some(100))), 900);
+    assert_eq!(left(running_job(4_000, 600, None)), 1_000);
+    // One that held half of its need or more keeps all of it, also once it holds less again.
+    assert_eq!(left(running_job(4_000, 6_000, Some(2_000))), 2_000);
+    let shrunk = RunningJob {
+        held_mb: Some(100),
+        ..running_job(4_000, 6_000, Some(3_000))
+    };
+    assert_eq!(left(shrunk), 3_900);
+    // A clock set back since it began changes nothing.
+    assert_eq!(left(running_job(4_000, -60, Some(100))), 3_900);
+}
+
+#[test]
+fn room_says_what_is_set_aside_and_for_whom() {
+    let room = Room::new(memory(20_480, None), 0, 0);
+    assert_eq!(room.set_aside(), None);
+    assert_eq!(room.with_jobs(1, 0).set_aside(), None);
+    assert_eq!(
+        Room::new(memory(20_480, None), 2, 3_584)
+            .with_emulators(1, 4_096)
+            .with_jobs(2, 5_325)
+            .set_aside()
+            .as_deref(),
+        Some("3.5 GB set aside for 2 stacks, 4.0 GB for 1 emulator, 5.2 GB for 2 jobs")
+    );
+}
+
 #[test]
 fn a_running_job_is_taken_from_room_at_what_it_has_yet_to_take() {
     // 4.5 GB booked and 1.5 GB of it held; just started, nothing read yet; past its need.
-    let (jobs, jobs_mb) = jobs_to_grow([(4_500, Some(1_500)), (2_000, None), (1_000, Some(3_000))]);
+    let (jobs, jobs_mb) = jobs_to_grow([
+        running_job(4_500, 60, Some(1_500)),
+        running_job(2_000, 0, None),
+        running_job(1_000, 60, Some(3_000)),
+    ]);
     assert_eq!((jobs, jobs_mb), (3, 5_000));
 
     let room = Room::new(memory(20_480, None), 1, 1_024).with_jobs(jobs, jobs_mb);

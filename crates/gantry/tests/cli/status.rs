@@ -350,12 +350,7 @@ fn the_room_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued(
     let (a, b, c) = (Agent::start(), Agent::start(), Agent::start());
     let [wa, wb, wc] = ["demo-a", "demo-b", "demo-c"].map(|n| world.worktree(n));
     for (agent, wt) in [(&a, &wa), (&b, &wb)] {
-        let held = run(for_owner(
-            &sandbox,
-            wt,
-            agent.pid(),
-            &["acquire", "--no-device"],
-        ));
+        let held = run(for_owner(&sandbox, wt, agent.pid(), &["reserve"]));
         assert_eq!(held.code, 0, "{held:?}");
     }
     let queued = spawn(for_owner(
@@ -366,7 +361,7 @@ fn the_room_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued(
     ));
     assert!(poll_until(|| waiting(&sandbox, &wa) == ["demo-c"]));
 
-    // Two slots leased with no stack up, and one request queued for a slot. The room shown sets
+    // Two slots reserved with no stack up, and one request queued for a slot. The room shown sets
     // aside the two stacks granted alone, the queued request being promised nothing yet (#225).
     let room = room_when(&sandbox, |room| room["stacks"].is_number());
     assert_eq!(
@@ -378,7 +373,7 @@ fn the_room_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued(
     let out = status(&sandbox);
     assert!(
         out.stdout_lines()
-            .contains(&"lab: 2 leased, 0 free, 1 queued, 62.0 GB room"),
+            .contains(&"lab: 0 leased, 2 reserved, 0 free, 1 queued, 62.0 GB room"),
         "{out:?}"
     );
     assert_eq!(record(&sandbox)["lab"]["room"]["free_mb"], 62 * 1024);
@@ -388,7 +383,7 @@ fn the_room_sets_aside_each_stack_granted_that_does_not_run_yet_and_none_queued(
     let room = room_when(&sandbox, |room| room["stacks"] == 1);
     assert_eq!(room["stacks_mb"], 1024, "{room}");
 
-    let freed = run(for_owner(&sandbox, &wa, a.pid(), &["release"]));
+    let freed = run(for_owner(&sandbox, &wa, a.pid(), &["reserve", "--release"]));
     assert_eq!(freed.code, 0, "{freed:?}");
     assert_eq!(finish(queued).code, 0);
 }
@@ -400,12 +395,7 @@ fn a_queued_reserve_sets_aside_no_stack_until_it_is_granted() {
     let (a, b, lead) = (Agent::start(), Agent::start(), Agent::start());
     let [wa, wb, wl] = ["demo-a", "demo-b", "demo-lead"].map(|n| world.worktree(n));
     for (agent, wt) in [(&a, &wa), (&b, &wb)] {
-        let held = run(for_owner(
-            &sandbox,
-            wt,
-            agent.pid(),
-            &["acquire", "--no-device"],
-        ));
+        let held = run(for_owner(&sandbox, wt, agent.pid(), &["reserve"]));
         assert_eq!(held.code, 0, "{held:?}");
     }
     let queued = spawn(for_owner(
@@ -426,7 +416,13 @@ fn a_queued_reserve_sets_aside_no_stack_until_it_is_granted() {
 
     for (agent, wt) in [(&a, &wa), (&b, &wb)] {
         assert_eq!(
-            run(for_owner(&sandbox, wt, agent.pid(), &["release"])).code,
+            run(for_owner(
+                &sandbox,
+                wt,
+                agent.pid(),
+                &["reserve", "--release"]
+            ))
+            .code,
             0
         );
     }
@@ -490,12 +486,7 @@ fn a_worktree_whose_config_names_no_stack_sets_none_aside_beside_one_that_does()
     let wc = world.worktree("bare-c");
     std::fs::write(wc.join("devlab.json"), r#"{"name": "demo", "maxSlots": 2}"#).unwrap();
     for (agent, wt) in [(&a, &wa), (&b, &wb)] {
-        let held = run(for_owner(
-            &sandbox,
-            wt,
-            agent.pid(),
-            &["acquire", "--no-device"],
-        ));
+        let held = run(for_owner(&sandbox, wt, agent.pid(), &["reserve"]));
         assert_eq!(held.code, 0, "{held:?}");
     }
     let queued = spawn(for_owner(
@@ -509,7 +500,10 @@ fn a_worktree_whose_config_names_no_stack_sets_none_aside_beside_one_that_does()
     let room = record(&sandbox)["lab"]["room"].clone();
 
     assert_eq!(room["stacks"], 2, "{room}");
-    assert_eq!(run(for_owner(&sandbox, &wa, a.pid(), &["release"])).code, 0);
+    assert_eq!(
+        run(for_owner(&sandbox, &wa, a.pid(), &["reserve", "--release"])).code,
+        0
+    );
     assert_eq!(finish(queued).code, 0);
 }
 

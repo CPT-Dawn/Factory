@@ -61,7 +61,7 @@ What the watched CI's jobs queued or running book: each self-hosted job the lear
 _Avoid_: CI reserve, CI floor
 
 **Room**:
-What memory one more claim may still use: `MemAvailable` less every promise not yet in use, namely CI jobs' bookings, stacks granted but not yet up, and what running jobs have yet to take. Below 0 when more is promised than there is. A stack, an emulator or a job is let in only while room less its need stays above the host floor.
+What memory one more claim may still use: `MemAvailable` less every promise not yet in use, namely CI jobs' bookings, stacks asked for and granted but not yet up, and what running jobs have yet to take. Below 0 when more is promised than there is. A stack, an emulator or a job is let in only while room less its need stays above the host floor.
 _Avoid_: free memory, n
 
 **Learned need**:

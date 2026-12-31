@@ -20,6 +20,7 @@ use crate::client;
 use crate::output::Failure;
 use crate::paths::Paths;
 use gantry_core::lab::base_name;
+use gantry_core::lab::room::Room;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +41,10 @@ struct Report {
     /// What is free after the CI slice's headroom; none without a CI slice (#84).
     #[serde(rename = "memAfterCiMB", skip_serializing_if = "Option::is_none")]
     mem_after_ci_mb: Option<i64>,
+    /// The room for one more claim, part by part; none while nothing is set aside for the claims
+    /// let in, when room is what is free (#391).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    room: Option<Room>,
 }
 
 /// One lease: how old it is, how long it has run nothing, and what it runs (#57).
@@ -213,8 +218,14 @@ fn screen(board: &Board) -> Result<String, Failure> {
     let after_ci = report
         .mem_after_ci_mb
         .map_or_else(String::new, |mb| format!(", {} GB free after CI", gb(mb)));
+    let room = report
+        .room
+        .and_then(|room| Some((room.free_mb, room.set_aside()?)))
+        .map_or_else(String::new, |(mb, aside)| {
+            format!(", {} GB room ({aside})", gb(mb))
+        });
     out.push(format!(
-        "memory {} GB free{after_ci}; watcher {}",
+        "memory {} GB free{after_ci}{room}; watcher {}",
         gb(report.mem_available_mb),
         report.watcher
     ));
@@ -364,6 +375,7 @@ fn report(board: &Board, cfg: &MachineConfig) -> Report {
         watcher: "active",
         mem_available_mb: memory.available_mb,
         mem_after_ci_mb: memory.ci_headroom_mb.map(|_| memory.free_mb()),
+        room: board.room.filter(|room| room.set_aside().is_some()),
     }
 }
 

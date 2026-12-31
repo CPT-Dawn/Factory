@@ -778,8 +778,8 @@ pub fn set_lease_stack(c: &Connection, lease: i64, stack: &str) -> rusqlite::Res
     Ok(())
 }
 
-/// Records whether lease `lease` passed older claims on memory to get its slot, and has yet to ask
-/// for the stack: room then sets nothing aside for that (#374).
+/// Records whether lease `lease` has yet to ask for its slot's stack, or took it down: room then
+/// sets nothing aside for that (#374, #391).
 pub fn set_stackless(c: &Connection, lease: i64, stackless: bool) -> rusqlite::Result<()> {
     c.execute(
         if stackless {
