@@ -76,6 +76,7 @@ fn ci(repo: RepoCi) -> Ci {
     Ci {
         expected: 4,
         vps_runners: Vec::new(),
+        slots: Default::default(),
         error: None,
         repos: vec![repo],
         next: None,

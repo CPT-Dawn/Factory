@@ -31,6 +31,11 @@
 //! it watches the runner fleets, the jobs and main of every git checkout
 //! directly in `~/Kode` with a remote on a `CPT-Dawn` repo on github.com, looked for again (with
 //! this table) every minute, so a repo cloned meanwhile is watched without a restart.
+//! With `[ci.slots]` set, a queued job sets memory aside only while a slot that serves every label
+//! it asks for (beside `self-hosted`, `linux`, `x64` and `arm64`) is free, one job a slot and the
+//! largest needs first; a running job always does, and holds the slot its runner's name fits. Name
+//! every slot of this PC and none of the VPS's: a queued job that no slot here serves sets nothing
+//! aside. Without the table, every queued self-hosted job does.
 //! Its `[codex]` table's `enabled = false` (default true) turns Codex off: no pool or chain step runs
 //! on it and nothing asks its plan. The table also sets `hold_at_percent` (default 90), the share of Codex's 5-hour or weekly
 //! window from which reviews hold off Codex (with what the review will spend of it counted), and `timeout_seconds` (default 20, at most 20), how
@@ -45,6 +50,10 @@
 //!                          # every 60s while something needs watching, else once an hour
 //! expected = 7             # self-hosted runners the owner runs across the watched repos
 //! vps_runners = ["ci-v"]   # name prefixes of the self-hosted runners on the VPS, whose jobs take nothing here
+//!
+//! [ci.slots]               # this PC's runner slots: each one's runner name prefix, and the labels it serves
+//! "ci-1-" = ["kvm", "web", "small"]   # end the prefix where the slot's name ends: "ci-1" also fits ci-10
+//! "ci-2-" = ["cpu", "small"]
 //!
 //! [[review.backend]]
 //! cli = "codex"            # which adapter runs it: agy, codex or claude
@@ -556,6 +565,9 @@ struct CiSection {
     /// other self-hosted runner as the PC's.
     #[serde(default)]
     vps_runners: Vec<String>,
+    /// This PC's runner slots: the name prefix of each slot's runners, and the labels they serve.
+    #[serde(default)]
+    slots: BTreeMap<String, Vec<String>>,
 }
 
 /// The repos whose CI the daemon watches, and the runners the owner expects across them.
@@ -565,6 +577,8 @@ pub struct CiWatch {
     pub expected: u32,
     /// [`vps_runners`].
     pub vps_runners: Vec<String>,
+    /// [`gantry_core::fleet::Ci::slots`].
+    pub slots: BTreeMap<String, Vec<String>>,
 }
 
 /// The repos to watch: those of [`watched_checkouts`], as `checkouts` finds them.
@@ -575,6 +589,7 @@ pub fn ci_watch(paths: &Paths, checkouts: &Checkouts) -> Result<CiWatch, Failure
         repos: repos.into_iter().map(|(repo, _)| repo).collect(),
         expected: file.ci.expected.unwrap_or(0),
         vps_runners: file.ci.vps_runners,
+        slots: file.ci.slots,
     })
 }
 

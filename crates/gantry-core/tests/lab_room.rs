@@ -280,6 +280,157 @@ fn a_job_running_on_the_vps_books_nothing_here_and_a_queued_one_may_yet_land_her
     assert_eq!(ci.ci_booked_mb(), Some(3 * 2_560));
 }
 
+/// `jobs` on a PC with two heavy slots (`ci-1-`, `ci-2-`), which serve kvm, web and small, and
+/// one light slot (`ci-3-`), which serves cpu and small. The VPS's runners start with `ci-v`.
+fn on_three_slots(jobs: Vec<Job>) -> Ci {
+    let serves = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect();
+    let heavy = ["kvm", "web", "small"];
+    Ci {
+        vps_runners: vec!["ci-v".to_owned()],
+        slots: [
+            ("ci-1-".to_owned(), serves(&heavy)),
+            ("ci-2-".to_owned(), serves(&heavy)),
+            ("ci-3-".to_owned(), serves(&["cpu", "small"])),
+        ]
+        .into(),
+        ..answered(jobs)
+    }
+}
+
+fn queued(id: u64, label: &str) -> Job {
+    job(id, "queued", &["self-hosted", label])
+}
+
+fn running_on(id: u64, label: &str, runner: &str) -> Job {
+    Job {
+        runner: Some(runner.to_owned()),
+        ..job(id, "in_progress", &["self-hosted", label])
+    }
+}
+
+#[test]
+fn a_queued_heavy_job_books_only_a_free_heavy_slot_and_the_largest_takes_it() {
+    let full = on_three_slots(vec![
+        running_on(1, "kvm", "ci-1-70"),
+        running_on(2, "kvm", "ci-2-71"),
+        queued(3, "kvm"),
+        queued(4, "web"),
+    ]);
+    assert_eq!(full.ci_booked_mb(), Some(2 * 8_192));
+
+    let one_free = on_three_slots(vec![
+        queued(1, "web"),
+        queued(2, "kvm"),
+        queued(3, "web"),
+        running_on(4, "kvm", "ci-1-70"),
+    ]);
+    assert_eq!(one_free.ci_booked_mb(), Some(8_192 + 8_192));
+}
+
+#[test]
+fn the_largest_queued_job_is_the_one_of_the_largest_learned_need() {
+    let mut ci = on_three_slots(vec![
+        running_on(1, "kvm", "ci-1-70"),
+        queued(2, "kvm"),
+        queued(3, "web"),
+    ]);
+    ci.repos[0].jobs[2].name = "e2e-web".to_owned();
+    let need = |_: &str, name: &str, class: JobClass| match name {
+        "e2e-web" => 9_000,
+        _ => class.booking_mb(),
+    };
+    assert_eq!(ci.ci_booked_mb_by(need), Some(8_192 + 9_000));
+}
+
+#[test]
+fn a_queued_light_job_books_any_free_slot_that_serves_it_and_each_slot_counts_once() {
+    let heavy_free = on_three_slots(vec![
+        running_on(1, "small", "ci-2-70"),
+        running_on(2, "cpu", "ci-3-71"),
+        queued(3, "small"),
+        queued(4, "small"),
+    ]);
+    assert_eq!(heavy_free.ci_booked_mb(), Some(3 * 2_560));
+
+    // The one free slot serves both classes: it takes one of the two jobs, the larger.
+    let shared = on_three_slots(vec![
+        running_on(1, "small", "ci-2-70"),
+        running_on(2, "cpu", "ci-3-71"),
+        queued(3, "small"),
+        queued(4, "kvm"),
+    ]);
+    assert_eq!(shared.ci_booked_mb(), Some(2 * 2_560 + 8_192));
+
+    // No heavy slot serves cpu.
+    let cpu = on_three_slots(vec![running_on(1, "cpu", "ci-3-70"), queued(2, "cpu")]);
+    assert_eq!(cpu.ci_booked_mb(), Some(2_560));
+}
+
+#[test]
+fn a_job_with_a_choice_of_slots_leaves_the_one_only_another_job_can_use() {
+    let mut ci = on_three_slots(vec![queued(1, "small"), queued(2, "cpu")]);
+    let labels = |labels: &[&str]| labels.iter().map(|l| (*l).to_owned()).collect();
+    ci.slots = [
+        ("a-".to_owned(), labels(&["cpu", "small"])),
+        ("b-".to_owned(), labels(&["small"])),
+    ]
+    .into();
+    // The small job alone would do with the first slot, which alone serves cpu.
+    assert_eq!(ci.ci_booked_mb(), Some(2 * 2_560));
+}
+
+#[test]
+fn a_job_running_on_the_vps_takes_no_slot_here() {
+    let ci = on_three_slots(vec![
+        running_on(1, "kvm", "ci-v1-70"),
+        running_on(2, "kvm", "ci-v2-71"),
+        queued(3, "kvm"),
+        queued(4, "kvm"),
+        queued(5, "kvm"),
+    ]);
+    assert_eq!(ci.ci_booked_mb(), Some(2 * 8_192));
+}
+
+#[test]
+fn slots_are_shared_by_every_repo_and_a_runner_holds_the_slot_of_its_longest_prefix() {
+    let mut ci = on_three_slots(vec![running_on(1, "kvm", "ci-10-70"), queued(2, "kvm")]);
+    let kvm = || vec!["KVM".to_owned()];
+    ci.slots = [("ci-1".to_owned(), kvm()), ("ci-10-".to_owned(), kvm())].into();
+    ci.repos.push(RepoCi {
+        repo: "acme/other".to_owned(),
+        seen: Some(1),
+        jobs: vec![queued(3, "kvm")],
+        ..RepoCi::default()
+    });
+    // Slot ci-1 is free, for one of the two repos' jobs.
+    assert_eq!(ci.ci_booked_mb(), Some(2 * 8_192));
+}
+
+#[test]
+fn a_running_job_books_whatever_its_runner_and_labels_github_adds_need_no_slot_to_name_them() {
+    let ci = on_three_slots(vec![
+        running_on(1, "kvm", "other-1"),
+        job(2, "in_progress", &["self-hosted", "kvm"]),
+        job(3, "queued", &["self-hosted", "Linux", "X64", "kvm"]),
+    ]);
+    assert_eq!(ci.ci_booked_mb(), Some(3 * 8_192));
+}
+
+#[test]
+fn with_no_slots_set_every_queued_job_books_as_before() {
+    let ci = Ci {
+        slots: Default::default(),
+        ..on_three_slots(vec![
+            running_on(1, "kvm", "ci-1-70"),
+            running_on(2, "kvm", "ci-2-71"),
+            queued(3, "kvm"),
+            queued(4, "kvm"),
+            queued(5, "small"),
+        ])
+    };
+    assert_eq!(ci.ci_booked_mb(), Some(4 * 8_192 + 2_560));
+}
+
 #[test]
 fn ci_never_books_more_than_its_slice_may_still_grow_by() {
     let busy = answered(vec![

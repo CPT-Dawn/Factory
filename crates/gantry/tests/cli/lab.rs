@@ -2452,6 +2452,82 @@ fn a_stack_starts_on_the_memory_idle_ci_leaves_and_status_counts_it_so() {
 }
 
 #[test]
+fn a_queued_ci_job_with_no_free_slot_books_nothing_in_a_claim_and_in_status_alike() {
+    use crate::support::github::{FakeGitHub, Job};
+    let (sandbox, world) = lab();
+    ci_slice(&sandbox, 100_000, 0);
+    sandbox.mem_available_mb(7_168);
+    let config = sandbox.path("config/gantry");
+    fs::create_dir_all(&config).expect("make the config folder");
+    fs::write(
+        config.join("config.toml"),
+        "[ci]\npoll = \"1s\"\n\n[ci.slots]\n\"ci-1-\" = [\"kvm\", \"small\"]\n",
+    )
+    .expect("write the config");
+    kode_shop(&sandbox);
+    let github = FakeGitHub::install(&sandbox);
+    github.checks(&[(1, "test", "completed", Some("success"))]);
+    // One kvm job holds the only slot, and another waits for it.
+    let running = Job {
+        id: 71,
+        name: "e2e-mobile",
+        status: "in_progress",
+        conclusion: None,
+        created: "2026-01-01T10:00:00Z",
+        started: Some("2026-01-01T10:02:00Z"),
+        completed: None,
+        runner: Some("ci-1-7"),
+        labels: &["self-hosted", "kvm"],
+    };
+    let queued = Job {
+        id: 72,
+        status: "queued",
+        started: None,
+        runner: None,
+        ..running
+    };
+    github.workflow_runs("in_progress", &[7]);
+    github.jobs(7, &[running, queued]);
+    assert!(
+        crate::support::world::poll_until(|| {
+            let out = sandbox.gantry(&["status", "--json"]);
+            serde_json::from_str::<serde_json::Value>(&out.stdout).is_ok_and(|v| {
+                v["ci"]["repos"][0]["jobs"]
+                    .as_array()
+                    .is_some_and(|jobs| jobs.len() == 2)
+            })
+        }),
+        "the watcher never read CPT-Dawn/shop's jobs"
+    );
+    let wt = world.worktree("demo-ci-slots");
+
+    let out = owned(
+        &sandbox,
+        &wt,
+        &["acquire", "--no-device", "--stack", "--wait", "1"],
+    );
+
+    assert_eq!(out.code, 75, "{out:?}");
+    assert!(
+        out.stderr
+            .contains("(-1024 MB free, need 0): too little memory after CI's headroom (8192 MB)"),
+        "{out:?}"
+    );
+    // devlab, started through its link, reads the real host's memory: CI's part is what status
+    // takes off it.
+    let shown = status(&sandbox, &wt);
+    let gb = |text: &str| text.parse::<f64>().ok();
+    let ci_gb = shown
+        .lines()
+        .last()
+        .and_then(|line| line.strip_prefix("memory "))
+        .and_then(|rest| rest.split_once(" GB free, "))
+        .and_then(|(free, rest)| Some(gb(free)? - gb(rest.split_once(" GB free after CI")?.0)?));
+    // Each figure is rounded to a tenth.
+    assert!(ci_gb.is_some_and(|ci| (ci - 8.0).abs() < 0.15), "{shown}");
+}
+
+#[test]
 fn an_emulator_with_no_free_phone_counts_the_memory_ci_may_still_take_and_says_so() {
     let (sandbox, world) = lab();
     // No phone is plugged in, and CI may still grow by more memory than any host has.

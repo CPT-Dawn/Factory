@@ -6,6 +6,9 @@
 //! workflow run on main's head. A read that fails keeps the last good answer, marked with why, so
 //! a network blip shows as old numbers rather than as no runners.
 
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::ci::{self, CheckRun, Verdict, WorkflowRun};
@@ -18,6 +21,9 @@ pub const KVM_LABEL: &str = "kvm";
 
 /// The label of a job that asks for a web runner (an `e2e-web` browser).
 pub const WEB_LABEL: &str = "web";
+
+/// The labels GitHub gives a self-hosted runner on Linux by itself.
+const ADDED_LABELS: [&str; 4] = ["self-hosted", "linux", "x64", "arm64"];
 
 /// The GitHub owner whose repos, checked out in `~/Kode`, the CI watcher reads.
 pub const OWNER: &str = "CPT-Dawn";
@@ -87,6 +93,11 @@ pub struct Ci {
     /// The name prefixes of the runners on the VPS (`[ci] vps_runners`), for the daemon alone.
     #[serde(skip)]
     pub vps_runners: Vec<String>,
+    /// This PC's runner slots (`[ci.slots]`), for the daemon alone: the name prefix of each
+    /// slot's runners, and the labels they serve. Empty when unset: how many jobs may start here
+    /// is not known.
+    #[serde(skip)]
+    pub slots: BTreeMap<String, Vec<String>>,
     /// Why the watcher watches nothing: the config can't be read.
     #[serde(default)]
     pub error: Option<String>,
@@ -267,6 +278,15 @@ impl Job {
     /// Whether its `runs-on` names `label`; GitHub matches labels in any case.
     pub fn asks_for(&self, label: &str) -> bool {
         self.labels.iter().any(|l| l.eq_ignore_ascii_case(label))
+    }
+
+    /// Whether a runner with the labels `served`, beside those GitHub adds itself
+    /// ([`ADDED_LABELS`]), may take it.
+    fn fits(&self, served: &[String]) -> bool {
+        self.labels
+            .iter()
+            .filter(|label| !ADDED_LABELS.iter().any(|l| l.eq_ignore_ascii_case(label)))
+            .all(|label| served.iter().any(|l| l.eq_ignore_ascii_case(label)))
     }
 
     pub fn completed(&self) -> bool {
@@ -493,9 +513,41 @@ pub fn is_vps_runner(prefixes: &[String], name: &str) -> bool {
         .any(|prefix| !prefix.is_empty() && name.starts_with(prefix.as_str()))
 }
 
+/// The `jobs` that find a slot of `free` (each slot's labels), one job a slot, an earlier job
+/// before a later one. An earlier job moves to another slot it may take where that leaves room for
+/// a later one, so no slot that a job could take stays empty.
+fn seated<'a>(jobs: Vec<(&'a Job, i64)>, free: &[&[String]]) -> Vec<(&'a Job, i64)> {
+    let mut held = vec![None; free.len()];
+    jobs.into_iter()
+        .filter(|&(job, _)| seat(job, free, &mut held, &mut vec![false; free.len()]))
+        .collect()
+}
+
+/// Gives `job` a slot of `free`, moving the jobs that hold them (`held`) where it must; whether
+/// it got one. `tried` marks the slots already looked at for it.
+fn seat<'a>(
+    job: &'a Job,
+    free: &[&[String]],
+    held: &mut Vec<Option<&'a Job>>,
+    tried: &mut Vec<bool>,
+) -> bool {
+    for slot in 0..free.len() {
+        if tried[slot] || !job.fits(free[slot]) {
+            continue;
+        }
+        tried[slot] = true;
+        if held[slot].is_none_or(|holder| seat(holder, free, held, tried)) {
+            held[slot] = Some(job);
+            return true;
+        }
+    }
+    false
+}
+
 impl Ci {
-    /// What CI books, in MB (#176): the class booking of each job waiting or running across
-    /// the repos, so idle CI books nothing and holds no memory against stacks.
+    /// What CI books, in MB (#176): the class booking of each job running across the repos, and of
+    /// each one waiting that a runner here may take, so idle CI books nothing and holds no memory
+    /// against stacks.
     /// None while what runs isn't known: no repo is watched, the config can't be read, or a repo
     /// has never answered, its latest read failed, or it has work going on while GitHub may not be
     /// asked. Then the CI slice keeps its whole headroom.
@@ -503,9 +555,13 @@ impl Ci {
         self.ci_booked_mb_by(|_, _, class| class.booking_mb())
     }
 
-    /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job waiting or running at
-    /// `need` of its repo, name and class: its learned need (ADR 0006). A kvm job is counted here
-    /// once, at its need, with no floor beside it. A job running on the VPS takes nothing here.
+    /// What CI books, in MB, as [`Ci::ci_booked_mb`] counts it, with each job at `need` of its
+    /// repo, name and class: its learned need (ADR 0006). A kvm job is counted here once, at its
+    /// need, with no floor beside it. A job running on the VPS takes nothing here.
+    ///
+    /// With [`Ci::slots`] set, a waiting job books only a slot no running job holds, one job a
+    /// slot and the largest needs first (#410): the rest can't start here yet, so they hold no
+    /// memory. A running job books whether or not its runner is one of the slots'.
     pub fn ci_booked_mb_by(&self, need: impl Fn(&str, &str, JobClass) -> i64) -> Option<i64> {
         let unknown = self.error.is_some()
             || self.repos.is_empty()
@@ -517,14 +573,38 @@ impl Ci {
         if unknown {
             return None;
         }
+        let (mut waiting, running): (Vec<_>, Vec<_>) = self
+            .repos
+            .iter()
+            .flat_map(|repo| repo.jobs.iter().map(move |job| (repo, job)))
+            .filter(|(_, job)| !job.completed() && !self.on_vps(job))
+            .filter_map(|(repo, job)| Some((job, need(&repo.repo, &job.name, job.class()?).max(0))))
+            .partition(|(job, _)| job.waiting());
+        if !self.slots.is_empty() {
+            let mut free = self.slots.clone();
+            for held in running.iter().filter_map(|(job, _)| self.slot_of(job)) {
+                free.remove(held);
+            }
+            let free: Vec<&[String]> = free.values().map(Vec::as_slice).collect();
+            waiting.sort_by_key(|&(_, mb)| Reverse(mb));
+            waiting = seated(waiting, &free);
+        }
         Some(
-            self.repos
+            running
                 .iter()
-                .flat_map(|repo| repo.jobs.iter().map(move |job| (repo, job)))
-                .filter(|(_, job)| !job.completed() && !self.on_vps(job))
-                .filter_map(|(repo, job)| Some(need(&repo.repo, &job.name, job.class()?).max(0)))
+                .chain(&waiting)
+                .map(|&(_, mb)| mb)
                 .fold(0, i64::saturating_add),
         )
+    }
+
+    /// The prefix of the slot whose runner `job` runs on, the longest that fits its name.
+    fn slot_of(&self, job: &Job) -> Option<&String> {
+        let runner = job.runner.as_ref()?;
+        self.slots
+            .keys()
+            .filter(|prefix| runner.starts_with(prefix.as_str()))
+            .max_by_key(|prefix| prefix.len())
     }
 
     /// Whether `job` runs or ran on the VPS. One still queued has no runner yet, and may land here.

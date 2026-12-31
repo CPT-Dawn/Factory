@@ -2,6 +2,10 @@
 
 What changes for whoever runs Gantry, called Factory up to 1.1.0, newest first. Versions follow [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- A queued CI job books memory only while a runner slot can take it, once `[ci.slots]` in `config.toml` names this PC's slots: each slot's runner name prefix and the labels it serves, as in `"ci-1-" = ["kvm", "small"]`. The largest needs take the free slots first, and running jobs book as before. Two running jobs and two queued behind them held four jobs' memory against stacks. Without the table nothing changes. The daemon reads it within a minute, without a restart.
+
 ## 2.0.0, 2026-12-31
 
 **Factory is now Gantry.** The command, the daemon, the units, the crates and the `GANTRY_*` variables have the new name. `devlab` keeps its own. With no lease, job, review or wait running, run the new binary's `install --units <folder>` once, from a unit folder that holds `gantry.socket` and `gantry.service`. It moves `~/.config/factory`, `~/.local/state/factory`, `~/.local/share/factory` and the runtime folder to `gantry`, each in one step, and leaves a link at the old path. It refuses while something runs and says what. Run it again if it was stopped.
