@@ -51,7 +51,15 @@ impl Lab {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let room = super::room::granted(c, memory, &cfg, &stacks_seen, &jobs_held, &peaks)?;
+            let room = super::room::granted(
+                c,
+                memory,
+                &cfg,
+                &stacks_seen,
+                &jobs_held,
+                &peaks,
+                super::now(),
+            )?;
             let rows = readiness::all(c)?;
             // The phones adb shows, each with its last probe; the probed ones while no list
             // has come yet. A reserved device is no phone of the lab's, though a list or probe

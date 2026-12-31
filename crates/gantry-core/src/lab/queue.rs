@@ -303,14 +303,6 @@ fn owed_to(owed: &[Owed], owner: &str) -> u32 {
     theirs.fold(0, u32::saturating_add)
 }
 
-/// Whether a waiter before `me` claims memory.
-pub fn claims_before(queue: &[QueueEntry], me: i64) -> bool {
-    queue
-        .iter()
-        .take_while(|e| e.id != me)
-        .any(|e| e.memory != MemoryClaim::None)
-}
-
 /// Which of the phones `free`, in the order a grant takes them, are kept for `owed` from a request
 /// that names `named`: as far as they can be, those it doesn't name and those it would take last.
 pub fn kept(owed: &[Owed], free: &[String], named: Option<&BTreeSet<String>>) -> BTreeSet<String> {

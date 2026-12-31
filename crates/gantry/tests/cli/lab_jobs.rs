@@ -772,3 +772,37 @@ fn both_statuses_show_the_running_and_waiting_jobs_with_their_booking() {
     assert_eq!(first.finish().code, 0);
     assert_eq!(second.finish().code, 0);
 }
+
+/// On 25 December two jobs whose containers ran outside their scopes held back 5.2 GB for as long
+/// as they ran, and another waited for it (#391).
+#[test]
+fn a_job_that_stays_far_below_its_booking_gives_most_of_it_back_and_status_shows_the_room() {
+    let sandbox = Sandbox::new();
+    let skew = sandbox.path("clock-skew");
+    let (sandbox, world) = jobs_lab_in(sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew), 8192);
+    let wt = world.worktree("demo-a");
+    let (a, b) = (Agent::start(), Agent::start());
+    let first = Job::start(&sandbox, &wt, &a, "verify");
+    first.runs();
+    grow(&sandbox, 0);
+    let refused = run(for_owner(
+        &sandbox,
+        &wt,
+        b.pid(),
+        &["job", "build", "--wait", "0", "--", "true"],
+    ));
+    assert_eq!(refused.code, 75, "{refused:?}");
+    let shown = owned(&sandbox, &wt, &["status"]).stdout;
+    assert!(
+        shown.contains(" GB free, 4.0 GB room (4.0 GB set aside for 1 job); watcher active"),
+        "{shown}"
+    );
+
+    // Ten minutes on, a quarter of its 4 GB is held back: 7 GB of room, and the other needs 5.
+    fs::write(&skew, "600").expect("advance the clock");
+
+    let second = Job::start(&sandbox, &wt, &b, "build");
+    second.runs();
+    assert_eq!(first.finish().code, 0);
+    assert_eq!(second.finish().code, 0);
+}

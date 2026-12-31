@@ -22,11 +22,11 @@ impl Lab {
         let memory = self.memory(&cfg.ci_slice);
         let seen = lock(&self.stacks).clone();
         let peaks = self.needs.peaks();
-        self.write(|c, _| {
+        self.write(|c, now| {
             let leases = store::leases(c)?;
             let held = reservations::all(c)?;
             let waiters = store::waiters(c)?;
-            let room = super::room::granted(c, memory, &cfg, &seen, &jobs_held, &peaks)?;
+            let room = super::room::granted(c, memory, &cfg, &seen, &jobs_held, &peaks, now)?;
             let job_needs = super::job::needs(c, &peaks, cfg.job_ram_mb)?;
             let slots = store::slots(c)?
                 .into_iter()

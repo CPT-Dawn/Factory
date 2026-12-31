@@ -159,11 +159,11 @@ fn a_stack_grant_that_would_take_room_below_the_host_floor_waits_and_one_that_fi
 fn a_stack_grant_cannot_pass_while_room_is_below_zero() {
     let (sandbox, world) = lab();
     write_machine_config(&sandbox, r#""hostFloorMB": 0, "stackRamMB": 1024"#);
-    // A slot of `big`, whose stacks were measured at 5 GB, is leased and its stack not up yet:
+    // A slot of `big`, whose stacks were measured at 5 GB, is reserved and its stack not up yet:
     // its need is promised. 3 GB available leaves room 2 GB below zero.
     let big = big_project(&sandbox, &world, 5 * 1024);
     sandbox.mem_available_mb(3 * 1024);
-    let held = owned(&sandbox, &big, &["acquire", "--no-device"]);
+    let held = owned(&sandbox, &big, &["reserve"]);
     assert_eq!(held.code, 0, "{held:?}");
 
     // MemAvailable alone has room for a 1 GB stack; room has none.
@@ -177,7 +177,8 @@ fn a_stack_grant_cannot_pass_while_room_is_below_zero() {
         "{out:?}"
     );
     // Once that slot is given back, the stack fits.
-    assert_eq!(owned(&sandbox, &big, &["release"]).code, 0);
+    let back = owned(&sandbox, &big, &["reserve", "--release"]);
+    assert_eq!(back.code, 0, "{back:?}");
     let fits = acquire_stack(&sandbox, &wt);
     assert_eq!(fits.code, 0, "{fits:?}");
 }
@@ -193,7 +194,7 @@ fn an_emulator_start_that_would_take_room_below_the_host_floor_waits_and_one_tha
     // 7 GB available, 5 GB of it promised to big's stack: 2 GB of room is a 1 GB emulator and
     // the 1 GB floor, with nothing to spare. 1 MB less and it waits.
     sandbox.mem_available_mb(7 * 1024 - 1);
-    assert_eq!(owned(&sandbox, &big, &["acquire", "--no-device"]).code, 0);
+    assert_eq!(owned(&sandbox, &big, &["reserve"]).code, 0);
     let wt = world.worktree("demo-emulator");
 
     let short = owned(&sandbox, &wt, &["acquire", "--emulator", "--wait", "1"]);
@@ -273,6 +274,28 @@ fn devlab_stack_up_is_admitted_on_room_as_a_grant_is() {
     assert_eq!(up.code, 0, "{up:?}");
 }
 
+/// Two leases of 25 December held 3.5 GB for stacks neither was going to start (#391).
+#[test]
+fn a_lease_sets_memory_aside_for_a_stack_only_from_when_it_asks_until_it_takes_it_down() {
+    let (sandbox, world) = lab();
+    write_machine_config(
+        &sandbox,
+        r#""hostFloorMB": 1024, "stackRamMB": 1024, "maxSlotsPerOwner": 2"#,
+    );
+    sandbox.mem_available_mb(8 * 1024);
+    let (plain, stacked) = (world.worktree("demo-plain"), world.worktree("demo-stacked"));
+    let stacks = || status(&sandbox)["lab"]["room"]["stacks"].clone();
+
+    let out = owned(&sandbox, &plain, &["acquire", "--no-device"]);
+    assert_eq!(out.code, 0, "{out:?}");
+    assert_eq!(stacks(), 0);
+
+    assert_eq!(acquire_stack(&sandbox, &stacked).code, 0);
+    let down = owned(&sandbox, &stacked, &["stack", "down"]);
+    assert_eq!(down.code, 0, "{down:?}");
+    assert!(poll_until(|| stacks() == 0), "{}", status(&sandbox)["lab"]);
+}
+
 #[test]
 fn a_held_slot_asked_again_for_its_stack_waits_until_room_is_at_the_floor() {
     let (sandbox, world) = lab();
@@ -282,7 +305,7 @@ fn a_held_slot_asked_again_for_its_stack_waits_until_room_is_at_the_floor() {
     let held = owned(&sandbox, &wt, &["acquire", "--no-device"]);
     assert_eq!(held.code, 0, "{held:?}");
 
-    // Room already holds the slot's 1 GB as promised: 3071 MB available leaves 2047, a MB short.
+    // The stack it now asks for takes 1 GB: 3071 MB available leaves 2047, a MB short.
     sandbox.mem_available_mb(3071);
     let short = acquire_stack(&sandbox, &wt);
 
