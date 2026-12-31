@@ -2,7 +2,7 @@
 
 What changes for whoever runs Gantry, called Factory up to 1.1.0, newest first. Versions follow [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 2.0.0, 2026-12-31
 
 **Factory is now Gantry.** The command, the daemon, the units, the crates and the `GANTRY_*` variables have the new name. `devlab` keeps its own. With no lease, job, review or wait running, run the new binary's `install --units <folder>` once, from a unit folder that holds `gantry.socket` and `gantry.service`. It moves `~/.config/factory`, `~/.local/state/factory`, `~/.local/share/factory` and the runtime folder to `gantry`, each in one step, and leaves a link at the old path. It refuses while something runs and says what. Run it again if it was stopped.
 
