@@ -111,6 +111,7 @@ impl Fleet {
         let mut ci = self.ci();
         ci.expected = watch.expected;
         ci.vps_runners = watch.vps_runners;
+        ci.slots = watch.slots;
         ci.error = None;
         ci.repos = repos;
         added

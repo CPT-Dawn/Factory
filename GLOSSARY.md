@@ -57,7 +57,7 @@ What the CI runners' systemd slice, the one the machine config's `ciSlice` names
 _Avoid_: CI reserve, runner memory
 
 **CI booking**:
-What the watched CI's jobs queued or running book: each self-hosted job the learned need of its name in its repo, or its class's default until one is measured, a job on GitHub's runners or running on the VPS nothing. Unknown while a watched repo has never answered or its latest read failed, and then the CI headroom stays whole.
+What the watched CI's jobs queued or running book: each self-hosted job the learned need of its name in its repo, or its class's default until one is measured, a job on GitHub's runners or running on the VPS nothing. With `[ci.slots]` set, a queued job books only while a runner slot that serves its labels is free, one job a slot and the largest needs first. Unknown while a watched repo has never answered or its latest read failed, and then the CI headroom stays whole.
 _Avoid_: CI reserve, CI floor
 
 **Room**:
