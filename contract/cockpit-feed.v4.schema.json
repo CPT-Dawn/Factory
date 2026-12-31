@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/CPT-Dawn/CockPit/blob/main/contract/cockpit-feed.v4.schema.json",
   "title": "Cockpit feed, version 4",
-  "description": "The factory's document for the owner's glance, from `factory cockpit --json`: what is up or down, each harness's quota, the work in counts, the repos whose CI is not green, CI's jobs and runners in counts, and the Docket's counts of the owner's open issues and PRs. The Host relays it as a Snapshot's bar_feed.feed. It is closed, so there is no place for a holder, slot owner or waiter, nor for an issue's title or author: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, a repo is named only as owner/name, every count is a whole number, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
+  "description": "Gantry's document for the owner's glance, from `gantry cockpit --json`: what is up or down, each harness's quota, the work in counts, the repos whose CI is not green, CI's jobs and runners in counts, and the Docket's counts of the owner's open issues and PRs. The Host relays it as a Snapshot's bar_feed.feed. It is closed, so there is no place for a holder, slot owner or waiter, nor for an issue's title or author: no object takes a member the schema does not name, every title is fixed, a chip is labelled by one glyph, every row label comes from its section's fixed set, a repo is named only as owner/name, every count is a whole number, and every text (a chip's, a row's, a section's error) has one fixed form per chip, row or error: figures and fixed words, never free words. A new member, label or form is a contract change.",
   "type": "object",
   "required": [
     "version",
@@ -16,7 +16,7 @@
       "const": 4
     },
     "generated": {
-      "description": "When the factory built the feed, RFC 3339 in UTC.",
+      "description": "When Gantry built the feed, RFC 3339 in UTC.",
       "type": "string",
       "format": "date-time"
     },
@@ -403,7 +403,7 @@
       }
     },
     "systems": {
-      "description": "What the factory runs on. A system that is up has no row. A row is a system down or unknown, never in the ok tone, or the stacks while not all of them are up: a meter below 1 whose text counts those up out of the total, the two counts differing.",
+      "description": "What Gantry runs on. A system that is up has no row. A row is a system down or unknown, never in the ok tone, or the stacks while not all of them are up: a meter below 1 whose text counts those up out of the total, the two counts differing.",
       "allOf": [
         {
           "$ref": "#/$defs/section"
@@ -635,7 +635,7 @@
           "$ref": "#/$defs/count"
         },
         "jobs": {
-          "description": "The watched repos' CI jobs in counts, naming none: no job, workflow or repo. Left out by a factory that does not count them.",
+          "description": "The watched repos' CI jobs in counts, naming none: no job, workflow or repo. Left out by a Gantry that does not count them.",
           "type": "object",
           "required": [
             "queued",
@@ -673,7 +673,7 @@
           }
         },
         "runners": {
-          "description": "The owner's self-hosted runners as slots, naming none. Left out when the owner runs none, or by a factory that does not count them.",
+          "description": "The owner's self-hosted runners as slots, naming none. Left out when the owner runs none, or by a Gantry that does not count them.",
           "type": "object",
           "required": [
             "busy",
@@ -835,7 +835,7 @@
       "maximum": 9999
     },
     "docket": {
-      "description": "The owner's open issues and PRs across all their repos except archived ones and forks, in counts only: no title, author or link. Yours waits on the owner; Agents' is queued for the factory's agents; Parked waits on someone else; wontfix is left out. A Docket read whole carries every count. One that could not be read carries an error, and its last known counts with stale_since, or none. A pile of work is never an Alert, so the Docket has no tone.",
+      "description": "The owner's open issues and PRs across all their repos except archived ones and forks, in counts only: no title, author or link. Yours waits on the owner; Agents' is queued for Gantry's agents; Parked waits on someone else; wontfix is left out. A Docket read whole carries every count. One that could not be read carries an error, and its last known counts with stale_since, or none. A pile of work is never an Alert, so the Docket has no tone.",
       "type": "object",
       "required": [
         "id",
