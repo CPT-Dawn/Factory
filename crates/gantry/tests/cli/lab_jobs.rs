@@ -5,9 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::time::Duration;
 
-use rusqlite::Connection;
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::Value;
 
@@ -779,28 +777,31 @@ fn both_statuses_show_the_running_and_waiting_jobs_with_their_booking() {
 /// as they ran, and another waited for it (#391).
 #[test]
 fn a_job_that_stays_far_below_its_booking_gives_most_of_it_back_and_status_shows_the_room() {
-    let (sandbox, world) = jobs_lab(8192);
+    let sandbox = Sandbox::new();
+    let skew = sandbox.path("clock-skew");
+    let (sandbox, world) = jobs_lab_in(sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew), 8192);
     let wt = world.worktree("demo-a");
     let (a, b) = (Agent::start(), Agent::start());
     let first = Job::start(&sandbox, &wt, &a, "verify");
     first.runs();
     grow(&sandbox, 0);
-    let second = Job::start(&sandbox, &wt, &b, "build");
-    holds(&sandbox, 1, 1);
+    let refused = run(for_owner(
+        &sandbox,
+        &wt,
+        b.pid(),
+        &["job", "build", "--wait", "0", "--", "true"],
+    ));
+    assert_eq!(refused.code, 75, "{refused:?}");
     let shown = owned(&sandbox, &wt, &["status"]).stdout;
     assert!(
         shown.contains(" GB free, 4.0 GB room (4.0 GB set aside for 1 job); watcher active"),
         "{shown}"
     );
-    assert!(!second.began());
 
     // Ten minutes on, a quarter of its 4 GB is held back: 7 GB of room, and the other needs 5.
-    let db = Connection::open(sandbox.path("state/gantry/lab.db")).expect("open the lab store");
-    db.busy_timeout(Duration::from_secs(5))
-        .expect("wait for the daemon's writes");
-    db.execute("UPDATE jobs SET created = created - 600", [])
-        .expect("age the job");
+    fs::write(&skew, "600").expect("advance the clock");
 
+    let second = Job::start(&sandbox, &wt, &b, "build");
     second.runs();
     assert_eq!(first.finish().code, 0);
     assert_eq!(second.finish().code, 0);
