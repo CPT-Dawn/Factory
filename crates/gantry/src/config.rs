@@ -117,6 +117,9 @@
 //! kode_dir = "~/Kode"           # default: ~/Kode
 //! git_days = 120                # how far back commits are read; default: 120
 //! dotfiles = "~/Kode/DotFiles"  # whose harness commits version each session, and which the pre-tool hook guards; default: ~/Kode/DotFiles
+//!
+//! [stats.renamed]               # a repo's old name and the name it has now: reviews logged under
+//! OldApp = "App"                # the old one count as the repo's
 //! ```
 //!
 //! Its `[plan.<harness>]` tables say what the report can't read of each plan (claude, codex, agy):
@@ -402,6 +405,8 @@ struct StatsSection {
     kode_dir: Option<String>,
     git_days: Option<u32>,
     dotfiles: Option<String>,
+    #[serde(default)]
+    renamed: BTreeMap<String, String>,
 }
 
 /// Where a stats pass reads repos and the harness versions from.
@@ -417,6 +422,8 @@ pub struct StatsSources {
     /// `[stats] dotfiles`: the DotFiles checkout whose harness commits version each session,
     /// `~/Kode/DotFiles` by default.
     pub dotfiles: PathBuf,
+    /// `[stats.renamed]`: the name each renamed repo has now, by its old one.
+    pub renamed: BTreeMap<String, String>,
 }
 
 /// The `[stats]` section, its defaults filled in.
@@ -428,6 +435,7 @@ pub fn stats_sources(paths: &Paths) -> Result<StatsSources, Failure> {
         kode_dir: expand_home(stats.kode_dir.as_deref().unwrap_or("~/Kode")),
         git_days: stats.git_days.unwrap_or(120),
         dotfiles: expand_home(stats.dotfiles.as_deref().unwrap_or(DEFAULT_DOTFILES)),
+        renamed: stats.renamed,
     })
 }
 

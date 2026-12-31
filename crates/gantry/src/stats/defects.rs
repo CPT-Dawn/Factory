@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use super::report::Folder;
 use super::{Metrics, cannot, ingest_events, repos};
 use crate::clock;
-use crate::config;
+use crate::config::{self, StatsSources};
 use crate::ledger::Ledger;
 use crate::log;
 use crate::output::{Done, Failure};
@@ -45,41 +45,47 @@ const ASKED: &str = "defect";
 const REJECTED: &str = "defect-reject";
 
 /// A checkout, and the names its repo goes by in the ledger: its folder's, then those of the links
-/// to it, such as the one a rename left.
+/// to it, such as the one a rename left, and its old ones in `[stats.renamed]`.
 struct Checkout {
     path: PathBuf,
     names: Vec<String>,
 }
 
-fn checkouts(repos: &[(String, PathBuf)]) -> Vec<Checkout> {
+fn checkouts(sources: &StatsSources) -> Vec<Checkout> {
     let mut found: Vec<Checkout> = Vec::new();
-    for (name, path) in repos {
-        let path = path.canonicalize().unwrap_or_else(|_| path.clone());
+    for (name, path) in repos(sources) {
+        let path = path.canonicalize().unwrap_or(path);
         let at = found.iter().position(|c| c.path == path);
         let at = at.unwrap_or_else(|| {
             let names = vec![file_name(&path)];
             found.push(Checkout { path, names });
             found.len() - 1
         });
-        if !found[at].names.contains(name) {
-            found[at].names.push(name.clone());
+        if !found[at].names.contains(&name) {
+            found[at].names.push(name);
+        }
+    }
+    for checkout in &mut found {
+        for (old, new) in &sources.renamed {
+            if *new == checkout.names[0] && !checkout.names.contains(old) {
+                checkout.names.push(old.clone());
+            }
         }
     }
     found
 }
 
-/// Blames the fixes no pass has looked at, once a [`DAY`]: those of the last `days` days.
+/// Blames the fixes no pass has looked at, once a [`DAY`]: those of the days `sources` reads.
 pub(super) fn blame(
     metrics: &mut Metrics,
-    repos: &[(String, PathBuf)],
-    days: u32,
+    sources: &StatsSources,
     now: i64,
 ) -> rusqlite::Result<()> {
     if metrics.moment(BLAMED)?.is_some_and(|at| now - at < DAY) {
         return Ok(());
     }
-    for checkout in checkouts(repos) {
-        blame_repo(metrics, &checkout, now - i64::from(days) * DAY)?;
+    for checkout in checkouts(sources) {
+        blame_repo(metrics, &checkout, now - i64::from(sources.git_days) * DAY)?;
     }
     metrics.db.execute(
         "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
@@ -296,8 +302,8 @@ impl Metrics {
     }
 
     /// The pairs whose ticket drew a setting.
-    pub(super) fn drawn_pairs(&self, repos: &[(String, PathBuf)]) -> rusqlite::Result<Vec<Pair>> {
-        let mut pairs = self.pairs(&self.said()?, &checkouts(repos))?;
+    pub(super) fn drawn_pairs(&self, sources: &StatsSources) -> rusqlite::Result<Vec<Pair>> {
+        let mut pairs = self.pairs(&self.said()?, &checkouts(sources))?;
         pairs.retain(|pair| pair.drew.is_some());
         Ok(pairs)
     }
@@ -438,7 +444,7 @@ impl Metrics {
 /// [`DAY`] and none while the Claude plan holds. Only a pair whose ticket drew a setting waits.
 pub(super) fn confirm(paths: &Paths, ledger: &Ledger, quotas: &QuotaKeeper) -> Result<(), Failure> {
     let hold_at = config::claude_hold_at(paths)?;
-    let checkouts = checkouts(&repos(&config::stats_sources(paths)?));
+    let checkouts = checkouts(&config::stats_sources(paths)?);
     let metrics = Metrics::open(&paths.metrics()).map_err(cannot(paths))?;
     let said = metrics.said().map_err(cannot(paths))?;
     let day_ago = clock::now().unix_millis().div_euclid(1000) - DAY;
@@ -541,7 +547,7 @@ pub fn run(reject: Option<&str>) -> Result<Done, Failure> {
     }
     // What the daemon logged since the last pass.
     ingest_events(&mut metrics, &paths.ledger()).map_err(cannot(&paths))?;
-    let checkouts = checkouts(&repos(&config::stats_sources(&paths)?));
+    let checkouts = checkouts(&config::stats_sources(&paths)?);
     let said = metrics.said().map_err(cannot(&paths))?;
     let pairs = metrics.pairs(&said, &checkouts).map_err(cannot(&paths))?;
     let count = |state| pairs.iter().filter(|pair| pair.state == state).count();

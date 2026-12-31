@@ -35,6 +35,7 @@ Add `Agent` to the `PreToolUse` matcher of `gantry hook pre-tool` in `~/.claude/
 - `gantry trial report` gives each trial's quality and cost by setting, with intervals that hold however often it is read, and a verdict: cheaper and not clearly worse, clearly worse, clearly better, or not yet, with the tickets still needed. The draws move toward the better setting, `gantry status` and `gantry doctor` say a verdict once, the scorecard has a line for each trial, and `--experiment` prints the entry for the experiment log. `proof_percent` in a `[[trial]]` sets how certain a verdict has to be: 95 by default, 99 at hard.
 - `gantry review --eval --setting <pool:model:effort>` runs that one setting, with no fallback. `gantry review --json` carries `tokens` and `duration_s`.
 - The pre-tool hook refuses a `git push` that turns the pre-push hook off, with `--no-verify` or with `git -c core.hooksPath=…`, in a REPL script too. The refusal says to give the push its time and to report a hook that fails for a reason outside the work.
+- `[stats.renamed]` in `config.toml` names a renamed repo's old name and the one it has now (`OldApp = "App"`), so `gantry stats defects` and the trials count the reviews logged under the old one without a link in `~/Kode`.
 
 ### Changed
 

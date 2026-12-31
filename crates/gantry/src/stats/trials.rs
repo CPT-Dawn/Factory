@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::defects::{DAY, Pair, State as PairState};
 use super::report::{Folder, context, day, load_whole};
-use super::{Metrics, cannot, repos};
+use super::{Metrics, cannot};
 use crate::config;
 use crate::output::{Done, Failure};
 use crate::paths::Paths;
@@ -122,8 +122,8 @@ fn find(
     trials: Vec<Trial>,
     now: i64,
 ) -> Result<Vec<Found>, Failure> {
-    let repos = repos(&config::stats_sources(paths)?);
-    let pairs = metrics.drawn_pairs(&repos).map_err(cannot(paths))?;
+    let sources = config::stats_sources(paths)?;
+    let pairs = metrics.drawn_pairs(&sources).map_err(cannot(paths))?;
     let mut defects: HashMap<&str, Vec<&Pair>> = HashMap::new();
     for pair in &pairs {
         if let Some(ticket) = &pair.drew {
