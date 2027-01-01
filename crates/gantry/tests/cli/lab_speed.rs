@@ -312,7 +312,7 @@ fn two_phones_of_one_lease_are_readied_at_once() {
     holds.open(2);
 
     let held = finish(asking);
-    assert!(both, "the second phone waited for the first");
+    assert!(both, "the phones were not readied at once: {held:?}");
     assert_eq!(held.code, 0, "{held:?}");
 }
 
