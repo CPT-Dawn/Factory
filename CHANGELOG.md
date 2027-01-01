@@ -8,8 +8,9 @@ What changes for whoever runs Gantry, called Factory up to 1.1.0, newest first. 
 - A queued CI job books memory only while a runner slot can take it, once `[ci.slots]` in `config.toml` names this PC's slots: each slot's runner name prefix and the labels it serves, as in `"ci-1-" = ["kvm", "small"]`. The largest needs take the free slots first, and running jobs book as before. Two running jobs and two queued behind them held four jobs' memory against stacks. Without the table nothing changes. The daemon reads it within a minute, without a restart.
 - A new model's replay that a stop or restart of the daemon cuts short now runs again under the next daemon. Before, `gantry doctor` could say it broke off, and it never ran again by itself.
 - A request for several phones now waits when some of them are slow to answer. Before, on a loaded PC, `devlab` could refuse it at once with "one owner may hold at most 1 (maxDevicesPerOwner)", though every phone was ready a moment earlier.
+- A release now has a built binary for x86_64 Linux, with a checksum, GitHub's build attestation and the two systemd units `gantry install` needs, so you no longer need a checkout and Rust ([how to install it](https://github.com/CPT-Dawn/Gantry#install)).
 
-## 2.0.0, 2026-12-31
+## [2.0.0] - 2026-12-31
 
 **Factory is now Gantry.** The command, the daemon, the units, the crates and the `GANTRY_*` variables have the new name. `devlab` keeps its own. With no lease, job, review or wait running, run the new binary's `install --units <folder>` once, from a unit folder that holds `gantry.socket` and `gantry.service`. It moves `~/.config/factory`, `~/.local/state/factory`, `~/.local/share/factory` and the runtime folder to `gantry`, each in one step, and leaves a link at the old path. It refuses while something runs and says what. Run it again if it was stopped.
 
@@ -109,7 +110,7 @@ Add `Agent` to the `PreToolUse` matcher of `gantry hook pre-tool` in `~/.claude/
 - A bare `~` as a `[stats]` path in the config means the home directory, as `~/` does.
 - `gantry stats digest` lists and counts the errors `gantry stats errors` does, each with its class, the ones inside REPL scripts and subagents included. It said 0 for a session with hundreds. It also lists the messages you sent while a turn ran, with their time.
 
-## 1.1.0, 2026-12-22
+## [1.1.0] - 2026-12-22
 
 Run `factory install`, then add `Monitor` to the `PreToolUse` matcher in `~/.claude/settings.json`: `Bash|Monitor|REPL|Edit|Write|NotebookEdit`. `factory doctor` says so when a tool is missing from it.
 
@@ -125,7 +126,7 @@ Run `factory install`, then add `Monitor` to the `PreToolUse` matcher in `~/.cla
 - The Claude stand-in reviewer is told that its Bash only reads, and what to judge by when no review skill is installed.
 - The note on a large result counts only the text the model read.
 
-## 1.0.0, 2026-12-22
+## [1.0.0] - 2026-12-22
 
 The first tagged release, and the first one made for Opus 5.6 and Sonnet 5.6. Run `factory install`, then wire the two new hooks in `~/.claude/settings.json` as [docs/commands.md](docs/commands.md) says.
 
@@ -150,3 +151,7 @@ The first tagged release, and the first one made for Opus 5.6 and Sonnet 5.6. Ru
 ### Removed
 
 - The hook's guards that guessed which spelling of a command would open an approval dialog. `permission-request` answers the dialog itself.
+
+[2.0.0]: https://github.com/CPT-Dawn/Gantry/releases/tag/v2.0.0
+[1.1.0]: https://github.com/CPT-Dawn/Gantry/releases/tag/v1.1.0
+[1.0.0]: https://github.com/CPT-Dawn/Gantry/releases/tag/v1.0.0

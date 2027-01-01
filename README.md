@@ -48,6 +48,20 @@ flowchart LR
 
 The daemon runs as a systemd user socket that `gantry install` sets up, and reads its config from `~/.config/gantry/config.toml`. Everything else is a client: it connects, asks, and gets one line back.
 
+## Install
+
+Each [release](https://github.com/CPT-Dawn/Gantry/releases) has a binary for x86_64 Linux with glibc 2.39 or newer. It needs systemd and the [GitHub CLI](https://cli.github.com/):
+
+```sh
+mkdir -p ~/.local/share/gantry-release && cd ~/.local/share/gantry-release
+gh release download --repo CPT-Dawn/Gantry --pattern 'gantry-*-x86_64-linux.tar.gz*'
+sha256sum -c gantry-*.sha256
+tar -xzf gantry-*-x86_64-linux.tar.gz
+cd gantry-*-x86_64-linux/ && ./gantry install --units units
+```
+
+That copies `gantry` to `~/.local/bin` and starts its socket. The two systemd units are linked from the unpacked folder, so keep it. To upgrade, empty `gantry-release` and run the same commands. [SECURITY.md](SECURITY.md#checking-a-release) says how to check who built a download.
+
 ## House rules
 
 Every command keeps the same output contract, because its main readers are agents who pay for every byte they read:
@@ -92,6 +106,7 @@ The tests drive the built binary against scripted fakes of adb, docker, systemct
 | [Quotas](docs/claude-quota.md) | How the Claude and [Codex](docs/codex-quota.md) usage windows are kept |
 | [Lab reservations](docs/lab-reserve.md) · [lab events](docs/lab-events.md) | Setting stack slots aside, and what the lab logs |
 | [Stats](docs/stats.md) | What the daemon measures and where it keeps it |
+| [Contributing](CONTRIBUTING.md) | The checks, and how releases go out by themselves |
 
 ## Licence
 
