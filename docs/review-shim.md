@@ -77,7 +77,7 @@ gantry review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-
   docs and config (at most 400 lines), or of at most 5 lines and no test, is `trivial` unless tagged hard; else
   the caller's tier, or standard. The chains and pools are gantry's config (`[review.chains]`, `config.rs`),
   review.sh's by default. Each pool has 2 slots, and `[agy] concurrency` gives `agy-gemini` another number. A busy pool passes the review
-  to the chain's next, except to Claude: a review waits up to 10 minutes for a slot of another vendor's reviewer that has quota, then takes `claude`, and never `agy-claude` (#421, ADR 0010).
+  to the chain's next, except to Claude: a review waits up to 10 minutes for a slot of another vendor's reviewer that has quota, then takes `agy-claude`, or `claude` when that one is full, out of quota or fails (#421, ADR 0010).
   `gantry status` names each waiting review, the pools it waits for and when Claude takes it. A pool out of quota (agy's free `/usage`, or a quota error mid-run) cools down until its
   reset. A failed `claude -p` counts as out of quota when its `result` or stderr says a plan limit (`You've hit your session limit · resets 3:45pm`, `usage limit reached|<epoch>`), a rate limit (`rate_limit_error`, HTTP 429 as a status) or a message naming a reset (`resets 3:45pm`, `resets Mon 12:00am`): the pool cools until the reset named, else for an hour, and any other failure is a failed run; a mid-run hit tries the same pool's next model first when it is next in the chain. Standard and
   trivial reviews leave the Gemini pool alone while its 5-hour bucket is under 20%. An agy pool holds, as Claude and

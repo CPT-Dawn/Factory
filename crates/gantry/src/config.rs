@@ -30,8 +30,8 @@
 //! A review passes a busy pool for the next one in its chain with room, and waits for a slot when
 //! every one is busy. Claude wrote the work, so a review takes a pool that runs Claude at once
 //! only when every pool of another vendor before it is out of quota or its run failed. While one
-//! is merely busy, the review waits for its slot: 10 minutes, then it takes a `claude` pool with
-//! room, and never Claude on agy (#421, ADR 0010).
+//! is merely busy, the review waits for its slot: 10 minutes, then it takes the first pool
+//! in its chain that runs Claude and has room, `agy-claude` before `claude` (#421, ADR 0010).
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
 //! and which repos the daemon leaves out of the CI it watches for the status screen and the cockpit:

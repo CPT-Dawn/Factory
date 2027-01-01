@@ -330,6 +330,10 @@ pub struct AcquireParams {
     /// review waits on there, from when it first asked (#209). None asks afresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume: Option<i64>,
+    /// When the review began the wait it goes on with, in milliseconds since the epoch: the
+    /// [`AcquireResult::since`] of a Claude backend that then could not review. None begins one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
 }
 
 /// When the daemon noted a review's start, in milliseconds since the epoch.
@@ -366,6 +370,10 @@ pub struct BackendSlots {
 pub struct AcquireResult {
     /// The backend whose slot this connection now holds.
     pub backend: String,
+    /// When the review began to wait for it, in milliseconds since the epoch. None from a daemon
+    /// that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

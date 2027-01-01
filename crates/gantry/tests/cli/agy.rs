@@ -1916,9 +1916,28 @@ fn a_claude_group_that_names_no_reset_is_shown_and_reviews_until_it_is_spent() {
                 .contains(&format!("Claude and GPT models: {shows}")),
             "{quota:?}"
         );
+        let before = now_millis();
         let out = sandbox.gantry_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
+        let after = now_millis();
         assert_eq!(out.code, 0, "{out:?}");
-        assert_eq!(shown(&out.stdout)["backend"], ran, "{out:?}");
+        let shown = shown(&out.stdout);
+        assert_eq!(shown["backend"], ran, "{shown}");
+        if ran == "agy" {
+            assert_eq!(shown["cooled"], json!([]), "{shown}");
+            continue;
+        }
+
+        // No reset says when it is back, so the pool cools for an hour.
+        assert_eq!(shown["cooled"][0]["backend"], "agy", "{shown}");
+        let until = shown["cooled"][0]["until"]
+            .as_str()
+            .and_then(Timestamp::parse)
+            .map(Timestamp::unix_millis);
+        let hour = before + 3_600_000 - 1000..=after + 3_600_000;
+        assert!(until.is_some_and(|until| hour.contains(&until)), "{shown}");
+        let status = sandbox.gantry(&["status", "--json"]);
+        let status: Value = serde_json::from_str(&status.stdout).expect("the status");
+        assert_eq!(status["review"][0]["quota"], "cooling", "{status}");
     }
 }
 

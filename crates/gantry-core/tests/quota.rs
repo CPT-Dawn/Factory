@@ -135,16 +135,9 @@ fn a_waiting_review_looks_again_at_the_first_reset_to_come() {
 /// Ten minutes after 10:00, when a review that asked at 10:00 has waited its time (#421).
 const T10_10: i64 = T10_00 + 600;
 
-fn agy_claude(candidate: Candidate) -> Candidate {
-    Candidate {
-        turn: Turn::WhenOut,
-        ..candidate
-    }
-}
-
 fn claude(candidate: Candidate) -> Candidate {
     Candidate {
-        turn: Turn::WhenLate,
+        turn: Turn::StandIn,
         ..candidate
     }
 }
@@ -165,7 +158,13 @@ fn a_busy_reviewer_of_another_vendor_is_waited_for_and_one_that_is_out_is_not() 
             Pick::Take(0),
             Pick::Take(0),
         ),
-        ("busy", [full(), free(), free()], Pick::Wait, Pick::Take(2)),
+        ("busy", [full(), free(), free()], Pick::Wait, Pick::Take(1)),
+        (
+            "busy, agy's claude out",
+            [full(), out(), free()],
+            Pick::Wait,
+            Pick::Take(2),
+        ),
         ("out", [out(), free(), free()], Pick::Take(1), Pick::Take(1)),
         (
             "out by its usage",
@@ -180,14 +179,14 @@ fn a_busy_reviewer_of_another_vendor_is_waited_for_and_one_that_is_out_is_not() 
             Pick::Take(2),
         ),
         (
-            "busy, claude out",
-            [full(), free(), out()],
+            "busy, both claudes out",
+            [full(), out(), out()],
             Pick::Wait,
             Pick::Wait,
         ),
     ];
     for (case, [gemini, second, third], first, late) in cases {
-        let chain = [gemini, agy_claude(second), claude(third)];
+        let chain = [gemini, claude(second), claude(third)];
         let picked = |now| quota::pick(&chain, at(now), at(T10_10));
         assert_eq!(picked(T10_00), first, "{case}");
         assert_eq!(picked(T10_10 - 1), first, "{case}");
@@ -201,19 +200,19 @@ fn a_waiting_review_names_the_slots_it_may_take_and_the_claude_that_stands_in() 
 
     let busy = waits(&[
         full(),
-        agy_claude(idle(Quota::Unknown)),
+        claude(idle(Quota::Unknown)),
         claude(idle(Quota::Unknown)),
     ]);
     assert_eq!(busy.slots, [0]);
-    assert_eq!(busy.stand_in, Some(2));
+    assert_eq!(busy.stand_in, Some(1));
     assert_eq!(busy.next_look, Some(at(T10_10)));
 
-    let all_busy = waits(&[full(), agy_claude(full()), claude(full())]);
-    assert_eq!(
-        all_busy.slots,
-        [0, 2],
-        "agy's claude never follows a busy gemini"
-    );
+    let agys_busy = waits(&[full(), claude(full()), claude(idle(Quota::Unknown))]);
+    assert_eq!(agys_busy.slots, [0], "a free claude needs no slot of agy's");
+    assert_eq!(agys_busy.stand_in, Some(2));
+
+    let all_busy = waits(&[full(), claude(full()), claude(full())]);
+    assert_eq!(all_busy.slots, [0, 1, 2]);
     assert_eq!(all_busy.stand_in, None);
     assert_eq!(all_busy.next_look, None);
 }
@@ -430,28 +429,28 @@ fn agy_holds_a_group_once_either_bucket_is_at_the_hold_mark() {
 }
 
 #[test]
-fn agys_usage_that_names_no_buckets_for_the_group_is_unreadable() {
+fn agys_usage_with_no_bucket_it_can_read_for_the_group_is_unreadable() {
     let failed = r#"{"conversation_id":"","status":"ERROR","response":"","error":"Eligibility check failed"}"#;
-    for (case, usage) in [
-        ("no such group", AGY_USAGE),
-        ("not json", "Eligibility check failed"),
-        ("an error", failed),
+    let garbled = r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[
+        {"remaining_fraction":0,"reset_time":"soon"}]}]}}}"#;
+    let no_group = "it shows no Gemini 4 Carbon quota";
+    for (usage, group, why) in [
+        (AGY_USAGE, "Gemini 4 Carbon", no_group),
         (
-            "no reset",
-            r#"{"command":{"data":{"groups":[{"name":"Gemini G","buckets":[{"remaining_fraction":0}]}]}}}"#,
+            "Eligibility check failed",
+            "Gemini 4 Carbon",
+            "its answer is not JSON",
+        ),
+        (failed, "Gemini 4 Carbon", no_group),
+        (
+            garbled,
+            "Gemini G",
+            "a Gemini G bucket has no quota or reset it can read",
         ),
     ] {
-        let group = if case == "no reset" {
-            "G"
-        } else {
-            "Gemini 4 Carbon"
-        };
-        assert!(
-            matches!(
-                quota::agy_usage(usage, group, HOLD),
-                AgyUsage::Unreadable(_)
-            ),
-            "{case}"
+        assert_eq!(
+            quota::agy_usage(usage, group, HOLD),
+            AgyUsage::Unreadable(why.to_owned())
         );
     }
 }
