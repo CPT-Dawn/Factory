@@ -14,6 +14,13 @@ pub const END: &str = "<!-- gantry:end -->";
 const OLD_BEGIN: &str = "<!-- factory:begin: factory init writes this section; edit outside it -->";
 const OLD_END: &str = "<!-- factory:end -->";
 
+/// How a repo that only agents build is worked in. Every agent that opens the repo reads it, a
+/// reviewer of another vendor too, which never sees the owner's own steering files.
+const AGENT_FIRST: &str = "\
+- Agent-first: agents write, review, land and maintain the code here. The owner decides what the product does and does not read the code, so what no check proves, nobody has checked. A rule that matters is a check whose failure says the fix, and prose holds only what a check can't.
+- The next agent starts cold and copies the code it finds. Keep one way to do each thing: a change moves every caller, deletes the path it replaces, and corrects the docs and comments that describe it. Keep an old path only for released builds, saved data or outside users that need it, and say which.
+- Tests: take the expected value from the spec, never from what the code returns, and see each new test fail without its change. Loosening, skipping or deleting a check to get to green needs a reason from the spec, in the commit.";
+
 /// What the gantry section says about a repo.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Section {
@@ -38,6 +45,7 @@ impl Section {
             BEGIN.to_owned(),
             "## Gantry".to_owned(),
             String::new(),
+            AGENT_FIRST.to_owned(),
             command("Gate", &self.gate, "--gate"),
             command("Verify", &self.verify, "--verify"),
             "- Work is done when the gate passes. The verify is the full run: once, after review, before the push.".to_owned(),

@@ -25,6 +25,9 @@ One Rust binary, `gantry`, and the daemon it runs, that runs coding agents on on
 <!-- gantry:begin: gantry init writes this section; edit outside it -->
 ## Gantry
 
+- Agent-first: agents write, review, land and maintain the code here. The owner decides what the product does and does not read the code, so what no check proves, nobody has checked. A rule that matters is a check whose failure says the fix, and prose holds only what a check can't.
+- The next agent starts cold and copies the code it finds. Keep one way to do each thing: a change moves every caller, deletes the path it replaces, and corrects the docs and comments that describe it. Keep an old path only for released builds, saved data or outside users that need it, and say which.
+- Tests: take the expected value from the spec, never from what the code returns, and see each new test fail without its change. Loosening, skipping or deleting a check to get to green needs a reason from the spec, in the commit.
 - Gate: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - Verify: `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test`
 - Work is done when the gate passes. The verify is the full run: once, after review, before the push.
