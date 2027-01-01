@@ -621,12 +621,13 @@ fn uses(paths: &Paths) -> Result<Vec<Use>, Failure> {
     Ok(uses)
 }
 
-/// Starts the daemon's look for new models on a thread of its own.
-pub fn keep(paths: Paths) {
+/// Starts the daemon's look for new models on a thread of its own, which outlives the daemon's
+/// answers once `stopping` says yes.
+pub fn keep(paths: Paths, stopping: impl Fn() -> bool + Send + 'static) {
     thread::spawn(move || {
         let mut said = None;
         loop {
-            let failed = look(&paths).err();
+            let failed = look(&paths, &stopping).err();
             if let Some(why) = failed.as_ref().filter(|_| failed != said) {
                 eprintln!("gantry: models: {why}");
             }
@@ -636,7 +637,7 @@ pub fn keep(paths: Paths) {
     });
 }
 
-fn look(paths: &Paths) -> Result<(), String> {
+fn look(paths: &Paths, stopping: &impl Fn() -> bool) -> Result<(), String> {
     let mut seen = Seen::load(paths)?;
     let now = clock::now().unix_millis();
     let has_set = case_set(paths).is_ok();
@@ -664,7 +665,7 @@ fn look(paths: &Paths) -> Result<(), String> {
         return Ok(());
     };
     // Not saved, so it still waits.
-    let Some(ended) = replayed(&setting)? else {
+    let Some(ended) = replayed(&setting, stopping)? else {
         return Ok(());
     };
     known.says = Some(match (&ended["passed"], ended["says"].as_str()) {
@@ -681,8 +682,9 @@ fn look(paths: &Paths) -> Result<(), String> {
 }
 
 /// What `gantry trial admit --json` said of `setting`, in a process of its own; none when it stays
-/// out for now or was stopped, and is to run again: what it reviewed by then is stored.
-fn replayed(setting: &str) -> Result<Option<Value>, String> {
+/// out for now or was stopped, and is to run again: what it reviewed by then is stored. One that
+/// ends without a result while the daemon is stopping was stopped too: the daemon hung up on it.
+fn replayed(setting: &str, stopping: &impl Fn() -> bool) -> Result<Option<Value>, String> {
     let exe = env::current_exe().map_err(|e| format!("cannot find the gantry binary: {e}"))?;
     let mut admit = Command::new(exe);
     admit
@@ -696,7 +698,9 @@ fn replayed(setting: &str) -> Result<Option<Value>, String> {
     if ended.status.code().is_none_or(|code| code == busy) {
         return Ok(None);
     }
-    Ok(Some(
-        serde_json::from_slice(&ended.stdout).unwrap_or_default(),
-    ))
+    let said: Value = serde_json::from_slice(&ended.stdout).unwrap_or_default();
+    if said["passed"].is_null() && stopping() {
+        return Ok(None);
+    }
+    Ok(Some(said))
 }

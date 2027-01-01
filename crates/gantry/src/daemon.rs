@@ -180,7 +180,8 @@ pub fn run(json: bool) -> Result<(), Failure> {
             crate::doctor::keep(paths.clone(), Arc::clone(&ledger), doctor_store);
         }
         if crate::paths::model_looks() {
-            crate::replay::keep(paths.clone());
+            let stop = stop.clone();
+            crate::replay::keep(paths.clone(), move || stop.is_stopping());
         }
         let docket = Arc::new(DocketKeeper::new(github));
         if crate::paths::docket_searches() {
