@@ -42,6 +42,14 @@ fn init_adds_a_gantry_section_and_leaves_the_owners_text_as_it_was() {
         assert_eq!(text.matches(END).count(), 1, "{text}");
         assert!(text.contains("`cargo test`"), "{text}");
         assert!(text.contains("`cargo test --all`"), "{text}");
+        // Other vendors' agents read only the repo's files, so each file says how it is worked in.
+        for rule in [
+            "- Agent-first: ",
+            "- The next agent starts cold",
+            "- Tests: ",
+        ] {
+            assert_eq!(text.matches(rule).count(), 1, "{rule}: {text}");
+        }
     }
 }
 

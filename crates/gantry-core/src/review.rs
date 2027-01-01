@@ -710,7 +710,7 @@ impl Bundle<'_> {
                 });
                 block(&mut out, standards.text, "");
             }
-            None => out.push_str("none documented: the smell baseline only\n"),
+            None => out.push_str("none documented: the skill's baseline only\n"),
         }
         out.push_str("\n## Evidence\n\n");
         match self.evidence {
