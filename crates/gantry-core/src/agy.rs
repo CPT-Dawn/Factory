@@ -6,6 +6,8 @@
 //! by a real `agy -p` run, #29). Where the host can't run the sandbox it logs `Terminal sandbox
 //! unavailable: <why>` and goes on without it, so `--sandbox` alone proves nothing.
 
+use serde::{Deserialize, Serialize};
+
 /// What a run's log says about its sandbox.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Sandbox {
@@ -61,13 +63,44 @@ pub fn takes_effort(model: &str) -> bool {
         .any(|word| word.eq_ignore_ascii_case("flash"))
 }
 
-/// Whether `name`, a model's ID or label or a quota group's name, is Gemini: its first word is
-/// `gemini` (`gemini-4-neon-high`, `Gemini 4 Neon (High)`, `Gemini Models`). agy runs Gemini
-/// only (ADR 0007), so its Claude and GPT models and their quota group are not Gantry's.
+/// One of agy's two quotas Gantry reviews on, each with its own 5-hour and weekly windows: one
+/// running out says nothing of the other (ADR 0010).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Group {
+    /// Another vendor's models than the one that wrote the work.
+    Gemini,
+    /// Claude's models, which wrote the work: a review by one is same-vendor.
+    Claude,
+}
+
+impl Group {
+    /// The group of `name`, a model's ID or label or a quota group's name, by its first word:
+    /// `gemini-4-neon-high`, `Gemini 4 Neon (High)` and `Gemini Models` are Gemini,
+    /// `claude-opus-5-5-high` and `Claude and GPT models` are Claude. None for any other, a GPT
+    /// model included, which agy is never asked for.
+    pub fn of(name: &str) -> Option<Group> {
+        let first = name
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .find(|word| !word.is_empty())?;
+        [(Group::Gemini, "gemini"), (Group::Claude, "claude")]
+            .into_iter()
+            .find(|(_, word)| first.eq_ignore_ascii_case(word))
+            .map(|(group, _)| group)
+    }
+
+    /// Its name in agy's usage answer.
+    pub fn quota_name(self) -> &'static str {
+        match self {
+            Group::Gemini => "Gemini Models",
+            Group::Claude => "Claude and GPT models",
+        }
+    }
+}
+
+/// Whether `name`, a model's ID or label or a quota group's name, is Gemini ([`Group::of`]).
 pub fn gemini(name: &str) -> bool {
-    name.split(|c: char| !c.is_ascii_alphanumeric())
-        .find(|word| !word.is_empty())
-        .is_some_and(|word| word.eq_ignore_ascii_case("gemini"))
+    Group::of(name) == Some(Group::Gemini)
 }
 
 /// A model `agy models` lists: its ID, which `--model` takes, and its label.

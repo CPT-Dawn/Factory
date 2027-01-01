@@ -25,7 +25,7 @@ does the polling, pacing and bookkeeping, so no agent burns tokens watching a sp
 
 - **Waits so the agents don't.** `gantry wait ci|review|claude|lease` blocks on the daemon in silence and prints one line when the thing finishes. A pending CI run costs an agent zero tokens instead of a polling loop.
 - **Readies worktrees.** `gantry worktree setup` runs a repo's install step in a fresh worktree before an agent starts in it.
-- **Gets a second opinion from another vendor.** `gantry review` sends the diff to Gemini (agy), then Codex, then Claude, whichever has quota left first, and holds the round cap so a review can't loop forever.
+- **Gets a second opinion from another vendor.** `gantry review` sends the diff to Gemini (agy), then Codex, then Claude (on agy, then Claude Code), whichever has quota left first, and holds the round cap so a review can't loop forever.
 - **Paces the work to the plans.** The quota keeper tracks each harness's 5-hour and weekly windows and holds new work before the plan runs dry. A surprise 429 once stopped six subagents mid-ticket, and [there's a write-up](docs/claude-quota.md).
 - **Lends out the lab.** `devlab`, the same binary under a second name, leases phones, emulators and local Supabase stacks to one holder at a time. A new stack or emulator gets in only while there's memory to spare, measured against what similar work actually used.
 - **Guards the PC from its own agents.** `gantry hook` answers Claude Code's hooks in about 2 ms. Among other things, it refuses `npm`, `killall`, a CPU burner with no quota on it, a commit that adds a private address, and an agent in a herdr worktree editing the harness it runs on. It also answers the approval dialogs that would stall a session nobody is watching.

@@ -1,13 +1,14 @@
 //! The status screen's layout: what each section shows, what it cuts, and that the lab the
 //! ticket names (three slots, three backends, three waits) fits one terminal screen.
 
+use gantry_core::agy::Group;
 use gantry_core::doctor::Tally;
 use gantry_core::fleet::Ci;
 use gantry_core::lab::memory::Memory;
 use gantry_core::lab::room::Room;
 use gantry_core::status::{
     Agy, Backend, COLUMNS, Claude, ClaudeState, Codex, Job, Lab, Lease, Queued, QueuedReview,
-    QuotaState, Reservation, Slot, Status, Wait, screen,
+    QuotaState, Reservation, Slot, StandIn, Status, Wait, screen,
 };
 use gantry_core::timestamp::Timestamp;
 use gantry_core::usage::{GroupWindow, QuotaGroup, UsageReading, WindowKind, WindowState};
@@ -396,6 +397,8 @@ fn the_review_header_counts_the_reviews_queued_for_a_slot() {
         repo: Some("acme/shop".to_owned()),
         tier: Some("hard".to_owned()),
         since: 0,
+        waits_for: Vec::new(),
+        stand_in: None,
     }];
 
     assert_eq!(
@@ -403,6 +406,41 @@ fn the_review_header_counts_the_reviews_queued_for_a_slot() {
         [
             "review quota, 1 queued for a slot",
             "  agy  available, 1/1 running",
+        ]
+    );
+}
+
+#[test]
+fn a_queued_review_says_whose_slot_it_waits_for_and_when_claude_takes_it() {
+    let mut status = idle();
+    status.review = vec![backend("agy-gemini", QuotaState::Available, None, 1, 1)];
+    let queued = |label: &str, waits_for: &[&str], stand_in| QueuedReview {
+        label: Some(label.to_owned()),
+        repo: Some("acme/shop".to_owned()),
+        tier: Some("hard".to_owned()),
+        since: status.now - 240_000,
+        waits_for: waits_for.iter().map(|&pool| pool.to_owned()).collect(),
+        stand_in,
+    };
+    let stand_in = StandIn {
+        backend: "claude".to_owned(),
+        at: Timestamp::parse("2026-11-23T04:19:00Z")
+            .unwrap()
+            .unix_millis(),
+    };
+    let queue = vec![
+        queued("t3-r1", &["agy-gemini"], Some(stand_in)),
+        queued("t4-r1", &["agy-gemini", "claude"], None),
+        queued("t5-r1", &[], None),
+    ];
+    status.review_queue = queue;
+
+    assert_eq!(
+        &rows(&status)[4..7],
+        [
+            "  queued t3-r1 4m, for agy-gemini until 04:19Z, then claude",
+            "  queued t4-r1 4m, for agy-gemini, claude",
+            "  +1 more queued for a slot",
         ]
     );
 }
@@ -953,15 +991,24 @@ fn agys_quota_is_back_once_every_window_stands_under_the_mark() {
         seen: Some(900_000),
         ..Agy::default()
     };
-    assert_eq!(read(used(0, now + 1)).back(now, 90.0), Some(900_000));
-    assert_eq!(read(used(89, now + 1)).back(now, 90.0), Some(900_000));
-    assert_eq!(read(used(95, now + 1)).back(now, 90.0), None);
     assert_eq!(
-        read(used(95, now)).back(now, 90.0),
+        read(used(0, now + 1)).back(Group::Gemini, now, 90.0),
+        Some(900_000)
+    );
+    assert_eq!(
+        read(used(89, now + 1)).back(Group::Gemini, now, 90.0),
+        Some(900_000)
+    );
+    assert_eq!(read(used(95, now + 1)).back(Group::Gemini, now, 90.0), None);
+    assert_eq!(
+        read(used(95, now)).back(Group::Gemini, now, 90.0),
         Some(900_000),
         "reset since"
     );
-    assert_eq!(read(WindowState::Unknown).back(now, 90.0), None);
+    assert_eq!(
+        read(WindowState::Unknown).back(Group::Gemini, now, 90.0),
+        None
+    );
     let failed = Agy::read(Err("exited 127".to_owned()), 5);
-    assert_eq!(failed.back(now, 90.0), None);
+    assert_eq!(failed.back(Group::Gemini, now, 90.0), None);
 }

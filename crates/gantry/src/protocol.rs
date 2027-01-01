@@ -5,6 +5,7 @@
 //! `code` is an exit code from [`gantry_core::exit`]. A request that waits (`lab.acquire`) may
 //! send `{"id", "note"}` and `{"id", "queued"}` lines before its answer.
 
+use gantry_core::agy::Group;
 use gantry_core::event::Fields;
 use gantry_core::exit::Exit;
 use gantry_core::quota::Quota;
@@ -351,6 +352,13 @@ pub struct BackendSlots {
     /// the Codex plan's windows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cli: Option<String>,
+    /// The agy quota an agy backend draws on; none on another CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<Group>,
+    /// The share of agy's 5-hour window this review may not spend: under it, the backend is out
+    /// for the review. None when the review may spend it all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve: Option<f64>,
     pub concurrency: u32,
 }
 

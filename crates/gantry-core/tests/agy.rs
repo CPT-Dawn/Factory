@@ -1,6 +1,6 @@
 //! What agy's own log says about its terminal sandbox (#29).
 
-use gantry_core::agy::{self, Sandbox};
+use gantry_core::agy::{self, Group, Sandbox};
 
 /// What agy 1.5 logged at the start of a real `agy -p --sandbox` run.
 const STARTED: &str =
@@ -161,7 +161,7 @@ fn light_of(listing: &str) -> Option<String> {
 }
 
 #[test]
-fn only_a_name_that_begins_with_gemini_is_gemini() {
+fn a_name_is_of_the_group_its_first_word_says() {
     for name in [
         "gemini-4-neon-high",
         "Gemini 4 Neon (High)",
@@ -169,18 +169,22 @@ fn only_a_name_that_begins_with_gemini_is_gemini() {
         "Gemini Models",
         "  GEMINI 4 Argon",
     ] {
-        assert!(agy::gemini(name), "{name}");
+        assert_eq!(Group::of(name), Some(Group::Gemini), "{name}");
     }
     for name in [
         "claude-opus-5-5-high",
         "Claude Opus 5.5 (Thinking)",
+        "Claude and GPT models",
+    ] {
+        assert_eq!(Group::of(name), Some(Group::Claude), "{name}");
+    }
+    for name in [
         "gpt-oss-120b-medium",
         "GPT-OSS 120B (Medium)",
-        "Claude and GPT models",
         "geminix-1",
         "not-gemini-4-neon",
         "",
     ] {
-        assert!(!agy::gemini(name), "{name}");
+        assert_eq!(Group::of(name), None, "{name}");
     }
 }

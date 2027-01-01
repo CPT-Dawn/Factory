@@ -16,7 +16,7 @@ use crate::fleet::Fleet;
 use crate::lab::service::Lab;
 use crate::output::{Done, Failure};
 use crate::paths::{self, Paths};
-use crate::protocol::{BackendSlots, STATUS, StatusParams};
+use crate::protocol::{STATUS, StatusParams};
 use crate::quotas::{AGY_GLANCE, QuotaKeeper};
 use crate::router::Router;
 use crate::waits::Registry;
@@ -24,12 +24,8 @@ use crate::waits::Registry;
 pub fn run() -> Result<Done, Failure> {
     let paths = Paths::from_env()?;
     let backends = config::review_backends(&paths)?
-        .into_iter()
-        .map(|backend| BackendSlots {
-            cli: Some(config::cli_name(backend.cli).to_owned()),
-            name: backend.name,
-            concurrency: backend.concurrency,
-        })
+        .iter()
+        .map(config::Backend::slots)
         .collect();
     let claude_hold_at = config::claude_hold_at(&paths)?;
     let codex = config::codex_params(&paths)?;

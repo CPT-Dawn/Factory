@@ -130,11 +130,20 @@ fn a_ticket_that_draws_the_default_is_reviewed_on_it_and_counted_too() {
 
 #[test]
 fn the_rest_of_the_chain_follows_the_drawn_setting_as_it_stands() {
-    let lab = lab("standard", &["quota", "quota", "limit", "ok"]);
+    let lab = lab("standard", &["quota", "quota", "limit", "quota", "ok"]);
 
     clean(&lab.review(&["base", "t1-r1", DRAWS_CHALLENGER]));
 
-    assert_eq!(lab.who(), [CHALLENGER_RUN, DEFAULT_RUN, "codex", "claude"]);
+    assert_eq!(
+        lab.who(),
+        [
+            CHALLENGER_RUN,
+            DEFAULT_RUN,
+            "codex",
+            "agy claude-sonnet-5-5-medium",
+            "claude"
+        ]
+    );
     let [_, setting, _, ran] = drawn(&lab);
     assert_eq!(setting, CHALLENGER);
     assert_eq!(ran, "claude:sonnet:medium");
@@ -522,7 +531,7 @@ fn a_setting_is_refused_without_eval_and_when_it_names_nothing_to_run() {
     for (setting, why) in [
         ("nobody:m:low", "names no backend \"nobody\""),
         ("codex:gpt-6.2-sol", "is not \"pool:model:effort\""),
-        ("agy-gemini:claude-opus:high", "is not Gemini"),
+        ("agy-gemini:claude-opus:high", "draws on agy's"),
         ("agy-gemini:gemini-9:high", "agy lists no model"),
     ] {
         let out = lab.review(&["base", "eval-a", "--eval", "--setting", setting]);

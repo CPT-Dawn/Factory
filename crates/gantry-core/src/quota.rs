@@ -4,6 +4,7 @@
 
 use serde_json::Value;
 
+use crate::agy::Group;
 use crate::timestamp::Timestamp;
 use crate::usage::{self, GroupWindow, QuotaGroup, WindowKind, WindowState};
 
@@ -56,6 +57,20 @@ impl Quota {
     }
 }
 
+/// When a backend may take a review, which depends on whose models it runs: Claude wrote the
+/// work, so its models review only in place of another vendor's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turn {
+    /// Another vendor's reviewer: whenever it has a slot.
+    OtherVendor,
+    /// Claude through agy: only while no reviewer of another vendor before it has quota. One that
+    /// is merely busy is waited for, and never passed over for this (ADR 0010).
+    WhenOut,
+    /// Claude itself: as [`Turn::WhenOut`], and also once the review has waited its time for a
+    /// busy reviewer of another vendor (#421).
+    WhenLate,
+}
+
 /// One configured backend, as the router sees it when a review asks for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -64,6 +79,27 @@ pub struct Candidate {
     pub running: u32,
     /// The most reviews it may run at once.
     pub concurrency: u32,
+    /// When it may review.
+    pub turn: Turn,
+    /// Its harness's last usage reading says it is out of quota, though no cooldown is recorded
+    /// yet: no review waits for a slot of it in place of the stand-in.
+    pub spent: bool,
+}
+
+impl Candidate {
+    /// Whether it has quota and a free slot at `now`.
+    fn free(&self, now: Timestamp) -> bool {
+        !self.cooling(now) && self.running < self.concurrency
+    }
+
+    fn cooling(&self, now: Timestamp) -> bool {
+        matches!(self.quota.at(now), Quota::CoolingDown { .. })
+    }
+
+    /// Whether it is a reviewer of another vendor worth waiting for at `now`: full, with quota.
+    fn awaited(&self, now: Timestamp) -> bool {
+        self.turn == Turn::OtherVendor && !self.spent && !self.cooling(now) && !self.free(now)
+    }
 }
 
 /// The router's answer to a review asking for a backend.
@@ -71,7 +107,8 @@ pub struct Candidate {
 pub enum Pick {
     /// Run on the candidate at this index.
     Take(usize),
-    /// Every usable backend is busy: ask again when a slot frees.
+    /// Every usable backend is busy, or only the stand-in is free and its time has not come: ask
+    /// again when a slot frees, at the latest at [`next_look`].
     Wait,
     /// Every backend is cooling down; the first comes back at `until` (none when there are
     /// no backends).
@@ -79,19 +116,22 @@ pub enum Pick {
 }
 
 /// Picks a backend for a review, trying `candidates` in their configured order: the first
-/// with quota and a free slot, and a wait when the only ones with quota are busy.
-pub fn pick(candidates: &[Candidate], now: Timestamp) -> Pick {
-    let mut busy = false;
+/// with quota and a free slot whose [`Turn`] has come, and a wait when none of those with quota
+/// can take it. `late_at` is when the review has waited its time.
+pub fn pick(candidates: &[Candidate], now: Timestamp, late_at: Timestamp) -> Pick {
+    let mut awaited = false;
     for (index, candidate) in candidates.iter().enumerate() {
-        if let Quota::CoolingDown { .. } = candidate.quota.at(now) {
-            continue;
-        }
-        if candidate.running < candidate.concurrency {
+        let turn = match candidate.turn {
+            Turn::OtherVendor => true,
+            Turn::WhenOut => !awaited,
+            Turn::WhenLate => !awaited || now >= late_at,
+        };
+        if turn && candidate.free(now) {
             return Pick::Take(index);
         }
-        busy = true;
+        awaited |= candidate.awaited(now);
     }
-    if busy {
+    if candidates.iter().any(|candidate| !candidate.cooling(now)) {
         return Pick::Wait;
     }
     let until = candidates
@@ -104,16 +144,45 @@ pub fn pick(candidates: &[Candidate], now: Timestamp) -> Pick {
     Pick::OutOfQuota { until }
 }
 
-/// When a review that [`pick`] told to wait asks again, at the latest: the first cooldown to end.
-/// None: only when a slot frees.
-pub fn next_look(candidates: &[Candidate], now: Timestamp) -> Option<Timestamp> {
-    candidates
+/// What a review that [`pick`] told to wait waits for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// The full backends, by index, whose next free slot it may take.
+    pub slots: Vec<usize>,
+    /// The backend it takes at `late_at` when none of those frees: a free one whose turn is
+    /// [`Turn::WhenLate`].
+    pub stand_in: Option<usize>,
+    /// When it asks again at the latest: the first cooldown to end, or `late_at` with a stand-in.
+    /// None: only when a slot frees.
+    pub next_look: Option<Timestamp>,
+}
+
+/// What a review that [`pick`] told to wait waits for.
+pub fn waiting(candidates: &[Candidate], now: Timestamp, late_at: Timestamp) -> Waiting {
+    let awaits = candidates.iter().any(|candidate| candidate.awaited(now));
+    let slots = (0..candidates.len())
+        .filter(|&index| {
+            let candidate = &candidates[index];
+            let passed_over = candidate.turn == Turn::WhenOut && awaits;
+            !candidate.cooling(now) && !candidate.free(now) && !passed_over
+        })
+        .collect();
+    let stand_in = candidates
+        .iter()
+        .position(|candidate| candidate.turn == Turn::WhenLate && candidate.free(now));
+    let next_look = candidates
         .iter()
         .filter_map(|candidate| match candidate.quota.at(now) {
             Quota::CoolingDown { until } => Some(until),
             _ => None,
         })
-        .min()
+        .chain(stand_in.map(|_| late_at))
+        .min();
+    Waiting {
+        slots,
+        stand_in,
+        next_look,
+    }
 }
 
 /// When a backend that ran out of quota gets it back, as its message says.
@@ -258,6 +327,11 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
                     "a {group} bucket has used some quota but reports no reset"
                 ));
             }
+            (Some(left), None) if !epoch_means_unused(left) => {
+                return AgyUsage::Unreadable(format!(
+                    "a {group} bucket has used some quota but reports no reset"
+                ));
+            }
             (Some(_), Some(reset)) if reset.unix_millis() == AGY_EPOCH_MILLIS => {}
             (Some(left), _) if used_percent(left) < hold_at => {}
             (Some(_), Some(reset)) => until = until.max(Some(reset)),
@@ -271,15 +345,15 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
     until.map_or(AgyUsage::Left, |until| AgyUsage::Empty { until })
 }
 
-/// agy's one quota, its Gemini group, with its 5-hour and weekly windows as the answer reads
-/// them, or why the answer can't be read at all. agy runs Gemini only (ADR 0007): the group
-/// shown is [`agy_group`]'s, `Gemini Models` else the first Gemini group, and every other
-/// group, `Claude and GPT models` or a Gemini group listed apart, is passed over whatever its
-/// shape. An answer with no Gemini group can't be read.
+/// agy's quotas, its Gemini group then its Claude one, each with its 5-hour and weekly windows as
+/// the answer reads them, or why the answer can't be read at all. Each group is the one
+/// [`agy_group`] names, and every other group, such as a Gemini group listed apart, is passed
+/// over whatever its shape. An answer with no Gemini group it can read can't be read; a Claude
+/// group that is missing or can't be read is left out, and takes nothing from the Gemini one.
 ///
-/// A bucket that agy reports with the Unix epoch as its reset has no clock running: it is an
-/// unused window when its remaining fraction is 1, and unknown otherwise. It is never read as
-/// a reset that has passed.
+/// A bucket that agy reports with the Unix epoch as its reset, or with no reset, has no clock
+/// running: it is an unused window when its remaining fraction is 1, and unknown otherwise. It is
+/// never read as a reset that has passed.
 pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
     let Ok(usage) = serde_json::from_str::<Value>(usage) else {
         return Err("its answer is not JSON".to_owned());
@@ -288,12 +362,17 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
         .pointer("/command/data/groups")
         .and_then(Value::as_array)
         .ok_or_else(|| "its answer lists no quota groups".to_owned())?;
-    // agy has one quota (ADR 0007), the one routing holds on. Every other group, another
-    // vendor's or a Gemini group listed apart (as its older answer listed Argon's), is passed
-    // over whatever its shape.
-    let Some((name, group)) = gemini_quota_group(listed) else {
+    let Some((name, group)) = quota_group(listed, Group::Gemini) else {
         return Err("its answer lists no Gemini quota group".to_owned());
     };
+    let gemini = read_group(name, group)?;
+    let claude =
+        quota_group(listed, Group::Claude).and_then(|(name, group)| read_group(name, group).ok());
+    Ok([gemini].into_iter().chain(claude).collect())
+}
+
+/// The windows of the quota `group`, named `name`, or why it has none that can be read.
+fn read_group(name: &str, group: &Value) -> Result<QuotaGroup, String> {
     let Some(buckets) = group.get("buckets").and_then(Value::as_array) else {
         return Err(format!("its {name} quota group has no buckets"));
     };
@@ -323,41 +402,10 @@ pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
     if !read {
         return Err("its answer has no bucket it can read".to_owned());
     }
-    Ok(vec![QuotaGroup {
+    Ok(QuotaGroup {
         name: name.to_owned(),
         windows: windows.to_vec(),
-    }])
-}
-
-/// agy's usage `answer` with only its Gemini groups: the other groups of its `groups`, and the
-/// lines of its `response` text that name another group, are left out, so nothing that reads
-/// or keeps it sees another vendor's quota (ADR 0007). A group with no name is kept: it is no
-/// Gemini group, so nothing reads it. An answer that is not JSON is given back as it is.
-pub fn agy_gemini_only(answer: &str) -> String {
-    let Ok(mut usage) = serde_json::from_str::<Value>(answer) else {
-        return answer.to_owned();
-    };
-    if let Some(groups) = usage
-        .pointer_mut("/command/data/groups")
-        .and_then(Value::as_array_mut)
-    {
-        groups.retain(|group| {
-            group
-                .get("name")
-                .and_then(Value::as_str)
-                .is_none_or(crate::agy::gemini)
-        });
-    }
-    if let Some(response) = usage.get_mut("response")
-        && let Some(text) = response.as_str()
-    {
-        let kept: String = text
-            .split_inclusive('\n')
-            .filter(|line| crate::agy::gemini(line.split('\t').next().unwrap_or_default()))
-            .collect();
-        *response = Value::String(kept);
-    }
-    usage.to_string()
+    })
 }
 
 /// Whether a bucket with the epoch as its reset, which has no clock running, is untouched: only
@@ -393,7 +441,11 @@ fn bucket_reset(bucket: &Value) -> Option<Timestamp> {
 /// a time that can stand (or the epoch, which says none).
 fn read_bucket(bucket: &Value) -> Option<(f64, i64)> {
     let left = bucket_left(bucket)?;
-    let resets = bucket_reset(bucket)?.unix_millis();
+    // agy leaves the reset out of a bucket nobody has used (2027-01-01).
+    let resets = match bucket.get("reset_time") {
+        None if epoch_means_unused(left) => AGY_EPOCH_MILLIS,
+        _ => bucket_reset(bucket)?.unix_millis(),
+    };
     (resets == AGY_EPOCH_MILLIS || usage::representable(resets)).then_some((left, resets))
 }
 
@@ -461,36 +513,31 @@ fn agy_buckets<'a>(usage: &'a Value, group: &'a str) -> impl Iterator<Item = &'a
 /// `Gemini 4 Neon (High)` (agy 1.5).
 pub const AGY_DEFAULT_MODEL: &str = "gemini-4-neon";
 
-/// The name of agy's Gemini quota group, which every Gemini model draws on.
-pub const AGY_GEMINI_GROUP: &str = "Gemini Models";
-
-/// agy's one quota group in its `usage` answer, which routing holds on and the bar shows: its
-/// `Gemini Models` group, else the first Gemini group it lists (as its older answer listed
-/// Argon's apart), whichever model a review runs. agy runs Gemini only (ADR 0007), so it has
-/// one quota. An answer that lists no Gemini group names `Gemini Models`, of which it then
-/// shows no quota.
-pub fn agy_group(usage: &str) -> String {
+/// The name in agy's `usage` answer of the quota `group`, which every model of that group draws
+/// on: the one named as agy names it today ([`Group::quota_name`]), else the first whose name
+/// begins as that vendor's (as its older answer listed Argon's apart). An answer that lists none
+/// gives today's name, of which it then shows no quota.
+pub fn agy_group(usage: &str, group: Group) -> String {
     let usage = serde_json::from_str::<Value>(usage).unwrap_or_default();
     usage
         .pointer("/command/data/groups")
         .and_then(Value::as_array)
-        .and_then(|listed| gemini_quota_group(listed))
-        .map_or(AGY_GEMINI_GROUP, |(name, _)| name)
+        .and_then(|listed| quota_group(listed, group))
+        .map_or(group.quota_name(), |(name, _)| name)
         .to_owned()
 }
 
-/// Of the groups an agy answer `listed`, its one quota with its name: the group named
-/// `Gemini Models`, else the first Gemini group by name. Groups with no name are no Gemini
-/// group.
-fn gemini_quota_group(listed: &[Value]) -> Option<(&str, &Value)> {
-    let mut gemini = listed.iter().filter_map(|group| {
+/// The one of the groups an agy answer `listed` that [`agy_group`] names, with its name. Groups
+/// with no name are nobody's.
+fn quota_group(listed: &[Value], wanted: Group) -> Option<(&str, &Value)> {
+    let mut named = listed.iter().filter_map(|group| {
         let name = group.get("name")?.as_str()?;
-        crate::agy::gemini(name).then_some((name, group))
+        (Group::of(name) == Some(wanted)).then_some((name, group))
     });
-    gemini
+    named
         .clone()
-        .find(|(name, _)| *name == AGY_GEMINI_GROUP)
-        .or_else(|| gemini.next())
+        .find(|(name, _)| *name == wanted.quota_name())
+        .or_else(|| named.next())
 }
 
 /// The model a review draws on when Gantry's config names none: the one chosen with

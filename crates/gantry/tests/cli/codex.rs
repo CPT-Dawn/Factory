@@ -383,7 +383,11 @@ fn codex_off_in_the_config_is_neither_run_nor_asked_nor_shown() {
         .flatten()
         .map(|skip| &skip["backend"])
         .collect();
-    assert_eq!(skipped, [&json!("agy-gemini")], "{shown}");
+    assert_eq!(
+        skipped,
+        [&json!("agy-gemini"), &json!("agy-claude")],
+        "{shown}"
+    );
     let rows = status_rows(&sandbox);
     assert!(
         rows.contains(&"codex: off in the config".to_owned()),

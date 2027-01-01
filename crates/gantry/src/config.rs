@@ -7,24 +7,31 @@
 //! effort. Without backends, the pools and chains are review.sh's:
 //!
 //! - pools `agy-gemini` (with a 20% reserve; every Gemini model, Argon too, draws on agy's one
-//!   Gemini group), `codex` and `claude`, each with 2 slots;
-//! - every tier walks agy's Gemini, then Codex, then local Claude, at the tier's effort
-//!   (spec #215, ADR 0007);
-//! - hard, and spec (reviews labelled `spec-*`): Gemini 4 Neon high, Codex high, Claude Opus high;
-//! - standard: Neon medium, Codex medium, Claude Sonnet medium;
+//!   Gemini group), `codex`, `agy-claude` (agy's Claude models, which draw on agy's other group)
+//!   and `claude` (Claude Code), each with 2 slots, or as many for `agy-gemini` as
+//!   `[agy] concurrency` says;
+//! - every tier walks agy's Gemini, then Codex, then agy's Claude, then Claude Code, at the
+//!   tier's effort (ADR 0007, ADR 0010);
+//! - hard, and spec (reviews labelled `spec-*`): Gemini 4 Neon high, Codex high, Claude Opus high
+//!   on agy, Claude Opus high;
+//! - standard: Neon medium, Codex medium, Claude Sonnet medium on agy, Claude Sonnet medium;
 //! - trivial: the light Gemini model `agy models` lists (Flash while listed, else Hydrogen, else
 //!   the first Gemini family it lists, at high, else medium, else low), Neon low, Codex low, Claude Sonnet
-//!   low.
+//!   low on agy, Claude Sonnet low.
 //!
 //! A review checks the models the config names for agy against `agy models` when it loads the
-//! config, and refuses one agy doesn't list before any review runs (#174). agy runs Gemini only
-//! (ADR 0007): a config that names a Claude or GPT model for agy is refused, listed or not.
+//! config, and refuses one agy doesn't list before any review runs (#174). agy runs Gemini and
+//! Claude, each on a quota of its own (ADR 0010): a config that names a GPT model for agy is
+//! refused, listed or not, and so is one that gives one agy backend models of both.
 //!
 //! Argon is in no default chain's fixed steps (trivial's light model is whatever agy lists), but
 //! a chain may name it (`agy-gemini:gemini-4-argon-high:high`).
 //!
 //! A review passes a busy pool for the next one in its chain with room, and waits for a slot when
-//! every one is busy.
+//! every one is busy. Claude wrote the work, so a review takes a pool that runs Claude at once
+//! only when every pool of another vendor before it is out of quota or its run failed. While one
+//! is merely busy, the review waits for its slot: 10 minutes, then it takes a `claude` pool with
+//! room, and never Claude on agy (#421, ADR 0010).
 //!
 //! Its `[ci]` table sets how often a wait on CI polls GitHub when it can't listen for events,
 //! and which repos the daemon leaves out of the CI it watches for the status screen and the cockpit:
@@ -41,7 +48,9 @@
 //! window from which reviews hold off Codex (with what the review will spend of it counted), and `timeout_seconds` (default 20, at most 20), how
 //! long its `app-server` may take to give the windows. Its `[agy]` table sets `hold_at_percent`
 //! (default 90), the share of either bucket of an agy model group from which reviews hold off
-//! that group's pools.
+//! that group's pools. Its `concurrency` (default 2, at least 1) is how many reviews the built-in
+//! `agy-gemini` pool runs at once, and changes nothing else of the default pools and chains. A
+//! config that lists its own `[[review.backend]]`s sets it there, and `[agy] concurrency` is refused.
 //!
 //! ```toml
 //! [ci]
@@ -185,7 +194,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gantry_adapters::reviewer::AgyModels;
-use gantry_core::agy::{self, Listed};
+use gantry_core::agy::{self, Group, Listed};
 use gantry_core::hook::{Template, Templates};
 use gantry_core::screens::Screens;
 use gantry_core::stats::plans::{Plan, PlanPrice};
@@ -200,7 +209,7 @@ use toml::Spanned;
 use crate::fleet::Checkouts;
 use crate::output::Failure;
 use crate::paths::{self, Paths, expand_home};
-use crate::protocol::CodexParams;
+use crate::protocol::{BackendSlots, CodexParams};
 
 const DEFAULT_TIMEOUT_S: u64 = 1800;
 const DEFAULT_CONCURRENCY: u32 = 2;
@@ -227,6 +236,55 @@ pub struct Backend {
     pub concurrency: u32,
     /// The share of agy's five-hour bucket kept for hard and spec reviews.
     pub reserve: Option<f64>,
+    /// The agy quota every model it runs draws on; none off agy.
+    pub group: Option<Group>,
+}
+
+impl Backend {
+    /// Whether Claude's models review on it: Claude wrote the work, so such a review is
+    /// same-vendor, whichever harness ran it (ADR 0010).
+    pub fn same_vendor(&self) -> bool {
+        self.cli == Cli::Claude || self.group == Some(Group::Claude)
+    }
+
+    /// The share of its five-hour bucket a review of `tier` must leave for hard and spec ones.
+    pub fn reserve_for(&self, tier: Tier) -> Option<f64> {
+        self.reserve
+            .filter(|_| !matches!(tier, Tier::Hard | Tier::Spec))
+    }
+
+    /// What the daemon is told of it, whatever the review.
+    pub fn slots(&self) -> BackendSlots {
+        BackendSlots {
+            cli: Some(cli_name(self.cli).to_owned()),
+            name: self.name.clone(),
+            group: self.group,
+            reserve: None,
+            concurrency: self.concurrency,
+        }
+    }
+
+    /// Why it can't run `model`: agy runs none but Gemini and Claude, and each of its pools draws
+    /// on the quota of one of them.
+    fn refuses(&self, model: &str) -> Option<String> {
+        if self.cli != Cli::Agy {
+            return None;
+        }
+        let Some(group) = Group::of(model) else {
+            return Some(format!(
+                "{model:?} is neither Gemini nor Claude, and agy runs only those (ADR 0010); name a gemini-* or claude-* model, or run it on codex"
+            ));
+        };
+        let own = self.group.unwrap_or(Group::Gemini);
+        (group != own).then(|| {
+            format!(
+                "{model:?} draws on agy's {:?} quota, and backend {} on its {:?} one; give it an agy backend of its own",
+                group.quota_name(),
+                self.name,
+                own.quota_name()
+            )
+        })
+    }
 }
 
 /// One step of a tier's chain: the backend it runs on, by its index, and the model and effort
@@ -291,7 +349,10 @@ impl ReviewSetup {
         setting: &Setting,
         agy: &dyn AgyModels,
     ) -> Result<Step, String> {
-        let on_harness = |backend: usize| cli_name(self.backends[backend].cli) == setting.harness;
+        let on_harness = |backend: usize| {
+            let backend = &self.backends[backend];
+            cli_name(backend.cli) == setting.harness && backend.refuses(&setting.model).is_none()
+        };
         let steps = || self.chain(tier).iter().filter(|s| on_harness(s.backend));
         let backend = steps()
             .find(|step| self.model(step) == Some(&setting.model))
@@ -328,11 +389,11 @@ impl ReviewSetup {
         step.model.as_ref().or(own)
     }
 
-    /// `step`, unless it asks agy for a model that is not Gemini or that agy doesn't list.
+    /// `step`, unless it asks agy for a model its pool doesn't run or that agy doesn't list.
     fn runnable(&self, step: Step, agy: &dyn AgyModels) -> Result<Step, String> {
         if let (Cli::Agy, Some(model)) = (self.backends[step.backend].cli, &step.model) {
-            if !agy::gemini(model) {
-                return Err(not_gemini(model));
+            if let Some(why) = self.backends[step.backend].refuses(model) {
+                return Err(why);
             }
             if unlisted(&mut Some(Listing::new(agy)), model) {
                 return Err(format!(
@@ -538,6 +599,8 @@ pub fn harness_checkout(config_dir: &Path) -> PathBuf {
 #[serde(deny_unknown_fields)]
 struct AgySection {
     hold_at_percent: Option<f64>,
+    /// The slots of the built-in agy pool.
+    concurrency: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1004,10 +1067,21 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
         file.agy.hold_at_percent,
         gantry_core::quota::AGY_HOLD_AT_PERCENT,
     )?;
+    let agy_slots = file.agy.concurrency;
+    if agy_slots == Some(0) {
+        return Err(refuse(
+            "[agy] concurrency is 0; give it 1 or more".to_owned(),
+        ));
+    }
     let codex_on = file.codex.enabled.unwrap_or(true);
     let review = file.review;
     let configured = !review.backend.is_empty();
-    let backends = if configured {
+    if configured && agy_slots.is_some() {
+        return Err(refuse(
+            "[agy] concurrency sets the slots of the built-in agy pool, and this config lists its own [[review.backend]]s; set concurrency on the agy one and delete it from [agy]".to_owned(),
+        ));
+    }
+    let mut backends = if configured {
         let mut names = HashSet::new();
         review
             .backend
@@ -1044,17 +1118,57 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
             })
             .collect::<Result<Vec<_>, _>>()?
     } else {
-        default_backends()
+        default_backends(agy_slots)
     };
-    for backend in &backends {
-        if let (Cli::Agy, Some(model)) = (backend.cli, &backend.model)
-            && !agy::gemini(model)
-        {
-            return Err(refuse(format!(
-                "backend {}: {}",
-                backend.name,
-                not_gemini(model)
-            )));
+    let chains = review.chains;
+    if configured {
+        let steps = [
+            &chains.hard,
+            &chains.spec,
+            &chains.standard,
+            &chains.trivial,
+        ];
+        let steps: Vec<Step> = steps
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|step| parse_step(step.get_ref(), &backends).ok())
+            .collect();
+        for (index, backend) in backends.iter_mut().enumerate() {
+            if backend.cli != Cli::Agy {
+                continue;
+            }
+            // Its own model says which quota it draws on, else the first its steps name; with
+            // none named it runs the one chosen in agy, which has to be Gemini.
+            let of_steps = steps.iter().filter(|step| step.backend == index);
+            let model = backend
+                .model
+                .as_ref()
+                .or_else(|| of_steps.clone().find_map(|step| step.model.as_ref()));
+            backend.group = Some(
+                model
+                    .and_then(|model| Group::of(model))
+                    .unwrap_or(Group::Gemini),
+            );
+            if let Some(why) = backend
+                .model
+                .as_ref()
+                .and_then(|model| backend.refuses(model))
+            {
+                return Err(refuse(format!("backend {}: {why}", backend.name)));
+            }
+            // A tier the chains leave out runs every backend on its own model; `spec` left out
+            // takes the hard chain.
+            let left_out =
+                chains.hard.is_none() || chains.standard.is_none() || chains.trivial.is_none();
+            let chosen_in_agy = backend.model.is_none()
+                && (left_out || of_steps.clone().any(|step| step.model.is_none()));
+            if chosen_in_agy && backend.group != Some(Group::Gemini) {
+                return Err(refuse(format!(
+                    "backend {} runs Claude in one step, and in another step or a tier the chains leave out the model chosen in agy; set the backend's model",
+                    backend.name
+                )));
+            }
         }
     }
     let mut listing = agy.map(Listing::new);
@@ -1097,13 +1211,8 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
                     bad_at(&path, &text, at, &format!("review.chains.{tier}: {why}"))
                 })?;
                 match &step.model {
-                    Some(model)
-                        if backends[step.backend].cli == Cli::Agy && !agy::gemini(model) =>
-                    {
-                        Err(refuse(format!(
-                            "review.chains.{tier}: {}",
-                            not_gemini(model)
-                        )))
+                    Some(model) if let Some(why) = backends[step.backend].refuses(model) => {
+                        Err(refuse(format!("review.chains.{tier}: {why}")))
                     }
                     Some(model)
                         if backends[step.backend].cli == Cli::Agy
@@ -1118,7 +1227,6 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
             })
             .collect()
         };
-    let chains = review.chains;
     let setup = ReviewSetup {
         hard: chain(Tier::Hard, chains.hard.clone())?,
         // A config that sets `hard` and not `spec` keeps its spec reviews on that chain, as before
@@ -1258,33 +1366,36 @@ fn backend(entry: Entry) -> Backend {
         timeout: Duration::from_secs(entry.timeout.unwrap_or(DEFAULT_TIMEOUT_S)),
         concurrency: entry.concurrency.unwrap_or(DEFAULT_CONCURRENCY),
         reserve: None,
+        group: None,
     }
 }
 
-/// What a config naming `model`, not a Gemini one, for agy is told.
-fn not_gemini(model: &str) -> String {
-    format!(
-        "{model:?} is not Gemini, and agy runs Gemini only (ADR 0007); name a gemini-* model, or run it on codex or claude"
-    )
-}
-
-/// review.sh's pools: agy's Gemini group, Codex and Claude, two slots each.
-fn default_backends() -> Vec<Backend> {
-    let pool = |name: &str, cli, reserve| Backend {
+/// The default pools: agy's Gemini models, with `agy_slots` slots when the config says, Codex,
+/// agy's Claude models and Claude Code; [`DEFAULT_CONCURRENCY`] slots each otherwise.
+fn default_backends(agy_slots: Option<u32>) -> Vec<Backend> {
+    let pool = |name: &str, cli, group, concurrency, reserve| Backend {
         reserve,
+        group,
         ..backend(Entry {
             cli,
             name: Some(name.to_owned()),
             model: None,
             effort: None,
             timeout: None,
-            concurrency: None,
+            concurrency,
         })
     };
     vec![
-        pool("agy-gemini", Cli::Agy, Some(DEFAULT_GEMINI_RESERVE)),
-        pool("codex", Cli::Codex, None),
-        pool("claude", Cli::Claude, None),
+        pool(
+            "agy-gemini",
+            Cli::Agy,
+            Some(Group::Gemini),
+            agy_slots,
+            Some(DEFAULT_GEMINI_RESERVE),
+        ),
+        pool("codex", Cli::Codex, None, None, None),
+        pool("agy-claude", Cli::Agy, Some(Group::Claude), None, None),
+        pool("claude", Cli::Claude, None, None, None),
     ]
 }
 
@@ -1297,25 +1408,29 @@ const DEFAULT_GEMINI_RESERVE: f64 = 0.2;
 /// still name it.
 ///
 /// A spec's own review keeps what hard was: Gemini Neon leads.
-const DEFAULT_SPEC: [&str; 3] = [
+const DEFAULT_SPEC: [&str; 4] = [
     "agy-gemini:gemini-4-neon-high:high",
     "codex:gpt-6.2-sol:high",
+    "agy-claude:claude-opus-5-5-high:high",
     "claude:opus:high",
 ];
-/// Every tier walks agy's Gemini, then Codex, then local Claude, each at the tier's effort
-/// (spec #215, ADR 0007): Gemini reviews first, and each vendor through its own harness.
-const DEFAULT_HARD: [&str; 3] = DEFAULT_SPEC;
+/// Every tier walks agy's Gemini, then Codex, then Claude through agy, then Claude Code, each at
+/// the tier's effort (ADR 0007, ADR 0010): Gemini reviews first, and Claude, which wrote the
+/// work, reviews on agy's quota before it spends its own plan's.
+const DEFAULT_HARD: [&str; 4] = DEFAULT_SPEC;
 /// Standard: as hard, at medium.
-const DEFAULT_STANDARD: [&str; 3] = [
+const DEFAULT_STANDARD: [&str; 4] = [
     "agy-gemini:gemini-4-neon-medium:medium",
     "codex:gpt-6.2-sol:medium",
+    "agy-claude:claude-sonnet-5-5-medium:medium",
     "claude:sonnet:medium",
 ];
 /// Trivial leads with the light Gemini model agy lists ([`gantry_core::agy::light`]), read
 /// from agy and put before these: `gemini-3.8-flash-high` left agy's list (#174).
-const DEFAULT_TRIVIAL: [&str; 3] = [
+const DEFAULT_TRIVIAL: [&str; 4] = [
     "agy-gemini:gemini-4-neon-low:low",
     "codex:gpt-6.2-sol:low",
+    "agy-claude:claude-sonnet-5-5-low:low",
     "claude:sonnet:low",
 ];
 /// The pool the light model runs on.

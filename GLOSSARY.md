@@ -7,7 +7,7 @@ The setup on one Linux workstation: it runs coding agents unattended, paces them
 ### Usage
 
 **Harness**:
-An agent CLI Gantry runs work through, each for one vendor's models: Claude Code for Claude, Codex for GPT, agy for Gemini.
+An agent CLI Gantry runs work through, each mainly for one vendor's models: Claude Code for Claude, Codex for GPT, agy for Gemini, and for Claude when Gemini can't review (ADR 0010).
 _Avoid_: model, tool, agent (for the CLI itself)
 
 **Usage window**:

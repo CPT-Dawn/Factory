@@ -353,37 +353,48 @@ fn a_setting_gantry_no_longer_has_is_refused_by_name() {
     ] {
         assert_refused(config, &format!("unknown field `{setting}`"));
     }
-    for pool in ["agy-claude", "agy-argon"] {
-        assert_refused(
-            &format!("[review.chains]\nhard = [\"{pool}\", \"claude\"]\n"),
-            &format!("review.chains.hard: \"{pool}\" names no backend \"{pool}\"; fix the config"),
-        );
-    }
+    assert_refused(
+        "[review.chains]\nhard = [\"agy-argon\", \"claude\"]\n",
+        "review.chains.hard: \"agy-argon\" names no backend \"agy-argon\"; fix the config",
+    );
 }
 
 #[test]
-fn an_agy_backend_on_a_claude_or_gpt_model_is_refused_for_agy_runs_gemini_only() {
-    for model in [
-        "claude-opus-5-5",
-        "Claude Opus 5.5 (Thinking)",
-        "gpt-oss-120b-medium",
-    ] {
-        assert_refused(
-            &format!(
-                "[[review.backend]]\ncli = \"agy\"\nname = \"agy-gemini\"\nmodel = \"{model}\"\n"
-            ),
-            &format!(
-                "backend agy-gemini: {model:?} is not Gemini, and agy runs Gemini only (ADR 0007); name a gemini-* model, or run it on codex or claude"
-            ),
-        );
-    }
-}
-
-#[test]
-fn an_agy_chain_step_on_a_claude_or_gpt_model_is_refused_for_agy_runs_gemini_only() {
+fn a_gpt_model_is_refused_on_agy_which_runs_gemini_and_claude() {
+    let why = "\"gpt-oss-120b-medium\" is neither Gemini nor Claude, and agy runs only those (ADR 0010); name a gemini-* or claude-* model, or run it on codex";
+    assert_refused(
+        "[[review.backend]]\ncli = \"agy\"\nmodel = \"gpt-oss-120b-medium\"\n",
+        &format!("backend agy: {why}"),
+    );
     assert_refused(
         "[review.chains]\nstandard = [\"agy-gemini:gpt-oss-120b-medium:high\", \"codex:gpt-6.2-sol:medium\"]\n",
-        "review.chains.standard: \"gpt-oss-120b-medium\" is not Gemini, and agy runs Gemini only (ADR 0007); name a gemini-* model, or run it on codex or claude",
+        &format!("review.chains.standard: {why}"),
+    );
+}
+
+#[test]
+fn an_agy_backend_runs_gemini_or_claude_and_never_both() {
+    assert_refused(
+        "[review.chains]\nhard = [\"agy-gemini:claude-opus-5-5-high:high\"]\n",
+        "review.chains.hard: \"claude-opus-5-5-high\" draws on agy's \"Claude and GPT models\" quota, and backend agy-gemini on its \"Gemini Models\" one; give it an agy backend of its own",
+    );
+    let agy = "[[review.backend]]\ncli = \"agy\"\n\n[review.chains]\n";
+    let opus = "[\"agy:claude-opus-5-5-high:high\"]";
+    for others in [
+        // A step with no model, then tiers left out, run the model chosen in agy: Gemini.
+        format!("standard = [\"agy\"]\ntrivial = {opus}\n"),
+        String::new(),
+    ] {
+        assert_refused(
+            &format!("{agy}hard = {opus}\n{others}"),
+            "backend agy runs Claude in one step, and in another step or a tier the chains leave out the model chosen in agy; set the backend's model",
+        );
+    }
+    assert_refused(
+        &format!(
+            "{agy}hard = {opus}\nstandard = [\"agy:gemini-4-neon-high:high\"]\ntrivial = {opus}\n"
+        ),
+        "review.chains.standard: \"gemini-4-neon-high\" draws on agy's",
     );
 }
 
@@ -1043,7 +1054,7 @@ fn agy_settings(sandbox: &Sandbox, model: &str) {
 }
 
 #[test]
-fn a_claude_model_chosen_in_agy_is_skipped_for_agy_runs_gemini_only() {
+fn a_claude_model_chosen_in_agys_own_settings_is_skipped() {
     let sandbox = sandboxed();
     let repo = sandbox.repo();
     configure(
@@ -1063,7 +1074,7 @@ fn a_claude_model_chosen_in_agy_is_skipped_for_agy_runs_gemini_only() {
     assert!(
         shown["skipped"][0]["reason"]
             .as_str()
-            .is_some_and(|why| why.contains("agy runs Gemini only")),
+            .is_some_and(|why| why.contains("is not Gemini; choose a Gemini model in agy")),
         "{shown}"
     );
     assert!(reviews_run(&sandbox).is_empty(), "agy never reviews");
@@ -1367,8 +1378,7 @@ fn agy_out_of_quota_is_not_granted_again_while_the_review_waits_for_codex() {
 }
 
 /// agy's usage with two quota groups, each with a 5-hour and a weekly window, as agy prints it:
-/// Gemini 30% and 7% spent, Claude and GPT 24% and 63%, all resetting far ahead. agy still
-/// reports the Claude and GPT group, which Gantry no longer reads (ADR 0007).
+/// Gemini 30% and 7% spent, Claude and GPT 24% and 63%, all resetting far ahead.
 fn two_groups() -> String {
     let bucket = |window: &str, left: f64| json!({"id": window, "name": window, "window": window, "remaining_fraction": left, "reset_time": "2099-01-01T00:00:00Z"});
     json!({"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
@@ -1428,17 +1438,20 @@ fn agy_chip(feed: &Value) -> Value {
 }
 
 #[test]
-fn quota_agy_lists_only_the_gemini_groups_windows() {
+fn quota_agy_lists_the_gemini_and_the_claude_groups_windows() {
     let sandbox = Sandbox::new();
     sandbox.fake("agy", &agy_says(&two_groups()));
 
     let out = quota_agy(&sandbox);
 
     assert_eq!((out.code, out.stderr.as_str()), (0, ""), "{out:?}");
-    assert_eq!(out.stdout, "agy: Gemini Models: 5h 30%, weekly 7%\n");
+    assert_eq!(
+        out.stdout,
+        "agy: Gemini Models: 5h 30%, weekly 7%; Claude and GPT models: 5h 24%, weekly 63%\n"
+    );
     let json = sandbox.gantry(&["quota", "agy", "--json"]);
     let shown = shown(&json.stdout);
-    assert_eq!(shown["groups"].as_array().map(Vec::len), Some(1), "{shown}");
+    assert_eq!(shown["groups"].as_array().map(Vec::len), Some(2), "{shown}");
     assert_eq!(shown["error"], Value::Null, "{shown}");
 }
 
@@ -1473,7 +1486,10 @@ fn each_agy_reading_joins_the_usage_history_by_group_and_window_once() {
     let first = quota_agy(&sandbox);
     assert_eq!(
         (first.code, first.stdout.as_str()),
-        (0, "agy: Gemini Models: 5h 30%, weekly 7%\n"),
+        (
+            0,
+            "agy: Gemini Models: 5h 30%, weekly 7%; Claude and GPT models: 5h 24%, weekly 63%\n"
+        ),
         "{first:?}"
     );
     assert_eq!(
@@ -1487,10 +1503,12 @@ fn each_agy_reading_joins_the_usage_history_by_group_and_window_once() {
     assert_eq!(
         rows,
         [
+            "Claude and GPT models \"five_hour\" 24.0",
+            "Claude and GPT models \"weekly\" 63.0",
             "Gemini Models \"five_hour\" 30.0",
             "Gemini Models \"weekly\" 7.0",
         ],
-        "one row per Gemini window, none for the Claude and GPT group"
+        "one row per window of each group"
     );
 }
 
@@ -1602,7 +1620,8 @@ fn a_used_bucket_with_no_reset_is_unreadable_never_a_reset_that_passed() {
 
     // Every bucket of that answer is used and without a reset: each window is unknown.
     assert_eq!(
-        out.stdout, "agy: Gemini Models: 5h unknown, weekly unknown\n",
+        out.stdout,
+        "agy: Gemini Models: 5h unknown, weekly unknown; Claude and GPT models: 5h unknown, weekly unknown\n",
         "{out:?}"
     );
 }
@@ -1763,13 +1782,16 @@ fn several_gemini_groups_show_as_one_quota_the_gemini_models_one() {
 
     assert_eq!(
         (out.code, out.stdout.as_str()),
-        (0, "agy: Gemini Models: 5h 50%, weekly 10%\n"),
+        (
+            0,
+            "agy: Gemini Models: 5h 50%, weekly 10%; Claude and GPT models: 5h 90%, weekly 90%\n"
+        ),
         "{out:?}"
     );
     let json = sandbox.gantry(&["quota", "agy", "--json"]);
     assert_eq!(
         shown(&json.stdout)["groups"].as_array().map(Vec::len),
-        Some(1)
+        Some(2)
     );
 }
 
@@ -1832,30 +1854,29 @@ fn routing_holds_agy_on_the_one_quota_the_bar_shows_whatever_its_model() {
 }
 
 #[test]
-fn a_routing_cache_an_earlier_build_left_with_the_claude_group_is_asked_again() {
+fn a_cached_answer_without_the_quota_a_review_draws_on_is_asked_again() {
     let sandbox = sandboxed();
     let repo = sandbox.repo();
-    sandbox.fake("agy", &agy(&usage_left(), &agy_writes(CLEAN_REPORT)));
-    // An earlier build cached agy's whole answer, its Claude and GPT group with it.
+    configure(
+        &sandbox,
+        "[[review.backend]]\ncli = \"agy\"\nmodel = \"claude-opus-5-5-high\"\n",
+    );
+    sandbox.fake("agy", &agy(&two_groups(), &agy_writes(CLEAN_REPORT)));
+    // An earlier build cached agy's answer cut to its Gemini group.
+    let mut cut: Value = serde_json::from_str(&two_groups()).expect("the answer");
+    cut["command"]["data"]["groups"]
+        .as_array_mut()
+        .expect("its groups")
+        .truncate(1);
     let state = sandbox.path("state/gantry");
     fs::create_dir_all(&state).expect("the state dir");
-    fs::write(state.join("agy-usage.json"), usage_left()).expect("an earlier build's cache");
+    fs::write(state.join("agy-usage.json"), cut.to_string()).expect("an earlier build's cache");
 
-    let first = sandbox.gantry_in(&repo, &["review", "--standalone", "main", "t1"]);
-    assert_eq!(first.code, 0, "{first:?}");
-    assert_eq!(
-        usage_queries(&sandbox),
-        1,
-        "a fresh cache with the Claude group is not used"
-    );
-
-    let second = sandbox.gantry_in(&repo, &["review", "--standalone", "main", "t2"]);
-    assert_eq!(second.code, 0, "{second:?}");
-    assert_eq!(
-        usage_queries(&sandbox),
-        1,
-        "the Gemini-only cache it wrote is"
-    );
+    for label in ["t1", "t2"] {
+        let out = sandbox.gantry_in(&repo, &["review", "--standalone", "main", label]);
+        assert_eq!(out.code, 0, "{out:?}");
+        assert_eq!(usage_queries(&sandbox), 1, "asked once, then cached whole");
+    }
 }
 
 /// agy's usage with one Gemini group whose name is too long for one line.
