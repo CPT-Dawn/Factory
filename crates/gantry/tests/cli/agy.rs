@@ -1879,6 +1879,49 @@ fn a_cached_answer_without_the_quota_a_review_draws_on_is_asked_again() {
     }
 }
 
+#[test]
+fn a_claude_group_that_names_no_reset_is_shown_and_reviews_until_it_is_spent() {
+    // agy 1.5 sends no reset_time for its Claude group, used or not (2027-01-01).
+    let answer = |left: f64| {
+        let mut answer: Value = serde_json::from_str(&two_groups()).expect("the answer");
+        let buckets = answer["command"]["data"]["groups"][1]["buckets"]
+            .as_array_mut()
+            .expect("its buckets");
+        for bucket in buckets {
+            bucket["remaining_fraction"] = json!(left);
+            bucket
+                .as_object_mut()
+                .expect("a bucket")
+                .remove("reset_time");
+        }
+        answer.to_string()
+    };
+    for (left, shows, ran) in [
+        (0.99, "5h 1%, weekly 1%", "agy"),
+        (0.05, "5h 95%, weekly 95%", "codex"),
+    ] {
+        let sandbox = sandboxed();
+        let repo = sandbox.repo();
+        configure(
+            &sandbox,
+            "[[review.backend]]\ncli = \"agy\"\nmodel = \"claude-opus-5-5-high\"\n\n[[review.backend]]\ncli = \"codex\"\n",
+        );
+        sandbox.fake("agy", &agy(&answer(left), &agy_writes(CLEAN_REPORT)));
+        sandbox.fake("codex", &codex_writes(CLEAN_REPORT));
+
+        let quota = quota_agy(&sandbox);
+        assert!(
+            quota
+                .stdout
+                .contains(&format!("Claude and GPT models: {shows}")),
+            "{quota:?}"
+        );
+        let out = sandbox.gantry_in(&repo, &["review", "--standalone", "--json", "main", "t1"]);
+        assert_eq!(out.code, 0, "{out:?}");
+        assert_eq!(shown(&out.stdout)["backend"], ran, "{out:?}");
+    }
+}
+
 /// agy's usage with one Gemini group whose name is too long for one line.
 fn one_long_group() -> (String, String) {
     let name = format!("Gemini Models{}", " of the plan".repeat(20));

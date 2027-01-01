@@ -435,7 +435,7 @@ impl Agy {
         let stale = match said {
             quota::AgyUsage::Empty { until } => until <= now(),
             quota::AgyUsage::Unreadable(_) => true,
-            quota::AgyUsage::Left => false,
+            quota::AgyUsage::Left | quota::AgyUsage::Undated => false,
         };
         if cached && stale {
             usage = self.usage(true)?.0;
@@ -457,6 +457,7 @@ impl Agy {
             quota::AgyUsage::Empty { until } if until > now => {
                 Err(ReviewerError::OutOfQuota(Reset::On(until)))
             }
+            quota::AgyUsage::Undated => Err(ReviewerError::OutOfQuota(Reset::Unknown)),
             // An empty bucket whose reset has passed has its quota back.
             quota::AgyUsage::Left | quota::AgyUsage::Empty { .. } => Ok(()),
             quota::AgyUsage::Unreadable(why) => Err(ReviewerError::NoUsage(format!(

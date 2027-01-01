@@ -136,6 +136,8 @@ pub struct GroupWindow {
 pub enum WindowState {
     /// Some of it is spent, and it resets at `resets` (milliseconds since the epoch).
     Used { used_percent: u32, resets: i64 },
+    /// Some of it is spent, and the reading names no reset, as agy's Claude group does.
+    Undated { used_percent: u32 },
     /// None of it is spent, and nothing has started its clock: agy reports the reset of a
     /// window never touched as the Unix epoch.
     Unused,
@@ -152,6 +154,7 @@ impl GroupWindow {
                 used_percent,
                 resets,
             } if resets > now => Some(used_percent),
+            WindowState::Undated { used_percent } => Some(used_percent),
             WindowState::Unused => Some(0),
             _ => None,
         }
@@ -186,7 +189,7 @@ impl QuotaGroup {
                     used_percent,
                     resets,
                 } => UsageWindow::read(window.window, f64::from(used_percent), resets, seen),
-                WindowState::Unused | WindowState::Unknown => None,
+                WindowState::Undated { .. } | WindowState::Unused | WindowState::Unknown => None,
             })
             .collect()
     }
