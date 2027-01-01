@@ -352,6 +352,7 @@ impl Agy {
                 used_percent,
                 resets,
             } => resets <= now || f64::from(used_percent) < hold_at,
+            WindowState::Undated { used_percent } => f64::from(used_percent) < hold_at,
             WindowState::Unused => true,
             WindowState::Unknown => false,
         });
@@ -383,6 +384,7 @@ impl Agy {
                 used_percent,
                 resets,
             } => resets > now && f64::from(used_percent) >= hold_at,
+            WindowState::Undated { used_percent } => f64::from(used_percent) >= hold_at,
             WindowState::Unused | WindowState::Unknown => false,
         })
     }

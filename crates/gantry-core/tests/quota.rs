@@ -3,6 +3,7 @@
 
 use gantry_core::agy::Group;
 use gantry_core::quota::{self, AgyUsage, Candidate, Pick, Quota, Reset, Turn};
+use gantry_core::status::Agy;
 use gantry_core::timestamp::Timestamp;
 use gantry_core::usage::{GroupWindow, QuotaGroup, WindowKind, WindowState};
 
@@ -711,7 +712,7 @@ fn with_5h_bucket(bucket: &str) -> String {
 }
 
 #[test]
-fn a_bucket_with_no_fraction_or_no_reset_it_can_read_is_an_unknown_window() {
+fn a_bucket_with_no_fraction_or_a_garbled_reset_is_an_unknown_window() {
     for (case, bucket) in [
         (
             "no fraction",
@@ -721,7 +722,6 @@ fn a_bucket_with_no_fraction_or_no_reset_it_can_read_is_an_unknown_window() {
             "a fraction above 1",
             r#"{"window":"5h","remaining_fraction":1.5,"reset_time":"2026-11-24T03:32:03Z"}"#,
         ),
-        ("no reset", r#"{"window":"5h","remaining_fraction":0.5}"#),
         (
             "a garbled reset",
             r#"{"window":"5h","remaining_fraction":0.5,"reset_time":"soon"}"#,
@@ -934,14 +934,42 @@ fn agys_claude_group_is_a_quota_of_its_own_and_unused_without_a_reset() {
     );
     let claude = quota::agy_group(usage, Group::Claude);
     assert_eq!(quota::agy_usage(usage, &claude, HOLD), AgyUsage::Left);
-    let used = usage.replace(
+    // A reset that is there and can't be read is no reading, however much is left.
+    let garbled = usage.replace(
         r#""5h","remaining_fraction":1}"#,
-        r#""5h","remaining_fraction":0.5}"#,
+        r#""5h","remaining_fraction":0.5,"reset_time":"soon"}"#,
     );
     assert!(matches!(
-        quota::agy_usage(&used, &claude, HOLD),
+        quota::agy_usage(&garbled, &claude, HOLD),
         AgyUsage::Unreadable(_)
     ));
+    // A few calls later the same group still named no reset: its share stands all the same.
+    for (left, used_percent, said) in [
+        (0.995, 0, AgyUsage::Left),
+        (0.5, 50, AgyUsage::Left),
+        (0.1, 90, AgyUsage::Undated),
+        (0.0, 100, AgyUsage::Undated),
+    ] {
+        let used = usage.replace(
+            r#""5h","remaining_fraction":1}"#,
+            &format!(r#""5h","remaining_fraction":{left}}}"#),
+        );
+        assert_eq!(quota::agy_usage(&used, &claude, HOLD), said, "{left}");
+        let groups = quota::agy_groups(&used).expect("it reads");
+        assert_eq!(
+            groups[1].windows[0],
+            window(WindowKind::FiveHour, WindowState::Undated { used_percent }),
+            "{left}"
+        );
+        let read = Agy {
+            groups,
+            seen: Some(1),
+            ..Agy::default()
+        };
+        let out = said == AgyUsage::Undated;
+        assert_eq!(read.spent(Group::Claude, 0, HOLD), out, "{left}");
+        assert_eq!(read.back(Group::Claude, 0, HOLD), (!out).then_some(1));
+    }
     let gemini = quota::agy_group(usage, Group::Gemini);
     assert!(matches!(
         quota::agy_usage(usage, &gemini, HOLD),

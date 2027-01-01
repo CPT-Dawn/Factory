@@ -298,13 +298,16 @@ pub enum AgyUsage {
     /// A bucket is at the hold mark or empty; the group has quota again once the last such
     /// bucket resets.
     Empty { until: Timestamp },
+    /// A bucket is at the hold mark or empty, and the answer names no reset for it.
+    Undated,
     /// The answer names no buckets for the group, or none it can read: why.
     Unreadable(String),
 }
 
 /// Reads agy's usage for the model `group` (`Gemini Models`): each of its buckets (five-hour,
-/// weekly) has a `remaining_fraction` and a `reset_time`. A bucket `hold_at` percent spent or
-/// more holds the group until it resets, as Claude's and Codex's windows hold theirs.
+/// weekly) has a `remaining_fraction` and, but for the Claude group, a `reset_time`. A bucket
+/// `hold_at` percent spent or more holds the group until it resets, as Claude's and Codex's
+/// windows hold theirs, and is [`AgyUsage::Undated`] when the answer names no reset.
 pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
     let Ok(usage) = serde_json::from_str::<Value>(usage) else {
         return AgyUsage::Unreadable("its answer is not JSON".to_owned());
@@ -313,7 +316,7 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
     if buckets.is_empty() {
         return AgyUsage::Unreadable(format!("it shows no {group} quota"));
     }
-    let mut until = None;
+    let (mut until, mut undated) = (None, false);
     for bucket in buckets {
         let left = bucket_left(bucket);
         let reset = bucket_reset(bucket);
@@ -327,13 +330,11 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
                     "a {group} bucket has used some quota but reports no reset"
                 ));
             }
-            (Some(left), None) if !epoch_means_unused(left) => {
-                return AgyUsage::Unreadable(format!(
-                    "a {group} bucket has used some quota but reports no reset"
-                ));
-            }
             (Some(_), Some(reset)) if reset.unix_millis() == AGY_EPOCH_MILLIS => {}
-            (Some(left), _) if used_percent(left) < hold_at => {}
+            (Some(left), None) if bucket.get("reset_time").is_none() => {
+                undated |= used_percent(left) >= hold_at;
+            }
+            (Some(left), Some(_)) if used_percent(left) < hold_at => {}
             (Some(_), Some(reset)) => until = until.max(Some(reset)),
             _ => {
                 return AgyUsage::Unreadable(format!(
@@ -342,7 +343,11 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
             }
         }
     }
-    until.map_or(AgyUsage::Left, |until| AgyUsage::Empty { until })
+    match until {
+        _ if undated => AgyUsage::Undated,
+        Some(until) => AgyUsage::Empty { until },
+        None => AgyUsage::Left,
+    }
 }
 
 /// agy's quotas, its Gemini group then its Claude one, each with its 5-hour and weekly windows as
@@ -351,9 +356,10 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
 /// over whatever its shape. An answer with no Gemini group it can read can't be read; a Claude
 /// group that is missing or can't be read is left out, and takes nothing from the Gemini one.
 ///
-/// A bucket that agy reports with the Unix epoch as its reset, or with no reset, has no clock
-/// running: it is an unused window when its remaining fraction is 1, and unknown otherwise. It is
-/// never read as a reset that has passed.
+/// A bucket that agy reports with the Unix epoch as its reset has no clock running: it is an
+/// unused window when its remaining fraction is 1, and unknown otherwise. It is never read as a
+/// reset that has passed. A bucket with no reset in it is unused at 1 too, and below 1 a window
+/// whose share is known and whose reset is not.
 pub fn agy_groups(usage: &str) -> Result<Vec<QuotaGroup>, String> {
     let Ok(usage) = serde_json::from_str::<Value>(usage) else {
         return Err("its answer is not JSON".to_owned());
@@ -438,15 +444,15 @@ fn bucket_reset(bucket: &Value) -> Option<Timestamp> {
 }
 
 /// A bucket as agy printed it, for the display: the share left and when it resets, the reset
-/// a time that can stand (or the epoch, which says none).
-fn read_bucket(bucket: &Value) -> Option<(f64, i64)> {
+/// a time that can stand (or the epoch, which says none). None for a reset agy left out, as it
+/// does for its Claude group, used or not (2027-01-01).
+fn read_bucket(bucket: &Value) -> Option<(f64, Option<i64>)> {
     let left = bucket_left(bucket)?;
-    // agy leaves the reset out of a bucket nobody has used (2027-01-01).
-    let resets = match bucket.get("reset_time") {
-        None if epoch_means_unused(left) => AGY_EPOCH_MILLIS,
-        _ => bucket_reset(bucket)?.unix_millis(),
-    };
-    (resets == AGY_EPOCH_MILLIS || usage::representable(resets)).then_some((left, resets))
+    if bucket.get("reset_time").is_none() {
+        return Some((left, None));
+    }
+    let resets = bucket_reset(bucket)?.unix_millis();
+    (resets == AGY_EPOCH_MILLIS || usage::representable(resets)).then_some((left, Some(resets)))
 }
 
 /// Which window a bucket is: its `window` (`5h`, `weekly`), else what its id or name says.
@@ -467,16 +473,20 @@ fn bucket_window(bucket: &Value) -> Option<WindowKind> {
 }
 
 /// What a bucket says of its window.
-fn bucket_state(reading: Option<(f64, i64)>) -> WindowState {
+fn bucket_state(reading: Option<(f64, Option<i64>)>) -> WindowState {
     match reading {
-        Some((left, resets)) if resets == AGY_EPOCH_MILLIS => {
+        Some((left, None)) if epoch_means_unused(left) => WindowState::Unused,
+        Some((left, None)) => WindowState::Undated {
+            used_percent: usage::whole_percent(used_percent(left)),
+        },
+        Some((left, Some(resets))) if resets == AGY_EPOCH_MILLIS => {
             if epoch_means_unused(left) {
                 WindowState::Unused
             } else {
                 WindowState::Unknown
             }
         }
-        Some((left, resets)) if usage::representable(resets) => WindowState::Used {
+        Some((left, Some(resets))) if usage::representable(resets) => WindowState::Used {
             used_percent: usage::whole_percent(used_percent(left)),
             resets,
         },
