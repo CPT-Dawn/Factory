@@ -331,33 +331,76 @@ pub(crate) const ONE_CODEX: &str = "[[review.backend]]\ncli = \"codex\"\nconcurr
 const ONE_CODEX_THEN_CLAUDE: &str = "[[review.backend]]\ncli = \"codex\"\nconcurrency = 1\n\n\
      [[review.backend]]\ncli = \"claude\"\n";
 
-#[test]
-fn a_review_finding_its_backend_full_takes_the_next_one() {
-    let sandbox = Sandbox::new();
+/// Codex held by review `t1` at `gate`, in a sandbox that runs Codex, then Claude, and `t2`
+/// waiting for Codex's one slot.
+fn t2_waits_for_codex(
+    sandbox: &Sandbox,
+    codex: &str,
+) -> (std::process::Child, std::process::Child) {
     let repo = sandbox.repo();
-    configure(&sandbox, ONE_CODEX_THEN_CLAUDE);
-    let gate = gate(&sandbox);
-    sandbox.fake("codex", &codex_waits_for(&gate, CLEAN_REPORT));
+    configure(sandbox, ONE_CODEX_THEN_CLAUDE);
+    sandbox.fake("codex", codex);
     sandbox.fake("claude", &claude_writes(CLEAN_REPORT));
-    let mut first = sandbox.gantry_command(&["review", "--standalone", "main", "t1", "--json"]);
-    first.current_dir(&repo);
-    let first = support::spawn(first);
+    let review = |label: &str| {
+        let mut cmd = sandbox.gantry_command(&["review", "--standalone", "main", label, "--json"]);
+        cmd.current_dir(&repo);
+        support::spawn(cmd)
+    };
+    let first = review("t1");
     assert!(
-        world::poll_until(|| codex_log(&sandbox).len() == 1),
+        world::poll_until(|| codex_log(sandbox).len() == 1),
         "codex never started"
     );
+    let second = review("t2");
+    assert!(
+        world::poll_until(|| review_queue(sandbox).len() == 1),
+        "t2 never queued, with Claude free"
+    );
+    (first, second)
+}
 
-    let second = sandbox.gantry_in(&repo, &["review", "--standalone", "main", "t2", "--json"]);
+/// The backend a finished review's `--json` names.
+fn backend_of(review: std::process::Child) -> Value {
+    let run = support::finish(review);
+    assert_eq!(run.code, 0, "{run:?}");
+    let shown: Value = serde_json::from_str(&run.stdout).unwrap_or_default();
+    shown["backend"].clone()
+}
 
-    assert_eq!(second.code, 0, "{second:?}");
-    let shown: Value = serde_json::from_str(&second.stdout).unwrap();
-    assert_eq!(shown["backend"], "claude", "{shown}");
+#[test]
+fn a_review_takes_claude_once_it_has_waited_ten_minutes_for_another_vendors_slot() {
+    let sandbox = Sandbox::new();
+    let skew = sandbox.path("clock-skew");
+    let sandbox = sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew);
+    let gate = gate(&sandbox);
+    let (first, second) = t2_waits_for_codex(&sandbox, &codex_waits_for(&gate, CLEAN_REPORT));
+
+    // The next daemon takes t2's ask up again, which counts from when it first asked.
+    fs::write(&skew, "601").unwrap();
+    support::end_daemon(&sandbox, Signal::TERM);
+
+    assert_eq!(backend_of(second), "claude");
     open(&gate);
-    let first = support::finish(first);
-    assert_eq!(first.code, 0, "{first:?}");
-    let shown: Value = serde_json::from_str(&first.stdout).unwrap();
-    assert_eq!(shown["backend"], "codex", "{shown}");
-    assert_eq!(sandbox.calls("codex").len(), 1);
+    assert_eq!(backend_of(first), "codex");
+}
+
+#[test]
+fn a_waiting_review_takes_claude_at_once_when_the_other_vendor_runs_out() {
+    let sandbox = Sandbox::new();
+    let gate = gate(&sandbox);
+    let (reset, _) = reset_in_two_hours();
+    let codex = format!(
+        "echo start >> \"$0.log\"\nread go < '{}'\n{}",
+        gate.display(),
+        codex_out_of_quota(&reset)
+    );
+    let (first, second) = t2_waits_for_codex(&sandbox, &codex);
+
+    open(&gate);
+
+    assert_eq!(backend_of(first), "claude");
+    assert_eq!(backend_of(second), "claude");
+    assert_eq!(codex_log(&sandbox).len(), 1, "t2 never tried codex");
 }
 
 #[test]
@@ -443,16 +486,23 @@ fn a_running_reviews_slot_outlives_a_daemon_restart_until_the_review_ends() {
         );
 
         support::end_daemon(&sandbox, signal);
-        let second = sandbox.gantry_in(&repo, &["review", "--standalone", "main", "t2", "--json"]);
+        let mut second = sandbox.gantry_command(&["review", "--standalone", "main", "t2"]);
+        second.current_dir(&repo);
+        let second = support::spawn(second);
 
-        assert_eq!(second.code, 0, "{signal:?}: {second:?}");
-        let shown: Value = serde_json::from_str(&second.stdout).unwrap();
-        assert_eq!(
-            shown["backend"], "claude",
-            "{signal:?}: t1 still holds codex: {shown}"
+        assert!(
+            world::poll_until(|| review_queue(&sandbox).len() == 1),
+            "{signal:?}: t1 still holds codex, so t2 waits"
         );
         assert_eq!(running_on(&sandbox, "codex"), Some(1), "{signal:?}");
         open(&gate);
+        assert!(
+            world::poll_until(|| codex_log(&sandbox).len() == 3),
+            "{signal:?}: t2 never got t1's slot"
+        );
+        open(&gate);
+        let second = support::finish(second);
+        assert_eq!(second.code, 0, "{signal:?}: {second:?}");
         let first = support::finish(first);
         assert_eq!(first.code, 0, "{signal:?}: {first:?}");
         assert!(
@@ -602,13 +652,19 @@ fn codex_writes(report: &str) -> String {
     )
 }
 
-/// The reviews `gantry status` says wait for a slot, oldest first.
+/// The places of the reviews `gantry status` says wait for a slot, oldest first: who waits and
+/// since when, without what for, which a daemon says only once the review asks it.
 fn review_queue(sandbox: &Sandbox) -> Vec<Value> {
     let status = sandbox.gantry(&["status", "--json"]);
-    serde_json::from_str::<Value>(&status.stdout)
+    let mut queue = serde_json::from_str::<Value>(&status.stdout)
         .ok()
         .and_then(|status| status["review_queue"].as_array().cloned())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    for place in queue.iter_mut().filter_map(Value::as_object_mut) {
+        place.remove("waits_for");
+        place.remove("stand_in");
+    }
+    queue
 }
 
 #[test]

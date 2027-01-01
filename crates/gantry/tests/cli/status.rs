@@ -164,7 +164,7 @@ fn json_gives_every_field_of_every_section() {
         .collect();
     assert_eq!(
         names,
-        ["agy-gemini", "codex", "claude"],
+        ["agy-gemini", "codex", "agy-claude", "claude"],
         "the default backends: {shown}"
     );
     assert_eq!(

@@ -1,7 +1,8 @@
 //! The quota state machine, the router's pick and the out-of-quota readers (spec #1,
 //! "Reviewer router").
 
-use gantry_core::quota::{self, AgyUsage, Candidate, Pick, Quota, Reset};
+use gantry_core::agy::Group;
+use gantry_core::quota::{self, AgyUsage, Candidate, Pick, Quota, Reset, Turn};
 use gantry_core::timestamp::Timestamp;
 use gantry_core::usage::{GroupWindow, QuotaGroup, WindowKind, WindowState};
 
@@ -19,6 +20,8 @@ fn idle(quota: Quota) -> Candidate {
         quota,
         running: 0,
         concurrency: 1,
+        turn: Turn::OtherVendor,
+        spent: false,
     }
 }
 
@@ -27,6 +30,8 @@ fn full() -> Candidate {
         quota: Quota::Unknown,
         running: 1,
         concurrency: 1,
+        turn: Turn::OtherVendor,
+        spent: false,
     }
 }
 
@@ -105,7 +110,11 @@ fn the_router_takes_the_first_backend_with_quota_and_a_free_slot_or_says_why_not
         ("none", vec![], Pick::OutOfQuota { until: None }),
     ];
     for (case, candidates, picked) in cases {
-        assert_eq!(quota::pick(&candidates, at(T10_00)), picked, "{case}");
+        assert_eq!(
+            quota::pick(&candidates, at(T10_00), at(T11_00)),
+            picked,
+            "{case}"
+        );
     }
 }
 
@@ -113,10 +122,99 @@ fn the_router_takes_the_first_backend_with_quota_and_a_free_slot_or_says_why_not
 fn a_waiting_review_looks_again_at_the_first_reset_to_come() {
     let cooling = |seconds| idle(Quota::CoolingDown { until: at(seconds) });
     let waits = [full(), cooling(T13_00), cooling(T11_00)];
+    let next = |candidates: &[Candidate], now| {
+        quota::waiting(candidates, at(now), at(T10_00 + 600)).next_look
+    };
 
-    assert_eq!(quota::next_look(&waits, at(T10_00)), Some(at(T11_00)));
-    assert_eq!(quota::next_look(&waits, at(T11_00)), Some(at(T13_00)));
-    assert_eq!(quota::next_look(&[full()], at(T10_00)), None);
+    assert_eq!(next(&waits, T10_00), Some(at(T11_00)));
+    assert_eq!(next(&waits, T11_00), Some(at(T13_00)));
+    assert_eq!(next(&[full()], T10_00), None);
+}
+
+/// Ten minutes after 10:00, when a review that asked at 10:00 has waited its time (#421).
+const T10_10: i64 = T10_00 + 600;
+
+fn agy_claude(candidate: Candidate) -> Candidate {
+    Candidate {
+        turn: Turn::WhenOut,
+        ..candidate
+    }
+}
+
+fn claude(candidate: Candidate) -> Candidate {
+    Candidate {
+        turn: Turn::WhenLate,
+        ..candidate
+    }
+}
+
+#[test]
+fn a_busy_reviewer_of_another_vendor_is_waited_for_and_one_that_is_out_is_not() {
+    let free = || idle(Quota::Unknown);
+    let out = || idle(Quota::CoolingDown { until: at(T13_00) });
+    let spent = Candidate {
+        spent: true,
+        ..full()
+    };
+    // (case, [gemini, agy's claude, claude], the pick at 10:00, the pick at 10:10)
+    let cases = [
+        (
+            "free",
+            [free(), free(), free()],
+            Pick::Take(0),
+            Pick::Take(0),
+        ),
+        ("busy", [full(), free(), free()], Pick::Wait, Pick::Take(2)),
+        ("out", [out(), free(), free()], Pick::Take(1), Pick::Take(1)),
+        (
+            "out by its usage",
+            [spent, free(), free()],
+            Pick::Take(1),
+            Pick::Take(1),
+        ),
+        (
+            "out, agy's claude busy",
+            [out(), full(), free()],
+            Pick::Take(2),
+            Pick::Take(2),
+        ),
+        (
+            "busy, claude out",
+            [full(), free(), out()],
+            Pick::Wait,
+            Pick::Wait,
+        ),
+    ];
+    for (case, [gemini, second, third], first, late) in cases {
+        let chain = [gemini, agy_claude(second), claude(third)];
+        let picked = |now| quota::pick(&chain, at(now), at(T10_10));
+        assert_eq!(picked(T10_00), first, "{case}");
+        assert_eq!(picked(T10_10 - 1), first, "{case}");
+        assert_eq!(picked(T10_10), late, "{case}");
+    }
+}
+
+#[test]
+fn a_waiting_review_names_the_slots_it_may_take_and_the_claude_that_stands_in() {
+    let waits = |chain: &[Candidate]| quota::waiting(chain, at(T10_00), at(T10_10));
+
+    let busy = waits(&[
+        full(),
+        agy_claude(idle(Quota::Unknown)),
+        claude(idle(Quota::Unknown)),
+    ]);
+    assert_eq!(busy.slots, [0]);
+    assert_eq!(busy.stand_in, Some(2));
+    assert_eq!(busy.next_look, Some(at(T10_10)));
+
+    let all_busy = waits(&[full(), agy_claude(full()), claude(full())]);
+    assert_eq!(
+        all_busy.slots,
+        [0, 2],
+        "agy's claude never follows a busy gemini"
+    );
+    assert_eq!(all_busy.stand_in, None);
+    assert_eq!(all_busy.next_look, None);
 }
 
 #[test]
@@ -125,9 +223,11 @@ fn a_concurrency_above_one_lets_that_many_reviews_run() {
         quota: Quota::Unknown,
         running: 1,
         concurrency: 2,
+        turn: Turn::OtherVendor,
+        spent: false,
     };
 
-    assert_eq!(quota::pick(&[two], at(T10_00)), Pick::Take(0));
+    assert_eq!(quota::pick(&[two], at(T10_00), at(T11_00)), Pick::Take(0));
 }
 
 #[test]
@@ -356,7 +456,7 @@ fn agys_usage_that_names_no_buckets_for_the_group_is_unreadable() {
 }
 
 #[test]
-fn agy_has_one_quota_group_and_it_is_the_one_shown() {
+fn agys_gemini_and_claude_groups_are_the_ones_shown() {
     let unlisted = r#"{"command": {"data": {"groups": [
         {"name": "Claude and GPT models", "buckets": []},
         {"name": "Gemini Models", "buckets": []}]}}}"#;
@@ -374,7 +474,7 @@ fn agy_has_one_quota_group_and_it_is_the_one_shown() {
         ("{}", "Gemini Models"),
     ];
     for (usage, group) in cases {
-        assert_eq!(quota::agy_group(usage), group, "{usage}");
+        assert_eq!(quota::agy_group(usage, Group::Gemini), group, "{usage}");
     }
     for usage in [AGY_USAGE, AGY_USAGE_OLD] {
         let shown = quota::agy_groups(usage).expect("a readable answer");
@@ -383,7 +483,7 @@ fn agy_has_one_quota_group_and_it_is_the_one_shown() {
                 .iter()
                 .map(|group| group.name.as_str())
                 .collect::<Vec<_>>(),
-            [quota::agy_group(usage)],
+            [Group::Gemini, Group::Claude].map(|group| quota::agy_group(usage, group)),
             "{usage}"
         );
     }
@@ -551,18 +651,18 @@ fn used(percent: u32, resets: &str) -> WindowState {
 }
 
 #[test]
-fn agys_usage_reads_only_the_gemini_groups_five_hour_and_weekly_windows() {
+fn agys_usage_reads_the_gemini_groups_five_hour_and_weekly_windows() {
     let groups = quota::agy_groups(AGY_USAGE).expect("the real answer reads");
 
     assert_eq!(
-        groups,
-        vec![QuotaGroup {
+        groups[0],
+        QuotaGroup {
             name: "Gemini Models".to_owned(),
             windows: vec![
                 window(WindowKind::FiveHour, used(30, "2026-11-24T03:32:03Z")),
                 window(WindowKind::Weekly, used(7, "2026-11-30T22:32:03Z")),
             ],
-        },]
+        }
     );
 }
 
@@ -695,7 +795,10 @@ fn agys_one_quota_is_its_gemini_models_group_else_its_first_gemini_group() {
             .collect()
     };
     // The older answer lists Argon's quota apart, after the Gemini group.
-    assert_eq!(names(AGY_USAGE_OLD), ["Gemini Models"]);
+    assert_eq!(
+        names(AGY_USAGE_OLD),
+        ["Gemini Models", "Claude and GPT models"]
+    );
     let unnamed = r#"{"command":{"data":{"groups":[
         {"name":"Gemini A","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]},
         {"name":"Gemini B","buckets":[{"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:32:03Z"}]}]}}}"#;
@@ -742,7 +845,11 @@ fn a_group_other_than_the_one_quota_is_passed_over_whatever_its_shape() {
                     .collect::<Vec<_>>()
             });
             assert_eq!(shown, Ok(vec!["Gemini Models".to_owned()]), "{usage}");
-            assert_eq!(quota::agy_group(&usage), "Gemini Models", "{usage}");
+            assert_eq!(
+                quota::agy_group(&usage, Group::Gemini),
+                "Gemini Models",
+                "{usage}"
+            );
         }
     }
 }
@@ -778,7 +885,7 @@ fn an_answer_with_no_quota_group_to_read_says_why_it_is_unreadable() {
 }
 
 #[test]
-fn an_answer_with_no_gemini_group_is_unreadable_for_agy_runs_gemini_only() {
+fn an_answer_with_no_gemini_group_is_unreadable() {
     let claude_only = r#"{"command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[
         {"window":"5h","remaining_fraction":0.5,"reset_time":"2026-11-24T03:33:56Z"}]}]}}}"#;
     assert_eq!(
@@ -804,15 +911,34 @@ fn a_garbled_claude_and_gpt_group_leaves_the_gemini_reading_whole() {
 }
 
 #[test]
-fn agys_answer_cut_to_gemini_keeps_no_other_group_or_line() {
-    let cut = quota::agy_gemini_only(AGY_USAGE);
-    assert!(!cut.contains("Claude"), "{cut}");
+fn agys_claude_group_is_a_quota_of_its_own_and_unused_without_a_reset() {
+    // As agy 1.5 answered on 2027-01-01, cut to the fields read: a bucket nobody has used has no
+    // reset_time.
+    let usage = r#"{"command":{"data":{"groups":[
+        {"name":"Gemini Models","buckets":[
+            {"id":"gemini-weekly","window":"weekly","remaining_fraction":0,"reset_time":"2027-01-01T22:16:17Z"},
+            {"id":"gemini-5h","window":"5h","remaining_fraction":0.5,"reset_time":"2027-01-01T14:46:40Z"}]},
+        {"name":"Claude and GPT models","buckets":[
+            {"id":"3p-weekly","window":"weekly","remaining_fraction":1},
+            {"id":"3p-5h","window":"5h","remaining_fraction":1}]}]}}}"#;
+    let groups = quota::agy_groups(usage).expect("it reads");
     assert_eq!(
-        quota::agy_groups(&cut),
-        quota::agy_groups(AGY_USAGE),
-        "the Gemini reading is unchanged"
+        groups[1],
+        QuotaGroup {
+            name: "Claude and GPT models".to_owned(),
+            windows: vec![
+                window(WindowKind::FiveHour, WindowState::Unused),
+                window(WindowKind::Weekly, WindowState::Unused),
+            ],
+        }
     );
-    assert_eq!(quota::agy_gemini_only("not json"), "not json");
+    let claude = quota::agy_group(usage, Group::Claude);
+    assert_eq!(quota::agy_usage(usage, &claude, HOLD), AgyUsage::Left);
+    let gemini = quota::agy_group(usage, Group::Gemini);
+    assert!(matches!(
+        quota::agy_usage(usage, &gemini, HOLD),
+        AgyUsage::Empty { .. }
+    ));
 }
 
 #[test]

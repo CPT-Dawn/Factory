@@ -360,6 +360,8 @@ impl Store {
                     repo: row.get(2)?,
                     tier: row.get(3)?,
                     since: row.get(4)?,
+                    waits_for: Vec::new(),
+                    stand_in: None,
                 },
                 review: pid.zip(start).map(|(pid, start)| Process { pid, start }),
                 told: row.get(7)?,

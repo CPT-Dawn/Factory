@@ -151,8 +151,9 @@ fn stretches(harness: &Harness, history: &[HistoryRow]) -> Vec<(i64, i64, f64)> 
             .filter(|r| r.harness == harness.name && r.window == WindowKind::Weekly)
             .filter(|r| r.used_percent.is_finite())
     };
-    // The keeper once kept a row for every group agy listed, another vendor's too. The latest
-    // row of a group the harness's models draw on names the one it keeps now.
+    // The keeper keeps a row for each of agy's quota groups, Claude's too, and once kept one for
+    // every group agy listed. The latest row of a group the harness's models draw on names the
+    // plan's own.
     let Some(plan) = weekly().rfind(|r| r.group.as_deref().is_none_or(|g| harness.sells(g))) else {
         return found;
     };

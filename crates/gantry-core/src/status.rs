@@ -7,9 +7,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::agy::Group;
 use crate::lab::{ago, base_name};
 use crate::timestamp::Timestamp;
-use crate::usage::{QuotaGroup, UsageReading, WindowKind, WindowState};
+use crate::usage::{GroupWindow, QuotaGroup, UsageReading, WindowKind, WindowState};
 
 /// Everything `gantry status` shows.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +191,22 @@ pub struct QueuedReview {
     pub tier: Option<String>,
     /// When it began to wait, in milliseconds since the epoch.
     pub since: i64,
+    /// The backends with quota whose slots it waits for. Empty until this daemon has looked: a
+    /// place an earlier daemon kept names none before its review asks again.
+    #[serde(default)]
+    pub waits_for: Vec<String>,
+    /// The same-vendor backend it takes when no other slot frees in time; none when that one
+    /// has no room either.
+    #[serde(default)]
+    pub stand_in: Option<StandIn>,
+}
+
+/// The same-vendor backend a waiting review falls back to, and when.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandIn {
+    pub backend: String,
+    /// In milliseconds since the epoch.
+    pub at: i64,
 }
 
 /// One review backend's quota and load.
@@ -324,15 +341,11 @@ impl Agy {
             .is_some_and(|seen| (0..within).contains(&(now - seen)))
     }
 
-    /// When the reading says agy's quota is back at `now` (milliseconds since the epoch): its
+    /// When the reading says agy's quota `group` is back at `now` (milliseconds since the epoch): its
     /// time, once it read a group and every window of it stands under `hold_at` percent or has
     /// reset since. None while the answer can't be read, or a window can't be placed.
-    pub fn back(&self, now: i64, hold_at: f64) -> Option<i64> {
-        let mut windows = self
-            .groups
-            .iter()
-            .flat_map(|group| &group.windows)
-            .peekable();
+    pub fn back(&self, group: Group, now: i64, hold_at: f64) -> Option<i64> {
+        let mut windows = self.windows(group).peekable();
         let read = self.error.is_none() && windows.peek().is_some();
         let under = windows.all(|window| match window.state {
             WindowState::Used {
@@ -343,6 +356,26 @@ impl Agy {
             WindowState::Unknown => false,
         });
         self.seen.filter(|_| read && under)
+    }
+
+    /// The windows the reading has of agy's quota `group`; none when it lists none.
+    fn windows(&self, group: Group) -> impl Iterator<Item = &GroupWindow> {
+        self.groups
+            .iter()
+            .filter(move |read| Group::of(&read.name) == Some(group))
+            .flat_map(|read| &read.windows)
+    }
+
+    /// Whether the reading says agy's quota `group` is out at `now` (milliseconds since the
+    /// epoch): a window that has not reset since stands at `hold_at` percent or more.
+    pub fn spent(&self, group: Group, now: i64, hold_at: f64) -> bool {
+        self.windows(group).any(|window| match window.state {
+            WindowState::Used {
+                used_percent,
+                resets,
+            } => resets > now && f64::from(used_percent) >= hold_at,
+            WindowState::Unused | WindowState::Unknown => false,
+        })
     }
 
     /// `agy usage unreadable: <why>` while the answer can't be read.
@@ -597,6 +630,29 @@ fn review(status: &Status, rows: &mut Vec<String>) {
             rows.push(format!("    {why}"));
         }
     }
+    let now = status.now;
+    let queued = status
+        .review_queue
+        .iter()
+        .map(|review| {
+            let waits_for = match (review.waits_for.is_empty(), &review.stand_in) {
+                (true, _) => String::new(),
+                (false, None) => format!(", for {}", review.waits_for.join(", ")),
+                (false, Some(stand_in)) => format!(
+                    ", for {} until {}, then {}",
+                    review.waits_for.join(", "),
+                    moment(stand_in.at, now),
+                    stand_in.backend
+                ),
+            };
+            format!(
+                "  queued {} {}{waits_for}",
+                review.label.as_deref().unwrap_or("a review"),
+                ago(now / 1000, review.since / 1000)
+            )
+        })
+        .collect();
+    listed(rows, queued, QUEUE_ROWS, "queued for a slot");
 }
 
 fn claude(status: &Status, rows: &mut Vec<String>) {

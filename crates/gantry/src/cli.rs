@@ -299,7 +299,7 @@ pub enum QuotaCommand {
         #[arg(long, value_name = "TIME")]
         since: Option<String>,
     },
-    /// agy's Gemini quota: its 5-hour and weekly windows, or why its usage can't be read
+    /// agy's two quotas, Gemini and Claude: the 5-hour and weekly windows of each, or why its usage can't be read
     Agy,
 }
 

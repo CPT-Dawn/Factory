@@ -76,34 +76,34 @@ gantry review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-
 - The tier picks the chain of reviewers, as review.sh's did: a spec review (`spec-*`) is the `spec` tier, whatever the diff or tag, on its own chain; a diff of only
   docs and config (at most 400 lines), or of at most 5 lines and no test, is `trivial` unless tagged hard; else
   the caller's tier, or standard. The chains and pools are gantry's config (`[review.chains]`, `config.rs`),
-  review.sh's by default. Each pool has 2 slots: a busy pool passes the review to the chain's next, and the
-  chain's last waits. A pool out of quota (agy's free `/usage`, or a quota error mid-run) cools down until its
+  review.sh's by default. Each pool has 2 slots, and `[agy] concurrency` gives `agy-gemini` another number. A busy pool passes the review
+  to the chain's next, except to Claude: a review waits up to 10 minutes for a slot of another vendor's reviewer that has quota, then takes `claude`, and never `agy-claude` (#421, ADR 0010).
+  `gantry status` names each waiting review, the pools it waits for and when Claude takes it. A pool out of quota (agy's free `/usage`, or a quota error mid-run) cools down until its
   reset. A failed `claude -p` counts as out of quota when its `result` or stderr says a plan limit (`You've hit your session limit · resets 3:45pm`, `usage limit reached|<epoch>`), a rate limit (`rate_limit_error`, HTTP 429 as a status) or a message naming a reset (`resets 3:45pm`, `resets Mon 12:00am`): the pool cools until the reset named, else for an hour, and any other failure is a failed run; a mid-run hit tries the same pool's next model first when it is next in the chain. Standard and
   trivial reviews leave the Gemini pool alone while its 5-hour bucket is under 20%. An agy pool holds, as Claude and
   Codex do, once `[agy] hold_at_percent` (default 90, more than 0 and at most 100) of either bucket of its group is
   spent, until that bucket resets: it cools down and the chain's next takes the review. Each reading the daemon takes
   of agy's usage (`gantry status`, `gantry cockpit`, `gantry quota agy`) joins the usage history as harness `agy`,
-  one row per touched window of its one quota group, as its whole percent; a review's own usage query runs in the review's
+  one row per touched window of each of its two quota groups, as its whole percent; a review's own usage query runs in the review's
   process and is not the daemon's reading.
-- The default pools are `agy-gemini` (agy's one quota group: agy runs Gemini only, ADR 0007), `codex` and `claude`. Every model
-  draws on agy's one quota group, the one `gantry quota agy` and the cockpit show: `Gemini Models` in agy's `/usage`,
+- The default pools are `agy-gemini`, `codex`, `agy-claude` and `claude`. agy has two quota groups, one for each of its pools, and one that
+  is out never holds the other (ADR 0010): `agy-claude` draws on `Claude and GPT models`. Every Gemini model draws on one group, the one the cockpit shows: `Gemini Models` in agy's `/usage`,
   else the first Gemini group it lists (its older answer listed Argon's apart), so Argon, Carbon and Hydrogen are
-  held with Neon and Flash, and the 20% reserve covers them all. Every default chain walks agy (Gemini), then Codex, then local Claude, at the tier's effort (ADR 0007): hard and spec (`[review.chains] spec`) are Neon high, Codex high, Claude Opus high; `[codex] enabled = false` takes the Codex steps out of every chain ([codex-quota.md](codex-quota.md)); a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
+  held with Neon and Flash, and the 20% reserve covers them all. Every default chain walks agy (Gemini), then Codex, then agy's Claude, then local Claude, at the tier's effort (ADR 0007, ADR 0010), and the two Claude steps run the same model family and effort: hard and spec (`[review.chains] spec`) are Neon high, Codex high, Claude Opus high; `[codex] enabled = false` takes the Codex steps out of every chain ([codex-quota.md](codex-quota.md)); a config that sets a `hard` chain and no `spec` chain runs spec reviews on its `hard` chain, as before the spec tier existed;
   standard is Neon medium, Codex medium, Claude Sonnet medium; trivial is the light Gemini
   model agy lists (Flash while `agy models` lists it, else Hydrogen, else the first Gemini family with a level it
   lists, whichever that is, Argon too; at high, else medium, else low), then Neon low, Codex low,
   Claude Sonnet low. A default step on a model `agy models` doesn't list is left out, and a model the config names
-  for agy that it doesn't list is refused when a review loads the config, before any review runs (#174), as is a Claude or GPT model named for agy, listed or not (exit 3, one line naming the fix); a Claude or GPT model chosen in agy's own settings skips the agy pool; agy is asked
+  for agy that it doesn't list is refused when a review loads the config, before any review runs (#174), as is a GPT model named for agy, listed or not, and an agy backend given both Gemini and Claude models (exit 3, one line naming the fix); a Claude or GPT model chosen in agy's own settings skips the agy pool; agy is asked
   once per review, and nothing is kept. Where agy gives no listing, nothing is checked
   and trivial starts at Neon low. Argon is in none of their fixed steps, but a chain may name it
-  (`agy-gemini:gemini-4-argon-high:high`). A review passes a busy pool for the next in its chain with room, and
-  waits for a slot when every one is busy.
+  (`agy-gemini:gemini-4-argon-high:high`). A review waits for a slot when every pool is busy.
 - A run that fails or times out (the CLI exits non-zero, is killed at its timeout, writes no report, or
   a report with no verdict) moves the review to the chain's next harness, with one stderr line,
   `gantry: <pool> failed: <why>`, and the pool in the event's `failed`; a run that fails on the last
   harness left (or with only pools cooled earlier in the chain left, which it never walks back to) is the
   review's failure, its stderr line keeping every other harness's note. A report with findings is the review's verdict: it never moves on.
-- A review Claude ran is same-vendor: Claude's agents write the work. Its report opens with
+- A review Claude ran, on Claude Code or on agy, is same-vendor: Claude's agents write the work. Its report opens with
   `> Same-vendor review: Claude reviewed this, not a second vendor.`, and its event and `--json` carry
   `same_vendor` (`true`).
 - The Claude stand-in runs on its reviewer instructions alone. Its system prompt says what it is and carries the
@@ -117,7 +117,7 @@ gantry review [--tier <tier>] [--escalation] --skill <its checkout's codex/code-
   (`claude-opus-5-6`), not the alias it was asked by (`opus`). A run Claude refuses (`stop_reason` `refusal`) is
   a failed run and moves on like any other; when no harness is left, the event's `outcome` is `refused`, not
   `error`, and it has no verdict.
-- An agy pool whose usage answer can't be read (the query fails, or the answer shows no buckets for its one
+- An agy pool whose usage answer can't be read (the query fails, or the answer shows no buckets for its
   quota group) is skipped with one stderr line, `gantry: <pool> skipped: <why>`, and `gantry status` shows its quota
   as unknown with the reason until a review learns it again.
 

@@ -257,12 +257,10 @@ fn agy_answer(args: &[&str]) -> Result<String, String> {
 }
 
 fn agy_usage_query() -> Result<String, String> {
-    // Only the Gemini groups: nothing that reads or caches the answer sees another vendor's.
     agy_answer(&["-p", "/usage", "--output-format", "json"])
-        .map(|answer| quota::agy_gemini_only(&answer))
 }
 
-/// Writes agy's usage `answer`, its Gemini groups only (ADR 0007), to `cache` whole: a review
+/// Writes agy's usage `answer` to `cache` whole: a review
 /// reading it alongside never sees half an answer. One that can't be read is not written, and a
 /// write that fails costs the next review only a query of its own.
 pub fn keep_agy_usage(cache: &Path, answer: &str) {
@@ -271,7 +269,7 @@ pub fn keep_agy_usage(cache: &Path, answer: &str) {
     }
     let mut fresh = cache.as_os_str().to_owned();
     fresh.push(format!(".{}", std::process::id()));
-    let written = fs::write(&fresh, quota::agy_gemini_only(answer));
+    let written = fs::write(&fresh, answer);
     if written.and_then(|()| fs::rename(&fresh, cache)).is_err() {
         let _ = fs::remove_file(&fresh);
     }
@@ -414,14 +412,11 @@ impl Agy {
             .ok()
             .and_then(|modified| SystemTime::now().duration_since(modified).ok())
             .is_some_and(|age| age < AGY_USAGE_FRESH);
-        if let Ok(usage) = fs::read_to_string(&self.usage_cache) {
-            if quota::agy_gemini_only(&usage) != usage {
-                // An earlier build cached agy's whole answer, another vendor's groups with it
-                // (ADR 0007): it goes unused, and the query below replaces it.
-                let _ = fs::remove_file(&self.usage_cache);
-            } else if fresh && !ask {
-                return Ok((usage, true));
-            }
+        if fresh
+            && !ask
+            && let Ok(usage) = fs::read_to_string(&self.usage_cache)
+        {
+            return Ok((usage, true));
         }
         let usage = agy_usage_query()
             .map_err(|why| ReviewerError::NoUsage(format!("its usage query {why}")))?;
@@ -429,16 +424,22 @@ impl Agy {
         Ok((usage, false))
     }
 
-    /// Whether agy's one quota group, the one the bar shows, has some left by its usage query,
-    /// whichever model this review runs, and more than the reserve this review must leave.
-    fn quota_left(&self) -> Result<(), ReviewerError> {
+    /// Whether agy's quota `drawn`, the one this review's model draws on, has some left by its
+    /// usage query, and more than the reserve this review must leave.
+    fn quota_left(&self, drawn: agy::Group) -> Result<(), ReviewerError> {
         let (mut usage, cached) = self.usage(false)?;
-        let mut group = quota::agy_group(&usage);
+        let mut group = quota::agy_group(&usage, drawn);
         let mut said = quota::agy_usage(&usage, &group, self.hold_at);
-        // A cached answer may name an empty bucket whose reset has come since: ask again.
-        if cached && matches!(said, quota::AgyUsage::Empty { until } if until <= now()) {
+        // A cached answer may name an empty bucket whose reset has come since, or lack the
+        // quota this review draws on, as one an earlier build cut to Gemini's does: ask again.
+        let stale = match said {
+            quota::AgyUsage::Empty { until } => until <= now(),
+            quota::AgyUsage::Unreadable(_) => true,
+            quota::AgyUsage::Left => false,
+        };
+        if cached && stale {
             usage = self.usage(true)?.0;
-            group = quota::agy_group(&usage);
+            group = quota::agy_group(&usage, drawn);
             said = quota::agy_usage(&usage, &group, self.hold_at);
         }
         if let Some(reserve) = self.reserve
@@ -497,15 +498,17 @@ impl Reviewer for Agy {
     }
 
     fn preflight(&self) -> Result<(), ReviewerError> {
-        // A model chosen in agy's own settings is not checked with the config: a Claude or GPT
-        // one there would run another vendor through agy.
+        // A model chosen in agy's own settings is not checked with the config: a Claude one there
+        // would review as another vendor's, and a GPT one is never agy's to run (ADR 0010).
         let model = self.quota_model();
-        if !agy::gemini(&model) {
-            return Err(ReviewerError::Unready(format!(
-                "its model {model:?} is not Gemini, and agy runs Gemini only (ADR 0007); choose a Gemini model in agy or name one in the config"
-            )));
-        }
-        self.quota_left()?;
+        let drawn = agy::Group::of(&model)
+            .filter(|&group| self.model.is_some() || group == agy::Group::Gemini)
+            .ok_or_else(|| {
+                ReviewerError::Unready(format!(
+                    "its model {model:?} is not Gemini; choose a Gemini model in agy or name one in the config"
+                ))
+            })?;
+        self.quota_left(drawn)?;
         sandbox_active(self.namespaces.as_ref())
     }
 

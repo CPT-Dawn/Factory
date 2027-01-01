@@ -18,7 +18,8 @@
 //! same pool's next model when that is next, else the next pool, once this one is cooled down.
 //! A run that fails or times out (or leaves no report, or one with no verdict) hands it to the
 //! next pool too, without a cooldown; one with findings is the verdict and never moves on. A
-//! review Claude ran is same-vendor: its event and report say so (spec #215, ADR 0007).
+//! review Claude ran, on Claude Code or on agy, is same-vendor: its event and report say so (ADR
+//! 0007, ADR 0010).
 //! A ticket's rounds 1 and 2 start with what the ticket drew from its tier's reviewer trial, if
 //! there is one ([`crate::reviewer_trial`]), and an eval may name the one step it runs (`--setting`).
 //!
@@ -67,8 +68,8 @@ use crate::log;
 use crate::output::{Done, Failure};
 use crate::paths::{Paths, expand_home, renamed};
 use crate::protocol::{
-    AcquireParams, AcquireResult, BackendSlots, QuotaParam, QuotaParams, REVIEW_ACQUIRE,
-    REVIEW_BEGIN, REVIEW_QUOTA, ReviewBegun, ReviewRef,
+    AcquireParams, AcquireResult, QuotaParam, QuotaParams, REVIEW_ACQUIRE, REVIEW_BEGIN,
+    REVIEW_QUOTA, ReviewBegun, ReviewRef,
 };
 use crate::reviewer_trial::{self, Ask};
 
@@ -213,7 +214,7 @@ pub fn run(args: &Args) -> Result<Done, Failure> {
         fallback_from: &fallback_from,
         skipped: &skipped,
         failed: &failed_pools,
-        same_vendor: chosen.is_some_and(|chosen| chosen.cli == Cli::Claude) && failed.is_none(),
+        same_vendor: chosen.is_some_and(|chosen| chosen.same_vendor) && failed.is_none(),
         report: &run.report,
         stream: &run.stream,
         findings: &run.findings,
@@ -289,6 +290,8 @@ fn reviewer(
 struct Chosen {
     pool: String,
     cli: Cli,
+    /// Whether Claude's models ran it, on agy or on Claude Code.
+    same_vendor: bool,
     model: Option<String>,
     effort: Option<String>,
     /// `harness:model:effort` as asked for: a model the harness names otherwise once it has
@@ -506,14 +509,7 @@ fn review(
             }),
             backends: pools
                 .iter()
-                .map(|&index| {
-                    let backend = &setup.backends[index];
-                    BackendSlots {
-                        cli: Some(config::cli_name(backend.cli).to_owned()),
-                        name: backend.name.clone(),
-                        concurrency: backend.concurrency,
-                    }
-                })
+                .map(|&index| setup.backends[index].slots())
                 .collect(),
         };
         // A daemon that stops while the review waits is asked again from the next one, for the
@@ -574,6 +570,7 @@ fn review(
         run.chosen = Some(Chosen {
             pool: backend.name.clone(),
             cli: backend.cli,
+            same_vendor: backend.same_vendor(),
             model: model.map(str::to_owned),
             effort: effort.map(str::to_owned),
             setting: format!(
@@ -729,7 +726,7 @@ fn review(
         ));
     };
     let pool = chosen.pool.clone();
-    let same_vendor = chosen.cli == Cli::Claude;
+    let same_vendor = chosen.same_vendor;
     if same_vendor {
         write(&files.report, &format!("{SAME_VENDOR}\n\n{text}"))?;
     }

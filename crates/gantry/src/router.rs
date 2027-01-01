@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
+use gantry_core::agy::Group;
 use gantry_core::exit::Exit;
-use gantry_core::quota::{self, Candidate, Pick, Quota};
+use gantry_core::quota::{self, Candidate, Pick, Quota, Turn};
 use gantry_core::status::{self, ClaudeState, QuotaState};
 use gantry_core::timestamp::Timestamp;
 use gantry_core::wait;
@@ -38,6 +39,11 @@ use crate::store::{Cooled, QueuedRow, ReviewSlot, Store};
 /// The longest a review waits on a Codex hold before it looks at the plan again: a reading is
 /// stale after 5 minutes, and a hold can last until a week's window resets.
 const HOLD_LOOK: Duration = Duration::from_secs(300);
+
+/// How long a review waits for a slot of another vendor's reviewer before it takes Claude Code,
+/// whose Claude wrote the work (#421). Nine in ten hard reviews by Gemini end within 8 minutes, so a slot of
+/// a full pool frees well before then.
+const STAND_IN_AFTER: Duration = Duration::from_secs(600);
 
 /// How often a review process that can't be watched through a pidfd is looked at in `/proc`.
 const EXIT_LOOK: Duration = Duration::from_secs(5);
@@ -365,6 +371,9 @@ impl Router {
         // A resumed review waits since its first ask.
         let asked =
             resumed.map_or_else(clock::now, |(_, since)| Timestamp::from_unix_millis(since));
+        let late_at = Timestamp::from_unix_millis(
+            asked.unix_millis() + i64::try_from(STAND_IN_AFTER.as_millis()).unwrap_or(i64::MAX / 2),
+        );
         let wanted: Vec<Wanted> = params
             .backends
             .iter()
@@ -372,6 +381,8 @@ impl Router {
                 name: backend.name.as_str(),
                 concurrency: backend.concurrency,
                 codex: backend.cli.as_deref() == Some(CODEX),
+                agy: agy_group(backend),
+                turn: turn(backend),
             })
             .collect();
         let has_codex = wanted.iter().any(|backend| backend.codex);
@@ -385,9 +396,12 @@ impl Router {
             resumable: true,
         });
         loop {
-            if let Some(agy) = keeper.agy_last() {
-                self.see_agy(&params.backends, &agy, params.agy_hold_at);
-            }
+            let agy = keeper.agy_last().unwrap_or_default();
+            self.see_agy(&params.backends, &agy, params.agy_hold_at);
+            let spent: Vec<Group> = [Group::Gemini, Group::Claude]
+                .into_iter()
+                .filter(|&group| agy.spent(group, clock::lab_now_ms(), params.agy_hold_at))
+                .collect();
             self.see_plans(
                 keeper,
                 &params.backends,
@@ -408,8 +422,8 @@ impl Router {
                 let state = lock(&self.state);
                 let standing = Hold::of(&keeper.codex_standing(&params.codex, bundle_bytes));
                 let now = clock::now();
-                let candidates = candidates(&state, &wanted, standing.as_ref(), now);
-                let pick = quota::pick(&candidates, now);
+                let candidates = candidates(&state, &wanted, standing.as_ref(), &spent, now);
+                let pick = quota::pick(&candidates, now, late_at);
                 let takes_codex = matches!(pick, Pick::Take(index) if wanted[index].codex);
                 let held_off = has_codex && standing.is_some() && !matches!(pick, Pick::Take(_));
                 (
@@ -421,13 +435,13 @@ impl Router {
                 keeper.codex_asked().await;
             }
             let now = clock::now();
-            let (next_reset, hold) = {
+            let (next_look, hold, waits_for, stand_in) = {
                 let mut state = lock(&self.state);
                 // The hold as it stands under the lock the grant is made in: a reading that
                 // landed since the first look, whoever asked for it, is the one this pick obeys.
                 let hold = Hold::of(&keeper.codex_standing(&params.codex, bundle_bytes));
-                let candidates = candidates(&state, &wanted, hold.as_ref(), now);
-                let next_reset = match quota::pick(&candidates, now) {
+                let candidates = candidates(&state, &wanted, hold.as_ref(), &spent, now);
+                match quota::pick(&candidates, now, late_at) {
                     Pick::Take(index) => {
                         if wanted[index].codex && !takes_codex {
                             // The slot the first look counted on went to another review, so the
@@ -476,9 +490,22 @@ impl Router {
                     Pick::OutOfQuota { until } => {
                         return out_of_quota(&wanted, &candidates, until, hold.as_ref());
                     }
-                    Pick::Wait => quota::next_look(&candidates, now),
-                };
-                (next_reset, hold)
+                    Pick::Wait => {}
+                }
+                let waiting = quota::waiting(&candidates, now, late_at);
+                let name = |&index: &usize| wanted[index].name.to_owned();
+                let waits_for: Vec<String> = waiting.slots.iter().map(name).collect();
+                let stand_in = waiting.stand_in.as_ref().map(|index| status::StandIn {
+                    backend: name(index),
+                    at: late_at.unix_millis(),
+                });
+                if let Some(place) = &place
+                    && let Some(waiting) = state.queue.iter_mut().find(|w| w.id == place.id)
+                {
+                    waiting.queued.waits_for.clone_from(&waits_for);
+                    waiting.queued.stand_in.clone_from(&stand_in);
+                }
+                (waiting.next_look, hold, waits_for, stand_in)
             };
             if place.is_none() {
                 let queued = status::QueuedReview {
@@ -486,6 +513,8 @@ impl Router {
                     repo: params.review.as_ref().map(|review| review.repo.clone()),
                     tier: params.tier.clone(),
                     since: asked.unix_millis(),
+                    waits_for,
+                    stand_in,
                 };
                 let mut state = lock(&self.state);
                 let id = match lock(&self.store).queue_review(&queued, review) {
@@ -517,9 +546,9 @@ impl Router {
                     resumable: review.is_some(),
                 });
             }
-            match next_reset {
-                Some(reset) => {
-                    let mut wait = until(reset, now);
+            match next_look {
+                Some(at) => {
+                    let mut wait = until(at, now);
                     if hold.is_some() {
                         wait = wait.min(HOLD_LOOK);
                     }
@@ -738,10 +767,13 @@ impl Router {
     }
 
     /// Lifts the cooldown of each agy pool among `backends` once `agy`, the keeper's reading,
-    /// says its quota is back under `hold_at`.
+    /// says the quota that pool draws on is back under `hold_at`.
     pub fn see_agy(&self, backends: &[BackendSlots], agy: &status::Agy, hold_at: f64) {
-        if let Some(seen) = agy.back(clock::lab_now_ms(), hold_at) {
-            self.lift(backends, AGY, Timestamp::from_unix_millis(seen));
+        for group in [Group::Gemini, Group::Claude] {
+            if let Some(seen) = agy.back(group, clock::lab_now_ms(), hold_at) {
+                let back_at = Timestamp::from_unix_millis(seen);
+                self.lift(backends, |b| agy_group(b) == Some(group), back_at);
+            }
         }
     }
 
@@ -755,21 +787,26 @@ impl Router {
         claude_hold_at: f64,
     ) {
         if let Some(back_at) = keeper.codex_back(codex) {
-            self.lift(backends, CODEX, back_at);
+            self.lift(backends, |b| b.cli.as_deref() == Some(CODEX), back_at);
         }
         if let Some(back_at) = keeper.claude_back(claude_hold_at) {
-            self.lift(backends, CLAUDE, back_at);
+            self.lift(backends, |b| b.cli.as_deref() == Some(CLAUDE), back_at);
         }
     }
 
-    /// Lifts the cooldown of each of `backends` that runs on `cli` once a reading of that
-    /// harness's usage, taken at `back_at`, says its quota is back (#279): a quota reset early
+    /// Lifts the cooldown of each of `backends` that `draws` on a quota once a reading of it,
+    /// taken at `back_at`, says it is back (#279): a quota reset early
     /// ends the cooldown a review recorded before the reading.
-    fn lift(&self, backends: &[BackendSlots], cli: &str, back_at: Timestamp) {
+    fn lift(
+        &self,
+        backends: &[BackendSlots],
+        draws: impl Fn(&BackendSlots) -> bool,
+        back_at: Timestamp,
+    ) {
         let now = clock::now();
         let mut state = lock(&self.state);
         let mut lifted = false;
-        for backend in backends.iter().filter(|b| b.cli.as_deref() == Some(cli)) {
+        for backend in backends.iter().filter(|backend| draws(backend)) {
             let Some(&known) = state.quotas.get(&backend.name) else {
                 continue;
             };
@@ -832,14 +869,34 @@ struct Wanted<'a> {
     concurrency: u32,
     /// It runs on Codex, so a Codex hold is laid over its quota.
     codex: bool,
+    /// The agy quota it draws on, whose usage reading says when it is out; none off agy.
+    agy: Option<Group>,
+    turn: Turn,
+}
+
+/// The agy quota `backend` draws on; none when it does not run on agy. A CLI from before agy ran
+/// Claude names none for its Gemini pools.
+fn agy_group(backend: &BackendSlots) -> Option<Group> {
+    (backend.cli.as_deref() == Some(AGY)).then(|| backend.group.unwrap_or(Group::Gemini))
+}
+
+/// When `backend` may take a review, by whose models it runs.
+fn turn(backend: &BackendSlots) -> Turn {
+    match (backend.cli.as_deref(), agy_group(backend)) {
+        (Some(CLAUDE), _) => Turn::WhenLate,
+        (_, Some(Group::Claude)) => Turn::WhenOut,
+        _ => Turn::OtherVendor,
+    }
 }
 
 /// The candidates for a pick at `now`: each backend's quota, with a Codex hold laid over those
-/// that run on Codex, and its load.
+/// that run on Codex, and its load. `spent` names the agy quotas that are out by
+/// its last usage reading.
 fn candidates(
     state: &State,
     wanted: &[Wanted],
     hold: Option<&Hold>,
+    spent: &[Group],
     now: Timestamp,
 ) -> Vec<Candidate> {
     wanted
@@ -853,6 +910,8 @@ fn candidates(
                 },
                 running: state.running(backend.name),
                 concurrency: backend.concurrency,
+                turn: backend.turn,
+                spent: backend.agy.is_some_and(|group| spent.contains(&group)),
             }
         })
         .collect()
@@ -947,13 +1006,21 @@ mod tests {
         }
     }
 
-    /// The reviews waiting, as `gantry status` shows them.
+    /// The places of the reviews waiting, as `gantry status` shows them, without what they wait
+    /// for, which a daemon says only once the review asks it.
     fn queued(router: &Router) -> Vec<status::QueuedReview> {
         let backends: Vec<BackendSlots> =
             serde_json::from_value(ask("any", None)["backends"].clone()).unwrap();
         router
             .snapshot(&backends, clock::now(), &status::Codex::default())
             .1
+            .into_iter()
+            .map(|place| status::QueuedReview {
+                waits_for: Vec::new(),
+                stand_in: None,
+                ..place
+            })
+            .collect()
     }
 
     /// Waits until `router` shows `count` reviews waiting, and returns them.
