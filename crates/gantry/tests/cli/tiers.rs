@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::support::{Run, Sandbox, finish, seed, spawn, world};
+use crate::support::{Run, Sandbox, finish, spawn, world};
 
 /// The report every fake reviewer writes: review.sh's test report, which has the FINDINGS and
 /// VERDICT lines and no JSON ledger.
@@ -1785,7 +1785,9 @@ fn a_busy_gemini_is_waited_for_and_never_passed_over_for_claude() {
 #[test]
 fn a_review_that_waited_its_time_takes_agys_claude_before_claude_code() {
     for (claude_left, then) in [(1.0, "agy claude-opus-5-5-high"), (0.05, "claude")] {
-        let lab = Lab::new("code", 0.9, claude_left, &["hold", "ok"]);
+        let mut lab = Lab::new("code", 0.9, claude_left, &["hold", "ok"]);
+        let skew = lab.file("clock-skew");
+        lab.sandbox = lab.sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew);
         lab.configure("[codex]\nenabled = false\n\n[agy]\nconcurrency = 1\n");
         let first = begin(&lab, "t1-r1");
         assert!(world::poll_until(|| lab.runs().len() == 1), "t1 runs");
@@ -1796,14 +1798,10 @@ fn a_review_that_waited_its_time_takes_agys_claude_before_claude_code() {
         });
         assert!(queued, "t2 waits");
 
-        // The next daemon reads that t2 has waited since 10 minutes ago.
-        let moved = seed::write_with(
-            &lab.sandbox.path("state/gantry/gantry.db"),
-            "UPDATE review_queue SET since_ms = since_ms - 600000",
-            (),
-        );
-        assert_eq!(moved, 1);
-        crate::router::kill_daemon(&lab.sandbox);
+        // Ten minutes on, a new reading of agy's usage has t2 look again.
+        fs::write(&skew, "601").unwrap();
+        let read = lab.sandbox.gantry(&["quota", "agy"]);
+        assert_eq!(read.code, 0, "{read:?}");
 
         let ran = world::poll_until(|| lab.runs().len() == 2);
         let who = lab.who();
