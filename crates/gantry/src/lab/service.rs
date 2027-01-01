@@ -1785,6 +1785,21 @@ pub(super) fn grant_readiness(
     a: &Attached,
     now: std::time::Instant,
 ) -> Option<Readiness> {
+    match probed_readiness(probes, since, a, now) {
+        // One that was ready, and hangs now that it is looked at again, is out of reach.
+        (None | Some(Readiness::Ready), true) => Some(Readiness::Offline),
+        (found, _) => found,
+    }
+}
+
+/// What the last probe of phone `a` that ended says it is to a grant, and whether the look that
+/// runs at it now is overdue.
+fn probed_readiness(
+    probes: &Probes,
+    since: &BTreeMap<String, i64>,
+    a: &Attached,
+    now: std::time::Instant,
+) -> (Option<Readiness>, bool) {
     let attachment = since.get(&a.serial);
     let probed = probes
         .rows
@@ -1802,11 +1817,22 @@ pub(super) fn grant_readiness(
         let age = mark.used.map_or_else(|| mark.age_ms(now), |_| i64::MAX);
         (was, age)
     });
-    match for_grant(&a.state, aged) {
-        // One that was ready, and hangs now that it is looked at again, is out of reach.
-        None | Some(Readiness::Ready) if hangs => Some(Readiness::Offline),
-        found => found,
-    }
+    (for_grant(&a.state, aged), hangs)
+}
+
+/// Whether phone `a`, not ready to a grant now, may turn out ready once a look at it ends: it was
+/// plugged a moment ago, its last probe is too old, or it was ready and is slow to answer now.
+fn may_turn_ready(
+    probes: &Probes,
+    since: &BTreeMap<String, i64>,
+    a: &Attached,
+    now: std::time::Instant,
+) -> bool {
+    unlooked(probes, since, a)
+        || matches!(
+            probed_readiness(probes, since, a, now),
+            (None, _) | (Some(Readiness::Ready), true)
+        )
 }
 
 /// Whether phone `a` is there for adb, and no look at it since it was plugged has ended yet.
@@ -2340,13 +2366,11 @@ fn try_grant(
         let contested = phones_contested(&queue, &p.owner.key());
         let configured = p.devices.as_ref().and_then(|ask| ask.max_per_owner);
         let cap = phone_cap(sharable, configured, contested);
-        // Never served is said on what is known: a phone plugged a moment ago, or not looked at
-        // for a while, may turn out ready.
+        // Never served is said on what is known: a phone that may turn out ready is waited for.
         let unknown = attached.iter().flatten().filter(|a| {
             a.kind == "phone"
                 && !taken.contains(&a.serial)
-                && (unlooked(&probes, &since, a)
-                    || grant_readiness(&probes, &since, a, probed_by).is_none())
+                && may_turn_ready(&probes, &since, a, probed_by)
         });
         let unknown = u32::try_from(unknown.count()).unwrap_or(u32::MAX);
         let most_phones = phone_cap(

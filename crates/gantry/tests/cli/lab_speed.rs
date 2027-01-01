@@ -312,7 +312,28 @@ fn two_phones_of_one_lease_are_readied_at_once() {
     holds.open(2);
 
     let held = finish(asking);
-    assert!(both, "the second phone waited for the first");
+    assert!(both, "the phones were not readied at once: {held:?}");
+    assert_eq!(held.code, 0, "{held:?}");
+}
+
+/// A phone that was ready and answers slowly now may be ready again in a moment: a request for more
+/// phones than answer so far waits for it. No cap is said to forbid it.
+#[test]
+fn a_request_for_two_phones_that_both_answer_slowly_waits_for_them() {
+    let (sandbox, _world, wt) = phones(2);
+    // Used, so the next grant must look at each again.
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE01");
+    assert_eq!(use_a_phone(&sandbox, &wt), "FAKEPHONE02");
+    let holds = hold_call(&sandbox, "adb", "*'dumpsys power'*", 2);
+
+    let ask = ["acquire", "--devices", "2", "--phone", "--wait", "60"];
+    let asking = Caller::spawn(for_owner(&sandbox, &wt, std::process::id(), &ask));
+    // It says so once both looks have gone on for so long that each phone counts as hanging.
+    asking.await_said("waiting: ");
+    holds.open(1);
+    holds.open(2);
+
+    let held = asking.finish();
     assert_eq!(held.code, 0, "{held:?}");
 }
 

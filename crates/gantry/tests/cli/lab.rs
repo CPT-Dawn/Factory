@@ -680,6 +680,13 @@ pub(super) fn hold(sandbox: &Sandbox, tool: &str, verb: &str, holds: u32) -> Hol
     hold_call(sandbox, tool, &format!("{verb}|{verb}\\ *"), holds)
 }
 
+/// A shell command that makes `file`, a shell word, and fails when it is there: of callers that race
+/// for it, one alone succeeds. `mkdir` is no such claim: with the uutils coreutils of Ubuntu 26.04,
+/// which CI runs on, two that race may both succeed (docs/flakes.md).
+pub(super) fn claim(file: &str) -> String {
+    format!("(set -C; : > {file}) 2>/dev/null")
+}
+
 /// The world's fake of `tool`, except that its first `holds` calls that match `pattern`, a shell
 /// pattern for all their arguments, each mark that they began, then hold until the test opens
 /// their gate (or the test deadline passes). A call that outlives its sandbox exits rather than
@@ -692,12 +699,13 @@ pub(super) fn hold_call(sandbox: &Sandbox, tool: &str, pattern: &str, holds: u32
         .replace("@WORLD@", &sandbox.path("world").display().to_string());
     let hold = format!(
         "case \"$*\" in {pattern})\n\
-         \x20 n=1; while ! mkdir '{dir}/began-'$n 2>/dev/null; do [ -d '{dir}' ] || exit 1; n=$((n+1)); done\n\
+         \x20 n=1; while ! {claim}; do [ -d '{dir}' ] || exit 1; n=$((n+1)); done\n\
          \x20 echo \"$*\" > '{dir}/call-'$n\n\
          \x20 if [ $n -le {holds} ]; then i=0\n\
          \x20   while [ ! -e '{dir}/gate-'$n ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n\
          \x20 fi ;;\n\
          esac\n",
+        claim = claim(&format!("'{}/began-'$n", dir.display())),
         dir = dir.display()
     );
     sandbox.fake(tool, &(hold + &body));

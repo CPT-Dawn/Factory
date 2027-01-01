@@ -9,7 +9,9 @@ use std::process::Command;
 use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use serde_json::Value;
 
-use crate::lab::{Agent, for_owner, hold_call, lab, lab_in, owned, waiting, write_machine_config};
+use crate::lab::{
+    Agent, claim, for_owner, hold_call, lab, lab_in, owned, waiting, write_machine_config,
+};
 use crate::lab_own::{all_free, board, slots};
 use crate::lab_share::{phones, ready_phones};
 use crate::support::world::poll_until;
@@ -17,11 +19,15 @@ use crate::support::{Run, Sandbox, finish, run, spawn};
 
 /// An item's script, `$1` the item: it takes its phone for itself (a second holder says `clash`)
 /// and says it started. Then it runs what the test adds.
-const TAKE: &str = "\
-    cd \"$LOGS\" || exit 90\n\
-    mkdir \"held-$ANDROID_SERIAL\" || echo clash >> clashes\n\
-    trap 'rmdir \"held-$ANDROID_SERIAL\"' EXIT\n\
-    echo \"$1 $ANDROID_SERIAL $DEVLAB_LEASE $DEVLAB_ITEM $DEVLAB_ITEMS $DEVLAB_JOB $$\" >> started\n";
+fn take() -> String {
+    format!(
+        "cd \"$LOGS\" || exit 90\n\
+         {} || echo clash >> clashes\n\
+         trap 'rm \"held-$ANDROID_SERIAL\"' EXIT\n\
+         echo \"$1 $ANDROID_SERIAL $DEVLAB_LEASE $DEVLAB_ITEM $DEVLAB_ITEMS $DEVLAB_JOB $$\" >> started\n",
+        claim("\"held-$ANDROID_SERIAL\"")
+    )
+}
 
 /// `devlab each [opts] -- sh -c <script> sh ::: items`, its items' notes in `logs`.
 fn each(
@@ -32,7 +38,7 @@ fn each(
     script: &str,
     items: &[&str],
 ) -> Command {
-    let script = format!("{TAKE}{script}");
+    let script = take() + script;
     let mut args = vec!["each"];
     args.extend(opts);
     args.extend(["--", "sh", "-c", &script, "sh", ":::"]);
@@ -366,14 +372,15 @@ fn items_that_start_stacks_take_turns_when_memory_has_room_for_one() {
             real.display()
         ),
     );
-    let alone = "mkdir stack-up || echo clash >> clashes\n\
-        until [ -e go ]; do sleep 0.05; done; rmdir stack-up";
+    let alone = claim("stack-up")
+        + " || echo clash >> clashes\n\
+           until [ -e go ]; do sleep 0.05; done; rm stack-up";
     let going = spawn(each(
         &sandbox,
         &wt,
         lead.pid(),
         &["--stack", "--phone", "--wait", "0"],
-        alone,
+        &alone,
         &["a", "b", "c"],
     ));
     // The others wait past a --wait of none, for a run whose items hold leases gives up on none.
