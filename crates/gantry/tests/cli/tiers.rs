@@ -1779,3 +1779,53 @@ fn a_busy_gemini_is_waited_for_and_never_passed_over_for_claude() {
     assert_eq!(finish(second).code, 0);
     assert_eq!(lab.who(), ["agy gemini-4-neon-high"; 2]);
 }
+
+#[test]
+fn a_standard_review_waits_for_no_slot_of_a_gemini_under_its_reserve() {
+    let lab = Lab::new("code", 0.15, 1.0, &["hold", "ok"]);
+    lab.configure("[codex]\nenabled = false\n\n[agy]\nconcurrency = 1\n");
+    let hard = begin(&lab, "t1-r1");
+    assert!(world::poll_until(|| lab.runs().len() == 1), "t1 runs");
+    let read = lab.sandbox.gantry(&["quota", "agy"]);
+    assert!(read.stdout.contains("Gemini Models: 5h 85%"), "{read:?}");
+
+    let standard = lab.review(&["base", "t2-r1"]);
+    fs::write(lab.file("release"), "").unwrap();
+
+    assert_eq!(standard.code, 0, "{standard:?}");
+    assert_eq!(finish(hard).code, 0);
+    assert_eq!(
+        lab.who(),
+        ["agy gemini-4-neon-high", "agy claude-sonnet-5-5-medium"]
+    );
+}
+
+#[test]
+fn a_waiting_review_moves_on_once_a_reading_says_gemini_is_out() {
+    let mut lab = Lab::new("code", 0.9, 1.0, &["hold", "ok"]);
+    let skew = lab.file("clock-skew");
+    lab.sandbox = lab.sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew);
+    lab.configure("[codex]\nenabled = false\n\n[agy]\nconcurrency = 1\n");
+    let first = begin(&lab, "t1-r1");
+    assert!(world::poll_until(|| lab.runs().len() == 1), "t1 runs");
+    let second = begin(&lab, "t2-r1");
+    let queued = world::poll_until(|| {
+        let status = lab.sandbox.gantry(&["status"]);
+        status.stdout.contains("queued t2-r1")
+    });
+    assert!(queued, "t2 waits");
+
+    // The daemon's reading is five minutes old, and the next one has Gemini at 95%.
+    lab.usage(0.05, 1.0);
+    fs::write(&skew, "301").unwrap();
+    let read = lab.sandbox.gantry(&["quota", "agy"]);
+    assert!(read.stdout.contains("Gemini Models: 5h 95%"), "{read:?}");
+
+    assert_eq!(finish(second).code, 0);
+    assert_eq!(
+        lab.who(),
+        ["agy gemini-4-neon-high", "agy claude-opus-5-5-high"]
+    );
+    fs::write(lab.file("release"), "").unwrap();
+    assert_eq!(finish(first).code, 0);
+}

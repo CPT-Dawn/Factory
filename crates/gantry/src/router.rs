@@ -381,7 +381,6 @@ impl Router {
                 name: backend.name.as_str(),
                 concurrency: backend.concurrency,
                 codex: backend.cli.as_deref() == Some(CODEX),
-                agy: agy_group(backend),
                 turn: turn(backend),
             })
             .collect();
@@ -396,11 +395,16 @@ impl Router {
             resumable: true,
         });
         loop {
+            // Listened for before the reading is looked at, so one that lands meanwhile wakes a
+            // review that waits for a pool it says is out.
+            let mut agy_read = std::pin::pin!(keeper.agy_read());
+            agy_read.as_mut().enable();
             let agy = keeper.agy_last().unwrap_or_default();
             self.see_agy(&params.backends, &agy, params.agy_hold_at);
-            let spent: Vec<Group> = [Group::Gemini, Group::Claude]
-                .into_iter()
-                .filter(|&group| agy.spent(group, clock::lab_now_ms(), params.agy_hold_at))
+            let spent: Vec<bool> = params
+                .backends
+                .iter()
+                .map(|backend| spent(backend, &agy, params.agy_hold_at))
                 .collect();
             self.see_plans(
                 keeper,
@@ -546,15 +550,21 @@ impl Router {
                     resumable: review.is_some(),
                 });
             }
+            let woken = async {
+                tokio::select! {
+                    () = changed => {}
+                    () = agy_read => {}
+                }
+            };
             match next_look {
                 Some(at) => {
                     let mut wait = until(at, now);
                     if hold.is_some() {
                         wait = wait.min(HOLD_LOOK);
                     }
-                    let _ = tokio::time::timeout(wait, changed).await;
+                    let _ = tokio::time::timeout(wait, woken).await;
                 }
-                None => changed.await,
+                None => woken.await,
             }
         }
     }
@@ -869,8 +879,6 @@ struct Wanted<'a> {
     concurrency: u32,
     /// It runs on Codex, so a Codex hold is laid over its quota.
     codex: bool,
-    /// The agy quota it draws on, whose usage reading says when it is out; none off agy.
-    agy: Option<Group>,
     turn: Turn,
 }
 
@@ -878,6 +886,18 @@ struct Wanted<'a> {
 /// Claude names none for its Gemini pools.
 fn agy_group(backend: &BackendSlots) -> Option<Group> {
     (backend.cli.as_deref() == Some(AGY)).then(|| backend.group.unwrap_or(Group::Gemini))
+}
+
+/// Whether `agy`, the keeper's reading, says the quota `backend` draws on is out for the review
+/// that asks: at `hold_at` percent, or under the reserve that review must leave.
+fn spent(backend: &BackendSlots, agy: &status::Agy, hold_at: f64) -> bool {
+    let now = clock::lab_now_ms();
+    agy_group(backend).is_some_and(|group| {
+        agy.spent(group, now, hold_at)
+            || backend
+                .reserve
+                .is_some_and(|reserve| agy.under_reserve(group, now, reserve))
+    })
 }
 
 /// When `backend` may take a review, by whose models it runs.
@@ -890,18 +910,19 @@ fn turn(backend: &BackendSlots) -> Turn {
 }
 
 /// The candidates for a pick at `now`: each backend's quota, with a Codex hold laid over those
-/// that run on Codex, and its load. `spent` names the agy quotas that are out by
-/// its last usage reading.
+/// that run on Codex, and its load. `spent` says of each whether agy's last
+/// usage reading has it out.
 fn candidates(
     state: &State,
     wanted: &[Wanted],
     hold: Option<&Hold>,
-    spent: &[Group],
+    spent: &[bool],
     now: Timestamp,
 ) -> Vec<Candidate> {
     wanted
         .iter()
-        .map(|backend| {
+        .zip(spent)
+        .map(|(backend, &spent)| {
             let stored = state.quota(backend.name);
             Candidate {
                 quota: match hold {
@@ -911,7 +932,7 @@ fn candidates(
                 running: state.running(backend.name),
                 concurrency: backend.concurrency,
                 turn: backend.turn,
-                spent: backend.agy.is_some_and(|group| spent.contains(&group)),
+                spent,
             }
         })
         .collect()

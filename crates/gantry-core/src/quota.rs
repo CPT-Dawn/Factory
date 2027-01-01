@@ -327,6 +327,11 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
                     "a {group} bucket has used some quota but reports no reset"
                 ));
             }
+            (Some(left), None) if !epoch_means_unused(left) => {
+                return AgyUsage::Unreadable(format!(
+                    "a {group} bucket has used some quota but reports no reset"
+                ));
+            }
             (Some(_), Some(reset)) if reset.unix_millis() == AGY_EPOCH_MILLIS => {}
             (Some(left), _) if used_percent(left) < hold_at => {}
             (Some(_), Some(reset)) => until = until.max(Some(reset)),

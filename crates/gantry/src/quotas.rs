@@ -154,6 +154,11 @@ impl QuotaKeeper {
         lock(&self.agy).reading.clone()
     }
 
+    /// Done once the next answer of agy's usage has landed, from when it is enabled.
+    pub fn agy_read(&self) -> tokio::sync::futures::Notified<'_> {
+        self.agy_asked.notified()
+    }
+
     /// When the keeper's Codex reading says the plan's quota is back under `params`' mark.
     pub fn codex_back(&self, params: &CodexParams) -> Option<Timestamp> {
         lock(&self.codex).back(clock::now(), params.hold_at)

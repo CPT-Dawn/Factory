@@ -934,6 +934,14 @@ fn agys_claude_group_is_a_quota_of_its_own_and_unused_without_a_reset() {
     );
     let claude = quota::agy_group(usage, Group::Claude);
     assert_eq!(quota::agy_usage(usage, &claude, HOLD), AgyUsage::Left);
+    let used = usage.replace(
+        r#""5h","remaining_fraction":1}"#,
+        r#""5h","remaining_fraction":0.5}"#,
+    );
+    assert!(matches!(
+        quota::agy_usage(&used, &claude, HOLD),
+        AgyUsage::Unreadable(_)
+    ));
     let gemini = quota::agy_group(usage, Group::Gemini);
     assert!(matches!(
         quota::agy_usage(usage, &gemini, HOLD),

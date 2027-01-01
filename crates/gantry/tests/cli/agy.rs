@@ -379,13 +379,20 @@ fn an_agy_backend_runs_gemini_or_claude_and_never_both() {
         "review.chains.hard: \"claude-opus-5-5-high\" draws on agy's \"Claude and GPT models\" quota, and backend agy-gemini on its \"Gemini Models\" one; give it an agy backend of its own",
     );
     let agy = "[[review.backend]]\ncli = \"agy\"\n\n[review.chains]\n";
-    assert_refused(
-        &format!("{agy}hard = [\"agy:claude-opus-5-5-high:high\"]\nstandard = [\"agy\"]\n"),
-        "backend agy runs Claude in one step and names no model in another; name its model",
-    );
+    let opus = "[\"agy:claude-opus-5-5-high:high\"]";
+    for others in [
+        // A step with no model, then tiers left out, run the model chosen in agy: Gemini.
+        format!("standard = [\"agy\"]\ntrivial = {opus}\n"),
+        String::new(),
+    ] {
+        assert_refused(
+            &format!("{agy}hard = {opus}\n{others}"),
+            "backend agy runs Claude in one step, and in another step or a tier the chains leave out the model chosen in agy; set the backend's model",
+        );
+    }
     assert_refused(
         &format!(
-            "{agy}hard = [\"agy:claude-opus-5-5-high:high\"]\nstandard = [\"agy:gemini-4-neon-high:high\"]\n"
+            "{agy}hard = {opus}\nstandard = [\"agy:gemini-4-neon-high:high\"]\ntrivial = {opus}\n"
         ),
         "review.chains.standard: \"gemini-4-neon-high\" draws on agy's",
     );

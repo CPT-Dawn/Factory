@@ -355,6 +355,10 @@ pub struct BackendSlots {
     /// The agy quota an agy backend draws on; none on another CLI.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<Group>,
+    /// The share of agy's 5-hour window this review may not spend: under it, the backend is out
+    /// for the review. None when the review may spend it all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reserve: Option<f64>,
     pub concurrency: u32,
 }
 

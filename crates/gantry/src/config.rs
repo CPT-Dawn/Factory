@@ -247,12 +247,19 @@ impl Backend {
         self.cli == Cli::Claude || self.group == Some(Group::Claude)
     }
 
-    /// What the daemon is told of it.
+    /// The share of its five-hour bucket a review of `tier` must leave for hard and spec ones.
+    pub fn reserve_for(&self, tier: Tier) -> Option<f64> {
+        self.reserve
+            .filter(|_| !matches!(tier, Tier::Hard | Tier::Spec))
+    }
+
+    /// What the daemon is told of it, whatever the review.
     pub fn slots(&self) -> BackendSlots {
         BackendSlots {
             cli: Some(cli_name(self.cli).to_owned()),
             name: self.name.clone(),
             group: self.group,
+            reserve: None,
             concurrency: self.concurrency,
         }
     }
@@ -1150,11 +1157,15 @@ fn setup(paths: &Paths, agy: Option<&dyn AgyModels>) -> Result<ReviewSetup, Fail
             {
                 return Err(refuse(format!("backend {}: {why}", backend.name)));
             }
+            // A tier the chains leave out runs every backend on its own model; `spec` left out
+            // takes the hard chain.
+            let left_out =
+                chains.hard.is_none() || chains.standard.is_none() || chains.trivial.is_none();
             let chosen_in_agy = backend.model.is_none()
-                && (of_steps.clone().count() == 0 || of_steps.clone().any(|s| s.model.is_none()));
+                && (left_out || of_steps.clone().any(|step| step.model.is_none()));
             if chosen_in_agy && backend.group != Some(Group::Gemini) {
                 return Err(refuse(format!(
-                    "backend {} runs Claude in one step and names no model in another; name its model",
+                    "backend {} runs Claude in one step, and in another step or a tier the chains leave out the model chosen in agy; set the backend's model",
                     backend.name
                 )));
             }

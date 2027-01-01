@@ -366,6 +366,15 @@ impl Agy {
             .flat_map(|read| &read.windows)
     }
 
+    /// Whether the reading says less than `reserve`, a share from 0 to 1, is left of the 5-hour
+    /// window of agy's quota `group` at `now` (milliseconds since the epoch).
+    pub fn under_reserve(&self, group: Group, now: i64, reserve: f64) -> bool {
+        self.windows(group)
+            .filter(|window| window.window == WindowKind::FiveHour)
+            .filter_map(|window| window.used_percent(now))
+            .any(|used| f64::from(used) > (1.0 - reserve) * 100.0)
+    }
+
     /// Whether the reading says agy's quota `group` is out at `now` (milliseconds since the
     /// epoch): a window that has not reset since stands at `hold_at` percent or more.
     pub fn spent(&self, group: Group, now: i64, hold_at: f64) -> bool {

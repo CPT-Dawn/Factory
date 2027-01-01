@@ -68,8 +68,8 @@ use crate::log;
 use crate::output::{Done, Failure};
 use crate::paths::{Paths, expand_home, renamed};
 use crate::protocol::{
-    AcquireParams, AcquireResult, QuotaParam, QuotaParams, REVIEW_ACQUIRE, REVIEW_BEGIN,
-    REVIEW_QUOTA, ReviewBegun, ReviewRef,
+    AcquireParams, AcquireResult, BackendSlots, QuotaParam, QuotaParams, REVIEW_ACQUIRE,
+    REVIEW_BEGIN, REVIEW_QUOTA, ReviewBegun, ReviewRef,
 };
 use crate::reviewer_trial::{self, Ask};
 
@@ -273,11 +273,7 @@ fn reviewer(
                 paths.state.join("agy-usage.json"),
                 paths.state.join("checkouts"),
             )
-            .reserving(
-                backend
-                    .reserve
-                    .filter(|_| !matches!(tier, Tier::Hard | Tier::Spec)),
-            )
+            .reserving(backend.reserve_for(tier))
             .holding_at(agy_hold_at),
         ),
         Cli::Codex => Box::new(Codex::new(model, effort, &home_of("CODEX_HOME", ".codex"))),
@@ -509,7 +505,10 @@ fn review(
             }),
             backends: pools
                 .iter()
-                .map(|&index| setup.backends[index].slots())
+                .map(|&index| BackendSlots {
+                    reserve: setup.backends[index].reserve_for(tier),
+                    ..setup.backends[index].slots()
+                })
                 .collect(),
         };
         // A daemon that stops while the review waits is asked again from the next one, for the
