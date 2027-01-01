@@ -4,6 +4,8 @@ What changes for whoever runs Gantry, called Factory up to 1.1.0, newest first. 
 
 ## Unreleased
 
+## [2.1.0] - 2027-01-01
+
 - `[agy] concurrency` in `config.toml` sets how many reviews the built-in `agy-gemini` pool runs at once (default 2), and leaves the default chains, efforts and the 20% reserve as they are.
 - A review waits up to 10 minutes for a slot of another vendor's reviewer before it goes to Claude, agy's first and Claude Code last. Before, two running Gemini reviews sent the third to Claude at once, with Gemini's quota left. It still moves on at once when that reviewer is out of quota or its run fails. `gantry status` names each waiting review, what it waits for and when Claude takes it.
 - When Gemini (and Codex, while it is on) can't take a review, agy's Claude models review before Claude Code does, as a new pool `agy-claude` with 2 slots and agy's second quota ([ADR 0010](docs/adr/0010-agys-claude-reviews-before-claude-code.md)). Such a review is marked same-vendor like any by Claude. `gantry status` and `gantry quota agy` show both of agy's quotas, and one that is out does not hold the other. An agy backend of your own may run a `claude-*` model; one given both Gemini and Claude models is refused.
@@ -155,6 +157,7 @@ The first tagged release, and the first one made for Opus 5.6 and Sonnet 5.6. Ru
 
 - The hook's guards that guessed which spelling of a command would open an approval dialog. `permission-request` answers the dialog itself.
 
+[2.1.0]: https://github.com/CPT-Dawn/Gantry/releases/tag/v2.1.0
 [2.0.0]: https://github.com/CPT-Dawn/Gantry/releases/tag/v2.0.0
 [1.1.0]: https://github.com/CPT-Dawn/Gantry/releases/tag/v1.1.0
 [1.0.0]: https://github.com/CPT-Dawn/Gantry/releases/tag/v1.0.0

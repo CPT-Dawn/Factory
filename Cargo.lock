@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "gantry"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "clap",
  "gantry",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "gantry-adapters"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "gantry-core",
  "rustix",
@@ -603,7 +603,7 @@ dependencies = [
 
 [[package]]
 name = "gantry-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "proptest",
  "regex",
