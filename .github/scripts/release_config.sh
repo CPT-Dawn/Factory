@@ -4,6 +4,7 @@
 
 APP=Gantry
 SHIPPED_CRATE=crates/gantry/Cargo.toml
+AUR_PACKAGES=()
 BUILD_WORKFLOW=release.yml
 VERSIONED_DOCS=()
 # Changes to these never reach the download.
