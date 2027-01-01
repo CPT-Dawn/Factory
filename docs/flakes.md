@@ -2,6 +2,12 @@
 
 Each test that failed once and passed again, and what made it.
 
+## 2027-01-01: replay::a_replay_that_stays_out_is_started_again_once_there_is_room
+
+- **Symptom**: a full gate beside two code reviews waited 30 s for a `trial-admit` event that never came (#414). In a 200% CPU scope 3 of 96 runs failed, 16 at a time.
+- **Cause**: the code. The test restarts the daemon while the look of the day before may still run its replay. The stopping daemon hung up on that replay, which ended with "lost the daemon", and the daemon's look, still alive for a moment, saved that as the replay's result. The model no longer waited, so the next daemon ran nothing.
+- **Fix**: a replay that ends without a result while the daemon is stopping still waits. `replay::a_replay_cut_short_by_the_daemons_stop_is_started_again_by_the_next_one` stops the daemon in the middle of one, and failed 20 of 20 runs before. 300 of 300 runs of the test passed in the same scope, 24 at a time.
+
 ## 2026-12-30: tickets::a_ticket_has_a_row_for_its_builder_and_one_for_its_reviewer
 
 - **Symptom**: a pre-push run found the row's `started` one second after the time the test had set, and the next run passed.

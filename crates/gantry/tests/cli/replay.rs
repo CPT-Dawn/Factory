@@ -145,7 +145,7 @@ impl World {
             "agy",
             &format!(
                 "if [ \"$1\" = models ]; then cat '{dir}/models'; exit 0; fi\n\
-                 if [ \"$2\" = /usage ]; then cat '{dir}/usage.json'; exit 0; fi\n\
+                 if [ \"$2\" = /usage ]; then echo asked >> '{dir}/usage-asked'; while [ -e '{dir}/hang' ]; do sleep 0.02; done; cat '{dir}/usage.json'; exit 0; fi\n\
                  model=; log=; prev=; for a in \"$@\"; do [ \"$prev\" = --model ] && model=$a; [ \"$prev\" = --log-file ] && log=$a; prev=$a; done\n\
                  id=$(cat \"case.txt\")\n\
                  echo \"$model $id\" >> '{dir}/runs'\n\
@@ -519,6 +519,35 @@ fn a_replay_that_stays_out_is_started_again_once_there_is_room() {
 
     world.usage(0.9);
     world.day(3);
+    assert!(poll_until(|| !world
+        .sandbox
+        .events("trial-admit")
+        .is_empty()));
+}
+
+/// A stopping daemon hangs up on the replay it started, which then ends with an error. That says
+/// nothing of the model, so the replay still waits, for the next daemon (#414).
+#[test]
+fn a_replay_cut_short_by_the_daemons_stop_is_started_again_by_the_next_one() {
+    let World { sandbox, heads } = World::new().looking();
+    let sandbox = sandbox.env("GANTRY_DRAIN_MS", "200");
+    let world = World { sandbox, heads };
+    world.day(0);
+    world.models(&format!("{OLD_MODELS}gemini-5-neon-high\tN\n"));
+    world.finds("gemini-5-neon-high", &CASES[..3]);
+    fs::write(world.path("hang"), "").unwrap();
+    fs::remove_file(world.path("usage-asked")).ok();
+    world.day(1);
+    assert!(poll_until(|| world.path("usage-asked").exists()));
+
+    stop_daemon(&world.sandbox);
+
+    let model = &world.seen()["models"][1];
+    assert!(model.get("waits").is_some(), "{model}");
+    assert_eq!(world.runs(), Vec::<String>::new());
+    fs::remove_file(world.path("hang")).unwrap();
+    world.set_clock(2);
+    world.claude_spent(10.0);
     assert!(poll_until(|| !world
         .sandbox
         .events("trial-admit")
