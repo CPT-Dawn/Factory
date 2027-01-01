@@ -12,6 +12,13 @@ One Rust binary, `gantry`, and the daemon it runs, that runs coding agents on on
 - The pre-push hook in `.githooks` runs the gate before every push of the checked-out branch (a push that only deletes branches skips it); enable it with `git config core.hooksPath .githooks`.
 - Tests drive the built binary with a temp state and runtime directory, and with scripted fakes of adb, docker, systemctl, gh, agy, codex and claude on PATH. They need no devlab lease, phone or stack. Only #19 and #20 work on the real machine.
 
+## Releases
+
+- Nothing to do: `security-release.yml` releases security fixes the same day and everything else weekly, and merging the release PR (`release-pr.yml` keeps it current) releases that day. A major version waits for the owner to merge that PR: never merge it for them.
+- Never bump the version on `main` yourself: an untagged version there is released at once. What a user would notice goes under Unreleased in `CHANGELOG.md` and becomes the release notes.
+- `packaging/` holds the units a download installs. DotFiles has the owner's copy, with commit signing added: change both.
+- `CONTRIBUTING.md`, Releases, has the undo, the dry run and the release by hand.
+
 ## Public repo
 
 - Paths in code, tests, docs and commits use `$HOME`, `~` or a temp dir. Real home directories, usernames, hostnames and device serials stay out of the repo.
