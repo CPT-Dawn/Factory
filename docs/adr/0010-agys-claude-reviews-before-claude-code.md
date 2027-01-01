@@ -11,5 +11,5 @@ The rest of ADR 0007 stands: Gemini reviews first, Codex runs GPT, Claude Code r
 ## Consequences
 
 - agy has two quotas, each with its own windows, and each agy pool draws on one of them. One that is out neither holds nor cools the other. A config that gives one agy backend models of both is refused.
-- A Gemini pool that is out of quota, held, cooling, kept for hard reviews by the reserve, or whose run failed passes the review on at once. One that is only busy never passes it to agy's Claude: the review waits for a slot, and after 10 minutes takes Claude Code when that has room (#421).
+- A Gemini pool that is out of quota, held, cooling, kept for hard reviews by the reserve, or whose run failed passes the review on at once. One that is only busy is waited for, and after 10 minutes the review takes agy's Claude, or Claude Code when agy's Claude can't take it: Claude Code is last in every case (#421). It first went to Claude Code from a busy Gemini, which the owner corrected the same day. A review whose agy Claude turns out to be empty or fails goes on to Claude Code without a second wait.
 - A model chosen in agy's own settings still has to be Gemini, since no config says it is Claude's.

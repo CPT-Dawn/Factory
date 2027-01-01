@@ -40,8 +40,8 @@ use crate::store::{Cooled, QueuedRow, ReviewSlot, Store};
 /// stale after 5 minutes, and a hold can last until a week's window resets.
 const HOLD_LOOK: Duration = Duration::from_secs(300);
 
-/// How long a review waits for a slot of another vendor's reviewer before it takes Claude Code,
-/// whose Claude wrote the work (#421). Nine in ten hard reviews by Gemini end within 8 minutes, so a slot of
+/// How long a review waits for a slot of another vendor's reviewer before it takes Claude,
+/// which wrote the work (#421). Nine in ten hard reviews by Gemini end within 8 minutes, so a slot of
 /// a full pool frees well before then.
 const STAND_IN_AFTER: Duration = Duration::from_secs(600);
 
@@ -368,9 +368,12 @@ impl Router {
         if let Some((id, _)) = resumed {
             on_queued(id);
         }
-        // A resumed review waits since its first ask.
-        let asked =
-            resumed.map_or_else(clock::now, |(_, since)| Timestamp::from_unix_millis(since));
+        // A resumed review waits since its first ask, and one whose stand-in could not review
+        // since it began to wait for that.
+        let asked = resumed
+            .map(|(_, since)| since)
+            .or(params.since)
+            .map_or_else(clock::now, Timestamp::from_unix_millis);
         let late_at = Timestamp::from_unix_millis(
             asked.unix_millis() + i64::try_from(STAND_IN_AFTER.as_millis()).unwrap_or(i64::MAX / 2),
         );
@@ -486,7 +489,10 @@ impl Router {
                             },
                         );
                         *held = Some(Held { slot });
-                        let result = AcquireResult { backend: name };
+                        let result = AcquireResult {
+                            backend: name,
+                            since: Some(asked.unix_millis()),
+                        };
                         return Outcome::Result(
                             serde_json::to_value(result).unwrap_or(Value::Null),
                         );
@@ -903,8 +909,7 @@ fn spent(backend: &BackendSlots, agy: &status::Agy, hold_at: f64) -> bool {
 /// When `backend` may take a review, by whose models it runs.
 fn turn(backend: &BackendSlots) -> Turn {
     match (backend.cli.as_deref(), agy_group(backend)) {
-        (Some(CLAUDE), _) => Turn::WhenLate,
-        (_, Some(Group::Claude)) => Turn::WhenOut,
+        (Some(CLAUDE), _) | (_, Some(Group::Claude)) => Turn::StandIn,
         _ => Turn::OtherVendor,
     }
 }

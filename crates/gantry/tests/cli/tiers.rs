@@ -1769,7 +1769,7 @@ fn a_busy_gemini_is_waited_for_and_never_passed_over_for_claude() {
         serde_json::json!(["agy-gemini"]),
         "{shown}"
     );
-    assert_eq!(queued["stand_in"]["backend"], "claude", "{shown}");
+    assert_eq!(queued["stand_in"]["backend"], "agy-claude", "{shown}");
     assert_eq!(
         queued["stand_in"]["at"].as_i64().unwrap() - queued["since"].as_i64().unwrap(),
         600_000,
@@ -1778,6 +1778,39 @@ fn a_busy_gemini_is_waited_for_and_never_passed_over_for_claude() {
     assert_eq!(finish(first).code, 0);
     assert_eq!(finish(second).code, 0);
     assert_eq!(lab.who(), ["agy gemini-4-neon-high"; 2]);
+}
+
+/// A review that has waited its 10 minutes for a busy Gemini takes Claude on agy, and Claude Code
+/// only when agy's Claude is out: at once then, on the same wait.
+#[test]
+fn a_review_that_waited_its_time_takes_agys_claude_before_claude_code() {
+    for (claude_left, then) in [(1.0, "agy claude-opus-5-5-high"), (0.05, "claude")] {
+        let mut lab = Lab::new("code", 0.9, claude_left, &["hold", "ok"]);
+        let skew = lab.file("clock-skew");
+        lab.sandbox = lab.sandbox.env("GANTRY_CLOCK_SKEW_FILE", &skew);
+        lab.configure("[codex]\nenabled = false\n\n[agy]\nconcurrency = 1\n");
+        let first = begin(&lab, "t1-r1");
+        assert!(world::poll_until(|| lab.runs().len() == 1), "t1 runs");
+        let second = begin(&lab, "t2-r1");
+        let queued = world::poll_until(|| {
+            let status = lab.sandbox.gantry(&["status"]);
+            status.stdout.contains("queued t2-r1")
+        });
+        assert!(queued, "t2 waits");
+
+        // Ten minutes on, a new reading of agy's usage has t2 look again.
+        fs::write(&skew, "601").unwrap();
+        let read = lab.sandbox.gantry(&["quota", "agy"]);
+        assert_eq!(read.code, 0, "{read:?}");
+
+        let ran = world::poll_until(|| lab.runs().len() == 2);
+        let who = lab.who();
+        fs::write(lab.file("release"), "").unwrap();
+        assert_eq!(finish(first).code, 0);
+        assert_eq!(finish(second).code, 0);
+        assert!(ran, "t2 still waits with Gemini busy: {who:?}");
+        assert_eq!(who, ["agy gemini-4-neon-high", then]);
+    }
 }
 
 #[test]

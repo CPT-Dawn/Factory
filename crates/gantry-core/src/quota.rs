@@ -63,12 +63,9 @@ impl Quota {
 pub enum Turn {
     /// Another vendor's reviewer: whenever it has a slot.
     OtherVendor,
-    /// Claude through agy: only while no reviewer of another vendor before it has quota. One that
-    /// is merely busy is waited for, and never passed over for this (ADR 0010).
-    WhenOut,
-    /// Claude itself: as [`Turn::WhenOut`], and also once the review has waited its time for a
-    /// busy reviewer of another vendor (#421).
-    WhenLate,
+    /// Claude, through agy or Claude Code: while no reviewer of another vendor before it has
+    /// quota, and once the review has waited its time for a busy one (#421, ADR 0010).
+    StandIn,
 }
 
 /// One configured backend, as the router sees it when a review asks for one.
@@ -123,8 +120,7 @@ pub fn pick(candidates: &[Candidate], now: Timestamp, late_at: Timestamp) -> Pic
     for (index, candidate) in candidates.iter().enumerate() {
         let turn = match candidate.turn {
             Turn::OtherVendor => true,
-            Turn::WhenOut => !awaited,
-            Turn::WhenLate => !awaited || now >= late_at,
+            Turn::StandIn => !awaited || now >= late_at,
         };
         if turn && candidate.free(now) {
             return Pick::Take(index);
@@ -149,8 +145,8 @@ pub fn pick(candidates: &[Candidate], now: Timestamp, late_at: Timestamp) -> Pic
 pub struct Waiting {
     /// The full backends, by index, whose next free slot it may take.
     pub slots: Vec<usize>,
-    /// The backend it takes at `late_at` when none of those frees: a free one whose turn is
-    /// [`Turn::WhenLate`].
+    /// The backend it takes at `late_at` when none of those frees: the first free one whose turn
+    /// is [`Turn::StandIn`].
     pub stand_in: Option<usize>,
     /// When it asks again at the latest: the first cooldown to end, or `late_at` with a stand-in.
     /// None: only when a slot frees.
@@ -160,16 +156,17 @@ pub struct Waiting {
 /// What a review that [`pick`] told to wait waits for.
 pub fn waiting(candidates: &[Candidate], now: Timestamp, late_at: Timestamp) -> Waiting {
     let awaits = candidates.iter().any(|candidate| candidate.awaited(now));
+    let stand_in = candidates
+        .iter()
+        .position(|candidate| candidate.turn == Turn::StandIn && candidate.free(now));
     let slots = (0..candidates.len())
         .filter(|&index| {
             let candidate = &candidates[index];
-            let passed_over = candidate.turn == Turn::WhenOut && awaits;
+            // While one stands in, another's slot changes nothing before `late_at`.
+            let passed_over = candidate.turn == Turn::StandIn && awaits && stand_in.is_some();
             !candidate.cooling(now) && !candidate.free(now) && !passed_over
         })
         .collect();
-    let stand_in = candidates
-        .iter()
-        .position(|candidate| candidate.turn == Turn::WhenLate && candidate.free(now));
     let next_look = candidates
         .iter()
         .filter_map(|candidate| match candidate.quota.at(now) {

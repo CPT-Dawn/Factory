@@ -460,6 +460,9 @@ fn review(
     // is next in the chain.
     let mut spent = vec![false; chain.len()];
     let codex = config::codex_params(paths)?;
+    // Since when the review has waited, once Claude stood in: the next Claude takes over on the
+    // same wait, not after another one.
+    let mut since = None;
     let (text, reading) = loop {
         let pools = candidates(&setup.backends, &chain, &spent, run);
         // A failed run ends the review when no harness after it is left: none at all, or only
@@ -494,6 +497,7 @@ fn review(
         }
         let slots = AcquireParams {
             resume: None,
+            since,
             codex,
             agy_hold_at: setup.agy_hold_at,
             claude_hold_at: config::claude_hold_at(paths)?,
@@ -529,6 +533,9 @@ fn review(
                 ))
             })?;
         let backend = &setup.backends[index];
+        if backend.same_vendor() {
+            since = granted.since;
+        }
         // Granted again only once its reset has come and no other backend is left; a backend
         // that runs out twice in one review is not tried a third time.
         if run
