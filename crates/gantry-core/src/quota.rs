@@ -305,8 +305,9 @@ pub enum AgyUsage {
 }
 
 /// Reads agy's usage for the model `group` (`Gemini Models`): each of its buckets (five-hour,
-/// weekly) has a `remaining_fraction` and a `reset_time`. A bucket `hold_at` percent spent or
-/// more holds the group until it resets, as Claude's and Codex's windows hold theirs.
+/// weekly) has a `remaining_fraction` and, but for the Claude group, a `reset_time`. A bucket
+/// `hold_at` percent spent or more holds the group until it resets, as Claude's and Codex's
+/// windows hold theirs, and is [`AgyUsage::Undated`] when the answer names no reset.
 pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
     let Ok(usage) = serde_json::from_str::<Value>(usage) else {
         return AgyUsage::Unreadable("its answer is not JSON".to_owned());
@@ -330,9 +331,11 @@ pub fn agy_usage(usage: &str, group: &str, hold_at: f64) -> AgyUsage {
                 ));
             }
             (Some(_), Some(reset)) if reset.unix_millis() == AGY_EPOCH_MILLIS => {}
-            (Some(left), _) if used_percent(left) < hold_at => {}
+            (Some(left), None) if bucket.get("reset_time").is_none() => {
+                undated |= used_percent(left) >= hold_at;
+            }
+            (Some(left), Some(_)) if used_percent(left) < hold_at => {}
             (Some(_), Some(reset)) => until = until.max(Some(reset)),
-            (Some(_), None) if bucket.get("reset_time").is_none() => undated = true,
             _ => {
                 return AgyUsage::Unreadable(format!(
                     "a {group} bucket has no quota or reset it can read"

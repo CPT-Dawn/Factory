@@ -934,6 +934,15 @@ fn agys_claude_group_is_a_quota_of_its_own_and_unused_without_a_reset() {
     );
     let claude = quota::agy_group(usage, Group::Claude);
     assert_eq!(quota::agy_usage(usage, &claude, HOLD), AgyUsage::Left);
+    // A reset that is there and can't be read is no reading, however much is left.
+    let garbled = usage.replace(
+        r#""5h","remaining_fraction":1}"#,
+        r#""5h","remaining_fraction":0.5,"reset_time":"soon"}"#,
+    );
+    assert!(matches!(
+        quota::agy_usage(&garbled, &claude, HOLD),
+        AgyUsage::Unreadable(_)
+    ));
     // A few calls later the same group still named no reset: its share stands all the same.
     for (left, used_percent, said) in [
         (0.995, 0, AgyUsage::Left),

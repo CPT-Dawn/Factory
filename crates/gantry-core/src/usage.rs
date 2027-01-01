@@ -179,8 +179,8 @@ pub struct QuotaGroup {
 
 impl QuotaGroup {
     /// Its windows with some spent, as readings taken at `seen`, for the usage history. A
-    /// window nobody has touched has no clock running and no reset to stamp, and one that can't
-    /// be placed says nothing: neither is a reading.
+    /// window nobody has touched has no clock running and no reset to stamp, a used one may name
+    /// no reset, and one that can't be placed says nothing: none of them is a reading.
     pub fn readings(&self, seen: Timestamp) -> Vec<UsageWindow> {
         self.windows
             .iter()
