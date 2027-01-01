@@ -7,6 +7,7 @@ What changes for whoever runs Gantry, called Factory up to 1.1.0, newest first. 
 - `gantry init` writes three agent-first rules at the top of a repo's section: agents own the code and checks are the proof, one way to do each thing with the old path deleted, and tests whose expected values come from the spec. Run it again in a repo to add them. It keeps the gate and verify the section names.
 - A queued CI job books memory only while a runner slot can take it, once `[ci.slots]` in `config.toml` names this PC's slots: each slot's runner name prefix and the labels it serves, as in `"ci-1-" = ["kvm", "small"]`. The largest needs take the free slots first, and running jobs book as before. Two running jobs and two queued behind them held four jobs' memory against stacks. Without the table nothing changes. The daemon reads it within a minute, without a restart.
 - A new model's replay that a stop or restart of the daemon cuts short now runs again under the next daemon. Before, `gantry doctor` could say it broke off, and it never ran again by itself.
+- A request for several phones now waits when some of them are slow to answer. Before, on a loaded PC, `devlab` could refuse it at once with "one owner may hold at most 1 (maxDevicesPerOwner)", though every phone was ready a moment earlier.
 
 ## 2.0.0, 2026-12-31
 
